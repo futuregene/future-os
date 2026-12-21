@@ -3,6 +3,7 @@
   "count_one": "{{count}} 个应用",
   "count_other": "{{count}} 个应用",
   "search": "搜索应用",
+  "showMore": "再显示 {{count}} 个应用",
   "refresh": "刷新",
   "desktopSwitcher": {
     "label": "桌面",
@@ -53,6 +54,7 @@
     "backendError": "后端出错"
   },
   "widget": {
+    "resize": "调整卡片大小",
     "loading": "正在读取摘要…",
     "updated": "更新于 {{time}}",
     "unavailable": "摘要暂不可用"
@@ -78,6 +80,9 @@
     "confirmTitle": "回滚到 {{sha}}？",
     "confirmDescription": "将“{{title}}”恢复到之前的版本",
     "confirmBody": "“{{sha}}”——{{subject}}",
+    "liveLoading": "正在生成实时预览…",
+    "liveCurrent": "当前版本",
+    "liveTarget": "所选版本",
     "previewTitle": "变更预览",
     "previewLoading": "正在检查将要变更的文件…",
     "previewFailed": "无法预览回滚：{{error}}",
@@ -146,6 +151,8 @@
     "title": "应用诊断",
     "description": "应用服务的实时状态、缓存与工作进程情况，以及每个应用的健康状态和数据占用。",
     "refresh": "刷新",
+    "release": "释放已加载应用",
+    "releasing": "正在释放…",
     "close": "关闭",
     "retry": "重试",
     "loading": "正在读取应用服务状态…",
@@ -170,7 +177,9 @@
       "stopped": "已停止",
       "pid": "PID",
       "port": "端口",
-      "startedAt": "启动时间"
+      "startedAt": "启动时间",
+      "memory": "内存",
+      "memoryUsage": "{{rss}} 常驻 · {{heap}} 堆"
     },
     "caches": {
       "title": "缓存",
@@ -195,6 +204,8 @@
       "idle": "进程空闲",
       "workers": "运行中的进程",
       "spawns": "启动次数",
+      "maxWorkers": "进程预算",
+      "capacityEvictions": "容量淘汰",
       "requests": "请求数",
       "crashes": "崩溃次数",
       "idleExits": "空闲退出",
@@ -272,6 +283,11 @@
     "empty": "（空响应）",
     "copy": "复制",
     "copied": "已复制",
-    "close": "关闭"
+    "close": "关闭",
+    "confirmTitle": "运行「{{title}}」？",
+    "confirmTitleFallback": "确认动作",
+    "confirmBody": "这个动作可能会修改应用数据。",
+    "confirm": "运行动作",
+    "cancel": "取消"
   }
 }

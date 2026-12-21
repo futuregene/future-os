@@ -945,6 +945,7 @@ function summarize(data: Awaited<ReturnType<typeof snapshot>>) {
     memory: data.memory.usage,
     gpu: data.gpu[0]?.utilization ?? null,
     disk: data.disks[0]?.usage ?? null,
+    cpuHistory: data.history.slice(-24).map(sample => sample.cpu),
   };
 }
 

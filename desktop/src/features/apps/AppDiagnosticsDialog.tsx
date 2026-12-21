@@ -7,7 +7,7 @@ import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
 import { cn } from "../../lib/cn";
 import { formatBytes, formatNumber } from "../../lib/format";
-import { appStatus } from "./appsClient";
+import { appStatus, releaseLoadedApps } from "./appsClient";
 
 /**
  * Where the diagnostics come from. Local apps use the host's `apps_status`
@@ -15,10 +15,13 @@ import { appStatus } from "./appsClient";
  */
 export interface AppDiagnosticsAdapter {
   load: (ids?: string[]) => Promise<AppsRuntimeStatus>;
+  /** Drop loaded backends now; returns the ids that were released. */
+  release?: () => Promise<string[]>;
 }
 
 const LOCAL_APP_DIAGNOSTICS_ADAPTER: AppDiagnosticsAdapter = {
   load: ids => appStatus(ids),
+  release: releaseLoadedApps,
 };
 
 interface AppDiagnosticsDialogProps {
@@ -104,6 +107,7 @@ export function AppDiagnosticsDialog({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [releasing, setReleasing] = useState(false);
 
   useEffect(() => {
     if (!open)
@@ -142,6 +146,16 @@ export function AppDiagnosticsDialog({
     setReloadNonce(value => value + 1);
   }
 
+  function release() {
+    if (!adapter.release || releasing)
+      return;
+    setReleasing(true);
+    adapter.release()
+      .then(() => refresh())
+      .catch(caught => setError(errorText(caught)))
+      .finally(() => setReleasing(false));
+  }
+
   const locale = i18n.language;
   const number = (value: number) => formatNumber(value, locale);
   const yesNo = (value: boolean) => (value ? t("diagnostics.isolation.yes") : t("diagnostics.isolation.no"));
@@ -177,6 +191,19 @@ export function AppDiagnosticsDialog({
           >
             {t("diagnostics.refresh")}
           </Button>
+          {adapter.release
+            ? (
+                <Button
+                  data-testid="app-diagnostics-release"
+                  disabled={loading || releasing}
+                  size="sm"
+                  variant="secondary"
+                  onClick={release}
+                >
+                  {t(releasing ? "diagnostics.releasing" : "diagnostics.release")}
+                </Button>
+              )
+            : null}
           <Button
             data-testid="app-diagnostics-close"
             size="sm"
@@ -271,6 +298,16 @@ export function AppDiagnosticsDialog({
                             label={t("diagnostics.service.startedAt")}
                             value={formatStartedAt(status.server.startedAt, i18n.language)}
                           />
+                          <Stat
+                            label={t("diagnostics.service.memory")}
+                            testId="app-diagnostics-service-memory"
+                            value={status.memory
+                              ? t("diagnostics.service.memoryUsage", {
+                                  rss: formatBytes(status.memory.rssBytes),
+                                  heap: formatBytes(status.memory.heapUsedBytes),
+                                })
+                              : "—"}
+                          />
                         </dl>
                       </section>
 
@@ -358,6 +395,14 @@ export function AppDiagnosticsDialog({
                               value={listOrNone(status.isolation.workers)}
                             />
                             <Stat label={t("diagnostics.isolation.spawns")} value={number(status.isolation.spawns)} />
+                            <Stat
+                              label={t("diagnostics.isolation.maxWorkers")}
+                              value={status.isolation.maxWorkers != null ? number(status.isolation.maxWorkers) : "—"}
+                            />
+                            <Stat
+                              label={t("diagnostics.isolation.capacityEvictions")}
+                              value={number(status.isolation.capacityEvictions ?? 0)}
+                            />
                             <Stat label={t("diagnostics.isolation.requests")} value={number(status.isolation.requests)} />
                             <Stat label={t("diagnostics.isolation.crashes")} value={number(status.isolation.crashes)} />
                             <Stat

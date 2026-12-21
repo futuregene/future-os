@@ -251,4 +251,17 @@ describe("app diagnostics dialog", () => {
     await render(adapter, { ids: ["demo"] });
     expect(adapter.load).toHaveBeenCalledWith(["demo"]);
   });
+
+  it("releases loaded app resources and reloads the diagnostics", async () => {
+    const adapter = {
+      load: vi.fn(async () => STATUS),
+      release: vi.fn(async () => ["demo"]),
+    };
+    await render(adapter as ReturnType<typeof makeAdapter>);
+    const button = container.querySelector<HTMLButtonElement>("[data-testid='app-diagnostics-release']")!;
+    await click(button);
+    await flush();
+    expect(adapter.release).toHaveBeenCalledTimes(1);
+    expect(adapter.load).toHaveBeenCalledTimes(2);
+  });
 });

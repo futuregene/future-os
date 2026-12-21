@@ -41,9 +41,11 @@ interface ArtifactDetailPanelProps {
   artifact: StoredArtifact;
   onBack: () => void;
   onChanged: () => void;
+  /** Open the app produced by "Save as app" in the Apps view. */
+  onOpenApp?: (id: string) => void;
 }
 
-export function ArtifactDetailPanel({ artifact, onBack, onChanged }: ArtifactDetailPanelProps) {
+export function ArtifactDetailPanel({ artifact, onBack, onChanged, onOpenApp }: ArtifactDetailPanelProps) {
   const { i18n, t } = useTranslation("artifacts");
   const { t: tMarkdown } = useTranslation("markdown");
   const imageMenu = useLinkContextMenu();
@@ -341,8 +343,21 @@ export function ArtifactDetailPanel({ artifact, onBack, onChanged }: ArtifactDet
         {error ? <div className="mt-3 rounded-md bg-danger-soft p-2 text-xs leading-5 text-danger">{error}</div> : null}
         {savedAppId
           ? (
-              <div className="mt-3 rounded-md bg-success-soft p-2 text-xs leading-5 text-success">
-                {t("detail.saveAsAppSuccess", { id: savedAppId })}
+              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-success-soft p-2 text-xs leading-5 text-success">
+                <span className="min-w-0 flex-1">{t("detail.saveAsAppSuccess", { id: savedAppId })}</span>
+                {onOpenApp
+                  ? (
+                      <Button
+                        data-testid="artifact-open-saved-app"
+                        leftIcon={<ExternalLink className="size-3.5" />}
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => savedAppId && onOpenApp(savedAppId)}
+                      >
+                        {t("detail.openSavedApp")}
+                      </Button>
+                    )
+                  : null}
               </div>
             )
           : null}

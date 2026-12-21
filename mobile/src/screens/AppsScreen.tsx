@@ -16,12 +16,13 @@ import {
   View,
 } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, Plus, RefreshCw, TriangleAlert, X } from "lucide-react-native";
+import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, Play, Plus, RefreshCw, TriangleAlert, X } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionMenu } from "../components/ActionMenu";
 import { AppWidgetCard } from "../components/AppWidgetCard";
 import { Button } from "../components/Button";
 import { DialogSurface } from "../components/DialogSurface";
+import { useAppDialog } from "../components/useAppDialog";
 import { useAttachmentPicker } from "../features/chat/useAttachmentPicker";
 import { deleteTemporaryAttachment } from "../remote/files";
 import { desktopDraftKey } from "../remote/desktopDraftKey";
@@ -190,6 +191,7 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
   const { colors, scheme } = useTheme();
   const theme = scheme;
   const { t } = useTranslation();
+  const Alert = useAppDialog();
   const remote = useRemoteControls();
   const {
     openApp: openRemoteApp,
@@ -237,6 +239,7 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
   const [bundleNonce, setBundleNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [editing, setEditing] = useState<RemoteAppSummary | null>(null);
+  const [actionApp, setActionApp] = useState<RemoteAppSummary | null>(null);
   const [modifyOpen, setModifyOpen] = useState(false);
   const [annotations, setAnnotations] = useState<PendingAnnotation[]>([]);
   const [modifyDraft, setModifyDraft] = useState("");
@@ -900,6 +903,9 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
             <Text style={styles.loadingText}>{t("apps.loadingApps")}</Text>
           </View>
         : null}
+      {state?.offline && apps.length > 0
+        ? <Text style={styles.offlineNote}>{t("apps.offlineCached")}</Text>
+        : null}
       {error
         ? <View style={styles.errorBox}>
             <Text accessibilityRole="alert" style={settingsStyles.error}>{error}</Text>
@@ -992,57 +998,110 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
               ? <AppWidgetCard state={widgets[app.id]} />
               : null}
           </View>
-          {canManage
-            ? <View style={styles.cardActions}>
-                <Pressable
-                  accessibilityLabel={t(app.pinned ? "apps.unpinAction" : "apps.pinAction", { title })}
-                  accessibilityRole="button"
-                  accessibilityState={{ disabled: managingId === app.id, selected: app.pinned }}
-                  disabled={managingId === app.id}
-                  hitSlop={6}
-                  onPress={(event) => {
-                    event?.stopPropagation();
-                    void pinApp(app);
-                  }}
-                  style={({ pressed }) => [styles.cardAction, pressed && styles.pressed]}
-                >
-                  {app.pinned
-                    ? <PinOff size={15} color={colors.accent} />
-                    : <Pin size={15} color={colors.inkMuted} />}
-                </Pressable>
-                <View
-                  accessible
-                  accessibilityRole="button"
-                  accessibilityLabel={t("apps.moveAction", { title })}
-                  onStartShouldSetResponder={() => managingId !== app.id}
-                  onMoveShouldSetResponder={() => managingId !== app.id}
-                  onResponderTerminationRequest={() => false}
-                  onResponderGrant={(event) => {
-                    const startY = event.nativeEvent.pageY;
-                    dragRef.current = { id: app.id, startY, dy: 0 };
-                    setDrag({ id: app.id, dy: 0 });
-                  }}
-                  onResponderMove={(event) => {
-                    const current = dragRef.current;
-                    if (!current || current.id !== app.id) return;
-                    const dy = event.nativeEvent.pageY - current.startY;
-                    current.dy = dy;
-                    setDrag({ id: app.id, dy });
-                  }}
-                  onResponderRelease={() => { void finishDrag(); }}
-                  onResponderTerminate={() => {
-                    dragRef.current = null;
-                    setDrag(null);
-                  }}
-                  style={styles.cardAction}
-                >
-                  <GripVertical size={17} color={colors.inkMuted} />
-                </View>
-              </View>
-            : null}
+          <View style={styles.cardActions}>
+            {canManage
+              ? (
+                  <>
+                    <Pressable
+                      accessibilityLabel={t(app.pinned ? "apps.unpinAction" : "apps.pinAction", { title })}
+                      accessibilityRole="button"
+                      accessibilityState={{ disabled: managingId === app.id, selected: app.pinned }}
+                      disabled={managingId === app.id}
+                      hitSlop={6}
+                      onPress={(event) => {
+                        event?.stopPropagation();
+                        void pinApp(app);
+                      }}
+                      style={({ pressed }) => [styles.cardAction, pressed && styles.pressed]}
+                    >
+                      {app.pinned
+                        ? <PinOff size={15} color={colors.accent} />
+                        : <Pin size={15} color={colors.inkMuted} />}
+                    </Pressable>
+                    <View
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel={t("apps.moveAction", { title })}
+                      onStartShouldSetResponder={() => managingId !== app.id}
+                      onMoveShouldSetResponder={() => managingId !== app.id}
+                      onResponderTerminationRequest={() => false}
+                      onResponderGrant={(event) => {
+                        const startY = event.nativeEvent.pageY;
+                        dragRef.current = { id: app.id, startY, dy: 0 };
+                        setDrag({ id: app.id, dy: 0 });
+                      }}
+                      onResponderMove={(event) => {
+                        const current = dragRef.current;
+                        if (!current || current.id !== app.id) return;
+                        const dy = event.nativeEvent.pageY - current.startY;
+                        current.dy = dy;
+                        setDrag({ id: app.id, dy });
+                      }}
+                      onResponderRelease={() => { void finishDrag(); }}
+                      onResponderTerminate={() => {
+                        dragRef.current = null;
+                        setDrag(null);
+                      }}
+                      style={styles.cardAction}
+                    >
+                      <GripVertical size={17} color={colors.inkMuted} />
+                    </View>
+                  </>
+                )
+              : null}
+            {app.actions && app.actions.length > 0 && app.status === "ok" && !app.draft
+              ? (
+                  <Pressable
+                    accessibilityLabel={t("apps.runAction", { title })}
+                    accessibilityRole="button"
+                    hitSlop={6}
+                    onPress={(event) => {
+                      event?.stopPropagation();
+                      setActionApp(app);
+                    }}
+                    style={({ pressed }) => [styles.cardAction, pressed && styles.pressed]}
+                  >
+                    <Play size={15} color={colors.inkMuted} />
+                  </Pressable>
+                )
+              : null}
+          </View>
         </Pressable>;
       })}
     </ScrollView>
+    <ActionMenu
+      title={actionApp ? actionApp.title || actionApp.id : ""}
+      visible={actionApp !== null}
+      onClose={() => setActionApp(null)}
+      actions={(actionApp?.actions ?? []).map(action => ({
+        label: action.title || action.id,
+        icon: <Play size={18} color={colors.accent} />,
+        onPress: () => {
+          const app = actionApp;
+          if (!app) return;
+          setActionApp(null);
+          const run = () => {
+            void remote.callAppAction(app.id, action.id)
+              .then(result => {
+                const body = result.body.length > 1800 ? `${result.body.slice(0, 1800)}…` : result.body;
+                Alert.alert(action.title || action.id, `HTTP ${result.status}${body ? `\n${body}` : ""}`);
+              })
+              .catch((caught: unknown) => {
+                Alert.alert(action.title || action.id, caught instanceof Error ? caught.message : String(caught));
+              });
+          };
+          if (action.method !== "GET" && action.method !== "HEAD") {
+            Alert.alert(
+              action.title || action.id,
+              t("apps.confirmAction"),
+              [{ text: t("common.cancel"), style: "cancel" }, { text: t("apps.confirmActionRun"), onPress: run }],
+            );
+          } else {
+            run();
+          }
+        },
+      }))}
+    />
     {editing
       ? <AppMetaDialog
           app={editing}
@@ -1539,4 +1598,10 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
   errorTitle: { color: theme.colors.ink, fontSize: theme.font(15), fontWeight: "600" },
   errorBody: { color: theme.colors.inkMuted, fontSize: theme.font(13), textAlign: "center" },
   loadingText: { color: theme.colors.inkMuted, fontSize: theme.font(13) },
+  offlineNote: {
+    color: theme.colors.inkMuted,
+    fontSize: theme.font(12),
+    paddingHorizontal: layout.gutter,
+    paddingBottom: spacing.xs,
+  },
 }));

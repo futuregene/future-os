@@ -49,6 +49,13 @@ pub async fn apps_rollback(
 }
 
 #[tauri::command]
+pub async fn apps_preview_document(id: String, commit: String) -> Result<String, AppError> {
+    blocking(move || future_host::apps::preview_document(&id, &commit))
+        .await?
+        .map_err(AppError::from)
+}
+
+#[tauri::command]
 pub async fn apps_set_pinned(id: String, pinned: bool) -> Result<(), AppError> {
     blocking(move || future_host::apps::set_pinned(&id, pinned))
         .await?
@@ -73,6 +80,25 @@ pub async fn apps_status(
     blocking(move || future_host::apps::status::status(&ids.unwrap_or_default()))
         .await?
         .map_err(AppError::from)
+}
+
+/// Release every loaded app backend from the shared service. The apps stay
+/// installed and reopen on demand; this only drops modules, caches and
+/// sessions now instead of waiting for the idle sweep.
+#[tauri::command]
+pub async fn apps_release_loaded() -> Result<Vec<String>, AppError> {
+    blocking(|| {
+        let snapshot = future_host::apps::status::status(&[])?;
+        let mut released = Vec::new();
+        for id in snapshot.idle.loaded_apps {
+            if future_host::apps::server::unload(&id).is_ok() {
+                released.push(id);
+            }
+        }
+        Ok::<_, String>(released)
+    })
+    .await?
+    .map_err(AppError::from)
 }
 
 /// Read-only widget summaries for a batch of local apps, served from the

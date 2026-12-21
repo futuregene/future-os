@@ -176,6 +176,8 @@ export interface AppWidgetSummary {
   appId: string;
   metrics: AppWidgetMetric[];
   text?: string | null;
+  /** Recent numeric points for a compact trend sparkline, when declared. */
+  series?: number[];
   /** Epoch ms reported by the backend, when the widget declares it. */
   updatedAt?: number | null;
   /** Epoch ms when the host fetched (or cached) the summary. */
@@ -244,12 +246,20 @@ export interface AppIdleStatus {
 export interface AppIsolationStatus {
   enabled: boolean;
   idleMs: number;
+  maxWorkers?: number;
   workers: string[];
   spawns: number;
   requests: number;
   crashes: number;
   idleExits: number;
+  capacityEvictions?: number;
   fallbacks: number;
+}
+
+export interface AppServiceMemoryStatus {
+  rssBytes: number;
+  heapUsedBytes: number;
+  externalBytes: number;
 }
 
 export interface AppDataUsage {
@@ -275,6 +285,7 @@ export interface AppRuntimeStatus {
 /** Snapshot returned by the host's `apps::status` diagnostics. */
 export interface AppsRuntimeStatus {
   server: AppServerStatus;
+  memory?: AppServiceMemoryStatus;
   caches: AppCacheStatus;
   idle: AppIdleStatus;
   isolation: AppIsolationStatus;
@@ -331,6 +342,11 @@ export function appHistory(id: string, limit?: number): Promise<AppCommit[]> {
  */
 export function rollbackApp(id: string, commit: string, apply = true): Promise<RollbackReport> {
   return invokeCommand<RollbackReport>("apps_rollback", { id, commit, apply });
+}
+
+/** A historical commit's page with local CSS/JS inlined, for live preview. */
+export function previewAppDocument(id: string, commit: string): Promise<string> {
+  return invokeCommand<string>("apps_preview_document", { id, commit });
 }
 
 export function setAppPinned(id: string, pinned: boolean): Promise<void> {
@@ -405,6 +421,11 @@ export function appDoctor(): Promise<AppsDoctor> {
  */
 export function appStatus(ids?: string[]): Promise<AppsRuntimeStatus> {
   return invokeCommand<AppsRuntimeStatus>("apps_status", { ids: ids ?? null });
+}
+
+/** Immediately unload every loaded app backend; apps reopen on demand. */
+export function releaseLoadedApps(): Promise<string[]> {
+  return invokeCommand<string[]>("apps_release_loaded");
 }
 
 /**

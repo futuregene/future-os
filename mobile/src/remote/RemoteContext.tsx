@@ -607,6 +607,7 @@ const NO_MANAGEMENT = {
   runTask: noop as never,
   listTaskRuns: noop as never,
   listApps: noop as never,
+  callAppAction: noop as never,
   listAppWidgetSummaries: noop as never,
   appManifest: noop as never,
   appResource: noop as never,

@@ -48,6 +48,7 @@
     "saveAsApp": "保存为应用",
     "savingAsApp": "保存中…",
     "saveAsAppSuccess": "已保存为应用 {{id}}",
+    "openSavedApp": "打开应用",
     "deleteAction": "删除",
     "deleting": "删除中"
   },

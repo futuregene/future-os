@@ -657,6 +657,21 @@ backend session, extracts only the listed fields, and caches the result:
   that rolled back; the other mounted documents stay untouched. The dialog
   takes a history adapter, so a paired desktop's app frame can supply the same
   operations over the remote lane once the host exposes them.
+- Side-by-side live preview: when a history target is previewed, the dialog
+  renders the current document and the target commit's document in two
+  sandboxed iframes (host-served preview document, assets inlined) so a
+  rollback can be compared before applying it.
+- Widgets and dashboard controls: widget cards render the declared metric,
+  optional text and an SVG sparkline from `widget.series`, offer compact /
+  regular / wide widths persisted per app, and expose the app's safe actions
+  inline (non-GET actions ask for confirmation before running). Widget refresh
+  is viewport-driven for large lists, and card rendering is windowed.
+- App UI kit: shared SDK modules (`app-ui.js`, `app-chart.js`, `app-table.js`,
+  `app-form.js`, `app-storage.js`, `app-tasks.js`, `app-diagnostics.js`) are
+  installed into `shared/` alongside lifecycle and query helpers, so new apps
+  get theme-aware controls, sparklines/downsampling, virtual tables, form
+  validation, bounded storage, pooled/background tasks and timing/error
+  diagnostics without extra dependencies.
 - Command palette: searches and opens local and paired-desktop apps; actions
   declared by healthy, non-draft local and remote apps also appear (their
   subtitle names the source app/desktop) and run results open in a dialog.
@@ -674,7 +689,16 @@ backend session, extracts only the listed fields, and caches the result:
   and an empty app list each get their own clear empty state, with a retry
   action after a failed load. On a remote list the button calls that host's
   `app_status` for every app and closes the dialog when the selected desktop
-  changes; the local list and all other app actions behave as before.
+  changes; the local list and all other app actions behave as before. The
+  dialog also shows the runtime memory snapshot, the worker-capacity budget
+  and eviction count, and offers releasing loaded apps (idle/backend/worker
+  resources) without stopping other apps' sessions; non-GET actions ask for
+  confirmation before running.
+- Saved artifacts: after “Save as app” succeeds, the artifact panel also
+  offers “Open app” to jump straight into the newly saved app.
+- Mobile: the app list caches the last catalog for offline viewing, shows an
+  offline indicator, and runs declared actions (with confirmation for
+  non-GET actions) from the app card menu.
 - First-run guides: the first visit to the app list shows a five-step tour
   (add an app, pin, rename and describe, delete, reorder); the first time a
   app is opened a four-step tour shows clicking Modify, picking an element,

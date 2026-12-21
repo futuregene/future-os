@@ -325,6 +325,19 @@ export function useDesktopManagement(
           error: typeof row.error === "string" ? row.error : null,
           lastOpened: typeof row.lastOpened === "number" ? row.lastOpened : null,
           draft: row.draft === true,
+          actions: (Array.isArray(row.actions) ? row.actions : []).flatMap((entry) => {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+            const action = entry as Record<string, unknown>;
+            if (typeof action.id !== "string" || !action.id) return [];
+            if (typeof action.method !== "string" || typeof action.path !== "string") return [];
+            return [{
+              id: action.id,
+              title: typeof action.title === "string" ? action.title : null,
+              description: typeof action.description === "string" ? action.description : null,
+              method: action.method,
+              path: action.path,
+            }];
+          }),
           lite: parseRemoteLiteApp(row.lite),
         }];
       });
@@ -355,6 +368,30 @@ export function useDesktopManagement(
         appRequest: { ids: requested },
       });
       return parseRemoteWidgetEntries(raw);
+    },
+    /** Run one manifest action on the paired desktop; returns its HTTP-like result. */
+    callAppAction: async (appId: string, actionId: string, body = "") => {
+      const raw = await request<Record<string, unknown> | null>({
+        type: "app_action",
+        appId,
+        appActionId: actionId,
+        appActionBody: body,
+      }, true);
+      if (!raw || typeof raw !== "object") throw new Error("remote app action returned no result");
+      const action = raw.action && typeof raw.action === "object" ? raw.action as Record<string, unknown> : {};
+      return {
+        app: typeof raw.app === "string" ? raw.app : appId,
+        action: {
+          id: typeof action.id === "string" ? action.id : actionId,
+          title: typeof action.title === "string" ? action.title : null,
+          description: typeof action.description === "string" ? action.description : null,
+          method: typeof action.method === "string" ? action.method : "GET",
+          path: typeof action.path === "string" ? action.path : "",
+        },
+        status: typeof raw.status === "number" ? raw.status : 0,
+        ok: raw.ok === true,
+        body: typeof raw.body === "string" ? raw.body : "",
+      };
     },
     // Prefer the incremental resource protocol; an older host answers the new
     // commands with an unsupported-command error, so every failure falls back to
