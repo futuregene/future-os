@@ -222,8 +222,17 @@ const mockFileDownload: {
 };
 jest.mock("../files/useChatFiles", () => ({ useChatFiles: () => mockFileDownload }));
 const mockSendOptions = { current: null as { setTransferProgress: (value: number | null) => void } | null };
-const mockSendApi: { send: jest.Mock; retryMessage: jest.Mock; continueMessage: jest.Mock; forkMessage: jest.Mock } = {
+const mockSendApi: {
+  send: jest.Mock;
+  delivery: { status: "idle" | "sending" | "unknown" | "delivered" | "refused"; commandId?: string | null };
+  checkDelivery: jest.Mock;
+  retryMessage: jest.Mock;
+  continueMessage: jest.Mock;
+  forkMessage: jest.Mock;
+} = {
   send: jest.fn(),
+  delivery: { status: "idle" },
+  checkDelivery: jest.fn(async () => false),
   retryMessage: jest.fn(),
   continueMessage: jest.fn(),
   forkMessage: jest.fn(),
@@ -330,6 +339,8 @@ beforeEach(async () => {
   mockRemote.uploadPromptAttachments.mockReset().mockResolvedValue([]);
   mockRemote.loadOlderTimeline.mockReset().mockResolvedValue([]);
   mockRemote.dismissSessionChoice.mockReset().mockResolvedValue(undefined);
+  mockSendApi.delivery = { status: "idle" };
+  mockSendApi.checkDelivery.mockClear();
   mockDraft.message = "";
   mockDraft.attachments = [];
   mockDraft.choice = null;
@@ -2666,4 +2677,35 @@ test("an answer edit refused for any other reason is reported and keeps the row"
   expect(mockRemote.sendMessage).not.toHaveBeenCalled();
   expect(toast).toHaveBeenCalled();
   toast.mockRestore();
+});
+
+test("D6: an offline approval decision is not submitted while disconnected", async () => {
+  const originalPresentation = mockRemote.connectionPresentation;
+  act(() => tree.unmount());
+  mockRemote.desktopOnline = false;
+  mockRemote.connectionPresentation = { level: "disconnected" };
+  act(() => { tree = create(createElement(ChatScreen)); });
+  await act(async () => { await Promise.resolve(); });
+  try {
+    await act(async () => {
+      await tree.root.findByType(ComposerDock).props.decideApproval("a1", "approved");
+    });
+    expect(mockRemote.decideApproval).not.toHaveBeenCalled();
+    expect(tree.root.findByType(ComposerDock).props.approvalError).toBeNull();
+  } finally {
+    mockRemote.desktopOnline = true;
+    mockRemote.connectionPresentation = originalPresentation;
+  }
+});
+
+test("D6: the send receipt and its status check reach the composer dock", async () => {
+  mockSendApi.delivery = { status: "unknown", commandId: "cmd-9" };
+  mockSendApi.checkDelivery = jest.fn(async () => false);
+  act(() => { tree.update(createElement(ChatScreen)); });
+  await act(async () => { await Promise.resolve(); });
+  const dock = tree.root.findByType(ComposerDock).props;
+  expect(dock.delivery).toEqual({ status: "unknown", commandId: "cmd-9" });
+  expect(dock.onCheckDelivery).toBe(mockSendApi.checkDelivery);
+  act(() => { dock.onCheckDelivery(); });
+  expect(mockSendApi.checkDelivery).toHaveBeenCalledTimes(1);
 });
