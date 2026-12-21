@@ -254,7 +254,12 @@ impl WindowsBackend {
     /// seen. Restricting the comparison to the foreground window ignores
     /// animations in other windows (streaming text, clocks, video) that are
     /// unrelated to the action that triggered the wait.
-    fn changed_sample_count(&self, baseline: &[u32], limit: usize) -> Option<usize> {
+    fn changed_sample_count(
+        &self,
+        baseline: &[u32],
+        limit: usize,
+        changed_bounds: Option<dxgi::RectI>,
+    ) -> Option<usize> {
         let capture = self.dxgi.as_ref()?;
         let (ptr, pitch) = capture.pixels()?;
         let width = capture.width() as usize;
@@ -293,6 +298,23 @@ impl WindowsBackend {
                 sx1 = right.div_ceil(4).min(cols);
                 sy0 = (top / 4).min(rows);
                 sy1 = bottom.div_ceil(4).min(rows);
+            }
+        }
+        // Restrict the comparison to the DXGI dirty/move region when the
+        // frame carried validated rect metadata. The sample grid is rounded
+        // outward so every sample touching a changed rect is included; this
+        // is a superset, never missing a changed sample and still a valid
+        // baseline comparison.
+        if let Some(bounds) = changed_bounds {
+            let left = bounds.left.max(0) as usize;
+            let top = bounds.top.max(0) as usize;
+            let right = (bounds.right.max(0) as usize).min(width);
+            let bottom = (bounds.bottom.max(0) as usize).min(height);
+            if right > left && bottom > top {
+                sx0 = sx0.max((left / 4).min(cols));
+                sx1 = sx1.min(right.div_ceil(4).min(cols));
+                sy0 = sy0.max((top / 4).min(rows));
+                sy1 = sy1.min(bottom.div_ceil(4).min(rows));
             }
         }
         let mut changed = 0usize;
@@ -427,6 +449,11 @@ impl WindowsBackend {
             return false;
         }
         let baseline_samples = self.current_frame_samples();
+        // Accumulated dirty/move bounds since the baseline snapshot. A new
+        // frame whose rect metadata is unavailable switches this wait back to
+        // full-frame comparison.
+        let mut observed_bounds: Option<dxgi::RectI> = None;
+        let mut full_frame_compare = false;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -450,9 +477,31 @@ impl WindowsBackend {
                         self.generation_signature = signature;
                         self.mark_new_frame();
                     }
+                    let frame_bounds = self.dxgi.as_ref().and_then(|c| c.changed_bounds());
+                    match frame_bounds {
+                        Some(bounds) if !full_frame_compare => {
+                            observed_bounds = Some(match observed_bounds {
+                                Some(current) => current.union(bounds),
+                                None => bounds,
+                            });
+                        }
+                        _ => {
+                            full_frame_compare = true;
+                            observed_bounds = None;
+                        }
+                    }
+                    let compare_bounds = if full_frame_compare {
+                        None
+                    } else {
+                        observed_bounds
+                    };
                     let changed = baseline_samples.as_ref().map_or(usize::MAX, |baseline| {
-                        self.changed_sample_count(baseline, MIN_POST_ACTION_CHANGED_SAMPLES)
-                            .unwrap_or(usize::MAX)
+                        self.changed_sample_count(
+                            baseline,
+                            MIN_POST_ACTION_CHANGED_SAMPLES,
+                            compare_bounds,
+                        )
+                        .unwrap_or(usize::MAX)
                     });
                     if changed >= MIN_POST_ACTION_CHANGED_SAMPLES {
                         return true;
