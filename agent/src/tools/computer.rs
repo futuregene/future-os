@@ -124,6 +124,7 @@ pub fn computer_schema() -> Value {
             "dx": { "type": "integer", "description": "Horizontal scroll amount for action=scroll." },
             "ms": { "type": "integer", "description": "Milliseconds for action=wait (max 10000)." },
             "maxWidth": { "type": "integer", "description": "Longest screenshot edge in pixels for screenshot/zoom (default 2048, max 3840). Window captures default to native resolution up to the cap." },
+            "stream": { "type": "boolean", "description": "For action=screenshot only (macOS): opt into the short-burst SCStream capture path for full-screen captures. The helper keeps only the latest frame from a brief stream, waits for a frame captured at or after the request start, stops the stream after a short idle period, and falls back to SCScreenshotManager when no fresh frame arrives; responses report captureMode, streamFallback and streamFrameAgeMs. Ignored on other platforms and for window/app captures." },
             "expectedFrameId": { "type": "integer", "description": "Optional optimistic guard: screenshot responses include a monotonic frameId; when expectedFrameId differs from the current frame (or zoom base frame), the helper returns error code stale_target instead of acting on a stale observation. Omit to keep the previous behavior; JS facade actions attach the latest observed version automatically." },
             "expectedTreeRevision": { "type": "integer", "description": "Optional optimistic guard: tree responses include a monotonic treeRevision for that target; when expectedTreeRevision differs from the latest tree revision, the helper returns error code stale_target instead of acting on stale ids. Omit to keep the previous behavior; JS facade element actions attach the latest observed revision automatically." }
         },
@@ -305,6 +306,11 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
             }
             if let Some(persist) = args.get("persist").and_then(Value::as_bool) {
                 request.insert("persist".into(), json!(persist));
+            }
+            if action == "screenshot" {
+                if let Some(stream) = args.get("stream").and_then(Value::as_bool) {
+                    request.insert("stream".into(), json!(stream));
+                }
             }
             if action == "zoom" {
                 for key in ["x", "y", "w", "h"] {
@@ -927,6 +933,19 @@ mod tests {
         assert_eq!(request["command"], "screenshot");
         assert_eq!(request["app"], "com.apple.calculator");
         assert_eq!(request["maxWidth"], 900);
+
+        let (_, streamed) = parse_action(&json!({
+            "action": "screenshot", "stream": true
+        }))
+        .unwrap();
+        assert_eq!(streamed["command"], "screenshot");
+        assert_eq!(streamed["stream"], true);
+        let (_, not_streamed) = parse_action(&json!({
+            "action": "screenshot", "stream": false
+        }))
+        .unwrap();
+        assert_eq!(not_streamed["stream"], false);
+        assert!(computer_schema()["properties"].get("stream").is_some());
 
         let (_, request) = parse_action(&json!({
             "action": "batch",

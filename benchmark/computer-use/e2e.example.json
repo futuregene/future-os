@@ -1,0 +1,38 @@
+{
+  "suite": "cua-e2e-dryrun",
+  "seed": 17,
+  "pairs": 2,
+  "timeout_s": 30,
+  "model": {
+    "id": "future/deepseek-flash",
+    "version": "mock-version"
+  },
+  "tasks": [
+    {
+      "id": "form_submit",
+      "prompt": "Fill the demo form and submit it.",
+      "verify": ["sh", "-c", "grep -q '\"result\": \"form_submit\"' \"$CUA_E2E_ARTIFACT\""]
+    },
+    {
+      "id": "settings_toggle",
+      "prompt": "Open Settings and toggle the demo switch.",
+      "verify": ["sh", "-c", "grep -q '\"result\": \"settings_toggle\"' \"$CUA_E2E_ARTIFACT\""]
+    }
+  ],
+  "variants": {
+    "baseline": {
+      "adapter": ["python3", "{project_root}/benchmark/computer-use/e2e_mock_adapter.py"],
+      "env": {
+        "CUA_E2E_MOCK_DELAY": "0.03",
+        "CUA_E2E_MOCK_INPUT": "100"
+      }
+    },
+    "candidate": {
+      "adapter": ["python3", "{project_root}/benchmark/computer-use/e2e_mock_adapter.py"],
+      "env": {
+        "CUA_E2E_MOCK_DELAY": "0.005",
+        "CUA_E2E_MOCK_INPUT": "60"
+      }
+    }
+  }
+}

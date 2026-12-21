@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.futureos.cua">
 
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:label="FutureOS CUA Service"
         android:theme="@android:style/Theme.Material.Light">

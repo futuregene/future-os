@@ -636,7 +636,23 @@ impl Backend for AndroidBackend {
                         );
                     }
                     self.ax_elements = targets;
-                    return Ok(parsed.tree);
+                    let mut tree = parsed.tree;
+                    // The service's ActivityManager only reliably reports its
+                    // own process on recent Android releases; resolve the
+                    // foreground package's pid with the shell helper when the
+                    // service returned 0 so tree metadata matches frontmost().
+                    let package = tree
+                        .app
+                        .get("app")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let pid = tree.app.get("pid").and_then(Value::as_i64).unwrap_or(0);
+                    if pid <= 0 && !package.is_empty() {
+                        let resolved = self.pid_for_package(&package);
+                        tree.app["pid"] = json!(resolved);
+                    }
+                    return Ok(tree);
                 }
                 Err(_) => self.service_reachable = None,
             }

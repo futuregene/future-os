@@ -147,6 +147,12 @@ WHITELIST = {
     "benchmark/autoreview/README.md",
     "benchmark/autoreview/baselines/2026-11-20-prompt-v6/report.md",
     "benchmark/fusion/PROTOCOL.md",
+    # Computer Use benchmark guide and Android companion-service guide sit
+    # beside the reproducible runner and prototype they describe.
+    "benchmark/computer-use/README.md",
+    "computer-use-helper/android-service/README.md",
+    # Agent-run Android P3 record kept alongside the CUA helper sources.
+    ".future/cua-p3-android/report.md",
     # UI harness guide: it sits beside the case library it documents, so a
     # reader editing a case has the schema and the fidelity boundary at hand.
     "harness/README.md",

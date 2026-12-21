@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
@@ -28,15 +29,15 @@ import kotlin.concurrent.thread
 /**
  * Minimal FutureOS Computer Use accessibility companion service.
  *
- * Listens on 127.0.0.1:17331 (override with the `port` intent extra or
- * `CuaAccessibilityService.PORT` before starting the app) and speaks the
- * line-delimited JSON protocol documented in README.md.
+ * Listens on 127.0.0.1:17331 and speaks the line-delimited JSON protocol
+ * documented in README.md.
  */
 class CuaAccessibilityService : AccessibilityService() {
 
     companion object {
         const val DEFAULT_PORT = 17331
         const val PROTOCOL_VERSION = 1
+        private const val TAG = "FutureCua"
         private const val MAX_EVENTS = 64
         private const val MAIN_THREAD_TIMEOUT_MS = 1200L
         private const val DEFAULT_MAX_ELEMENTS = 400
@@ -70,11 +71,12 @@ class CuaAccessibilityService : AccessibilityService() {
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             notificationTimeout = 100
         }
-        port = intent?.getIntExtra("port", DEFAULT_PORT) ?: DEFAULT_PORT
+        Log.i(TAG, "onServiceConnected, starting server on port $port")
         startServer()
     }
 
     override fun onDestroy() {
+        Log.i(TAG, "onDestroy, stopping server")
         running = false
         runCatching { serverSocket?.close() }
         serverSocket = null
@@ -116,6 +118,7 @@ class CuaAccessibilityService : AccessibilityService() {
             try {
                 socket = ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"))
                 serverSocket = socket
+                Log.i(TAG, "server listening on 127.0.0.1:$port")
                 while (running) {
                     val client = try {
                         socket.accept()
@@ -127,7 +130,8 @@ class CuaAccessibilityService : AccessibilityService() {
                         handleClient(client)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w(TAG, "server error", error)
                 // Port in use or service shutting down; the helper keeps its
                 // shell fallback path when the service is unreachable.
             } finally {
@@ -137,18 +141,22 @@ class CuaAccessibilityService : AccessibilityService() {
     }
 
     private fun handleClient(client: Socket) {
-        client.use { socket ->
-            socket.soTimeout = 5000
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-            val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
-            while (running) {
-                val line = reader.readLine() ?: break
-                if (line.isBlank()) continue
-                val response = handleLine(line)
-                writer.write(response.toString())
-                writer.write("\n")
-                writer.flush()
+        try {
+            client.use { socket ->
+                socket.soTimeout = 5000
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+                while (running) {
+                    val line = reader.readLine() ?: break
+                    if (line.isBlank()) continue
+                    val response = handleLine(line)
+                    writer.write(response.toString())
+                    writer.write("\n")
+                    writer.flush()
+                }
             }
+        } catch (error: Exception) {
+            Log.w(TAG, "client error", error)
         }
     }
 

@@ -187,6 +187,11 @@ do {
     cuaAssert(idleTracker.shouldStop(generation: g2, now: 102.5, activeRequests: 0), "new timer stops after interval")
     let g3 = idleTracker.invalidate()
     cuaAssert(g3 == 3 && !idleTracker.shouldStop(generation: g2, now: 105.0, activeRequests: 0), "invalidate cancels pending timer")
+    let oldStream = NSObject()
+    let currentStream = NSObject()
+    cuaAssert(isCurrentStream(Optional(oldStream), stopped: oldStream), "matching stream stop is current")
+    cuaAssert(!isCurrentStream(Optional(currentStream), stopped: oldStream), "late stop from an older stream is not current")
+    cuaAssert(!isCurrentStream(nil, stopped: oldStream), "stop after the stream was already cleared is not current")
     if #available(macOS 14.0, *) {
         cuaAssert(FullScreenStreamCapture.defaultIdleInterval == 1.5 && FullScreenStreamCapture.defaultIdleInterval >= 1.0 && FullScreenStreamCapture.defaultIdleInterval <= 2.0, "idle stop bounded 1–2 s")
     }
@@ -265,7 +270,60 @@ do {
     let fallbackReply = screenshotPayload(image: Data([1]), width: 64, height: 48, frame: base, zoom: false, captureMode: "screenshot_manager", streamInfo: ["streamFallback": true])
     cuaAssert(fallbackReply["captureMode"] as? String == "screenshot_manager" && fallbackReply["streamFallback"] as? Bool == true, "fallback payload reports captureMode and streamFallback")
 
-    print("SELFTEST PASS: zoom base, consecutive zooms, click mapping, window-scoped zoom, response fields, multibyte JSON, stream latest-frame buffer, freshness barrier, idle stop, pixel-buffer conversion")
+    // P2 protocol: frameId/treeRevision guards, receipts without replay, persist/path.
+    installScreenshotBase(image: baseImg, frame: base, app: nil, windowId: nil, windowTitle: nil)
+    let baseFrameId = protocolBaseFrameId!
+    let zoomWithGuard = handleRequest(["command": "zoom", "x": 0, "y": 0, "w": 160, "h": 90, "maxWidth": 640, "persist": false, "expectedFrameId": Int(baseFrameId)])
+    cuaAssert(zoomWithGuard["ok"] as? Bool == true, "guarded zoom on base frame failed: \(zoomWithGuard)")
+    cuaAssert(zoomWithGuard["path"] == nil, "persist:false must not write a screenshot path")
+    let zoomedFrameId = protocolCurrentFrameId!
+    cuaAssert(zoomedFrameId > baseFrameId, "zoom assigns a new current frameId")
+    cuaAssert((zoomWithGuard["frameId"] as? Int) == Int(zoomedFrameId), "zoom payload carries frameId")
+    let staleZoom = handleRequest(["command": "zoom", "x": 0, "y": 0, "w": 160, "h": 90, "maxWidth": 640, "persist": false, "expectedFrameId": Int(zoomedFrameId)])
+    cuaAssert(staleZoom["ok"] as? Bool == false && staleZoom["code"] as? String == "stale_target", "zoom guard must compare against the un-zoomed base frame: \(staleZoom)")
+    let guardedWait = handleRequest(["command": "wait", "ms": 1, "expectedFrameId": Int(zoomedFrameId)])
+    cuaAssert(guardedWait["ok"] as? Bool == true, "matching expectedFrameId accepted: \(guardedWait)")
+    let staleWait = handleRequest(["command": "wait", "ms": 1, "expectedFrameId": Int(zoomedFrameId + 1)])
+    cuaAssert(staleWait["ok"] as? Bool == false && staleWait["code"] as? String == "stale_target", "stale expectedFrameId rejected: \(staleWait)")
+    protocolTreeRevisions["default"] = 420
+    let guardedTreeWait = handleRequest(["command": "wait", "ms": 1, "expectedTreeRevision": 420])
+    cuaAssert(guardedTreeWait["ok"] as? Bool == true, "matching expectedTreeRevision accepted: \(guardedTreeWait)")
+    let staleTreeWait = handleRequest(["command": "wait", "ms": 1, "expectedTreeRevision": 419])
+    cuaAssert(staleTreeWait["ok"] as? Bool == false && staleTreeWait["code"] as? String == "stale_target", "stale expectedTreeRevision rejected: \(staleTreeWait)")
+    let scopedTreeWait = handleRequest(["command": "wait", "ms": 1, "app": "Demo", "expectedTreeRevision": 420])
+    cuaAssert(scopedTreeWait["ok"] as? Bool == false && scopedTreeWait["code"] as? String == "stale_target", "tree guards are per target: \(scopedTreeWait)")
+    protocolTreeRevisions["a:Demo"] = 777
+    let batchTreeWait = handleRequest(["command": "batch", "actions": [["command": "wait", "ms": 1, "app": "Demo"]], "expectedTreeRevision": 777])
+    cuaAssert(batchTreeWait["ok"] as? Bool == true, "batch guard resolves a shared explicit item target: \(batchTreeWait)")
+
+    let firstReceipt = handleRequest(["command": "wait", "ms": 25, "requestId": "req-swift-1"])
+    cuaAssert(firstReceipt["ok"] as? Bool == true && firstReceipt["requestId"] as? String == "req-swift-1", "requestId echoed: \(firstReceipt)")
+    let replayReceipt = handleRequest(["command": "wait", "ms": 500, "requestId": "req-swift-1"])
+    cuaAssert((replayReceipt["waitedMs"] as? Int) == 25, "duplicate requestId returns cached receipt without replay: \(replayReceipt)")
+    let lookedUpReceipt = handleRequest(["command": "receipt", "requestId": "req-swift-1"])
+    cuaAssert((lookedUpReceipt["waitedMs"] as? Int) == 25 && lookedUpReceipt["requestId"] as? String == "req-swift-1", "receipt lookup returns cached outcome: \(lookedUpReceipt)")
+    let missingReceipt = handleRequest(["command": "receipt", "requestId": "req-swift-missing"])
+    cuaAssert(missingReceipt["ok"] as? Bool == false && missingReceipt["code"] as? String == "not_found" && missingReceipt["requestId"] as? String == "req-swift-missing", "missing receipt reports not_found with id: \(missingReceipt)")
+    let erroredReceipt = handleRequest(["command": "wait", "ms": 1, "expectedFrameId": 999_999, "requestId": "req-swift-error"])
+    cuaAssert(erroredReceipt["ok"] as? Bool == false && erroredReceipt["code"] as? String == "stale_target" && erroredReceipt["requestId"] as? String == "req-swift-error", "error receipt cached under requestId: \(erroredReceipt)")
+    let erroredLookup = handleRequest(["command": "receipt", "requestId": "req-swift-error"])
+    cuaAssert(erroredLookup["code"] as? String == "stale_target" && erroredLookup["requestId"] as? String == "req-swift-error", "error receipt lookup returns cached error: \(erroredLookup)")
+
+    let persistDir = (NSTemporaryDirectory() as NSString).appendingPathComponent("cua-selftest-home-\(UUID().uuidString)")
+    setenv("FUTURE_HOME", persistDir, 1)
+    let defaultPersist = handleRequest(["command": "zoom", "x": 0, "y": 0, "w": 40, "h": 30, "maxWidth": 320])
+    cuaAssert(defaultPersist["ok"] as? Bool == true, "default-persist zoom failed: \(defaultPersist)")
+    if let path = defaultPersist["path"] as? String {
+        cuaAssert(path.hasPrefix(persistDir + "/cua-screenshots/") && FileManager.default.fileExists(atPath: path), "saved screenshot path under FUTURE_HOME: \(path)")
+        cuaAssert((defaultPersist["text"] as? String ?? "").contains("Saved image: \(path)"), "screenshot text mentions saved path")
+    } else {
+        cuaAssert(false, "default screenshot should persist and return path: \(defaultPersist)")
+    }
+    let optedOut = handleRequest(["command": "zoom", "x": 0, "y": 0, "w": 40, "h": 30, "maxWidth": 320, "persist": false])
+    cuaAssert(optedOut["ok"] as? Bool == true && optedOut["path"] == nil, "persist:false omits path: \(optedOut)")
+    try? FileManager.default.removeItem(atPath: persistDir)
+
+    print("SELFTEST PASS: zoom base, consecutive zooms, click mapping, window-scoped zoom, response fields, multibyte JSON, stream latest-frame buffer, freshness barrier, idle stop, pixel-buffer conversion, P2 frame/tree guards, receipts, persist/path")
 } catch {
     FileHandle.standardError.write(Data("SELFTEST ERROR: \(error)\n".utf8))
     exit(1)
