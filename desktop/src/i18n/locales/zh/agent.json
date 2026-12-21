@@ -72,7 +72,34 @@
     "responseInterrupted": "回复在完成前被中断。",
     "responseIncomplete": "本次回复未完成",
     "responseStopped": "你已停止本次回复",
-    "workspaceAccessError": "工作区目录无法访问（{{message}}）。请检查其路径和权限后重试。"
+    "workspaceAccessError": "工作区目录无法访问（{{message}}）。请检查其路径和权限后重试。",
+    "execution": {
+      "ready": "就绪",
+      "offline": "离线",
+      "offlineDetail": "连接 Agent 后才能发送消息。",
+      "offlineCached": "离线 — 正在显示缓存内容",
+      "offlineCachedDetail": "缓存内容仍可阅读；发送需等待连接恢复。",
+      "connecting": "连接中…",
+      "connectingCached": "连接中 — 缓存内容可能不是最新",
+      "connectingDetail": "正在显示连接恢复前已加载的内容。",
+      "preview": "正在接收回复预览 — 尚未追平",
+      "previewDetail": "新输出仍在到达；预览不代表最终状态。",
+      "loading": "正在加载对话…",
+      "error": "对话加载失败",
+      "stopping": "正在停止…",
+      "stoppingDetail": "正在等待 Agent 确认运行已停止。",
+      "stopFailed": "未能确认停止请求",
+      "stopFailedDetail": "运行可能仍在继续，请重试停止。",
+      "partial_one": "部分完成 · {{count}} 个步骤失败",
+      "partial_other": "部分完成 · {{count}} 个步骤失败",
+      "partialDetail": "失败步骤已保留可供查看；仅对可确认未成功的范围提供重试。",
+      "failed": "运行失败",
+      "failedDetail": "失败信息保持可见，请查看后再重试。",
+      "stopped": "运行已停止",
+      "stoppedDetail": "已保留部分回复。",
+      "disabledLoading": "请等待对话加载完成。",
+      "disabledOffline": "连接恢复后才能发送。"
+    }
   },
   "usage": {
     "title": "Token 用量与金额",
@@ -239,8 +266,8 @@
       "remove": "从队列中删除",
       "retry": "重试",
       "release": "现在发送这一条",
-    "choiceChange": "更改这条消息里的选择：{{title}} · {{label}}",
-    "choiceClear": "不作选择（保留消息文字）",
+      "choiceChange": "更改这条消息里的选择：{{title}} · {{label}}",
+      "choiceClear": "不作选择（保留消息文字）",
       "actionFailed": "这条等待中的消息没能处理：{{message}}",
       "full": "发送队列已满，请先发送或删除一些消息。",
       "notice": {
@@ -391,7 +418,8 @@
     "ruleSaveWorkspace": "在本工作区自动允许匹配此路径的操作（写入 .future/approval_rule.json，可编辑）",
     "ruleConfirm": "保存并允许",
     "ruleCancel": "取消",
-    "rulePatternRequired": "规则路径不能为空。"
+    "rulePatternRequired": "规则路径不能为空。",
+    "offlineHint": "离线 — 重连后核对并确认此审批。"
   },
   "message": {
     "retry": "重试",

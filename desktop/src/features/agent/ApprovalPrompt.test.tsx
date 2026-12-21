@@ -65,3 +65,46 @@ it("escape closes a focused rule editor before a second Escape rejects", async (
     container.remove();
   }
 });
+
+it("offline keeps the request visible, disables both decisions and ignores the keyboard until reconnecting", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const onDecision = vi.fn(async () => {});
+  const request = {
+    id: "a1",
+    threadId: "t1",
+    kind: "shell_command",
+    status: "pending",
+    title: "Run a command",
+    actionPayload: JSON.stringify({ category: "shell_command", command: "rm -rf build", tool: "shell" }),
+    requestedAction: "shell_command",
+    createdAt: 0,
+    updatedAt: 0,
+    reviewer: "",
+    decisionScope: "",
+    decisionSource: "",
+    saveSuggestion: "",
+  } as unknown as StoredApprovalRequest;
+  try {
+    await act(async () => root.render(<ApprovalPrompt approval={request} offline onDecision={onDecision} />));
+    expect(container.textContent).toContain("Approve shell command");
+    expect(container.querySelector("pre")?.textContent).toContain("rm -rf build");
+    expect(container.textContent).toContain("Offline — reconnect to confirm this approval");
+    expect(button(container, "Allow once").disabled).toBe(true);
+    expect(button(container, "Deny").disabled).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(onDecision).not.toHaveBeenCalled();
+    await act(async () => root.render(<ApprovalPrompt approval={request} offline={false} onDecision={onDecision} />));
+    expect(button(container, "Allow once").disabled).toBe(false);
+    await act(async () => button(container, "Allow once").click());
+    expect(onDecision).toHaveBeenCalledWith(expect.objectContaining({ id: "a1" }), "approved");
+  }
+  finally {
+    act(() => root.unmount());
+    container.remove();
+  }
+});

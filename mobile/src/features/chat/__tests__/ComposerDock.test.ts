@@ -1572,3 +1572,104 @@ test("the send-choice sheet can be dismissed without sending", async () => {
     unmount();
   }
 });
+
+test("D6: a connecting link disables sending even when the desktop is known online", () => {
+  const send = jest.fn(async () => true);
+  const { tree, pressable, unmount } = mountDock({
+    message: "hello",
+    send,
+    remote: {
+      draft: false, selectedSessionId: "s1", desktopOnline: true,
+      connectionPresentation: { level: "connecting" }, models: [], modelId: "model",
+      streaming: false, busy: false, abort: jest.fn(), capabilities: new Set(),
+    },
+  });
+  try {
+    expect(pressable("chat.send")!.props.disabled).toBe(true);
+    expect(tree.root.findAll(node => node.props.testID === "composer-execution-status").length).toBeGreaterThan(0);
+    expect(tree.root.findAll(node => node.props.testID === "composer-offline-cache").length).toBe(0);
+    act(() => tree.root.findByType(TextInput).props.onSubmitEditing());
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+  }
+});
+
+test("D6: offline cached content stays readable, names its freshness and gives a send-disabled reason", () => {
+  const send = jest.fn(async () => true);
+  const { tree, pressable, unmount } = mountDock({
+    message: "hello",
+    send,
+    remote: {
+      draft: false, selectedSessionId: "s1", desktopOnline: false,
+      connectionPresentation: { level: "disconnected" }, models: [], modelId: "model",
+      streaming: false, busy: false, abort: jest.fn(), capabilities: new Set(),
+      timeline: { items: [{ id: "u1", kind: "message", role: "user", text: "Question" }] },
+    },
+  });
+  try {
+    expect(pressable("chat.send")!.props.disabled).toBe(true);
+    expect(tree.root.findAll(node => node.props.testID === "composer-offline-cache").length).toBeGreaterThan(0);
+    expect(tree.root.findAll(node => node.props.testID === "composer-disabled-reason").length).toBeGreaterThan(0);
+    act(() => tree.root.findByType(TextInput).props.onSubmitEditing());
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+  }
+});
+
+test("D6: an unconfirmed delivery offers a status check and does not look like a confirmed send", () => {
+  const onCheckDelivery = jest.fn();
+  const send = jest.fn(async () => true);
+  const { tree, pressable, unmount } = mountDock({
+    message: "hello",
+    send,
+    delivery: { status: "unknown", commandId: "cmd-1" },
+    onCheckDelivery,
+    remote: {
+      draft: false, selectedSessionId: "s1", desktopOnline: true,
+      connectionPresentation: { level: "connected" }, models: [], modelId: "model",
+      streaming: false, busy: false, abort: jest.fn(), capabilities: new Set(),
+    },
+  });
+  try {
+    expect(tree.root.findAll(node => node.props.testID === "composer-delivery-unknown").length).toBeGreaterThan(0);
+    const check = pressable("chat.checkDelivery");
+    expect(check).toBeDefined();
+    act(() => check!.props.onPress());
+    expect(onCheckDelivery).toHaveBeenCalledTimes(1);
+    expect(pressable("chat.send")!.props.disabled).toBe(true);
+  } finally {
+    unmount();
+  }
+});
+
+test("D6: the approval card receives the offline state and partial failures are counted", () => {
+  const decideApproval = jest.fn();
+  const pendingApproval = {
+    id: "a1", kind: "approval",
+    payload: { approval_request_id: "a1", kind: "file_write", action: { tool: "write", category: "file_write", paths: ["/a"] } },
+  };
+  const { tree, unmount } = mountDock({
+    pendingApprovals: [pendingApproval],
+    decideApproval,
+    remote: {
+      draft: false, selectedSessionId: "s1", desktopOnline: false,
+      connectionPresentation: { level: "disconnected" }, models: [], modelId: "model",
+      streaming: false, busy: false, abort: jest.fn(), capabilities: new Set(),
+      timeline: { items: [
+        { id: "u1", kind: "message", role: "user", text: "Question" },
+        { id: "a1", kind: "message", role: "assistant", text: "Partial result", segments: [
+          { kind: "tool", id: "s1", tool: { name: "shell", complete: true, status: "failed" } },
+        ] },
+      ] },
+    },
+  });
+  try {
+    const card = (PendingApprovalCard as unknown as jest.Mock).mock.calls.at(-1)?.[0];
+    expect(card?.offline).toBe(true);
+    expect(tree.root.findAll(node => node.props.testID === "composer-partial-summary").length).toBeGreaterThan(0);
+  } finally {
+    unmount();
+  }
+});
