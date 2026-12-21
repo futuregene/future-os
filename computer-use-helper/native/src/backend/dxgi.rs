@@ -1187,10 +1187,12 @@ mod tests {
             change.changed_bounds_within(400, 400, rect(150, 150, 350, 350)),
             Some(rect(150, 150, 200, 200))
         );
-        // Overlap spans both the moved block bounds and dirty rect.
+        // Overlap spans both the moved block bounds and dirty rect. The move
+        // covers its source (10,10)-(40,40) and destination (30,30)-(60,60),
+        // so the union starts at (10,10), not the target's (0,0) origin.
         assert_eq!(
             change.changed_bounds_within(400, 400, rect(0, 0, 250, 250)),
-            Some(rect(0, 0, 200, 200))
+            Some(rect(10, 10, 200, 200))
         );
         // Disjoint target: no changed region inside it.
         assert_eq!(

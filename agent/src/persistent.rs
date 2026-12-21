@@ -1152,7 +1152,15 @@ mod tests {
             PersistentLimits::default(),
         );
         task.current_run_id = Some("r".into());
-        task.verification = Some("printf '失败失败失败' >&2; exit 3".into());
+        // Emit UTF-8 bytes from a file so the command works under both sh and
+        // cmd.exe (single quotes and `;` are not cmd syntax, and printf from
+        // Git for Windows would exit 0 instead of failing the check).
+        std::fs::write(workspace.join("verification.txt"), "失败失败失败").unwrap();
+        task.verification = Some(if cfg!(windows) {
+            "type verification.txt 1>&2 & exit /b 3".into()
+        } else {
+            "cat verification.txt >&2; exit 3".into()
+        });
         write_record(
             &manager,
             "s",
