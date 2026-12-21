@@ -1,0 +1,5 @@
+# Measurement scratch, build logs and raw JSON (kept out of git; the report carries the numbers).
+tmp/
+results/
+*.log
+__pycache__/
