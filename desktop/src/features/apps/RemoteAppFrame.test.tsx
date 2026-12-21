@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { Root } from "react-dom/client";
+import type { AppSummary } from "./appsClient";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -177,6 +178,131 @@ describe("remote app frame history seam", () => {
 
     expect(adapter.rollback).toHaveBeenCalledWith(APP.id, commits[1]!.sha, true);
     expect(openRemoteApp).toHaveBeenCalledTimes(2);
+  });
+});
+
+function encodeBody(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (const byte of bytes)
+    binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+describe("remote lite app frame", () => {
+  const inlineLite: AppSummary = {
+    ...APP,
+    id: "quick-reference",
+    title: "Quick reference",
+    hasBackend: false,
+    lite: {
+      title: "Around here",
+      components: [
+        { type: "metric", label: "Tokens", value: 1200, unit: "today" },
+        { type: "text", title: "Cheat sheet", text: "First step" },
+      ],
+    },
+  };
+
+  it("renders a static remote lite app natively without opening a bundle or iframe", async () => {
+    act(() => root.render(
+      <RemoteAppFrame
+        active
+        app={inlineLite}
+        desktopId="desktop_studio"
+        fullscreen={false}
+        onBack={vi.fn()}
+        onFullscreenChange={vi.fn()}
+      />,
+    ));
+    await flush();
+
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.textContent).toContain("Around here");
+    expect(container.textContent).toContain("1200");
+    expect(container.textContent).toContain("First step");
+    expect(openRemoteApp).not.toHaveBeenCalled();
+    expect(renewRemoteAppToken).not.toHaveBeenCalled();
+    expect(requestRemoteAppHttp).not.toHaveBeenCalled();
+  });
+
+  it("reads remote lite sources through the host session and renders the selected path", async () => {
+    renewRemoteAppToken.mockReset().mockResolvedValue("tok-1");
+    requestRemoteAppHttp.mockReset().mockResolvedValue({
+      status: 200,
+      headers: {},
+      body: encodeBody(JSON.stringify({ summary: { today: 42 } })),
+    });
+    const sourced: AppSummary = {
+      ...APP,
+      id: "quick-reference",
+      title: "Quick reference",
+      lite: {
+        components: [
+          { type: "metric", label: "Today", source: { api: "/api/stats", path: "summary.today" } },
+        ],
+      },
+    };
+    act(() => root.render(
+      <RemoteAppFrame
+        active
+        app={sourced}
+        desktopId="desktop_studio"
+        fullscreen={false}
+        onBack={vi.fn()}
+        onFullscreenChange={vi.fn()}
+      />,
+    ));
+    await flush();
+    await flush();
+
+    expect(renewRemoteAppToken).toHaveBeenCalledWith("desktop_studio", "quick-reference");
+    expect(requestRemoteAppHttp).toHaveBeenCalledWith(
+      "desktop_studio",
+      "quick-reference",
+      "tok-1",
+      { method: "GET", path: "/api/stats" },
+    );
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector("[data-testid='lite-component-metric']")!.textContent).toContain("42");
+  });
+
+  it("shows empty and per-source error states without falling back to an iframe", async () => {
+    renewRemoteAppToken.mockReset().mockResolvedValue("tok-1");
+    requestRemoteAppHttp.mockReset().mockImplementation(async (_desktopId: string, _appId: string, _token: string, request: { path: string }) => {
+      if (request.path === "/api/empty")
+        return { status: 200, headers: {}, body: encodeBody(JSON.stringify({ summary: {} })) };
+      return { status: 500, headers: {}, body: encodeBody(JSON.stringify({ error: "backend down" })) };
+    });
+    const sourced: AppSummary = {
+      ...APP,
+      id: "quick-reference",
+      title: "Quick reference",
+      lite: {
+        components: [
+          { type: "metric", label: "Empty", source: { api: "/api/empty", path: "summary.today" } },
+          { type: "text", title: "Failed", source: { api: "/api/fail" } },
+        ],
+      },
+    };
+    act(() => root.render(
+      <RemoteAppFrame
+        active
+        app={sourced}
+        desktopId="desktop_studio"
+        fullscreen={false}
+        onBack={vi.fn()}
+        onFullscreenChange={vi.fn()}
+      />,
+    ));
+    await flush();
+    await flush();
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("No data yet");
+    expect(text).toContain("Could not read data: backend down");
+    expect(container.querySelector("iframe")).toBeNull();
   });
 });
 

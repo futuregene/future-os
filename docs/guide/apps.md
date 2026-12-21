@@ -598,7 +598,8 @@ backend session, extracts only the listed fields, and caches the result:
   neither occupies nor evicts one of the three iframe slots, and opening it in
   the list or from the shell palette never mints an `apps_open` session unless
   it has a backend `source` to read. A draft lite app shows the same Building
-  state as any draft.
+  state as any draft. Lite apps on a paired desktop open the same way in the
+  remote view (see Remote access).
 - Opening fills the main column with the app and a thin toolbar (Modify,
   close, title, reload, fullscreen, open in browser). The app page fills that
   column edge to edge. The list keeps its query and scroll position behind it.
@@ -766,7 +767,14 @@ state and **Create app** card as local — creating starts a new conversation on
 that host with the create-app prompt. A remote list uses the local card layout
 and actions: drag to reorder, pin/unpin, rename/describe and delete (gated by
 `apps_edit_v1` / `apps_manage_v1`). Opening a remote app renders the bundle in
-a sandboxed iframe that relays bridge requests through `app_http`.
+a sandboxed iframe that relays bridge requests through `app_http`. A remote
+**lite** app keeps its `lite` declaration in `listRemoteApps` and is painted
+natively with `LiteAppFrame` instead of an iframe: static lite apps call no
+host open/token command at all (the host runtime is not started), while a lite
+app with `source` routes mints an app session through `renew_app_token`
+(falling back to `open_app` on older hosts) and reads each distinct route
+through `app_http`, with loading, empty, invalid-data and per-source error
+states.
 
 On the **mobile**, the conversation list's **More** menu (`⋯`) has an **Apps**
 destination, shown when at least one paired desktop advertises `apps_v1` —
@@ -868,7 +876,11 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   `LiteAppFrame.test.tsx` (all component types, theme tokens, grid, loading,
   empty/invalid/error, refresh, auto-refresh, draft), and AppsView coverage
   that lite apps open natively without `apps_open`/iframe and never take a
-  kept-alive slot.
+  kept-alive slot. Remote lite coverage adds `remotePeerClient.test.ts` for
+  keeping `lite` in `listRemoteApps`, `remoteLiteData.test.ts` (session mint,
+  `app_http` decoding, token fallback, per-route errors), and remote lite cases
+  in `RemoteAppFrame.test.tsx` and `AppsView.test.tsx` (static and sourced
+  remote lite apps render natively with no iframe).
 - Settings: `host/src/apps/setup.rs` and `defaults/mod.rs` cover installing
   the skill and starter apps on enable, refreshing outdated starter apps when
   their bundled version is newer while keeping edits at the current version

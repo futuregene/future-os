@@ -454,7 +454,8 @@ iframe、不开页面会话、也不进入常驻帧。宿主用应用正常的�
   `lg` 起 3 列），显示加载、空数据、数据形状不对和单个数据源错误等状态，支持手动
   刷新、仅在激活时自动刷新、返回和全屏。lite 应用不进入 kept-alive iframe 池，既不
   占用也不淘汰三个 iframe 槽位；从列表或命令面板打开时，没有后端 `source` 就不签发
-  `apps_open` 会话。草稿状态的 lite 应用同样显示「制作中」。
+  `apps_open` 会话。草稿状态的 lite 应用同样显示「制作中」。配对桌面上的 lite 应用在
+  远程视图里也以相同方式原生渲染（见「远程使用」）。
 - 打开后主区域整块换成应用，顶部一条细工具栏（修改、关闭、标题、重载、全屏、在
   浏览器中打开）。应用页面铺满这一整列。列表在背后保留查询与滚动位置。
 - **状态保留。** 打开过的应用页面不会被卸载：返回列表、切到别的应用、或暂时切到别的
@@ -577,6 +578,10 @@ iframe、不开页面会话、也不进入常驻帧。宿主用应用正常的�
 「创建应用」卡片，点击会在该远程桌面打开新对话并填入创建应用的提示。远程列表与本机共用卡片样式和操作：
 拖拽排序、置顶/取消置顶、修改名称和描述、删除（按 `apps_edit_v1` / `apps_manage_v1` 能力显示）。
 打开远程应用时，以 sandbox iframe 渲染这个包，并把桥请求经 `app_http` 转发。
+远程 **lite** 应用在 `listRemoteApps` 映射里保留 `lite` 声明，改用 `LiteAppFrame` 原生渲染而不是
+iframe：静态 lite 应用完全不调用宿主的 open/token 命令（不启动宿主运行时）；带 `source` 路由的
+lite 应用通过 `renew_app_token` 签发应用会话（旧宿主回退到 `open_app`），再经 `app_http` 读取每个
+不同的路由，并显示加载、空数据、数据形状不对和单个数据源错误状态。
 
 **手机端**：会话列表右上角的「更多」（`⋯`）菜单里有「应用」入口；只要至少一个已配对桌面声明了
 `apps_v1`（即使其应用列表为空）就显示。进入后会探测每个声明了 `apps_v1` 的已配对桌面，设备下拉菜单
@@ -651,6 +656,10 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
   `liteData.test.ts`（source 收集、会话/路径解析、请求与错误隔离）、
   `LiteAppFrame.test.tsx`（全部组件、主题 token、网格、加载/空/非法/错误、刷新、
   自动刷新、草稿）和 AppsView 覆盖（lite 不走 `apps_open`/iframe，也不占 kept-alive 槽位）。
+  远程 lite 覆盖新增 `remotePeerClient.test.ts` 的 `listRemoteApps` 保留 `lite` 映射、
+  `remoteLiteData.test.ts`（会话签发、`app_http` 解码、token 回退、逐路由错误），以及
+  `RemoteAppFrame.test.tsx` / `AppsView.test.tsx` 的远程 lite 用例（静态与 source 远程 lite
+  都原生渲染、不创建 iframe）。
 - 设置：`host/src/apps/setup.rs` 与 `defaults/mod.rs` 覆盖开启时装技能与默认应用、
   不覆盖已有目录、关闭时卸载技能但保留应用。
 - 卡片摘要：`host/src/apps/widget.rs` 覆盖声明字段提取、值截断、时间戳解析、TTL
