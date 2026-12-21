@@ -407,7 +407,9 @@
           "segmented_content_v1",
           "reasoning_fetch_v1",
           "git_graph_v1",
-          "apps_v1"
+          "apps_v1",
+          "apps_edit_v1",
+          "apps_manage_v1"
         ],
         "presence": {
           "online": true,

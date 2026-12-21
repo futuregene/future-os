@@ -389,9 +389,12 @@ mod tests {
         let (status, home, _home_directory) = run_lost_terminal_fixture(FIXTURE_TERMINAL_LOST);
         // Nothing panicked, so the process finished the launch it was in.
         assert_eq!(status.code(), Some(0), "{status:?}");
+        // `crash.log` is pre-opened at startup so an allocation failure can
+        // record a line without allocating; its existence alone is not a crash.
+        let crash = std::fs::read_to_string(home.join("app/logs/crash.log")).unwrap_or_default();
         assert!(
-            !home.join("app/logs/crash.log").exists(),
-            "a failed terminal write must not be recorded as a panic"
+            crash.trim().is_empty(),
+            "a failed terminal write must not be recorded as a panic: {crash}"
         );
         // The diagnostics it could not show still reached the file: this is
         // what makes dropping the terminal write safe rather than lossy.

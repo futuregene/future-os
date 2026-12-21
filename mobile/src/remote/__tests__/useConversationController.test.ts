@@ -946,6 +946,18 @@ describe("command dispatchers", () => {
     expect(h.setApprovalTierState).toHaveBeenCalledWith("manual");
   });
 
+  it("setApprovalTier names the open session so the host updates its live policy", async () => {
+    const request = jest.fn(async () => ({ data: { approvalTier: "off" } }));
+    const h = await mountController({ selected: "s1", request });
+    await act(async () => {
+      await current(h).setApprovalTier("off");
+    });
+    expect(request).toHaveBeenCalledWith(
+      { type: "set_approval_tier", tier: "off", sessionId: "s1" },
+      "list",
+    );
+  });
+
   it("does not apply a previous desktop's approval tier to the new desktop", async () => {
     const response = deferred<{ data: { approvalTier: string } }>();
     const h = await mountController({ request: jest.fn().mockReturnValue(response.promise) });

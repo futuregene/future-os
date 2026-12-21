@@ -650,6 +650,29 @@
       "default": null,
       "x-ts-type": "Record<string, unknown>",
       "description": "Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url)."
+    },
+    "appMeta": {
+      "x-rust-name": "app_meta",
+      "x-rust-type": "serde_json::Value",
+      "default": null,
+      "x-ts-type": "Record<string, unknown>",
+      "description": "Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`)."
+    },
+    "appPinned": {
+      "x-rust-name": "app_pinned",
+      "x-rust-type": "bool",
+      "default": false,
+      "x-ts-type": "boolean",
+      "type": "boolean",
+      "description": "Remote apps: the target pinned group for `set_app_pinned` and `move_app`."
+    },
+    "appIndex": {
+      "x-rust-name": "app_index",
+      "x-rust-type": "u32",
+      "default": 0,
+      "x-ts-type": "number",
+      "type": "integer",
+      "description": "Remote apps: the insertion index inside the target group for `move_app`."
     }
   },
   "$defs": {

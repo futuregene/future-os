@@ -139,12 +139,18 @@ impl<'a> PromptText<'a> {
 /// Requires a resolved Off policy without the model reviewer; a run without
 /// any sandbox policy (dormant legacy sandbox) and the `auto`/model-reviewed
 /// modes still go through the ordinary per-app consent gate.
+pub(super) fn computer_use_full_access_policy(
+    policy: Option<&crate::sandbox::SandboxPolicy>,
+) -> bool {
+    matches!(policy, Some(policy)
+        if !policy.model_reviewer && policy.tier == crate::sandbox::SandboxTier::Off)
+}
+
 fn computer_use_full_access(
     policy: Option<&crate::sandbox::SandboxPolicy>,
     sandbox: &crate::sandbox::ResolvedSandbox,
 ) -> bool {
-    matches!(policy, Some(policy) if !policy.model_reviewer)
-        && sandbox.tier == crate::sandbox::SandboxTier::Off
+    computer_use_full_access_policy(policy) && sandbox.tier == crate::sandbox::SandboxTier::Off
 }
 
 #[cfg(test)]
@@ -1005,7 +1011,7 @@ impl ServerSession {
         self.ensure_checkpoint_loaded()?;
         let (verbose, mut run_loop) = if let Some(snapshot) = accepted_snapshot {
             let mut run_loop = snapshot.run_loop;
-            run_loop.tools = self.apply_computer_use_gate(effective_tools.clone(), &run_loop.tools);
+            run_loop.tools = self.apply_model_tool_gate(effective_tools.clone(), &run_loop.tools);
             self.swap_token_counters_into_loop(&mut run_loop);
             self.wire_auto_compaction(&mut run_loop, run_auto_compaction, &run_model);
             let (system_prompt, _) = self.build_system_prompt(
@@ -1033,7 +1039,7 @@ impl ServerSession {
                 .update_thinking(&self.thinking_level, thinking_budget);
             self.swap_token_counters_into_loop(&mut shared);
             self.wire_auto_compaction(&mut shared, run_auto_compaction, &run_model);
-            shared.tools = self.apply_computer_use_gate(effective_tools, &shared.tools);
+            shared.tools = self.apply_model_tool_gate(effective_tools, &shared.tools);
             let (system_prompt, _) = self.build_system_prompt(
                 &run_cwd,
                 shared.tools.clone(),
@@ -1607,6 +1613,8 @@ impl ServerSession {
             save_callback: Some(save_closure),
             on_checkpoint: (!is_ephemeral).then_some(checkpoint_callback),
             cua_observation: Default::default(),
+            view_image: Default::default(),
+            cua_program: self.cua_program.clone(),
             compaction_journal: (!is_ephemeral).then(|| crate::compaction::CompactionJournal::new(
                 self.session_manager.clone(),self.persistence.clone(),self.session_id.clone(),
                 serde_json::json!({"model":run_model,"thinking":run_thinking_level,"cwd":session_cwd,
@@ -1630,6 +1638,9 @@ impl ServerSession {
         // still applies in every other tier, and permission level `none` still
         // blocks the tool.
         let full_access = computer_use_full_access(run_sandbox_policy.as_ref(), &sandbox);
+        self.computer_use_full_access
+            .store(full_access, std::sync::atomic::Ordering::Relaxed);
+        let full_access_flag = self.computer_use_full_access.clone();
         run_loop.config.before_tool_call = Some(Arc::new(move |tool_name, tool_id, arguments| {
             if fusion_inner {
                 return (!future_fusion::INNER_TOOL_NAMES.contains(&tool_name)).then(|| {
@@ -1639,10 +1650,10 @@ impl ServerSession {
                     }
                 });
             }
-            if tool_name == "computer" {
+            if crate::computer_use::is_tool_name(tool_name) {
                 // Belt-and-suspenders for old callers or replayed tool calls:
-                // the hidden build never exposes `computer`, and even a direct
-                // call must fail before touching the helper or asking consent.
+                // a direct call must fail before touching the helper or asking
+                // consent when the feature is switched off.
                 if !crate::computer_use::settings_enabled() {
                     return Some(crate::types::ToolCallResult {
                         result: "Computer Use is unavailable in this build.".to_string(),
@@ -1654,8 +1665,12 @@ impl ServerSession {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                // Observation and waiting have no side effect on an app.
-                if matches!(action.as_str(), "screenshot" | "zoom" | "wait") {
+                // Observation and waiting on the `computer` tool have no side
+                // effect on an app. `computer_run_code` can mutate at any step,
+                // so it always goes through the app permission/consent gate.
+                if tool_name == crate::computer_use::TOOL_NAME
+                    && matches!(action.as_str(), "screenshot" | "zoom" | "wait")
+                {
                     return None;
                 }
                 if permission_level == "none" {
@@ -1701,7 +1716,12 @@ impl ServerSession {
                 } else {
                     bundle_id.clone()
                 };
-                if !full_access && !computer_use_approved_apps.lock().contains(&consent_key) {
+                // Read live: switching this conversation to fully open while
+                // the run is in flight must lift the card immediately, not
+                // only from the next run.
+                if !full_access_flag.load(std::sync::atomic::Ordering::Relaxed)
+                    && !computer_use_approved_apps.lock().contains(&consent_key)
+                {
                     if let Some(denied) = approval_gate_hook.request_computer_use(
                         &approval_broadcaster,
                         &approval_session_id,
@@ -2030,6 +2050,12 @@ impl ServerSession {
             // cannot be produced by a live test runtime.
             let commit_cancelled_by_runtime = session_persistence.take_cancelled_commit();
             let persistence_task = tokio::task::spawn_blocking(move || {
+                // A runtime-cancelled commit never ran (`cancel_next_commit`): write
+                // nothing here, or this detached task races the deferred `agent_end`
+                // below and leaves the journal with a conflicting terminal boundary.
+                if commit_cancelled_by_runtime {
+                    return anyhow::Ok(());
+                }
                 let _child_work = child_work;
                 if is_ephemeral {
                     return anyhow::Ok(());
@@ -2530,41 +2556,66 @@ impl ServerSession {
     ) -> Vec<crate::types::AgentTool> {
         let cua_enabled = crate::computer_use::settings_enabled() && model_supports_images;
         if self.tools_customized {
+            if let Some(names) = &self.custom_tool_names {
+                return crate::tools::all_tools_for(cua_enabled, model_supports_images)
+                    .into_iter()
+                    .filter(|tool| names.contains(&tool.def.function.name))
+                    .collect();
+            }
             self.agent_loop
                 .try_read()
                 .map(|loop_| {
                     loop_
                         .tools
                         .iter()
-                        .filter(|tool| tool.def.function.name != "computer" || cua_enabled)
+                        .filter(|tool| {
+                            let name = &tool.def.function.name;
+                            (!crate::computer_use::is_tool_name(name) || cua_enabled)
+                                && (!crate::tools::view_image::is_tool_name(name)
+                                    || model_supports_images)
+                        })
                         .cloned()
                         .collect()
                 })
-                .unwrap_or_else(|_| crate::tools::all_tools_with(cua_enabled))
+                .unwrap_or_else(|_| crate::tools::all_tools_for(cua_enabled, model_supports_images))
         } else {
-            crate::tools::coding_tools_with(cua_enabled)
+            crate::tools::coding_tools_for(cua_enabled, model_supports_images)
         }
     }
 
     /// Merge the globally computed default tools into a run snapshot while
-    /// keeping a custom session tool list authoritative (except for stripping
-    /// `computer` whenever the gate is off).
-    fn apply_computer_use_gate(
+    /// keeping a custom session tool list authoritative (except stripping
+    /// model-gated tools when the model does not qualify).
+    fn apply_model_tool_gate(
         &self,
         effective_default: Vec<crate::types::AgentTool>,
         current: &[crate::types::AgentTool],
     ) -> Vec<crate::types::AgentTool> {
         if self.tools_customized {
-            let cua_enabled = crate::computer_use::settings_enabled()
-                && current
-                    .iter()
-                    .any(|tool| tool.def.function.name == "computer")
-                && effective_default
-                    .iter()
-                    .any(|tool| tool.def.function.name == "computer");
+            if self.custom_tool_names.is_some() {
+                return effective_default;
+            }
+            let enabled = |tool: &crate::types::AgentTool| {
+                let name = &tool.def.function.name;
+                if crate::computer_use::is_tool_name(name) {
+                    return crate::computer_use::settings_enabled()
+                        && current
+                            .iter()
+                            .any(|t| crate::computer_use::is_tool_name(&t.def.function.name))
+                        && effective_default
+                            .iter()
+                            .any(|t| crate::computer_use::is_tool_name(&t.def.function.name));
+                }
+                if crate::tools::view_image::is_tool_name(name) {
+                    return effective_default
+                        .iter()
+                        .any(|t| crate::tools::view_image::is_tool_name(&t.def.function.name));
+                }
+                true
+            };
             current
                 .iter()
-                .filter(|tool| tool.def.function.name != "computer" || cua_enabled)
+                .filter(|tool| enabled(tool))
                 .cloned()
                 .collect()
         } else {

@@ -1919,6 +1919,7 @@ mod tests {
         crate::remote_peer::PeerSummary {
             desktop_id: desktop_id.into(),
             pair_id: "pair_1".into(),
+            is_self: false,
             name: Some("work".into()),
             icon: None,
             connected,

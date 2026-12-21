@@ -9,6 +9,7 @@ import type { GitCommitDetail, GitGraphListing } from "../git-history/types";
 import type { RemoteCatalog, RemoteSessionRow, RemoteWorkspaceRow } from "./mergeConversations";
 import { requestNativeRead } from "../../integrations/storage/historyTransfer";
 import { invokeCommand } from "../../integrations/tauri/invoke";
+import { probeMark, probeOn } from "./sendTiming";
 
 /**
  * The client-role command surface: "who am I connected to", as opposed to
@@ -20,6 +21,8 @@ import { invokeCommand } from "../../integrations/tauri/invoke";
 export interface RemotePeer {
   desktopId: string;
   pairId: string;
+  /** This pairing points at the desktop running the client (see `PeerSummary`). */
+  isSelf?: boolean;
   /** The user's local name for this host; never sent anywhere. */
   name: string | null;
   /** A glyph from the fixed picker (`peerIcons.ts`), shown in place of the name. */
@@ -1616,6 +1619,58 @@ export async function listRemoteApps(desktopId: string): Promise<AppsSnapshot> {
   };
 }
 
+/** Write one remote app's display name/description (`apps_edit_v1`). */
+export async function updateRemoteAppMeta(
+  desktopId: string,
+  appId: string,
+  meta: { title: string; description?: string | null },
+): Promise<void> {
+  await requestRemotePeer<unknown>(
+    desktopId,
+    { type: "update_app_meta", appId, appMeta: { title: meta.title, description: meta.description ?? null } },
+    "list",
+  );
+}
+
+/** Pin or unpin one remote app (`apps_manage_v1`). */
+export async function setRemoteAppPinned(
+  desktopId: string,
+  appId: string,
+  pinned: boolean,
+): Promise<void> {
+  await requestRemotePeer<unknown>(
+    desktopId,
+    { type: "set_app_pinned", appId, appPinned: pinned },
+    "list",
+  );
+}
+
+/** Move one remote app inside a pin group (`apps_manage_v1`). */
+export async function moveRemoteApp(
+  desktopId: string,
+  appId: string,
+  pinned: boolean,
+  index: number,
+): Promise<void> {
+  await requestRemotePeer<unknown>(
+    desktopId,
+    { type: "move_app", appId, appPinned: pinned, appIndex: index },
+    "list",
+  );
+}
+
+/** Delete one remote app, its files, workspace and tasks (`apps_manage_v1`). */
+export async function deleteRemoteApp(
+  desktopId: string,
+  appId: string,
+): Promise<void> {
+  await requestRemotePeer<unknown>(
+    desktopId,
+    { type: "delete_app", appId },
+    "list",
+  );
+}
+
 export async function openRemoteApp(
   desktopId: string,
   appId: string,
@@ -1634,6 +1689,22 @@ export async function openRemoteApp(
     token: typeof raw.token === "string" ? raw.token : "",
     html: raw.html,
   };
+}
+
+/** Mint a fresh app session token without transferring the HTML bundle again. */
+export async function renewRemoteAppToken(
+  desktopId: string,
+  appId: string,
+): Promise<string> {
+  const raw = await requestRemotePeer<Record<string, unknown> | null>(
+    desktopId,
+    { type: "renew_app_token", appId },
+    "list",
+  );
+  const token = typeof raw?.token === "string" ? raw.token : "";
+  if (!token)
+    throw new Error("remote app token renewal was empty");
+  return token;
 }
 
 export async function requestRemoteAppHttp(
@@ -1663,13 +1734,25 @@ export async function requestRemoteAppHttp(
   };
 }
 
-export function requestRemotePeer<T = unknown>(
+export async function requestRemotePeer<T = unknown>(
+
   desktopId: string,
   command: Record<string, unknown>,
   lane: string,
   isCurrent?: () => boolean,
 ): Promise<T> {
-  if (["get_session_entries", "get_session_entries_folded", "get_session_exchange_entries", "get_event_content_range", "get_events_since", "get_messages", "get_tool_call_args"].includes(command.type as string))
-    return requestNativeRead<T>("remote_peer_request", { desktopId, command, lane }, isCurrent);
-  return invokeCommand<T>("remote_peer_request", { desktopId, command, lane });
+  // TEMPORARY probe: the round trip each command of a send actually cost, so
+  // "one fewer request" can be turned into milliseconds on a real link.
+  const type = typeof command.type === "string" ? command.type : "unknown";
+  const timed = probeOn() && ["prompt", "get_prompt_receipt", "continue_run", "get_session_entries", "get_state"].includes(type);
+  const started = timed ? performance.now() : 0;
+  try {
+    if (["get_session_entries", "get_session_entries_folded", "get_session_exchange_entries", "get_event_content_range", "get_events_since", "get_messages", "get_tool_call_args"].includes(type))
+      return await requestNativeRead<T>("remote_peer_request", { desktopId, command, lane }, isCurrent);
+    return await invokeCommand<T>("remote_peer_request", { desktopId, command, lane });
+  }
+  finally {
+    if (timed)
+      probeMark(`wire:${type}`, `${Math.round(performance.now() - started)}ms`);
+  }
 }

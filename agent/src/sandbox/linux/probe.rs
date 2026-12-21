@@ -403,10 +403,17 @@ pub fn probe_with_host(
     }
     if !baseline.success {
         let diagnostic = format!("{}\n{}", baseline.stdout, baseline.stderr).to_lowercase();
-        let code = if diagnostic.contains("user namespace")
+        // Ubuntu's default AppArmor restriction on unprivileged user
+        // namespaces (24.04+: `kernel.apparmor_restrict_unprivileged_userns=1`
+        // with no bwrap profile) fails while mapping uids with "bwrap: setting
+        // up uid map: Permission denied". That is the same host restriction as
+        // a disabled user namespace, not an unknown probe failure.
+        let user_namespace_restricted = diagnostic.contains("user namespace")
             || diagnostic.contains("unprivileged_userns")
             || diagnostic.contains("operation not permitted")
-        {
+            || diagnostic.contains("setting up uid map")
+            || (diagnostic.contains("apparmor") && diagnostic.contains("permission denied"));
+        let code = if user_namespace_restricted {
             LinuxSandboxProbeCode::UserNamespaceDisabled
         } else if diagnostic.contains("/proc") || diagnostic.contains("procfs") {
             LinuxSandboxProbeCode::ProcMountRestricted
@@ -1025,6 +1032,38 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor
+    /// (`kernel.apparmor_restrict_unprivileged_userns=1`, no bwrap profile), so
+    /// bwrap fails with "setting up uid map: Permission denied" instead of the
+    /// older namespace messages. It must be reported as a user-namespace
+    /// restriction, not as an opaque probe failure.
+    #[test]
+    fn apparmor_uid_map_denial_is_user_namespace_disabled() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let system = root.path().join("system");
+        executable(&system);
+        let host = FakeHost {
+            now: UNIX_EPOCH,
+            outputs: Mutex::new(VecDeque::from([
+                output(true, "bubblewrap 0.9.0", ""),
+                output(true, &REQUIRED_BWRAP_OPTIONS.join(" "), ""),
+                output(false, "", "bwrap: setting up uid map: Permission denied"),
+            ])),
+            root_owned: true,
+        };
+        let probe = probe_with_host(
+            &host,
+            Some(std::env::join_paths([system]).unwrap()),
+            &workspace,
+            &workspace,
+        );
+        assert!(!probe.available);
+        assert_eq!(probe.code, LinuxSandboxProbeCode::UserNamespaceDisabled);
+        assert_ne!(probe.code, LinuxSandboxProbeCode::ProbeFailed);
     }
 
     /// Candidate discovery fails closed for each unusable PATH shape: no PATH

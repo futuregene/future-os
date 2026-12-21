@@ -163,6 +163,7 @@ beforeEach(async () => {
     lastOpened: null,
     draft: false,
   }];
+  mockRemote.capabilities = new Set<string>(["apps_v1"]);
   act(() => {
     tree = create(createElement(SessionsScreen, { onManageDesktops, onOpenApps }));
   });
@@ -200,9 +201,23 @@ test("the header's More menu opens the apps destination", () => {
   expect(onOpenApps).toHaveBeenCalledTimes(1);
 });
 
-test("the header hides the apps destination when no paired desktop has apps", async () => {
+test("the header keeps the apps destination on an app-capable desktop with no apps", async () => {
   act(() => tree.unmount());
   mockApps = [];
+  act(() => {
+    tree = create(createElement(SessionsScreen, { onManageDesktops, onOpenApps }));
+  });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+  openHeaderMenu();
+  expect(headerMenu().props.actions.map((action: { label: string }) => action.label))
+    .toContain("desktopSettings.apps");
+});
+
+test("the header hides the apps destination when no paired desktop advertises apps", async () => {
+  act(() => tree.unmount());
+  mockApps = [];
+  mockRemote.capabilities = new Set<string>();
   act(() => {
     tree = create(createElement(SessionsScreen, { onManageDesktops, onOpenApps }));
   });

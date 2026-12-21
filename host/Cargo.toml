@@ -31,6 +31,7 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 future-app-settings = { path = "../packages/app-settings" }
 future-app-workspaces = { path = "../packages/app-workspaces" }
 future-config = { path = "../packages/config" }
+future-telemetry = { path = "../packages/telemetry" }
 future-fd = { path = "../packages/fd" }
 future-http = { path = "../packages/http" }
 future-remote-client = { path = "../packages/remote-client" }
@@ -73,6 +74,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_WindowsProgramming",
 ] }

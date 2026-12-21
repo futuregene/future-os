@@ -6,10 +6,11 @@ them behind one entry in the rail (between scheduled tasks and remote) and
 opens an app in the main column; the agent creates and validates them with
 `future app`. There is no build step, no packaging and no registration.
 
-**Apps are off by default.** Turning them on in Settings → Apps is what
-shows the entry and installs the `future-app` skill plus four starter apps
-(System resources, Token usage); turning them off hides the entry, stops the
-service and removes the skill from the agent's skill directory.
+**Apps are on by default.** A fresh install shows the entry and installs the
+`future-app` skill plus four starter apps (System resources, Token usage,
+Minesweeper, Daily toolkit); turning them off in Settings → Apps hides the
+entry, stops the service and removes the skill from the agent's skill
+directory.
 
 The design decision that shapes everything else: **one service hosts every
 app**, on one loopback port, and an app is a path prefix on it. A second
@@ -26,7 +27,14 @@ http://127.0.0.1:<ephemeral>/__apps/*         supervisor control plane
 ## On disk
 
 See [directory layout](directory-layout.md#futureapps--local-apps) for the
-full map. The two files that matter:
+full map. `~/.future/apps/` itself is one FutureOS workspace and one Git
+repository shared by every app: each app is a subdirectory `<id>/`, starter
+apps live beside custom ones, and the root holds `AGENTS.md`, `shared/` for
+common page components and backend helpers, and `.gitignore`. App pages fetch
+shared assets as `_shared/<path>` (mapped to `shared/`), while a backend can
+import `../shared/<file>`.
+
+The two per-app files that matter:
 
 `~/.future/apps/<id>/app.json`
 
@@ -51,6 +59,10 @@ full map. The two files that matter:
 - `icon` is a name from a fixed list (`host/src/apps/` → `appIcons.ts`);
   unknown names fall back to the generic glyph. An unknown icon must never break
   the list.
+- `AGENTS.md` at the apps root tells the agent that every app has its own
+  subdirectory and that a modification request names the target app id, so it
+  edits only that app. `shared/` holds cross-app components and utilities used
+  through `_shared/` or `../shared/`.
 
 `~/.future/apps/apps.json` holds only UI state — pinned ids in pin order and
 each app's last-open time. Which apps exist is always the directory scan, so
@@ -66,8 +78,11 @@ code, and `future app new` scaffolds against the same runtime the desktop uses.
 **Interpreter.** Node ≥ 22.6 (type stripping; 22.6–23.5 needs
 `--experimental-strip-types`, which the supervisor adds) or Bun. The supervisor
 probes `PATH` *and* absolute locations (`/opt/homebrew/bin`, `/usr/local/bin`,
-`~/.bun/bin`, `~/.volta/bin`, `~/.asdf/shims`), because a GUI-launched app gets a
-short `PATH`. `FUTURE_APPS_RUNTIME` overrides the choice. Nothing found is the
+`~/.bun/bin`, `~/.local/bin`, `~/.volta/bin`, `~/.asdf/shims`, version managers,
+and common Android/Termux paths: `$PREFIX/bin`, `$TERMUX_PREFIX/bin`,
+`/data/data/com.termux/files/usr/bin`, `/data/local/tmp/usr/bin`,
+`/data/local/tmp/futureos`), because a GUI-launched app gets a short `PATH`.
+`FUTURE_APPS_RUNTIME` overrides the choice. Nothing found is the
 one failure that stops every backend; `future app doctor` says so and the
 desktop shows the same message.
 
@@ -194,8 +209,8 @@ backend; `localStorage` is only a short-lived cache keyed with the app id.
 
 ## The settings switch
 
-Apps are off by default (`app_settings.apps_enabled = false`). Turning the
-switch on in Settings → Apps:
+Apps are on by default (`app_settings.apps_enabled = true`). A fresh install
+runs this setup; turning the switch on in Settings → Apps after it was off:
 
 1. installs the `future-app` skill at
    `~/.future/skills/future-app/SKILL.md` (rewritten only when the contents
@@ -204,11 +219,20 @@ switch on in Settings → Apps:
    immediately;
 2. writes the four starter apps (`system-monitor`, `token-usage`, `minesweeper`, `daily-toolkit`) — only the
    directories that do not exist yet, so a starter app the user or agent
-   edited is kept; they are embedded in the binary and install offline;
+   edited is kept; a starter app whose installed `app.json` version is older
+   than the bundled version has its bundled files refreshed in place (keeping
+   `data/` and extra files) so built-in fixes reach existing installs; they are
+   embedded in the binary and install offline;
 3. probes the TypeScript runtime. Found: done. Missing: Settings reports it and
    opens a new conversation that asks the agent to install Node ≥ 22.6 or Bun
    and verify with `future app doctor` and `future app list` (the prompt
    says to tell the user before installing system software).
+
+A headless host (`future host`, for example a phone or TV box) runs the same
+setup at startup; when apps are enabled but no runtime is available it opens a
+setup conversation for the agent exactly once and records the marker in
+`~/.future/apps/.state/runtime-setup.json` so restarts do not create a new chat
+each time. The marker clears once a runtime is detected.
 
 The entry follows the switch alone, not how many apps exist: once enabled the
 rail entry is there even with zero apps, and the list page has its own empty
@@ -229,7 +253,7 @@ future app open <id> [--theme dark]      start/reuse the service, print a tokeni
 future app api <id> [<path>] [--method M] [--data JSON] [--raw]
                                            read an app backend's data (empty path = routes)
 future app pin|unpin <id>                top of the desktop list
-future app rm <id> --yes                 remove the directory + data/, workspace, conversations, app tasks
+future app rm <id> --yes                 remove the directory + data/ and app tasks; keep the shared workspace
 future app serve [--port N]              the runtime in the foreground
 future app doctor [--json]               interpreter, runtime files, service, log path
 future app logs [--lines N] [--follow]   the service log
@@ -253,12 +277,12 @@ it.
   flag the 5-second list poll flips the snapshot and the real app opens by
   itself; `future app check` fails on a draft so the agent cannot forget.
 - Delete: each card has a delete button (visible on hover) that asks first and
-  lists what goes — the app directory with `data/`, its workspace and the
-  conversations inside it, and any scheduled task that pointed at the app —
-  then removes all of it (unloads that app from the shared service without
-  stopping it — every other open app keeps its session — deletes tasks,
-  thread trees, the workspace row, the directory, and forgets its pin/order
-  state).
+  lists what goes — the app directory with `data/` and any scheduled task that
+  pointed at the app — then removes it (unloads that app from the shared
+  service without stopping it — every other open app keeps its session —
+  deletes tasks, commits the removal to the shared apps repository, deletes
+  the directory, and forgets its pin/order state). The shared apps workspace
+  and its conversations stay.
 - First-run guides: the first visit to the app list shows a five-step tour
   (add an app, pin, rename and describe, delete, reorder); the first time a
   app is opened a four-step tour shows clicking Modify, picking an element,
@@ -278,7 +302,7 @@ it.
   Cancel leaves, an empty name is rejected). Saving rewrites `title` and
   `description` in `app.json` (other fields kept verbatim, the manifest
   re-validated) and commits `Update app name and description` in the app
-  repository; the list updates on refresh.
+  shared apps repository; the list updates on refresh.
 - The list starts with a **Create app** card (dashed border, first in the
   card area), which opens a new chat with the request prefilled
   (`Create an app that: ` / `请创建应用实现功能：`). Searching narrows the list to
@@ -342,24 +366,30 @@ it.
 
 ## App workspaces and the default model
 
-Every app directory is also a Git repository and a FutureOS workspace
-(`~/.future/apps/<id>`): when an app is installed or created the directory is
-`git init`-ed with an initial commit, and `.gitignore` keeps `data/` out of
-history.
+The whole apps root `~/.future/apps/` is one FutureOS workspace (named `应用` /
+"Apps") and one Git repository shared by every app and starter app: installing
+or creating an app commits its subdirectory to that repository, `.gitignore`
+keeps `data/` and runtime scratch files out of history, and the root
+`AGENTS.md` plus `shared/` describe and hold common components. Legacy
+per-app workspace rows and Git repositories are folded into this root workspace
+on upgrade, moving their conversations with them.
 
-A message sent from the in-page modification composer runs in that app's
-workspace: the first modification starts a conversation in it, later ones reuse
-the latest active conversation there. If that conversation has grown past 400
-display entries, a fresh conversation is started in the same workspace and the
-message goes to it. The conversation starts on the agent's default model
+A message sent from the in-page modification composer runs in the shared apps
+workspace: the prompt names the target app and its subdirectory
+(`请修改应用「…」（子目录 \`<id>/\`）` / `Modify the app "…" (subdirectory \`<id>/\`)`)
+so the agent cannot edit the wrong app. The first modification starts a
+conversation in the workspace, later ones reuse the latest active
+conversation there. If that conversation has grown past 400 display entries, a
+fresh conversation is started in the same workspace and the message goes to
+it. The conversation starts on the agent's default model
 (`defaultModel` in `~/.future/agent/settings.json`): pick it from the **Default
 model** dropdown at the top of Settings → Models (also `future config set
 defaultModel provider/model` and the TUI's model picker). A saved choice wins even
 when the platform catalogue declares its own default; only when nothing has
 been picked, or the saved choice is now unavailable or hidden, does the agent
 fall back to the platform-declared default and then the first available model.
-Changes an agent makes to an app are therefore
-reviewable commits in that repository (`git diff` / `git log`).
+Changes an agent makes to an app are therefore reviewable commits in the
+shared repository (`git diff -- <id>/`, `git log -- <id>/`).
 
 ## Remote access
 
@@ -369,27 +399,62 @@ Apps can be used from a remote client of a paired desktop (capability
 - `list_apps` returns the host's app catalogue (`apps::list()`).
 - `open_app` returns one app as a self-contained HTML bundle: local CSS, JS
   and assets are inlined, and a small remote bridge overrides the page's
-  `fetch`/`XMLHttpRequest` and announces the app surface.
+  `fetch`/`XMLHttpRequest` and announces the app surface. The bridge also
+  carries the element-annotation picker, so an in-app modification works from
+  a touch screen.
+- `renew_app_token` mints a fresh app session token without rebuilding the
+  HTML bundle; a client that receives a 401 swaps the token in place (older
+  hosts fall back to `open_app`).
 - `app_http` proxies one request from the page to the host's loopback runtime
   (`{method, path, headers?, body}`; body base64url) and answers
   `{status, headers, body}` with the body capped at 512 KiB per reply.
+- With `apps_edit_v1`: `update_app_meta` rewrites an app's display name and
+  description in `app.json` (`{title, description?}`), and
+  `prepare_app_modify` resolves the shared apps workspace plus the latest
+  short-enough conversation to continue, or leaves the conversation for the
+  client to create.
+- With `apps_manage_v1`: `set_app_pinned` pins/unpins an app,
+  `move_app` reorders it inside a pin group (`{pinned, index}`), and
+  `delete_app` removes the app's files and tasks, keeps the shared workspace and
+  conversations, and commits the removal.
 
-On the **desktop**, the Apps page header has a desktop selector once any
-paired desktop advertises `apps_v1`; it switches the list between this
-computer and a paired desktop, and opening a remote app renders the bundle in
-a sandboxed iframe that relays bridge requests through `app_http`. Remote apps
-are openable and reloadable from there; creating, editing and deleting stay
-on the host's own desktop.
+On the **desktop**, the Apps page always opens on this computer (even when its
+list is empty) and remembers another desktop only while the view stays
+mounted. The header's desktop selector appears once any paired desktop
+advertises `apps_v1`; a remote desktop with an empty list shows the same empty
+state and **Create app** card as local — creating starts a new conversation on
+that host with the create-app prompt. A remote list uses the local card layout
+and actions: drag to reorder, pin/unpin, rename/describe and delete (gated by
+`apps_edit_v1` / `apps_manage_v1`). Opening a remote app renders the bundle in
+a sandboxed iframe that relays bridge requests through `app_http`.
 
 On the **mobile**, the conversation list's **More** menu (`⋯`) has an **Apps**
-destination, shown only when at least one paired desktop actually has an app.
-It probes every paired desktop that advertises `apps_v1` and shows a device
-dropdown containing only desktops that actually have apps; when only one does,
-that desktop is selected automatically and its app list opens at once. Tapping
-an app opens the bundle in a WebView whose bridge messages go through
-`app_http`, with the token renewed on `future-app:unauthorized` and the theme
-kept in step with the phone. Swipe/back first leaves the open app for that
-desktop's app list, and only the next back leaves the Apps screen.
+destination, shown when at least one paired desktop advertises `apps_v1` —
+even if its app list is empty. It probes every paired desktop that advertises
+`apps_v1` and the device dropdown lists all of them; a desktop that currently
+has apps is selected automatically (the active one first), while no desktop
+is selected when all are empty or disconnected, showing a blank no-apps page
+instead of an error. Selecting an empty desktop shows its empty state with a
+**Create app with Agent** action, which opens a new draft conversation on that
+desktop with the create-app prompt; a non-empty desktop's app list starts with
+a dashed **Create app** card that does the same. Tapping an app opens
+the bundle in a WebView whose bridge messages go through `app_http`, with the
+token renewed on `future-app:unauthorized` and the theme kept in step with the
+phone. Swipe/back first leaves the open app for that desktop's app list, and
+only the next back leaves the Apps screen. With `apps_manage_v1`, each app card
+has a pin/unpin button and a drag handle that reorders it within its pinned or
+unpinned group (`set_app_pinned` / `move_app`).
+
+With `apps_edit_v1`, a remote app can also be edited like a local one: each
+app card has a small pencil beside its title that edits its name and description
+(`update_app_meta`), and the open app's header has **Modify** — the same
+element picker as on the desktop, with an overall request and optional images.
+The modify box can be dragged up and down so it does not cover the page behind
+it. Sending asks the host
+for the app's modification target (`prepare_app_modify`), opens the existing
+conversation or starts a conversation in the shared apps workspace, sends
+the prompt through the normal outbox, and returns to the phone's conversation
+screen.
 
 ## Security summary
 
@@ -447,7 +512,9 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   entry's visibility rule (follows the settings switch), pinning, and the
   frame's sandbox attributes.
 - Settings: `host/src/apps/setup.rs` and `defaults/mod.rs` cover installing
-  the skill and starter apps on enable, never overwriting an existing
-  directory, and removing the skill while keeping apps on disable.
+  the skill and starter apps on enable, refreshing outdated starter apps when
+  their bundled version is newer while keeping edits at the current version
+  and `data/`/extra files during an update, and removing the skill while
+  keeping apps on disable.
 - Screenshots: `scripts/screenshots/scenarios.d/apps.json` captures the entry,
   the list and all three example apps against the real app service.

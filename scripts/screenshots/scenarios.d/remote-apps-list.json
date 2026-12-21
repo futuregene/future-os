@@ -1,0 +1,33 @@
+{
+  "desktop": {
+    "apps-remote-list": {
+      "note": "真实组件 · 桌面 · 深色。应用页顶栏的桌面下拉切到远程桌面（工作室 iMac）后的应用列表：顶栏仍保留标题、设备下拉、数量、搜索和刷新；卡片与本地同一套样式，按 19rem 宽度自动换行，没有「创建应用」卡片和置顶分组标题。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1&remoteApps=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1'); localStorage.removeItem('future.apps.desktop')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('apps entry missing'); entry.click(); return 'opened apps'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const sel=document.querySelector(\"[data-testid='apps-desktop-switcher']\"); if(!sel) throw new Error('desktop switcher missing'); const opts=[...sel.options].map(o=>o.value+':'+o.textContent.trim()); if(!opts.some(o=>o.startsWith('desktop_studio:'))) throw new Error('remote option missing: '+opts.join('|')); const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set; setter.call(sel,'desktop_studio'); sel.dispatchEvent(new Event('change',{bubbles:true})); return opts.join('|'); })()"
+        },
+        {
+          "wait": 1200
+        },
+        {
+          "eval": "(() => { const list=document.querySelector(\"[data-testid='remote-app-list']\"); if(!list) throw new Error('remote app list did not render'); const cards=[...list.querySelectorAll(\"[data-testid='remote-app-card']\")]; if(cards.length < 2) throw new Error('remote app cards missing: '+cards.length); const sel=document.querySelector(\"[data-testid='apps-desktop-switcher']\"); if(!sel || sel.value!=='desktop_studio') throw new Error('desktop did not switch: '+sel?.value); const cardText=cards.map(c=>c.innerText).join(' | '); for (const n of ['系统资源','Token 消耗','Trade OS 市场','星云']) if (!cardText.includes(n)) throw new Error('missing remote app: '+n); if (document.body.innerText.includes('创建应用')) throw new Error('remote list still shows the local create card'); return JSON.stringify({cards:cards.length, desktop:sel.value}); })()"
+        },
+        {
+          "shot": "d-remote-apps-list.png"
+        }
+      ]
+    }
+  }
+}

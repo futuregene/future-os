@@ -417,6 +417,36 @@ async fn session(agent: &mut agent::Agent) -> Result<(), AppError> {
     // Built-in skills are installed by the window's post-login onboarding. A
     // server never renders that flow, so it runs the same CLI step itself.
     future_host::runtime::spawn(bootstrap_builtin_skills());
+    // The window runs the Apps setup screen when it opens; a host without a
+    // window reconciles the same files here so the `future-app` skill and the
+    // starter apps exist on a headless machine too (idempotent, and obeys the
+    // stored apps switch).
+    future_host::runtime::spawn(async {
+        // Plain `spawn_blocking`, not `run_blocking`: this seed is best-effort
+        // startup work whose Git/runtime probes can outlast the shutdown
+        // barrier, and a tracked blocking closure cannot be cancelled once
+        // started — an in-flight seed would turn SIGINT into a cleanup failure.
+        match tokio::task::spawn_blocking(future_host::apps::setup::reconcile).await {
+            Ok(Ok(status)) => {
+                if status.skill_changed {
+                    future_host::agent_bridge::refresh_skills().await;
+                }
+                if status.enabled && status.runtime.is_none() {
+                    match future_host::apps::setup::ensure_runtime_setup_conversation().await {
+                        Ok(Some(thread_id)) => console::eprintln!(
+                            "FutureOS: no app runtime found; started a setup conversation ({thread_id})."
+                        ),
+                        Ok(None) => {}
+                        Err(error) => console::eprintln!(
+                            "FutureOS: could not start the apps runtime setup conversation: {error}"
+                        ),
+                    }
+                }
+            }
+            Ok(Err(error)) => console::eprintln!("FutureOS: apps setup did not complete: {error}"),
+            Err(error) => console::eprintln!("FutureOS: apps setup did not complete: {error}"),
+        }
+    });
     // Same background projections, approvals and persistence paths as Desktop.
     // Headless has no active-thread UI hint, so its compatibility monitor
     // observes only sessions the Agent reports as actively streaming.

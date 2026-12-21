@@ -565,6 +565,21 @@ test.each(["read", "write", "edit"])("opening a %s tool reveals its file name", 
 });
 
 // A burst of one file kind is the same story for every child it lists.
+test("view_image is shown as a read row with its file name", () => {
+  render(reply({
+    segments: [tool("c1", {
+      name: "view_image",
+      detail: "/w/docs/chart.png",
+      complete: true,
+      status: "completed",
+    })],
+  }));
+  expect(rowButton("chat.readCompleted")).toBeTruthy();
+  act(() => rowButton("chat.readCompleted").props.onPress());
+  expect(hasText("chart.png")).toBe(true);
+});
+
+// A burst of one file kind is the same story for every child it lists.
 test("opening a file burst lists every child file name", () => {
   render(reply({
     segments: [tool("c1", {
@@ -692,6 +707,26 @@ test("a reply with nothing to draw draws no card at all, not a lone footer", () 
   // renderer must not invent one either.
   render(reply({ id: "ghost", text: "" }));
   expect(tree.toJSON()).toBeNull();
+  // The same holds when the only slice it carries is blank prose: whitespace
+  // paints nothing, so the card would still be the footer alone.
+  act(() => {
+    tree.update(createElement(TimelineCard, {
+      item: reply({ text: "   ", segments: [{ id: "s1", kind: "text", text: "   " }] }),
+      onFork: () => { },
+    }));
+  });
+  expect(tree.toJSON()).toBeNull();
+});
+
+test("an empty reply keeps its card while it is live or once it has a verdict", () => {
+  // Emptiness while the run is in flight is the generating indicator, not a defect.
+  render(reply({ text: "", streaming: true }));
+  expect(hasText("chat.generating")).toBe(true);
+  // A verdict is content even without words.
+  act(() => {
+    tree.update(createElement(TimelineCard, { item: reply({ text: "", failed: true, error: "boom" }), onFork: () => { } }));
+  });
+  expect(tree.toJSON()).not.toBeNull();
 });
 
 // The whole report, end to end: a run whose terminal never arrived, then the

@@ -33,7 +33,9 @@ pub fn set_foreground_thread(thread_id: Option<String>) {
 pub fn create_thread(input: store::CreateThreadInput) -> Result<store::ThreadRecord, crate::Error> {
     // No auto `git init` for workspace-mode threads (§14.3); shadow review
     // handles non-git Workspaces.
-    store::create_thread(input)
+    let thread = store::create_thread(input)?;
+    crate::telemetry::record_thread_created();
+    Ok(thread)
 }
 
 pub async fn generate_thread_title(

@@ -19,6 +19,8 @@ pub mod workspace;
 use std::path::Path;
 
 use serde::Serialize;
+
+use crate::store;
 use serde_json::Value;
 
 pub use manifest::{valid_id, AppManifest, AppStatus, AppSummary};
@@ -36,6 +38,17 @@ pub struct AppsSnapshot {
 /// Everything the list needs: directories, pins, runtime discovery, and the
 /// live service's per-app status when it happens to be running.
 pub fn list() -> AppsSnapshot {
+    // The desktop applies the apps switch from its window; a headless host (and
+    // the phone reading its catalogue over the remote lane) has no window, so
+    // the first read reconciles the disk with the stored switch. Idempotent and
+    // best effort: a setup failure must never hide the catalogue.
+    if let Err(reconcile_error) = setup::reconcile() {
+        tracing::warn!(
+            event = "apps_reconcile_failed",
+            %reconcile_error,
+            "FutureOS: could not reconcile the apps setup files"
+        );
+    }
     let root = manifest::root();
     let state = state::read(&root);
     let mut error = None;
@@ -47,22 +60,15 @@ pub fn list() -> AppsSnapshot {
         }
     };
     apps = state::applied(apps, &state);
-    // Existing apps created before apps were Git-managed (or by a version
-    // that did not initialise them) get their repository on the first scan.
-    // Best effort: an init failure is logged and never hides a app.
-    for app in &apps {
-        if app.status == AppStatus::Invalid {
-            continue;
-        }
-        let dir = manifest::app_dir(&root, &app.id);
-        if let Err(git_error) = git::ensure_repo(&dir) {
-            tracing::warn!(
-                event = "app_git_init_failed",
-                app = %app.id,
-                %git_error,
-                "FutureOS: could not initialise the app Git repository"
-            );
-        }
+    // All apps share one repository and workspace at the apps root; prepare
+    // its shared files and fold legacy per-app repositories on the first scan.
+    // Best effort: a failure is logged and never hides an app.
+    if let Err(workspace_error) = workspace::prepare_root(&root) {
+        tracing::warn!(
+            event = "app_workspace_prepare_failed",
+            %workspace_error,
+            "FutureOS: could not prepare the shared apps workspace"
+        );
     }
     let mut server_running = false;
     if let Some(health) = server::running_health() {
@@ -133,8 +139,10 @@ pub fn update_meta(
     }
     let root = manifest::root();
     let updated = manifest::update_meta(&root, id, title, description)?;
-    let dir = manifest::app_dir(&root, id);
-    if let Err(error) = git::commit_path(&dir, "app.json", "Update app name and description") {
+    let path = format!("{id}/app.json");
+    if let Err(error) =
+        git::commit_paths(&root, &[path.as_str()], "Update app name and description")
+    {
         tracing::warn!(
             event = "app_meta_commit_failed",
             app = %id,
@@ -143,6 +151,61 @@ pub fn update_meta(
         );
     }
     Ok(updated)
+}
+
+/// What the phone needs to send an in-app modification to the app's
+/// conversation: the app workspace plus the latest short-enough conversation
+/// to continue when one exists.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppModifyTarget {
+    pub workspace: store::WorkspaceRecord,
+    pub session_id: Option<String>,
+    pub thread_id: Option<String>,
+}
+
+/// Prepare the destination of an app modification, matching the desktop's own
+/// flow: the app workspace, and the latest active unarchived conversation in
+/// it when its context is not already over [`conversation::MAX_CONTEXT_ENTRIES`].
+pub async fn modify_target(id: &str) -> Result<AppModifyTarget, String> {
+    let workspace = workspace::ensure_workspace(id)?;
+    let latest = store::list_threads()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|thread| {
+            thread.workspace_id == workspace.id
+                && thread.status == "active"
+                && thread.archived_at.is_none()
+        })
+        .max_by_key(|thread| {
+            thread
+                .last_message_at
+                .unwrap_or(thread.updated_at)
+                .max(thread.created_at)
+        });
+    let mut session_id = None;
+    let mut thread_id = None;
+    if let Some(thread) = latest {
+        let has_session = thread
+            .agent_session_id
+            .as_deref()
+            .is_some_and(|value| !value.is_empty());
+        if has_session {
+            let usable = conversation::thread_context(&thread.id)
+                .await
+                .map(|context| !context.too_long)
+                .unwrap_or(false);
+            if usable {
+                session_id = thread.agent_session_id.clone();
+                thread_id = Some(thread.id);
+            }
+        }
+    }
+    Ok(AppModifyTarget {
+        workspace,
+        session_id,
+        thread_id,
+    })
 }
 
 fn write(path: &Path, contents: &str) -> Result<(), String> {
@@ -189,13 +252,23 @@ pub fn create(
     write(&dir.join("app.js"), runtime::TEMPLATE_APP_JS)?;
     write(&dir.join("style.css"), runtime::TEMPLATE_STYLE_CSS)?;
     write(&dir.join("server.ts"), runtime::TEMPLATE_SERVER_TS)?;
-    if let Err(error) = git::ensure_repo(&dir) {
+    if let Err(error) = workspace::prepare_root(&root) {
         tracing::warn!(
-            event = "app_git_init_failed",
+            event = "app_workspace_prepare_failed",
             app = id,
             %error,
-            "FutureOS: could not initialise the new app's Git repository"
+            "FutureOS: could not prepare the shared apps workspace"
         );
+    } else {
+        let path = format!("{id}/");
+        if let Err(error) = git::commit_paths(&root, &[path.as_str()], "Create app") {
+            tracing::warn!(
+                event = "app_git_commit_failed",
+                app = id,
+                %error,
+                "FutureOS: could not commit the new app"
+            );
+        }
     }
     Ok(dir)
 }
@@ -457,6 +530,19 @@ pub fn remote_bundle(id: &str, theme: Option<&str>) -> Result<RemoteAppBundle, S
         token,
         html,
     })
+}
+
+/// Mint a fresh session token for one app without rebuilding its remote page
+/// bundle. A remote client that receives a 401 from a long-lived app can swap
+/// the token in place instead of transferring the whole inlined HTML again.
+pub fn remote_token(id: &str) -> Result<String, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid app id {id:?}"));
+    }
+    let root = manifest::root();
+    manifest::load(&root, id).map_err(|error| format!("{id}: {error}"))?;
+    let (_, token) = server::session(id)?;
+    Ok(token)
 }
 
 /// One proxied app reply: status, headers and raw body.

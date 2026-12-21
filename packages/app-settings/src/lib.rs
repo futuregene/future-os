@@ -77,9 +77,10 @@ pub struct AppSettings {
     pub auto_title_first_turn: bool,
     /// UI language mirrored for title generation when the webview is suspended.
     pub title_language: String,
-    /// Effective UI mode. The stored value is tri-state: absent/null means
-    /// unknown (displayed as community), true is explicit community, and false
-    /// is commercial. Use `read_community_edition` for startup authorization.
+    /// Whether the community-edition UI is active. Commercial by default: a
+    /// fresh store and legacy rows written before the commercial-by-default
+    /// edition model read as false; true only when explicitly chosen in the
+    /// current model (for example a test build's switch).
     pub community_edition: bool,
     /// Recommend at most one uninstalled skill when the user sends a message
     /// (PRD v1.6 §3). **Off by default**, per the integration plan's rule 1; the
@@ -100,11 +101,14 @@ pub struct AppSettings {
     /// writer again without a new agent-side implementation.
     pub auto_resume_interrupted: bool,
     /// Local apps: the rail entry, the `future-app` skill and the shared app
-    /// service. **Off by default** — a user turns it on in Settings, which
-    /// installs the skill and the starter apps. Turning it off hides the
-    /// entry, stops the shared service and removes the skill from the agent's
-    /// skill directory (so the agent stops offering to create apps).
+    /// service. **On by default** — a fresh install opens with apps enabled,
+    /// installing the skill and starter apps. Turning it off hides the entry,
+    /// stops the shared service and removes the skill from the agent's skill
+    /// directory (so the agent stops offering to create apps).
     pub apps_enabled: bool,
+    /// Send privacy-minimal usage statistics and crash reports while signed in
+    /// to Future OS CN. **On by default**; the Settings toggle opts out.
+    pub telemetry_enabled: bool,
 }
 
 /// A partial update: only `Some` fields are written.
@@ -134,6 +138,7 @@ pub struct UpdateAppSettingsInput {
     pub choice_cards: Option<bool>,
     #[serde(alias = "panelsEnabled")]
     pub apps_enabled: Option<bool>,
+    pub telemetry_enabled: Option<bool>,
 }
 
 pub const KEY_APPROVAL_TIER: &str = "approval_tier";
@@ -155,8 +160,13 @@ pub const KEY_BELL_ON_COMPLETE: &str = "bell_on_complete";
 // This preference now generates titles only; it never requests compaction.
 pub const KEY_AUTO_TITLE_FIRST_TURN: &str = "auto_compact_first_turn";
 pub const KEY_TITLE_LANGUAGE: &str = "title_language";
-/// Absent/JSON null = unknown, true = explicit community, false = commercial.
+/// Stored edition flag; only honored together with
+/// `community_edition_explicit`.
 pub const KEY_COMMUNITY_EDITION: &str = "community_edition";
+/// Marks that `community_edition` was chosen in the commercial-by-default
+/// edition model. Legacy rows from older releases lack it and read as
+/// commercial.
+pub const KEY_COMMUNITY_EDITION_EXPLICIT: &str = "community_edition_explicit";
 pub const KEY_SKILL_RECOMMEND: &str = "skill_recommend";
 pub const KEY_CHOICE_CARDS: &str = "choice_cards";
 /// Reserved, read-only: the agent has no auto-resume implementation behind it
@@ -168,6 +178,7 @@ pub const KEY_APPS_ENABLED: &str = "apps_enabled";
 /// still read (and re-written as `apps_enabled` on the next toggle).
 pub const LEGACY_KEY_APPS_ENABLED: &str = "panels_enabled";
 pub const KEY_DEVICE_ID: &str = "device_id";
+pub const KEY_TELEMETRY_ENABLED: &str = "telemetry_enabled";
 
 /// Errors from reading, validating or writing the settings document.
 #[derive(Debug)]
@@ -410,6 +421,12 @@ pub const SETTINGS: &[Setting] = &[
         kind: ValueKind::Bool,
         help: "Enable local apps, the future-app skill and the starter apps",
     },
+    Setting {
+        key: "telemetryEnabled",
+        stored: KEY_TELEMETRY_ENABLED,
+        kind: ValueKind::Bool,
+        help: "Send privacy-minimal usage statistics and crash reports",
+    },
 ];
 
 /// The `Setting` for a key, or `None` when this crate does not know it.
@@ -532,16 +549,34 @@ pub fn read_value(conn: &Connection, key: &str) -> Result<Option<String>, Error>
     .map_err(Error::from)
 }
 
-/// Preserve the distinction between an undecided installation and an explicit
-/// choice. Missing, empty, JSON null, and invalid rows remain undecided.
-pub fn read_community_edition(conn: &Connection) -> Result<Option<bool>, Error> {
-    Ok(
-        read_value(conn, KEY_COMMUNITY_EDITION)?.and_then(|value| match value.trim() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        }),
-    )
+fn community_edition_is_explicit(conn: &Connection) -> Result<bool, Error> {
+    Ok(read_value(conn, KEY_COMMUNITY_EDITION_EXPLICIT)?.as_deref() == Some("true"))
+}
+
+/// The effective community-edition choice: commercial (`false`) unless the
+/// current edition model explicitly recorded community. Legacy `true` rows from
+/// older releases (no explicit-choice marker) read as commercial.
+pub fn read_community_edition(conn: &Connection) -> Result<bool, Error> {
+    if !community_edition_is_explicit(conn)? {
+        return Ok(false);
+    }
+    Ok(read_value(conn, KEY_COMMUNITY_EDITION)?
+        .map(|value| value.trim() == "true")
+        .unwrap_or(false))
+}
+
+/// One-time convergence to the commercial-by-default edition model. A store
+/// without the explicit-choice marker still holds a legacy value (community by
+/// default in older releases), so it is reset to commercial and marked. Once
+/// marked, later explicit choices (for example a test build's switch) survive.
+/// Returns whether the store was converged.
+pub fn migrate_community_edition(conn: &Connection, now: i64) -> Result<bool, Error> {
+    if community_edition_is_explicit(conn)? {
+        return Ok(false);
+    }
+    write_value(conn, KEY_COMMUNITY_EDITION, "false", now)?;
+    write_value(conn, KEY_COMMUNITY_EDITION_EXPLICIT, "true", now)?;
+    Ok(true)
 }
 
 /// Upsert one settings row. `now` is a Unix-millis timestamp supplied by the
@@ -591,11 +626,12 @@ pub fn defaults() -> AppSettings {
         bell_on_complete: true,
         auto_title_first_turn: true,
         title_language: "en".to_string(),
-        community_edition: true,
+        community_edition: false,
         skill_recommend: false,
         choice_cards: true,
         auto_resume_interrupted: true,
-        apps_enabled: false,
+        apps_enabled: true,
+        telemetry_enabled: true,
     }
 }
 
@@ -673,7 +709,7 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
     let title_language = read_value(conn, KEY_TITLE_LANGUAGE)?
         .filter(|value| matches!(value.as_str(), "en" | "zh"))
         .unwrap_or_else(|| "en".to_string());
-    let community_edition = read_community_edition(conn)?.unwrap_or(true);
+    let community_edition = read_community_edition(conn)?;
     let skill_recommend = read_value(conn, KEY_SKILL_RECOMMEND)?
         .map(|value| value == "true")
         .unwrap_or(false); // Off by default (PRD v1.6 §3, integration plan rule 1); the Settings toggle opts in.
@@ -688,7 +724,11 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
     let apps_enabled = read_value(conn, KEY_APPS_ENABLED)?
         .or(read_value(conn, LEGACY_KEY_APPS_ENABLED)?)
         .map(|value| value == "true")
-        .unwrap_or(false); // Off by default: a fresh install has no rail entry and no app skill.
+        .unwrap_or(true); // On by default: a fresh install has the rail entry, app skill and starters.
+                          // Rows written while the switch shipped off keep their stored "false".
+    let telemetry_enabled = read_value(conn, KEY_TELEMETRY_ENABLED)?
+        .map(|value| value == "true")
+        .unwrap_or(true); // On by default; the Settings toggle opts out.
     Ok(AppSettings {
         approval_tier,
         hidden_models,
@@ -712,6 +752,7 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
         choice_cards,
         auto_resume_interrupted,
         apps_enabled,
+        telemetry_enabled,
     })
 }
 
@@ -822,6 +863,7 @@ pub fn apply(
             bool_str(community_edition),
             now,
         )?;
+        write_value(conn, KEY_COMMUNITY_EDITION_EXPLICIT, "true", now)?;
     }
     if let Some(skill_recommend) = input.skill_recommend {
         write_value(conn, KEY_SKILL_RECOMMEND, bool_str(skill_recommend), now)?;
@@ -831,6 +873,14 @@ pub fn apply(
     }
     if let Some(apps_enabled) = input.apps_enabled {
         write_value(conn, KEY_APPS_ENABLED, bool_str(apps_enabled), now)?;
+    }
+    if let Some(telemetry_enabled) = input.telemetry_enabled {
+        write_value(
+            conn,
+            KEY_TELEMETRY_ENABLED,
+            bool_str(telemetry_enabled),
+            now,
+        )?;
     }
     read(conn)
 }
@@ -891,27 +941,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn edition_preserves_unknown_separately_from_manual_choices() {
+    fn legacy_edition_rows_read_as_commercial_until_explicitly_chosen() {
         let conn = conn();
-        assert_eq!(read_community_edition(&conn).unwrap(), None);
-        assert!(read(&conn).unwrap().community_edition);
-        assert!(defaults().community_edition);
-        for (value, expected) in [
-            ("null", None),
-            ("", None),
-            ("invalid", None),
-            ("true", Some(true)),
-            ("false", Some(false)),
-        ] {
+        assert!(!read_community_edition(&conn).unwrap());
+        assert!(!read(&conn).unwrap().community_edition);
+        assert!(!defaults().community_edition);
+        for value in ["null", "", "invalid", "true", "false"] {
             write_value(&conn, KEY_COMMUNITY_EDITION, value, 1).unwrap();
             let settings = apply(&conn, &UpdateAppSettingsInput::default(), 2).unwrap();
-            assert_eq!(read_community_edition(&conn).unwrap(), expected);
-            assert_eq!(settings.community_edition, expected.unwrap_or(true));
-            assert_eq!(
-                read_value(&conn, KEY_COMMUNITY_EDITION).unwrap().as_deref(),
-                Some(value)
-            );
+            assert!(!read_community_edition(&conn).unwrap(), "{value:?}");
+            assert!(!settings.community_edition, "{value:?}");
         }
+        // An explicit choice in the current model is honored.
+        let chosen = apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                community_edition: Some(true),
+                ..Default::default()
+            },
+            3,
+        )
+        .unwrap();
+        assert!(chosen.community_edition);
+        assert!(read_community_edition(&conn).unwrap());
+        let back = apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                community_edition: Some(false),
+                ..Default::default()
+            },
+            4,
+        )
+        .unwrap();
+        assert!(!back.community_edition);
+        assert!(!read_community_edition(&conn).unwrap());
+    }
+
+    #[test]
+    fn migration_resets_legacy_community_choice_once() {
+        let conn = conn();
+        write_value(&conn, KEY_COMMUNITY_EDITION, "true", 1).unwrap();
+        assert!(!read_community_edition(&conn).unwrap());
+        assert!(migrate_community_edition(&conn, 2).unwrap());
+        assert_eq!(
+            read_value(&conn, KEY_COMMUNITY_EDITION).unwrap().as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            read_value(&conn, KEY_COMMUNITY_EDITION_EXPLICIT)
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+        // Idempotent, and an explicit community choice after migration survives.
+        assert!(!migrate_community_edition(&conn, 3).unwrap());
+        apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                community_edition: Some(true),
+                ..Default::default()
+            },
+            4,
+        )
+        .unwrap();
+        assert!(!migrate_community_edition(&conn, 5).unwrap());
+        assert!(read_community_edition(&conn).unwrap());
     }
 
     fn conn() -> Connection {
@@ -950,6 +1044,7 @@ mod tests {
             skill_recommend: Some(true),
             choice_cards: Some(true),
             apps_enabled: Some(true),
+            telemetry_enabled: Some(true),
         };
         apply(&conn, &everything, 9).expect("applying every setting must succeed");
 
@@ -975,6 +1070,7 @@ mod tests {
             KEY_SKILL_RECOMMEND,
             KEY_CHOICE_CARDS,
             KEY_APPS_ENABLED,
+            KEY_TELEMETRY_ENABLED,
         ] {
             let stored = read_value(&conn, key).expect("reading a written key must not fail");
             assert!(
@@ -1082,6 +1178,7 @@ mod tests {
             skill_recommend: None,
             choice_cards: None,
             apps_enabled: None,
+            telemetry_enabled: Some(true),
         }
     }
 
@@ -1121,6 +1218,37 @@ mod tests {
             .expect("unrelated write");
             assert_eq!(after.choice_cards, enabled);
         }
+    }
+
+    /// Apps ship on: a fresh install has the rail entry, app skill and
+    /// starters. A row stored while the switch shipped off keeps its `false`.
+    #[test]
+    fn apps_enabled_defaults_on_and_round_trips() {
+        let conn = conn();
+        assert!(read(&conn).expect("defaults").apps_enabled);
+        assert!(defaults().apps_enabled);
+        let off = apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                apps_enabled: Some(false),
+                ..Default::default()
+            },
+            2,
+        )
+        .expect("turn apps off");
+        assert!(!off.apps_enabled);
+        assert!(!read(&conn).expect("stored off survives").apps_enabled);
+        let on = apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                apps_enabled: Some(true),
+                ..Default::default()
+            },
+            3,
+        )
+        .expect("turn apps on");
+        assert!(on.apps_enabled);
+        assert!(read(&conn).expect("stored on survives").apps_enabled);
     }
 
     #[test]
@@ -1232,6 +1360,7 @@ mod tests {
                 "modelPickerGuideSeen": input.model_picker_guide_seen,
                 "modelPickerNoticeSeen": input.model_picker_notice_seen,
                 "appsEnabled": input.apps_enabled,
+                "telemetryEnabled": input.telemetry_enabled,
             });
             let set: Vec<&str> = serialized
                 .as_object()
@@ -1357,7 +1486,7 @@ mod tests {
         assert!(!settings.auto_upgrade_skills);
         assert!(settings.auto_connect_remote);
         assert!(!settings.bell_on_complete);
-        assert!(settings.community_edition);
+        assert!(!settings.community_edition);
         assert_eq!(settings.title_language, "en");
     }
 

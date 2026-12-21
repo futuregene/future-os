@@ -169,7 +169,7 @@ impl ApprovalGate {
                         });
                     }
                 };
-                if !permissions.write.is_empty() {
+                if !permissions.is_empty() {
                     return self.request_windows_capability(
                         broadcaster,
                         session_id,
@@ -236,7 +236,7 @@ impl ApprovalGate {
         }
         // Remaining file-touching tools are pure file-path decisions.
         let op = match tool_name {
-            "read" => Op::Read,
+            "read" | "view_image" => Op::Read,
             "write" | "edit" => Op::Write,
             _ => return None,
         };
@@ -382,14 +382,24 @@ impl ApprovalGate {
             .get("command")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
-        let prepared =
-            serde_json::from_value::<crate::sandbox::file_request::AdditionalPermissions>(
-                raw.clone(),
-            )
-            .map_err(anyhow::Error::from)
-            .and_then(|permissions| {
-                crate::sandbox::file_request::prepare(sandbox, command, &permissions)
-            });
+        let permissions = match serde_json::from_value::<
+            crate::sandbox::file_request::AdditionalPermissions,
+        >(raw.clone())
+        {
+            Ok(permissions) => permissions,
+            Err(error) => {
+                return Some(crate::types::ToolCallResult {
+                    result: format!(
+                        "Tool call `shell` has invalid additional_permissions: {error}"
+                    ),
+                    is_error: true,
+                });
+            }
+        };
+        if permissions.is_empty() {
+            return None;
+        }
+        let prepared = crate::sandbox::file_request::prepare(sandbox, command, &permissions);
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {

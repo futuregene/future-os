@@ -199,6 +199,41 @@ test("an empty bounded first paint advances the cursor to its watermark", async 
   } finally { engine.clear(); }
 });
 
+test("an empty bounded first paint keeps the active run's folded reply streaming", async () => {
+  const folded = timelineFromEntries([
+    { id: "u", kind: "user", role: "user", runId: "r", createdAtMs: 1, blocks: [{ kind: "text", text: "question" }] },
+    {
+      id: "a", kind: "assistant", role: "assistant", runId: "r", createdAtMs: 2,
+      blocks: [{ kind: "text", text: "early answer" }],
+      metadata: { historyFold: { startOrdinal: 1, endOrdinal: 20, toolCalls: 10, thinking: 8, hasProcess: true } },
+    },
+  ]);
+  const fetchReplay = jest.fn<Promise<ReplayResult>, []>()
+    .mockResolvedValueOnce({
+      events: [{ type: "tool_result", runId: "r", idx: 100, data: "{}" }],
+      watermark: 100, startIdx: 100, completePrefix: false,
+    })
+    .mockResolvedValueOnce({
+      events: [], watermark: 120, startIdx: 110, rawEvents: 11, completePrefix: false,
+    });
+  const engine = new SyncEngine({
+    requestGetState: async () => ({ activeRun: { runId: "r" } }),
+    requestHistory: async () => folded,
+    fetchReplay,
+  });
+  try {
+    await engine.open("s");
+    await jest.advanceTimersByTimeAsync(0);
+    engine.reconcile("s", "snapshot-flip", "r");
+    await jest.advanceTimersByTimeAsync(0);
+    const timeline = engine.timelineFor("s");
+    expect(timeline?.streaming).toBe(true);
+    const replies = timeline?.items.filter(item => item.kind === "message" && item.role === "assistant") ?? [];
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.kind === "message" ? replies[0].streaming : undefined).toBe(true);
+  } finally { engine.clear(); }
+});
+
 test("a trimmed bounded first paint advances past its surviving trailing events to the watermark", async () => {
   const onSyncStatus = jest.fn();
   const bounded: ReplayResult = {

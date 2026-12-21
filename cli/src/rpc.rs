@@ -1240,6 +1240,21 @@ impl RunClient {
                     format!(" {clipped}")
                 };
                 out.write_err(&format!("\x1b[2m⚙ {tool_name}{suffix}\x1b[0m\n"));
+            } else if message.r#type == "approval_request" {
+                let request_id = raw_data
+                    .get("approval_request_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let title = raw_data
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .or_else(|| raw_data.get("kind").and_then(Value::as_str))
+                    .or_else(|| raw_data.get("tool_name").and_then(Value::as_str))
+                    .unwrap_or("approval required");
+                out.write_err(&format!(
+                    "\nApproval required: {title}\n  Request: {request_id}\n  Approve with: future session approve {session_id} {request_id}\n"
+                ));
             } else if message.r#type == "error" {
                 // `\x1b[31mError: ${rawData?.error || "unknown"}\x1b[0m\n`
                 let error = raw_data
@@ -1398,6 +1413,30 @@ impl RunClient {
                 out.write_err(&format!("Permission: {permission}\n"));
             }
             self.set_permission_level(permission, &session_id).await?;
+        }
+        // Bring the session's approval tier in line with the desktop setting,
+        // like every host prompt does. Without this a session created by the
+        // CLI has no SandboxPolicy, which resolves as `manual` and makes
+        // Computer Use ask for per-app consent even when the setting is off
+        // (fully open). Best-effort: an older agent still runs without it.
+        let approval_tier = match crate::commands::desktop::load() {
+            Ok(settings) => settings.approval_tier,
+            Err(error) => {
+                if verbose {
+                    out.write_err(&format!(
+                        "Could not read approval tier; using default: {error}\n"
+                    ));
+                }
+                "off".to_string()
+            }
+        };
+        if verbose {
+            out.write_err(&format!("Approval: {approval_tier}\n"));
+        }
+        if let Err(error) = self.set_sandbox_policy(&approval_tier, &session_id).await {
+            if verbose {
+                out.write_err(&format!("Could not set approval tier: {error}\n"));
+            }
         }
         // Rewrite the session's cwd only when the caller asked for it, or when
         // this run created the session (a new session starts in the caller's
@@ -2928,6 +2967,47 @@ mod tests {
     #[test]
     fn run_config_default_titles_first_turn() {
         assert!(RunConfig::default().auto_title);
+    }
+
+    /// A CLI-created session must carry the desktop approval tier so an
+    /// off (fully open) setting skips Computer Use's per-app consent gate.
+    #[tokio::test]
+    async fn run_applies_desktop_approval_tier_before_prompt() {
+        let _guard = crate::test_env::lock_env().await;
+        let _home = crate::test_env::EnvGuard::temp_home();
+        let agent = fresh_run_agent();
+        let addr = spawn_mock(agent.clone()).await;
+        let client = RunClient::new(&addr);
+        let (out, _cap) = Output::memory();
+        let config = RunConfig {
+            mode: "text".to_string(),
+            ..run_config("hello")
+        };
+        client.run(&config, &out).await.expect("run");
+
+        let policies = agent.seen_of("set_sandbox_policy");
+        assert_eq!(policies.len(), 1);
+        assert_eq!(policies[0].session_id, "s-new");
+        let policy = policies[0].sandbox_policy.as_ref().expect("policy");
+        assert_eq!(policy.tier, "off");
+        assert_eq!(policy.reviewer, "user");
+        // The prompt still follows the policy so the first tool call sees it.
+        let requests = agent
+            .seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .map(|command| command.r#type.clone())
+            .collect::<Vec<_>>();
+        let policy_at = requests
+            .iter()
+            .position(|kind| kind == "set_sandbox_policy")
+            .expect("policy command");
+        let prompt_at = requests
+            .iter()
+            .position(|kind| kind == "prompt")
+            .expect("prompt command");
+        assert!(policy_at < prompt_at, "{requests:?}");
     }
 
     /// Mock pre-loaded for a fresh-session run: new_session + agent_end event.

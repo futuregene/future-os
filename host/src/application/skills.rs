@@ -51,6 +51,7 @@ pub async fn get_skill_guide() -> Result<skills::SkillGuide, crate::Error> {
 
 pub async fn install_skill(id: String, version: String) -> Result<(), crate::Error> {
     agent_bridge::install_skill(id, version).await?;
+    crate::telemetry::record_skill_installed();
     crate::agent_events::publish_invalidation("skills_changed");
     Ok(())
 }

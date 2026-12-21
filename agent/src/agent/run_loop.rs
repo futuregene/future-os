@@ -652,31 +652,76 @@ impl Loop {
                 .collect();
 
             // Computer Use observation: right after an assistant batch that
-            // called the `computer` tool, attach the latest screenshot as an
+            // called a Computer Use tool, attach the latest screenshot(s) as an
             // ephemeral multimodal user message. This is request-only (never
-            // persisted to messages/JSONL) and replaces any older screenshot,
-            // so screen images stay out of storage and context growth is one
-            // image per request rather than one per step.
+            // persisted to messages/JSONL) and replaces any older observation,
+            // so screen images stay out of storage and context growth is
+            // bounded to one observation per request rather than one per step.
             let last_assistant_called_computer = work_messages
                 .iter()
                 .rev()
                 .find(|message| message.role == "assistant")
                 .is_some_and(|message| {
                     message.content.iter().any(|block| {
-                        matches!(block, ContentBlock::ToolCall { name, .. } if name == "computer")
+                        matches!(block, ContentBlock::ToolCall { name, .. } if crate::computer_use::is_tool_name(name))
                     })
                 });
             if last_assistant_called_computer {
                 if let Some(observation) = ctx.cua_observation.latest() {
+                    if !observation.image_data_urls.is_empty() {
+                        let mut content = vec![ContentBlock::text(observation.caption)];
+                        content.extend(
+                            observation
+                                .image_data_urls
+                                .into_iter()
+                                .map(ContentBlock::image),
+                        );
+                        let mut message = AgentMessage {
+                            role: "user".into(),
+                            content,
+                            metadata: Some(serde_json::Map::from_iter([(
+                                "cuaObservation".into(),
+                                serde_json::json!(observation.seq),
+                            )])),
+                            ..Default::default()
+                        };
+                        message.ensure_journal_entry_id();
+                        work_messages.push(message);
+                    }
+                }
+            }
+
+            // `view_image` results: attach the freshly viewed images as an
+            // ephemeral multimodal user message right after the tool results.
+            // Request-only (never persisted); the tool result carries the path
+            // so the model can call view_image again for a later re-look.
+            let last_assistant_view_calls: Vec<String> = work_messages
+                .iter()
+                .rev()
+                .find(|message| message.role == "assistant")
+                .map(|message| {
+                    message
+                        .tool_calls()
+                        .into_iter()
+                        .filter(|call| crate::tools::view_image::is_tool_name(&call.name))
+                        .map(|call| call.id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !last_assistant_view_calls.is_empty() {
+                let images = ctx.view_image.matching(&last_assistant_view_calls);
+                if !images.is_empty() {
+                    let mut content = Vec::new();
+                    for image in images {
+                        content.push(ContentBlock::text(format!("Image: {}", image.caption)));
+                        content.push(ContentBlock::image(image.data_url));
+                    }
                     let mut message = AgentMessage {
                         role: "user".into(),
-                        content: vec![
-                            ContentBlock::text(observation.caption),
-                            ContentBlock::image(observation.image_data_url),
-                        ],
+                        content,
                         metadata: Some(serde_json::Map::from_iter([(
-                            "cuaObservation".into(),
-                            serde_json::json!(observation.seq),
+                            "viewImage".into(),
+                            serde_json::json!(true),
                         )])),
                         ..Default::default()
                     };
@@ -3650,6 +3695,81 @@ mod tests {
         assert!(tool_events.contains(&"tool_end"));
         // save_callback fired for assistant + tool messages.
         assert!(saved.lock().len() >= 2);
+    }
+
+    #[tokio::test]
+    async fn view_image_attaches_only_for_the_next_request_and_not_transcript() {
+        crate::test_support::ensure_fd_headroom();
+        let dir = crate::test_support::unique_temp_path("run-loop-view-image");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.png");
+        image::RgbImage::from_pixel(12, 8, image::Rgb([20, 40, 60]))
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        let args = serde_json::json!({"path": path.to_string_lossy()}).to_string();
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![
+                ev_toolcall_start(0, "view-1", "view_image", &args),
+                ev_toolcall_end(),
+                ev_stop(),
+            ]),
+            Script::Events(vec![
+                ev_toolcall_start(0, "echo-1", "echo", "{\"text\":\"again\"}"),
+                ev_toolcall_end(),
+                ev_stop(),
+            ]),
+            Script::Events(vec![ev_text("done"), ev_stop()]),
+        ]);
+        let requests = provider.clone();
+        let loop_ = Loop::new(provider, "mock").with_tools(vec![
+            crate::tools::view_image::view_image_tool(),
+            echo_tool(),
+        ]);
+        let (_, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("look at the screenshot"),
+                &StreamContext::default(),
+                noop_on_text,
+                noop_on_event,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let requests = requests.requests.lock();
+        assert_eq!(requests.len(), 3);
+        let second = requests[1].last().expect("attached image message");
+        assert_eq!(second.role, "user");
+        assert!(second.text().contains(path.to_string_lossy().as_ref()));
+        let image = second
+            .content
+            .iter()
+            .find_map(|block| match block {
+                ContentBlock::Image { image_url } => image_url.url.clone(),
+                _ => None,
+            })
+            .expect("image block attached to the next request");
+        assert!(image.starts_with("data:image/png;base64,"), "{image:.40}");
+        // The following tool turn replaces the attachment: it is not re-sent.
+        let third = requests[2].last().expect("third request");
+        assert!(third
+            .content
+            .iter()
+            .all(|block| !matches!(block, ContentBlock::Image { .. })));
+        drop(requests);
+        // The durable transcript only has user, assistant call, tool result,
+        // assistant call, tool result, assistant answer — no synthetic image.
+        assert_eq!(messages.len(), 6);
+        assert!(messages.iter().all(|message| message
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("viewImage"))
+            .is_none()));
+        assert!(messages.iter().all(|message| message
+            .content
+            .iter()
+            .all(|block| !matches!(block, ContentBlock::Image { .. }))));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A tool whose handler always fails, for the recorded-failure branch of

@@ -10,6 +10,7 @@ import { cn } from "../../lib/cn";
 import { formatDateTime } from "../../lib/date";
 import { errorMessage } from "../../lib/errors";
 import { emitFutureEvent } from "../../lib/futureEvents";
+import { reportUpgradePromptClicked, reportUpgradeTarget } from "../../lib/telemetry";
 import { useAsyncResource } from "../../lib/useAsyncResource";
 import { SettingsList, SettingsRow, SettingsSection } from "./SettingsPrimitives";
 import { formatCredits, PLAN_STATUS_KEYS, windowUsagePercent } from "./subscriptionPresentation";
@@ -88,6 +89,8 @@ export function AccountPage({
   async function handleRecharge() {
     if (!platformUrl)
       return;
+    reportUpgradePromptClicked();
+    reportUpgradeTarget("recharge");
     await openExternalUrl(`${platformUrl}/platform/#recharge`);
   }
 
@@ -99,6 +102,8 @@ export function AccountPage({
   async function handleOpenPlans() {
     if (!platformUrl)
       return;
+    reportUpgradePromptClicked();
+    reportUpgradeTarget("plan");
     try {
       await openExternalUrl(`${platformUrl}/plans`);
     }
@@ -110,6 +115,7 @@ export function AccountPage({
   async function handleOpenMySubscription() {
     if (!platformUrl)
       return;
+    reportUpgradeTarget("plan");
     try {
       await openExternalUrl(`${platformUrl}/platform/#plan`);
     }

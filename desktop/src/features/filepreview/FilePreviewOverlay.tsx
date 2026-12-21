@@ -1,11 +1,12 @@
 import type { ImageNavigation } from "./ImagePreview";
 import type { PreviewKind } from "./previewKind";
 import { ArrowLeft, X } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { IconButton } from "../../components/ui/IconButton";
 import { Overlay } from "../../components/ui/Overlay";
 import { emitFutureEvent } from "../../lib/futureEvents";
+import { noteModule } from "../../lib/telemetry";
 import { ImagePreview } from "./ImagePreview";
 import { JsonPreview } from "./JsonPreview";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -57,6 +58,10 @@ export function FilePreviewOverlay({
   unavailableMessage?: string;
   navigation?: ImageNavigation;
 }) {
+  useEffect(() => {
+    if (open)
+      noteModule("files");
+  }, [open]);
   if (!open)
     return null;
 

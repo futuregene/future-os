@@ -211,13 +211,49 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 ..Default::default()
             }) {
                 Ok(settings) => {
-                    reply(
-                        sink,
-                        true,
-                        json!({ "approvalTier": settings.approval_tier }),
-                        None,
-                    )
-                    .await
+                    // The conversation the phone is looking at may already be
+                    // live. Updating the stored default alone leaves its Agent
+                    // session on the previous policy until the next prompt —
+                    // the phone shows the new tier now while Computer Use still
+                    // asks for per-app consent under the old one. Push the
+                    // choice the way the desktop tier switch does; without a
+                    // session id (older phone / settings page), bring every
+                    // active run onto the new tier. Best-effort: the stored
+                    // preference still applies on the next prompt.
+                    let session_ids: Vec<String> = {
+                        let selected = cmd.session_id.trim();
+                        if selected.is_empty() {
+                            crate::store::active_run_sessions().unwrap_or_default()
+                        } else {
+                            vec![selected.to_string()]
+                        }
+                    };
+                    if !session_ids.is_empty() {
+                        if let Ok(mut client) = crate::agent_bridge::connect_agent().await {
+                            for session_id in session_ids {
+                                if crate::agent_bridge::verify_session_database(
+                                    &mut client,
+                                    &session_id,
+                                )
+                                .await
+                                .is_ok()
+                                {
+                                    let _ = crate::agent_bridge::set_agent_sandbox_policy_tier(
+                                        &mut client,
+                                        &session_id,
+                                        &settings.approval_tier,
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+                    }
+                    // Read back: the push may downgrade a tier this machine
+                    // cannot enforce, and the answer must name the tier in force.
+                    let approval_tier = crate::store::get_app_settings()
+                        .map(|current| current.approval_tier)
+                        .unwrap_or(settings.approval_tier);
+                    reply(sink, true, json!({ "approvalTier": approval_tier }), None).await
                 }
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }

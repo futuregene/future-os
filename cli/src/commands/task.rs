@@ -207,30 +207,63 @@ async fn output(args: &[String], out: &Output) -> Result<()> {
     // answer the question any better (and may be gone).
     let (text, newer) = match &saved {
         Some(text) => (text.clone(), None),
-        None => {
-            let live = session_id.clone().ok_or_else(|| {
-                format!(
+        None => match session_id.clone() {
+            Some(live) => {
+                let older = store
+                    .list_runs_for_task(&run.task_id, 200)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .filter(|other| {
+                        other.session_id.as_deref() == Some(live.as_str())
+                            && other.started_at.unwrap_or(0) > run.started_at.unwrap_or(0)
+                    })
+                    .max_by_key(|other| other.started_at.unwrap_or(0));
+                let text = crate::rpc::RunClient::new(&crate::rpc::grpc_addr())
+                    .last_assistant_text(&live)
+                    .await
+                    .map_err(|error| format!("could not read the run's conversation: {error}"))?;
+                (text, older)
+            }
+            // A run still in flight has no answer or conversation yet; that is
+            // its normal state, not a failure before prompting. The only
+            // non-terminal status in the ledger is `Running`.
+            None if matches!(run.status, RunStatus::Running) => {
+                if json_flag {
+                    out.log(
+                        &serde_json::to_string_pretty(&json!({
+                            "runId": run.id,
+                            "taskId": run.task_id,
+                            "task": task.as_ref().map(|t| t.name.clone()),
+                            "status": "running",
+                            "promptVersion": run.prompt_version,
+                            "sessionId": session_id,
+                            "sessionDeleted": run.session_deleted,
+                            "finishedAt": run.finished_at,
+                            "summary": run.result_summary,
+                            "finishReason": run.finish_reason,
+                            "finishNote": run.finish_note,
+                            "text": serde_json::Value::Null,
+                            "source": serde_json::Value::Null,
+                            "newerRunOnSameConversation": serde_json::Value::Null,
+                        }))
+                        .map_err(|e| e.to_string())?,
+                    );
+                } else {
+                    out.log(&format!(
+                        "run {run_id} is still running and has no readable output yet."
+                    ));
+                }
+                return Ok(());
+            }
+            None => {
+                return Err(format!(
                     "run {run_id} has no answer and no conversation (it {}).",
                     run.error_message
                         .as_deref()
                         .unwrap_or("failed before prompting")
-                )
-            })?;
-            let older = store
-                .list_runs_for_task(&run.task_id, 200)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .filter(|other| {
-                    other.session_id.as_deref() == Some(live.as_str())
-                        && other.started_at.unwrap_or(0) > run.started_at.unwrap_or(0)
-                })
-                .max_by_key(|other| other.started_at.unwrap_or(0));
-            let text = crate::rpc::RunClient::new(&crate::rpc::grpc_addr())
-                .last_assistant_text(&live)
-                .await
-                .map_err(|error| format!("could not read the run's conversation: {error}"))?;
-            (text, older)
-        }
+                ));
+            }
+        },
     };
     // A run whose conversation was deleted has none left to name.
     if run.session_deleted {
@@ -4610,6 +4643,86 @@ mod tests {
         assert!(error.contains("agent unreachable"), "{error}");
         assert_eq!(agent.seen_of("get_last_assistant_text").len(), 2);
         let _ = home;
+    }
+
+    /// A run still in flight has neither an answer nor a conversation yet, and
+    /// that is not a failure: `output` reports the ledger's `running` status
+    /// instead of claiming it failed before prompting. A settled failed run
+    /// with neither still gets the old error.
+    #[tokio::test]
+    async fn output_reports_a_running_run_as_still_running_not_failed() {
+        let _guard = crate::test_env::lock_env().await;
+        let _home = Home::new();
+        let (setup, _c) = Output::memory();
+        add(
+            &args(&["--name", "watch", "--command", "sleep 5", "--cwd", "/tmp"]),
+            &setup,
+        )
+        .unwrap();
+        let store = open_store().unwrap();
+        let task = find_task(&store, "watch").unwrap();
+        let run = |id: &str, status: future_tasks::RunStatus, finished_at: Option<i64>| {
+            future_tasks::TaskRun {
+                id: id.to_string(),
+                task_id: task.id.clone(),
+                kind: future_tasks::RunKind::Manual,
+                origin: future_tasks::RunOrigin::Cli,
+                actor: None,
+                due_at: None,
+                status,
+                thread_id: None,
+                session_id: None,
+                run_id: None,
+                prompt_version: Some(1),
+                result_summary: None,
+                feedback: None,
+                feedback_note: None,
+                started_at: Some(1_000),
+                finished_at,
+                error_message: None,
+                session_deleted: false,
+                finish_reason: None,
+                finish_note: None,
+            }
+        };
+        store
+            .insert_run(&run("trn_running", future_tasks::RunStatus::Running, None))
+            .unwrap();
+
+        let (out, captured) = Output::memory();
+        output(&args(&["trn_running"]), &out).await.unwrap();
+        let shown = text(captured.out);
+        assert!(
+            shown.contains("still running") && shown.contains("no readable output yet"),
+            "{shown}"
+        );
+        assert!(!shown.contains("failed before prompting"), "{shown}");
+
+        let (out, captured) = Output::memory();
+        output(&args(&["trn_running", "--json"]), &out)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text(captured.out)).unwrap();
+        assert_eq!(parsed["status"], "running");
+        assert!(parsed["text"].is_null());
+        assert!(parsed["source"].is_null());
+
+        // A settled failure with no answer and no conversation still errors as
+        // before. (Its `error_message` fallback is unchanged.)
+        store
+            .insert_run(&run(
+                "trn_failed",
+                future_tasks::RunStatus::Failed,
+                Some(2_000),
+            ))
+            .unwrap();
+        let (out, _c) = Output::memory();
+        let error = output(&args(&["trn_failed"]), &out).await.unwrap_err();
+        assert!(
+            error.contains("failed before prompting"),
+            "a terminal failed run keeps the old wording: {error}"
+        );
+        assert!(!error.contains("running"), "{error}");
     }
 
     /// A run whose advice is stored on it: the note must name *both* facts a

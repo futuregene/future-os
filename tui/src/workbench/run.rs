@@ -192,6 +192,9 @@ pub async fn run(options: Options) -> Result<(), String> {
         }),
     )
     .map_err(|error| format!("terminal: {error}"))?;
+    let telemetry_locale = live.language().code().to_string();
+    crate::telemetry::record_launch();
+    let telemetry_task = crate::telemetry::spawn_periodic(telemetry_locale.clone());
     // SIGINT/SIGTERM take the quit path so the terminal is restored by the
     // loop's own exit rather than by the signal handler's re-raise.
     {
@@ -220,6 +223,12 @@ pub async fn run(options: Options) -> Result<(), String> {
 
     // Leave the terminal exactly as it was found, whatever happened above.
     terminal.stop();
+    telemetry_task.abort();
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        crate::telemetry::flush_now(&telemetry_locale),
+    )
+    .await;
 
     // Persist what the reader chose, through the same file the inline TUI uses.
     if theme_explicit && workbench.palette.id != settings.theme_id.as_deref().unwrap_or_default() {
@@ -295,6 +304,7 @@ async fn event_loop(
     // (see [`STEP_TAP_GAP`]).
     let mut last_step: Option<Instant> = None;
     let mut painted = FrameCache::default();
+    let mut telemetry_activity = crate::telemetry::ActivityTracker::new();
 
     loop {
         // The frame's own metrics, computed once: the surface composes for
@@ -328,7 +338,10 @@ async fn event_loop(
             Some(input) = input_rx.recv() => {
                 let mut events = match &input {
                     TerminalEvent::Resize => vec![WbEvent::Resize(terminal.columns(), terminal.rows())],
-                    TerminalEvent::Data(data) => events_of(data),
+                    TerminalEvent::Data(data) => {
+                        telemetry_activity.input();
+                        events_of(data)
+                    }
                     // A signal leaves now, whatever an overlay is showing: the
                     // chord cannot be hard-coded (`ctrl+c` stops a run) and the
                     // reader may have rebound quit to something a fake byte
@@ -348,7 +361,10 @@ async fn event_loop(
                             terminal.columns(),
                             terminal.rows(),
                         )),
-                        Ok(TerminalEvent::Data(data)) => events.extend(events_of(&data)),
+                        Ok(TerminalEvent::Data(data)) => {
+                            telemetry_activity.input();
+                            events.extend(events_of(&data));
+                        }
                         Ok(TerminalEvent::Signal) => return Ok(()),
                         Err(_) => break,
                     }
@@ -521,6 +537,7 @@ async fn event_loop(
                 paint = true;
             }
             _ = ticker.tick() => {
+                telemetry_activity.tick();
                 // Connection edges arrive on a watch channel beside the stream;
                 // the tick is the one wake-up that already exists, so the
                 // header's dot is refreshed there instead of adding another

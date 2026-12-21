@@ -1,65 +1,100 @@
 use crate::backend::dxgi::{self, DxgiCapture, Refresh};
 use crate::backend::{
-    ax_line, scaled_dimensions, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScaledCapture,
-    ScreenBounds, StatusInfo,
+    ax_line, scaled_dimensions, AxNode, AxTree, Backend, CapturedFrame, ModifierGesture,
+    MouseButton, ScaledCapture, ScreenBounds, StatusInfo,
 };
 use crate::protocol::{HelperError, Permissions};
 use image::RgbaImage;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use windows::core::GUID;
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
-    IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
+    IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
+    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+    TextUnit_Character, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
     UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
     UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HeaderControlTypeId,
-    UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
-    UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId,
+    UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId,
+    UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
     UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
     UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
-    UIA_ScrollBarControlTypeId, UIA_SelectionItemPatternId, UIA_SemanticZoomControlTypeId,
-    UIA_SeparatorControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
-    UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId, UIA_TabControlTypeId,
-    UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
-    UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
+    UIA_RangeValuePatternId, UIA_ScrollBarControlTypeId, UIA_SelectionItemPatternId,
+    UIA_SemanticZoomControlTypeId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId,
+    UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId,
+    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
+    UIA_TextPatternId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
     UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
     UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
 };
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, POINT, RECT};
+use windows::Win32::UI::Shell::IVirtualDesktopManager;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, GlobalFree, HANDLE, HWND, POINT, RECT,
+};
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    ScreenToClient, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
-    HDC, HGDIOBJ, SRCCOPY,
+    BitBlt, CopyEnhMetaFileW, CreateCompatibleDC, CreateDIBSection, CreatePalette, DeleteDC,
+    DeleteEnhMetaFile, DeleteObject, GetDC, GetObjectW, ReleaseDC, ScreenToClient, SelectObject,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HENHMETAFILE, HGDIOBJ,
+    LOGPALETTE, SRCCOPY,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
+};
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW,
+    WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_LMENU, VK_LSHIFT,
-    VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    MapVirtualKeyW, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ChildWindowFromPointEx, EnumWindows, GetAncestor, GetForegroundWindow, GetGUIThreadInfo,
-    GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetCursorPos, WindowFromPoint,
-    CWP_FLAGS, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GUITHREADINFO,
-    SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    AllowSetForegroundWindow, BringWindowToTop, ChildWindowFromPointEx, CopyImage, EnumWindows,
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, ShowWindow, WindowFromPoint, CWP_FLAGS,
+    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GUITHREADINFO, IMAGE_BITMAP,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    WINDOWPLACEMENT, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_NULL,
 };
 
 /// Minimum number of changed grid samples required for a presented frame to
@@ -92,6 +127,9 @@ pub struct WindowsBackend {
     action_target_rect: Option<(i32, i32, i32, i32)>,
     uia: Option<IUIAutomation>,
     ax_elements: HashMap<String, WindowsAxTarget>,
+    /// Stable AutomationId strings mapped to actionable positional ids from
+    /// the latest tree, so `invoke("WpfButton")` works across tree refreshes.
+    ax_aliases: HashMap<String, Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -132,6 +170,7 @@ impl WindowsBackend {
             action_target_rect: None,
             uia: None,
             ax_elements: HashMap::new(),
+            ax_aliases: HashMap::new(),
         }
     }
 
@@ -647,8 +686,8 @@ fn virtual_key_for_name(key: &str) -> Option<(u16, bool)> {
         "return" | "enter" => (VK_RETURN, false),
         "tab" => (VK_TAB, false),
         "escape" | "esc" => (VK_ESCAPE, false),
-        "delete" | "backspace" => (VK_BACK, false),
-        "forwarddelete" | "deleteforward" => (VK_DELETE, true),
+        "delete" | "forwarddelete" | "deleteforward" => (VK_DELETE, true),
+        "backspace" => (VK_BACK, false),
         "insert" => (VK_INSERT, true),
         "left" => (VK_LEFT, true),
         "right" => (VK_RIGHT, true),
@@ -696,9 +735,40 @@ fn char_virtual_key(ch: char) -> Option<(u16, bool, bool, bool)> {
     ))
 }
 
+/// Normalize newline sequences the way a textarea expects: Windows text
+/// (files, clipboard content) often carries CRLF, and treating `\r` and `\n`
+/// as two keystrokes would insert two newlines. Every `\r\n`, lone `\r` and
+/// lone `\n` becomes exactly one `\n`. Tabs and all other characters pass
+/// through unchanged.
+fn normalized_typed_chars(text: &str) -> Vec<char> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn parse_combo(combo: &str) -> Option<(Vec<&str>, &str)> {
     if combo == "+" {
-        return Some((vec!["shift"], "+"));
+        return Some((Vec::new(), "+"));
+    }
+    // A literal plus key is written as `+` or as a chord ending in `++`
+    // (`ctrl++`), which plain splitting would drop as empty segments.
+    if let Some(prefix) = combo.strip_suffix("++") {
+        let modifiers: Vec<&str> = prefix.split('+').filter(|p| !p.is_empty()).collect();
+        return Some((modifiers, "+"));
+    }
+    // A dangling trailing `+` (`ctrl+`) names no key.
+    if combo.ends_with('+') {
+        return None;
     }
     let mut parts: Vec<&str> = combo.split('+').filter(|p| !p.is_empty()).collect();
     let key = parts.pop()?;
@@ -707,7 +777,7 @@ fn parse_combo(combo: &str) -> Option<(Vec<&str>, &str)> {
 
 fn modifier_vk(modifier: &str) -> Option<u16> {
     Some(match modifier.to_ascii_lowercase().as_str() {
-        "cmd" | "command" | "super" | "win" | "windows" => VK_LWIN,
+        "cmd" | "command" | "super" | "meta" | "win" | "windows" => VK_LWIN,
         "shift" => VK_LSHIFT,
         "alt" | "option" => VK_LMENU,
         "ctrl" | "control" => VK_CONTROL,
@@ -742,43 +812,33 @@ impl Backend for WindowsBackend {
     }
 
     fn frontmost(&mut self) -> Result<Value, HelperError> {
-        let hwnd: HWND = unsafe { GetForegroundWindow() };
-        if hwnd.is_null() {
+        let raw: HWND = unsafe { GetForegroundWindow() };
+        if raw.is_null() {
             return Ok(json!({"app": "", "bundleId": "", "pid": 0}));
         }
-        let mut pid = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, &mut pid);
-        }
-        if pid == 0 {
-            return Ok(json!({"app": "", "bundleId": "", "pid": 0}));
-        }
-        let process: HANDLE = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if process.is_null() {
+        let root = unsafe { GetAncestor(raw, GA_ROOT) };
+        let hwnd = if root.is_null() { raw } else { root };
+        let mut info = windows_app_info_for_hwnd(hwnd);
+        if info
+            .get("app")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty()
+        {
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+            }
             return Ok(json!({"app": "", "bundleId": "", "pid": pid}));
         }
-        let mut buffer = [0u16; 1024];
-        let mut len = buffer.len() as u32;
-        let ok = unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len) };
-        unsafe {
-            CloseHandle(process);
+        if let Some(object) = info.as_object_mut() {
+            let title = windows_window_title(hwnd);
+            if !title.trim().is_empty() {
+                object.insert("windowTitle".into(), json!(title));
+            }
+            object.insert("windowId".into(), json!(hwnd_to_id(hwnd)));
         }
-        if ok == 0 {
-            return Ok(json!({"app": "", "bundleId": "", "pid": pid}));
-        }
-        let full_path = std::ffi::OsString::from_wide(&buffer[..len as usize])
-            .to_string_lossy()
-            .to_string();
-        let file_name = std::path::Path::new(&full_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| full_path.clone());
-        Ok(json!({
-            "app": file_name,
-            "bundleId": file_name.to_ascii_lowercase(),
-            "pid": pid,
-            "path": full_path,
-        }))
+        Ok(info)
     }
 
     fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
@@ -951,6 +1011,7 @@ impl Backend for WindowsBackend {
         let (down, up) = match button {
             MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
             MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
         };
         for i in 0..count.max(1) {
             if i > 0 {
@@ -1017,9 +1078,9 @@ impl Backend for WindowsBackend {
 
     fn type_text(&mut self, text: &str) -> Result<(), HelperError> {
         self.remember_foreground_target();
-        for ch in text.chars() {
+        for ch in normalized_typed_chars(text) {
             match ch {
-                '\n' | '\r' => {
+                '\n' => {
                     tap_key(VK_RETURN, false)?;
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -1047,72 +1108,49 @@ impl Backend for WindowsBackend {
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError> {
         self.remember_foreground_target();
-        let (modifier_names, key) = parse_combo(combo).ok_or_else(|| {
+        let chord = resolve_key_chord(combo).ok_or_else(|| {
             HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
         })?;
-        let mut modifiers = Vec::new();
-        for name in modifier_names {
-            let vk = modifier_vk(name).ok_or_else(|| {
-                HelperError::new("bad_request", format!("Unknown modifier in combo: {combo}"))
-            })?;
-            if !modifiers.contains(&vk) {
-                modifiers.push(vk);
-            }
-        }
-        let lower = key.to_ascii_lowercase();
-        let (vk, extended, shift, ctrl, alt) =
-            if let Some((vk, extended)) = virtual_key_for_name(&lower) {
-                (vk, extended, false, false, false)
-            } else if key.chars().count() == 1 {
-                let ch = key.chars().next().unwrap();
-                let (vk, shift, ctrl, alt) = char_virtual_key(ch).ok_or_else(|| {
-                    HelperError::new("bad_request", format!("Unsupported key in combo: {combo}"))
-                })?;
-                (vk, false, shift, ctrl, alt)
-            } else {
-                return Err(HelperError::new(
-                    "bad_request",
-                    format!("Unknown key combo: {combo}"),
-                ));
-            };
-        // Ensure modifiers required by the keyboard layout are held too.
-        if shift && !modifiers.contains(&(VK_LSHIFT)) && !modifiers.contains(&(VK_SHIFT)) {
-            modifiers.push(VK_LSHIFT);
-        }
-        if ctrl && !modifiers.contains(&(VK_CONTROL)) {
-            modifiers.push(VK_CONTROL);
-        }
-        if alt && !modifiers.contains(&(VK_MENU)) && !modifiers.contains(&(VK_LMENU)) {
-            modifiers.push(VK_LMENU);
-        }
 
         let mut inputs = Vec::new();
-        for modifier in &modifiers {
+        for modifier in &chord.modifiers {
             inputs.push(key_input(*modifier, 0, 0));
         }
-        let key_flags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
-        inputs.push(key_input(vk, 0, key_flags));
-        inputs.push(key_input(vk, 0, key_flags | KEYEVENTF_KEYUP));
-        for modifier in modifiers.iter().rev() {
+        let key_flags = if chord.extended {
+            KEYEVENTF_EXTENDEDKEY
+        } else {
+            0
+        };
+        inputs.push(key_input(chord.vk, 0, key_flags));
+        inputs.push(key_input(chord.vk, 0, key_flags | KEYEVENTF_KEYUP));
+        for modifier in chord.modifiers.iter().rev() {
             inputs.push(key_input(*modifier, 0, KEYEVENTF_KEYUP));
         }
         send_inputs(&inputs)
     }
 
     fn capture_window(&mut self, app: &str) -> Result<CapturedFrame, HelperError> {
-        let hwnd = find_windows_app_window(Some(app))?;
-        let mut rect: RECT = unsafe { zeroed() };
-        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0
-            || rect.right <= rect.left
-            || rect.bottom <= rect.top
-        {
-            return Err(HelperError::new(
-                "capture_failed",
-                format!("Could not determine the window bounds for {app}"),
-            ));
-        }
+        self.capture_window_target(Some(app), None)
+    }
+
+    fn capture_window_target(
+        &mut self,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<CapturedFrame, HelperError> {
+        let hwnd = find_window_for_target(app, window_id)?;
+        let (rect, minimized) = window_capture_bounds(hwnd);
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            return Err(HelperError::new(
+                "capture_failed",
+                format!(
+                    "Could not determine the window bounds for {}",
+                    app.unwrap_or("window")
+                ),
+            ));
+        }
         let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
         if screen_dc.is_null() {
             return Err(HelperError::new(
@@ -1122,21 +1160,25 @@ impl Backend for WindowsBackend {
         }
         let screen_dc = ScreenDc(screen_dc);
         let surface = CaptureSurface::create(screen_dc.0, width, height)?;
-        let mut captured = if unsafe {
-            PrintWindow(
-                windows::Win32::Foundation::HWND(hwnd),
-                windows::Win32::Graphics::Gdi::HDC(surface.mem_dc.0),
-                PRINT_WINDOW_FLAGS(2),
-            )
-        }
-        .as_bool()
-        {
-            1
-        } else {
-            0
-        };
-        if captured == 0 {
-            captured = unsafe {
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|p| p.checked_mul(4))
+            .ok_or_else(|| HelperError::new("capture_failed", "window dimensions overflow"))?;
+        // Background capture: PrintWindow renders the target window into our
+        // DC even when it is covered or behind another app. PW_RENDERFULLCONTENT
+        // (flag 2) captures DirectComposition/Electron content; fall back to
+        // the legacy flag 0 for older window procedures, then to a screen
+        // BitBlt crop when the window is visible on screen. Some GPU-composited
+        // windows report success but leave the surface all zero, so treat a
+        // blank result as a failed attempt too.
+        let mut captured = 0;
+        let mut blank = false;
+        // Visible/unoccluded: capture the composited desktop rectangle at the
+        // exact DWM visible bounds. PrintWindow on a DPI-unaware WinForms window
+        // at 225% scaling renders only a 735x611 logical image into a 1656x1393
+        // DIB, leaving the rest black; the desktop pixels are already complete.
+        if window_composited_capture_usable(hwnd, rect) {
+            let copied = unsafe {
                 BitBlt(
                     surface.mem_dc.0,
                     0,
@@ -1149,20 +1191,59 @@ impl Backend for WindowsBackend {
                     SRCCOPY,
                 )
             };
+            if copied != 0 {
+                captured = 1;
+                blank = surface_is_blank(surface.bits, len);
+            }
+        }
+        for flag in [2u32, 0u32] {
+            if captured != 0 && !blank {
+                break;
+            }
+            let ok = unsafe {
+                PrintWindow(
+                    windows::Win32::Foundation::HWND(hwnd),
+                    windows::Win32::Graphics::Gdi::HDC(surface.mem_dc.0),
+                    PRINT_WINDOW_FLAGS(flag),
+                )
+                .as_bool()
+            };
+            if ok {
+                captured = 1;
+                blank = surface_is_blank(surface.bits, len);
+                if !blank {
+                    break;
+                }
+            }
+        }
+        if (captured == 0 || blank) && !minimized {
+            let copied = unsafe {
+                BitBlt(
+                    surface.mem_dc.0,
+                    0,
+                    0,
+                    width,
+                    height,
+                    screen_dc.0,
+                    rect.left,
+                    rect.top,
+                    SRCCOPY,
+                )
+            };
+            if copied != 0 {
+                captured = 1;
+            }
         }
         if captured == 0 {
             return Err(HelperError::new(
                 "capture_failed",
                 format!(
-                    "PrintWindow/BitBlt failed for {app} (Win32 error {})",
+                    "PrintWindow/BitBlt failed for {} (Win32 error {})",
+                    app.unwrap_or("window"),
                     unsafe { GetLastError() }
                 ),
             ));
         }
-        let len = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|p| p.checked_mul(4))
-            .ok_or_else(|| HelperError::new("capture_failed", "window dimensions overflow"))?;
         let pixels = unsafe { std::slice::from_raw_parts(surface.bits, len) };
         let mut rgba = vec![0u8; len];
         for (src, dst) in pixels
@@ -1191,6 +1272,16 @@ impl Backend for WindowsBackend {
         })
     }
 
+    fn window_title_for_target(
+        &mut self,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Option<String> {
+        find_window_for_target(app, window_id)
+            .ok()
+            .map(windows_window_title)
+    }
+
     fn click_directed(
         &mut self,
         x: f64,
@@ -1199,17 +1290,33 @@ impl Backend for WindowsBackend {
         count: u32,
         app: Option<&str>,
     ) -> Result<bool, HelperError> {
-        let Some(hwnd) = resolve_windows_target_window(app, Some((x, y)))? else {
+        self.click_directed_window(x, y, button, count, app, None)
+    }
+
+    fn click_directed_window(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window_full(app, window_id, Some((x, y)))? else {
             return Ok(false);
         };
         let sx = x.round() as i32;
         let sy = y.round() as i32;
         let target = windows_child_at_screen(hwnd, sx, sy);
+        if !directed_pointer_supported(hwnd, target) {
+            return Ok(false);
+        }
         let (lx, ly) = windows_client_point_target(target, x, y);
         let lparam = windows_lparam(lx, ly);
         let (down, up, dbl, mk) = match button {
             MouseButton::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, MK_LBUTTON),
             MouseButton::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDBLCLK, MK_RBUTTON),
+            MouseButton::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MBUTTONDBLCLK, MK_MBUTTON),
         };
         let mut ok = post_windows_message(target, WM_MOUSEMOVE, 0, lparam);
         for i in 0..count.max(1) {
@@ -1233,10 +1340,25 @@ impl Backend for WindowsBackend {
         y2: f64,
         app: Option<&str>,
     ) -> Result<bool, HelperError> {
-        let Some(hwnd) = resolve_windows_target_window(app, Some((x1, y1)))? else {
+        self.drag_directed_window(x1, y1, x2, y2, app, None)
+    }
+
+    fn drag_directed_window(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window_full(app, window_id, Some((x1, y1)))? else {
             return Ok(false);
         };
         let target = windows_child_at_screen(hwnd, x1.round() as i32, y1.round() as i32);
+        if !directed_pointer_supported(hwnd, target) {
+            return Ok(false);
+        }
         let (lx, ly) = windows_client_point_target(target, x1, y1);
         let mut ok = post_windows_message(target, WM_MOUSEMOVE, 0, windows_lparam(lx, ly));
         ok &= post_windows_message(target, WM_LBUTTONDOWN, MK_LBUTTON, windows_lparam(lx, ly));
@@ -1262,7 +1384,18 @@ impl Backend for WindowsBackend {
         dx: i32,
         app: Option<&str>,
     ) -> Result<bool, HelperError> {
-        let Some(hwnd) = resolve_windows_target_window(app, point)? else {
+        self.scroll_directed_window(point, dy, dx, app, None)
+    }
+
+    fn scroll_directed_window(
+        &mut self,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window_full(app, window_id, point)? else {
             return Ok(false);
         };
         let (sx, sy) = if let Some((x, y)) = point {
@@ -1279,6 +1412,9 @@ impl Backend for WindowsBackend {
         } else {
             hwnd
         };
+        if !directed_pointer_supported(hwnd, target) {
+            return Ok(false);
+        }
         let lparam = windows_lparam(sx, sy);
         let mut ok = true;
         if dy != 0 {
@@ -1294,12 +1430,24 @@ impl Backend for WindowsBackend {
     }
 
     fn type_directed(&mut self, text: &str, app: Option<&str>) -> Result<bool, HelperError> {
-        let Some(hwnd) = resolve_windows_target_window(app, None)? else {
+        self.type_directed_window(text, app, None)
+    }
+
+    fn type_directed_window(
+        &mut self,
+        text: &str,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window_full(app, window_id, None)? else {
             return Ok(false);
         };
+        if !directed_keyboard_supported(hwnd) {
+            return Ok(false);
+        }
         let target = focused_child_window(hwnd);
         let mut ok = true;
-        for ch in text.chars() {
+        for ch in normalized_typed_chars(text) {
             let ch = if ch == '\n' { '\r' } else { ch };
             let mut buf = [0u16; 2];
             for unit in ch.encode_utf16(&mut buf) {
@@ -1311,63 +1459,146 @@ impl Backend for WindowsBackend {
     }
 
     fn key_directed(&mut self, combo: &str, app: Option<&str>) -> Result<bool, HelperError> {
-        let Some(hwnd) = resolve_windows_target_window(app, None)? else {
+        self.key_directed_window(combo, app, None)
+    }
+
+    fn key_directed_window(
+        &mut self,
+        combo: &str,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window_full(app, window_id, None)? else {
             return Ok(false);
         };
+        if !directed_keyboard_supported(hwnd) {
+            return Ok(false);
+        }
         let target = focused_child_window(hwnd);
-        let (modifier_names, key) = parse_combo(combo).ok_or_else(|| {
+        let chord = resolve_key_chord(combo).ok_or_else(|| {
             HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
         })?;
-        let mut modifiers = Vec::new();
-        for name in modifier_names {
-            let vk = modifier_vk(name).ok_or_else(|| {
-                HelperError::new("bad_request", format!("Unknown modifier in combo: {combo}"))
-            })?;
-            if !modifiers.contains(&vk) {
-                modifiers.push(vk);
-            }
-        }
-        let lower = key.to_ascii_lowercase();
-        let (vk, shift, ctrl, alt) = if let Some((vk, _)) = virtual_key_for_name(&lower) {
-            (vk, false, false, false)
-        } else if key.chars().count() == 1 {
-            let ch = key.chars().next().unwrap();
-            let (vk, shift, ctrl, alt) = char_virtual_key(ch).ok_or_else(|| {
-                HelperError::new("bad_request", format!("Unsupported key in combo: {combo}"))
-            })?;
-            (vk, shift, ctrl, alt)
-        } else {
-            return Err(HelperError::new(
-                "bad_request",
-                format!("Unknown key combo: {combo}"),
-            ));
-        };
-        if shift && !modifiers.contains(&VK_LSHIFT) && !modifiers.contains(&VK_SHIFT) {
-            modifiers.push(VK_LSHIFT);
-        }
-        if ctrl && !modifiers.contains(&VK_CONTROL) {
-            modifiers.push(VK_CONTROL);
-        }
-        if alt && !modifiers.contains(&VK_MENU) && !modifiers.contains(&VK_LMENU) {
-            modifiers.push(VK_LMENU);
-        }
         let mut ok = true;
-        for modifier in &modifiers {
-            ok &= post_windows_message(target, WM_KEYDOWN, *modifier as usize, 1);
+        for modifier in &chord.modifiers {
+            ok &= post_key_message(target, *modifier, false, false);
         }
-        ok &= post_windows_message(target, WM_KEYDOWN, vk as usize, 1);
+        ok &= post_key_message(target, chord.vk, chord.extended, false);
         std::thread::sleep(Duration::from_millis(25));
-        ok &= post_windows_message(target, WM_KEYUP, vk as usize, 0xC000_0001u32 as isize);
-        for modifier in modifiers.iter().rev() {
-            ok &= post_windows_message(
-                target,
-                WM_KEYUP,
-                *modifier as usize,
-                0xC000_0001u32 as isize,
-            );
+        ok &= post_key_message(target, chord.vk, chord.extended, true);
+        for modifier in chord.modifiers.iter().rev() {
+            ok &= post_key_message(target, *modifier, false, true);
         }
         self.remember_window_rect(hwnd);
         Ok(ok)
+    }
+
+    fn click_directed_modifiers_window(
+        &mut self,
+        _x: f64,
+        _y: f64,
+        _button: MouseButton,
+        _count: u32,
+        gesture: &ModifierGesture<'_>,
+    ) -> Result<bool, HelperError> {
+        // Modifier state is keyboard-global; PostMessage clicks cannot convey
+        // WinForms ModifierKeys/Control. Always use the real input path.
+        Ok(gesture.modifiers.is_empty() && false)
+    }
+
+    fn click_system_modifiers_window(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        gesture: &ModifierGesture<'_>,
+    ) -> Result<(), HelperError> {
+        let mut modifier_vks = Vec::with_capacity(gesture.modifiers.len());
+        for modifier in gesture.modifiers {
+            modifier_vks.push(modifier_vk(modifier).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unknown modifier: {modifier}"))
+            })?);
+        }
+        let (px, py) = Self::clamp_to_screen(x, y);
+        self.remember_target_at_point(px, py);
+        if unsafe { SetCursorPos(px, py) } == 0 {
+            return Err(HelperError::new(
+                "input_failed",
+                format!("SetCursorPos({px},{py}) failed (Win32 error {})", unsafe {
+                    GetLastError()
+                }),
+            ));
+        }
+        let (down, up) = match button {
+            MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        };
+        let mut pressed = Vec::new();
+        for vk in modifier_vks.iter().copied() {
+            pressed.push(key_input(vk, 0, 0));
+        }
+        send_inputs(&pressed)?;
+        let result = (|| -> Result<(), HelperError> {
+            for i in 0..count.max(1) {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                send_inputs(&[mouse_input(0, 0, 0, down), mouse_input(0, 0, 0, up)])?;
+            }
+            Ok(())
+        })();
+        let mut released = Vec::new();
+        for vk in modifier_vks.iter().rev().copied() {
+            released.push(key_input(vk, 0, KEYEVENTF_KEYUP));
+        }
+        let _ = send_inputs(&released);
+        result
+    }
+
+    fn drag_system_modifiers_window(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        gesture: &ModifierGesture<'_>,
+    ) -> Result<(), HelperError> {
+        let mut modifier_vks = Vec::with_capacity(gesture.modifiers.len());
+        for modifier in gesture.modifiers {
+            modifier_vks.push(modifier_vk(modifier).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unknown modifier: {modifier}"))
+            })?);
+        }
+        let (start_x, start_y) = Self::clamp_to_screen(x1, y1);
+        let (end_x, end_y) = Self::clamp_to_screen(x2, y2);
+        self.remember_target_at_point(start_x, start_y);
+        unsafe {
+            SetCursorPos(start_x, start_y);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        let mut held: Vec<INPUT> = modifier_vks.iter().map(|vk| key_input(*vk, 0, 0)).collect();
+        held.push(mouse_input(0, 0, 0, MOUSEEVENTF_LEFTDOWN));
+        send_inputs(&held)?;
+        std::thread::sleep(Duration::from_millis(25));
+        let steps = 15;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let x = start_x + ((end_x - start_x) as f64 * t).round() as i32;
+            let y = start_y + ((end_y - start_y) as f64 * t).round() as i32;
+            unsafe {
+                SetCursorPos(x, y);
+            }
+            std::thread::sleep(Duration::from_millis(18));
+        }
+        let mut release: Vec<INPUT> = vec![mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP)];
+        release.extend(
+            modifier_vks
+                .iter()
+                .rev()
+                .map(|vk| key_input(*vk, 0, KEYEVENTF_KEYUP)),
+        );
+        send_inputs(&release)
     }
 
     fn ax_available(&self) -> bool {
@@ -1380,8 +1611,18 @@ impl Backend for WindowsBackend {
         max_elements: usize,
         max_depth: usize,
     ) -> Result<AxTree, HelperError> {
+        self.ax_tree_window(app, None, max_elements, max_depth)
+    }
+
+    fn ax_tree_window(
+        &mut self,
+        app: Option<&str>,
+        window_id: Option<&str>,
+        max_elements: usize,
+        max_depth: usize,
+    ) -> Result<AxTree, HelperError> {
         let uia = self.uia_client()?;
-        let hwnd = find_windows_app_window(app)?;
+        let hwnd = find_window_for_target(app, window_id)?;
         let root = unsafe { uia.ElementFromHandle(windows::Win32::Foundation::HWND(hwnd)) }
             .map_err(|error| {
                 HelperError::new(
@@ -1412,6 +1653,21 @@ impl Backend for WindowsBackend {
             &mut targets,
             &mut next_id,
         );
+        let mut aliases: HashMap<String, Vec<String>> = HashMap::new();
+        for node in &nodes {
+            if let (Some(id), Some(automation_id)) =
+                (node.id.as_deref(), node.automation_id.as_deref())
+            {
+                let automation_id = automation_id.trim();
+                if !id.is_empty() && !automation_id.is_empty() {
+                    aliases
+                        .entry(automation_id.to_string())
+                        .or_default()
+                        .push(id.to_string());
+                }
+            }
+        }
+        self.ax_aliases = aliases;
         self.ax_elements = targets;
         let lines = nodes.iter().map(ax_line).collect();
         let actionable_count = self.ax_elements.len();
@@ -1426,12 +1682,7 @@ impl Backend for WindowsBackend {
     }
 
     fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
-        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
-            HelperError::new(
-                "unknown_element",
-                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
-            )
-        })?;
+        let (id, target) = self.resolve_ax_target(id)?;
         if let Ok(pattern) = unsafe {
             target
                 .element
@@ -1483,12 +1734,7 @@ impl Backend for WindowsBackend {
     }
 
     fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
-        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
-            HelperError::new(
-                "unknown_element",
-                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
-            )
-        })?;
+        let (id, target) = self.resolve_ax_target(id)?;
         let pattern = unsafe {
             target
                 .element
@@ -1510,9 +1756,812 @@ impl Backend for WindowsBackend {
         })?;
         Ok(format!("{} [{}]", target.role, id))
     }
+
+    fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+        let (id, target) = self.resolve_ax_target(id)?;
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            _ => {
+                return Err(HelperError::new(
+                    "bad_request",
+                    "set_value on Windows expects a string, number, or boolean",
+                ));
+            }
+        };
+        if let Ok(pattern) = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+        } {
+            let value = windows::core::BSTR::from(text.clone());
+            unsafe { pattern.SetValue(&value) }.map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("UI Automation Value.SetValue failed: {error}"),
+                )
+            })?;
+            // Numeric spinner edits (for example WinForms NumericUpDown's
+            // inner EDIT) accept Value.SetValue but only push the numeric
+            // ValueChanged once editing commits. Tab mirrors the normal blur
+            // so callers observe the new value immediately; non-numeric text
+            // fields keep their focus.
+            if target.role == "textfield" && text.trim().parse::<f64>().is_ok() {
+                // Focus the edited control first so the Tab reaches this
+                // window even when it was not the foreground target.
+                let _ = unsafe { target.element.SetFocus() };
+                let _ = self.key("tab");
+                return Ok(format!(
+                    "{} [{}] with UIA Value.SetValue and commit",
+                    target.role, id
+                ));
+            }
+            return Ok(format!("{} [{}] with UIA Value.SetValue", target.role, id));
+        }
+        let numeric = value.as_f64().or_else(|| text.trim().parse::<f64>().ok());
+        if let Some(number) = numeric {
+            if let Ok(pattern) = unsafe {
+                target
+                    .element
+                    .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+            } {
+                match unsafe { pattern.SetValue(number) } {
+                    Ok(()) => {
+                        return Ok(format!(
+                            "{} [{}] with UIA RangeValue.SetValue",
+                            target.role, id
+                        ));
+                    }
+                    Err(pattern_error) => {
+                        // Some WinForms NumericUpDown providers reject RangeValue
+                        // even for an in-range value. Focus the spinner, select
+                        // its edit text, and type the value through real input.
+                        let focused = unsafe { target.element.SetFocus() }.is_ok()
+                            || unsafe { pattern.SetValue(number) }.is_ok();
+                        if focused && self.key("ctrl+a").is_ok() && self.type_text(&text).is_ok() {
+                            return Ok(format!(
+                                "{} [{}] with UIA focus + keyboard fallback",
+                                target.role, id
+                            ));
+                        }
+                        return Err(HelperError::new(
+                            "action_failed",
+                            format!("UI Automation RangeValue.SetValue failed: {pattern_error}"),
+                        ));
+                    }
+                }
+            }
+        }
+        Err(HelperError::new(
+            "unsupported_action",
+            format!(
+                "{} [{}] exposes no settable Value or RangeValue pattern",
+                target.role, id
+            ),
+        ))
+    }
+
+    fn ax_perform_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        argument: Option<&Value>,
+    ) -> Result<String, HelperError> {
+        let (id, target) = self.resolve_ax_target(id)?;
+        let normalized = action.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "invoke" => {
+                let pattern = unsafe {
+                    target
+                        .element
+                        .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                }
+                .map_err(|_| {
+                    HelperError::new(
+                        "unsupported_action",
+                        format!("{} [{}] exposes no Invoke pattern", target.role, id),
+                    )
+                })?;
+                unsafe { pattern.Invoke() }.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation Invoke failed: {error}"),
+                    )
+                })?;
+            }
+            "toggle" => {
+                let pattern = unsafe {
+                    target
+                        .element
+                        .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                }
+                .map_err(|_| {
+                    HelperError::new(
+                        "unsupported_action",
+                        format!("{} [{}] exposes no Toggle pattern", target.role, id),
+                    )
+                })?;
+                unsafe { pattern.Toggle() }.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation Toggle failed: {error}"),
+                    )
+                })?;
+            }
+            "select" => {
+                let pattern = unsafe {
+                    target
+                        .element
+                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                            UIA_SelectionItemPatternId,
+                        )
+                }
+                .map_err(|_| {
+                    HelperError::new(
+                        "unsupported_action",
+                        format!("{} [{}] exposes no SelectionItem pattern", target.role, id),
+                    )
+                })?;
+                unsafe { pattern.Select() }.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation SelectionItem.Select failed: {error}"),
+                    )
+                })?;
+            }
+            "expand" | "collapse" => {
+                let pattern = unsafe {
+                    target
+                        .element
+                        .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                            UIA_ExpandCollapsePatternId,
+                        )
+                }
+                .map_err(|_| {
+                    HelperError::new(
+                        "unsupported_action",
+                        format!("{} [{}] exposes no ExpandCollapse pattern", target.role, id),
+                    )
+                })?;
+                let result = if normalized == "expand" {
+                    unsafe { pattern.Expand() }
+                } else {
+                    unsafe { pattern.Collapse() }
+                };
+                result.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation ExpandCollapse failed: {error}"),
+                    )
+                })?;
+            }
+            "set_value" => {
+                let value = argument.ok_or_else(|| {
+                    HelperError::new(
+                        "bad_request",
+                        "perform_action set_value requires an `argument`",
+                    )
+                })?;
+                return self.ax_set_value(&id, value);
+            }
+            other => {
+                return Err(HelperError::new(
+                    "unsupported_action",
+                    format!(
+                        "Unsupported UI Automation action `{other}`; use action=list_actions for supported names"
+                    ),
+                ));
+            }
+        }
+        Ok(format!(
+            "{} [{}] with UIA {}",
+            target.role,
+            id,
+            action.trim()
+        ))
+    }
+
+    fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+        let (_, target) = self.resolve_ax_target(id)?;
+        let mut actions = Vec::new();
+        macro_rules! has_pattern {
+            ($ty:ty, $id:expr, $name:literal) => {
+                if unsafe { target.element.GetCurrentPatternAs::<$ty>($id).is_ok() } {
+                    actions.push($name.to_string());
+                }
+            };
+        }
+        has_pattern!(IUIAutomationInvokePattern, UIA_InvokePatternId, "invoke");
+        has_pattern!(IUIAutomationTogglePattern, UIA_TogglePatternId, "toggle");
+        has_pattern!(
+            IUIAutomationSelectionItemPattern,
+            UIA_SelectionItemPatternId,
+            "select"
+        );
+        has_pattern!(
+            IUIAutomationExpandCollapsePattern,
+            UIA_ExpandCollapsePatternId,
+            "expand"
+        );
+        has_pattern!(
+            IUIAutomationExpandCollapsePattern,
+            UIA_ExpandCollapsePatternId,
+            "collapse"
+        );
+        has_pattern!(IUIAutomationValuePattern, UIA_ValuePatternId, "set_value");
+        has_pattern!(
+            IUIAutomationRangeValuePattern,
+            UIA_RangeValuePatternId,
+            "range_value"
+        );
+        Ok(actions)
+    }
+
+    fn ax_select_text(
+        &mut self,
+        id: &str,
+        text: &str,
+        prefix: Option<&str>,
+        suffix: Option<&str>,
+        selection_type: &str,
+    ) -> Result<String, HelperError> {
+        let (id, target) = self.resolve_ax_target(id)?;
+        let pattern = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+        }
+        .map_err(|_| {
+            HelperError::new(
+                "unsupported_action",
+                format!(
+                    "{} [{}] exposes no UI Automation Text pattern",
+                    target.role, id
+                ),
+            )
+        })?;
+        let document = unsafe { pattern.DocumentRange() }.map_err(|error| {
+            HelperError::new(
+                "action_failed",
+                format!("UI Automation TextPattern.DocumentRange failed: {error}"),
+            )
+        })?;
+        let find =
+            |needle: &str| -> Option<windows::Win32::UI::Accessibility::IUIAutomationTextRange> {
+                let bstr = windows::core::BSTR::from(needle.to_string());
+                unsafe { document.FindText(&bstr, false, false) }.ok()
+            };
+        let has_context = prefix.is_some_and(|value| !value.is_empty())
+            || suffix.is_some_and(|value| !value.is_empty());
+        let range = if has_context {
+            let context = format!("{}{}{}", prefix.unwrap_or(""), text, suffix.unwrap_or(""));
+            find(&context).inspect(|found| {
+                let prefix_len = prefix.unwrap_or("").encode_utf16().count() as i32;
+                let suffix_len = suffix.unwrap_or("").encode_utf16().count() as i32;
+                unsafe {
+                    if prefix_len > 0 {
+                        let _ = found.MoveEndpointByUnit(
+                            TextPatternRangeEndpoint_Start,
+                            TextUnit_Character,
+                            prefix_len,
+                        );
+                    }
+                    if suffix_len > 0 {
+                        let _ = found.MoveEndpointByUnit(
+                            TextPatternRangeEndpoint_End,
+                            TextUnit_Character,
+                            -suffix_len,
+                        );
+                    }
+                }
+            })
+        } else {
+            None
+        }
+        .or_else(|| find(text))
+        .ok_or_else(|| {
+            HelperError::new(
+                "text_not_found",
+                format!(
+                    "Could not find text \"{}\" in {} [{}]",
+                    text, target.role, id
+                ),
+            )
+        })?;
+        match selection_type {
+            "text" => unsafe { range.Select() }.map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("UI Automation TextRange.Select failed: {error}"),
+                )
+            })?,
+            "cursor_before" | "cursor_after" => {
+                let collapsed = unsafe { range.Clone() }.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation TextRange.Clone failed: {error}"),
+                    )
+                })?;
+                let moved = if selection_type == "cursor_before" {
+                    unsafe {
+                        collapsed.MoveEndpointByRange(
+                            TextPatternRangeEndpoint_End,
+                            &range,
+                            TextPatternRangeEndpoint_Start,
+                        )
+                    }
+                } else {
+                    unsafe {
+                        collapsed.MoveEndpointByRange(
+                            TextPatternRangeEndpoint_Start,
+                            &range,
+                            TextPatternRangeEndpoint_End,
+                        )
+                    }
+                };
+                moved.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation TextRange.MoveEndpointByRange failed: {error}"),
+                    )
+                })?;
+                unsafe { collapsed.Select() }.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation TextRange.Select failed: {error}"),
+                    )
+                })?;
+            }
+            other => {
+                return Err(HelperError::new(
+                    "bad_request",
+                    format!("Unsupported selectionType: {other}"),
+                ));
+            }
+        }
+        Ok(format!("{} [{}] with UIA Text", target.role, id))
+    }
+
+    fn list_apps(&mut self) -> Result<Value, HelperError> {
+        Ok(Value::Array(running_apps_snapshot()))
+    }
+
+    fn find_apps(&mut self, query: &str) -> Result<Value, HelperError> {
+        Ok(Value::Array(find_apps_snapshot(query)))
+    }
+
+    fn list_windows(&mut self, app: Option<&str>) -> Result<Value, HelperError> {
+        Ok(Value::Array(list_windows_snapshot(app)))
+    }
+
+    fn activate_app(&mut self, app: &str) -> Result<Value, HelperError> {
+        if let Ok(hwnd) = find_windows_app_window(Some(app)) {
+            force_foreground_window(hwnd);
+            return Ok(windows_app_info_for_hwnd(hwnd));
+        }
+        let info = self.launch_app(app)?;
+        if let Ok(hwnd) = find_windows_app_window(Some(app)) {
+            force_foreground_window(hwnd);
+            return Ok(windows_app_info_for_hwnd(hwnd));
+        }
+        if let Some(pid) = info.get("pid").and_then(Value::as_u64) {
+            if let Some(hwnd) = find_window_by_pid(pid as u32) {
+                force_foreground_window(hwnd);
+                return Ok(windows_app_info_for_hwnd(hwnd));
+            }
+        }
+        Ok(info)
+    }
+
+    fn launch_app(&mut self, app: &str) -> Result<Value, HelperError> {
+        if let Ok(hwnd) = find_windows_app_window(Some(app)) {
+            if unsafe { IsIconic(hwnd) } != 0 {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+            return Ok(windows_app_info_for_hwnd(hwnd));
+        }
+        let target = resolve_launch_target(app).ok_or_else(|| {
+            HelperError::new(
+                "app_not_found",
+                format!("No application matched launch selector: {app}"),
+            )
+        })?;
+        let before: Vec<usize> = enumerate_top_level_windows(false)
+            .into_iter()
+            .map(|hwnd| hwnd as usize)
+            .collect();
+        shell_execute_open(&target.path)?;
+        let deadline = Instant::now() + Duration::from_millis(3000);
+        loop {
+            if let Ok(hwnd) = find_windows_app_window(Some(app)) {
+                return Ok(windows_app_info_for_hwnd(hwnd));
+            }
+            if !target.display.eq_ignore_ascii_case(app) {
+                if let Ok(hwnd) = find_windows_app_window(Some(&target.display)) {
+                    return Ok(windows_app_info_for_hwnd(hwnd));
+                }
+            }
+            for hwnd in enumerate_top_level_windows(false) {
+                if before.contains(&(hwnd as usize)) {
+                    continue;
+                }
+                let title = windows_window_title(hwnd);
+                if title.trim().is_empty() {
+                    continue;
+                }
+                let info = windows_app_info_for_hwnd(hwnd);
+                let exe = info.get("app").and_then(Value::as_str).unwrap_or("");
+                if exe_matches_launch_target(exe, &target, app) {
+                    return Ok(info);
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Start Menu shortcuts (.lnk) can point at an executable whose name
+        // differs from the shortcut (e.g. Calculator -> CalculatorApp.exe).
+        // When no new window matched by name within the deadline, accept the
+        // largest new titled window that appeared after the launch.
+        if let Some(hwnd) = largest_new_launch_window(&before) {
+            return Ok(windows_app_info_for_hwnd(hwnd));
+        }
+        Ok(Value::Object(launch_target_info(&target)))
+    }
+
+    fn show_window(
+        &mut self,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<Value, HelperError> {
+        let hwnd = find_window_for_target(app, window_id)?;
+        let was_minimized = unsafe { IsIconic(hwnd) } != 0;
+        let visible = unsafe { IsWindowVisible(hwnd) } != 0;
+        // Restore/show in the background without stealing foreground focus:
+        // SW_SHOWNOACTIVATE also restores a minimized window without
+        // activating it (SW_RESTORE would bring it to the foreground).
+        if was_minimized || !visible {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+        let is_minimized = unsafe { IsIconic(hwnd) } != 0;
+        let now_visible = unsafe { IsWindowVisible(hwnd) } != 0;
+        let (shown, restored) = show_window_outcome(was_minimized, is_minimized, now_visible);
+        let title = windows_window_title(hwnd);
+        Ok(json!({
+            "shown": shown,
+            "restored": restored,
+            "windowId": hwnd_to_id(hwnd),
+            "windowTitle": title,
+            "app": windows_app_info_for_hwnd(hwnd),
+        }))
+    }
+
+    fn paste(&mut self, text: &str, app: Option<&str>) -> Result<(), HelperError> {
+        self.paste_window_format(text, app, None, "text")
+    }
+
+    fn paste_window(
+        &mut self,
+        text: &str,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<(), HelperError> {
+        self.paste_window_format(text, app, window_id, "text")
+    }
+
+    fn paste_window_format(
+        &mut self,
+        text: &str,
+        app: Option<&str>,
+        window_id: Option<&str>,
+        format: &str,
+    ) -> Result<(), HelperError> {
+        // Snapshot every clipboard format (text, HTML/RTF, images, file
+        // lists, custom registered formats) so restoring after the paste does
+        // not destroy non-text clipboard contents.
+        let previous = capture_clipboard();
+        let written = if format == "html" {
+            write_clipboard_html(text)
+        } else {
+            write_clipboard_text(text)
+        };
+        if written.is_err() {
+            // Clipboard unavailable: fall back to typing so paste still works.
+            if !self.type_directed_window(text, app, window_id)? {
+                self.type_text(text)?;
+            }
+            return Ok(());
+        }
+        let written_sequence = unsafe { GetClipboardSequenceNumber() };
+        let mut target_hwnd: Option<HWND> = None;
+        let directed = self.paste_directed_window(app, window_id)?;
+        if directed {
+            target_hwnd = find_window_for_target(app, window_id).ok();
+        } else {
+            // The directed path failed (e.g. the target rejects posted
+            // messages): bring the requested target to the foreground before
+            // the system Ctrl+V, otherwise the pasted text would land in
+            // whichever app happens to be foreground.
+            let has_target = app.is_some_and(|value| !value.trim().is_empty())
+                || window_id.is_some_and(|value| !value.trim().is_empty());
+            if has_target {
+                if let Ok(hwnd) = find_window_for_target(app, window_id) {
+                    target_hwnd = Some(hwnd);
+                    force_foreground_window(hwnd);
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+            }
+            self.ensure_paste_foreground_safe()?;
+            self.key("ctrl+v")?;
+            if target_hwnd.is_none() {
+                target_hwnd = Some(unsafe { GetForegroundWindow() }).filter(|hwnd| !hwnd.is_null());
+            }
+        }
+        wait_for_paste_settle(target_hwnd, Duration::from_millis(1200));
+        // Only put the old clipboard back if nobody else replaced it while the
+        // paste was in flight.
+        if unsafe { GetClipboardSequenceNumber() } == written_sequence {
+            if let Some(previous) = previous {
+                let _ = restore_clipboard(previous);
+            }
+        }
+        Ok(())
+    }
+
+    fn mouse_move(&mut self, x: f64, y: f64) -> Result<(), HelperError> {
+        let (px, py) = Self::clamp_to_screen(x, y);
+        if unsafe { SetCursorPos(px, py) } == 0 {
+            return Err(HelperError::new(
+                "input_failed",
+                format!("SetCursorPos({px},{py}) failed (Win32 error {})", unsafe {
+                    GetLastError()
+                }),
+            ));
+        }
+        Ok(())
+    }
+
+    fn toggle_mouse(&mut self, down: bool, button: MouseButton) -> Result<(), HelperError> {
+        let flag = match (button, down) {
+            (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
+            (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
+            (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
+            (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
+            (MouseButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
+            (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP,
+        };
+        self.remember_foreground_target();
+        send_inputs(&[mouse_input(0, 0, 0, flag)])
+    }
+
+    fn send_key_event(
+        &mut self,
+        key: &str,
+        down: bool,
+        app: Option<&str>,
+    ) -> Result<(), HelperError> {
+        self.send_key_event_window(key, down, app, None)
+    }
+
+    fn send_key_event_window(
+        &mut self,
+        key: &str,
+        down: bool,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<(), HelperError> {
+        let spec = parse_key_event_spec(key).ok_or_else(|| {
+            HelperError::new(
+                "bad_request",
+                format!("Unknown key for sendKeyEvent: {key}"),
+            )
+        })?;
+        if let Some(hwnd) = resolve_windows_target_window_full(app, window_id, None)? {
+            let target = focused_child_window(hwnd);
+            let mut ok = true;
+            if down {
+                for modifier in &spec.modifiers {
+                    ok &= post_key_message(target, *modifier, false, false);
+                }
+                ok &= post_key_message(target, spec.vk, spec.extended, false);
+            } else {
+                ok &= post_key_message(target, spec.vk, spec.extended, true);
+                for modifier in spec.modifiers.iter().rev() {
+                    ok &= post_key_message(target, *modifier, false, true);
+                }
+            }
+            if ok {
+                self.remember_window_rect(hwnd);
+                return Ok(());
+            }
+        }
+        let mut inputs = Vec::new();
+        if down {
+            for modifier in &spec.modifiers {
+                inputs.push(key_input(*modifier, 0, 0));
+            }
+            inputs.push(key_input(
+                spec.vk,
+                0,
+                if spec.extended {
+                    KEYEVENTF_EXTENDEDKEY
+                } else {
+                    0
+                },
+            ));
+        } else {
+            inputs.push(key_input(
+                spec.vk,
+                0,
+                KEYEVENTF_KEYUP
+                    | if spec.extended {
+                        KEYEVENTF_EXTENDEDKEY
+                    } else {
+                        0
+                    },
+            ));
+            for modifier in spec.modifiers.iter().rev() {
+                inputs.push(key_input(*modifier, 0, KEYEVENTF_KEYUP));
+            }
+        }
+        send_inputs(&inputs)
+    }
+
+    fn keyboard_scopes(&self) -> Vec<&'static str> {
+        vec!["app", "window"]
+    }
+
+    fn session_locked(&self) -> bool {
+        windows_session_locked()
+    }
+
+    fn elevated(&self) -> Option<bool> {
+        Some(process_elevated())
+    }
+
+    fn capture_available(&self) -> Option<bool> {
+        Some(!windows_session_locked())
+    }
+}
+
+/// Whether this process token is elevated (UAC "Run as administrator").
+fn process_elevated() -> bool {
+    let mut token: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut returned: u32 = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut TOKEN_ELEVATION as *mut core::ffi::c_void,
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    };
+    unsafe {
+        CloseHandle(token);
+    }
+    ok != 0 && elevation.TokenIsElevated != 0
+}
+
+/// Query the interactive session's lock flag (`WTSSessionInfoEx`).
+/// Returns `false` when the state cannot be determined so callers keep the
+/// previous "unknown = unlocked" behaviour rather than blocking all input.
+fn windows_session_locked() -> bool {
+    let mut buffer: *mut u16 = std::ptr::null_mut();
+    let mut bytes: u32 = 0;
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buffer,
+            &mut bytes,
+        )
+    };
+    if ok == 0 || buffer.is_null() {
+        return false;
+    }
+    let mut locked = false;
+    unsafe {
+        if bytes as usize >= size_of::<WTSINFOEXW>() {
+            let info = &*(buffer as *const WTSINFOEXW);
+            if info.Level == 1 {
+                locked = info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK;
+            }
+        }
+        WTSFreeMemory(buffer as *mut core::ffi::c_void);
+    }
+    locked
+}
+
+/// Reported fields after a background `show`: `(shown, restored)`.
+/// `shown` requires the window to be visible and not minimized (restore may
+/// fail); `restored` is only true when a minimized window actually left the
+/// minimized state.
+fn show_window_outcome(was_minimized: bool, is_minimized: bool, is_visible: bool) -> (bool, bool) {
+    (is_visible && !is_minimized, was_minimized && !is_minimized)
 }
 
 impl WindowsBackend {
+    /// Deliver the clipboard paste to a targeted window without moving the
+    /// system pointer or stealing focus. Standard edit controls handle
+    /// `WM_PASTE`; posted Ctrl+V key messages do not update their keyboard
+    /// state and insert a literal `v` instead. Fall back to posted Ctrl+V for
+    /// windows that ignore `WM_PASTE`.
+    fn paste_directed_window(
+        &mut self,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window_full(app, window_id, None)? else {
+            return Ok(false);
+        };
+        let target = focused_child_window(hwnd);
+        let mut result: usize = 0;
+        let answered = unsafe {
+            SendMessageTimeoutW(
+                target,
+                WM_PASTE,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                200,
+                &mut result,
+            )
+        };
+        if answered != 0 && result != 0 {
+            self.remember_window_rect(hwnd);
+            return Ok(true);
+        }
+        self.key_directed_window("ctrl+v", app, window_id)
+    }
+
+    fn ensure_paste_foreground_safe(&mut self) -> Result<(), HelperError> {
+        let frontmost = self.frontmost()?;
+        if let Some(reason) = crate::app::blocked_frontmost_reason(&frontmost) {
+            return Err(HelperError::new("blocked_app", reason));
+        }
+        Ok(())
+    }
+}
+
+impl WindowsBackend {
+    /// Resolve a positional id from the latest tree, or a stable
+    /// AutomationId shown on a tree line (e.g. `WpfButton`).
+    fn resolve_ax_target(&self, id: &str) -> Result<(String, WindowsAxTarget), HelperError> {
+        if let Some(target) = self.ax_elements.get(id) {
+            return Ok((id.to_string(), target.clone()));
+        }
+        let trimmed = id.trim();
+        let automation_id = trimmed
+            .strip_prefix("automationId:")
+            .or_else(|| trimmed.strip_prefix("automation_id:"))
+            .unwrap_or(trimmed);
+        if let Some(ids) = self.ax_aliases.get(automation_id) {
+            if let Some(real) = ids.iter().find(|real| self.ax_elements.contains_key(*real)) {
+                if let Some(target) = self.ax_elements.get(real) {
+                    return Ok((real.clone(), target.clone()));
+                }
+            }
+        }
+        Err(HelperError::new(
+            "unknown_element",
+            format!(
+                "Element id {id} is not in the latest accessibility tree. Call action=tree first and use a positional [id] or an automationId shown on that line."
+            ),
+        ))
+    }
+
     fn uia_client(&mut self) -> Result<IUIAutomation, HelperError> {
         if let Some(uia) = &self.uia {
             return Ok(uia.clone());
@@ -1566,9 +2615,71 @@ fn process_image_info(pid: u32) -> (String, String) {
     (file_name, full_path)
 }
 
+fn start_apps_entries() -> &'static Vec<InstalledApp> {
+    static START_APPS: OnceLock<Vec<InstalledApp>> = OnceLock::new();
+    START_APPS.get_or_init(|| {
+        let script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Get-StartApps | ForEach-Object { \"$($_.Name)`t$($_.AppID)\" }";
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(0x0800_0000)
+            .output();
+        let Ok(output) = output else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut apps = Vec::new();
+        for line in text.lines() {
+            let Some((name, app_id)) = line.split_once('\t') else {
+                continue;
+            };
+            let name = name.trim();
+            let app_id = app_id.trim();
+            if name.is_empty() || app_id.is_empty() || !app_id.contains('!') {
+                continue;
+            }
+            apps.push(InstalledApp {
+                id: app_id.to_string(),
+                display_name: name.to_string(),
+                path: app_id.to_string(),
+            });
+        }
+        apps
+    })
+}
+
+fn start_app_alias_for_selector(selector: &str) -> Option<&'static str> {
+    let lower = selector.trim().to_ascii_lowercase();
+    start_apps_entries()
+        .iter()
+        .find(|app| app.id.to_ascii_lowercase() == lower)
+        .map(|app| app.display_name.as_str())
+}
+
 fn windows_app_info_for_hwnd(hwnd: HWND) -> Value {
     let pid = window_pid(hwnd);
     let (file_name, full_path) = process_image_info(pid);
+    // UWP windows are hosted by ApplicationFrameHost.exe. Resolve the hosted
+    // app from the Start menu catalog so listWindows/actions report Calculator
+    // (and its AUMID) instead of the generic frame host.
+    if window_class_name(hwnd).eq_ignore_ascii_case("ApplicationFrameWindow") {
+        let title = windows_window_title(hwnd);
+        if let Some(app) = start_apps_entries().iter().find(|app| {
+            !title.trim().is_empty() && app.display_name.eq_ignore_ascii_case(title.trim())
+        }) {
+            let aumid = app.id.to_ascii_lowercase();
+            return json!({
+                "app": app.display_name,
+                "bundleId": aumid,
+                "id": aumid,
+                "pid": pid,
+                "path": full_path,
+                "aumid": app.id,
+            });
+        }
+    }
     json!({
         "app": file_name,
         "bundleId": file_name.to_ascii_lowercase(),
@@ -1591,19 +2702,23 @@ fn windows_window_title(hwnd: HWND) -> String {
     }
 }
 
-fn enumerate_visible_windows() -> Vec<HWND> {
+fn enumerate_top_level_windows(include_untitled: bool) -> Vec<HWND> {
     unsafe extern "system" fn callback(hwnd: HWND, lparam: isize) -> i32 {
-        let windows = &mut *(lparam as *mut Vec<HWND>);
-        if IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
-            windows.push(hwnd);
+        let state = &mut *(lparam as *mut (Vec<HWND>, bool));
+        if IsWindowVisible(hwnd) != 0 && (state.1 || GetWindowTextLengthW(hwnd) > 0) {
+            state.0.push(hwnd);
         }
         1
     }
-    let mut windows: Vec<HWND> = Vec::new();
+    let mut state: (Vec<HWND>, bool) = (Vec::new(), include_untitled);
     unsafe {
-        let _ = EnumWindows(Some(callback), &mut windows as *mut _ as isize);
+        let _ = EnumWindows(Some(callback), &mut state as *mut _ as isize);
     }
-    windows
+    state.0
+}
+
+fn enumerate_visible_windows() -> Vec<HWND> {
+    enumerate_top_level_windows(false)
 }
 
 fn window_matches_selector(hwnd: HWND, selector: &str) -> bool {
@@ -1636,12 +2751,63 @@ fn window_matches_selector(hwnd: HWND, selector: &str) -> bool {
     {
         return true;
     }
-    let title = windows_window_title(hwnd).to_ascii_lowercase();
-    !title.is_empty() && title.contains(&lower)
+    let title = windows_window_title(hwnd);
+    if selector_matches_window_title(&title, &lower, selector_stem) {
+        return true;
+    }
+    // Packaged/UWP selectors use the Start-menu AUMID rather than the frame
+    // host's executable name. Match their friendly display name to the title.
+    if let Some(display) = start_app_alias_for_selector(&lower) {
+        let display_lower = display.to_ascii_lowercase();
+        let display_stem = display_lower
+            .strip_suffix(".exe")
+            .unwrap_or(display_lower.as_str());
+        return selector_matches_window_title(&title, &display_lower, display_stem);
+    }
+    false
+}
+
+fn selector_matches_window_title(title: &str, lower_selector: &str, selector_stem: &str) -> bool {
+    if lower_selector.is_empty() && selector_stem.is_empty() {
+        return false;
+    }
+    let title = title.to_ascii_lowercase();
+    !title.is_empty()
+        && (title.contains(lower_selector)
+            || (!selector_stem.is_empty() && title.contains(selector_stem)))
+}
+
+fn largest_new_launch_window(before: &[usize]) -> Option<HWND> {
+    let mut best: Option<(HWND, i64)> = None;
+    for hwnd in enumerate_top_level_windows(false) {
+        if before.contains(&(hwnd as usize)) {
+            continue;
+        }
+        let title = windows_window_title(hwnd);
+        if title.trim().is_empty() {
+            continue;
+        }
+        let mut rect: RECT = unsafe { zeroed() };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            continue;
+        }
+        let area = (rect.right - rect.left).max(0) as i64 * (rect.bottom - rect.top).max(0) as i64;
+        if area > 0 && best.is_none_or(|(_, best_area)| area > best_area) {
+            best = Some((hwnd, area));
+        }
+    }
+    best.map(|(hwnd, _)| hwnd)
 }
 
 fn find_windows_app_window(app: Option<&str>) -> Result<HWND, HelperError> {
-    let foreground = unsafe { GetForegroundWindow() };
+    let raw_foreground = unsafe { GetForegroundWindow() };
+    // UI Automation Invoke can leave the foreground handle pointing at the
+    // invoked child control; resolve to its top-level window before matching.
+    let foreground = if raw_foreground.is_null() {
+        raw_foreground
+    } else {
+        unsafe { GetAncestor(raw_foreground, GA_ROOT) }
+    };
     let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) else {
         if !foreground.is_null() {
             return Ok(foreground);
@@ -1659,12 +2825,9 @@ fn find_windows_app_window(app: Option<&str>) -> Result<HWND, HelperError> {
         if !window_matches_selector(hwnd, selector) {
             continue;
         }
-        let mut rect: RECT = unsafe { zeroed() };
-        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
-            continue;
-        }
+        let (rect, _minimized) = window_capture_bounds(hwnd);
         let area = (rect.right - rect.left).max(0) as i64 * (rect.bottom - rect.top).max(0) as i64;
-        if area > 0 && best.map_or(true, |(_, best_area)| area > best_area) {
+        if area > 0 && best.is_none_or(|(_, best_area)| area > best_area) {
             best = Some((hwnd, area));
         }
     }
@@ -1690,11 +2853,19 @@ const WM_KEYUP: u32 = 0x0101;
 const WM_CHAR: u32 = 0x0102;
 const MK_LBUTTON: usize = 0x0001;
 const MK_RBUTTON: usize = 0x0002;
+const MK_MBUTTON: usize = 0x0010;
 
-fn resolve_windows_target_window(
+fn resolve_windows_target_window_full(
     app: Option<&str>,
+    window_id: Option<&str>,
     point: Option<(f64, f64)>,
 ) -> Result<Option<HWND>, HelperError> {
+    let has_window_id = window_id
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+    if has_window_id {
+        return find_window_for_target(app, window_id).map(Some);
+    }
     if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
         return find_windows_app_window(Some(selector)).map(Some);
     }
@@ -1767,10 +2938,14 @@ fn focused_child_window(hwnd: HWND) -> HWND {
     let mut info: GUITHREADINFO = unsafe { zeroed() };
     info.cbSize = size_of::<GUITHREADINFO>() as u32;
     if unsafe { GetGUIThreadInfo(thread, &mut info) } != 0 && !info.hwndFocus.is_null() {
-        info.hwndFocus
-    } else {
-        hwnd
+        // A thread can own several top-level windows; only use the thread's
+        // focused control when it belongs to the window we are posting to.
+        let root = unsafe { GetAncestor(info.hwndFocus, GA_ROOT) };
+        if root == hwnd {
+            return info.hwndFocus;
+        }
     }
+    hwnd
 }
 
 fn windows_wheel_delta(delta: i32) -> i32 {
@@ -1892,34 +3067,115 @@ fn walk_uia(
     let name = unsafe { element.CurrentName() }
         .map(|value| value.to_string())
         .unwrap_or_default();
-    let value = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-            .ok()
-            .and_then(|pattern| pattern.CurrentValue().ok())
-            .map(|value| value.to_string())
-    }
-    .filter(|value| !value.trim().is_empty());
-    let invokable = unsafe {
+    let automation_id = unsafe { element.CurrentAutomationId() }
+        .map(|value| value.to_string())
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let class_name = unsafe { element.CurrentClassName() }
+        .map(|value| value.to_string())
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let mut patterns: Vec<String> = Vec::new();
+    let invoke = unsafe {
         element
             .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-            .is_ok()
-            || element
-                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                .is_ok()
+            .ok()
     };
+    if invoke.is_some() {
+        patterns.push("Invoke".to_string());
+    }
+    let toggle = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            .ok()
+    };
+    let mut toggle_value = None;
+    if let Some(pattern) = &toggle {
+        patterns.push("Toggle".to_string());
+        if let Ok(state) = unsafe { pattern.CurrentToggleState() } {
+            toggle_value = Some(match state.0 {
+                1 => "true".to_string(),
+                0 => "false".to_string(),
+                _ => "indeterminate".to_string(),
+            });
+        }
+    }
     let selection = unsafe {
         element
             .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
             .ok()
     };
     let selectable = selection.is_some();
+    if selectable {
+        patterns.push("SelectionItem".to_string());
+    }
+    let expand = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+            .ok()
+    };
+    if expand.is_some() {
+        patterns.push("ExpandCollapse".to_string());
+    }
+    let value_pattern = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()
+    };
+    let mut value_writable = None;
+    let mut value = None;
+    if let Some(pattern) = &value_pattern {
+        patterns.push("Value".to_string());
+        value = unsafe { pattern.CurrentValue().ok() }
+            .map(|value| value.to_string())
+            .filter(|value| !value.trim().is_empty());
+        value_writable =
+            unsafe { pattern.CurrentIsReadOnly().ok() }.map(|read_only| !read_only.as_bool());
+    }
+    let range_pattern = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+            .ok()
+    };
+    if let Some(pattern) = &range_pattern {
+        patterns.push("RangeValue".to_string());
+        if value.is_none() {
+            value = unsafe { pattern.CurrentValue().ok() }.map(|number| number.to_string());
+        }
+    }
+    let text_pattern = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()
+    };
+    if let Some(pattern) = &text_pattern {
+        patterns.push("Text".to_string());
+        if value.is_none() {
+            if let Ok(document) = unsafe { pattern.DocumentRange() } {
+                if let Ok(text) = unsafe { document.GetText(2000) } {
+                    let text = text.to_string();
+                    if !text.trim().is_empty() {
+                        value = Some(text);
+                    }
+                }
+            }
+        }
+    }
+    if value.is_none() {
+        value = toggle_value;
+    }
     let selected = selection
         .as_ref()
         .and_then(|pattern| unsafe { pattern.CurrentIsSelected().ok() })
         .map(|value| value.as_bool())
         .unwrap_or(false);
-    let actionable = invokable || selectable;
+    let invokable = invoke.is_some() || toggle.is_some();
+    let actionable = invokable
+        || selectable
+        || value_pattern.is_some()
+        || range_pattern.is_some()
+        || text_pattern.is_some()
+        || expand.is_some();
     let focused = unsafe { element.CurrentHasKeyboardFocus() }
         .map(|value| value.as_bool())
         .unwrap_or(false);
@@ -1927,7 +3183,11 @@ fn walk_uia(
         .map(|value| value.as_bool())
         .unwrap_or(true);
     let mut node = AxNode::new(depth, role.clone());
-    if matches!(role.as_str(), "text" | "textfield") {
+    if matches!(
+        role.as_str(),
+        "text" | "textfield" | "document" | "spinner" | "slider" | "checkbox"
+    ) || value.is_some()
+    {
         node.value = value.or_else(|| {
             if name.trim().is_empty() {
                 None
@@ -1938,6 +3198,10 @@ fn walk_uia(
     } else if !name.trim().is_empty() {
         node.title = Some(name.clone());
     }
+    node.automation_id = automation_id;
+    node.class_name = class_name;
+    node.patterns = patterns;
+    node.value_writable = value_writable;
     node.focused = focused;
     node.selected = selected;
     node.enabled = enabled;
@@ -1988,9 +3252,1349 @@ fn walk_uia(
     }
 }
 
+const CF_UNICODETEXT: u32 = 13;
+
+fn hwnd_to_id(hwnd: HWND) -> String {
+    (hwnd as usize).to_string()
+}
+
+fn parse_window_id_parts(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).ok()?
+    } else {
+        trimmed.parse::<u64>().ok()?
+    };
+    (parsed != 0).then_some(parsed)
+}
+
+fn parse_window_id(raw: &str) -> Option<HWND> {
+    parse_window_id_parts(raw).map(|value| value as usize as HWND)
+}
+
+fn find_window_for_target(app: Option<&str>, window_id: Option<&str>) -> Result<HWND, HelperError> {
+    if let Some(raw) = window_id.map(str::trim).filter(|value| !value.is_empty()) {
+        let hwnd = parse_window_id(raw).ok_or_else(|| {
+            HelperError::new(
+                "bad_request",
+                format!("windowId must be a numeric HWND, got {raw}"),
+            )
+        })?;
+        if unsafe { IsWindow(hwnd) } == 0 {
+            return Err(HelperError::new(
+                "no_window",
+                format!("No window with id {raw}. Call action=list_windows to refresh window ids."),
+            ));
+        }
+        return Ok(hwnd);
+    }
+    find_windows_app_window(app)
+}
+
+fn window_capture_bounds(hwnd: HWND) -> (RECT, bool) {
+    let minimized = unsafe { IsIconic(hwnd) } != 0;
+    let mut placement: WINDOWPLACEMENT = unsafe { zeroed() };
+    placement.length = size_of::<WINDOWPLACEMENT>() as u32;
+    if minimized && unsafe { GetWindowPlacement(hwnd, &mut placement) } != 0 {
+        let normal = placement.rcNormalPosition;
+        if normal.right > normal.left && normal.bottom > normal.top {
+            return (normal, true);
+        }
+    }
+    let mut rect: RECT = unsafe { zeroed() };
+    let rect_ok = unsafe { GetWindowRect(hwnd, &mut rect) } != 0
+        && rect.right > rect.left
+        && rect.bottom > rect.top
+        && rect.left > -30000
+        && rect.top > -30000;
+    // GetWindowRect includes the invisible DWM resize border. The extended
+    // frame bounds are the pixels actually visible/composed and keep screenshot
+    // coordinates aligned with the image on high-DPI windows.
+    let mut extended: RECT = unsafe { zeroed() };
+    let extended_ok = !minimized
+        && unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                &mut extended as *mut RECT as *mut core::ffi::c_void,
+                size_of::<RECT>() as u32,
+            )
+        } == 0
+        && extended.right > extended.left
+        && extended.bottom > extended.top;
+    if extended_ok {
+        return (extended, minimized);
+    }
+    if rect_ok {
+        return (rect, minimized);
+    }
+    // Minimized windows report the off-screen icon rectangle from
+    // GetWindowRect; fall back to the restored placement rectangle so the
+    // captured bounds stay meaningful (and PrintWindow has real dimensions).
+    if unsafe { GetWindowPlacement(hwnd, &mut placement) } != 0 {
+        let normal = placement.rcNormalPosition;
+        if normal.right > normal.left && normal.bottom > normal.top {
+            return (normal, minimized);
+        }
+    }
+    (rect, minimized)
+}
+
+fn window_class_name(hwnd: HWND) -> String {
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buffer[..len as usize])
+    }
+}
+
+/// Whether cooperative window messages are reliable for pointer input on this
+/// target. WPF and UWP keep their input/rendering outside the Win32 message
+/// loop used by PostMessage, so they must use system input in auto mode.
+fn directed_pointer_supported(hwnd: HWND, target: HWND) -> bool {
+    let root_class = window_class_name(hwnd).to_ascii_lowercase();
+    let target_class = window_class_name(target).to_ascii_lowercase();
+    let class = format!("{root_class} {target_class}");
+    !(class.contains("hwndwrapper")
+        || class.contains("applicationframewindow")
+        || class.contains("windows.ui.core.corewindow"))
+}
+
+fn directed_keyboard_supported(hwnd: HWND) -> bool {
+    !window_class_name(hwnd)
+        .to_ascii_lowercase()
+        .contains("hwndwrapper")
+}
+
+/// A visible, unoccluded window can be captured straight from the composited
+/// desktop. This avoids PrintWindow's per-monitor DPI scaling bug on DPI-unaware
+/// WinForms windows, which otherwise renders into only the top-left quadrant.
+fn window_composited_capture_usable(hwnd: HWND, rect: RECT) -> bool {
+    if unsafe { IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 } {
+        return false;
+    }
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    if rect.left < vx || rect.top < vy || rect.right > vx + vw || rect.bottom > vy + vh {
+        return false;
+    }
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width < 8 || height < 8 {
+        return false;
+    }
+    let mut sampled = 0u32;
+    let mut owned = 0u32;
+    for fy in [12, 28, 50, 72, 88] {
+        for fx in [12, 28, 50, 72, 88] {
+            let x = rect.left + width * fx / 100;
+            let y = rect.top + height * fy / 100;
+            let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+            if hit.is_null() {
+                continue;
+            }
+            let root = unsafe { GetAncestor(hit, GA_ROOT) };
+            sampled += 1;
+            if root == hwnd || hit == hwnd {
+                owned += 1;
+            }
+        }
+    }
+    sampled >= 8 && owned * 100 >= sampled * 75
+}
+
+fn force_foreground_window(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let foreground = GetForegroundWindow();
+        let mut foreground_pid = 0u32;
+        let foreground_thread = if !foreground.is_null() {
+            GetWindowThreadProcessId(foreground, &mut foreground_pid)
+        } else {
+            0
+        };
+        let mut target_pid = 0u32;
+        let target_thread = GetWindowThreadProcessId(hwnd, &mut target_pid);
+        let current_thread = GetCurrentThreadId();
+        let attach_foreground = foreground_thread != 0 && foreground_thread != current_thread;
+        let attach_target = target_thread != 0 && target_thread != current_thread;
+        if attach_foreground {
+            let _ = AttachThreadInput(current_thread, foreground_thread, 1);
+        }
+        if attach_target && target_thread != foreground_thread {
+            let _ = AttachThreadInput(current_thread, target_thread, 1);
+        }
+        let _ = AllowSetForegroundWindow(u32::MAX);
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attach_target && target_thread != foreground_thread {
+            let _ = AttachThreadInput(current_thread, target_thread, 0);
+        }
+        if attach_foreground {
+            let _ = AttachThreadInput(current_thread, foreground_thread, 0);
+        }
+    }
+}
+
+fn find_window_by_pid(pid: u32) -> Option<HWND> {
+    if pid == 0 {
+        return None;
+    }
+    enumerate_visible_windows()
+        .into_iter()
+        .find(|hwnd| window_pid(*hwnd) == pid)
+}
+
+fn window_info_json(
+    window_id: &str,
+    app_name: &str,
+    title: &str,
+    rect: RECT,
+    is_on_screen: bool,
+    on_current_space: Option<bool>,
+) -> Value {
+    json!({
+        "windowId": window_id,
+        "appName": app_name,
+        "title": title,
+        "bounds": {
+            "x": rect.left,
+            "y": rect.top,
+            "width": (rect.right - rect.left).max(0),
+            "height": (rect.bottom - rect.top).max(0),
+        },
+        "isOnScreen": is_on_screen,
+        "onCurrentSpace": on_current_space,
+    })
+}
+
+fn running_app_entry(file_name: &str, full_path: &str, pid: u32) -> Value {
+    let lower = file_name.to_ascii_lowercase();
+    let display = std::path::Path::new(file_name)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_else(|| file_name.to_string());
+    json!({
+        "id": lower,
+        "bundleId": lower,
+        "displayName": display,
+        "name": display,
+        "app": file_name,
+        "pid": pid,
+        "isRunning": true,
+        "identity": full_path,
+        "path": full_path,
+    })
+}
+
+fn running_apps_snapshot() -> Vec<Value> {
+    let mut seen_pids = HashSet::new();
+    let mut seen_packaged = HashSet::new();
+    let mut apps = Vec::new();
+    for hwnd in enumerate_top_level_windows(true) {
+        let info = windows_app_info_for_hwnd(hwnd);
+        if let Some(aumid) = info.get("aumid").and_then(Value::as_str) {
+            let key = aumid.to_ascii_lowercase();
+            if key.is_empty() || !seen_packaged.insert(key) {
+                continue;
+            }
+            let display = info["app"].as_str().unwrap_or(aumid);
+            let lower = aumid.to_ascii_lowercase();
+            apps.push(json!({
+                "id": lower,
+                "bundleId": lower,
+                "displayName": display,
+                "name": display,
+                "app": display,
+                "aumid": aumid,
+                "pid": info["pid"],
+                "isRunning": true,
+                "identity": aumid,
+                "path": info["path"],
+            }));
+            continue;
+        }
+        let pid = window_pid(hwnd);
+        if pid == 0 || !seen_pids.insert(pid) {
+            continue;
+        }
+        let (file_name, full_path) = process_image_info(pid);
+        if file_name.is_empty() {
+            continue;
+        }
+        apps.push(running_app_entry(&file_name, &full_path, pid));
+    }
+    apps.sort_by(|lhs, rhs| {
+        let l_id = lhs["id"].as_str().unwrap_or("");
+        let r_id = rhs["id"].as_str().unwrap_or("");
+        l_id.cmp(r_id)
+    });
+    apps
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InstalledApp {
+    id: String,
+    display_name: String,
+    path: String,
+}
+
+fn collect_shortcuts_from_root(root: &std::path::Path, depth: usize, out: &mut Vec<InstalledApp>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(read_dir) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut entries: Vec<std::fs::DirEntry> = read_dir.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| entry.path());
+    for entry in entries {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_shortcuts_from_root(&path, depth + 1, out);
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if !(ext.eq_ignore_ascii_case("lnk") || ext.eq_ignore_ascii_case("exe")) {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let display = stem.trim();
+        if display.is_empty() {
+            continue;
+        }
+        let file_name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let id = if ext.eq_ignore_ascii_case("exe") {
+            file_name.to_ascii_lowercase()
+        } else {
+            format!("{}.exe", display.to_ascii_lowercase())
+        };
+        out.push(InstalledApp {
+            id,
+            display_name: display.to_string(),
+            path: path.to_string_lossy().to_string(),
+        });
+    }
+}
+
+fn registry_app_paths_for(root: HKEY, out: &mut Vec<InstalledApp>) {
+    let subkey: Vec<u16> = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\0"
+        .encode_utf16()
+        .collect();
+    let mut key: HKEY = std::ptr::null_mut();
+    if unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+        return;
+    }
+    let mut index = 0u32;
+    loop {
+        let mut name_buf = [0u16; 512];
+        let mut name_len = name_buf.len() as u32;
+        let result = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                name_buf.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if result != 0 {
+            break;
+        }
+        index += 1;
+        let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        let wide_name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sub: HKEY = std::ptr::null_mut();
+        if unsafe { RegOpenKeyExW(key, wide_name.as_ptr(), 0, KEY_READ, &mut sub) } != 0 {
+            continue;
+        }
+        let mut value_type = 0u32;
+        let mut size = 0u32;
+        if unsafe {
+            RegQueryValueExW(
+                sub,
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut value_type,
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        } == 0
+            && size > 0
+            && value_type == REG_SZ
+        {
+            let mut data = vec![0u8; size as usize];
+            let mut read_size = size;
+            if unsafe {
+                RegQueryValueExW(
+                    sub,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut value_type,
+                    data.as_mut_ptr(),
+                    &mut read_size,
+                )
+            } == 0
+            {
+                let (pairs, _) = data[..read_size as usize].as_chunks::<2>();
+                let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+                let path = String::from_utf16_lossy(&units)
+                    .trim_end_matches('\0')
+                    .trim()
+                    .to_string();
+                if !path.is_empty() {
+                    let display = std::path::Path::new(&name)
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().to_string())
+                        .unwrap_or_else(|| name.clone());
+                    out.push(InstalledApp {
+                        id: name.to_ascii_lowercase(),
+                        display_name: display,
+                        path,
+                    });
+                }
+            }
+        }
+        unsafe {
+            RegCloseKey(sub);
+        }
+    }
+    unsafe {
+        RegCloseKey(key);
+    }
+}
+
+fn installed_apps_snapshot() -> Vec<InstalledApp> {
+    let mut raw = Vec::new();
+    if let Ok(program_data) = std::env::var("ProgramData") {
+        let root =
+            std::path::PathBuf::from(program_data).join("Microsoft\\Windows\\Start Menu\\Programs");
+        collect_shortcuts_from_root(&root, 0, &mut raw);
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let root =
+            std::path::PathBuf::from(appdata).join("Microsoft\\Windows\\Start Menu\\Programs");
+        collect_shortcuts_from_root(&root, 0, &mut raw);
+    }
+    registry_app_paths_for(HKEY_LOCAL_MACHINE, &mut raw);
+    registry_app_paths_for(HKEY_CURRENT_USER, &mut raw);
+    // Packaged/UWP apps are not shortcuts in the Start Menu Programs folder;
+    // enumerate their AUMIDs once through the shell's Start-apps catalog.
+    raw.extend(start_apps_entries().iter().cloned());
+    let mut deduped: HashMap<String, InstalledApp> = HashMap::new();
+    for app in raw {
+        let key = app.id.to_ascii_lowercase();
+        match deduped.get(&key) {
+            Some(existing)
+                if existing.path.to_ascii_lowercase().ends_with(".exe")
+                    || app.path.to_ascii_lowercase().ends_with(".lnk") => {}
+            _ => {
+                deduped.insert(key, app);
+            }
+        }
+    }
+    let mut apps: Vec<InstalledApp> = deduped.into_values().collect();
+    apps.sort_by(|lhs, rhs| {
+        lhs.display_name
+            .to_lowercase()
+            .cmp(&rhs.display_name.to_lowercase())
+    });
+    apps
+}
+
+fn installed_app_entry_json(app: &InstalledApp) -> Value {
+    let id = app.id.to_ascii_lowercase();
+    json!({
+        "id": id,
+        "bundleId": id,
+        "displayName": app.display_name,
+        "name": app.display_name,
+        "app": app.display_name,
+        "pid": Value::Null,
+        "isRunning": false,
+        "identity": app.path,
+        "path": app.path,
+    })
+}
+
+fn filter_and_sort_app_entries(entries: Vec<Value>, query: &str) -> Vec<Value> {
+    let needle = query.trim().to_lowercase();
+    let mut filtered: Vec<Value> = entries
+        .into_iter()
+        .filter(|entry| {
+            if needle.is_empty() {
+                return true;
+            }
+            [
+                "displayName",
+                "name",
+                "bundleId",
+                "id",
+                "identity",
+                "path",
+                "app",
+            ]
+            .iter()
+            .filter_map(|key| entry.get(*key).and_then(Value::as_str))
+            .any(|value| value.to_lowercase().contains(&needle))
+        })
+        .collect();
+    filtered.sort_by(|lhs, rhs| {
+        let l_run = lhs["isRunning"].as_bool().unwrap_or(false);
+        let r_run = rhs["isRunning"].as_bool().unwrap_or(false);
+        if l_run != r_run {
+            return r_run.cmp(&l_run);
+        }
+        let l_name = lhs["displayName"].as_str().unwrap_or("").to_lowercase();
+        let r_name = rhs["displayName"].as_str().unwrap_or("").to_lowercase();
+        l_name.cmp(&r_name)
+    });
+    filtered
+}
+
+fn find_apps_snapshot(query: &str) -> Vec<Value> {
+    let running = running_apps_snapshot();
+    let running_ids: HashSet<String> = running
+        .iter()
+        .filter_map(|entry| entry["id"].as_str().map(str::to_lowercase))
+        .collect();
+    let mut entries = running;
+    for app in installed_apps_snapshot() {
+        if running_ids.contains(&app.id.to_ascii_lowercase()) {
+            continue;
+        }
+        entries.push(installed_app_entry_json(&app));
+    }
+    filter_and_sort_app_entries(entries, query)
+}
+
+/// CLSID_VirtualDesktopManager: the public shell COM service for virtual
+/// desktop membership (Windows 10+).
+const CLSID_VIRTUAL_DESKTOP_MANAGER: GUID = GUID::from_u128(0xaa509086_5ca9_4c25_8f95_589d3c07b48a);
+
+/// RAII COM initialization for calls that may run on a thread which has not
+/// initialized COM yet (unit tests, snapshot helpers). A thread that is
+/// already initialized in a different apartment model keeps its state.
+struct ComInitGuard {
+    should_uninitialize: bool,
+}
+
+impl ComInitGuard {
+    fn new() -> Self {
+        let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self {
+            should_uninitialize: result.is_ok(),
+        }
+    }
+}
+
+impl Drop for ComInitGuard {
+    fn drop(&mut self) {
+        if self.should_uninitialize {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+fn virtual_desktop_manager() -> Option<IVirtualDesktopManager> {
+    unsafe { CoCreateInstance(&CLSID_VIRTUAL_DESKTOP_MANAGER, None, CLSCTX_INPROC_SERVER) }.ok()
+}
+
+/// Whether `hwnd` lives on the currently active virtual desktop. `None` when
+/// the shell service is unavailable or rejects the window (reported as JSON
+/// `null`, meaning Space membership is unknown).
+fn on_current_virtual_desktop(
+    manager: Option<&IVirtualDesktopManager>,
+    hwnd: HWND,
+) -> Option<bool> {
+    let manager = manager?;
+    unsafe { manager.IsWindowOnCurrentVirtualDesktop(windows::Win32::Foundation::HWND(hwnd)) }
+        .ok()
+        .map(|flag| flag.as_bool())
+}
+
+fn list_windows_snapshot(app: Option<&str>) -> Vec<Value> {
+    let selector = app.map(str::trim).filter(|value| !value.is_empty());
+    let _com = ComInitGuard::new();
+    let desktop_manager = virtual_desktop_manager();
+    let mut windows = Vec::new();
+    for hwnd in enumerate_visible_windows() {
+        if let Some(selector) = selector {
+            if !window_matches_selector(hwnd, selector) {
+                continue;
+            }
+        }
+        let title = windows_window_title(hwnd);
+        if title.trim().is_empty() {
+            continue;
+        }
+        let (rect, _minimized) = window_capture_bounds(hwnd);
+        let info = windows_app_info_for_hwnd(hwnd);
+        let app_name = info
+            .get("app")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let on_screen = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
+        // A visible window may sit on another virtual desktop: it is on screen
+        // in the desktop-manager sense yet not on the current space. `None`
+        // (JSON null) means the shell service could not answer.
+        let on_current_space = on_current_virtual_desktop(desktop_manager.as_ref(), hwnd);
+        windows.push(window_info_json(
+            &hwnd_to_id(hwnd),
+            &app_name,
+            &title,
+            rect,
+            on_screen,
+            on_current_space,
+        ));
+    }
+    // Present the main/largest window first; owned dialogs are smaller.
+    windows.sort_by(|lhs, rhs| {
+        let area = |window: &Value| -> i64 {
+            let bounds = &window["bounds"];
+            bounds["width"].as_i64().unwrap_or(0) * bounds["height"].as_i64().unwrap_or(0)
+        };
+        area(rhs).cmp(&area(lhs))
+    });
+    windows
+}
+
+#[derive(Debug, Clone)]
+struct LaunchTarget {
+    display: String,
+    path: String,
+    exe_name: Option<String>,
+}
+
+fn resolve_launch_target(selector: &str) -> Option<LaunchTarget> {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(trimmed);
+    if path.is_file() {
+        let file_name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| trimmed.to_string());
+        let display = path
+            .file_stem()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| file_name.clone());
+        let exe_name = file_name
+            .to_ascii_lowercase()
+            .ends_with(".exe")
+            .then(|| file_name.to_ascii_lowercase());
+        return Some(LaunchTarget {
+            display,
+            path: trimmed.to_string(),
+            exe_name,
+        });
+    }
+    let lower = trimmed.to_lowercase();
+    let candidates = installed_apps_snapshot();
+    if let Some(entry) = candidates.iter().find(|entry| {
+        let id_lower = entry.id.to_ascii_lowercase();
+        id_lower == lower
+            || id_lower.trim_end_matches(".exe") == lower
+            || entry.display_name.eq_ignore_ascii_case(trimmed)
+            || entry.path.eq_ignore_ascii_case(trimmed)
+    }) {
+        let exe_name = if entry.path.to_ascii_lowercase().ends_with(".exe") {
+            std::path::Path::new(&entry.path)
+                .file_name()
+                .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        } else if entry.path.contains('!') {
+            // AUMID: launch through AppsFolder and resolve windows by title.
+            None
+        } else {
+            Some(entry.id.to_ascii_lowercase())
+        };
+        return Some(LaunchTarget {
+            display: entry.display_name.clone(),
+            path: entry.path.clone(),
+            exe_name,
+        });
+    }
+    let exe_name = if lower.ends_with(".exe") {
+        lower.clone()
+    } else {
+        format!("{lower}.exe")
+    };
+    let resolved_path = if trimmed.contains(['\\', '/']) {
+        None
+    } else {
+        find_exe_in_path(&exe_name)
+    };
+    Some(LaunchTarget {
+        display: trimmed.to_string(),
+        path: resolved_path.unwrap_or_else(|| trimmed.to_string()),
+        exe_name: Some(exe_name),
+    })
+}
+
+fn find_exe_in_path(name: &str) -> Option<String> {
+    let path_var = std::env::var_os("PATH")?;
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path_var).collect();
+    find_exe_in_paths(name, &dirs)
+}
+
+fn find_exe_in_paths(name: &str, dirs: &[std::path::PathBuf]) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidates: Vec<String> = if trimmed.to_ascii_lowercase().ends_with(".exe") {
+        vec![trimmed.to_string()]
+    } else {
+        vec![format!("{trimmed}.exe"), trimmed.to_string()]
+    };
+    for dir in dirs {
+        for candidate in &candidates {
+            let full = dir.join(candidate);
+            if full.is_file() {
+                return Some(full.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn launch_target_info(target: &LaunchTarget) -> serde_json::Map<String, Value> {
+    let exe = target
+        .exe_name
+        .clone()
+        .unwrap_or_else(|| format!("{}.exe", target.display.to_ascii_lowercase()));
+    json!({
+        "id": exe,
+        "bundleId": exe,
+        "displayName": target.display,
+        "name": target.display,
+        "app": target.display,
+        "pid": Value::Null,
+        "isRunning": false,
+        "identity": target.path,
+        "path": target.path,
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default()
+}
+
+fn shell_execute_open(path: &str) -> Result<(), HelperError> {
+    let operation: Vec<u16> = "open\0".encode_utf16().collect();
+    let (file, params) = if path.contains('!') && !path.contains(['\\', '/']) {
+        (
+            "explorer.exe".to_string(),
+            format!("shell:AppsFolder\\{path}"),
+        )
+    } else {
+        (path.to_string(), String::new())
+    };
+    let file_wide: Vec<u16> = file.encode_utf16().chain(std::iter::once(0)).collect();
+    let params_wide: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+    let params_ptr = if params.is_empty() {
+        std::ptr::null()
+    } else {
+        params_wide.as_ptr()
+    };
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file_wide.as_ptr(),
+            params_ptr,
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result as isize) <= 32 {
+        return Err(HelperError::new(
+            "app_not_found",
+            format!(
+                "Could not launch {path} (ShellExecuteW returned {})",
+                result as isize
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn exe_matches_launch_target(exe: &str, target: &LaunchTarget, selector: &str) -> bool {
+    let exe = exe.to_ascii_lowercase();
+    if let Some(expected) = &target.exe_name {
+        if exe == expected.to_ascii_lowercase() {
+            return true;
+        }
+    }
+    let display = target.display.to_ascii_lowercase();
+    let stem = exe.strip_suffix(".exe").unwrap_or(&exe);
+    stem == display
+        || stem == display.strip_suffix(".exe").unwrap_or(&display)
+        || exe == selector.trim().to_ascii_lowercase()
+}
+
+fn clipboard_open() -> bool {
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+const WM_PASTE: u32 = 0x0302;
+
+const CF_BITMAP: u32 = 2;
+const CF_METAFILEPICT: u32 = 3;
+const CF_PALETTE: u32 = 9;
+const CF_ENHMETAFILE: u32 = 14;
+const CF_GDIOBJFIRST: u32 = 0x0300;
+const CF_GDIOBJLAST: u32 = 0x03FF;
+
+enum ClipboardData {
+    /// HGLOBAL-backed format bytes copied verbatim.
+    Bytes(Vec<u8>),
+    /// Owned HBITMAP copy (freed with `DeleteObject` unless transferred).
+    Bitmap(isize),
+    /// Raw LOGPALETTE bytes (rebuilt with `CreatePalette` on restore).
+    Palette(Vec<u8>),
+    /// Owned HENHMETAFILE copy (freed with `DeleteEnhMetaFile` unless transferred).
+    EnhMetaFile(isize),
+    /// Ownership was transferred back to the clipboard (or already freed).
+    Empty,
+}
+
+impl Drop for ClipboardFormat {
+    fn drop(&mut self) {
+        match self.data {
+            ClipboardData::Bitmap(handle) if handle != 0 => unsafe {
+                DeleteObject(handle as HGDIOBJ);
+            },
+            ClipboardData::EnhMetaFile(handle) if handle != 0 => unsafe {
+                DeleteEnhMetaFile(handle as HENHMETAFILE);
+            },
+            _ => {}
+        }
+    }
+}
+
+struct ClipboardFormat {
+    format: u32,
+    data: ClipboardData,
+}
+
+struct ClipboardSnapshot {
+    formats: Vec<ClipboardFormat>,
+}
+
+fn capture_palette_bytes(handle: HANDLE) -> Option<Vec<u8>> {
+    let size = unsafe { GetObjectW(handle as HGDIOBJ, 0, std::ptr::null_mut()) };
+    if size <= 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; size as usize];
+    let copied = unsafe {
+        GetObjectW(
+            handle as HGDIOBJ,
+            size,
+            buffer.as_mut_ptr() as *mut core::ffi::c_void,
+        )
+    };
+    if copied == 0 {
+        None
+    } else {
+        Some(buffer)
+    }
+}
+
+/// Copy every clipboard format that can be faithfully duplicated.
+/// HGLOBAL-backed formats (Unicode/ANSI text, HTML Format, Rich Text Format,
+/// PNG, DIB, HDROP, custom registered formats, ...) are copied byte-for-byte;
+/// CF_BITMAP, CF_PALETTE and CF_ENHMETAFILE get real GDI copies. Legacy
+/// CF_METAFILEPICT and private GDI-object formats are skipped because their
+/// handles embed resources that cannot be duplicated generically.
+fn capture_clipboard() -> Option<ClipboardSnapshot> {
+    if !clipboard_open() {
+        return None;
+    }
+    let mut formats = Vec::new();
+    let mut format = 0u32;
+    for _ in 0..1024 {
+        format = unsafe { EnumClipboardFormats(format) };
+        if format == 0 {
+            break;
+        }
+        let handle = unsafe { GetClipboardData(format) };
+        if handle.is_null() {
+            continue;
+        }
+        let data = match format {
+            CF_BITMAP => {
+                let copy = unsafe { CopyImage(handle, IMAGE_BITMAP, 0, 0, 0) };
+                if copy.is_null() {
+                    continue;
+                }
+                ClipboardData::Bitmap(copy as isize)
+            }
+            CF_PALETTE => match capture_palette_bytes(handle) {
+                Some(bytes) => ClipboardData::Palette(bytes),
+                None => continue,
+            },
+            CF_ENHMETAFILE => {
+                let copy = unsafe { CopyEnhMetaFileW(handle as HENHMETAFILE, std::ptr::null()) };
+                if copy.is_null() {
+                    continue;
+                }
+                ClipboardData::EnhMetaFile(copy as isize)
+            }
+            CF_METAFILEPICT | CF_GDIOBJFIRST..=CF_GDIOBJLAST => continue,
+            _ => {
+                let size = unsafe { GlobalSize(handle) };
+                if size == 0 {
+                    continue;
+                }
+                let pointer = unsafe { GlobalLock(handle) } as *const u8;
+                if pointer.is_null() {
+                    continue;
+                }
+                let bytes = unsafe { std::slice::from_raw_parts(pointer, size).to_vec() };
+                unsafe {
+                    GlobalUnlock(handle);
+                }
+                ClipboardData::Bytes(bytes)
+            }
+        };
+        formats.push(ClipboardFormat { format, data });
+    }
+    unsafe {
+        CloseClipboard();
+    }
+    Some(ClipboardSnapshot { formats })
+}
+
+/// Caller must hold the clipboard open.
+fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> bool {
+    let size = bytes.len().max(1);
+    let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, size) };
+    if hmem.is_null() {
+        return false;
+    }
+    let pointer = unsafe { GlobalLock(hmem) } as *mut u8;
+    if pointer.is_null() {
+        unsafe {
+            GlobalFree(hmem);
+        }
+        return false;
+    }
+    unsafe {
+        if !bytes.is_empty() {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
+        }
+        GlobalUnlock(hmem);
+        let stored = SetClipboardData(format, hmem);
+        if stored.is_null() {
+            GlobalFree(hmem);
+            false
+        } else {
+            true
+        }
+    }
+}
+
+/// Put a snapshot back onto the clipboard in its original format order. A
+/// no-op snapshot restores an empty clipboard.
+fn restore_clipboard(mut snapshot: ClipboardSnapshot) -> Result<(), HelperError> {
+    if !clipboard_open() {
+        return Err(HelperError::new(
+            "clipboard_failed",
+            "Could not open the Windows clipboard to restore it.",
+        ));
+    }
+    let mut restored_all = true;
+    let result = unsafe {
+        if EmptyClipboard() == 0 {
+            Err(HelperError::new(
+                "clipboard_failed",
+                "EmptyClipboard failed while restoring the clipboard.",
+            ))
+        } else {
+            for entry in &mut snapshot.formats {
+                let data = std::mem::replace(&mut entry.data, ClipboardData::Empty);
+                let ok = match data {
+                    ClipboardData::Bytes(bytes) => set_clipboard_bytes(entry.format, &bytes),
+                    ClipboardData::Palette(bytes) => {
+                        let mut aligned: Vec<u16> = vec![0u16; bytes.len().div_ceil(2)];
+                        std::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            aligned.as_mut_ptr() as *mut u8,
+                            bytes.len(),
+                        );
+                        let palette = CreatePalette(aligned.as_ptr() as *const LOGPALETTE);
+                        if palette.is_null() {
+                            false
+                        } else {
+                            let stored = SetClipboardData(CF_PALETTE, palette as HANDLE);
+                            if stored.is_null() {
+                                DeleteObject(palette as HGDIOBJ);
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    }
+                    ClipboardData::Bitmap(handle) => {
+                        let stored = SetClipboardData(CF_BITMAP, handle as HANDLE);
+                        if stored.is_null() {
+                            DeleteObject(handle as HGDIOBJ);
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    ClipboardData::EnhMetaFile(handle) => {
+                        let stored = SetClipboardData(CF_ENHMETAFILE, handle as HANDLE);
+                        if stored.is_null() {
+                            DeleteEnhMetaFile(handle as HENHMETAFILE);
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    ClipboardData::Empty => true,
+                };
+                restored_all &= ok;
+            }
+            if restored_all {
+                Ok(())
+            } else {
+                Err(HelperError::new(
+                    "clipboard_failed",
+                    "Some clipboard formats could not be restored.",
+                ))
+            }
+        }
+    };
+    unsafe {
+        CloseClipboard();
+    }
+    result
+}
+
+/// Bound how long `paste` keeps its own text on the clipboard. A fixed delay
+/// is either too short for slow apps or wastes time for fast ones: wait until
+/// the target window answers a round-trip probe (bounded), plus a short grace
+/// period so it can finish reading the clipboard.
+fn wait_for_paste_settle(target: Option<HWND>, max_wait: Duration) {
+    let started = Instant::now();
+    std::thread::sleep(Duration::from_millis(25));
+    let Some(hwnd) = target.filter(|hwnd| !hwnd.is_null()) else {
+        // No window to probe (e.g. a non-GUI paste target): keep a
+        // conservative fixed grace.
+        std::thread::sleep(Duration::from_millis(125));
+        return;
+    };
+    while started.elapsed() < max_wait {
+        if unsafe { IsWindow(hwnd) } == 0 {
+            break;
+        }
+        let mut result: usize = 0;
+        let answered = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_NULL,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                80,
+                &mut result,
+            )
+        };
+        if answered != 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let minimum = Duration::from_millis(60);
+    let elapsed = started.elapsed();
+    if elapsed < minimum {
+        std::thread::sleep(minimum - elapsed);
+    }
+}
+
+/// A 32-bit BGRA surface is blank when every pixel is zero — what
+/// `PrintWindow` leaves behind when it reports success without painting.
+fn surface_is_blank(bits: *const u8, len: usize) -> bool {
+    if bits.is_null() || len == 0 {
+        return true;
+    }
+    let pixels = unsafe { std::slice::from_raw_parts(bits, len) };
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel == &[0, 0, 0, 0])
+}
+
+fn write_clipboard_text(text: &str) -> Result<(), HelperError> {
+    if !clipboard_open() {
+        return Err(HelperError::new(
+            "clipboard_failed",
+            "Could not open the Windows clipboard.",
+        ));
+    }
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * 2;
+    let result = unsafe {
+        if EmptyClipboard() == 0 {
+            Err(HelperError::new(
+                "clipboard_failed",
+                "EmptyClipboard failed.",
+            ))
+        } else {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if hmem.is_null() {
+                Err(HelperError::new(
+                    "clipboard_failed",
+                    "GlobalAlloc failed for the clipboard buffer.",
+                ))
+            } else {
+                let pointer = GlobalLock(hmem) as *mut u8;
+                if pointer.is_null() {
+                    GlobalFree(hmem);
+                    Err(HelperError::new(
+                        "clipboard_failed",
+                        "GlobalLock failed for the clipboard buffer.",
+                    ))
+                } else {
+                    std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, pointer, bytes);
+                    GlobalUnlock(hmem);
+                    let stored = SetClipboardData(CF_UNICODETEXT, hmem);
+                    if stored.is_null() {
+                        GlobalFree(hmem);
+                        Err(HelperError::new(
+                            "clipboard_failed",
+                            "SetClipboardData failed for CF_UNICODETEXT.",
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+        }
+    };
+    unsafe {
+        CloseClipboard();
+    }
+    result
+}
+
+/// Wrap an HTML fragment in the Windows CF_HTML header ("HTML Format").
+/// Offsets are UTF-8 byte positions and the buffer is NUL-terminated for
+/// consumers that expect a C string; `EndHTML` still excludes the terminator.
+fn build_cf_html(fragment: &str) -> Vec<u8> {
+    let header_len =
+        format!("Version:0.9\r\nStartHTML:{:010}\r\nEndHTML:{:010}\r\nStartFragment:{:010}\r\nEndFragment:{:010}\r\n", 0, 0, 0, 0)
+            .len();
+    let prefix = "<html><body>\r\n<!--StartFragment-->";
+    let suffix = "<!--EndFragment-->\r\n</body></html>";
+    let start_html = header_len;
+    let start_fragment = start_html + prefix.len();
+    let end_fragment = start_fragment + fragment.len();
+    let end_html = end_fragment + suffix.len();
+    let mut bytes = format!(
+        "Version:0.9\r\nStartHTML:{:010}\r\nEndHTML:{:010}\r\nStartFragment:{:010}\r\nEndFragment:{:010}\r\n",
+        start_html, end_html, start_fragment, end_fragment
+    )
+    .into_bytes();
+    bytes.extend_from_slice(prefix.as_bytes());
+    bytes.extend_from_slice(fragment.as_bytes());
+    bytes.extend_from_slice(suffix.as_bytes());
+    bytes.push(0);
+    bytes
+}
+
+/// Put HTML on the clipboard as the registered `HTML Format` (CF_HTML).
+fn write_clipboard_html(fragment: &str) -> Result<(), HelperError> {
+    let name: Vec<u16> = "HTML Format"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let format = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+    if format == 0 {
+        return Err(HelperError::new(
+            "clipboard_failed",
+            "RegisterClipboardFormatW(\"HTML Format\") failed.",
+        ));
+    }
+    let bytes = build_cf_html(fragment);
+    if !clipboard_open() {
+        return Err(HelperError::new(
+            "clipboard_failed",
+            "Could not open the Windows clipboard.",
+        ));
+    }
+    let result = unsafe {
+        if EmptyClipboard() == 0 {
+            Err(HelperError::new(
+                "clipboard_failed",
+                "EmptyClipboard failed.",
+            ))
+        } else if set_clipboard_bytes(format, &bytes) {
+            Ok(())
+        } else {
+            Err(HelperError::new(
+                "clipboard_failed",
+                "SetClipboardData failed for HTML Format.",
+            ))
+        }
+    };
+    unsafe {
+        CloseClipboard();
+    }
+    result
+}
+
+struct KeyEventSpec {
+    vk: u16,
+    extended: bool,
+    modifiers: Vec<u16>,
+}
+
+/// Resolve a key or chord (`ctrl+shift+delete`, `win`, `ctrl++`) to the final
+/// virtual key, whether it is an extended key, and any modifiers (including
+/// layout-required Shift/Ctrl/Alt) that must be held with it.
+fn resolve_key_chord(combo: &str) -> Option<KeyEventSpec> {
+    let trimmed = combo.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(vk) = modifier_vk(&lower) {
+        return Some(KeyEventSpec {
+            vk,
+            extended: vk == VK_LWIN,
+            modifiers: Vec::new(),
+        });
+    }
+    let (modifier_names, key_part) = parse_combo(trimmed)?;
+    let mut modifiers = Vec::new();
+    for name in modifier_names {
+        let vk = modifier_vk(name)?;
+        if !modifiers.contains(&vk) {
+            modifiers.push(vk);
+        }
+    }
+    let key_lower = key_part.to_ascii_lowercase();
+    let (vk, extended, shift, ctrl, alt) =
+        if let Some((vk, extended)) = virtual_key_for_name(&key_lower) {
+            (vk, extended, false, false, false)
+        } else if let Some(vk) = modifier_vk(&key_lower) {
+            // `ctrl+shift`, `ctrl+win`: the chord ends on a modifier key.
+            (vk, vk == VK_LWIN, false, false, false)
+        } else if key_part.chars().count() == 1 {
+            let ch = key_part.chars().next()?;
+            let (vk, shift, ctrl, alt) = char_virtual_key(ch)?;
+            (vk, false, shift, ctrl, alt)
+        } else {
+            return None;
+        };
+    if shift && !modifiers.contains(&VK_LSHIFT) && !modifiers.contains(&VK_SHIFT) {
+        modifiers.push(VK_LSHIFT);
+    }
+    if ctrl && !modifiers.contains(&VK_CONTROL) {
+        modifiers.push(VK_CONTROL);
+    }
+    if alt && !modifiers.contains(&VK_MENU) && !modifiers.contains(&VK_LMENU) {
+        modifiers.push(VK_LMENU);
+    }
+    Some(KeyEventSpec {
+        vk,
+        extended,
+        modifiers,
+    })
+}
+
+fn parse_key_event_spec(key: &str) -> Option<KeyEventSpec> {
+    resolve_key_chord(key)
+}
+
+fn build_key_lparam(scan: u16, extended: bool, up: bool) -> isize {
+    let mut value = 1u32 | ((scan as u32) << 16);
+    if extended {
+        value |= 1 << 24;
+    }
+    if up {
+        value |= (1 << 30) | (1 << 31);
+    }
+    value as isize
+}
+
+fn post_key_message(hwnd: HWND, vk: u16, extended: bool, up: bool) -> bool {
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+    let message = if up { WM_KEYUP } else { WM_KEYDOWN };
+    post_windows_message(
+        hwnd,
+        message,
+        vk as usize,
+        build_key_lparam(scan, extended, up),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+
+    const WM_GETTEXT: u32 = 0x000D;
+
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_test_dir(label: &str) -> std::path::PathBuf {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "future-win-backend-test-{}-{}-{}",
+            std::process::id(),
+            label,
+            seq
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn parses_windows_combos() {
@@ -2002,7 +4606,569 @@ mod tests {
         );
         assert_eq!(modifier_vk("control"), Some(VK_CONTROL));
         assert_eq!(modifier_vk("option"), Some(VK_LMENU));
+        assert_eq!(modifier_vk("meta"), Some(VK_LWIN));
         assert!(modifier_vk("nope").is_none());
         assert_eq!(virtual_key_for_name("f12"), Some((VK_F1 + 11, false)));
+        assert_eq!(virtual_key_for_name("delete"), Some((VK_DELETE, true)));
+        assert_eq!(virtual_key_for_name("backspace"), Some((VK_BACK, false)));
+        // A literal plus key survives chord splitting (`ctrl++` zoom in).
+        assert_eq!(parse_combo("+"), Some((vec![], "+")));
+        assert_eq!(parse_combo("ctrl++"), Some((vec!["ctrl"], "+")));
+        assert_eq!(
+            parse_combo("cmd+shift++"),
+            Some((vec!["cmd", "shift"], "+"))
+        );
+    }
+
+    #[test]
+    fn delete_and_backspace_map_to_distinct_windows_keys() {
+        // On Windows "delete" is the forward Delete key, not Backspace.
+        let delete = parse_key_event_spec("delete").expect("delete");
+        assert_eq!(delete.vk, VK_DELETE);
+        assert!(delete.extended, "Delete is an extended key");
+        assert!(delete.modifiers.is_empty());
+
+        let backspace = parse_key_event_spec("backspace").expect("backspace");
+        assert_eq!(backspace.vk, VK_BACK);
+        assert!(!backspace.extended);
+
+        let chord = parse_key_event_spec("ctrl+shift+delete").expect("chord");
+        assert_eq!(chord.vk, VK_DELETE);
+        assert!(chord.extended);
+        assert!(chord.modifiers.contains(&VK_CONTROL));
+        assert!(chord.modifiers.contains(&VK_LSHIFT));
+
+        let plus = parse_key_event_spec("ctrl++").expect("ctrl++");
+        let (plus_vk, _, _, _) = char_virtual_key('+').expect("+");
+        assert_eq!(plus.vk, plus_vk);
+        assert!(!plus.extended);
+        assert!(plus.modifiers.contains(&VK_CONTROL));
+
+        let ctrl_shift = parse_key_event_spec("ctrl+shift").expect("ctrl+shift");
+        assert_eq!(ctrl_shift.vk, VK_LSHIFT);
+        assert!(ctrl_shift.modifiers.contains(&VK_CONTROL));
+
+        // `key`/`pressKey` also accept single modifier keys (e.g. pressKey("win")).
+        let win = resolve_key_chord("win").expect("win");
+        assert_eq!(win.vk, VK_LWIN);
+        assert!(win.extended);
+    }
+
+    #[test]
+    fn normalized_typed_chars_collapse_crlf_and_cr_to_one_newline() {
+        assert_eq!(
+            normalized_typed_chars("one\r\ntwo\rthree\nfour"),
+            vec![
+                'o', 'n', 'e', '\n', 't', 'w', 'o', '\n', 't', 'h', 'r', 'e', 'e', '\n', 'f', 'o',
+                'u', 'r'
+            ]
+        );
+        // Trailing CRLF yields exactly one Enter, not two.
+        assert_eq!(normalized_typed_chars("a\r\n"), vec!['a', '\n']);
+        assert_eq!(
+            normalized_typed_chars("a\r\r\n\n"),
+            vec!['a', '\n', '\n', '\n']
+        );
+        assert_eq!(
+            normalized_typed_chars("tab\there"),
+            vec!['t', 'a', 'b', '\t', 'h', 'e', 'r', 'e']
+        );
+        assert_eq!(normalized_typed_chars("中文\r\n"), vec!['中', '文', '\n']);
+        assert!(normalized_typed_chars("").is_empty());
+    }
+
+    #[test]
+    fn show_window_outcome_requires_visible_unminimized_state() {
+        assert_eq!(show_window_outcome(false, false, true), (true, false));
+        assert_eq!(show_window_outcome(true, false, true), (true, true));
+        // Restore failed: still minimized is not "shown" or "restored".
+        assert_eq!(show_window_outcome(true, true, true), (false, false));
+        // Hidden window that ShowWindow failed to reveal is not "shown".
+        assert_eq!(show_window_outcome(false, false, false), (false, false));
+    }
+
+    #[test]
+    fn parses_window_ids_decimal_hex_and_rejects_zero_or_garbage() {
+        assert_eq!(parse_window_id_parts(" 12345 "), Some(12345));
+        assert_eq!(parse_window_id_parts("0x1A2B"), Some(0x1A2B));
+        assert_eq!(parse_window_id_parts("0XFF"), Some(0xFF));
+        assert_eq!(parse_window_id_parts("0"), None);
+        assert_eq!(parse_window_id_parts("0x0"), None);
+        assert_eq!(parse_window_id_parts("   "), None);
+        assert_eq!(parse_window_id_parts("not-a-hwnd"), None);
+        assert_eq!(parse_window_id_parts("0xZZ"), None);
+    }
+
+    #[test]
+    fn parses_key_event_specs_for_modifiers_chords_and_extended_keys() {
+        let ctrl = parse_key_event_spec("ctrl").expect("ctrl");
+        assert_eq!(ctrl.vk, VK_CONTROL);
+        assert!(!ctrl.extended);
+        assert!(ctrl.modifiers.is_empty());
+
+        let win = parse_key_event_spec("win").expect("win");
+        assert_eq!(win.vk, VK_LWIN);
+        assert!(win.extended, "Win key must be flagged extended");
+
+        let right = parse_key_event_spec("right").expect("right");
+        assert_eq!(right.vk, VK_RIGHT);
+        assert!(right.extended);
+
+        let chord = parse_key_event_spec("ctrl+shift+return").expect("chord");
+        assert_eq!(chord.vk, VK_RETURN);
+        assert!(chord.modifiers.contains(&VK_CONTROL));
+        assert!(chord.modifiers.contains(&VK_LSHIFT));
+        assert_eq!(
+            chord
+                .modifiers
+                .iter()
+                .filter(|vk| **vk == VK_CONTROL)
+                .count(),
+            1,
+            "modifiers must not repeat"
+        );
+
+        // A shifted character adds Shift to the modifier list.
+        let shifted = parse_key_event_spec("shift+a").expect("shift+a");
+        assert_ne!(shifted.vk, 0);
+        assert!(shifted.modifiers.contains(&VK_LSHIFT));
+        assert!(!shifted.modifiers.contains(&VK_CONTROL));
+
+        assert!(parse_key_event_spec("").is_none());
+        assert!(parse_key_event_spec("ctrl+").is_none());
+        assert!(parse_key_event_spec("ctrl+notakey").is_none());
+    }
+
+    #[test]
+    fn key_lparam_sets_scan_extended_and_keyup_bits() {
+        let down = build_key_lparam(0x1e, false, false) as u32;
+        assert_eq!(down, 1 | (0x1e << 16));
+        let extended = build_key_lparam(0x4d, true, false) as u32;
+        assert_eq!(extended & (1 << 24), 1 << 24);
+        assert_eq!(extended & (1 << 31), 0);
+        let up = build_key_lparam(0x1e, false, true) as u32;
+        assert_eq!(up & (1 << 30), 1 << 30);
+        assert_eq!(up & (1 << 31), 1 << 31);
+        assert_eq!(up & 0xffff, 1);
+    }
+
+    #[test]
+    fn window_info_json_reports_bounds_and_flags() {
+        let info = window_info_json(
+            "42",
+            "notepad.exe",
+            "Notes",
+            RECT {
+                left: 10,
+                top: 20,
+                right: 210,
+                bottom: 170,
+            },
+            true,
+            Some(false),
+        );
+        assert_eq!(info["windowId"], "42");
+        assert_eq!(info["appName"], "notepad.exe");
+        assert_eq!(info["title"], "Notes");
+        assert_eq!(info["bounds"]["x"], 10);
+        assert_eq!(info["bounds"]["y"], 20);
+        assert_eq!(info["bounds"]["width"], 200);
+        assert_eq!(info["bounds"]["height"], 150);
+        assert_eq!(info["isOnScreen"], true);
+        // A visible window on another virtual desktop is on screen but not on
+        // the current space; the field must come from the desktop query, not
+        // mirror isOnScreen.
+        assert_eq!(info["onCurrentSpace"], false);
+
+        // Unknown Space membership is null, not a guess derived from
+        // isOnScreen (null and false have different meanings).
+        let unknown = window_info_json(
+            "43",
+            "notepad.exe",
+            "Notes",
+            RECT {
+                left: 0,
+                top: 0,
+                right: 10,
+                bottom: 10,
+            },
+            true,
+            None,
+        );
+        assert!(unknown["onCurrentSpace"].is_null(), "{unknown}");
+    }
+
+    #[test]
+    fn filter_and_sort_apps_puts_running_first_and_matches_any_field() {
+        let entries = vec![
+            json!({"id": "zeta.exe", "displayName": "Zeta", "isRunning": false, "path": "C:\\Zeta\\zeta.exe"}),
+            json!({"id": "alpha.exe", "displayName": "Alpha", "isRunning": true, "path": "C:\\Alpha\\alpha.exe"}),
+            json!({"id": "notepad.exe", "displayName": "Notepad", "isRunning": false, "path": "C:\\Windows\\notepad.exe"}),
+        ];
+        let all = filter_and_sort_app_entries(entries.clone(), "");
+        assert_eq!(all[0]["id"], "alpha.exe", "running app sorts first");
+        assert_eq!(all[1]["id"], "notepad.exe");
+        assert_eq!(all[2]["id"], "zeta.exe");
+
+        let query = filter_and_sort_app_entries(entries.clone(), "  NOTEPAD ");
+        assert_eq!(query.len(), 1);
+        assert_eq!(query[0]["id"], "notepad.exe");
+
+        let by_path = filter_and_sort_app_entries(entries, "zeta\\");
+        assert_eq!(by_path.len(), 1);
+        assert_eq!(by_path[0]["id"], "zeta.exe");
+    }
+
+    #[test]
+    fn collect_shortcuts_walks_nested_dirs_and_names_ids_consistently() {
+        let dir = temp_test_dir("shortcuts");
+        let nested = dir.join("Tools");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(dir.join("My App.lnk"), b"").unwrap();
+        std::fs::write(dir.join("readme.txt"), b"").unwrap();
+        std::fs::write(nested.join("Widget.EXE"), b"").unwrap();
+        let mut out = Vec::new();
+        collect_shortcuts_from_root(&dir, 0, &mut out);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let ids: Vec<&str> = out.iter().map(|app| app.id.as_str()).collect();
+        assert!(ids.contains(&"my app.exe"), "{ids:?}");
+        assert!(ids.contains(&"widget.exe"), "{ids:?}");
+        assert_eq!(out.len(), 2, "non-shortcut files must be ignored");
+        let lnk = out.iter().find(|app| app.id == "my app.exe").unwrap();
+        assert_eq!(lnk.display_name, "My App");
+        assert!(lnk.path.ends_with("My App.lnk"));
+    }
+
+    #[test]
+    fn launch_target_matching_accepts_selector_stems_and_exe_names() {
+        let target = LaunchTarget {
+            display: "Notepad".into(),
+            path: "notepad.exe".into(),
+            exe_name: Some("notepad.exe".into()),
+        };
+        assert!(exe_matches_launch_target("notepad.exe", &target, "notepad"));
+        assert!(exe_matches_launch_target("NOTEPAD.EXE", &target, "notepad"));
+        assert!(exe_matches_launch_target("notepad", &target, "notepad"));
+        assert!(!exe_matches_launch_target("calc.exe", &target, "notepad"));
+        assert!(!exe_matches_launch_target("", &target, "notepad"));
+
+        assert!(selector_matches_window_title(
+            "Untitled - Notepad",
+            "notepad.exe",
+            "notepad"
+        ));
+        assert!(selector_matches_window_title(
+            "Untitled - Notepad",
+            "notepad",
+            "notepad"
+        ));
+        assert!(selector_matches_window_title(
+            "Notes - app",
+            "notes.exe",
+            "notes"
+        ));
+        assert!(!selector_matches_window_title(
+            "Other window",
+            "notepad.exe",
+            "notepad"
+        ));
+        assert!(!selector_matches_window_title("", "notepad.exe", "notepad"));
+        assert!(!selector_matches_window_title("Any title", "", ""));
+    }
+
+    #[test]
+    fn find_exe_in_paths_prefers_exact_exe_in_listed_dirs() {
+        let dir = temp_test_dir("path");
+        std::fs::write(dir.join("DemoTool.exe"), b"").unwrap();
+        let dirs = vec![dir.clone()];
+        let found = find_exe_in_paths("DemoTool", &dirs).expect("bare name resolves");
+        assert!(found.ends_with("DemoTool.exe"), "{found}");
+        let found = find_exe_in_paths("DemoTool.exe", &dirs).expect("exe name resolves");
+        assert!(found.ends_with("DemoTool.exe"), "{found}");
+        assert!(find_exe_in_paths("missing", &dirs).is_none());
+        assert!(find_exe_in_paths("  ", &dirs).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_launch_target_resolves_existing_files_and_bare_names_via_path() {
+        let dir = temp_test_dir("launch");
+        let exe_path = dir.join("Widget.exe");
+        std::fs::write(&exe_path, b"").unwrap();
+        let direct = resolve_launch_target(&exe_path.to_string_lossy()).expect("existing file");
+        assert_eq!(direct.path, exe_path.to_string_lossy());
+        assert_eq!(direct.display, "Widget");
+        assert_eq!(direct.exe_name.as_deref(), Some("widget.exe"));
+
+        // A bare selector not in installed shortcuts/PATH still maps to an
+        // .exe name for ShellExecuteW.
+        let bare = resolve_launch_target("definitely-not-installed-cua-selector")
+            .expect("fallback target");
+        assert_eq!(
+            bare.exe_name.as_deref(),
+            Some("definitely-not-installed-cua-selector.exe")
+        );
+        assert_eq!(bare.path, "definitely-not-installed-cua-selector");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_launch_target_finds_bare_names_on_path() {
+        let dir = temp_test_dir("path-launch");
+        std::fs::write(dir.join("PathOnlyTool.exe"), b"").unwrap();
+        let original = std::env::var_os("PATH");
+        let mut paths = vec![dir.clone()];
+        if let Some(original) = &original {
+            paths.extend(std::env::split_paths(original));
+        }
+        let joined = std::env::join_paths(paths).unwrap();
+        std::env::set_var("PATH", &joined);
+        let target = resolve_launch_target("PathOnlyTool");
+        match original {
+            Some(value) => std::env::set_var("PATH", value),
+            None => std::env::remove_var("PATH"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let target = target.expect("fallback target");
+        assert_eq!(target.exe_name.as_deref(), Some("pathonlytool.exe"));
+        assert!(
+            target
+                .path
+                .to_ascii_lowercase()
+                .ends_with("pathonlytool.exe"),
+            "bare selector should resolve to its PATH executable, got {}",
+            target.path
+        );
+    }
+
+    fn read_clipboard_format(format: u32) -> Option<Vec<u8>> {
+        if !clipboard_open() {
+            return None;
+        }
+        let bytes = unsafe {
+            let handle = GetClipboardData(format);
+            if handle.is_null() {
+                None
+            } else {
+                let size = GlobalSize(handle);
+                let pointer = GlobalLock(handle) as *const u8;
+                let result = if pointer.is_null() || size == 0 {
+                    None
+                } else {
+                    Some(std::slice::from_raw_parts(pointer, size).to_vec())
+                };
+                if !pointer.is_null() {
+                    GlobalUnlock(handle);
+                }
+                result
+            }
+        };
+        unsafe {
+            CloseClipboard();
+        }
+        bytes
+    }
+
+    /// Puts the caller's original clipboard contents back even when an
+    /// assertion panics mid-test.
+    struct ClipboardRestoreGuard(Option<ClipboardSnapshot>);
+
+    impl Drop for ClipboardRestoreGuard {
+        fn drop(&mut self) {
+            if let Some(snapshot) = self.0.take() {
+                let _ = restore_clipboard(snapshot);
+            }
+        }
+    }
+
+    #[test]
+    fn clipboard_snapshot_round_trips_text_and_custom_binary_format() {
+        let Some(original) = capture_clipboard() else {
+            // No interactive clipboard (headless session): nothing to assert.
+            return;
+        };
+        let mut restore_original = ClipboardRestoreGuard(Some(original));
+        let name: Vec<u16> = "FutureOS.CuaSnapshotTest"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let custom = unsafe {
+            windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(name.as_ptr())
+        };
+        assert_ne!(custom, 0, "register custom clipboard format");
+
+        let custom_bytes = vec![0u8, 1, 2, 250, 255, 0, 42, 7];
+        let before: Vec<u16> = "before-paste ✓"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let before_bytes: Vec<u8> = before.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        if !clipboard_open() {
+            return;
+        }
+        let seeded = unsafe { EmptyClipboard() != 0 }
+            && set_clipboard_bytes(custom, &custom_bytes)
+            && set_clipboard_bytes(CF_UNICODETEXT, &before_bytes);
+        unsafe {
+            CloseClipboard();
+        }
+        assert!(seeded, "seed text + custom binary clipboard formats");
+
+        let snapshot = capture_clipboard().expect("snapshot seeded clipboard");
+        // Simulate paste: overwrite the clipboard with only the paste text.
+        write_clipboard_text("pasted text").expect("overwrite clipboard");
+        assert_eq!(
+            read_clipboard_format(custom),
+            None,
+            "paste replaced the clipboard contents"
+        );
+
+        restore_clipboard(snapshot).expect("restore snapshot");
+        assert_eq!(
+            read_clipboard_format(custom),
+            Some(custom_bytes),
+            "custom non-text format must survive paste restore"
+        );
+        let text_bytes = read_clipboard_format(CF_UNICODETEXT).expect("restored unicode text");
+        let restored: Vec<u16> = text_bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .take_while(|unit| *unit != 0)
+            .collect();
+        assert_eq!(String::from_utf16_lossy(&restored), "before-paste ✓");
+
+        // CF_HTML written for paste(format: "html") is read back intact and
+        // survives a snapshot/restore cycle just like text and custom bytes.
+        let fragment = "<b>你好 ✓</b>";
+        write_clipboard_html(fragment).expect("write CF_HTML");
+        let html_name: Vec<u16> = "HTML Format"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let html_format = unsafe { RegisterClipboardFormatW(html_name.as_ptr()) };
+        assert_ne!(html_format, 0, "register HTML Format");
+        assert_eq!(
+            read_clipboard_format(html_format),
+            Some(build_cf_html(fragment)),
+            "HTML Format contains the rendered CF_HTML header and fragment"
+        );
+        let html_snapshot = capture_clipboard().expect("snapshot CF_HTML clipboard");
+        write_clipboard_text("plain replacement").expect("overwrite HTML clipboard");
+        assert_eq!(read_clipboard_format(html_format), None);
+        restore_clipboard(html_snapshot).expect("restore CF_HTML snapshot");
+        assert_eq!(
+            read_clipboard_format(html_format),
+            Some(build_cf_html(fragment)),
+            "CF_HTML must survive clipboard restore"
+        );
+
+        // A directed paste into a standard edit control must use WM_PASTE:
+        // posted Ctrl+V key messages do not update its keyboard state and
+        // insert a literal "v" instead of pasting the clipboard.
+        let edit_class: Vec<u16> = "EDIT".encode_utf16().chain(std::iter::once(0)).collect();
+        let edit_hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                edit_class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                120,
+                30,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!edit_hwnd.is_null(), "create hidden EDIT control");
+        write_clipboard_text("wm-paste-direct").expect("seed clipboard for WM_PASTE");
+        let mut backend = WindowsBackend::new();
+        let edit_id = hwnd_to_id(edit_hwnd);
+        let directed = backend
+            .paste_directed_window(None, Some(&edit_id))
+            .expect("directed paste into EDIT");
+        assert!(
+            directed,
+            "WM_PASTE must be accepted by a standard edit control"
+        );
+        let mut buffer = [0u16; 64];
+        let mut copied: usize = 0;
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                edit_hwnd,
+                WM_GETTEXT,
+                buffer.len(),
+                buffer.as_mut_ptr() as isize,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                500,
+                &mut copied,
+            )
+        };
+        assert_ne!(ok, 0, "query edited text");
+        let edited = String::from_utf16_lossy(&buffer[..copied.min(buffer.len())]);
+        assert_eq!(
+            edited, "wm-paste-direct",
+            "directed paste must insert the clipboard text, not a literal v"
+        );
+        unsafe {
+            DestroyWindow(edit_hwnd);
+        }
+
+        let original = restore_original.0.take().expect("original snapshot");
+        restore_clipboard(original).expect("restore original clipboard");
+    }
+
+    fn cf_html_offset(document: &str, key: &str) -> usize {
+        let prefix = format!("{key}:");
+        document
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing {key} in CF_HTML header"))
+            .trim()
+            .parse()
+            .expect("numeric CF_HTML offset")
+    }
+
+    #[test]
+    fn cf_html_offsets_use_utf8_byte_positions() {
+        let fragment = "<p>你好 ✓</p>";
+        let bytes = build_cf_html(fragment);
+        assert_eq!(bytes.last(), Some(&0), "CF_HTML is NUL-terminated");
+        let document = std::str::from_utf8(&bytes[..bytes.len() - 1]).expect("UTF-8 CF_HTML");
+        let start_html = cf_html_offset(document, "StartHTML");
+        let end_html = cf_html_offset(document, "EndHTML");
+        let start_fragment = cf_html_offset(document, "StartFragment");
+        let end_fragment = cf_html_offset(document, "EndFragment");
+        assert_eq!(end_html, bytes.len() - 1);
+        assert_eq!(
+            &document[start_html..start_fragment],
+            "<html><body>\r\n<!--StartFragment-->"
+        );
+        assert_eq!(&document[start_fragment..end_fragment], fragment);
+        assert_eq!(
+            &document[end_fragment..end_html],
+            "<!--EndFragment-->\r\n</body></html>"
+        );
+        assert!(
+            start_fragment > fragment.chars().count(),
+            "offsets are bytes, not chars"
+        );
+    }
+
+    #[test]
+    fn surface_is_blank_only_for_all_zero_pixels() {
+        assert!(surface_is_blank(std::ptr::null(), 0));
+        assert!(surface_is_blank(std::ptr::null(), 16));
+        let zeros = [0u8; 16];
+        assert!(surface_is_blank(zeros.as_ptr(), zeros.len()));
+        let mut painted = [0u8; 16];
+        painted[7] = 1;
+        assert!(!surface_is_blank(painted.as_ptr(), painted.len()));
     }
 }

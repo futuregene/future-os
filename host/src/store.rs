@@ -114,9 +114,9 @@ pub use watch::{poll_catalogue_change, CatalogueFingerprint};
 pub use workspace_files::{search_workspace_files, WorkspaceFileResult, WorkspaceFileSearchInput};
 pub use workspaces::{
     archive_workspace, create_workspace, delete_summary, delete_workspace, file_session_workspace,
-    find_workspace_by_path, get_or_create_chat_workspace, get_workspace, list_workspaces,
-    pin_workspace, purge_soft_deleted_workspaces, rename_workspace, restore_workspace, DeleteScope,
-    WorkspaceDeleteSummary, WorkspaceRecord,
+    find_workspace_by_path, fold_workspace_into, get_or_create_chat_workspace, get_workspace,
+    list_workspaces, normalize_workspace_path, pin_workspace, purge_soft_deleted_workspaces,
+    rename_workspace, restore_workspace, DeleteScope, WorkspaceDeleteSummary, WorkspaceRecord,
 };
 
 pub fn app_data_path() -> Result<AppDataPath, crate::Error> {
@@ -142,6 +142,7 @@ pub fn initialize_app_store() -> Result<(), crate::Error> {
     #[cfg(any(test, feature = "test-support"))]
     timing.mark("open_store");
     migrations::initialize(&conn)?;
+    app_settings::migrate_community_edition(&conn)?;
     drop(conn);
     #[cfg(any(test, feature = "test-support"))]
     {

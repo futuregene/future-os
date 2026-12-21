@@ -158,8 +158,16 @@ pub struct ServerSession {
     /// True once a caller explicitly selected this session's tool list via
     /// `set_tools` / `disable_tools`. Default-tool sessions follow the global
     /// Computer Use gate on every run; custom lists are left alone except that
-    /// the `computer` tool is still stripped whenever the gate is off.
+    /// the `computer` and `view_image` tools are still stripped whenever their
+    /// model gate is off.
     pub tools_customized: bool,
+    /// Canonical names selected by `set_tools` / `disable_tools`. Kept apart
+    /// from the live loop's currently gated tool list so a temporary model gate
+    /// (for example a text-only model hiding `view_image`) cannot erase the
+    /// user's selection for the next run.
+    pub custom_tool_names: Option<Vec<String>>,
+    /// Session-local persistent JS runtime for `computer_run_code`.
+    pub cua_program: Arc<crate::computer_use::program::ProgramSession>,
     /// Whole-prompt replacement for this session (empty = use the built-in
     /// prompt). Persisted in `session_info` and fed to `build_prompt` as its
     /// `custom_prompt` on every run, for the same reason as
@@ -269,6 +277,11 @@ pub struct ServerSession {
     /// first mutating action against a new app asks for explicit consent even
     /// when the global approval tier is "all".
     pub computer_use_approved_apps: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
+    /// Whether the current run's Computer Use gate should skip the per-app
+    /// consent card ("完全放开" / Off tier with no model reviewer). Shared with
+    /// the live run so switching the session to fully open takes effect on the
+    /// next tool call instead of waiting for a new run.
+    pub computer_use_full_access: Arc<std::sync::atomic::AtomicBool>,
     /// Sandbox + approval policy. `None` = the sandbox stays dormant and the
     /// session behaves exactly like the pre-sandbox agent (legacy boundary, no
     /// OS wrapping). Only a client that sends `set_sandbox_policy` opts in —
@@ -477,6 +490,11 @@ impl ServerSession {
             no_context_files: false,
             choice_cards: false,
             tools_customized: false,
+            custom_tool_names: None,
+            cua_program: Arc::new(crate::computer_use::program::ProgramSession::with_cwd(
+                Arc::new(crate::computer_use::call),
+                cwd,
+            )),
             custom_system_prompt: String::new(),
             append_system_prompt: String::new(),
             compaction_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -514,6 +532,7 @@ impl ServerSession {
             approval_gate,
             permission_level: DEFAULT_PERMISSION_LEVEL.to_string(),
             computer_use_approved_apps: Default::default(),
+            computer_use_full_access: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             sandbox_policy: None,
             session_rules: std::sync::Arc::new(parking_lot::Mutex::new(vec![])),
             model_registry,
@@ -1405,23 +1424,31 @@ impl ServerSession {
         self.approval_gate.invalidate();
         self.tools_customized = true;
         let cua_enabled = crate::computer_use::settings_enabled();
-        let all_tools = crate::tools::all_tools_with(cua_enabled);
+        let all_tools = crate::tools::all_tools_for(cua_enabled, true);
         let selected: Vec<_> = all_tools
             .into_iter()
             .filter(|t| tool_names.contains(&t.def.function.name))
             .collect();
+        self.custom_tool_names = Some(
+            selected
+                .iter()
+                .map(|tool| tool.def.function.name.clone())
+                .collect(),
+        );
         self.agent_loop.try_write().unwrap().tools = selected;
     }
 
     pub fn disable_tools(&mut self) {
         self.approval_gate.invalidate();
         self.tools_customized = true;
+        self.custom_tool_names = Some(Vec::new());
         self.agent_loop.try_write().unwrap().tools = vec![];
     }
 
     pub fn disable_builtin_tools(&mut self) {
         self.approval_gate.invalidate();
         self.tools_customized = true;
+        self.custom_tool_names = Some(Vec::new());
         self.agent_loop.try_write().unwrap().tools = vec![];
     }
 
@@ -2066,6 +2093,7 @@ impl ServerSession {
     pub fn set_cwd(&mut self, cwd: &str) {
         self.approval_gate.invalidate();
         self.cwd = cwd.to_string();
+        self.cua_program.set_cwd(cwd);
     }
 
     pub fn set_permission_level(&mut self, level: &str) {
@@ -2075,6 +2103,10 @@ impl ServerSession {
 
     pub fn set_sandbox_policy(&mut self, policy: crate::sandbox::SandboxPolicy) {
         self.approval_gate.invalidate();
+        self.computer_use_full_access.store(
+            super::session_prompt::computer_use_full_access_policy(Some(&policy)),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.sandbox_policy = Some(policy);
     }
 
@@ -5171,6 +5203,9 @@ mod tests {
     fn set_sandbox_policy_updates() {
         let mut session = make_test_session("s1");
         assert!(session.sandbox_policy.is_none());
+        assert!(!session
+            .computer_use_full_access
+            .load(std::sync::atomic::Ordering::Relaxed));
         session.set_sandbox_policy(crate::sandbox::SandboxPolicy {
             tier: crate::sandbox::SandboxTier::Off,
             model_reviewer: false,
@@ -5178,6 +5213,12 @@ mod tests {
         assert_eq!(
             session.sandbox_policy.as_ref().map(|policy| policy.tier),
             Some(crate::sandbox::SandboxTier::Off)
+        );
+        assert!(
+            session
+                .computer_use_full_access
+                .load(std::sync::atomic::Ordering::Relaxed),
+            "Off with no reviewer must lift the per-app consent for the live run"
         );
         // A later policy replaces the previous one instead of being ignored.
         session.set_sandbox_policy(crate::sandbox::SandboxPolicy {
@@ -5188,6 +5229,17 @@ mod tests {
             session.sandbox_policy.as_ref().map(|policy| policy.tier),
             Some(crate::sandbox::SandboxTier::Sandbox)
         );
+        assert!(!session
+            .computer_use_full_access
+            .load(std::sync::atomic::Ordering::Relaxed));
+        // Automatic approval still has a model reviewer, so it keeps the card.
+        session.set_sandbox_policy(crate::sandbox::SandboxPolicy {
+            tier: crate::sandbox::SandboxTier::Sandbox,
+            model_reviewer: true,
+        });
+        assert!(!session
+            .computer_use_full_access
+            .load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]

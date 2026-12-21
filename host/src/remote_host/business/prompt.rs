@@ -122,7 +122,11 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                     return;
                 }
             }
-            if let Err(error) = validate_continue_source(&cmd.session_id, &cmd.run_id) {
+            // Boxed: this arm awaits the Agent, and its future is large enough
+            // to push `execute`'s own future past the 8 MiB debug test stack.
+            if let Err(error) =
+                Box::pin(validate_continue_source(&cmd.session_id, &cmd.run_id)).await
+            {
                 reply(sink, false, Value::Null, Some(&error.to_string())).await;
                 return;
             }
@@ -342,14 +346,31 @@ fn continue_refused(reason: &str) -> crate::Error {
 /// and asked the server to judge a decision the user had already made by tapping
 /// the button. The desktop's own Continue never consulted the run at all: it
 /// re-sends a prompt either way.
-pub(crate) fn validate_continue_source(session_id: &str, run_id: &str) -> Result<(), crate::Error> {
+///
+/// A run the desktop store has no row for is checked against the Agent's own
+/// session journal — see [`crate::agent_bridge::session_contains_run`].
+pub(crate) async fn validate_continue_source(
+    session_id: &str,
+    run_id: &str,
+) -> Result<(), crate::Error> {
     if session_id.trim().is_empty() || run_id.trim().is_empty() {
         return Err(continue_refused(
             "A continuation requires a session and source run.",
         ));
     }
-    let run = crate::store::get_run(run_id)?
-        .ok_or_else(|| continue_refused("The source run no longer exists."))?;
+    let Some(run) = crate::store::get_run(run_id)? else {
+        // The desktop's `runs` table only records runs this desktop prompted.
+        // A run started from the TUI/CLI, or accepted into the Agent's queue
+        // and settled by a restart before it ever began, has no row here — yet
+        // the phone's Continue button is drawn from the session journal, whose
+        // entries carry the run id. Ask that same journal whether the run
+        // belongs to this conversation.
+        return if crate::agent_bridge::session_contains_run(session_id, run_id).await? {
+            Ok(())
+        } else {
+            Err(continue_refused("The source run no longer exists."))
+        };
+    };
     let thread = crate::store::get_thread(&run.thread_id)?
         .ok_or_else(|| continue_refused("The source run's conversation no longer exists."))?;
     let run_session_id = thread
@@ -525,6 +546,8 @@ pub(crate) async fn prepare_remote_prompt(
         busy_policy,
         choice,
     } = options;
+    // TEMPORARY: the remote layer's own share of a send's wall clock.
+    let mut seg = crate::send_probe::Segmenter::new();
     let thread = match crate::store::find_thread_by_agent_session(session_id)? {
         Some(thread) => thread,
         None if !session_id.trim().is_empty() => {
@@ -600,7 +623,9 @@ pub(crate) async fn prepare_remote_prompt(
             "{SESSION_BUSY_CODE}: this session is still running; wait for it to finish or abort it first."
         )));
     }
+    seg.step("remote_thread_and_guard");
     let attachments = crate::remote_host::files::claim_uploads(&upload_references, &thread.id)?;
+    seg.step("remote_uploads");
     let prepared = crate::agent_bridge::prepare_prompt_persisted_busy_with_choice(
         &thread,
         message,
@@ -620,6 +645,7 @@ pub(crate) async fn prepare_remote_prompt(
             return Err(error);
         }
     };
+    seg.close("remote_persist");
     // Notify frontend: new thread/run appeared (trigger list refresh).
     crate::emit_remote_activity(&thread.id);
     Ok(prepared)
@@ -767,10 +793,11 @@ mod tests {
     /// was last used", which is not something the user asked for. Both ids are
     /// required, and the guard runs before any store lookup so a stale outbox
     /// entry cannot reach the database at all.
-    #[test]
-    fn a_continuation_needs_both_a_session_and_a_source_run() {
+    #[tokio::test]
+    async fn a_continuation_needs_both_a_session_and_a_source_run() {
         for (session, run) in [("", "run"), ("  ", "run"), ("sess", ""), ("sess", "\t")] {
             let error = validate_continue_source(session, run)
+                .await
                 .expect_err("a missing id must be refused")
                 .to_string();
             assert!(
@@ -785,8 +812,8 @@ mod tests {
     /// the phone's Continue a dead end for exactly the run a restart leaves
     /// behind (`cancelled`/`interrupted`), while the desktop's own Continue
     /// re-sent a prompt without ever consulting the run.
-    #[test]
-    fn every_terminal_run_of_the_session_is_a_continuation_source() {
+    #[tokio::test]
+    async fn every_terminal_run_of_the_session_is_a_continuation_source() {
         use crate::remote::test_support::{raw_store_connection, HomeGuard};
 
         let _home = HomeGuard::new("business-prompt-continue-any-reason");
@@ -817,12 +844,14 @@ mod tests {
             "run_stopped",
         ] {
             validate_continue_source("sess_rst", run_id)
+                .await
                 .unwrap_or_else(|error| panic!("{run_id} must be continuable: {error}"));
         }
 
         // The one thing still refused: a run that belongs to another
         // conversation, which would steer text into a chat the user is not in.
         let error = validate_continue_source("another-session", "run_failed")
+            .await
             .expect_err("a foreign run is not a continuation source")
             .to_string();
         assert!(

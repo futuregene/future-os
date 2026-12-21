@@ -1,5 +1,6 @@
 use crate::backend::{
-    ax_tree_header, scaled_dimensions, AxTree, Backend, MouseButton, ScaledCapture, ScreenBounds,
+    ax_tree_header, scaled_dimensions, AxTree, Backend, ModifierGesture, MouseButton,
+    ScaledCapture, ScreenBounds,
 };
 use crate::protocol::{HelperError, HELPER_VERSION, PROTOCOL_VERSION};
 use base64::Engine;
@@ -7,7 +8,10 @@ use image::imageops::{crop_imm, resize, FilterType};
 use image::RgbaImage;
 use jpeg_encoder::{ColorType, Encoder as JpegEncoder};
 use serde_json::{json, Value};
+use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const JPEG_QUALITY: u8 = 85;
@@ -20,6 +24,15 @@ const MAX_BATCH_ACTIONS: usize = 32;
 /// Cumulative `wait` time allowed inside one batch, so a batch can never
 /// outlive the transport's response deadline.
 const MAX_BATCH_WAIT_MS: u64 = 15_000;
+
+/// Longest-edge target for screenshots when the caller gives no `maxWidth`.
+/// 2048 keeps high-DPI Windows UI text legible without sending 4K images.
+const DEFAULT_SCREENSHOT_MAX_EDGE: u32 = 2048;
+/// Native 4K captures remain available when a caller explicitly asks.
+const MAX_SCREENSHOT_MAX_EDGE: u32 = 3840;
+/// Number of on-disk screenshots kept in the helper cache directory.
+const MAX_SCREENSHOT_FILES: usize = 64;
+static SCREENSHOT_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy)]
 struct Frame {
@@ -34,18 +47,46 @@ struct CachedScreenshot {
     frame: Frame,
 }
 
+struct TreeSnapshot {
+    key: String,
+    lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActionReceipt {
+    route: &'static str,
+    foreground_changed: Option<bool>,
+}
+
 pub struct App<B: Backend> {
     backend: B,
+    /// Latest frame overall (legacy fallback for unscoped helper requests).
     frame: Option<Frame>,
+    /// Latest un-zoomed full-desktop frame; zoom always crops this frame.
+    base_frame: Option<Frame>,
+    /// Window-scoped frames keyed `w:<windowId>` or `a:<app>` so a global
+    /// screenshot cannot invalidate coordinates belonging to a window handle.
+    scoped_frames: HashMap<String, Frame>,
+    scoped_base_frames: HashMap<String, Frame>,
+    /// Mouse buttons and keys held down by toggleMouse/sendKeyEvent.
+    held_mouse: Vec<MouseButton>,
+    held_keys: Vec<String>,
     /// Application captured by the current frame, when it came from
     /// `screenshot app=...` rather than the full display.
     frame_app: Option<String>,
+    /// Explicit window id captured by the current frame, when it came from
+    /// `screenshot windowId=...`.
+    frame_window: Option<String>,
+    /// Title reported for the targeted window of the current frame.
+    frame_window_title: Option<String>,
     /// Last encoded screenshot per `maxWidth` for the current desktop frame.
     /// Unchanged screens reuse it instead of rescaling and re-encoding.
     screenshot_cache: HashMap<u32, CachedScreenshot>,
     ax_app: Option<String>,
+    ax_window: Option<String>,
     ax_max_elements: usize,
     ax_max_depth: usize,
+    last_tree: Option<TreeSnapshot>,
     pub exit_requested: bool,
 }
 
@@ -54,11 +95,20 @@ impl<B: Backend> App<B> {
         Self {
             backend,
             frame: None,
+            base_frame: None,
+            scoped_frames: HashMap::new(),
+            scoped_base_frames: HashMap::new(),
+            held_mouse: Vec::new(),
+            held_keys: Vec::new(),
             frame_app: None,
+            frame_window: None,
+            frame_window_title: None,
             screenshot_cache: HashMap::new(),
             ax_app: None,
+            ax_window: None,
             ax_max_elements: 300,
             ax_max_depth: 12,
+            last_tree: None,
             exit_requested: false,
         }
     }
@@ -118,33 +168,53 @@ impl<B: Backend> App<B> {
             "tree" => self.tree_command(req),
             "invoke" => self.ax_action_command(req, false),
             "select" => self.ax_action_command(req, true),
+            "set_value" => self.ax_element_command(req, "set_value"),
+            "perform_action" => self.ax_element_command(req, "perform_action"),
+            "select_text" => self.ax_element_command(req, "select_text"),
+            "list_actions" => self.list_actions_command(req),
             "click" | "double_click" | "right_click" => {
                 let (x, y) = self.point_for_latest_frame(req, "x", "y")?;
-                let button = if command == "right_click" {
-                    MouseButton::Right
-                } else {
-                    MouseButton::Left
+                let requested = string_value(req, "button")
+                    .or_else(|| string_value(req, "mouseButton"))
+                    .map(|name| name.trim().to_ascii_lowercase())
+                    .filter(|name| !name.is_empty());
+                let button = match requested.as_deref() {
+                    Some("middle") => MouseButton::Middle,
+                    Some("right") => MouseButton::Right,
+                    Some("left") => MouseButton::Left,
+                    Some(other) => {
+                        return Err(HelperError::new(
+                            "bad_request",
+                            format!("click button must be left, right or middle, got {other}"),
+                        ));
+                    }
+                    None if command == "right_click" => MouseButton::Right,
+                    None => MouseButton::Left,
                 };
                 let count = if command == "double_click" { 2 } else { 1 };
-                self.click_command(req, x, y, button, count)?;
-                Ok(json!({"ok": true, "text": "ok"}))
+                let receipt = self.click_command(req, x, y, button, count)?;
+                Ok(self.action_response("ok", Some(receipt)))
             }
             "drag" => {
                 let (x1, y1) = self.point_for_latest_frame(req, "x1", "y1")?;
                 let (x2, y2) = self.point_for_latest_frame(req, "x2", "y2")?;
-                self.drag_command(req, x1, y1, x2, y2)?;
-                Ok(json!({"ok": true, "text": "ok"}))
+                let receipt = self.drag_command(req, x1, y1, x2, y2)?;
+                Ok(self.action_response("ok", Some(receipt)))
             }
             "type" => {
                 let text = string_value(req, "text").unwrap_or_default();
-                self.type_command(req, &text)?;
+                let route = self.type_command(req, &text)?;
                 let count = text.chars().count();
-                self.input_response(req, format!("Typed {count} characters."))
+                self.input_response_with_route(
+                    req,
+                    format!("Typed {count} characters."),
+                    Some(route),
+                )
             }
             "key" => {
                 let combo = string_value(req, "key").unwrap_or_default();
-                self.key_command(req, &combo)?;
-                self.input_response(req, format!("Pressed {combo}."))
+                let route = self.key_command(req, &combo)?;
+                self.input_response_with_route(req, format!("Pressed {combo}."), Some(route))
             }
             "scroll" => {
                 let dy = number_value(req, "dy")
@@ -153,16 +223,184 @@ impl<B: Backend> App<B> {
                 let dx = number_value(req, "dx")
                     .unwrap_or(0.0)
                     .clamp(-20000.0, 20000.0) as i32;
-                let point = if number_value(req, "x").is_some() && number_value(req, "y").is_some()
-                {
+                let has_point =
+                    number_value(req, "x").is_some() && number_value(req, "y").is_some();
+                if bool_value(req, "relative") && !has_point {
+                    return Err(HelperError::new(
+                        "bad_request",
+                        "Relative scroll requires x and y in 0..999.",
+                    ));
+                }
+                let point = if has_point {
                     Some(self.point_for_latest_frame(req, "x", "y")?)
                 } else {
                     None
                 };
-                self.scroll_command(req, point, dy, dx)?;
-                Ok(json!({"ok": true, "text": "ok"}))
+                let receipt = self.scroll_command(req, point, dy, dx)?;
+                Ok(self.action_response("ok", Some(receipt)))
             }
             "batch" => self.batch_command(req),
+            "capabilities" => self.capabilities_payload(),
+            "state" => self.state_payload(),
+            "list_apps" => Ok(json!({"ok": true, "apps": self.backend.list_apps()?})),
+            "find_apps" => {
+                let query = string_value(req, "query").unwrap_or_default();
+                Ok(json!({"ok": true, "apps": self.backend.find_apps(&query)?}))
+            }
+            "list_windows" => {
+                let app = string_value(req, "app");
+                Ok(json!({"ok": true, "windows": self.backend.list_windows(app.as_deref())?}))
+            }
+            "activate" => {
+                let selector = string_value(req, "app")
+                    .filter(|app| !app.trim().is_empty())
+                    .ok_or_else(|| HelperError::new("bad_request", "activate requires `app`"))?;
+                let info = self.backend.activate_app(&selector)?;
+                Ok(json!({
+                    "ok": true,
+                    "text": format!("Activated {selector}."),
+                    "activated": true,
+                    "app": info,
+                }))
+            }
+            "launch_app" => {
+                let selector = string_value(req, "app")
+                    .filter(|app| !app.trim().is_empty())
+                    .ok_or_else(|| HelperError::new("bad_request", "launch_app requires `app`"))?;
+                let info = self.backend.launch_app(&selector)?;
+                Ok(json!({
+                    "ok": true,
+                    "text": format!("Launched {selector}."),
+                    "app": info,
+                }))
+            }
+            "show" => {
+                let app = string_value(req, "app");
+                let window_id = request_window_id(req);
+                let info = self
+                    .backend
+                    .show_window(app.as_deref(), window_id.as_deref())?;
+                let shown = info.get("shown").and_then(Value::as_bool).unwrap_or(true);
+                let app_info = info.get("app").cloned().unwrap_or_else(|| info.clone());
+                let mut payload = json!({
+                    "ok": true,
+                    "text": if shown { "Showed window." } else { "Window was not shown." },
+                    "shown": shown,
+                    "app": app_info,
+                });
+                if let Some(id) = info.get("windowId") {
+                    payload["windowId"] = id.clone();
+                }
+                if let Some(title) = info.get("windowTitle") {
+                    payload["windowTitle"] = title.clone();
+                }
+                Ok(payload)
+            }
+            "paste" => {
+                let text = string_value(req, "text").unwrap_or_default();
+                let format = string_value(req, "format")
+                    .unwrap_or_else(|| "text".into())
+                    .to_ascii_lowercase();
+                if format != "text" && format != "html" {
+                    return Err(HelperError::new(
+                        "bad_request",
+                        format!("paste format must be text or html, got {format}"),
+                    ));
+                }
+                let app = self.input_target_app(req);
+                let window_id = self.input_target_window(req);
+                self.backend.paste_window_format(
+                    &text,
+                    app.as_deref(),
+                    window_id.as_deref(),
+                    &format,
+                )?;
+                self.record_input_target(req);
+                let count = text.chars().count();
+                let unit = if format == "html" {
+                    "characters of HTML"
+                } else {
+                    "characters"
+                };
+                self.input_response_with_route(req, format!("Pasted {count} {unit}."), None)
+            }
+            "mouse_move" => {
+                let (x, y) = self.point_for_latest_frame(req, "x", "y")?;
+                self.backend.mouse_move(x, y)?;
+                let mut payload = self.action_response(
+                    "ok",
+                    Some(ActionReceipt {
+                        route: "system",
+                        foreground_changed: None,
+                    }),
+                );
+                payload["hoverRoute"] = json!("system-pointer");
+                payload["systemPointerMoved"] = json!(true);
+                Ok(payload)
+            }
+            "toggle_mouse" => {
+                let down = req.get("down").and_then(Value::as_bool).unwrap_or(true);
+                let button_name = string_value(req, "button")
+                    .unwrap_or_else(|| "left".into())
+                    .to_ascii_lowercase();
+                let button = match button_name.as_str() {
+                    "right" => MouseButton::Right,
+                    "left" => MouseButton::Left,
+                    "middle" => MouseButton::Middle,
+                    _ => {
+                        return Err(HelperError::new(
+                            "bad_request",
+                            format!(
+                                "toggle_mouse button must be left, right or middle, got {button_name}"
+                            ),
+                        ));
+                    }
+                };
+                if number_value(req, "x").is_some() && number_value(req, "y").is_some() {
+                    let (x, y) = self.point_for_latest_frame(req, "x", "y")?;
+                    self.backend.mouse_move(x, y)?;
+                }
+                let before = self.frontmost_snapshot();
+                self.backend.toggle_mouse(down, button)?;
+                if down {
+                    if !self.held_mouse.contains(&button) {
+                        self.held_mouse.push(button);
+                    }
+                } else {
+                    self.held_mouse.retain(|held| *held != button);
+                }
+                let changed = self.foreground_changed(before);
+                Ok(self.action_response(
+                    "ok",
+                    Some(ActionReceipt {
+                        route: "system",
+                        foreground_changed: changed,
+                    }),
+                ))
+            }
+            "send_key_event" => {
+                let key = string_value(req, "key").unwrap_or_default();
+                let down = req.get("down").and_then(Value::as_bool).unwrap_or(true);
+                let app = self.input_target_app(req);
+                let window_id = self.input_target_window(req);
+                self.backend.send_key_event_window(
+                    &key,
+                    down,
+                    app.as_deref(),
+                    window_id.as_deref(),
+                )?;
+                self.record_input_target(req);
+                let normalized_key = key.trim().to_ascii_lowercase();
+                if down {
+                    if !self.held_keys.contains(&normalized_key) {
+                        self.held_keys.push(normalized_key);
+                    }
+                } else {
+                    self.held_keys.retain(|held| *held != normalized_key);
+                }
+                let verb = if down { "down" } else { "up" };
+                self.input_response_with_route(req, format!("Key {key} {verb}."), None)
+            }
             "shutdown" => {
                 self.exit_requested = true;
                 Ok(json!({"ok": true, "text": "shutting down"}))
@@ -284,6 +522,16 @@ impl<B: Backend> App<B> {
                 {
                     obj.insert("refreshTree".into(), Value::Bool(false));
                 }
+                // Request-level targeting applies to every step unless the
+                // step overrides it, so a window-scoped batch keeps acting
+                // on that window even for background windows of an app.
+                for key in ["app", "windowId", "input"] {
+                    if obj.get(key).is_none() {
+                        if let Some(value) = req.get(key) {
+                            obj.insert(key.into(), value.clone());
+                        }
+                    }
+                }
             }
             if let Err(error) = self.dispatch(&step_action) {
                 return Err(HelperError::new(
@@ -295,19 +543,25 @@ impl<B: Backend> App<B> {
         let mut response = json!({"ok": true, "text": "ok", "actionsRun": actions.len()});
         if want_refresh {
             let app = string_value(req, "app").or_else(|| self.ax_app.clone());
+            let window_id = request_window_id(req).or_else(|| self.ax_window.clone());
             let max_elements = number_value(req, "maxElements")
                 .unwrap_or(self.ax_max_elements as f64)
                 .clamp(1.0, 2000.0) as usize;
             let max_depth = number_value(req, "maxDepth")
                 .unwrap_or(self.ax_max_depth as f64)
                 .clamp(0.0, 64.0) as usize;
-            match self
-                .backend
-                .ax_tree(app.as_deref(), max_elements, max_depth)
-            {
+            match self.backend.ax_tree_window(
+                app.as_deref(),
+                window_id.as_deref(),
+                max_elements,
+                max_depth,
+            ) {
                 Ok(tree) => {
-                    response = self
-                        .ax_tree_response(&tree, Some(&format!("ok ({} actions).", actions.len())));
+                    response = self.ax_tree_response(
+                        &tree,
+                        Some(&format!("ok ({} actions).", actions.len())),
+                        false,
+                    );
                     response["actionsRun"] = json!(actions.len());
                 }
                 Err(error) => {
@@ -315,24 +569,40 @@ impl<B: Backend> App<B> {
                 }
             }
         }
+        let held = self.held_input_json();
+        if !held.is_null() {
+            response["heldInput"] = held;
+            if let Some(text) = response.get("text").and_then(Value::as_str) {
+                response["text"] = json!(self.text_with_held_reminder(text));
+            }
+        }
         Ok(response)
     }
 
     fn tree_command(&mut self, req: &Value) -> Result<Value, HelperError> {
         let app = string_value(req, "app");
+        let window_id = request_window_id(req);
         let max_elements = number_value(req, "maxElements")
             .unwrap_or(300.0)
             .clamp(1.0, 2000.0) as usize;
         let max_depth = number_value(req, "maxDepth")
             .unwrap_or(12.0)
             .clamp(0.0, 64.0) as usize;
-        let tree = self
-            .backend
-            .ax_tree(app.as_deref(), max_elements, max_depth)?;
+        let tree = self.backend.ax_tree_window(
+            app.as_deref(),
+            window_id.as_deref(),
+            max_elements,
+            max_depth,
+        )?;
         self.ax_app = app;
+        self.ax_window = window_id;
         self.ax_max_elements = max_elements;
         self.ax_max_depth = max_depth;
-        Ok(self.ax_tree_response(&tree, None))
+        let show_diff = req
+            .get("showDiff")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(self.ax_tree_response(&tree, None, show_diff))
     }
 
     fn ax_action_command(&mut self, req: &Value, select: bool) -> Result<Value, HelperError> {
@@ -353,70 +623,300 @@ impl<B: Backend> App<B> {
             ("Invoked", self.backend.ax_invoke(&id)?)
         };
         let prefix = format!("{verb} {desc}.");
+        self.ax_refresh_response(req, prefix)
+    }
+
+    fn ax_element_command(&mut self, req: &Value, command: &str) -> Result<Value, HelperError> {
+        let id = string_value(req, "id")
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                HelperError::new(
+                    "bad_request",
+                    format!("Action={command} requires an `id` from the latest tree"),
+                )
+            })?;
+        let prefix = match command {
+            "set_value" => {
+                let value = req.get("value").ok_or_else(|| {
+                    HelperError::new("bad_request", "Action=set_value requires a `value`")
+                })?;
+                let desc = self.backend.ax_set_value(&id, value)?;
+                format!("Set value of {desc}.")
+            }
+            "perform_action" => {
+                let action = string_value(req, "axAction")
+                    .or_else(|| string_value(req, "action_name"))
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        HelperError::new(
+                            "bad_request",
+                            "Action=perform_action requires `axAction` from action=list_actions",
+                        )
+                    })?;
+                let desc = self
+                    .backend
+                    .ax_perform_action(&id, &action, req.get("argument"))?;
+                format!("Performed {action} on {desc}.")
+            }
+            "select_text" => {
+                let text = string_value(req, "text")
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        HelperError::new("bad_request", "Action=select_text requires `text`")
+                    })?;
+                let prefix = string_value(req, "prefix");
+                let suffix = string_value(req, "suffix");
+                let selection_type = string_value(req, "selectionType")
+                    .unwrap_or_else(|| "text".to_string())
+                    .to_ascii_lowercase();
+                if !matches!(
+                    selection_type.as_str(),
+                    "text" | "cursor_before" | "cursor_after"
+                ) {
+                    return Err(HelperError::new(
+                        "bad_request",
+                        "`selectionType` must be text, cursor_before, or cursor_after",
+                    ));
+                }
+                let desc = self.backend.ax_select_text(
+                    &id,
+                    &text,
+                    prefix.as_deref(),
+                    suffix.as_deref(),
+                    &selection_type,
+                )?;
+                format!("Selected text on {desc}.")
+            }
+            other => {
+                return Err(HelperError::new(
+                    "unknown_command",
+                    format!("Unknown AX action: {other}"),
+                ));
+            }
+        };
+        self.ax_refresh_response(req, prefix)
+    }
+
+    fn list_actions_command(&mut self, req: &Value) -> Result<Value, HelperError> {
+        let id = string_value(req, "id")
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                HelperError::new(
+                    "bad_request",
+                    "Action=list_actions requires an `id` from the latest tree",
+                )
+            })?;
+        let actions = self.backend.ax_list_actions(&id)?;
+        let text = if actions.is_empty() {
+            format!("Element [{id}] advertises no accessibility actions.")
+        } else {
+            format!("Actions for element [{id}]: {}", actions.join(", "))
+        };
+        Ok(json!({
+            "ok": true,
+            "text": text,
+            "elementId": id,
+            "actions": actions,
+        }))
+    }
+
+    fn ax_refresh_response(&mut self, req: &Value, prefix: String) -> Result<Value, HelperError> {
         let refresh = req
             .get("refreshTree")
             .and_then(Value::as_bool)
             .unwrap_or(true);
         if !refresh {
-            return Ok(json!({"ok": true, "text": prefix}));
+            return Ok(json!({"ok": true, "dispatched": true, "text": prefix}));
         }
         let app = string_value(req, "app").or_else(|| self.ax_app.clone());
+        let window_id = request_window_id(req).or_else(|| self.ax_window.clone());
         let max_elements = number_value(req, "maxElements")
             .unwrap_or(self.ax_max_elements as f64)
             .clamp(1.0, 2000.0) as usize;
         let max_depth = number_value(req, "maxDepth")
             .unwrap_or(self.ax_max_depth as f64)
             .clamp(0.0, 64.0) as usize;
-        match self
-            .backend
-            .ax_tree(app.as_deref(), max_elements, max_depth)
-        {
-            Ok(tree) => Ok(self.ax_tree_response(&tree, Some(&prefix))),
+        match self.backend.ax_tree_window(
+            app.as_deref(),
+            window_id.as_deref(),
+            max_elements,
+            max_depth,
+        ) {
+            Ok(tree) => Ok(self.ax_tree_response(&tree, Some(&prefix), false)),
             Err(error) => Ok(json!({
                 "ok": true,
+                "dispatched": true,
                 "text": prefix,
                 "axUnavailable": error.message,
             })),
         }
     }
 
+    fn held_input_json(&self) -> Value {
+        if self.held_mouse.is_empty() && self.held_keys.is_empty() {
+            return Value::Null;
+        }
+        json!({
+            "mouse": self.held_mouse.iter().map(|button| match button {
+                MouseButton::Left => "left",
+                MouseButton::Right => "right",
+                MouseButton::Middle => "middle",
+            }).collect::<Vec<_>>(),
+            "keys": self.held_keys,
+        })
+    }
+
+    fn text_with_held_reminder(&self, text: &str) -> String {
+        let held = self.held_input_json();
+        if held.is_null() {
+            return text.to_string();
+        }
+        let mouse = held["mouse"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let keys = held["keys"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let mut parts = Vec::new();
+        if !mouse.is_empty() {
+            parts.push(format!("mouse button(s): {mouse}"));
+        }
+        if !keys.is_empty() {
+            parts.push(format!("key(s): {keys}"));
+        }
+        format!(
+            "{text}\nHeld input still DOWN — {}. Release with toggleMouse(button, \"up\") or sendKeyEvent(key, \"up\"); held input persists across calls.",
+            parts.join("; ")
+        )
+    }
+
+    fn decorate_input_payload(&self, payload: &mut Value, route: Option<&str>) {
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("dispatched".into(), Value::Bool(true));
+            object.insert("foregroundChanged".into(), Value::Null);
+            if let Some(route) = route {
+                object.insert("route".into(), json!(route));
+            }
+            let held = self.held_input_json();
+            if !held.is_null() {
+                object.insert("heldInput".into(), held);
+            }
+        }
+    }
+
+    fn action_response(&self, text: &str, receipt: Option<ActionReceipt>) -> Value {
+        let text = self.text_with_held_reminder(text);
+        let mut payload = json!({
+            "ok": true,
+            "text": text,
+            "dispatched": true,
+        });
+        if let Some(receipt) = receipt {
+            payload["route"] = json!(receipt.route);
+            payload["foregroundChanged"] = match receipt.foreground_changed {
+                Some(changed) => json!(changed),
+                None => Value::Null,
+            };
+        } else {
+            payload["foregroundChanged"] = Value::Null;
+        }
+        let held = self.held_input_json();
+        if !held.is_null() {
+            payload["heldInput"] = held;
+        }
+        payload
+    }
+
+    fn frontmost_snapshot(&mut self) -> Option<Value> {
+        self.backend.frontmost().ok()
+    }
+
+    fn foreground_changed(&mut self, before: Option<Value>) -> Option<bool> {
+        let before = before?;
+        let after = self.backend.frontmost().ok()?;
+        let identity = |value: &Value| {
+            (
+                value.get("app").cloned().unwrap_or(Value::Null),
+                value.get("pid").cloned().unwrap_or(Value::Null),
+                value.get("windowId").cloned().unwrap_or(Value::Null),
+            )
+        };
+        Some(identity(&before) != identity(&after))
+    }
+
     /// After type/key, optionally return the refreshed accessibility tree when
     /// the caller asked for AX observation (`refreshTree: true`).
-    fn input_response(&mut self, req: &Value, action_text: String) -> Result<Value, HelperError> {
+    fn input_response_with_route(
+        &mut self,
+        req: &Value,
+        action_text: String,
+        route: Option<&str>,
+    ) -> Result<Value, HelperError> {
+        let action_text = self.text_with_held_reminder(&action_text);
         if !req
             .get("refreshTree")
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            return Ok(json!({"ok": true, "text": action_text}));
+            let mut payload = json!({"ok": true, "text": action_text});
+            self.decorate_input_payload(&mut payload, route);
+            return Ok(payload);
         }
         let req_app = string_value(req, "app");
         let app = req_app.clone().or_else(|| self.ax_app.clone());
+        let req_window = request_window_id(req);
+        let window_id = req_window.clone().or_else(|| self.ax_window.clone());
         let max_elements = number_value(req, "maxElements")
             .unwrap_or(self.ax_max_elements as f64)
             .clamp(1.0, 2000.0) as usize;
         let max_depth = number_value(req, "maxDepth")
             .unwrap_or(self.ax_max_depth as f64)
             .clamp(0.0, 64.0) as usize;
-        match self
-            .backend
-            .ax_tree(app.as_deref(), max_elements, max_depth)
-        {
+        match self.backend.ax_tree_window(
+            app.as_deref(),
+            window_id.as_deref(),
+            max_elements,
+            max_depth,
+        ) {
             Ok(tree) => {
                 if req_app.is_some() {
                     self.ax_app = req_app;
                 }
-                Ok(self.ax_tree_response(&tree, Some(&action_text)))
+                if req_window.is_some() {
+                    self.ax_window = req_window;
+                }
+                let mut payload = self.ax_tree_response(&tree, Some(&action_text), false);
+                self.decorate_input_payload(&mut payload, route);
+                Ok(payload)
             }
-            Err(error) => Ok(json!({
-                "ok": true,
-                "text": action_text,
-                "axUnavailable": error.message,
-            })),
+            Err(error) => {
+                let mut payload = json!({
+                    "ok": true,
+                    "text": action_text,
+                    "axUnavailable": error.message,
+                });
+                self.decorate_input_payload(&mut payload, route);
+                Ok(payload)
+            }
         }
     }
 
-    fn ax_tree_response(&self, tree: &AxTree, prefix: Option<&str>) -> Value {
+    fn ax_tree_response(&mut self, tree: &AxTree, prefix: Option<&str>, show_diff: bool) -> Value {
         let mut text = String::new();
         if let Some(prefix) = prefix {
             text.push_str(prefix);
@@ -428,12 +928,44 @@ impl<B: Backend> App<B> {
             tree.element_count,
             tree.truncated,
         ));
-        let body = tree.render();
+        let key = tree_comparison_key(tree, self.ax_max_elements, self.ax_max_depth);
+        let mut changed = true;
+        let body = if show_diff {
+            match self
+                .last_tree
+                .as_ref()
+                .filter(|snapshot| snapshot.key == key)
+            {
+                Some(previous) => {
+                    let diff = diff_ax_lines(&previous.lines, &tree.lines);
+                    changed = !diff.is_empty();
+                    if changed {
+                        format!(
+                            "Changes since the previous accessibility tree (+ added, - removed):\n{}",
+                            diff.join("\n")
+                        )
+                    } else {
+                        "No accessibility tree changes since the previous comparable observation."
+                            .to_string()
+                    }
+                }
+                None => format!(
+                    "No comparable previous tree; showing full tree.\n{}",
+                    tree.render()
+                ),
+            }
+        } else {
+            tree.render()
+        };
+        self.last_tree = Some(TreeSnapshot {
+            key,
+            lines: tree.lines.clone(),
+        });
         if !body.is_empty() {
             text.push('\n');
             text.push_str(&body);
         }
-        json!({
+        let mut payload = json!({
             "ok": true,
             "text": text,
             "app": tree.app,
@@ -441,7 +973,96 @@ impl<B: Backend> App<B> {
             "elementCount": tree.element_count,
             "actionableCount": tree.actionable_count,
             "truncated": tree.truncated,
-        })
+        });
+        if show_diff {
+            payload["diff"] = json!(true);
+            payload["changed"] = json!(changed);
+        }
+        payload
+    }
+
+    fn capabilities_payload(&mut self) -> Result<Value, HelperError> {
+        let status = self.backend.status()?;
+        let methods: &[&str] = &[
+            "activate",
+            "batch",
+            "click",
+            "doubleClick",
+            "drag",
+            "findApps",
+            "frontmost",
+            "getAccessibilityTree",
+            "getActionSchema",
+            "getApp",
+            "getCapabilities",
+            "getScreenshot",
+            "getState",
+            "getWindow",
+            "getWindows",
+            "invoke",
+            "key",
+            "launchApp",
+            "listActions",
+            "listApps",
+            "listWindows",
+            "mouseMove",
+            "paste",
+            "performAction",
+            "pressKey",
+            "rightClick",
+            "screenshot",
+            "scroll",
+            "select",
+            "selectText",
+            "sendKeyEvent",
+            "setValue",
+            "show",
+            "toggleMouse",
+            "tree",
+            "type",
+            "typeText",
+            "wait",
+            "zoom",
+        ];
+        let mut payload = json!({
+            "ok": true,
+            "platform": self.backend.platform(),
+            "permissions": status.permissions,
+            "appLevelAccessibility": self.backend.ax_available(),
+            "systemInput": true,
+            "systemPointer": true,
+            "keyboard": self.backend.keyboard_scopes(),
+            "windowTargeting": true,
+            "sessionLocked": self.backend.session_locked(),
+            "methods": methods,
+            "coordinateSpace": "screenshot-pixels",
+            "browser": false,
+        });
+        self.add_platform_availability(&mut payload);
+        Ok(payload)
+    }
+
+    fn state_payload(&mut self) -> Result<Value, HelperError> {
+        let mut payload = self.status_payload()?;
+        payload["sessionLocked"] = json!(self.backend.session_locked());
+        self.add_platform_availability(&mut payload);
+        payload["apps"] = self.backend.list_apps().unwrap_or_else(|_| json!([]));
+        payload["windows"] = self
+            .backend
+            .list_windows(None)
+            .unwrap_or_else(|_| json!([]));
+        Ok(payload)
+    }
+
+    /// Platform availability details (Windows elevation/capture state) are
+    /// included only when the backend can answer them.
+    fn add_platform_availability(&self, payload: &mut Value) {
+        if let Some(elevated) = self.backend.elevated() {
+            payload["elevated"] = json!(elevated);
+        }
+        if let Some(capture_available) = self.backend.capture_available() {
+            payload["captureAvailable"] = json!(capture_available);
+        }
     }
 
     fn status_payload(&mut self) -> Result<Value, HelperError> {
@@ -450,6 +1071,7 @@ impl<B: Backend> App<B> {
             "ok": true,
             "protocol": PROTOCOL_VERSION,
             "version": HELPER_VERSION,
+            "pid": std::process::id(),
             "platform": self.backend.platform(),
             "accessibility": self.backend.ax_available(),
             "permissions": status.permissions,
@@ -470,18 +1092,57 @@ impl<B: Backend> App<B> {
 
     fn capture_command(&mut self, req: &Value, zoom: bool) -> Result<Value, HelperError> {
         let max_edge = number_value(req, "maxWidth")
-            .unwrap_or(1280.0)
-            .clamp(64.0, 1920.0)
+            .unwrap_or(DEFAULT_SCREENSHOT_MAX_EDGE as f64)
+            .clamp(64.0, MAX_SCREENSHOT_MAX_EDGE as f64)
             .round() as u32;
-        let requested_window = if zoom {
-            self.frame_app.clone()
+        let explicit_app = string_value(req, "app")
+            .map(|app| app.trim().to_string())
+            .filter(|app| !app.is_empty());
+        let explicit_window = request_window_id(req);
+        let requested_app = if zoom {
+            explicit_app.or_else(|| self.frame_app.clone())
         } else {
-            string_value(req, "app")
-                .map(|app| app.trim().to_string())
-                .filter(|app| !app.is_empty())
+            explicit_app
+        };
+        let mut requested_window = if zoom {
+            explicit_window.or_else(|| self.frame_window.clone())
+        } else {
+            explicit_window
+        };
+        let mut requested_app = requested_app;
+        if !zoom
+            && requested_app.is_none()
+            && requested_window.is_none()
+            && bool_value(req, "followApp")
+        {
+            requested_app = self.frame_app.clone();
+            requested_window = self.frame_window.clone();
+        }
+        let targeted = requested_app.is_some() || requested_window.is_some();
+        let target_title = if targeted {
+            self.backend
+                .window_title_for_target(requested_app.as_deref(), requested_window.as_deref())
+        } else {
+            None
+        };
+        let scope_key = if targeted {
+            Some(frame_scope_key(
+                requested_app.as_deref(),
+                requested_window.as_deref(),
+            ))
+        } else {
+            None
         };
         if zoom {
-            let base = self.frame.ok_or_else(|| {
+            let base = if let Some(key) = scope_key.as_deref() {
+                self.scoped_base_frames
+                    .get(key)
+                    .or_else(|| self.scoped_frames.get(key))
+                    .copied()
+            } else {
+                self.base_frame.or(self.frame)
+            }
+            .ok_or_else(|| {
                 HelperError::new(
                     "no_screenshot",
                     "Action=zoom needs a previous screenshot. Call action=screenshot first.",
@@ -526,8 +1187,9 @@ impl<B: Backend> App<B> {
                     ),
                 ));
             }
-            let fresh = if let Some(app) = requested_window.as_deref() {
-                self.backend.capture_window(app)?
+            let fresh = if targeted {
+                self.backend
+                    .capture_window_target(requested_app.as_deref(), requested_window.as_deref())?
             } else {
                 self.backend.capture()?
             };
@@ -554,9 +1216,14 @@ impl<B: Backend> App<B> {
                 image_height: zoomed.height() as f64,
                 bounds: screen_bounds,
             };
+            self.frame_window_title = target_title;
+            if scope_key.is_some() {
+                self.frame_app = requested_app.clone();
+                self.frame_window = requested_window.clone();
+            }
             let jpeg = encode_jpeg(&zoomed)?;
             let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
-            return Ok(self.capture_response(true, frame, image_b64));
+            return Ok(self.capture_response(true, frame, image_b64, scope_key));
         }
 
         let wait_ms = number_value(req, "waitForNewFrameMs")
@@ -570,8 +1237,10 @@ impl<B: Backend> App<B> {
         // when the caller did not ask to wait for a new frame.
         self.backend.poll_frame();
 
-        if let Some(app) = requested_window.clone() {
-            let fresh = self.backend.capture_window(&app)?;
+        if targeted {
+            let fresh = self
+                .backend
+                .capture_window_target(requested_app.as_deref(), requested_window.as_deref())?;
             let image = scale_to_max_edge(fresh.image, max_edge, false);
             let frame = Frame {
                 image_width: image.width() as f64,
@@ -580,11 +1249,16 @@ impl<B: Backend> App<B> {
             };
             let jpeg = encode_jpeg(&image)?;
             let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
-            self.frame_app = Some(app.clone());
-            if string_value(req, "app").is_some() {
-                self.ax_app = Some(app);
+            self.frame_app = requested_app.clone();
+            self.frame_window = requested_window.clone();
+            self.frame_window_title = target_title;
+            if requested_app.is_some() {
+                self.ax_app = requested_app;
             }
-            return Ok(self.capture_response(false, frame, image_b64));
+            if requested_window.is_some() {
+                self.ax_window = requested_window;
+            }
+            return Ok(self.capture_response(false, frame, image_b64, scope_key));
         }
 
         if let Some(generation) = self.backend.frame_generation() {
@@ -593,7 +1267,9 @@ impl<B: Backend> App<B> {
                     let frame = entry.frame;
                     let image_b64 = entry.image_b64.clone();
                     self.frame_app = None;
-                    return Ok(self.capture_response(false, frame, image_b64));
+                    self.frame_window = None;
+                    self.frame_window_title = None;
+                    return Ok(self.capture_response(false, frame, image_b64, None));
                 }
             }
         }
@@ -636,7 +1312,9 @@ impl<B: Backend> App<B> {
             );
         }
         self.frame_app = None;
-        Ok(self.capture_response(false, frame, image_b64))
+        self.frame_window = None;
+        self.frame_window_title = None;
+        Ok(self.capture_response(false, frame, image_b64, None))
     }
 
     fn wants_directed_input(&self, req: &Value) -> bool {
@@ -650,7 +1328,20 @@ impl<B: Backend> App<B> {
     }
 
     fn input_target_app(&self, req: &Value) -> Option<String> {
-        string_value(req, "app").or_else(|| self.ax_app.clone())
+        if let Some(app) = string_value(req, "app").filter(|app| !app.trim().is_empty()) {
+            return Some(app);
+        }
+        if self.backend.platform() == "android" {
+            // Android has no background window targeting: input always goes to
+            // the foreground app, so a stored ax_app would only risk launching
+            // a stale app over whatever the user is currently looking at.
+            return None;
+        }
+        self.ax_app.clone()
+    }
+
+    fn input_target_window(&self, req: &Value) -> Option<String> {
+        request_window_id(req).or_else(|| self.ax_window.clone())
     }
 
     fn record_input_target(&mut self, req: &Value) {
@@ -658,6 +1349,9 @@ impl<B: Backend> App<B> {
             if !app.trim().is_empty() {
                 self.ax_app = Some(app);
             }
+        }
+        if let Some(window_id) = request_window_id(req) {
+            self.ax_window = Some(window_id);
         }
     }
 
@@ -673,6 +1367,20 @@ impl<B: Backend> App<B> {
         self.ensure_controllable()
     }
 
+    fn request_modifiers(req: &Value) -> Vec<String> {
+        req.get("modifiers")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|value| value.trim().to_ascii_lowercase())
+                    .filter(|value| !value.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn click_command(
         &mut self,
         req: &Value,
@@ -680,22 +1388,66 @@ impl<B: Backend> App<B> {
         y: f64,
         button: MouseButton,
         count: u32,
-    ) -> Result<(), HelperError> {
+    ) -> Result<ActionReceipt, HelperError> {
+        let modifiers = Self::request_modifiers(req);
         if self.wants_directed_input(req) {
             let app = self.input_target_app(req);
+            let window_id = self.input_target_window(req);
             self.ensure_directed_controllable(app.as_deref())?;
-            if self
-                .backend
-                .click_directed(x, y, button, count, app.as_deref())?
-            {
+            let background = if modifiers.is_empty() {
+                self.backend.click_directed_window(
+                    x,
+                    y,
+                    button,
+                    count,
+                    app.as_deref(),
+                    window_id.as_deref(),
+                )?
+            } else {
+                self.backend.click_directed_modifiers_window(
+                    x,
+                    y,
+                    button,
+                    count,
+                    &ModifierGesture {
+                        modifiers: &modifiers,
+                        app: app.as_deref(),
+                        window_id: window_id.as_deref(),
+                    },
+                )?
+            };
+            if background {
                 self.record_input_target(req);
-                return Ok(());
+                return Ok(ActionReceipt {
+                    route: "background",
+                    foreground_changed: None,
+                });
             }
         }
         self.ensure_controllable()?;
-        self.backend.click(x, y, button, count)?;
+        let before = self.frontmost_snapshot();
+        if modifiers.is_empty() {
+            self.backend.click(x, y, button, count)?;
+        } else {
+            let app = self.input_target_app(req);
+            let window_id = self.input_target_window(req);
+            self.backend.click_system_modifiers_window(
+                x,
+                y,
+                button,
+                count,
+                &ModifierGesture {
+                    modifiers: &modifiers,
+                    app: app.as_deref(),
+                    window_id: window_id.as_deref(),
+                },
+            )?;
+        }
         self.record_input_target(req);
-        Ok(())
+        Ok(ActionReceipt {
+            route: "system",
+            foreground_changed: self.foreground_changed(before),
+        })
     }
 
     fn drag_command(
@@ -705,19 +1457,66 @@ impl<B: Backend> App<B> {
         y1: f64,
         x2: f64,
         y2: f64,
-    ) -> Result<(), HelperError> {
+    ) -> Result<ActionReceipt, HelperError> {
+        let modifiers = Self::request_modifiers(req);
         if self.wants_directed_input(req) {
             let app = self.input_target_app(req);
+            let window_id = self.input_target_window(req);
             self.ensure_directed_controllable(app.as_deref())?;
-            if self.backend.drag_directed(x1, y1, x2, y2, app.as_deref())? {
+            let background = if modifiers.is_empty() {
+                self.backend.drag_directed_window(
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    app.as_deref(),
+                    window_id.as_deref(),
+                )?
+            } else {
+                self.backend.drag_directed_modifiers_window(
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    &ModifierGesture {
+                        modifiers: &modifiers,
+                        app: app.as_deref(),
+                        window_id: window_id.as_deref(),
+                    },
+                )?
+            };
+            if background {
                 self.record_input_target(req);
-                return Ok(());
+                return Ok(ActionReceipt {
+                    route: "background",
+                    foreground_changed: None,
+                });
             }
         }
         self.ensure_controllable()?;
-        self.backend.drag(x1, y1, x2, y2)?;
+        let before = self.frontmost_snapshot();
+        if modifiers.is_empty() {
+            self.backend.drag(x1, y1, x2, y2)?;
+        } else {
+            let app = self.input_target_app(req);
+            let window_id = self.input_target_window(req);
+            self.backend.drag_system_modifiers_window(
+                x1,
+                y1,
+                x2,
+                y2,
+                &ModifierGesture {
+                    modifiers: &modifiers,
+                    app: app.as_deref(),
+                    window_id: window_id.as_deref(),
+                },
+            )?;
+        }
         self.record_input_target(req);
-        Ok(())
+        Ok(ActionReceipt {
+            route: "system",
+            foreground_changed: self.foreground_changed(before),
+        })
     }
 
     fn scroll_command(
@@ -726,79 +1525,149 @@ impl<B: Backend> App<B> {
         point: Option<(f64, f64)>,
         dy: i32,
         dx: i32,
-    ) -> Result<(), HelperError> {
+    ) -> Result<ActionReceipt, HelperError> {
         if self.wants_directed_input(req) {
             let app = self.input_target_app(req);
+            let window_id = self.input_target_window(req);
             self.ensure_directed_controllable(app.as_deref())?;
-            if self
-                .backend
-                .scroll_directed(point, dy, dx, app.as_deref())?
-            {
+            if self.backend.scroll_directed_window(
+                point,
+                dy,
+                dx,
+                app.as_deref(),
+                window_id.as_deref(),
+            )? {
                 self.record_input_target(req);
-                return Ok(());
+                return Ok(ActionReceipt {
+                    route: "background",
+                    foreground_changed: None,
+                });
             }
         }
         self.ensure_controllable()?;
+        let before = self.frontmost_snapshot();
         self.backend.scroll(point, dy, dx)?;
         self.record_input_target(req);
-        Ok(())
+        Ok(ActionReceipt {
+            route: "system",
+            foreground_changed: self.foreground_changed(before),
+        })
     }
 
-    fn type_command(&mut self, req: &Value, text: &str) -> Result<(), HelperError> {
+    fn type_command(&mut self, req: &Value, text: &str) -> Result<&'static str, HelperError> {
         if self.wants_directed_input(req) {
             let app = self.input_target_app(req);
+            let window_id = self.input_target_window(req);
             self.ensure_directed_controllable(app.as_deref())?;
-            if self.backend.type_directed(text, app.as_deref())? {
+            if self
+                .backend
+                .type_directed_window(text, app.as_deref(), window_id.as_deref())?
+            {
                 self.record_input_target(req);
-                return Ok(());
+                return Ok("background");
             }
         }
         self.ensure_controllable()?;
         self.backend.type_text(text)?;
         self.record_input_target(req);
-        Ok(())
+        Ok("system")
     }
 
-    fn key_command(&mut self, req: &Value, combo: &str) -> Result<(), HelperError> {
+    fn key_command(&mut self, req: &Value, combo: &str) -> Result<&'static str, HelperError> {
+        if self.backend.platform() == "android"
+            && matches!(
+                combo.trim().to_ascii_lowercase().as_str(),
+                "home" | "back" | "recents" | "app_switch" | "overview"
+            )
+        {
+            // Android navigation keys are system-global. Sending them directly
+            // avoids launching an app first, and lets the user leave FutureOS
+            // itself even though pointer/typing input refuses to drive its UI.
+            self.backend.key(combo)?;
+            self.record_input_target(req);
+            return Ok("system");
+        }
         if self.wants_directed_input(req) {
             let app = self.input_target_app(req);
+            let window_id = self.input_target_window(req);
             self.ensure_directed_controllable(app.as_deref())?;
-            if self.backend.key_directed(combo, app.as_deref())? {
+            if self
+                .backend
+                .key_directed_window(combo, app.as_deref(), window_id.as_deref())?
+            {
                 self.record_input_target(req);
-                return Ok(());
+                return Ok("background");
             }
         }
         self.ensure_controllable()?;
         self.backend.key(combo)?;
         self.record_input_target(req);
-        Ok(())
+        Ok("system")
     }
 
-    fn capture_response(&mut self, zoom: bool, frame: Frame, image_b64: String) -> Value {
+    fn capture_response(
+        &mut self,
+        zoom: bool,
+        frame: Frame,
+        image_b64: String,
+        scope_key: Option<String>,
+    ) -> Value {
         self.frame = Some(frame);
+        if let Some(key) = scope_key.as_deref() {
+            self.scoped_frames.insert(key.to_string(), frame);
+            if !zoom {
+                self.scoped_base_frames.insert(key.to_string(), frame);
+            }
+        } else if !zoom {
+            self.base_frame = Some(frame);
+        }
         let width = frame.image_width as u32;
         let height = frame.image_height as u32;
-        let text = if zoom {
+        let saved_path = save_screenshot_file(&image_b64);
+        let mut text = if zoom {
             format!(
-                "Zoomed screenshot attached: {width}x{height} pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns the full-screen frame."
+                "Zoomed screenshot attached: {width}x{height} pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns the full-screen frame; another zoom selects from the un-zoomed screenshot."
             )
         } else {
             format!(
                 "Screenshot attached: {width}x{height} pixels. Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left."
             )
         };
-        json!({
+        if let Some(path) = saved_path.as_deref() {
+            text.push_str(&format!("\nSaved image: {path}"));
+        }
+        let mut payload = json!({
             "ok": true,
             "text": text,
             "image": image_b64,
             "imageWidth": width,
             "imageHeight": height,
+            "width": width,
+            "height": height,
+            "pixelWidth": width,
+            "pixelHeight": height,
             "frontmost": self.backend.frontmost().unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0})),
             "screenPoints": {
                 "width": frame.bounds.width.round() as i64,
                 "height": frame.bounds.height.round() as i64,
             },
-        })
+        });
+        if let Some(path) = saved_path {
+            payload["path"] = json!(path);
+        }
+        if let Some(key) = scope_key.as_deref() {
+            if let Some(window_id) = key.strip_prefix("w:") {
+                payload["windowId"] = json!(window_id);
+            } else if let Some(app) = key.strip_prefix("a:") {
+                payload["app"] = json!(app);
+            }
+        } else if let Some(window_id) = &self.frame_window {
+            payload["windowId"] = json!(window_id);
+        }
+        if let Some(title) = &self.frame_window_title {
+            payload["windowTitle"] = json!(title);
+        }
+        payload
     }
 
     fn ensure_controllable(&mut self) -> Result<(), HelperError> {
@@ -815,24 +1684,57 @@ impl<B: Backend> App<B> {
         x_key: &str,
         y_key: &str,
     ) -> Result<(f64, f64), HelperError> {
-        let frame = self.frame.ok_or_else(|| {
+        let explicit_window = request_window_id(req);
+        let explicit_app = string_value(req, "app")
+            .map(|app| app.trim().to_string())
+            .filter(|app| !app.is_empty());
+        let scoped = if let Some(window_id) = explicit_window.as_deref() {
+            self.scoped_frames
+                .get(&frame_scope_key(None, Some(window_id)))
+                .or_else(|| {
+                    explicit_app
+                        .as_deref()
+                        .and_then(|app| self.scoped_frames.get(&frame_scope_key(Some(app), None)))
+                })
+        } else if let Some(app) = explicit_app.as_deref() {
+            self.scoped_frames.get(&frame_scope_key(Some(app), None))
+        } else {
+            None
+        };
+        let frame = scoped.copied().or(self.frame).ok_or_else(|| {
             HelperError::new(
                 "no_screenshot",
                 "No screenshot frame is active. Call action=screenshot before sending pointer coordinates.",
             )
         })?;
-        let x = number_value(req, x_key).ok_or_else(|| {
+        let mut x = number_value(req, x_key).ok_or_else(|| {
             HelperError::new(
                 "bad_request",
                 format!("{x_key} and {y_key} are required pixels in the latest screenshot"),
             )
         })?;
-        let y = number_value(req, y_key).ok_or_else(|| {
+        let mut y = number_value(req, y_key).ok_or_else(|| {
             HelperError::new(
                 "bad_request",
                 format!("{x_key} and {y_key} are required pixels in the latest screenshot"),
             )
         })?;
+        if bool_value(req, "relative") {
+            if x.fract() != 0.0
+                || y.fract() != 0.0
+                || !(0.0..=999.0).contains(&x)
+                || !(0.0..=999.0).contains(&y)
+            {
+                return Err(HelperError::new(
+                    "bad_request",
+                    format!(
+                        "Relative {x_key}/{y_key} must be integers in 0..999 (thousandths of the latest frame)."
+                    ),
+                ));
+            }
+            x = relative_to_pixels(x, frame.image_width);
+            y = relative_to_pixels(y, frame.image_height);
+        }
         if x < 0.0 || y < 0.0 || x > frame.image_width + 0.001 || y > frame.image_height + 0.001 {
             return Err(HelperError::new(
                 "coords_out_of_bounds",
@@ -845,6 +1747,14 @@ impl<B: Backend> App<B> {
         let sx = frame.bounds.x + x * frame.bounds.width / frame.image_width;
         let sy = frame.bounds.y + y * frame.bounds.height / frame.image_height;
         Ok((sx, sy))
+    }
+}
+
+fn frame_scope_key(app: Option<&str>, window_id: Option<&str>) -> String {
+    if let Some(window_id) = window_id.map(str::trim).filter(|value| !value.is_empty()) {
+        format!("w:{window_id}")
+    } else {
+        format!("a:{}", app.map(str::trim).unwrap_or(""))
     }
 }
 
@@ -890,6 +1800,58 @@ fn encode_jpeg(image: &RgbaImage) -> Result<Vec<u8>, HelperError> {
     Ok(out)
 }
 
+fn screenshot_cache_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("FUTURE_HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home).join("cua-screenshots");
+        }
+    }
+    std::env::temp_dir().join("futureos-cua-screenshots")
+}
+
+fn prune_screenshot_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("jpg") {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+    if files.len() <= MAX_SCREENSHOT_FILES {
+        return;
+    }
+    files.sort_by_key(|(modified, _)| Reverse(*modified));
+    for (_, path) in files.into_iter().skip(MAX_SCREENSHOT_FILES) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Persist the exact JPEG the model sees and return its absolute path. The
+/// in-memory response still carries base64 for existing clients; the path lets
+/// a harness open the capture later without decoding or copying it.
+fn save_screenshot_file(image_b64: &str) -> Option<String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image_b64)
+        .ok()?;
+    let dir = screenshot_cache_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let seq = SCREENSHOT_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("cua-{}-{seq:06}.jpg", std::process::id()));
+    std::fs::write(&path, bytes).ok()?;
+    prune_screenshot_dir(&dir);
+    Some(path.to_string_lossy().to_string())
+}
+
 fn number_value(req: &Value, key: &str) -> Option<f64> {
     match req.get(key) {
         Some(Value::Number(n)) => n.as_f64(),
@@ -904,6 +1866,116 @@ fn string_value(req: &Value, key: &str) -> Option<String> {
         Some(Value::Number(n)) => Some(n.to_string()),
         _ => None,
     }
+}
+
+fn request_window_id(req: &Value) -> Option<String> {
+    string_value(req, "windowId")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn bool_value(req: &Value, key: &str) -> bool {
+    req.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn relative_to_pixels(value: f64, extent: f64) -> f64 {
+    if extent <= 1.0 {
+        0.0
+    } else {
+        (value / 999.0 * (extent - 1.0)).round()
+    }
+}
+
+fn tree_comparison_key(tree: &AxTree, max_elements: usize, max_depth: usize) -> String {
+    let pid = tree.app.get("pid").and_then(Value::as_i64).unwrap_or(0);
+    let bundle = tree
+        .app
+        .get("bundleId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let app_name = tree.app.get("app").and_then(Value::as_str).unwrap_or("");
+    format!(
+        "{pid}|{bundle}|{app_name}|{}|{max_elements}|{max_depth}",
+        tree.window_title
+    )
+}
+
+/// Compare accessibility lines while ignoring transient element ids. Returns
+/// only changed lines (`- old` / `+ current`); unchanged nodes are omitted.
+fn diff_ax_lines(previous: &[String], current: &[String]) -> Vec<String> {
+    let previous_norm: Vec<String> = previous
+        .iter()
+        .map(|line| normalize_ax_line_for_diff(line))
+        .collect();
+    let current_norm: Vec<String> = current
+        .iter()
+        .map(|line| normalize_ax_line_for_diff(line))
+        .collect();
+    let mut out = Vec::new();
+    if previous_norm.len().saturating_mul(current_norm.len()) > 1_000_000 {
+        let prev_set: std::collections::HashSet<&String> = previous_norm.iter().collect();
+        let curr_set: std::collections::HashSet<&String> = current_norm.iter().collect();
+        for line in &previous_norm {
+            if !curr_set.contains(line) {
+                out.push(format!("- {line}"));
+            }
+        }
+        for (index, line) in current_norm.iter().enumerate() {
+            if !prev_set.contains(line) {
+                out.push(format!("+ {}", current[index]));
+            }
+        }
+        return out;
+    }
+    let m = previous_norm.len();
+    let n = current_norm.len();
+    let mut dp = vec![vec![0u32; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i][j] = if previous_norm[i] == current_norm[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < m && j < n {
+        if previous_norm[i] == current_norm[j] {
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.push(format!("- {}", previous_norm[i]));
+            i += 1;
+        } else {
+            out.push(format!("+ {}", current[j]));
+            j += 1;
+        }
+    }
+    while i < m {
+        out.push(format!("- {}", previous_norm[i]));
+        i += 1;
+    }
+    while j < n {
+        out.push(format!("+ {}", current[j]));
+        j += 1;
+    }
+    out
+}
+
+fn normalize_ax_line_for_diff(line: &str) -> String {
+    let trimmed = line.trim_start_matches(' ');
+    let indent_len = line.len() - trimmed.len();
+    let indent = &line[..indent_len];
+    let rest = if let Some(after_open) = trimmed.strip_prefix('[') {
+        after_open
+            .find("] ")
+            .map(|idx| &after_open[idx + 2..])
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    format!("{indent}{rest}")
 }
 
 /// Whether a frontmost-application payload identifies FutureOS or this helper,
@@ -962,6 +2034,27 @@ mod tests {
         waits: Vec<u32>,
         ax_invoked: Vec<String>,
         ax_selected: Vec<String>,
+        ax_values: Vec<(String, Value)>,
+        ax_performed: Vec<(String, String)>,
+        ax_selected_text: Vec<(String, String, String)>,
+        ax_lines: Vec<String>,
+        window_targets: Vec<(Option<String>, Option<String>)>,
+        window_titles: Vec<(Option<String>, Option<String>)>,
+        ax_tree_targets: Vec<(Option<String>, Option<String>)>,
+        pasted: Vec<(String, Option<String>, Option<String>)>,
+        pasted_formats: Vec<String>,
+        key_events: Vec<(String, bool, Option<String>, Option<String>)>,
+        mouse_moves: Vec<(f64, f64)>,
+        mouse_toggles: Vec<(bool, MouseButton)>,
+        shown: Vec<(Option<String>, Option<String>)>,
+        launched: Vec<String>,
+        listed_apps: Vec<Value>,
+        listed_windows: Vec<Value>,
+        directed_clicks: Vec<(Option<String>, Option<String>, f64, f64)>,
+        directed_click_ok: bool,
+        session_locked: bool,
+        elevated: Option<bool>,
+        capture_available: Option<bool>,
     }
 
     impl FakeBackend {
@@ -980,6 +2073,30 @@ mod tests {
                 waits: Vec::new(),
                 ax_invoked: Vec::new(),
                 ax_selected: Vec::new(),
+                ax_values: Vec::new(),
+                ax_performed: Vec::new(),
+                ax_selected_text: Vec::new(),
+                ax_lines: vec![
+                    "window \"Fake Window\"".into(),
+                    "  [0] button \"OK\"".into(),
+                ],
+                window_targets: Vec::new(),
+                window_titles: Vec::new(),
+                ax_tree_targets: Vec::new(),
+                pasted: Vec::new(),
+                pasted_formats: Vec::new(),
+                key_events: Vec::new(),
+                mouse_moves: Vec::new(),
+                mouse_toggles: Vec::new(),
+                shown: Vec::new(),
+                launched: Vec::new(),
+                listed_apps: Vec::new(),
+                listed_windows: Vec::new(),
+                directed_clicks: Vec::new(),
+                directed_click_ok: true,
+                session_locked: false,
+                elevated: None,
+                capture_available: None,
             }
         }
     }
@@ -1037,6 +2154,39 @@ mod tests {
             })
         }
 
+        fn capture_window_target(
+            &mut self,
+            app: Option<&str>,
+            window_id: Option<&str>,
+        ) -> Result<CapturedFrame, HelperError> {
+            self.window_targets
+                .push((app.map(str::to_string), window_id.map(str::to_string)));
+            self.window_captures += 1;
+            let image = RgbaImage::from_pixel(120, 80, image::Rgba(self.color));
+            Ok(CapturedFrame {
+                image,
+                bounds: ScreenBounds {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 120.0,
+                    height: 80.0,
+                },
+            })
+        }
+
+        fn window_title_for_target(
+            &mut self,
+            app: Option<&str>,
+            window_id: Option<&str>,
+        ) -> Option<String> {
+            self.window_titles
+                .push((app.map(str::to_string), window_id.map(str::to_string)));
+            if app.is_none() && window_id.is_none() {
+                return None;
+            }
+            Some("Fake Target Window".to_string())
+        }
+
         fn wait_for_new_frame(&mut self, timeout_ms: u32) -> bool {
             self.waits.push(timeout_ms);
             false
@@ -1092,11 +2242,8 @@ mod tests {
             Ok(AxTree {
                 app: json!({"app": "Fake", "bundleId": "fake", "pid": 7}),
                 window_title: "Fake Window".into(),
-                lines: vec![
-                    "window \"Fake Window\"".into(),
-                    "  [0] button \"OK\"".into(),
-                ],
-                element_count: 2,
+                lines: self.ax_lines.clone(),
+                element_count: self.ax_lines.len(),
                 actionable_count: 1,
                 truncated: false,
             })
@@ -1110,6 +2257,187 @@ mod tests {
         fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
             self.ax_selected.push(id.to_string());
             Ok(format!("row [{id}]"))
+        }
+
+        fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+            self.ax_values.push((id.to_string(), value.clone()));
+            Ok(format!("textfield [{id}]"))
+        }
+
+        fn ax_perform_action(
+            &mut self,
+            id: &str,
+            action: &str,
+            _argument: Option<&Value>,
+        ) -> Result<String, HelperError> {
+            self.ax_performed.push((id.to_string(), action.to_string()));
+            Ok(format!("button [{id}]"))
+        }
+
+        fn ax_select_text(
+            &mut self,
+            id: &str,
+            text: &str,
+            _prefix: Option<&str>,
+            _suffix: Option<&str>,
+            selection_type: &str,
+        ) -> Result<String, HelperError> {
+            self.ax_selected_text.push((
+                id.to_string(),
+                text.to_string(),
+                selection_type.to_string(),
+            ));
+            Ok(format!("textfield [{id}]"))
+        }
+
+        fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+            Ok(vec!["AXPress".into(), format!("AXShowMenu[{id}]")])
+        }
+
+        fn ax_tree_window(
+            &mut self,
+            app: Option<&str>,
+            window_id: Option<&str>,
+            max_elements: usize,
+            max_depth: usize,
+        ) -> Result<AxTree, HelperError> {
+            self.ax_tree_targets
+                .push((app.map(str::to_string), window_id.map(str::to_string)));
+            self.ax_tree(app, max_elements, max_depth)
+        }
+
+        fn list_apps(&mut self) -> Result<Value, HelperError> {
+            Ok(Value::Array(self.listed_apps.clone()))
+        }
+
+        fn list_windows(&mut self, app: Option<&str>) -> Result<Value, HelperError> {
+            let windows = match app.map(str::trim).filter(|value| !value.is_empty()) {
+                Some(selector) => {
+                    let needle = selector.to_ascii_lowercase();
+                    self.listed_windows
+                        .iter()
+                        .filter(|window| {
+                            window["appName"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .contains(&needle)
+                        })
+                        .cloned()
+                        .collect()
+                }
+                None => self.listed_windows.clone(),
+            };
+            Ok(Value::Array(windows))
+        }
+
+        fn launch_app(&mut self, app: &str) -> Result<Value, HelperError> {
+            self.launched.push(app.to_string());
+            Ok(json!({
+                "app": format!("{app}.exe"),
+                "bundleId": format!("{app}.exe"),
+                "pid": Value::Null,
+            }))
+        }
+
+        fn show_window(
+            &mut self,
+            app: Option<&str>,
+            window_id: Option<&str>,
+        ) -> Result<Value, HelperError> {
+            self.shown
+                .push((app.map(str::to_string), window_id.map(str::to_string)));
+            Ok(json!({
+                "shown": true,
+                "restored": false,
+                "windowId": window_id.unwrap_or("77"),
+                "windowTitle": "Shown Window",
+                "app": {"app": "Fake", "bundleId": "fake", "pid": 7},
+            }))
+        }
+
+        fn paste_window(
+            &mut self,
+            text: &str,
+            app: Option<&str>,
+            window_id: Option<&str>,
+        ) -> Result<(), HelperError> {
+            self.paste_window_format(text, app, window_id, "text")
+        }
+
+        fn paste_window_format(
+            &mut self,
+            text: &str,
+            app: Option<&str>,
+            window_id: Option<&str>,
+            format: &str,
+        ) -> Result<(), HelperError> {
+            self.pasted.push((
+                text.to_string(),
+                app.map(str::to_string),
+                window_id.map(str::to_string),
+            ));
+            self.pasted_formats.push(format.to_string());
+            Ok(())
+        }
+
+        fn click_directed_window(
+            &mut self,
+            x: f64,
+            y: f64,
+            button: MouseButton,
+            count: u32,
+            app: Option<&str>,
+            window_id: Option<&str>,
+        ) -> Result<bool, HelperError> {
+            if self.directed_click_ok {
+                self.clicks.push((x, y, button, count));
+            }
+            self.directed_clicks.push((
+                app.map(str::to_string),
+                window_id.map(str::to_string),
+                x,
+                y,
+            ));
+            Ok(self.directed_click_ok)
+        }
+
+        fn mouse_move(&mut self, x: f64, y: f64) -> Result<(), HelperError> {
+            self.mouse_moves.push((x, y));
+            Ok(())
+        }
+
+        fn toggle_mouse(&mut self, down: bool, button: MouseButton) -> Result<(), HelperError> {
+            self.mouse_toggles.push((down, button));
+            Ok(())
+        }
+
+        fn session_locked(&self) -> bool {
+            self.session_locked
+        }
+
+        fn elevated(&self) -> Option<bool> {
+            self.elevated
+        }
+
+        fn capture_available(&self) -> Option<bool> {
+            self.capture_available
+        }
+
+        fn send_key_event_window(
+            &mut self,
+            key: &str,
+            down: bool,
+            app: Option<&str>,
+            window_id: Option<&str>,
+        ) -> Result<(), HelperError> {
+            self.key_events.push((
+                key.to_string(),
+                down,
+                app.map(str::to_string),
+                window_id.map(str::to_string),
+            ));
+            Ok(())
         }
     }
 
@@ -1157,6 +2485,40 @@ mod tests {
         let (x, y, _, _) = app.backend.clicks[0];
         // Region (0..100, 0..50) of the 200x100 frame maps to (0..200, 0..100)
         // screen coordinates; the zoomed center is its center.
+        assert_eq!((x, y), (100.0, 50.0));
+    }
+
+    #[test]
+    fn consecutive_zooms_keep_addressing_the_unzoomed_screenshot() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let first = app.handle_request(&json!({
+            "command": "zoom", "x": 0, "y": 0, "w": 100, "h": 50, "maxWidth": 400
+        }));
+        assert_eq!(first["ok"], true);
+        // The second region lies outside the first zoomed image but inside the
+        // base screenshot, so it must still resolve against the base frame.
+        let second = app.handle_request(&json!({
+            "command": "zoom", "x": 100, "y": 50, "w": 100, "h": 50, "maxWidth": 400
+        }));
+        assert_eq!(second["ok"], true, "{second}");
+        assert_eq!(second["imageWidth"], 400);
+        assert_eq!(second["imageHeight"], 200);
+
+        let click = app.handle_request(&json!({"command": "click", "x": 200, "y": 100}));
+        assert_eq!(click["ok"], true, "{click}");
+        let (x, y, _, _) = app.backend.clicks[0];
+        assert_eq!((x, y), (300.0, 150.0));
+
+        // A fresh screenshot replaces the base frame again.
+        let fresh = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        assert_eq!(fresh["ok"], true);
+        let third = app.handle_request(&json!({
+            "command": "zoom", "x": 0, "y": 0, "w": 100, "h": 50, "maxWidth": 400
+        }));
+        assert_eq!(third["ok"], true, "{third}");
+        let _ = app.handle_request(&json!({"command": "click", "x": 200, "y": 100}));
+        let (x, y, _, _) = app.backend.clicks[1];
         assert_eq!((x, y), (100.0, 50.0));
     }
 
@@ -1252,6 +2614,129 @@ mod tests {
             .unwrap()
             .starts_with("Pressed return."));
         assert!(pressed["text"].as_str().unwrap().contains("[0] button"));
+    }
+
+    #[test]
+    fn relative_pointer_coordinates_map_thousandths_across_latest_frame() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let out = app.handle_request(&json!({
+            "command": "click", "x": 999, "y": 999, "relative": true
+        }));
+        assert_eq!(out["ok"], true, "{out}");
+        let (x, y, _, _) = app.backend.clicks[0];
+        // 200x100 screenshot of a 400x200 screen: 999 maps to the last pixel (199,99).
+        assert_eq!((x, y), (398.0, 198.0));
+
+        let out = app.handle_request(&json!({
+            "command": "click", "x": 500, "y": 500, "relative": true
+        }));
+        assert_eq!(out["ok"], true, "{out}");
+        let (x, y, _, _) = app.backend.clicks[1];
+        assert_eq!((x, y), (200.0, 100.0));
+
+        let bad = app.handle_request(&json!({
+            "command": "click", "x": 1000, "y": 1, "relative": true
+        }));
+        assert_eq!(bad["code"], "bad_request");
+        let relative_scroll = app.handle_request(&json!({
+            "command": "scroll", "dy": 1, "relative": true
+        }));
+        assert_eq!(relative_scroll["code"], "bad_request");
+    }
+
+    #[test]
+    fn tree_show_diff_reports_only_changed_lines_with_current_ids() {
+        let mut app = App::new(FakeBackend::new());
+        let first = app.handle_request(&json!({"command": "tree", "showDiff": true}));
+        assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(first["changed"], true);
+        assert!(first["text"]
+            .as_str()
+            .unwrap()
+            .contains("No comparable previous tree"));
+        assert!(first["text"].as_str().unwrap().contains("[0] button"));
+
+        let unchanged = app.handle_request(&json!({"command": "tree", "showDiff": true}));
+        assert_eq!(unchanged["ok"], true, "{unchanged}");
+        assert_eq!(unchanged["changed"], false);
+        assert!(unchanged["text"]
+            .as_str()
+            .unwrap()
+            .contains("No accessibility tree changes"));
+
+        app.backend.ax_lines = vec![
+            "window \"Fake Window\"".into(),
+            "  [0] button \"OK\"".into(),
+            "  [1] textfield \"Name\" = \"Ada\"".into(),
+        ];
+        let changed = app.handle_request(&json!({"command": "tree", "showDiff": true}));
+        assert_eq!(changed["ok"], true, "{changed}");
+        assert_eq!(changed["changed"], true);
+        let text = changed["text"].as_str().unwrap();
+        assert!(
+            text.contains("Changes since the previous accessibility tree"),
+            "{text}"
+        );
+        assert!(
+            text.contains("+   [1] textfield \"Name\" = \"Ada\""),
+            "{text}"
+        );
+        assert!(!text.lines().any(|line| line.starts_with("- ")), "{text}");
+        assert!(!text.contains("button \"OK\""), "{text}");
+    }
+
+    #[test]
+    fn element_commands_write_values_perform_actions_select_text_and_list_actions() {
+        let mut app = App::new(FakeBackend::new());
+        let set = app.handle_request(&json!({
+            "command": "set_value", "id": "0", "value": "Ada"
+        }));
+        assert_eq!(set["ok"], true, "{set}");
+        assert_eq!(app.backend.ax_values, vec![("0".to_string(), json!("Ada"))]);
+        assert!(set["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Set value of textfield [0]."));
+        assert!(set["text"].as_str().unwrap().contains("[0] button"));
+
+        let performed = app.handle_request(&json!({
+            "command": "perform_action", "id": "0", "axAction": "AXShowMenu"
+        }));
+        assert_eq!(performed["ok"], true, "{performed}");
+        assert_eq!(
+            app.backend.ax_performed,
+            vec![("0".to_string(), "AXShowMenu".to_string())]
+        );
+        assert!(performed["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Performed AXShowMenu on button [0]."));
+
+        let selected = app.handle_request(&json!({
+            "command": "select_text",
+            "id": "0",
+            "text": "Ada",
+            "prefix": "Name ",
+            "selectionType": "cursor_after"
+        }));
+        assert_eq!(selected["ok"], true, "{selected}");
+        assert_eq!(
+            app.backend.ax_selected_text,
+            vec![(
+                "0".to_string(),
+                "Ada".to_string(),
+                "cursor_after".to_string()
+            )]
+        );
+
+        let listed = app.handle_request(&json!({"command": "list_actions", "id": "0"}));
+        assert_eq!(listed["ok"], true, "{listed}");
+        assert_eq!(listed["actions"], json!(["AXPress", "AXShowMenu[0]"]));
+        assert!(listed["text"]
+            .as_str()
+            .unwrap()
+            .contains("Actions for element [0]: AXPress, AXShowMenu[0]"));
     }
 
     #[test]
@@ -1499,5 +2984,486 @@ mod tests {
         assert_eq!(full["ok"], true, "{full}");
         assert_eq!(app.backend.captures, 1);
         assert_eq!(full["screenPoints"]["width"], 400);
+    }
+
+    #[test]
+    fn window_id_screenshot_reports_pixel_and_window_fields_and_keeps_target() {
+        let mut app = App::new(FakeBackend::new());
+        let shot = app.handle_request(&json!({
+            "command": "screenshot",
+            "windowId": "555",
+            "maxWidth": 120
+        }));
+        assert_eq!(shot["ok"], true, "{shot}");
+        assert_eq!(
+            app.backend.window_targets,
+            vec![(None, Some("555".to_string()))]
+        );
+        assert_eq!(shot["windowId"], "555");
+        assert_eq!(shot["windowTitle"], "Fake Target Window");
+        assert_eq!(shot["pixelWidth"], 120);
+        assert_eq!(shot["pixelHeight"], 80);
+        assert_eq!(shot["screenPoints"]["width"], 120);
+        assert_eq!(shot["screenPoints"]["height"], 80);
+
+        let zoom = app.handle_request(&json!({
+            "command": "zoom",
+            "x": 0,
+            "y": 0,
+            "w": 60,
+            "h": 40,
+            "maxWidth": 120
+        }));
+        assert_eq!(zoom["ok"], true, "{zoom}");
+        assert_eq!(zoom["windowId"], "555");
+        assert_eq!(zoom["windowTitle"], "Fake Target Window");
+        assert_eq!(zoom["pixelWidth"], 120);
+        assert_eq!(zoom["pixelHeight"], 80);
+        assert_eq!(
+            app.backend.window_targets.last(),
+            Some(&(None, Some("555".to_string())))
+        );
+
+        // A followApp screenshot keeps targeting the same window.
+        let follow = app.handle_request(&json!({
+            "command": "screenshot",
+            "followApp": true,
+            "maxWidth": 120
+        }));
+        assert_eq!(follow["ok"], true, "{follow}");
+        assert_eq!(follow["windowId"], "555");
+        assert_eq!(
+            app.backend.window_targets.last(),
+            Some(&(None, Some("555".to_string())))
+        );
+    }
+
+    #[test]
+    fn paste_and_key_event_route_to_window_and_fall_back_to_stored_window() {
+        let mut app = App::new(FakeBackend::new());
+        let tree = app.handle_request(&json!({"command": "tree", "windowId": "999"}));
+        assert_eq!(tree["ok"], true, "{tree}");
+        assert_eq!(
+            app.backend.ax_tree_targets,
+            vec![(None, Some("999".to_string()))]
+        );
+
+        // Neither request carries a windowId: the stored AX window is used.
+        let paste = app.handle_request(&json!({"command": "paste", "text": "hello"}));
+        assert_eq!(paste["ok"], true, "{paste}");
+        assert_eq!(
+            app.backend.pasted,
+            vec![("hello".to_string(), None, Some("999".to_string()))]
+        );
+        let press = app.handle_request(&json!({
+            "command": "send_key_event", "key": "ctrl+a", "down": true
+        }));
+        assert_eq!(press["ok"], true, "{press}");
+        assert_eq!(
+            app.backend.key_events,
+            vec![("ctrl+a".to_string(), true, None, Some("999".to_string()))]
+        );
+
+        // Explicit windowId/app override the stored target.
+        let explicit = app.handle_request(&json!({
+            "command": "paste", "text": "world", "app": "Fake", "windowId": "1000"
+        }));
+        assert_eq!(explicit["ok"], true, "{explicit}");
+        assert_eq!(
+            app.backend.pasted.last(),
+            Some(&(
+                "world".to_string(),
+                Some("Fake".to_string()),
+                Some("1000".to_string())
+            ))
+        );
+        let release = app.handle_request(&json!({
+            "command": "send_key_event", "key": "a", "down": false, "windowId": "1001"
+        }));
+        assert_eq!(release["ok"], true, "{release}");
+        assert_eq!(
+            app.backend.key_events.last(),
+            Some(&(
+                "a".to_string(),
+                false,
+                Some("Fake".to_string()),
+                Some("1001".to_string())
+            ))
+        );
+    }
+
+    #[test]
+    fn show_activate_launch_and_catalog_commands_keep_protocol_shape() {
+        let mut app = App::new(FakeBackend::new());
+        app.backend.listed_apps = vec![json!({"id": "fake.exe", "displayName": "Fake"})];
+        app.backend.listed_windows = vec![
+            json!({"windowId": "1", "appName": "fake.exe", "title": "Fake Window"}),
+            json!({"windowId": "2", "appName": "other.exe", "title": "Other"}),
+        ];
+
+        let listed = app.handle_request(&json!({"command": "list_apps"}));
+        assert_eq!(listed["ok"], true, "{listed}");
+        assert_eq!(listed["apps"].as_array().unwrap().len(), 1);
+        let found = app.handle_request(&json!({"command": "find_apps", "query": "fake"}));
+        assert_eq!(found["ok"], true, "{found}");
+        assert_eq!(found["apps"][0]["id"], "fake.exe");
+
+        let windows = app.handle_request(&json!({"command": "list_windows"}));
+        assert_eq!(windows["ok"], true, "{windows}");
+        assert_eq!(windows["windows"].as_array().unwrap().len(), 2);
+        let filtered = app.handle_request(&json!({"command": "list_windows", "app": "fake"}));
+        assert_eq!(filtered["windows"].as_array().unwrap().len(), 1);
+
+        let activated = app.handle_request(&json!({"command": "activate", "app": "Fake"}));
+        assert_eq!(activated["ok"], true, "{activated}");
+        assert_eq!(activated["activated"], true);
+        assert_eq!(activated["app"]["app"], "TextEdit");
+
+        let launched = app.handle_request(&json!({"command": "launch_app", "app": "Fake"}));
+        assert_eq!(launched["ok"], true, "{launched}");
+        assert_eq!(app.backend.launched, vec!["Fake"]);
+        assert_eq!(launched["app"]["app"], "Fake.exe");
+
+        let missing = app.handle_request(&json!({"command": "activate"}));
+        assert_eq!(missing["code"], "bad_request");
+        let missing = app.handle_request(&json!({"command": "launch_app"}));
+        assert_eq!(missing["code"], "bad_request");
+
+        let shown = app.handle_request(&json!({
+            "command": "show", "app": "Fake", "windowId": "77"
+        }));
+        assert_eq!(shown["ok"], true, "{shown}");
+        assert_eq!(shown["shown"], true);
+        assert_eq!(shown["windowId"], "77");
+        assert_eq!(shown["windowTitle"], "Shown Window");
+        assert_eq!(shown["app"]["app"], "Fake");
+        assert_eq!(
+            app.backend.shown,
+            vec![(Some("Fake".to_string()), Some("77".to_string()))]
+        );
+    }
+
+    #[test]
+    fn mouse_move_and_toggle_mouse_validate_button_and_use_latest_frame() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let moved = app.handle_request(&json!({"command": "mouse_move", "x": 100, "y": 50}));
+        assert_eq!(moved["ok"], true, "{moved}");
+        assert_eq!(moved["hoverRoute"], "system-pointer");
+        assert_eq!(moved["systemPointerMoved"], true);
+        assert_eq!(app.backend.mouse_moves, vec![(200.0, 100.0)]);
+
+        let right_down = app.handle_request(&json!({
+            "command": "toggle_mouse", "down": true, "button": "right", "x": 0, "y": 0
+        }));
+        assert_eq!(right_down["ok"], true, "{right_down}");
+        assert_eq!(app.backend.mouse_moves.last(), Some(&(0.0, 0.0)));
+        assert_eq!(app.backend.mouse_toggles, vec![(true, MouseButton::Right)]);
+
+        let left_up = app.handle_request(&json!({
+            "command": "toggle_mouse", "down": false, "button": "left"
+        }));
+        assert_eq!(left_up["ok"], true, "{left_up}");
+        assert_eq!(
+            app.backend.mouse_toggles.last(),
+            Some(&(false, MouseButton::Left))
+        );
+
+        let bad = app.handle_request(&json!({
+            "command": "toggle_mouse", "down": true, "button": "side"
+        }));
+        assert_eq!(bad["ok"], false);
+        assert_eq!(bad["code"], "bad_request");
+        assert!(bad["error"]
+            .as_str()
+            .unwrap()
+            .contains("left, right or middle"));
+
+        let middle_down = app.handle_request(&json!({
+            "command": "toggle_mouse", "down": true, "button": "middle"
+        }));
+        assert_eq!(middle_down["ok"], true, "{middle_down}");
+        assert_eq!(
+            app.backend.mouse_toggles.last(),
+            Some(&(true, MouseButton::Middle))
+        );
+
+        let middle_click = app.handle_request(&json!({
+            "command": "click", "x": 10, "y": 20, "button": "middle"
+        }));
+        assert_eq!(middle_click["ok"], true, "{middle_click}");
+        assert_eq!(
+            app.backend.clicks.last().map(|click| click.2),
+            Some(MouseButton::Middle)
+        );
+
+        let invalid_click = app.handle_request(&json!({
+            "command": "click", "x": 10, "y": 20, "button": "back"
+        }));
+        assert_eq!(invalid_click["code"], "bad_request");
+
+        let without_frame = App::new(FakeBackend::new())
+            .handle_request(&json!({"command": "mouse_move", "x": 1, "y": 1}));
+        assert_eq!(without_frame["code"], "no_screenshot");
+    }
+
+    #[test]
+    fn batch_inherits_window_id_and_app_for_every_step() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let out = app.handle_request(&json!({
+            "command": "batch",
+            "app": "Fake",
+            "windowId": "555",
+            "actions": [
+                {"command": "click", "x": 100, "y": 50},
+                {"command": "click", "x": 0, "y": 0, "windowId": "556"}
+            ]
+        }));
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(
+            app.backend.directed_clicks,
+            vec![
+                (
+                    Some("Fake".to_string()),
+                    Some("555".to_string()),
+                    200.0,
+                    100.0
+                ),
+                (Some("Fake".to_string()), Some("556".to_string()), 0.0, 0.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn state_and_capabilities_report_catalogs_pointer_keyboard_and_window_targeting() {
+        let mut app = App::new(FakeBackend::new());
+        app.backend.listed_apps = vec![json!({"id": "fake.exe"})];
+        app.backend.listed_windows = vec![json!({"windowId": "1", "title": "Fake Window"})];
+        let state = app.handle_request(&json!({"command": "state"}));
+        assert_eq!(state["ok"], true, "{state}");
+        assert_eq!(state["apps"][0]["id"], "fake.exe");
+        assert_eq!(state["windows"][0]["windowId"], "1");
+        assert_eq!(state["frontmost"]["app"], "TextEdit");
+        assert_eq!(state["sessionLocked"], false);
+
+        let caps = app.handle_request(&json!({"command": "capabilities"}));
+        assert_eq!(caps["ok"], true, "{caps}");
+        assert_eq!(caps["platform"], "fake");
+        assert_eq!(caps["systemInput"], true);
+        assert_eq!(caps["systemPointer"], true);
+        assert_eq!(caps["windowTargeting"], true);
+        assert_eq!(caps["keyboard"], json!(["app"]));
+        assert_eq!(caps["coordinateSpace"], "screenshot-pixels");
+        let methods = caps["methods"].as_array().unwrap();
+        for expected in [
+            "getCapabilities",
+            "getState",
+            "getActionSchema",
+            "getApp",
+            "listApps",
+            "findApps",
+            "listWindows",
+            "activate",
+            "launchApp",
+            "show",
+            "paste",
+            "mouseMove",
+            "toggleMouse",
+            "sendKeyEvent",
+        ] {
+            assert!(
+                methods
+                    .iter()
+                    .any(|method| method.as_str() == Some(expected)),
+                "methods missing {expected}: {methods:?}"
+            );
+        }
+
+        // A locked desktop must be reported by both state and capabilities
+        // (hard-coding false leaves agents sending input into a lock screen).
+        app.backend.session_locked = true;
+        app.backend.elevated = Some(true);
+        app.backend.capture_available = Some(false);
+        let locked_state = app.handle_request(&json!({"command": "state"}));
+        assert_eq!(locked_state["sessionLocked"], true, "{locked_state}");
+        assert_eq!(locked_state["elevated"], true, "{locked_state}");
+        assert_eq!(locked_state["captureAvailable"], false, "{locked_state}");
+        let locked_caps = app.handle_request(&json!({"command": "capabilities"}));
+        assert_eq!(locked_caps["sessionLocked"], true, "{locked_caps}");
+        assert_eq!(locked_caps["elevated"], true, "{locked_caps}");
+        assert_eq!(locked_caps["captureAvailable"], false, "{locked_caps}");
+    }
+
+    #[test]
+    fn paste_validates_format_and_forwards_html_to_the_backend() {
+        let mut app = App::new(FakeBackend::new());
+        let html = app.handle_request(&json!({
+            "command": "paste", "text": "<b>hi</b>", "format": "html", "windowId": "42"
+        }));
+        assert_eq!(html["ok"], true, "{html}");
+        assert_eq!(
+            app.backend.pasted.last(),
+            Some(&("<b>hi</b>".to_string(), None, Some("42".to_string())))
+        );
+        assert_eq!(app.backend.pasted_formats, vec!["html"]);
+
+        let plain = app.handle_request(&json!({"command": "paste", "text": "hi"}));
+        assert_eq!(plain["ok"], true, "{plain}");
+        assert_eq!(
+            app.backend.pasted_formats.last().map(String::as_str),
+            Some("text")
+        );
+
+        let bad = app.handle_request(&json!({"command": "paste", "text": "hi", "format": "rtf"}));
+        assert_eq!(bad["ok"], false, "{bad}");
+        assert_eq!(bad["code"], "bad_request", "{bad}");
+        assert_eq!(
+            app.backend.pasted.len(),
+            2,
+            "invalid format must not dispatch a paste"
+        );
+    }
+
+    #[test]
+    fn screenshot_defaults_to_2048_and_returns_a_persisted_jpeg_file() {
+        let mut app = App::new(FakeBackend::new());
+        app.backend.width = 3000;
+        app.backend.height = 1000;
+        let shot = app.handle_request(&json!({"command": "screenshot"}));
+        assert_eq!(shot["ok"], true, "{shot}");
+        assert_eq!(shot["width"], 2048, "{shot}");
+        assert_eq!(shot["height"], 683, "{shot}");
+        assert_eq!(shot["imageWidth"], 2048, "{shot}");
+        assert!(shot["text"].as_str().unwrap().contains("Saved image: "));
+        let path = shot["path"].as_str().expect("screenshot path");
+        let bytes = std::fs::read(path).expect("saved screenshot exists");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(shot["image"].as_str().unwrap())
+            .unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(bytes, decoded);
+    }
+
+    #[test]
+    fn window_frame_survives_a_later_global_screenshot_for_scoped_clicks() {
+        let mut app = App::new(FakeBackend::new());
+        let window = app.handle_request(&json!({
+            "command": "screenshot", "windowId": "42"
+        }));
+        assert_eq!(window["ok"], true, "{window}");
+        assert_eq!(window["imageWidth"], 120, "{window}");
+        let global = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        assert_eq!(global["ok"], true, "{global}");
+        assert_eq!(global["imageWidth"], 200, "{global}");
+
+        let click = app.handle_request(&json!({
+            "command": "click", "windowId": "42", "x": 60, "y": 40
+        }));
+        assert_eq!(click["ok"], true, "{click}");
+        assert_eq!(click["route"], "background", "{click}");
+        assert_eq!(
+            app.backend.directed_clicks.last(),
+            Some(&(None, Some("42".to_string()), 70.0, 60.0))
+        );
+        let global_click = app.handle_request(&json!({"command": "click", "x": 100, "y": 50}));
+        assert_eq!(global_click["ok"], true, "{global_click}");
+        assert_eq!(
+            app.backend.clicks.last(),
+            Some(&(200.0, 100.0, MouseButton::Left, 1))
+        );
+    }
+
+    #[test]
+    fn directed_click_falls_back_to_system_input_and_reports_the_route() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        app.backend.directed_click_ok = false;
+        let click = app.handle_request(&json!({
+            "command": "click", "x": 100, "y": 50, "app": "Fake", "input": "auto"
+        }));
+        assert_eq!(click["ok"], true, "{click}");
+        assert_eq!(click["route"], "system", "{click}");
+        assert_eq!(click["dispatched"], true, "{click}");
+        assert_eq!(click["foregroundChanged"], false, "{click}");
+        assert_eq!(app.backend.directed_clicks.len(), 1);
+        assert_eq!(
+            app.backend.clicks,
+            vec![(200.0, 100.0, MouseButton::Left, 1)]
+        );
+    }
+
+    #[test]
+    fn modifiers_click_holds_and_releases_each_modifier_around_the_gesture() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let click = app.handle_request(&json!({
+            "command": "click", "x": 100, "y": 50, "modifiers": ["ctrl", "shift"]
+        }));
+        assert_eq!(click["ok"], true, "{click}");
+        assert_eq!(click["route"], "system", "{click}");
+        assert_eq!(app.backend.clicks.len(), 1);
+        let events: Vec<(&str, bool)> = app
+            .backend
+            .key_events
+            .iter()
+            .map(|(key, down, _, _)| (key.as_str(), *down))
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                ("ctrl", true),
+                ("shift", true),
+                ("shift", false),
+                ("ctrl", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn held_mouse_and_keys_are_reported_until_released() {
+        let mut app = App::new(FakeBackend::new());
+        let down =
+            app.handle_request(&json!({"command": "toggle_mouse", "down": true, "button": "left"}));
+        assert_eq!(down["dispatched"], true, "{down}");
+        assert_eq!(down["heldInput"]["mouse"], json!(["left"]), "{down}");
+        assert!(down["text"]
+            .as_str()
+            .unwrap()
+            .contains("Held input still DOWN"));
+
+        let key_down =
+            app.handle_request(&json!({"command": "send_key_event", "key": "shift", "down": true}));
+        assert_eq!(key_down["foregroundChanged"], Value::Null, "{key_down}");
+        assert_eq!(
+            key_down["heldInput"]["mouse"],
+            json!(["left"]),
+            "{key_down}"
+        );
+        assert_eq!(
+            key_down["heldInput"]["keys"],
+            json!(["shift"]),
+            "{key_down}"
+        );
+        assert!(key_down["text"].as_str().unwrap().contains("key(s): shift"));
+
+        let key_up = app
+            .handle_request(&json!({"command": "send_key_event", "key": "shift", "down": false}));
+        assert_eq!(key_up["heldInput"]["mouse"], json!(["left"]), "{key_up}");
+        assert_eq!(key_up["heldInput"]["keys"], json!([]), "{key_up}");
+        assert!(key_up["text"]
+            .as_str()
+            .unwrap()
+            .contains("mouse button(s): left"));
+
+        let up = app
+            .handle_request(&json!({"command": "toggle_mouse", "down": false, "button": "left"}));
+        assert!(up.get("heldInput").is_none(), "{up}");
+        assert!(!up["text"]
+            .as_str()
+            .unwrap()
+            .contains("Held input still DOWN"));
+        assert_eq!(app.backend.mouse_toggles.len(), 2);
+        assert_eq!(app.backend.key_events.len(), 2);
     }
 }

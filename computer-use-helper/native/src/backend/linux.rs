@@ -548,7 +548,7 @@ impl X11Backend {
         self.send_x11_event(win, ev)
     }
 
-    fn send_key_event(
+    fn send_x11_key_event(
         &self,
         win: xproto::Window,
         press: bool,
@@ -581,9 +581,9 @@ impl X11Backend {
     fn type_keysym_directed(&self, win: xproto::Window, keysym: u32) -> Result<(), HelperError> {
         if let Some((keycode, shift)) = self.find_keysym(keysym)? {
             let state = if shift { 1 } else { 0 };
-            self.send_key_event(win, true, keycode, state)?;
+            self.send_x11_key_event(win, true, keycode, state)?;
             std::thread::sleep(Duration::from_millis(15));
-            return self.send_key_event(win, false, keycode, state);
+            return self.send_x11_key_event(win, false, keycode, state);
         }
         let mapping = self.key_mapping()?;
         let spare_index = mapping
@@ -606,9 +606,9 @@ impl X11Backend {
         conn.sync()
             .map_err(|e| HelperError::new("x11_failed", format!("sync keymap: {e}")))?;
         let result = (|| {
-            self.send_key_event(win, true, keycode, 0)?;
+            self.send_x11_key_event(win, true, keycode, 0)?;
             std::thread::sleep(Duration::from_millis(15));
-            self.send_key_event(win, false, keycode, 0)
+            self.send_x11_key_event(win, false, keycode, 0)
         })();
         let _ = conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &original);
         let _ = conn.sync();
@@ -781,8 +781,7 @@ impl Backend for X11Backend {
     ) -> Result<(), HelperError> {
         self.move_pointer(x, y)?;
         std::thread::sleep(Duration::from_millis(40));
-        let button_number = if button == MouseButton::Right { 3 } else { 1 };
-        self.button(button_number, count)
+        self.button(x11_button_number(button), count)
     }
 
     fn drag(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), HelperError> {
@@ -885,7 +884,7 @@ impl Backend for X11Backend {
         let Some(window) = self.resolve_target_window(app, Some((x, y)))? else {
             return Ok(false);
         };
-        let button_number = if button == MouseButton::Right { 3 } else { 1 };
+        let button_number = x11_button_number(button);
         for i in 0..count.max(1) {
             if i > 0 {
                 std::thread::sleep(Duration::from_millis(50));
@@ -1013,25 +1012,86 @@ impl Backend for X11Backend {
             state |= 1;
         }
         for code in &modifier_codes {
-            self.send_key_event(window, true, *code, 0)?;
+            self.send_x11_key_event(window, true, *code, 0)?;
         }
         if key_shift && !modifier_names.contains(&"shift") {
             if let Some((shift_code, _)) = mapping.find(0xffe1) {
-                self.send_key_event(window, true, shift_code, 0)?;
+                self.send_x11_key_event(window, true, shift_code, 0)?;
             }
         }
-        self.send_key_event(window, true, key_code, state)?;
+        self.send_x11_key_event(window, true, key_code, state)?;
         std::thread::sleep(Duration::from_millis(20));
-        self.send_key_event(window, false, key_code, state)?;
+        self.send_x11_key_event(window, false, key_code, state)?;
         if key_shift && !modifier_names.contains(&"shift") {
             if let Some((shift_code, _)) = mapping.find(0xffe1) {
-                self.send_key_event(window, false, shift_code, 0)?;
+                self.send_x11_key_event(window, false, shift_code, 0)?;
             }
         }
         for code in modifier_codes.iter().rev() {
-            self.send_key_event(window, false, *code, 0)?;
+            self.send_x11_key_event(window, false, *code, 0)?;
         }
         Ok(true)
+    }
+
+    fn send_key_event(
+        &mut self,
+        key: &str,
+        down: bool,
+        app: Option<&str>,
+    ) -> Result<(), HelperError> {
+        let combo = key.trim();
+        let (modifier_names, keysym) = parse_combo(combo).ok_or_else(|| {
+            HelperError::new(
+                "bad_request",
+                format!("Unknown key for sendKeyEvent: {key}"),
+            )
+        })?;
+        let mapping = self.key_mapping()?;
+        let (key_code, key_shift) = mapping.find(keysym).ok_or_else(|| {
+            HelperError::new(
+                "bad_request",
+                format!("Unknown key for sendKeyEvent: {key}"),
+            )
+        })?;
+        let mut state = Self::modifier_state(&modifier_names) | modifier_mask_for_keysym(keysym);
+        if key_shift && !modifier_names.contains(&"shift") {
+            state |= 1;
+        }
+        if let Some(window) = self.resolve_target_window(app, None)? {
+            return self.send_x11_key_event(window, down, key_code, state);
+        }
+        let mut active_modifiers = Vec::new();
+        for modifier in &modifier_names {
+            let modifier_keysym = keysym_for_modifier(modifier).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unknown modifier in key: {key}"))
+            })?;
+            let (code, _) = mapping.find(modifier_keysym).ok_or_else(|| {
+                HelperError::new("x11_failed", format!("X11 keymap has no {modifier} key"))
+            })?;
+            active_modifiers.push(code);
+        }
+        if key_shift && !modifier_names.contains(&"shift") && keysym != 0xffe1 {
+            if let Some((shift_code, _)) = mapping.find(0xffe1) {
+                active_modifiers.push(shift_code);
+            }
+        }
+        let event_type = if down {
+            xproto::KEY_PRESS_EVENT
+        } else {
+            xproto::KEY_RELEASE_EVENT
+        };
+        if down {
+            for code in &active_modifiers {
+                self.xtest_input(event_type, *code, 0, 0)?;
+            }
+            self.xtest_input(event_type, key_code, 0, 0)
+        } else {
+            self.xtest_input(event_type, key_code, 0, 0)?;
+            for code in active_modifiers.iter().rev() {
+                self.xtest_input(event_type, *code, 0, 0)?;
+            }
+            Ok(())
+        }
     }
 
     fn ax_available(&self) -> bool {
@@ -1057,6 +1117,44 @@ impl Backend for X11Backend {
 
     fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
         linux_ax::select(&self.ax_elements, id)
+    }
+
+    fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+        let text = ax_value_text(value)?;
+        linux_ax::set_value(&self.ax_elements, id, &text)
+    }
+
+    fn ax_perform_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        _argument: Option<&Value>,
+    ) -> Result<String, HelperError> {
+        linux_ax::perform_action(&self.ax_elements, id, action)
+    }
+
+    fn ax_select_text(
+        &mut self,
+        id: &str,
+        text: &str,
+        prefix: Option<&str>,
+        suffix: Option<&str>,
+        selection_type: &str,
+    ) -> Result<String, HelperError> {
+        linux_ax::select_text(&self.ax_elements, id, text, prefix, suffix, selection_type)
+    }
+
+    fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+        linux_ax::list_actions(&self.ax_elements, id)
+    }
+}
+
+/// X11 core pointer button numbers: 1 left, 2 middle, 3 right.
+fn x11_button_number(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Right => 3,
     }
 }
 
@@ -1088,6 +1186,16 @@ fn keysym_for_modifier(modifier: &str) -> Option<u32> {
         "ctrl" | "control" => 0xffe3,                  // Control_L
         _ => return None,
     })
+}
+
+fn modifier_mask_for_keysym(keysym: u32) -> u16 {
+    match keysym {
+        0xffe1 => 1 << 0, // Shift_L
+        0xffe3 => 1 << 2, // Control_L
+        0xffe9 => 1 << 3, // Alt_L
+        0xffeb => 1 << 6, // Super_L
+        _ => 0,
+    }
 }
 
 fn parse_combo(combo: &str) -> Option<(Vec<&str>, u32)> {
@@ -1147,6 +1255,10 @@ fn key_name_to_keysym(key: &str) -> Option<u32> {
         "f10" => 0xffc7,
         "f11" => 0xffc8,
         "f12" => 0xffc9,
+        "shift" => 0xffe1,
+        "ctrl" | "control" => 0xffe3,
+        "alt" | "option" => 0xffe9,
+        "cmd" | "command" | "super" | "win" => 0xffeb,
         "-" => 0x2d,
         "=" => 0x3d,
         "[" => 0x5b,
@@ -1387,6 +1499,18 @@ impl Backend for LinuxBackend {
         }
     }
 
+    fn send_key_event(
+        &mut self,
+        key: &str,
+        down: bool,
+        app: Option<&str>,
+    ) -> Result<(), HelperError> {
+        match self {
+            Self::X11(b) => b.send_key_event(key, down, app),
+            Self::Wayland(b) => b.send_key_event(key, down, app),
+        }
+    }
+
     fn ax_available(&self) -> bool {
         match self {
             Self::X11(b) => b.ax_available(),
@@ -1417,6 +1541,46 @@ impl Backend for LinuxBackend {
         match self {
             Self::X11(b) => b.ax_select(id),
             Self::Wayland(b) => b.ax_select(id),
+        }
+    }
+
+    fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_set_value(id, value),
+            Self::Wayland(b) => b.ax_set_value(id, value),
+        }
+    }
+
+    fn ax_perform_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        argument: Option<&Value>,
+    ) -> Result<String, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_perform_action(id, action, argument),
+            Self::Wayland(b) => b.ax_perform_action(id, action, argument),
+        }
+    }
+
+    fn ax_select_text(
+        &mut self,
+        id: &str,
+        text: &str,
+        prefix: Option<&str>,
+        suffix: Option<&str>,
+        selection_type: &str,
+    ) -> Result<String, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_select_text(id, text, prefix, suffix, selection_type),
+            Self::Wayland(b) => b.ax_select_text(id, text, prefix, suffix, selection_type),
+        }
+    }
+
+    fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_list_actions(id),
+            Self::Wayland(b) => b.ax_list_actions(id),
         }
     }
 }
@@ -1485,6 +1649,7 @@ impl WaylandBackend {
         let code = match button {
             MouseButton::Right => "0xC1",
             MouseButton::Left => "0xC0",
+            MouseButton::Middle => "0xC2",
         };
         Self::ydotool(&["click".to_string(), code.to_string()])
     }
@@ -1724,6 +1889,47 @@ impl Backend for WaylandBackend {
     fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
         linux_ax::select(&self.ax_elements, id)
     }
+
+    fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+        let text = ax_value_text(value)?;
+        linux_ax::set_value(&self.ax_elements, id, &text)
+    }
+
+    fn ax_perform_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        _argument: Option<&Value>,
+    ) -> Result<String, HelperError> {
+        linux_ax::perform_action(&self.ax_elements, id, action)
+    }
+
+    fn ax_select_text(
+        &mut self,
+        id: &str,
+        text: &str,
+        prefix: Option<&str>,
+        suffix: Option<&str>,
+        selection_type: &str,
+    ) -> Result<String, HelperError> {
+        linux_ax::select_text(&self.ax_elements, id, text, prefix, suffix, selection_type)
+    }
+
+    fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+        linux_ax::list_actions(&self.ax_elements, id)
+    }
+}
+
+fn ax_value_text(value: &Value) -> Result<String, HelperError> {
+    match value {
+        Value::String(text) => Ok(text.clone()),
+        Value::Number(number) => Ok(number.to_string()),
+        Value::Bool(flag) => Ok(flag.to_string()),
+        _ => Err(HelperError::new(
+            "bad_request",
+            "set_value on Linux expects a string, number, or boolean",
+        )),
+    }
 }
 
 fn wayland_key_name(key: &str) -> Option<&'static str> {
@@ -1821,6 +2027,17 @@ mod tests {
         );
         assert!(parse_combo("ctrl+nope").is_none());
         assert_eq!(keysym_for_modifier("super"), Some(0xffeb));
+        assert_eq!(parse_combo("shift"), Some((vec![], 0xffe1)));
+        assert_eq!(parse_combo("cmd"), Some((vec![], 0xffeb)));
+        assert_eq!(parse_combo("alt+t"), Some((vec!["alt"], b't' as u32)));
+        assert_eq!(modifier_mask_for_keysym(0xffe9), 1 << 3);
+    }
+
+    #[test]
+    fn maps_middle_button_to_x11_button_two() {
+        assert_eq!(x11_button_number(MouseButton::Left), 1);
+        assert_eq!(x11_button_number(MouseButton::Middle), 2);
+        assert_eq!(x11_button_number(MouseButton::Right), 3);
     }
 
     #[test]

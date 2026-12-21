@@ -21,10 +21,12 @@
 //! step the launch was in, and a best-effort backtrace and survives a terminal
 //! that is gone.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 
 /// Installed once per process: the first caller wins, later ones are no-ops so
 /// every entry point can ask without ordering games.
@@ -34,6 +36,88 @@ static INSTALL: Once = Once::new();
 /// lock, a full disk reported by a panicking writer) must not recurse.
 static REPORTING: AtomicBool = AtomicBool::new(false);
 
+/// Guard for the allocation-failure record, separate from the panic hook: an
+/// allocation failure while a panic is being reported must not be swallowed.
+static ALLOC_REPORTING: AtomicBool = AtomicBool::new(false);
+
+/// `crash.log` opened once at startup so recording an allocation failure needs
+/// no allocation of its own (the failure is an out-of-memory condition).
+static ALLOC_FILE: OnceLock<std::fs::File> = OnceLock::new();
+
+/// A global allocator wrapper that leaves a readable record when an allocation
+/// returns null, before std aborts with the bare `memory allocation of N bytes
+/// failed` line.
+///
+/// `std::alloc::set_alloc_error_hook` is still unstable (feature
+/// `alloc_error_hook`, #51245), so the stable seam is the allocator itself:
+/// every infallible allocation goes through this wrapper, which reports the
+/// failed layout and then returns the null pointer for std to abort on. The
+/// reporting path uses only a stack buffer, a pre-opened file and a raw stderr
+/// write, so it cannot fail by allocating again.
+///
+/// The type is generic over the inner allocator and the failure callback so a
+/// test can drive the null-return path with a deliberately failing allocator
+/// instead of exhausting the machine.
+pub struct ReportingAlloc<A = System> {
+    inner: A,
+    on_failure: fn(Layout),
+}
+
+impl ReportingAlloc<System> {
+    /// The allocator the shipped `futureos` binary installs.
+    pub const fn system() -> Self {
+        Self {
+            inner: System,
+            on_failure: report_alloc_failure,
+        }
+    }
+}
+
+impl<A> ReportingAlloc<A> {
+    pub const fn new(inner: A, on_failure: fn(Layout)) -> Self {
+        Self { inner, on_failure }
+    }
+}
+
+// SAFETY: every method forwards to the inner allocator with the same layout
+// contract; a null return is passed through unchanged after the report.
+unsafe impl<A: GlobalAlloc> GlobalAlloc for ReportingAlloc<A> {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller upholds `GlobalAlloc::alloc`'s layout contract.
+        let ptr = unsafe { self.inner.alloc(layout) };
+        if ptr.is_null() {
+            (self.on_failure)(layout);
+        }
+        ptr
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller upholds `GlobalAlloc::alloc_zeroed`'s contract.
+        let ptr = unsafe { self.inner.alloc_zeroed(layout) };
+        if ptr.is_null() {
+            (self.on_failure)(layout);
+        }
+        ptr
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the caller upholds `GlobalAlloc::realloc`'s contract.
+        let new_ptr = unsafe { self.inner.realloc(ptr, layout, new_size) };
+        if new_ptr.is_null() {
+            // SAFETY: `new_size` came through the allocator contract, which
+            // guarantees it fits the same layout constraints as `layout`.
+            let requested = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+            (self.on_failure)(requested);
+        }
+        new_ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller upholds `GlobalAlloc::dealloc`'s contract.
+        unsafe { self.inner.dealloc(ptr, layout) };
+    }
+}
+
 /// Install the crash hook in this process.
 ///
 /// Called from [`crate::environment::prepare_process`], which every host entry
@@ -41,6 +125,7 @@ static REPORTING: AtomicBool = AtomicBool::new(false);
 /// than anything that has been observed to panic.
 pub fn install() {
     INSTALL.call_once(|| {
+        install_alloc_reporting();
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             // The record goes first, and that order is the whole guarantee. A
@@ -55,16 +140,33 @@ pub fn install() {
             if reporting_armed() && !REPORTING.swap(true, Ordering::SeqCst) {
                 let payload = payload_text(info.payload());
                 let location = info.location().map(ToString::to_string);
+                let startup = crate::startup::global().current();
+                let backtrace = std::backtrace::Backtrace::force_capture();
                 let text = render(
                     &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                     std::process::id(),
                     std::thread::current().name(),
                     location.as_deref(),
                     &payload,
-                    crate::startup::global().current(),
-                    &std::backtrace::Backtrace::force_capture(),
+                    startup,
+                    &backtrace,
                 );
                 append(&crash_log_path(), &text);
+                if let Some(startup) = startup {
+                    crate::telemetry::queue_host_panic(
+                        location.as_deref(),
+                        &payload,
+                        Some((startup.step, startup.total.as_secs_f64())),
+                        &backtrace,
+                    );
+                } else {
+                    crate::telemetry::queue_host_panic(
+                        location.as_deref(),
+                        &payload,
+                        None,
+                        &backtrace,
+                    );
+                }
                 REPORTING.store(false, Ordering::SeqCst);
             }
             // The default text stays on stderr, so a launch from a terminal
@@ -92,6 +194,147 @@ pub fn install() {
 /// Future home after process preparation.
 pub fn crash_log_path() -> PathBuf {
     crate::environment::log_file_path().with_file_name("crash.log")
+}
+
+/// Open the allocation-failure record's file before any allocation can fail.
+///
+/// The allocation path cannot resolve the home or open a file without
+/// allocating, so it holds this handle for the process lifetime. A file that
+/// cannot be opened leaves the stderr copy as the only record rather than
+/// failing startup.
+fn install_alloc_reporting() {
+    let path = crash_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = ALLOC_FILE.set(file);
+    }
+}
+
+/// A fixed stack buffer, so rendering an allocation-failure record allocates
+/// nothing in the middle of an out-of-memory condition.
+struct StackBuf {
+    bytes: [u8; 512],
+    len: usize,
+}
+
+impl StackBuf {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 512],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for StackBuf {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let remaining = self.bytes.len() - self.len;
+        if text.len() <= remaining {
+            self.bytes[self.len..self.len + text.len()].copy_from_slice(text.as_bytes());
+            self.len += text.len();
+        }
+        Ok(())
+    }
+}
+
+/// The record left for an allocation failure: the same section header as a
+/// panic, the requested layout, the build and process, and what the process was
+/// doing when the allocator returned null.
+fn render_alloc_failure(layout: Layout, startup: Option<crate::startup::Where>) -> StackBuf {
+    let mut buf = StackBuf::new();
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ");
+    let thread = std::thread::current();
+    let thread = thread.name().unwrap_or("<unnamed>");
+    let _ = write!(
+        buf,
+        "=== {now} pid={} thread={thread}\nallocation failed: memory allocation of {} bytes failed (align={}) version={}",
+        std::process::id(),
+        layout.size(),
+        layout.align(),
+        crate::build_info::VERSION,
+    );
+    match startup {
+        Some(at) => {
+            let _ = write!(
+                buf,
+                " startup: step '{}' ({:.1}s into the launch, {:.1}s in this step)",
+                at.step,
+                at.total.as_secs_f64(),
+                at.step_elapsed.as_secs_f64()
+            );
+        }
+        None => {
+            let _ = buf.write_str(" state=running");
+        }
+    }
+    let _ = buf.write_str("\n");
+    buf
+}
+
+/// Record one allocation failure from the allocator wrapper (or any other
+/// infallible-allocation path), best effort and allocation-free.
+///
+/// Both destinations are written before std's abort: `crash.log` survives the
+/// next launch's log trimming, and stderr keeps the existing
+/// `desktop.stdio.log` line, now with the build identity and what was running.
+pub fn report_alloc_failure(layout: Layout) {
+    if !reporting_armed() || ALLOC_REPORTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let bytes = render_alloc_failure(layout, crate::startup::global().current());
+    let text = bytes.as_str();
+    if let Some(file) = ALLOC_FILE.get() {
+        let _ = (&*file).write_all(text.as_bytes());
+    }
+    write_stderr(text.as_bytes());
+    ALLOC_REPORTING.store(false, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn write_stderr(bytes: &[u8]) {
+    // SAFETY: fd 2 is a valid descriptor or fails harmlessly; the slice is live
+    // for the call. A raw write avoids std's stderr lock and lazy buffer
+    // allocation on the out-of-memory path.
+    let _ = unsafe { libc::write(2, bytes.as_ptr().cast(), bytes.len()) };
+}
+
+#[cfg(windows)]
+fn write_stderr(bytes: &[u8]) {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::WriteFile;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
+    // SAFETY: both calls act on this process's own stderr handle; a null or
+    // invalid handle simply leaves the file copy as the record.
+    let handle = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return;
+    }
+    let mut written = 0u32;
+    // SAFETY: `bytes` is live for the call and the out-pointer is valid.
+    unsafe {
+        WriteFile(
+            handle,
+            bytes.as_ptr().cast(),
+            bytes.len() as u32,
+            &mut written,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_stderr(bytes: &[u8]) {
+    let _ = std::io::stderr().write_all(bytes);
 }
 
 /// The report written for one panic.
@@ -474,5 +717,154 @@ mod tests {
             std::thread::sleep(Duration::from_millis(500));
         }
         panic!("fixture panic from the child");
+    }
+
+    /// Environment naming the fixture home of [`the_alloc_failure_fixture`].
+    const FIXTURE_ALLOC_HOME: &str = "FUTURE_ALLOC_FAILURE_FIXTURE_HOME";
+
+    /// The allocator wrapper must call its failure callback exactly once for a
+    /// null allocation, with the requested layout — that callback is how the
+    /// real process leaves a record before std's bare abort. Driven with an
+    /// allocator that always fails, so the assertion does not depend on
+    /// exhausting this machine's memory.
+    struct NullAlloc;
+    unsafe impl GlobalAlloc for NullAlloc {
+        unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+            std::ptr::null_mut()
+        }
+        unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+    }
+
+    static WRAPPER_REPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static WRAPPER_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn count_alloc_failure(layout: Layout) {
+        WRAPPER_REPORTS.fetch_add(1, Ordering::SeqCst);
+        WRAPPER_BYTES.store(layout.size(), Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_null_allocation_calls_the_failure_reporter_with_the_requested_layout() {
+        WRAPPER_REPORTS.store(0, Ordering::SeqCst);
+        WRAPPER_BYTES.store(0, Ordering::SeqCst);
+        let allocator = ReportingAlloc::new(NullAlloc, count_alloc_failure);
+        let layout = Layout::from_size_align(4096, 16).unwrap();
+        // SAFETY: `NullAlloc` accepts any valid layout and returns null.
+        let ptr = unsafe { allocator.alloc(layout) };
+        assert!(
+            ptr.is_null(),
+            "the wrapper must pass the null pointer through"
+        );
+        assert_eq!(WRAPPER_REPORTS.load(Ordering::SeqCst), 1);
+        assert_eq!(WRAPPER_BYTES.load(Ordering::SeqCst), 4096);
+
+        // The zeroed and realloc paths are the other infallible allocations the
+        // wrapper has to cover; both report their requested layout.
+        let zeroed = Layout::from_size_align(8192, 4).unwrap();
+        // SAFETY: same contract as above.
+        let ptr = unsafe { allocator.alloc_zeroed(zeroed) };
+        assert!(ptr.is_null());
+        assert_eq!(WRAPPER_REPORTS.load(Ordering::SeqCst), 2);
+        assert_eq!(WRAPPER_BYTES.load(Ordering::SeqCst), 8192);
+
+        let grown = Layout::from_size_align(16384, 4).unwrap();
+        // SAFETY: `NullAlloc::alloc` returns null, and the default realloc only
+        // asks the inner allocator; the pointer is null so nothing is copied.
+        let ptr = unsafe { allocator.realloc(std::ptr::null_mut(), zeroed, grown.size()) };
+        assert!(ptr.is_null());
+        assert_eq!(WRAPPER_REPORTS.load(Ordering::SeqCst), 3);
+        assert_eq!(WRAPPER_BYTES.load(Ordering::SeqCst), 16384);
+    }
+
+    /// The rendered record has to answer the questions a bare
+    /// `memory allocation of N bytes failed` cannot: which build, which process,
+    /// which request, and whether the launch was still starting.
+    #[test]
+    fn the_allocation_failure_record_names_the_layout_build_and_state() {
+        let mut buf = render_alloc_failure(
+            Layout::from_size_align(1048576, 8).unwrap(),
+            Some(crate::startup::Where {
+                step: "agent",
+                total: Duration::from_millis(4200),
+                step_elapsed: Duration::from_millis(900),
+            }),
+        );
+        let text = buf.as_str().to_string();
+        assert!(
+            text.contains("allocation failed: memory allocation of 1048576 bytes failed (align=8)"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("pid={} ", std::process::id())),
+            "{text}"
+        );
+        assert!(text.contains(crate::build_info::VERSION), "{text}");
+        assert!(text.contains("thread="), "{text}");
+        assert!(text.contains("startup: step 'agent'"), "{text}");
+        assert!(text.ends_with('\n'), "{text:?}");
+
+        buf = render_alloc_failure(Layout::from_size_align(64, 1).unwrap(), None);
+        let text = buf.as_str().to_string();
+        assert!(text.contains("state=running"), "{text}");
+    }
+
+    /// The real reporting path, in a real child process: `install()` opens
+    /// `crash.log` before any allocation can fail, and `report_alloc_failure`
+    /// writes the record there and to stderr without allocating.
+    #[test]
+    fn an_allocation_failure_writes_the_record_to_crash_log_and_stderr() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join(".future");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "crash_log::tests::the_alloc_failure_fixture",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(FIXTURE_ALLOC_HOME, &home)
+            .env("HOME", directory.path())
+            .env("USERPROFILE", directory.path())
+            .env("FUTURE_HOME", &home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run the allocation-failure fixture");
+        let pid = child.id();
+        let output = child.wait_with_output().expect("wait for the fixture");
+        assert!(
+            !output.status.success(),
+            "the fixture aborts: {:?}",
+            output.status
+        );
+        let log = std::fs::read_to_string(home.join("app/logs/crash.log"))
+            .expect("an allocation failure must leave a crash.log record");
+        assert!(
+            log.contains("allocation failed: memory allocation of 1048576 bytes failed (align=8)"),
+            "{log}"
+        );
+        assert!(log.contains(&format!("pid={pid} ")), "{log}");
+        assert!(log.contains(crate::build_info::VERSION), "{log}");
+        assert!(log.contains("thread="), "{log}");
+        assert!(
+            log.contains("state=running") || log.contains("startup:"),
+            "{log}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("memory allocation of 1048576 bytes failed"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn the_alloc_failure_fixture() {
+        if std::env::var_os(FIXTURE_ALLOC_HOME).is_none() {
+            return;
+        }
+        install();
+        let _armed = ReportingArmed::arm();
+        report_alloc_failure(Layout::from_size_align(1048576, 8).unwrap());
+        std::process::abort();
     }
 }

@@ -1,16 +1,26 @@
-//! Computer Use runtime support: helper discovery, IPC, and settings gate.
+//! Computer Use runtime support: helper discovery, IPC, settings gate and
+//! the persistent JavaScript program runtime.
 //!
-//! The implementation stays in the tree, but this build hides it and ships it
-//! disabled: [`AVAILABLE`] is false, and every entry point checks
-//! [`settings_enabled`] first. When it is false no helper process is launched,
-//! no socket is opened, and no OS permission is queried. A legacy
-//! `computerUse.enabled: true` in settings.json cannot turn the feature on.
+//! [`AVAILABLE`] gates the product surface: when it is false no helper process
+//! is launched, no socket is opened, and no OS permission is queried. The build
+//! ships it enabled; keep this gate in sync with the settings/CLI/RPC entries.
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+pub mod program;
+
+/// Tool names owned by Computer Use. Both are gated together by
+/// [`settings_enabled`] and both may attach observations to the next request.
+pub const TOOL_NAME: &str = "computer";
+pub const RUN_CODE_TOOL_NAME: &str = "computer_run_code";
+
+pub fn is_tool_name(name: &str) -> bool {
+    matches!(name, TOOL_NAME | RUN_CODE_TOOL_NAME)
+}
 
 /// A screenshot observation attached to the next model request only. It is
 /// deliberately not persisted in the session journal: screen contents are
@@ -19,12 +29,12 @@ use std::time::{Duration, Instant};
 pub struct CuaObservation {
     pub seq: u64,
     pub caption: String,
-    pub image_data_url: String,
+    pub image_data_urls: Vec<String>,
 }
 
-/// Per-run slot holding the newest screenshot. `StreamContext` owns one and
+/// Per-run slot holding the newest observation. `StreamContext` owns one and
 /// passes it through the tool task-local; the run loop reads it when building
-/// the next model request. Old images are replaced, never accumulated.
+/// the next model request. Old observations are replaced, never accumulated.
 #[derive(Default)]
 pub struct ObservationSlot {
     next_seq: std::sync::atomic::AtomicU64,
@@ -32,7 +42,7 @@ pub struct ObservationSlot {
 }
 
 impl ObservationSlot {
-    pub fn store(&self, caption: String, image_data_url: String) {
+    pub fn store(&self, caption: String, image_data_urls: Vec<String>) {
         let seq = self
             .next_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -40,7 +50,7 @@ impl ObservationSlot {
         *self.latest.lock() = Some(CuaObservation {
             seq,
             caption,
-            image_data_url,
+            image_data_urls,
         });
     }
 
@@ -79,6 +89,9 @@ pub struct ComputerUseHelperStatus {
     pub permissions: ComputerUsePermissions,
     #[serde(default)]
     pub frontmost: Value,
+    /// Helper process id, when the running helper reports it.
+    #[serde(default)]
+    pub pid: Option<u32>,
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -92,6 +105,7 @@ impl Default for ComputerUseHelperStatus {
             platform: String::new(),
             permissions: ComputerUsePermissions::default(),
             frontmost: Value::Null,
+            pid: None,
             error: None,
         }
     }
@@ -112,6 +126,8 @@ pub struct ComputerUseStatus {
     pub running: bool,
     pub permissions: ComputerUsePermissions,
     pub helper_version: String,
+    /// Process id of the running helper, when it reports one.
+    pub helper_pid: Option<u32>,
     pub frontmost: Value,
     pub error: Option<String>,
 }
@@ -121,16 +137,13 @@ pub struct ComputerUseStatus {
 pub const HELPER_BUNDLE_ID: &str = "com.futureos.computer-use";
 pub const HELPER_APP_NAME: &str = "FutureOS Computer Use.app";
 
-/// Product gate for Computer Use. The feature is kept in the source tree but
-/// hidden and disabled in this build: there is no settings entry, CLI command,
-/// RPC/Tauri command, tool, prompt section, or default helper packaging.
-/// Restoring the entry points is a deliberate product decision and must update
-/// this gate together with them.
-pub const AVAILABLE: bool = false;
+/// Product gate for Computer Use. Keep this true together with the settings
+/// entry, CLI key, RPC/Tauri commands, tool, prompt section and helper
+/// packaging; setting it false hides the whole feature again.
+pub const AVAILABLE: bool = true;
 
 /// Whether the Computer Use setting is enabled on this machine, read fresh
 /// from settings.json every time so toggling takes effect without a restart.
-/// A legacy `true` in settings.json is ignored while [`AVAILABLE`] is false.
 pub fn settings_enabled() -> bool {
     if !AVAILABLE {
         return false;
@@ -473,6 +486,7 @@ pub fn status(launch: bool) -> ComputerUseStatus {
             running: false,
             permissions: ComputerUsePermissions::default(),
             helper_version: String::new(),
+            helper_pid: None,
             frontmost: Value::Null,
             error: Some("Computer Use is unavailable in this build".to_string()),
         };
@@ -491,6 +505,7 @@ pub fn status(launch: bool) -> ComputerUseStatus {
         running: false,
         permissions: ComputerUsePermissions::default(),
         helper_version: String::new(),
+        helper_pid: None,
         frontmost: Value::Null,
         error: None,
     };
@@ -504,6 +519,7 @@ pub fn status(launch: bool) -> ComputerUseStatus {
             if let Ok(parsed) = serde_json::from_value::<ComputerUseHelperStatus>(value.clone()) {
                 status.permissions = parsed.permissions;
                 status.helper_version = parsed.version;
+                status.helper_pid = parsed.pid;
                 status.frontmost = parsed.frontmost;
                 if !parsed.ok {
                     status.error = parsed.error;
@@ -578,7 +594,7 @@ pub fn observation_from_response(seq: u64, response: &Value) -> Option<CuaObserv
     Some(CuaObservation {
         seq,
         caption,
-        image_data_url: format!("data:image/jpeg;base64,{image}"),
+        image_data_urls: vec![format!("data:image/jpeg;base64,{image}")],
     })
 }
 
@@ -595,16 +611,12 @@ pub fn passive_status_json() -> Value {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn computer_use_is_unavailable_in_this_build() {
-        let available = std::hint::black_box(super::AVAILABLE);
-        assert!(!available);
-        assert!(!super::settings_enabled());
-        assert!(
-            super::request_with_launch(&serde_json::json!({"command": "status"}), false).is_err()
-        );
+    fn computer_use_is_available_in_this_build() {
+        assert!(std::hint::black_box(super::AVAILABLE));
+        assert!(super::platform_supported());
+        // Passive status must not spawn a helper; its enabled flag depends on
+        // the machine's settings and is deliberately not asserted here.
         let status = super::status(false);
-        assert!(!status.enabled);
-        assert!(!status.helper_installed);
-        assert!(!status.running);
+        assert!(status.platform_supported);
     }
 }

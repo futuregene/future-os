@@ -27,7 +27,7 @@ mod host_environment;
 mod instance;
 pub mod launch;
 #[cfg(feature = "gui")]
-mod license;
+pub mod process_watchdog;
 #[cfg(all(test, windows, feature = "gui"))]
 mod test_process;
 /// Test-only seams; absent from a default build (`test-support` is not in `default`).
@@ -44,6 +44,12 @@ pub fn dispatch_agent_helper(args: &[String]) -> Option<Result<(), String>> {
     };
     (helper_args.first().map(String::as_str) == Some("--linux-sandbox-helper"))
         .then(|| future_agent::cli::run_from_args(helper_args).map_err(|error| error.to_string()))
+}
+
+/// The hidden restart-supervisor child enters before any GUI or logging setup.
+pub fn dispatch_watchdog_helper(args: &[String]) -> Option<Result<(), String>> {
+    let relaunch_args = process_watchdog::parse_helper_args(args)?;
+    Some(process_watchdog::run_helper(&relaunch_args))
 }
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod linux_power;
@@ -1279,6 +1285,13 @@ mod gui {
                 initialize_app_store,
                 get_app_settings,
                 update_app_settings,
+                telemetry_activity,
+                telemetry_note_module,
+                telemetry_user_message,
+                telemetry_upgrade_prompt_shown,
+                telemetry_upgrade_prompt_clicked,
+                telemetry_upgrade_target,
+                telemetry_webview_error,
                 generate_thread_title,
                 clear_app_data,
                 organize_agent_database,
@@ -1392,6 +1405,10 @@ mod gui {
                 set_default_model,
                 probe_sandbox,
                 probe_windows_sandbox,
+                get_computer_use_status,
+                set_computer_use_enabled,
+                request_computer_use_permissions,
+                open_computer_use_settings,
                 reset_windows_sandbox,
                 agent_prompt,
                 list_tasks,
@@ -1573,6 +1590,9 @@ mod gui {
         startup.enter("desktop data lock");
         let guard = instance::InstanceGuard::acquire()?;
         tauri::Manager::manage(app, guard);
+        // Only after this launch owns the data directory: a second instance
+        // that merely activated the existing window must not leave a supervisor.
+        crate::process_watchdog::start_if_enabled();
         // Logging first, and never fatal: the log is the only place a later
         // startup failure is diagnosable from, and a read-only install or a full
         // disk must not turn "no log" into "no window".
@@ -1629,7 +1649,9 @@ mod gui {
             // macOS and can leave the detached start task without a live
             // connection. `Ready` is emitted once the process runtime is live.
             tauri::RunEvent::Ready => {
-                crate::runtime::spawn(crate::license::refresh());
+                future_host::telemetry::sync_identity_and_setting();
+                future_host::telemetry::record_launch();
+                crate::runtime::spawn(future_host::telemetry::run_periodic());
                 future_host::startup::global().enter("agent");
                 let handle = app_handle.clone();
                 crate::runtime::spawn_native(move || {
@@ -1681,6 +1703,9 @@ mod gui {
                 // The ordinary exit path already waited outside the UI thread.
                 // Unexpected OS exits can only request best-effort background stop.
                 let _ = crate::desktop_shutdown::begin("exit");
+                // An exit that reached the event loop is intentional; the
+                // supervisor must not relaunch it.
+                crate::process_watchdog::mark_clean_exit();
                 // Global app handles may retain managed state after the event
                 // loop exits. Explicitly retire and flush the host file worker.
                 retire_logging(app_handle);
