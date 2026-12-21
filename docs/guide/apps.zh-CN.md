@@ -320,7 +320,7 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
 future app list [--json]                全部应用、状态、服务是否在跑
 future app status [<id>...] [--json]    实时状态：健康、缓存、空闲/worker、数据大小
 future app new <id> --title "…"         生成骨架（app.json + 页面 + server.ts 存根）
-future app check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health（lite 跳过入口），并显示毫秒耗时
+future app check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health → 声明的 widget/actions 路由（lite 跳过入口），并显示毫秒耗时
 future app open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
 future app api <id> [<path>] [--method M] [--data JSON] [--raw]
                                            读取应用后端的数据（空路径 = 路由列表）
@@ -345,6 +345,13 @@ future app skill [--print]              安装 future-app 技能
 步骤上以非零退出，并说明是哪一步。对 lite 应用会跳过入口 HTTP 检查；静态 lite 应用
 只凭清单校验即通过，不启动运行时；带后端的 lite 应用必须把每个 `source.api` 暴露为
 返回 JSON 的 `GET` 路由。
+
+后端健康检查之后，`check` 还会核对清单声明的路由：人类输出逐条显示 `declared`，
+`--json` 输出 `declaredRoutes`（`[{kind, id, method, path, ok, error?}]`，每个
+widget 或 action 一条）。`widget.path` 必须在后端路由表中以 `GET` 路由声明，并以只读
+`GET` 实际请求一次，要求 2xx JSON；每个 action 的 `method` 与 `path` 必须与方法一起
+出现在路由表中，只做声明匹配而不调用，避免副作用。没有后端的静态 lite 应用不能声明
+widget 或 actions（清单校验会报 `requires a backend`）。
 
 `status [<id>...]` 只读取正在运行的服务，不会启动它。不带 id 时列出全部应用；每个
 应用给出清单/健康状态、后端是否已加载、是否开启隔离以及 worker 是否在运行，以及
@@ -660,8 +667,8 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
 ## 排障
 
 1. `future app list` —— 清单无效？原因打印在 id 下面。
-2. `future app check <id>` —— 是哪一步失败：入口、导入，还是 health（lite 应用跳过
-   入口检查，并额外校验和请求每个后端 source）。
+2. `future app check <id>` —— 是哪一步失败：入口、导入、health、lite 的 `source`，
+   还是声明的 widget/action 路由（未声明、方法不匹配、widget 未返回 JSON）。
 3. `future app logs --follow` —— 后端的异常与调用栈。
 4. `future app doctor` —— 找不到解释器是会让所有后端失效的那个问题。
 5. `future app open <id>` —— 拿一个带 token 的 URL 在真浏览器里试，那里有 devtools。
@@ -672,7 +679,9 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
   冒烟路径是 `FUTURE_HOME=/tmp/x future app new demo && future app check demo`。
 - Rust：清单校验与扫描（`host/src/apps/manifest.rs`，含 lite schema/限制与
   `AppSummary.lite`）、界面状态排序（`state.rs`）、技能是否随包（`skill.rs`），以及
-  `mod.rs` 里 lite `future app check` 的行为（静态 lite 不启服务直接通过，非法声明失败）。
+  `mod.rs` 里 `future app check` 的行为（静态 lite 不启服务直接通过，非法声明失败，
+  并校验声明的 widget/action 路由是否按方法/路径在路由表中、widget 是否返回 JSON）。
+  CLI 的 `declared` 人类输出与 `declaredRoutes` JSON 由 `cli/tests/app_cli.rs` 覆盖。
 - 桌面：`desktop/src/features/apps/*.test.tsx` 覆盖排序/搜索、入口的显隐规则
   （跟随设置开关）、置顶、以及 frame 的 sandbox 属性。Lite 应用新增
   `liteData.test.ts`（source 收集、会话/路径解析、请求与错误隔离）、

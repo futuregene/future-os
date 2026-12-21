@@ -401,7 +401,7 @@ The five starter apps ship with the features other apps are expected to copy:
 future app list [--json]                 every app, state, whether the service runs
 future app status [<id>...] [--json]    live status: health, caches, idle/worker, data size
 future app new <id> --title "…"          scaffold (app.json + page + server.ts stub)
-future app check [<id>…] [--json]        manifest → entry HTTP → backend import → health (lite skips entry), with ms latencies
+future app check [<id>…] [--json]        manifest → entry HTTP → backend import → health → declared widget/actions routes (lite skips entry), with ms latencies
 future app open <id> [--theme dark]      start/reuse the service, print a tokenised URL
 future app api <id> [<path>] [--method M] [--data JSON] [--raw]
                                            read an app backend's data (empty path = routes)
@@ -427,6 +427,16 @@ against an example app. It exits non-zero on the first failing step and names
 it. For a lite app the entry HTTP step is skipped; a static lite app passes on
 manifest validation alone without starting the runtime, and a lite app with a
 backend must expose every `source.api` as a `GET` route returning JSON.
+
+After backend health, `check` also validates the routes the manifest declares
+and reports them as `declared` lines in human output and `declaredRoutes` in
+`--json` (`[{kind, id, method, path, ok, error?}]`, one per widget or action).
+The `widget.path` must be advertised as a `GET` route in the backend's route
+table and is fetched read-only, expecting a 2xx JSON response. Every action's
+`method` + `path` must be advertised with that method; actions are matched
+against the route table and never invoked, so check stays side-effect free. A
+static lite app (no backend) cannot declare widget or actions — manifest
+validation rejects both with "requires a backend".
 
 `status [<id>...]` only reads the service that is already running; it never
 starts one. With no ids it reports every app. Each app row carries its
@@ -912,8 +922,9 @@ agent the numbers, not a reason to edit the app. Apps without a backend
 ## Debugging
 
 1. `future app list` — manifest invalid? The reason is printed under the id.
-2. `future app check <id>` — which step failed: entry, import, or health (lite
-   apps skip the entry check and also validate/fetch each backend source).
+2. `future app check <id>` — which step failed: entry, import, health, a lite
+   `source`, or a declared widget/action route (missing advertisement, method
+   mismatch, or a widget that does not return JSON).
 3. `future app logs --follow` — the backend exception and stack.
 4. `future app doctor` — interpreter missing is the failure that stops all
    backends.
@@ -927,9 +938,11 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   `FUTURE_HOME=/tmp/x future app new demo && future app check demo`.
 - Rust: manifest validation and scanning (`host/src/apps/manifest.rs`,
   including lite schema/limits and `AppSummary.lite`), state ordering
-  (`state.rs`), the skill's presence (`skill.rs`), and lite `future app check`
+  (`state.rs`), the skill's presence (`skill.rs`), and `future app check`
   behavior in `mod.rs` (static lite passes without a service, invalid lite
-  declarations fail).
+  declarations fail, declared widget/action routes are checked for advertised
+  method/path and widget JSON). The CLI check contract (human `declared` lines
+  and JSON `declaredRoutes`) is covered by `cli/tests/app_cli.rs`.
 - Desktop: `desktop/src/features/apps/*.test.tsx` covers ordering/search, the
   entry's visibility rule (follows the settings switch), pinning, and the
   frame's sandbox attributes. Lite apps add `liteData.test.ts`

@@ -328,6 +328,117 @@ fn workspace_git(root: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn check_validates_declared_widget_and_action_routes() {
+    let home = Home::new("check-contract");
+    if !runtime_available(home.path()) {
+        eprintln!("skipping: no Node.js 22.6+ or Bun found, so no app host can start");
+        return;
+    }
+    let backend = r#"export const routes = {
+  "GET /widget": () => ({ cpu: 42 }),
+  "GET /text": () => "not json",
+  "GET /summary": () => ({ ok: true }),
+  "POST /refresh": () => ({ ok: true }),
+};
+"#;
+    let manifest = |widget_path: &str, action_method: &str| {
+        serde_json::json!({
+            "id": "contract",
+            "title": "Contract",
+            "entry": "index.html",
+            "backend": "server.ts",
+            "widget": {
+                "path": widget_path,
+                "ttlSeconds": 60,
+                "fields": [{ "label": "CPU", "key": "cpu", "suffix": "%" }]
+            },
+            "actions": [
+                { "id": "refresh", "method": action_method, "path": "/api/refresh" },
+                { "id": "summary", "method": "GET", "path": "/api/summary" }
+            ]
+        })
+    };
+    write_app_files(
+        home.path(),
+        "contract",
+        &manifest("/api/widget", "POST"),
+        backend,
+    );
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "check", "contract"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "valid declarations failed check:\n{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("declared   widget GET /api/widget ok"),
+        "missing widget step:\n{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("declared   action refresh POST /api/refresh ok"),
+        "missing action step:\n{stdout}{stderr}"
+    );
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "check", "contract", "--json"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "valid --json check failed:\n{stdout}{stderr}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("check JSON");
+    let routes = parsed["reports"][0]["declaredRoutes"]
+        .as_array()
+        .expect("declaredRoutes array");
+    assert_eq!(routes.len(), 3, "{parsed}");
+    assert!(routes.iter().all(|route| route["ok"] == true), "{parsed}");
+    assert_eq!(routes[0]["kind"], "widget");
+    assert_eq!(routes[1]["kind"], "action");
+    assert_eq!(routes[1]["id"], "refresh");
+
+    // A method the backend does not advertise fails and names the action.
+    write_app_files(
+        home.path(),
+        "contract",
+        &manifest("/api/widget", "GET"),
+        backend,
+    );
+    let (code, stdout, stderr) = future(home.path(), &["app", "check", "contract"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "method mismatch passed check:\n{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("declared   action refresh GET /api/refresh FAILED"),
+        "missing failed action step:\n{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("not advertised"),
+        "failure did not explain the route:\n{stdout}{stderr}"
+    );
+
+    // A widget route that answers non-JSON fails even though it is advertised.
+    write_app_files(
+        home.path(),
+        "contract",
+        &manifest("/api/text", "POST"),
+        backend,
+    );
+    let (code, stdout, stderr) = future(home.path(), &["app", "check", "contract"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "non-JSON widget passed check:\n{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("declared   widget GET /api/text FAILED"),
+        "missing failed widget step:\n{stdout}{stderr}"
+    );
+    assert!(stdout.contains("JSON"), "{stdout}{stderr}");
+}
+
+#[test]
 fn app_history_and_rollback_round_trip() {
     let home = Home::new("history-rollback");
     let (code, _, stderr) = future(home.path(), &["app", "new", "demo", "--title", "Demo"]);

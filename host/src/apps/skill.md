@@ -99,11 +99,15 @@ for a browser.
    ```bash
    future app check <id>
    ```
-   It checks the manifest, fetches the entry page, imports the backend and calls
-   its `GET /api/__health`. For a lite app the entry fetch is skipped; a static
-   lite app passes on manifest validation alone, while a backend-backed lite app
-   must expose every `source.api` as a JSON `GET` route (check verifies and
-   fetches each one). Non-zero exit means it is not done — including a
+   It checks the manifest, fetches the entry page, imports the backend, calls
+   its `GET /api/__health`, and verifies manifest-declared routes: the `widget`
+   path must be an advertised `GET` returning 2xx JSON (fetched read-only), and
+   each `actions` entry's method + path must exist in the advertised route
+   table (not invoked). For a lite app the entry fetch is skipped; a static
+   lite app passes on manifest validation alone (and cannot declare widget or
+   actions without a backend), while a backend-backed lite app must expose
+   every `source.api` as a JSON `GET` route (check verifies and fetches each
+   one). Non-zero exit means it is not done — including a
    app still marked `"draft": true`; read the error, fix it, run it again. The entry and backend lines also print their latency in
    ms — hold them to the budget in **Open speed** below before you call the
    app done.
@@ -171,7 +175,8 @@ goes through `future app check` and Git like any app.
   items of ≤200; table 1–8 columns (≤40) and ≤100 rows with exact cell count
   (cells ≤200); bar ≤50 items (label ≤60, finite value); line ≤200 finite points.
 - `future app check` skips the entry page for lite apps; with a backend it also
-  verifies each `source.api` is a declared GET route returning JSON. A backend
+  verifies each `source.api` is a declared GET route returning JSON, and checks
+  any declared `widget`/`actions` routes as described above. A backend
   route backing a lite component should be read-only and cheap — cache slow
   reads like any other API route.
 - The desktop renders lite apps in place of an iframe, so they need no
@@ -527,7 +532,8 @@ repository, so several apps can reuse it without duplicating files:
 1. `future app list` — is the manifest `invalid`? The error is printed under
    the id.
 2. `future app check <id>` — which step fails: entry, backend import, health,
-   or a lite `source` route (lite apps have no entry check).
+   a lite `source` route, or a declared widget/action route (lite apps have no
+   entry check).
 3. `future app logs --lines 50` — the backend's exception and its stack.
 4. `future app status <id>` — is the service running and the app loaded? Is an
    isolated app's worker live, how much cache is in use, how big is `data/`?
