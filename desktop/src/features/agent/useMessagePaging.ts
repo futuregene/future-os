@@ -74,6 +74,8 @@ interface UseMessagePagingResult {
   revealSearchMatch: (range: Range) => void;
   scrollToLatest: () => void;
   showJumpToLatest: boolean;
+  /** Messages/content that arrived while the reader was scrolled up. */
+  newContentCount: number;
   /** The same scroll container ref the hook uses, for consumers like question nav. */
   scrollRef: RefObject<HTMLElement | null>;
   /** Disable bottom-follow so programmatic scrolls are not dragged back down. */
@@ -249,6 +251,7 @@ export function useMessagePaging({
     preserveViewport,
     scrollToLatest,
     showJumpToLatest,
+    newContentCount,
   } = useStickyAutoScroll({
     scrollRef,
     contentKey: visibleMessages,
@@ -524,6 +527,7 @@ export function useMessagePaging({
     loadOlder,
     scrollToLatest,
     showJumpToLatest,
+    newContentCount,
     prepareSearch,
     revealSearchMatch,
     scrollRef,

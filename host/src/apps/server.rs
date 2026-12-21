@@ -433,6 +433,10 @@ impl LoopbackResponse {
     pub fn json(&self) -> Result<Value, String> {
         serde_json::from_slice(&self.body).map_err(|error| format!("not JSON: {error}"))
     }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
 }
 
 /// Parse `http://127.0.0.1:PORT/path?query` into (port, path-and-query).
@@ -461,7 +465,7 @@ pub(crate) fn request(
     request_with_timeout(method, url, headers, body, Duration::from_secs(10))
 }
 
-fn request_with_timeout(
+pub(crate) fn request_with_timeout(
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
@@ -470,11 +474,18 @@ fn request_with_timeout(
 ) -> Result<LoopbackResponse, String> {
     use std::net::TcpStream;
     let (port, path) = split_url(url)?;
+    let started = std::time::Instant::now();
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .map_err(|error| format!("app host unreachable: {error}"))?;
-    let timeout = Some(timeout);
-    let _ = stream.set_read_timeout(timeout);
-    let _ = stream.set_write_timeout(timeout);
+    let io_timeout = Some(timeout);
+    let _ = stream.set_read_timeout(io_timeout);
+    let _ = stream.set_write_timeout(io_timeout);
+    let timed_out = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+            format!("app host timed out after {} ms", timeout.as_millis())
+        }
+        _ => format!("app host write failed: {error}"),
+    };
     let mut head =
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     for (name, value) in headers {
@@ -484,18 +495,18 @@ fn request_with_timeout(
         head.push_str(&format!("Content-Length: {}\r\n", bytes.len()));
     }
     head.push_str("\r\n");
-    stream
-        .write_all(head.as_bytes())
-        .map_err(|error| format!("app host write failed: {error}"))?;
+    stream.write_all(head.as_bytes()).map_err(timed_out)?;
     if let Some(bytes) = body {
-        stream
-            .write_all(bytes)
-            .map_err(|error| format!("app host write failed: {error}"))?;
+        stream.write_all(bytes).map_err(timed_out)?;
     }
     let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|error| format!("app host read failed: {error}"))?;
+    stream.read_to_end(&mut raw).map_err(|error| {
+        if started.elapsed() >= timeout {
+            format!("app host timed out after {} ms", timeout.as_millis())
+        } else {
+            format!("app host read failed: {error}")
+        }
+    })?;
     decode_response(&raw)
 }
 
@@ -792,6 +803,136 @@ impl Supervisor {
         if names_ours {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+/// A private app-host process on its own ephemeral port, for `future app
+/// bench`. It writes no `.state/server.json` and never reuses the shared
+/// supervisor, so measuring cold/hot paths cannot disturb a running desktop
+/// service or the sessions of its open apps.
+pub(crate) struct IsolatedService {
+    child: Child,
+    info: ServerInfo,
+    token: String,
+    runtime: RuntimeInfo,
+}
+
+impl IsolatedService {
+    pub(crate) fn start(root: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+        let main = runtime::ensure_runtime(root).map_err(|error| error.to_string())?;
+        let interpreter = discover()?;
+        let token = random_token();
+        let mut command = Command::new(&interpreter.program);
+        command
+            .args(&interpreter.extra_args)
+            .arg(&main)
+            .arg("--port")
+            .arg("0")
+            .arg("--home")
+            .arg(root)
+            .arg("--token")
+            .arg(&token)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .no_window();
+        let mut child = command.spawn().map_err(|error| {
+            format!(
+                "cannot start app host ({}): {error}",
+                interpreter.program.display()
+            )
+        })?;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (ready_tx, ready_rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut first = String::new();
+            if reader.read_line(&mut first).is_ok() {
+                let _ = ready_tx.send(first);
+            }
+            // Keep draining so a chatty host never blocks on a full pipe.
+            for _ in reader.lines() {}
+        });
+        let ready = ready_rx
+            .recv_timeout(Duration::from_secs(20))
+            .map_err(|_| {
+                let _ = child.kill();
+                let _ = child.wait();
+                "app host did not become ready".to_string()
+            })?;
+        let port = serde_json::from_str::<Value>(ready.trim())
+            .ok()
+            .and_then(|value| value.get("port").and_then(Value::as_u64))
+            .map(|port| port as u16)
+            .ok_or_else(|| {
+                let _ = child.kill();
+                let _ = child.wait();
+                format!("app host startup line was not understood: {}", ready.trim())
+            })?;
+        let info = ServerInfo {
+            url: format!("http://127.0.0.1:{port}"),
+            port,
+        };
+        if let Err(error) = health_with(&info.url, &token) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok(Self {
+            child,
+            info,
+            token,
+            runtime: interpreter.info(),
+        })
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.info.url
+    }
+
+    pub(crate) fn runtime(&self) -> &RuntimeInfo {
+        &self.runtime
+    }
+
+    pub(crate) fn request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<LoopbackResponse, String> {
+        request_with_timeout(method, url, headers, body, timeout)
+    }
+
+    pub(crate) fn session(&self, app: &str) -> Result<String, String> {
+        mint_with(&self.info.url, &self.token, app)
+    }
+
+    pub(crate) fn unload(&self, app: &str) -> Result<(), String> {
+        let body = serde_json::to_vec(&json!({ "app": app })).expect("unload body serializes");
+        let response = request_with_timeout(
+            "POST",
+            &format!("{}/__apps/unload", self.info.url),
+            &[
+                ("x-app-host-token", self.token.as_str()),
+                ("content-type", "application/json"),
+            ],
+            Some(&body),
+            Duration::from_secs(5),
+        )?;
+        if !(200..300).contains(&response.status) {
+            return Err(format!("app host unload returned {}", response.status));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for IsolatedService {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -1200,6 +1341,344 @@ mod tests {
     }
 
     #[test]
+    fn remote_resource_sync_contract() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let script = manifest_dir.join("src/apps/runtime/remote_resource_sync.test.mjs");
+        let main = manifest_dir.join("src/apps/runtime/main.ts");
+        let interpreter = discover().expect("app runtime interpreter");
+        let args = serde_json::to_string(&interpreter.extra_args).expect("runtime args serialize");
+        let output = std::process::Command::new(&interpreter.program)
+            .args(&interpreter.extra_args)
+            .arg(&script)
+            .arg(&main)
+            .env("FUTURE_REMOTE_TEST_RUNTIME_ARGS", args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run remote resource sync test");
+        assert!(
+            output.status.success(),
+            "remote resource sync test failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn remote_resource_manifest_and_content_addressed_assets() {
+        let host = IsolatedHost::start("remote-resource");
+        host.write_app("deltaapp", "export const routes = {};\n");
+        host.write_file(
+            "deltaapp",
+            "index.html",
+            br#"<!doctype html><html><head><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="_shared/theme.css"></head><body><script src="app.js"></script><img src="pic.svg"></body></html>"#,
+        );
+        host.write_file(
+            "deltaapp",
+            "style.css",
+            b"body { background: url(\"_shared/tile.svg\"); }",
+        );
+        host.write_file("deltaapp", "app.js", b"console.log(\"delta-v1\");");
+        host.write_file("deltaapp", "pic.svg", b"<svg>pic</svg>");
+        host.write_file("deltaapp", "secret.txt", b"not referenced");
+        let shared = host.root.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("tile.svg"), b"<svg>shared-tile</svg>").unwrap();
+        std::fs::write(shared.join("theme.css"), b":root { --accent: red; }").unwrap();
+
+        let first = host.get("/a/deltaapp/__future_remote_manifest");
+        assert_eq!(first.status, 200);
+        let first = first.json().unwrap();
+        assert_eq!(first["appId"], "deltaapp");
+        assert_eq!(first["entry"], "index.html");
+        let revision = first["revision"].as_str().unwrap();
+        assert_eq!(revision.len(), 64);
+        let resources = first["resources"].as_array().unwrap();
+        let path_of = |resources: &[Value], path: &str| {
+            resources
+                .iter()
+                .find(|resource| resource["path"] == path)
+                .cloned()
+                .unwrap_or_else(|| panic!("missing resource {path}"))
+        };
+        let app_js = path_of(resources, "app.js");
+        let asset_url = app_js["url"].as_str().unwrap().to_string();
+        let asset_hash = app_js["hash"].as_str().unwrap().to_string();
+        assert_eq!(asset_hash.len(), 64);
+        for path in [
+            "index.html",
+            "style.css",
+            "pic.svg",
+            "_shared/tile.svg",
+            "_shared/theme.css",
+        ] {
+            path_of(resources, path);
+        }
+        for absent in ["app.json", "server.ts", "secret.txt"] {
+            assert!(resources.iter().all(|resource| resource["path"] != absent));
+        }
+        let unique: Vec<String> = {
+            let mut hashes: Vec<String> = resources
+                .iter()
+                .map(|resource| resource["hash"].as_str().unwrap().to_string())
+                .collect();
+            hashes.sort();
+            hashes.dedup();
+            hashes
+        };
+        let missing: Vec<String> = first["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hash| hash.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(missing.len(), unique.len());
+        assert_eq!(first["unchanged"], 0);
+
+        // Content-addressed asset route serves the exact bytes and is immutable.
+        let asset = host.get(&asset_url);
+        assert_eq!(asset.status, 200);
+        assert_eq!(asset.body, b"console.log(\"delta-v1\");");
+        let asset_etag = format!("\"{asset_hash}\"");
+        assert_eq!(header(&asset, "etag"), Some(asset_etag.as_str()));
+        assert!(header(&asset, "cache-control")
+            .unwrap_or("")
+            .contains("immutable"));
+        let not_modified = host.get_with(
+            &asset_url,
+            &[("if-none-match", &format!("\"{asset_hash}\""))],
+        );
+        assert_eq!(not_modified.status, 304);
+        let manifest_not_modified = host.get_with(
+            "/a/deltaapp/__future_remote_manifest",
+            &[("if-none-match", &format!("W/\"{revision}\""))],
+        );
+        assert_eq!(manifest_not_modified.status, 304);
+
+        // A client that cached every hash sees an empty missing list.
+        let have = unique.join(",");
+        let cached = host
+            .get(&format!("/a/deltaapp/__future_remote_manifest?have={have}"))
+            .json()
+            .unwrap();
+        assert!(cached["missing"].as_array().unwrap().is_empty());
+        assert_eq!(cached["unchanged"].as_u64().unwrap(), unique.len() as u64);
+
+        // Single resource change: only app.js changes hash and is reported missing.
+        host.write_file("deltaapp", "app.js", b"console.log(\"delta-v2-longer\");");
+        let second = host
+            .get(&format!("/a/deltaapp/__future_remote_manifest?have={have}"))
+            .json()
+            .unwrap();
+        assert_ne!(second["revision"].as_str().unwrap(), revision);
+        let second_resources = second["resources"].as_array().unwrap();
+        let changed = path_of(second_resources, "app.js");
+        assert_ne!(changed["hash"].as_str().unwrap(), asset_hash);
+        for path in [
+            "index.html",
+            "style.css",
+            "pic.svg",
+            "_shared/tile.svg",
+            "_shared/theme.css",
+        ] {
+            assert_eq!(
+                path_of(second_resources, path)["hash"],
+                path_of(resources, path)["hash"],
+                "{path} must keep its hash"
+            );
+        }
+        let second_missing: Vec<&str> = second["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hash| hash.as_str().unwrap())
+            .collect();
+        assert_eq!(second_missing, vec![changed["hash"].as_str().unwrap()]);
+        let changed_asset = host.get(changed["url"].as_str().unwrap());
+        assert_eq!(changed_asset.status, 200);
+        assert_eq!(changed_asset.body, b"console.log(\"delta-v2-longer\");");
+
+        // Path traversal and unknown/uppercase hashes are rejected.
+        for bad in [
+            "/a/deltaapp/__future_remote_asset/../app.json",
+            "/a/deltaapp/__future_remote_asset/%2e%2e%2fapp.json",
+            "/a/deltaapp/__future_remote_asset/..%2F..%2Fserver.ts",
+            "/a/deltaapp/__future_remote_asset/",
+            "/a/deltaapp/__future_remote_asset/0000000000000000000000000000000000000000000000000000000000000000",
+        ] {
+            let response = host.get(bad);
+            assert_eq!(response.status, 404, "{bad} returned {}", response.status);
+        }
+        let upper = changed["hash"].as_str().unwrap().to_uppercase();
+        assert_eq!(
+            host.get(&format!("/a/deltaapp/__future_remote_asset/{upper}"))
+                .status,
+            404
+        );
+        let with_query = host.get(&format!(
+            "{}?path=../../server.ts",
+            changed["url"].as_str().unwrap()
+        ));
+        assert_eq!(with_query.status, 200);
+        assert_eq!(with_query.body, b"console.log(\"delta-v2-longer\");");
+
+        // Cache stats route, backend reload invalidation and unload invalidation.
+        let stats = host
+            .get_with(
+                "/__apps/remote-resource-cache",
+                &[("x-app-host-token", &host.token)],
+            )
+            .json()
+            .unwrap();
+        assert_eq!(stats["entries"], 1);
+        assert!(stats["bytes"].as_u64().unwrap() > 0);
+        let token = host.session("deltaapp");
+        assert_eq!(host.api("deltaapp", &token, "/__health").status, 200);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        host.write_file(
+            "deltaapp",
+            "server.ts",
+            b"export const routes = {};\n// reloaded backend\n",
+        );
+        assert_eq!(host.api("deltaapp", &token, "/__health").status, 200);
+        let stats = host
+            .get_with(
+                "/__apps/remote-resource-cache",
+                &[("x-app-host-token", &host.token)],
+            )
+            .json()
+            .unwrap();
+        assert_eq!(stats["entries"], 0, "backend reload clears resource cache");
+        assert_eq!(host.get("/a/deltaapp/__future_remote_manifest").status, 200);
+        host.unload("deltaapp");
+        let stats = host
+            .get_with(
+                "/__apps/remote-resource-cache",
+                &[("x-app-host-token", &host.token)],
+            )
+            .json()
+            .unwrap();
+        assert_eq!(stats["entries"], 0, "unload clears resource cache");
+    }
+
+    #[test]
+    fn worker_isolation_contract() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let script = manifest_dir.join("src/apps/runtime/worker_isolation.test.mjs");
+        let main = manifest_dir.join("src/apps/runtime/main.ts");
+        let interpreter = discover().expect("app runtime interpreter");
+        let args = serde_json::to_string(&interpreter.extra_args).expect("runtime args serialize");
+        let output = std::process::Command::new(&interpreter.program)
+            .args(&interpreter.extra_args)
+            .arg(&script)
+            .arg(&main)
+            .env("FUTURE_WORKER_TEST_RUNTIME_ARGS", args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run worker isolation test");
+        assert!(
+            output.status.success(),
+            "worker isolation test failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn isolated_slow_sync_route_does_not_block_other_apps() {
+        let host = IsolatedHost::start("worker-slow");
+        host.write_app_isolated(
+            "slowapp",
+            r#"
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isMainThread } from "node:worker_threads";
+export const routes = {
+  "GET /slow": (req) => {
+    writeFileSync(join(req.dataDir, "started"), "1");
+    const end = Date.now() + 900;
+    while (Date.now() < end) {}
+    return { ok: true, isMainThread };
+  },
+};
+"#,
+        );
+        host.write_app(
+            "fastapp",
+            r#"
+import { isMainThread } from "node:worker_threads";
+export const routes = {
+  "GET /fast": () => ({ ok: true, isMainThread }),
+};
+"#,
+        );
+        let slow_token = host.session("slowapp");
+        let fast_token = host.session("fastapp");
+        let base = host.base();
+        let auth = format!("Bearer {slow_token}");
+        let slow_thread = std::thread::spawn(move || {
+            let url = format!("{base}/a/slowapp/api/slow");
+            request("GET", &url, &[("authorization", &auth)], None).expect("slow request")
+        });
+        let marker = host.root.join("slowapp").join("data").join("started");
+        let started = std::time::Instant::now();
+        while !marker.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "slow handler did not start"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let fast_started = std::time::Instant::now();
+        let fast = host.api("fastapp", &fast_token, "/fast");
+        let fast_elapsed = fast_started.elapsed();
+        assert_eq!(fast.status, 200);
+        assert_eq!(fast.json().unwrap()["isMainThread"], true);
+        assert!(
+            fast_elapsed < Duration::from_millis(500),
+            "fast route took {fast_elapsed:?} while the isolated worker was blocked"
+        );
+        let slow = slow_thread.join().unwrap();
+        assert_eq!(slow.status, 200);
+        let slow_body = slow.json().unwrap();
+        assert_eq!(slow_body["ok"], true);
+        assert_eq!(slow_body["isMainThread"], false);
+        let health = host.health();
+        assert_eq!(health["isolation"]["enabled"], true);
+        let workers = health["isolation"]["workers"].as_array().unwrap();
+        assert!(workers.iter().any(|id| id == "slowapp"), "{health}");
+        assert!(health["isolation"]["spawns"].as_u64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn isolated_worker_crash_falls_back_to_in_process() {
+        let host = IsolatedHost::start("worker-fallback");
+        host.write_app_isolated(
+            "crashapp",
+            r#"
+import { isMainThread } from "node:worker_threads";
+if (!isMainThread) process.exit(1);
+export const routes = {
+  "GET /ping": () => ({ ok: true, isMainThread }),
+};
+"#,
+        );
+        let token = host.session("crashapp");
+        let response = host.api("crashapp", &token, "/ping");
+        assert_eq!(response.status, 200);
+        let body = response.json().unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["isMainThread"], true);
+        let health = host.health();
+        let isolation = &health["isolation"];
+        assert!(isolation["fallbacks"].as_u64().unwrap() >= 1, "{health}");
+        assert!(isolation["crashes"].as_u64().unwrap() >= 1, "{health}");
+        let workers = isolation["workers"].as_array().unwrap();
+        assert!(!workers.iter().any(|id| id == "crashapp"), "{health}");
+        let second = host.api("crashapp", &token, "/ping");
+        assert_eq!(second.status, 200);
+    }
+
+    #[test]
     fn versions_compare_like_versions() {
         assert_eq!(parse_version("v26.3.0"), Some((26, 3, 0)));
         assert_eq!(parse_version("22.6.0"), Some((22, 6, 0)));
@@ -1301,6 +1780,20 @@ mod tests {
                 "id": id,
                 "title": id,
                 "backend": "server.ts",
+            }))
+            .unwrap();
+            std::fs::write(dir.join("app.json"), manifest).unwrap();
+            std::fs::write(dir.join("server.ts"), backend).unwrap();
+        }
+
+        fn write_app_isolated(&self, id: &str, backend: &str) {
+            let dir = self.root.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let manifest = serde_json::to_vec(&json!({
+                "id": id,
+                "title": id,
+                "backend": "server.ts",
+                "isolate": true,
             }))
             .unwrap();
             std::fs::write(dir.join("app.json"), manifest).unwrap();
@@ -1732,6 +2225,22 @@ export const routes = {
         assert_eq!(
             idle["unloaded"], 0,
             "remote bundle refreshed activity: {idle}"
+        );
+        // Remote resource manifest and asset requests refresh activity too.
+        let manifest = host
+            .get("/a/touchapp/__future_remote_manifest")
+            .json()
+            .expect("remote manifest");
+        let first_url = manifest["resources"][0]["url"]
+            .as_str()
+            .expect("resource url")
+            .to_string();
+        assert_eq!(host.get(&first_url).status, 200);
+        std::thread::sleep(Duration::from_millis(90));
+        let idle = host.idle();
+        assert_eq!(
+            idle["unloaded"], 0,
+            "remote resource sync refreshed activity: {idle}"
         );
         // Stop touching the app: it is reclaimed once the threshold passes.
         host.wait_for_idle_unloaded(1);

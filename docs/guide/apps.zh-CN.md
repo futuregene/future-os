@@ -49,6 +49,14 @@ http://127.0.0.1:<临时端口>/__apps/*         应用监督器控制面
 - `entry` 与 `backend` 是应用目录内的相对路径；`..` 与绝对路径会被拒绝，文件必须
   存在。
 - 纯页面应用省略 `backend`（`nebula` 就是这样一个）。
+- `actions` 可选，声明 Agent 或 CLI 可按 id 调用的动作（`future app actions <id>` /
+  `future app action <id> <action>`）。每个动作的 `id` 在应用内唯一（1–48 位小写字母、
+  数字和短横线），`method` 默认 `GET`，只能是 `GET`、`POST`、`PUT`、`PATCH` 或
+  `DELETE`，`path` 必须是以 `/api/` 开头的应用内后端路径（不能含 `..` 段、`//`、`#`
+  或空白）。`title`（≤80）与 `description`（≤240）可选。声明动作必须有 `backend`；
+  任何非法或重复声明都会让清单校验失败，`future app check` 会报出来。
+- `isolate`（可选，默认 `false`）让该应用的 `server.ts` 跑在独立 worker 线程里而
+  不是共享的宿主事件循环——见下方「Worker 隔离」。
 - `icon` 取自固定名单（`host/src/apps/` 下的 `appIcons.ts`），未知名字回退到
   通用图标。一个拼错的图标不能把列表弄坏。
 - 根目录的 `AGENTS.md` 告诉 Agent 每个应用有自己的子目录，修改请求会指明应用 id，
@@ -148,14 +156,14 @@ export function health() {
 限制：请求体 32 MiB、只用标准库、一个进程。
 
 **卸载。** 控制面 `POST /__apps/unload {app}` 会丢掉一个应用的已导入模块、路由
-缓存、清单缓存与会话，而不停掉整个服务——删除应用就用它，所以其他已打开应用的页面
+缓存、清单缓存、远程包/资源缓存与会话，而不停掉整个服务——删除应用就用它，所以其他已打开应用的页面
 继续可用。应用 API 返回 401 时，注入的运行时会向应用发 `future-app:unauthorized`，
 应用重新换取 session 再把新 token 通过 `future-app:token` 交给同一个页面。
 
 **空闲回收。** 已加载的后端在超过 `FUTURE_APP_IDLE_UNLOAD_MS`（默认 15 分钟，`0`
-表示关闭）没有 API、页面或远程 bundle 请求后会被自动回收：调用 `dispose()`、关闭
-通过 `openDb` 打开的数据库、清掉模块/清单/路由/HTML/远程包缓存，但会话保持有效——
-下一次请求会透明地重新导入 `server.ts`。有在途请求或模块/路由/远程包请求的应用不会
+表示关闭）没有 API、页面或远程 bundle/资源清单/资源请求后会被自动回收（隔离应用的 worker
+也一样）：调用 `dispose()`、关闭通过 `openDb` 打开的数据库、清掉模块/清单/路由/HTML/远程包/
+远程资源缓存，但会话保持有效——下一次请求会透明地重新导入 `server.ts`。有在途请求或模块/路由/远程包/远程资源请求的应用不会
 被回收。`GET /__apps/health` 在原有字段之外新增
 `idle: { thresholdMs, unloaded, dbsClosed, loadedApps }`；回收定时器已 unref 并在
 关闭时清理，不会阻止进程退出。
@@ -179,7 +187,8 @@ hit|stale|miss|refresh`，请求头 `x-app-refresh: 1` 强制刷新。`token-usa
 `server.ts`，与第一次请求共享同一次导入，导入期做的预热与浏览器加载页面重叠。每次
 API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview 346ms (miss)`，
 之后 `0ms (hit)`），在 `future app logs` 里能看到；`future app check` 会打印入口
-与首次后端的耗时（毫秒）。四个默认应用就是范例：`system-monitor` 从 `ioreg` 读 GPU
+与首次后端的耗时（毫秒），`future app bench <id>` 则在不打扰运行中服务的前提下，为
+列表、打开和每个 GET 路由记录可重复的冷/热基线。四个默认应用就是范例：`system-monitor` 从 `ioreg` 读 GPU
 动态数据（约 20 ms），慢的 `system_profiler` 放后台刷新；`token-usage` 在导入时做一次
 30 天 SQLite 扫描（单飞，第一次 `/overview` 共用）并从它派生各时间范围，路由层和
 `localStorage` 各缓存一层。
@@ -218,6 +227,9 @@ future app check [<id>…] [--json]       清单 → 入口 HTTP → 后端导�
 future app open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
 future app api <id> [<path>] [--method M] [--data JSON] [--raw]
                                            读取应用后端的数据（空路径 = 路由列表）
+future app actions <id> [--json]        列出 app.json 中声明的动作
+future app action <id> <action> [--json-body JSON] [--raw]
+                                           通过应用本地路由调用一个已声明的动作
 future app pin|unpin <id>               置顶/取消置顶
 future app rm <id> --yes                删除：应用目录、data/ 与相关定时任务；保留共享工作区
 future app serve [--port N]             前台运行运行时
@@ -227,11 +239,41 @@ future app history <id> [--lines N] [--json]
                                           某个应用子目录的提交历史（默认 20 条）
 future app rollback <id> <commit> [--yes]
                                           把应用恢复到较早提交并记成一次新的前向提交
+future app bench <id> [--iterations N] [--json] [--timeout MS]
+                                          应用列表、打开与 API 的冷/热耗时基线
 future app skill [--print]              安装 future-app 技能
 ```
 
 `check` 是验收步骤：技能跑的就是它，CI 也可以拿它跑一个示例应用。它在第一个失败的
 步骤上以非零退出，并说明是哪一步。
+
+## 应用动作
+
+应用可以在 `app.json` 里声明具名动作，让 Agent 或其他对话不必知道路由就能调用某个
+后端操作。一个动作就是该应用后端上的一个请求方法与 `/api/...` 路径，通过同一个回环
+服务和为该应用新签发的会话调用，不改变应用的鉴权边界和路径范围。
+
+```text
+future app actions system-monitor --json
+future app action system-monitor refresh
+future app action system-monitor refresh --json-body '{"force":true}'
+```
+
+调用超时为 15 秒（面向单条路由，不是后台任务）；非 2xx 响应、超时或网络错误都会以
+非零退出，并报告动作名与状态，有响应体时一并输出。JSON 响应会格式化打印，`--raw`
+原样输出响应体。
+
+`bench <id>` 测量桌面实际要付的真实耗时：应用列表快照（`list`）、打开应用——换
+session 加读取入口页（`open`）——以及后端的 `__health` 和它声明的每个 `GET` 路由
+（`api`）。冷值会先卸载应用，让模块导入、HTML/路由缓存和 session 都清掉；热值把同一
+请求重复 `--iterations N` 次（默认 5，最大 100），报告最小/中位/最大和每个样本。请求
+发往独立、临时端口的应用宿主进程，所以正在运行的桌面服务、它的端口和已打开应用的
+session 不受影响；每个请求有 `--timeout MS` 预算（默认 10000）。非 GET 路由列在
+`skippedRoutes` 里而不调用，测量不会改应用数据。`--json` 输出稳定报告
+`{id, iterations, timeoutMs, isolated, runtime, list, open, api, ok}`，耗时字段是
+`coldMs`、`hotMedianMs`、`hotMinMs`、`hotMaxMs` 与 `samplesMs`；失败或超时的路由带
+`ok: false`、`status` 和 `error`。未知应用、非法参数、缺少运行时或 health 失败会
+非零退出；路由失败仍打印报告并以 1 退出。
 
 ## 桌面
 
@@ -330,7 +372,31 @@ future app skill [--print]              安装 future-app 技能
 - `list_apps` 返回宿主机的应用目录（`apps::list()`）。
 - `open_app` 返回单个应用的自包含 HTML 包：本地 CSS、JS 与资源都内联进去，并装上一小段
   远程桥，接管页面的 `fetch`/`XMLHttpRequest` 并暴露应用接口；桥里也带上元素标注选择器，
-  触摸屏上同样可以点选元素写修改意见。
+  触摸屏上同样可以点选元素写修改意见。这个完整 HTML 路由（`/a/<id>/__future_remote`）
+  继续兼容旧客户端。
+- 远程增量资源同步在不改动完整包的前提下提供：
+  - `GET /a/<id>/__future_remote_manifest?token=…&theme=…&have=<hash,...>` 返回
+    `{ appId, title, theme, revision, entry, resources, missing, unchanged }`。每个资源为
+    `{ path, hash, size, mime, url }`：`hash` 是资源内容的 SHA-256 十六进制，`path` 是相对
+    应用的逻辑路径（共享文件为 `_shared/...`），`url` 为
+    `/a/<id>/__future_remote_asset/<hash>`。`have` 列出客户端已缓存的哈希，响应里只有不在
+    `have` 中的哈希出现在 `missing`（无效或未知项会被忽略）。响应带
+    `ETag: W/"<revision>"`，应用未变化时带 `If-None-Match` 的请求得到 `304` 和空响应体。
+  - `GET /a/<id>/__future_remote_asset/<sha256>` 返回单个资源的原始字节，带
+    `ETag: "<hash>"` 与 `Cache-Control: public, max-age=31536000, immutable`，
+    `If-None-Match` 返回 `304`。只接受 64 位小写十六进制哈希，并通过应用的内容寻址资源表
+    查找，因此 `../app.json`、`server.ts`、`data/`、点文件都无法被寻址，未知哈希返回 `404`。
+  - 资源清单覆盖与完整包相同的被引用静态文件：入口 HTML、链接的样式与脚本、图片、CSS
+    `url()` 资源以及 `_shared/...` 文件；未被引用的文件不会列出。资源缓存条目按内容指纹
+    （mtime/size + 清单）失效：单个文件变化、后端重载、应用卸载或空闲回收都会清除它，在途
+    清单构建像完整包构建一样受保护。容量上限由
+    `FUTURE_APP_REMOTE_RESOURCE_CACHE_ENTRIES`（默认 16）与
+    `FUTURE_APP_REMOTE_RESOURCE_CACHE_BYTES`（默认 16 MiB）控制，
+    `GET /__apps/remote-resource-cache` 报告
+    `{ entries, bytes, maxEntries, maxBytes, hits, misses, builds, evictions }`。
+    单个资源变化只会改变它的 `hash` 与 revision，客户端复用未变化缓存、只下载变化的哈希。
+  - 宿主机辅助函数 `apps::remote_manifest(id, theme, have)` 与
+    `apps::remote_resource(id, hash)` 封装这两条路由并校验 id 与哈希。
 - `renew_app_token` 只重新签发应用 session token，不重建整个 HTML 包；客户端收到 401 时
   可原地换 token（旧宿主机回退到 `open_app`）。
 - `app_http` 把页面发来的一次请求代理到宿主机的回环运行时（`{method, path, headers?, body}`，

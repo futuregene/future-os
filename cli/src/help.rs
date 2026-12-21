@@ -1344,6 +1344,8 @@ Commands:
   check [<id>...]      Validate manifest, static entry, backend import and API
   open <id>            Print a ready-to-open URL for an app (starts the service)
   api <id> [<path>]    Read the data an app's backend serves (its /api routes)
+  actions <id>         List the actions an app declares in app.json
+  action <id> <action> Invoke a declared app action through its local route
   pin <id>             Pin an app to the top of the desktop list
   unpin <id>           Unpin an app
   rm <id> --yes        Delete an app: directory + data, workspace, conversations, tasks
@@ -1352,6 +1354,7 @@ Commands:
   logs                 Tail the app service log
   history <id>         Commits touching an app's subdirectory in the shared repo
   rollback <id> <commit> Restore an app to an earlier commit as a new forward commit
+  bench <id>           Measure list, open and API latency cold vs hot (isolated service)
   skill                Install the future-app agent skill (or --print it)
 
 An app is a directory under ~/.future/apps/<id>/ holding app.json,
@@ -1432,6 +1435,36 @@ are plain files under ~/.future/apps/<id>/data/ that you can read directly.
 Inspect the data read-only: do not edit the app's files unless the user asked
 you to change the app."#;
 
+pub const APP_ACTIONS_HELP: &str = r#"future app actions — list an app's declared actions
+
+Usage:
+  future app actions <id> [--json]
+
+Reads the optional "actions" array from ~/.future/apps/<id>/app.json. Each
+action has a unique id (1–48 lowercase letters, digits and dashes), an optional
+title and description, a method (GET, POST, PUT, PATCH or DELETE; default GET)
+and an app-local path under /api/ (e.g. "/api/refresh?force=1"). Invalid or
+duplicate declarations fail the manifest, so `future app check` reports them
+too. --json prints the declaration array as JSON."#;
+
+pub const APP_ACTION_HELP: &str = r#"future app action — invoke a declared app action
+
+Usage:
+  future app action <id> <action> [--json-body <json>] [--raw]
+
+Runs the action's declared method and /api path through the app's local route
+(same as `future app api`, with its own short-lived session and a 15 s
+timeout). --json-body sends a JSON request body (the body must be valid JSON);
+with no body the request has no body. A JSON response is pretty-printed;
+--raw prints the body exactly as returned. A non-2xx response, a timeout or a
+network error exits non-zero and names the action and HTTP status, so a failed
+call is distinguishable from a successful one.
+
+Example:
+  future app actions demo
+  future app action demo status
+  future app action demo refresh --json-body '{"force":true}'"#;
+
 pub const APP_SERVE_HELP: &str = r#"future app serve — run the app service in the foreground
 
 Usage:
@@ -1487,6 +1520,33 @@ that would change (added, modified, deleted). The app must have no uncommitted
 changes, and the target commit must contain the app directory; any validation
 failure leaves the working tree untouched. --yes applies the rollback and
 prints the new commit."#;
+
+pub const APP_BENCH_HELP: &str = r#"future app bench — measure an app's latency baseline
+
+Usage:
+  future app bench <id> [--iterations N] [--json] [--timeout MS]
+
+Measures real cold/hot latency for the paths the desktop pays: the app list
+snapshot (list), opening the app — session mint plus entry request (open) —
+and the backend's health endpoint plus every GET route it advertises (api).
+Cold values unload the app first (module import, HTML/route caches and session
+are dropped); hot values repeat the request --iterations times (default 5, max
+100) and report min/median/max with every sample.
+
+Requests run against a private app-host process on its own ephemeral port, so
+a running desktop service, its port and open app sessions are never disturbed.
+Each request has a --timeout budget in milliseconds (default 10000, max
+120000). Non-GET routes are listed under skippedRoutes instead of being called,
+so measuring never mutates app data.
+
+--json prints a stable report: {id, iterations, timeoutMs, isolated, runtime,
+list, open, api, ok}. Timing fields are coldMs, hotMedianMs, hotMinMs,
+hotMaxMs and samplesMs; a failed or timed-out route carries ok: false, status
+and error. Unknown apps, invalid options, a missing runtime or a failing health
+check exit non-zero; a failing route still prints the report and exits 1.
+
+Use it as a baseline: compare cold vs hot and route medians before and after a
+change instead of guessing from one manual request."#;
 
 pub const APP_SKILL_HELP: &str = r#"future app skill — install the future-app agent skill
 

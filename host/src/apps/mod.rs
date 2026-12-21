@@ -4,6 +4,8 @@
 //! this module is discovery, scaffolding and the supervisor. The HTTP runtime and
 //! its contract are documented in `runtime/main.ts` and `docs/guide/apps.md`.
 
+pub mod actions;
+pub mod bench;
 pub mod conversation;
 pub mod defaults;
 pub mod git;
@@ -18,13 +20,14 @@ pub mod workspace;
 
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::store;
 use serde_json::Value;
 
+pub use actions::ActionCall;
 pub use git::{AppCommit, RollbackChange, RollbackReport, DEFAULT_HISTORY_LIMIT};
-pub use manifest::{valid_id, AppManifest, AppStatus, AppSummary};
+pub use manifest::{valid_action_id, valid_id, AppAction, AppManifest, AppStatus, AppSummary};
 pub use remove::{remove, RemoveReport};
 
 #[derive(Clone, Debug, Serialize)]
@@ -559,6 +562,125 @@ pub fn remote_token(id: &str) -> Result<String, String> {
     Ok(token)
 }
 
+fn valid_remote_resource_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// One static resource of a remote app, addressed by its content hash.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAppResource {
+    /// App-relative logical path (`_shared/...` for shared assets).
+    pub path: String,
+    /// SHA-256 hex of the resource bytes.
+    pub hash: String,
+    pub size: u64,
+    pub mime: String,
+    /// Loopback runtime path serving these bytes.
+    pub url: String,
+}
+
+/// The content-addressed resource inventory of one remote app. A client sends
+/// the hashes it already cached as `have` and fetches only `missing` through
+/// the hash-addressed asset route; the full HTML bundle stays available for
+/// older clients.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAppManifest {
+    pub app_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub theme: String,
+    pub revision: String,
+    pub entry: String,
+    pub resources: Vec<RemoteAppResource>,
+    #[serde(default)]
+    pub missing: Vec<String>,
+    #[serde(default)]
+    pub unchanged: u32,
+}
+
+/// Fetch one app's remote resource manifest. `have` lists content hashes the
+/// client already cached; only valid hashes are forwarded.
+pub fn remote_manifest(
+    id: &str,
+    theme: Option<&str>,
+    have: &[String],
+) -> Result<RemoteAppManifest, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid app id {id:?}"));
+    }
+    let root = manifest::root();
+    manifest::load(&root, id).map_err(|error| format!("{id}: {error}"))?;
+    let base = server::ensure_started(true)?.url;
+    let theme = match theme {
+        Some("dark") => "dark",
+        Some("light") => "light",
+        _ => "",
+    };
+    let mut url = format!("{base}/a/{id}/__future_remote_manifest?theme={theme}");
+    let valid_have: Vec<&str> = have
+        .iter()
+        .map(String::as_str)
+        .filter(|hash| valid_remote_resource_hash(hash))
+        .collect();
+    if !valid_have.is_empty() {
+        url.push_str("&have=");
+        url.push_str(&valid_have.join(","));
+    }
+    let response = server::request("GET", &url, &[], None)?;
+    if !(200..300).contains(&response.status) {
+        let detail = response.json().ok().and_then(|value| {
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        return Err(format!(
+            "app manifest for {id} returned {}{}",
+            response.status,
+            detail
+                .map(|message| format!(": {message}"))
+                .unwrap_or_default()
+        ));
+    }
+    let parsed: RemoteAppManifest = serde_json::from_value(response.json()?)
+        .map_err(|error| format!("app manifest for {id}: {error}"))?;
+    let touch_root = root;
+    let touch_id = id.to_string();
+    let _ = std::thread::Builder::new()
+        .name("apps-touch".to_string())
+        .spawn(move || {
+            let _ = state::touch(&touch_root, &touch_id);
+        });
+    Ok(parsed)
+}
+
+/// Fetch one content-addressed static resource of a remote app.
+pub fn remote_resource(id: &str, hash: &str) -> Result<Vec<u8>, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid app id {id:?}"));
+    }
+    if !valid_remote_resource_hash(hash) {
+        return Err(format!("invalid resource hash {hash:?}"));
+    }
+    let root = manifest::root();
+    manifest::load(&root, id).map_err(|error| format!("{id}: {error}"))?;
+    let base = server::ensure_started(true)?.url;
+    let url = format!("{base}/a/{id}/__future_remote_asset/{hash}");
+    let response = server::request("GET", &url, &[], None)?;
+    if !(200..300).contains(&response.status) {
+        return Err(format!(
+            "app resource {hash} for {id} returned {}",
+            response.status
+        ));
+    }
+    Ok(response.body)
+}
+
 /// One proxied app reply: status, headers and raw body.
 pub type RemoteHttpReply = (u16, Vec<(String, String)>, Vec<u8>);
 
@@ -637,6 +759,26 @@ mod tests {
         assert_eq!(api_method("DELETE").unwrap(), "DELETE");
         assert!(api_method("TRACE").is_err());
         assert!(api_method("GET /x").is_err());
+    }
+
+    #[test]
+    fn remote_resource_hashes_are_validated() {
+        assert!(valid_remote_resource_hash(&"a".repeat(64)));
+        assert!(valid_remote_resource_hash(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ));
+        assert!(!valid_remote_resource_hash(&"A".repeat(64)));
+        assert!(!valid_remote_resource_hash("../"));
+        assert!(!valid_remote_resource_hash(&"a".repeat(63)));
+        assert!(remote_resource("../x", &"a".repeat(64))
+            .unwrap_err()
+            .contains("invalid app id"));
+        assert!(remote_resource("ab", "../../etc/passwd")
+            .unwrap_err()
+            .contains("invalid resource hash"));
+        assert!(remote_manifest("../x", None, &[])
+            .unwrap_err()
+            .contains("invalid app id"));
     }
 
     #[test]

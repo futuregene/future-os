@@ -47,7 +47,16 @@ The two per-app files that matter:
   "entry": "index.html",
   "backend": "server.ts",
   "createdAt": "2026-12-14T10:00:00Z",
-  "version": 1
+  "version": 1,
+  "actions": [
+    {
+      "id": "refresh",
+      "title": "Refresh",
+      "description": "Re-read the latest data",
+      "method": "POST",
+      "path": "/api/refresh"
+    }
+  ]
 }
 ```
 
@@ -56,6 +65,17 @@ The two per-app files that matter:
 - `entry` and `backend` are relative paths inside the app; `..` and absolute
   paths are refused, and the file must exist.
 - `backend` is omitted for a page-only app (`nebula` is one).
+- `actions` is optional and lists the actions the agent or CLI can invoke by
+  id (`future app actions <id>` / `future app action <id> <action>`). Each
+  action's `id` is unique per app (1–48 lowercase letters, digits and dashes),
+  `method` defaults to `GET` and must be `GET`, `POST`, `PUT`, `PATCH` or
+  `DELETE`, and `path` must be an app-local backend path starting with `/api/`
+  (no `..` segments, `//`, `#` or whitespace). `title` (≤80) and `description`
+  (≤240) are optional. Actions require a `backend`; any invalid or duplicate
+  declaration fails manifest validation, so `future app check` reports it.
+- `isolate` (optional, default `false`) runs this app's `server.ts` in its own
+  worker thread instead of the shared host event loop — see "Worker isolation"
+  under the service below.
 - `icon` is a name from a fixed list (`host/src/apps/` → `appIcons.ts`);
   unknown names fall back to the generic glyph. An unknown icon must never break
   the list.
@@ -174,19 +194,20 @@ when the app is unloaded (deleted), or when an idle backend is reclaimed.
 Limits: 32 MiB request body, standard library only, one process.
 
 **Unloading.** `POST /__apps/unload {app}` (control plane) drops one
-app's imported module, route caches, manifest caches and sessions without
+app's imported module, route caches, manifest caches, remote bundle/resource
+caches and sessions without
 stopping the service — deleting an app uses it so the pages of other open
 apps keep working. A `401` from an app API makes the injected runtime post
 `future-app:unauthorized` to the app, which mints a fresh session and sends
 `future-app:token` back to the page.
 
 **Idle reclamation.** A loaded backend whose app has seen no API, page or
-remote-bundle request for `FUTURE_APP_IDLE_UNLOAD_MS` (default 15 minutes; `0`
-disables) is reclaimed automatically: `dispose()` runs, databases opened
-through `openDb` are closed, and the module, manifest and route/HTML/remote
-bundle caches are dropped — sessions stay valid, so the next request
-transparently re-imports `server.ts`. An app with an in-flight request or
-module/route/remote-bundle flight is never reclaimed. `GET /__apps/health`
+remote-bundle/manifest/asset request for `FUTURE_APP_IDLE_UNLOAD_MS` (default 15 minutes; `0`
+disables) is reclaimed automatically — including an isolated app's worker:
+`dispose()` runs, databases opened through `openDb` are closed, and the module,
+manifest and route/HTML/remote bundle/remote resource caches are dropped — sessions
+stay valid, so the next request transparently re-imports `server.ts`. An app with an in-flight request or
+module/route/remote-bundle/remote-resource flight is never reclaimed. `GET /__apps/health`
 reports `idle: { thresholdMs, unloaded, dbsClosed, loadedApps }` alongside the
 existing fields; the sweeper timer is unref'd and cleared on shutdown, so it
 never keeps the host alive.
@@ -210,7 +231,9 @@ requested) — one import shared with the first request — so import-time warm-
 overlaps the browser loading the page. Every API request is logged with its
 latency and cache state (`[app:<id>] GET /overview 346ms (miss)` then `0ms
 (hit)`), visible in `future app logs`; `future app check` prints the entry
-and first-backend latency in ms. The starters show the pattern: `system-monitor`
+and first-backend latency in ms, and `future app bench <id>` records a repeatable
+cold/hot baseline for the list, open and every GET route without touching the
+running service. The starters show the pattern: `system-monitor`
 answers in ~20 ms by reading GPU details from `ioreg` and letting the slow
 `system_profiler` refresh in the background; `token-usage` runs one 30-day
 SQLite scan at import (single-flight, shared with the first `/overview`) and
@@ -267,6 +290,9 @@ future app check [<id>…] [--json]        manifest → entry HTTP → backend i
 future app open <id> [--theme dark]      start/reuse the service, print a tokenised URL
 future app api <id> [<path>] [--method M] [--data JSON] [--raw]
                                            read an app backend's data (empty path = routes)
+future app actions <id> [--json]         list the actions declared in app.json
+future app action <id> <action> [--json-body JSON] [--raw]
+                                           invoke a declared action through its local route
 future app pin|unpin <id>                top of the desktop list
 future app rm <id> --yes                 remove the directory + data/ and app tasks; keep the shared workspace
 future app serve [--port N]              the runtime in the foreground
@@ -276,12 +302,49 @@ future app history <id> [--lines N] [--json]
                                            commits touching the app's subdirectory (default 20)
 future app rollback <id> <commit> [--yes]
                                            restore the app to an earlier commit as a new commit
+future app bench <id> [--iterations N] [--json] [--timeout MS]
+                                           cold/hot list, open and API latency baseline
 future app skill [--print]               install the future-app agent skill
 ```
 
 `check` is the acceptance step: it is what the skill runs, and what CI could run
 against an example app. It exits non-zero on the first failing step and names
 it.
+
+## App actions
+
+An app may declare named actions in `app.json` so the agent or another
+conversation can call a specific backend operation without knowing its route.
+An action is one method + `/api/...` path on that app's backend, invoked
+through the same loopback service and a freshly minted per-app session — the
+app's auth boundary and path scope are unchanged.
+
+```text
+future app actions system-monitor --json
+future app action system-monitor refresh
+future app action system-monitor refresh --json-body '{"force":true}'
+```
+
+The call has a 15 s timeout (one route, not a background job); a non-2xx
+response, timeout or network error exits non-zero and reports the action and
+status, with the response body when there is one. JSON responses are
+pretty-printed; `--raw` prints the body verbatim.
+
+`bench <id>` measures the real cost of the paths the desktop pays: the app list
+snapshot (`list`), opening the app — session mint plus entry request (`open`) —
+and the backend's `__health` plus every `GET` route it advertises (`api`). Cold
+values unload the app first, so module import, HTML/route caches and sessions
+are gone; hot values repeat the request `--iterations N` times (default 5, max
+100) and report min/median/max with every sample. Requests run against a private
+app-host process on its own ephemeral port, so a running desktop service, its
+port and open app sessions are not disturbed; each request has a `--timeout MS`
+budget (default 10000). Non-GET routes are listed in `skippedRoutes` instead of
+being called, so measuring never mutates app data. `--json` prints the stable
+report `{id, iterations, timeoutMs, isolated, runtime, list, open, api, ok}`
+with timing fields `coldMs`, `hotMedianMs`, `hotMinMs`, `hotMaxMs` and
+`samplesMs`; a failed or timed-out route carries `ok: false`, `status` and
+`error`. Unknown apps, invalid options, a missing runtime or a failing health
+check exit non-zero; a failing route still prints the report and exits 1.
 
 ## Desktop
 
@@ -434,7 +497,40 @@ Apps can be used from a remote client of a paired desktop (capability
   and assets are inlined, and a small remote bridge overrides the page's
   `fetch`/`XMLHttpRequest` and announces the app surface. The bridge also
   carries the element-annotation picker, so an in-app modification works from
-  a touch screen.
+  a touch screen. This full-HTML route (`/a/<id>/__future_remote`) stays
+  compatible for older clients.
+- Incremental remote resource sync is available without changing that bundle:
+  - `GET /a/<id>/__future_remote_manifest?token=…&theme=…&have=<hash,...>`
+    returns `{ appId, title, theme, revision, entry, resources, missing,
+    unchanged }`. Each resource is `{ path, hash, size, mime, url }`, where
+    `hash` is the resource's SHA-256 hex, `path` is its app-relative logical
+    path (`_shared/...` for shared files), and `url` is
+    `/a/<id>/__future_remote_asset/<hash>`. `have` lists hashes the client
+    already cached; only hashes outside it appear in `missing` (invalid or
+    unknown entries are ignored). The response carries
+    `ETag: W/"<revision>"`, so an unchanged app answers `If-None-Match` with
+    `304` and an empty body.
+  - `GET /a/<id>/__future_remote_asset/<sha256>` serves one resource's exact
+    bytes with `ETag: "<hash>"` and `Cache-Control: public, max-age=31536000,
+    immutable`; `If-None-Match` returns `304`. Only 64 lowercase hex characters
+    are accepted, and lookups use the app's content-addressed resource map —
+    paths such as `../app.json`, `server.ts`, `data/` or dotfiles can never be
+    addressed, and an unknown hash is `404`.
+  - The manifest covers the same referenced static files as the bundle: entry
+    HTML, linked stylesheets and scripts, images, CSS `url()` assets and
+    `_shared/...` files; unreferenced files are excluded. Resource cache entries
+    are content-fingerprinted (mtime/size + manifest) and invalidated when one
+    file changes, on backend reload, app unload or idle reclamation; in-flight
+    manifest builds are protected like bundle flights. Cache limits are
+    `FUTURE_APP_REMOTE_RESOURCE_CACHE_ENTRIES` (default 16) and
+    `FUTURE_APP_REMOTE_RESOURCE_CACHE_BYTES` (default 16 MiB), and
+    `GET /__apps/remote-resource-cache` reports
+    `{ entries, bytes, maxEntries, maxBytes, hits, misses, builds, evictions }`.
+    Changing one resource changes only its `hash` and revision, so a client
+    reuses unchanged cached resources and downloads only the changed hash.
+  - Host helpers `apps::remote_manifest(id, theme, have)` and
+    `apps::remote_resource(id, hash)` wrap these two routes and validate ids
+    and hashes.
 - `renew_app_token` mints a fresh app session token without rebuilding the
   HTML bundle; a client that receives a 401 swaps the token in place (older
   hosts fall back to `open_app`).
