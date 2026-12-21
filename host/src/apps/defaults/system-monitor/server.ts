@@ -938,18 +938,23 @@ async function snapshot() {
   };
 }
 
+function summarize(data: Awaited<ReturnType<typeof snapshot>>) {
+  return {
+    at: data.at,
+    cpu: data.cpu.usage,
+    memory: data.memory.usage,
+    gpu: data.gpu[0]?.utilization ?? null,
+    disk: data.disks[0]?.usage ?? null,
+  };
+}
+
 export const routes = {
   "GET /snapshot": (_request: Request) => snapshot(),
-  "GET /summary": async (_request: Request) => {
-    const data = await snapshot();
-    return {
-      at: data.at,
-      cpu: data.cpu.usage,
-      memory: data.memory.usage,
-      gpu: data.gpu[0]?.utilization ?? null,
-      disk: data.disks[0]?.usage ?? null,
-    };
-  },
+  "GET /summary": async (_request: Request) => summarize(await snapshot()),
+  "POST /refresh": async (_request: Request) => ({
+    refreshed: true,
+    ...summarize(await snapshot()),
+  }),
 };
 
 export function health() {

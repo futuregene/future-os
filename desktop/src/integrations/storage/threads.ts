@@ -341,6 +341,11 @@ export interface SessionHistoryPage {
   entries: Record<string, unknown>[];
   hasMore: boolean;
   nextOffset: number;
+  /** The page was folded: each reply carries prompts, answers and process counts only. */
+  folded?: boolean;
+  /** Exclusive display-row boundary of a folded page. */
+  endOffset?: number;
+  total?: number;
   /**
    * The page does not start where its oldest turn starts: the turn is too large
    * to send whole, so the page opens mid-turn. The projection drops such a
@@ -365,6 +370,7 @@ export async function getSessionEntriesPage(
     threadId,
     before,
     limit,
+    folded: true,
     ...(historySource ? { historySource } : {}),
   }, isCurrent, before === null ? TAIL_WAIT_MS : undefined);
 }

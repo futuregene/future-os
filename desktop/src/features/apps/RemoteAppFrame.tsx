@@ -1,4 +1,5 @@
 import type { RemoteAppBundle } from "../remote-peer/remotePeerClient";
+import type { AppHistoryAdapter } from "./AppHistoryDialog";
 import type { AppSummary } from "./appsClient";
 import { Loader2, Maximize2, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -8,6 +9,9 @@ import { cn } from "../../lib/cn";
 import { useResolvedTheme } from "../../lib/theme";
 import { useCommand } from "../keyboard/commands";
 import { openRemoteApp, renewRemoteAppToken, requestRemoteAppHttp } from "../remote-peer/remotePeerClient";
+import { AppHistoryButton, AppHistoryDialog, AppUndoButton } from "./AppHistoryDialog";
+import { LiteAppFrame } from "./LiteAppFrame";
+import { fetchRemoteLiteSources } from "./remoteLiteData";
 
 interface RemoteAppFrameProps {
   /** The paired host that owns this app. */
@@ -17,6 +21,11 @@ interface RemoteAppFrameProps {
   fullscreen: boolean;
   onFullscreenChange: (fullscreen: boolean) => void;
   onBack: () => void;
+  /**
+   * History/rollback over the remote lane. Absent until the host advertises
+   * the operations: the toolbar then keeps its current layout.
+   */
+  historyAdapter?: AppHistoryAdapter;
 }
 
 /**
@@ -28,13 +37,35 @@ interface RemoteAppFrameProps {
  * this component, which proxies it through `requestRemoteAppHttp` on the
  * ordinary remote command lane and posts the response back.
  */
-export function RemoteAppFrame({
+export function RemoteAppFrame(props: RemoteAppFrameProps) {
+  // A remote lite app has no page to bundle: paint it with the same native
+  // components the local desktop uses and read its routes over the host's
+  // app session lane, leaving ordinary HTML apps on the iframe/bridge path.
+  if (props.app.lite) {
+    const { desktopId, app, active, fullscreen, onFullscreenChange, onBack, historyAdapter } = props;
+    return (
+      <LiteAppFrame
+        active={active}
+        app={app}
+        fetchSources={(nextApp, theme) => fetchRemoteLiteSources(desktopId, nextApp, theme)}
+        fullscreen={fullscreen}
+        historyAdapter={historyAdapter ?? null}
+        onBack={onBack}
+        onFullscreenChange={onFullscreenChange}
+      />
+    );
+  }
+  return <RemoteHtmlAppFrame {...props} />;
+}
+
+function RemoteHtmlAppFrame({
   desktopId,
   app,
   active,
   fullscreen,
   onFullscreenChange,
   onBack,
+  historyAdapter,
 }: RemoteAppFrameProps) {
   const { t } = useTranslation("apps");
   const theme = useResolvedTheme();
@@ -42,6 +73,8 @@ export function RemoteAppFrame({
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyUndo, setHistoryUndo] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const themeRef = useRef(theme);
   themeRef.current = theme;
@@ -189,6 +222,17 @@ export function RemoteAppFrame({
   const leaveFullscreen = useCallback(() => onFullscreenChange(false), [onFullscreenChange]);
   const toggleFullscreen = useCallback(() => onFullscreenChange(!fullscreen), [fullscreen, onFullscreenChange]);
 
+  useEffect(() => {
+    setHistoryOpen(false);
+    setHistoryUndo(false);
+  }, [app.id]);
+  useEffect(() => {
+    if (!active) {
+      setHistoryOpen(false);
+      setHistoryUndo(false);
+    }
+  }, [active]);
+
   useCommand("apps.fullscreen", toggleFullscreen, active);
   useCommand("apps.back", () => {
     if (fullscreen) {
@@ -220,6 +264,24 @@ export function RemoteAppFrame({
                   ? <p className="truncate text-xs text-ink-muted">{app.description}</p>
                   : null}
               </div>
+              {historyAdapter
+                ? (
+                    <>
+                      <AppHistoryButton
+                        onClick={() => {
+                          setHistoryUndo(false);
+                          setHistoryOpen(true);
+                        }}
+                      />
+                      <AppUndoButton
+                        onClick={() => {
+                          setHistoryUndo(true);
+                          setHistoryOpen(true);
+                        }}
+                      />
+                    </>
+                  )
+                : null}
               <Button
                 aria-label={t("reload")}
                 size="xs"
@@ -288,6 +350,21 @@ export function RemoteAppFrame({
             )
           : null}
       </div>
+      {historyAdapter
+        ? (
+            <AppHistoryDialog
+              adapter={historyAdapter}
+              app={app}
+              open={active && historyOpen && !building}
+              startWithPrevious={historyUndo}
+              onClose={() => {
+                setHistoryOpen(false);
+                setHistoryUndo(false);
+              }}
+              onRolledBack={() => setNonce(value => value + 1)}
+            />
+          )
+        : null}
     </section>
   );
 }

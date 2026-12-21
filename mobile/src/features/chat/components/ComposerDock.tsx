@@ -1,5 +1,6 @@
 import { useFusionAvailability } from "../../../remote/useFusionAvailability";
 import { INPUT_MIN_HEIGHT, INPUT_MAX_HEIGHT } from "../composer/composerMetrics";
+import { mobileExecutionPresentation } from "../executionPresentation";
 import { ArrowDown, ArchiveRestore, CircleAlert, FileText, Paperclip, Pencil, X } from "lucide-react-native";
 import { Pressable, ScrollView, Text, TextInput, useWindowDimensions, View, type TextInputInstance } from "react-native";
 import { memo, useCallback, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
@@ -16,7 +17,7 @@ import { sessionMentionOptions } from "../sessionMention";
 import type { PendingSuggestion } from "../useSkillRecommendation";
 import type { SlashAction } from "../skillCompletion";
 import { useStopRequest } from "../useStopRequest";
-import { QUEUED_SEND_POLICY, type SendMessageIntent } from "../useSendMessage";
+import { QUEUED_SEND_POLICY, type SendDeliveryState, type SendMessageIntent } from "../useSendMessage";
 import { SkillDetailsDialog } from "./SkillDetailsDialog";
 import { SkillSuggestionCard } from "./SkillSuggestionCard";
 import { ComposerToolbar } from "../composer/ComposerToolbar";
@@ -77,6 +78,12 @@ function ComposerDockView({
   archived = false,
   onRestore,
   restoringArchived = false,
+  delivery,
+  onCheckDelivery,
+  loadingHistory = false,
+  timelineItems,
+  timelineError,
+  timelineSyncStatus,
 }: {
   message: string;
   setMessage: Dispatch<SetStateAction<string>>;
@@ -155,6 +162,16 @@ function ComposerDockView({
   onRestore?: () => void;
   /** The restore the reader asked for is in flight. */
   restoringArchived?: boolean;
+  /** The last send's receipt (unknown delivery waits for a status check). */
+  delivery?: SendDeliveryState;
+  /** Reconcile an unknown delivery under its existing command identity. */
+  onCheckDelivery?: () => void;
+  /** History load in flight: cached content is not yet current. */
+  loadingHistory?: boolean;
+  /** Transcript facts, passed explicitly because `RemoteControls` omits the timeline. */
+  timelineItems?: readonly TimelineItem[];
+  timelineError?: string | null;
+  timelineSyncStatus?: "idle" | "syncing" | "retrying";
   /**
    * One sentence about a row that left the queue without running.
    *
@@ -231,8 +248,6 @@ function ComposerDockView({
    * held.
    */
   const hasAnswer = choice !== null && choice.selectedIds.length > 0;
-  const canSend = !archived && !skillInstalling && !draftRestoring && !skillEvaluating && !remote.busy && remote.desktopOnline &&
-    (!!message.trim() || attachments.length > 0 || hasAnswer);
   // A run in flight rejects compaction, so the tool stays hidden rather than
   // offering an action the Agent will refuse (desktop parity).
   const compactionActionEnabled = !!onCompactContext
@@ -288,6 +303,30 @@ function ComposerDockView({
   // attached, a card's answer is still something to send (§5.4, requirement d), so
   // it is counted exactly where an attachment is.
   const hasDraft = !!message.trim() || attachments.length > 0 || hasAnswer;
+  const timelineRemote = remote as RemoteControls & {
+    timeline?: { items?: readonly TimelineItem[] };
+    timelineError?: string | null;
+    timelineSyncStatus?: "idle" | "syncing" | "retrying";
+  };
+  const execution = mobileExecutionPresentation({
+    archived,
+    busy: Boolean(remote.busy),
+    connectionLevel: remote.connectionPresentation?.level
+      ?? (remote.desktopOnline ? "connected" : "disconnected"),
+    delivery,
+    desktopOnline: Boolean(remote.desktopOnline),
+    draftRestoring,
+    hasDraft,
+    loadingHistory,
+    skillEvaluating,
+    skillInstalling,
+    stopStatus: stopRequest.status,
+    streaming: Boolean(remote.streaming),
+    timelineError: timelineError ?? timelineRemote.timelineError ?? null,
+    timelineItems: timelineItems ?? timelineRemote.timeline?.items ?? [],
+    timelineSyncStatus: timelineSyncStatus ?? timelineRemote.timelineSyncStatus ?? "idle",
+  });
+  const canSend = execution.canSend;
   /**
    * Hand the draft to the session, and end the run it waited behind.
    *
@@ -398,6 +437,45 @@ function ComposerDockView({
           )}
         </View>
       )}
+      {execution.showStatus && (
+        <View style={styles.executionStatus} testID="composer-execution-status">
+          <Text
+            accessibilityLiveRegion="polite"
+            style={styles.executionStatusText}
+            testID={execution.showOfflineCache ? "composer-offline-cache" : undefined}
+          >
+            {t(execution.statusTitleKey, { count: execution.failedItemCount })}
+          </Text>
+          {execution.statusDetailKey ? (
+            <Text style={styles.executionDetail}>{t(execution.statusDetailKey)}</Text>
+          ) : null}
+          {!execution.canSend && execution.sendDisabledReasonKey ? (
+            <Text style={styles.executionDetail} testID="composer-disabled-reason">
+              {t(execution.sendDisabledReasonKey)}
+            </Text>
+          ) : null}
+          {execution.partial ? (
+            <Text style={styles.executionDetail} testID="composer-partial-summary">
+              {t("chat.executionPartial", { count: execution.failedItemCount })}
+            </Text>
+          ) : null}
+        </View>
+      )}
+      {delivery?.status === "unknown" && (
+        <View style={styles.deliveryUnknown} testID="composer-delivery-unknown">
+          <Text style={styles.deliveryUnknownText}>{t("chat.executionDeliveryUnknown")}</Text>
+          {onCheckDelivery ? (
+            <Pressable
+              accessibilityLabel={t("chat.checkDelivery")}
+              accessibilityRole="button"
+              onPress={() => onCheckDelivery()}
+              style={styles.deliveryCheck}
+            >
+              <Text style={styles.deliveryCheckText}>{t("chat.checkDelivery")}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      )}
       {!remote.draft &&
         remote.desktopOnline &&
         remote.models.length === 0 &&
@@ -418,6 +496,7 @@ function ComposerDockView({
             onDecision={(decision) =>
               void decideApproval(item.payload.approval_request_id, decision)
             }
+            offline={execution.approvalOffline}
             payload={item.payload}
             submitting={approvalSubmitting === item.payload.approval_request_id}
           />

@@ -15,9 +15,19 @@ const exportArtifactFile = vi.fn<(input: { content?: string | null; destinationP
 const inspectAttachment = vi.fn<(path: string) => Promise<{ isDir: boolean; isBinary: boolean; size: number }>>();
 const openPath = vi.fn<(path: string) => Promise<void>>();
 const readTextFilePreview = vi.fn<(input: { maxBytes?: number | null; path: string }) => Promise<{ content: string; size: number; truncated: boolean; validUtf8: boolean }>>();
+const saveArtifactAsApp = vi.fn<(title: string, html: string) => Promise<string>>();
+const notifyAppsChanged = vi.fn<() => void>();
 
 vi.mock("@tauri-apps/api/core", () => ({
   convertFileSrc: (path: string) => convertFileSrc(path),
+}));
+
+vi.mock("../apps/appsClient", () => ({
+  saveArtifactAsApp: (title: string, html: string) => saveArtifactAsApp(title, html),
+}));
+
+vi.mock("../apps/appsEvents", () => ({
+  notifyAppsChanged: () => notifyAppsChanged(),
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
@@ -135,6 +145,8 @@ beforeEach(() => {
   inspectAttachment.mockReset();
   openPath.mockReset();
   readTextFilePreview.mockReset();
+  saveArtifactAsApp.mockReset();
+  notifyAppsChanged.mockReset();
 
   convertFileSrc.mockImplementation(path => `asset:${path}`);
   save.mockResolvedValue("/out/destination.txt");
@@ -143,6 +155,7 @@ beforeEach(() => {
   inspectAttachment.mockResolvedValue({ isBinary: false, isDir: false, size: 2048 });
   openPath.mockResolvedValue(undefined);
   readTextFilePreview.mockResolvedValue({ content: "# Title\n\nbody", size: 1024, truncated: false, validUtf8: true });
+  saveArtifactAsApp.mockResolvedValue("note-app");
 
   // jsdom has no execCommand; copyText uses it first.
   (document as unknown as { execCommand: () => boolean }).execCommand = () => true;
@@ -561,5 +574,97 @@ describe("artifactDetailPanel overlay wiring", () => {
       container.querySelector<HTMLButtonElement>("[data-testid='overlay-close']")?.click();
     });
     expect(overlayState().open).toBe("false");
+  });
+});
+
+describe("artifactDetailPanel save as app", () => {
+  it("saves inline text content with the artifact title and announces the new app", async () => {
+    saveArtifactAsApp.mockResolvedValue("note-2");
+    await mount(artifact({ artifactType: "document", content: "<h1>Weekly</h1>", title: "Weekly note" }));
+
+    expect(buttonByText("Save as app")).toBeTruthy();
+    await act(async () => {
+      buttonByText("Save as app")?.click();
+    });
+    await flush();
+
+    expect(saveArtifactAsApp).toHaveBeenCalledWith("Weekly note", "<h1>Weekly</h1>");
+    expect(notifyAppsChanged).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Saved as app note-2");
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefers the loaded file preview over stale inline content", async () => {
+    readTextFilePreview.mockResolvedValue({
+      content: "<html><body>from file</body></html>",
+      size: 34,
+      truncated: false,
+      validUtf8: true,
+    });
+    await mount(artifact({
+      artifactType: "document",
+      content: "stale inline copy",
+      path: "/ws/page.html",
+      title: "Landing page",
+    }));
+
+    await act(async () => {
+      buttonByText("Save as app")?.click();
+    });
+    await flush();
+    expect(saveArtifactAsApp).toHaveBeenCalledWith("Landing page", "<html><body>from file</body></html>");
+  });
+
+  it("shows the saving state while the host creates the app", async () => {
+    const pending = deferred<string>();
+    saveArtifactAsApp.mockReturnValue(pending.promise);
+    await mount(artifact({ artifactType: "text", content: "notes", title: "Notes" }));
+
+    await act(async () => {
+      buttonByText("Save as app")?.click();
+    });
+    expect(buttonByText("Saving…")).toBeTruthy();
+    expect(buttonByText("Saving…")?.disabled).toBe(true);
+    expect(notifyAppsChanged).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.resolve("notes");
+    });
+    await flush();
+    expect(container.textContent).toContain("Saved as app notes");
+    expect(buttonByText("Save as app")?.disabled).toBe(false);
+  });
+
+  it("reports a save failure without announcing an app change", async () => {
+    saveArtifactAsApp.mockRejectedValue(new Error("content is too large"));
+    await mount(artifact({ artifactType: "text", content: "notes", title: "Notes" }));
+
+    await act(async () => {
+      buttonByText("Save as app")?.click();
+    });
+    await flush();
+    expect(container.textContent).toContain("content is too large");
+    expect(notifyAppsChanged).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("hides the action for image, PDF and empty artifacts", async () => {
+    await mount(artifact({ artifactType: "image", path: "/ws/pic.png", content: "img", title: "pic" }));
+    expect(buttonByText("Save as app")).toBeUndefined();
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    await mount(artifact({ artifactType: "pdf", path: "/ws/spec.pdf", title: "spec" }));
+    expect(buttonByText("Save as app")).toBeUndefined();
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    await mount(artifact({ artifactType: "text", title: "empty" }));
+    expect(buttonByText("Save as app")).toBeUndefined();
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    await mount(artifact({ artifactType: "text", content: "   ", title: "blank" }));
+    expect(buttonByText("Save as app")).toBeUndefined();
   });
 });

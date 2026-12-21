@@ -9,7 +9,8 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod program;
 
@@ -32,6 +33,12 @@ pub struct CuaObservation {
     pub image_data_urls: Vec<String>,
 }
 
+/// Maximum number of screenshot data URLs kept for one observation slot.
+pub const MAX_OBSERVATION_IMAGES: usize = 4;
+/// Maximum total base64/data-URL bytes kept for one observation slot. Older
+/// images are evicted first and the caption states explicitly what was omitted.
+pub const MAX_OBSERVATION_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Per-run slot holding the newest observation. `StreamContext` owns one and
 /// passes it through the tool task-local; the run loop reads it when building
 /// the next model request. Old observations are replaced, never accumulated.
@@ -43,6 +50,37 @@ pub struct ObservationSlot {
 
 impl ObservationSlot {
     pub fn store(&self, caption: String, image_data_urls: Vec<String>) {
+        self.store_with_limits(
+            caption,
+            image_data_urls,
+            MAX_OBSERVATION_IMAGES,
+            MAX_OBSERVATION_IMAGE_BYTES,
+        );
+    }
+
+    fn store_with_limits(
+        &self,
+        mut caption: String,
+        mut image_data_urls: Vec<String>,
+        max_images: usize,
+        max_bytes: usize,
+    ) {
+        let mut omitted = 0usize;
+        while image_data_urls.len() > max_images {
+            image_data_urls.remove(0);
+            omitted += 1;
+        }
+        let mut total: usize = image_data_urls.iter().map(String::len).sum();
+        while total > max_bytes && !image_data_urls.is_empty() {
+            let removed = image_data_urls.remove(0);
+            total -= removed.len();
+            omitted += 1;
+        }
+        if omitted > 0 {
+            caption.push_str(&format!(
+                "\n[{omitted} screenshot(s) omitted to stay within the {max_images}-image / {max_bytes}-byte observation image budget; oldest were evicted first]"
+            ));
+        }
         let seq = self
             .next_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -355,12 +393,189 @@ pub fn platform_supported() -> bool {
     ))
 }
 
-fn send_request_once(request: &Value) -> Result<Value> {
-    let payload = serde_json::to_string(request)?;
-    let response = future_computer_use_helper::transport::request_once_timeout(&payload, 100)
-        .map_err(|error| anyhow!(error))?;
-    serde_json::from_str(response.trim())
-        .with_context(|| format!("invalid Computer Use helper response: {}", response.trim()))
+struct SendFailure {
+    connected: bool,
+    message: String,
+}
+
+fn send_request_once(request: &Value) -> std::result::Result<Value, SendFailure> {
+    let payload = serde_json::to_string(request).map_err(|error| SendFailure {
+        connected: false,
+        message: error.to_string(),
+    })?;
+    let response = future_computer_use_helper::transport::request_once_detailed(&payload, 100)
+        .map_err(|error| SendFailure {
+            connected: error.connected,
+            message: error.message,
+        })?;
+    let trimmed = response.trim();
+    serde_json::from_str(trimmed).map_err(|error| SendFailure {
+        connected: true,
+        message: format!("invalid Computer Use helper response: {trimmed} ({error})"),
+    })
+}
+
+static REQUEST_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn fresh_request_id() -> String {
+    let seq = REQUEST_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("cua-{}-{nanos}-{seq}", std::process::id())
+}
+
+fn request_command(request: &Value) -> String {
+    request
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// Commands that can be safely resent after an uncertain transport failure:
+/// they observe state without mutating it.
+fn is_read_only_command(command: &str) -> bool {
+    matches!(
+        command,
+        "status"
+            | "list_apps"
+            | "list_windows"
+            | "find_apps"
+            | "state"
+            | "get_state"
+            | "capabilities"
+            | "receipt"
+            | "frontmost"
+            | "tree"
+            | "screenshot"
+            | "zoom"
+    )
+}
+
+fn is_mutating_request(request: &Value) -> bool {
+    !is_read_only_command(&request_command(request))
+}
+
+struct RequestRuntime<'a> {
+    send: &'a mut dyn FnMut(&Value) -> std::result::Result<Value, SendFailure>,
+    launch: &'a mut dyn FnMut() -> Result<()>,
+    sleep: &'a mut dyn FnMut(Duration),
+    deadline: Duration,
+}
+
+fn resolve_uncertain_receipt(
+    runtime: &mut RequestRuntime<'_>,
+    request_id: Option<&str>,
+    original_error: &str,
+) -> Result<Value> {
+    let Some(request_id) = request_id else {
+        return Err(anyhow!(
+            "Computer Use helper connection was lost after sending a mutating request; dispatched may be unknown; re-observe before retrying ({original_error})"
+        ));
+    };
+    let receipt_request = json!({"command": "receipt", "requestId": request_id});
+    match (runtime.send)(&receipt_request) {
+        Ok(response) => {
+            let ok = response
+                .get("ok")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let code = response.get("code").and_then(Value::as_str).unwrap_or("");
+            let returned_id = response.get("requestId").and_then(Value::as_str);
+            if !ok && (code == "not_found" || returned_id != Some(request_id)) {
+                // A missing receipt, or a receipt-query failure that does not
+                // carry this request's id, cannot prove what happened; the
+                // action error cached by the helper always keeps requestId.
+                return Err(anyhow!(
+                    "Computer Use helper connection was lost after sending mutating request {request_id}; dispatched may be unknown; re-observe before retrying (helper had no matching receipt{code_note}; {original_error})",
+                    code_note = if code.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {code}")
+                    }
+                ));
+            }
+            Ok(response)
+        }
+        Err(error) => Err(anyhow!(
+            "Computer Use helper connection was lost after sending mutating request {request_id}; dispatched may be unknown; re-observe before retrying (receipt query failed: {}; {original_error})",
+            error.message
+        )),
+    }
+}
+
+fn request_with_launch_via(
+    request: &Value,
+    launch: bool,
+    runtime: &mut RequestRuntime<'_>,
+) -> Result<Value> {
+    let mut request = request.clone();
+    let mutating = is_mutating_request(&request);
+    if mutating {
+        let missing = request
+            .get("requestId")
+            .and_then(Value::as_str)
+            .map(|id| id.trim().is_empty())
+            .unwrap_or(true);
+        if missing {
+            if let Some(object) = request.as_object_mut() {
+                object.insert("requestId".into(), json!(fresh_request_id()));
+            }
+        }
+    }
+    let request_id = request
+        .get("requestId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_string);
+    let first_error = match (runtime.send)(&request) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    if mutating && first_error.connected {
+        return resolve_uncertain_receipt(runtime, request_id.as_deref(), &first_error.message);
+    }
+    if !launch {
+        return Err(anyhow!(
+            "Computer Use helper is not running ({})",
+            first_error.message
+        ));
+    }
+    (runtime.launch)()?;
+    let deadline = Instant::now() + runtime.deadline;
+    let mut poll_detail;
+    loop {
+        (runtime.sleep)(Duration::from_millis(120));
+        match (runtime.send)(&request) {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if mutating && error.connected {
+                    return resolve_uncertain_receipt(
+                        runtime,
+                        request_id.as_deref(),
+                        &error.message,
+                    );
+                }
+                poll_detail = error.message;
+                if Instant::now() >= deadline {
+                    break;
+                }
+            }
+        }
+    }
+    let hint = if cfg!(target_os = "macos") {
+        " On macOS the helper must be granted Screen Recording and Accessibility in System Settings."
+    } else {
+        " Check `future computer-use status` for backend diagnostics."
+    };
+    let _ = first_error.message;
+    Err(anyhow!(
+        "Computer Use helper did not start listening on {} ({poll_detail}).{hint}",
+        endpoint_display()
+    ))
 }
 
 fn launch_helper(helper: &Path) -> Result<()> {
@@ -430,44 +645,34 @@ fn launch_helper(helper: &Path) -> Result<()> {
 /// Send one JSON request to the helper. By default a missing helper is
 /// started and waited for briefly; `status` callers that must not spawn a
 /// process pass `launch = false`.
+///
+/// Mutating requests always carry a fresh `requestId`. If the transport fails
+/// after a connection was established the request is NOT resent blindly: the
+/// helper's `receipt` cache is queried with the same `requestId` and the cached
+/// response is returned (or an explicit "dispatched may be unknown; re-observe
+/// before retrying" error is raised). Only read-only commands and requests
+/// that definitely never reached the helper are resent automatically.
 pub fn request_with_launch(request: &Value, launch: bool) -> Result<Value> {
     if !AVAILABLE {
         return Err(anyhow!("Computer Use is unavailable in this build"));
     }
-    match send_request_once(request) {
-        Ok(value) => return Ok(value),
-        Err(error) if !launch => {
-            return Err(anyhow!("Computer Use helper is not running ({error})"));
-        }
-        Err(_) => {}
-    }
-    let helper = helper_installed().ok_or_else(|| {
-        anyhow!(
-            "Computer Use helper is not installed. Run `future computer-use install` or `make install`."
-        )
-    })?;
-    launch_helper(&helper)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        std::thread::sleep(Duration::from_millis(120));
-        match send_request_once(request) {
-            Ok(value) => return Ok(value),
-            Err(error) => {
-                if Instant::now() >= deadline {
-                    let detail = error.to_string();
-                    let hint = if cfg!(target_os = "macos") {
-                        " On macOS the helper must be granted Screen Recording and Accessibility in System Settings."
-                    } else {
-                        " Check `future computer-use status` for backend diagnostics."
-                    };
-                    return Err(anyhow!(
-                        "Computer Use helper did not start listening on {} ({detail}).{hint}",
-                        endpoint_display()
-                    ));
-                }
-            }
-        }
-    }
+    let mut send = |req: &Value| send_request_once(req);
+    let mut launch_helper_fn = || -> Result<()> {
+        let helper = helper_installed().ok_or_else(|| {
+            anyhow!(
+                "Computer Use helper is not installed. Run `future computer-use install` or `make install`."
+            )
+        })?;
+        launch_helper(&helper)
+    };
+    let mut sleep = |duration: Duration| std::thread::sleep(duration);
+    let mut runtime = RequestRuntime {
+        send: &mut send,
+        launch: &mut launch_helper_fn,
+        sleep: &mut sleep,
+        deadline: Duration::from_secs(10),
+    };
+    request_with_launch_via(request, launch, &mut runtime)
 }
 
 pub fn request(request: &Value) -> Result<Value> {
@@ -598,6 +803,58 @@ pub fn observation_from_response(seq: u64, response: &Value) -> Option<CuaObserv
     })
 }
 
+/// Merge a post-action screenshot observation into the original action
+/// response while keeping its dispatch receipt fields (`dispatched`, `route`,
+/// `foregroundChanged`, `heldInput`, `actionsRun`, ...). Screenshot fields
+/// provide the image, dimensions, path and window metadata; the original
+/// action text stays ahead of the screenshot caption.
+pub fn merge_action_observation(action_response: &Value, screenshot: &Value) -> Value {
+    let mut merged = screenshot.clone();
+    let Some(target) = merged.as_object_mut() else {
+        return screenshot.clone();
+    };
+    if let Some(source) = action_response.as_object() {
+        for (key, value) in source {
+            if key == "text" {
+                continue;
+            }
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    let action_text = action_response
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let shot_text = screenshot.get("text").and_then(Value::as_str).unwrap_or("");
+    let text = match (action_text.is_empty(), shot_text.is_empty()) {
+        (true, _) => shot_text.to_string(),
+        (false, true) => action_text.to_string(),
+        (false, false) => format!("{action_text}\n{shot_text}"),
+    };
+    target.insert("text".into(), json!(text));
+    merged
+}
+
+/// Keep an action receipt when the automatic follow-up screenshot failed, so
+/// callers can distinguish a dispatched action from an observation failure
+/// instead of replaying input blindly.
+pub fn action_receipt_with_observation_error(action_response: &Value, error: &str) -> Value {
+    let mut merged = action_response.clone();
+    let action_text = action_response
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("ok");
+    let text = format!(
+        "{action_text}\nAction was dispatched, but the follow-up screenshot failed: {error}. The action may already have taken effect; inspect before retrying and do not replay input blindly."
+    );
+    if let Some(object) = merged.as_object_mut() {
+        object.insert("observationFailed".into(), json!(true));
+        object.insert("observationError".into(), json!(error));
+        object.insert("text".into(), json!(text));
+    }
+    merged
+}
+
 /// Build the status JSON shared by RPC and tests.
 pub fn status_json() -> Value {
     serde_json::to_value(status(true)).unwrap_or_else(|_| json!({"ok": false}))
@@ -610,6 +867,11 @@ pub fn passive_status_json() -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
     #[test]
     fn computer_use_is_available_in_this_build() {
         assert!(std::hint::black_box(super::AVAILABLE));
@@ -618,5 +880,355 @@ mod tests {
         // the machine's settings and is deliberately not asserted here.
         let status = super::status(false);
         assert!(status.platform_supported);
+    }
+
+    #[test]
+    fn observation_slot_enforces_image_count_and_byte_budget_with_omitted_marker() {
+        let slot = ObservationSlot::default();
+        slot.store_with_limits(
+            "caption".to_string(),
+            vec!["a".repeat(10), "b".repeat(10), "c".repeat(10)],
+            2,
+            100,
+        );
+        let observation = slot.latest().expect("observation");
+        assert_eq!(observation.image_data_urls.len(), 2);
+        assert_eq!(observation.image_data_urls[0], "b".repeat(10));
+        assert_eq!(observation.image_data_urls[1], "c".repeat(10));
+        assert!(
+            observation
+                .caption
+                .contains("1 screenshot(s) omitted to stay within the 2-image / 100-byte"),
+            "{}",
+            observation.caption
+        );
+
+        // Byte budget evicts the oldest images and leaves an explicit marker.
+        slot.store_with_limits(
+            "caption".to_string(),
+            vec!["x".repeat(40), "y".repeat(40), "z".repeat(40)],
+            4,
+            50,
+        );
+        let observation = slot.latest().expect("observation");
+        assert_eq!(observation.image_data_urls, vec!["z".repeat(40)]);
+        assert!(
+            observation
+                .caption
+                .contains("2 screenshot(s) omitted to stay within the 4-image / 50-byte"),
+            "{}",
+            observation.caption
+        );
+
+        // A single image larger than the cap is omitted rather than silently corrupted.
+        slot.store_with_limits("caption".to_string(), vec!["q".repeat(80)], 4, 50);
+        let observation = slot.latest().expect("observation");
+        assert!(observation.image_data_urls.is_empty());
+        assert!(observation.caption.contains("1 screenshot(s) omitted"));
+        const { assert!(MAX_OBSERVATION_IMAGE_BYTES > 0) };
+    }
+
+    #[test]
+    fn mutating_lost_response_queries_receipt_and_does_not_resend() {
+        let sent: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let receipts: Arc<Mutex<HashMap<String, Value>>> = Arc::new(Mutex::new(HashMap::new()));
+        let executions = Arc::new(Mutex::new(0usize));
+        let mut launched = false;
+        let sent_ref = sent.clone();
+        let receipts_ref = receipts.clone();
+        let executions_ref = executions.clone();
+        let mut send = move |request: &Value| {
+            sent_ref.lock().unwrap().push(request.clone());
+            match request_command(request).as_str() {
+                "click" => {
+                    *executions_ref.lock().unwrap() += 1;
+                    let request_id = request["requestId"]
+                        .as_str()
+                        .expect("requestId")
+                        .to_string();
+                    let response = json!({
+                        "ok": true,
+                        "text": "Clicked.",
+                        "dispatched": true,
+                        "requestId": request_id
+                    });
+                    receipts_ref
+                        .lock()
+                        .unwrap()
+                        .insert(request_id, response.clone());
+                    // Connection was established, then the response was lost.
+                    Err(SendFailure {
+                        connected: true,
+                        message: "read response: timed out".into(),
+                    })
+                }
+                "receipt" => {
+                    let request_id = request["requestId"].as_str().unwrap_or("");
+                    match receipts_ref.lock().unwrap().get(request_id).cloned() {
+                        Some(response) => Ok(response),
+                        None => Ok(json!({
+                            "ok": false,
+                            "code": "not_found",
+                            "error": "missing"
+                        })),
+                    }
+                }
+                other => panic!("unexpected command {other}"),
+            }
+        };
+        let mut launch = || {
+            launched = true;
+            Ok(())
+        };
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let response = request_with_launch_via(
+            &json!({"command": "click", "x": 10, "y": 20}),
+            true,
+            &mut runtime,
+        )
+        .expect("cached receipt response");
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["dispatched"], true);
+        assert!(response["requestId"].is_string());
+        assert!(!launched, "receipt resolution must not relaunch the helper");
+        assert_eq!(*executions.lock().unwrap(), 1, "click must execute once");
+        let requests = sent.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "click then receipt: {requests:?}");
+        assert_eq!(requests[0]["command"], "click");
+        assert_eq!(requests[1]["command"], "receipt");
+        assert_eq!(requests[1]["requestId"], requests[0]["requestId"]);
+    }
+
+    #[test]
+    fn mutating_lost_response_without_receipt_returns_explicit_unknown_error() {
+        let sent: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let executions = Arc::new(Mutex::new(0usize));
+        let sent_ref = sent.clone();
+        let executions_ref = executions.clone();
+        let mut send = move |request: &Value| {
+            sent_ref.lock().unwrap().push(request.clone());
+            match request_command(request).as_str() {
+                "type" => {
+                    *executions_ref.lock().unwrap() += 1;
+                    Err(SendFailure {
+                        connected: true,
+                        message: "helper closed the connection without a response".into(),
+                    })
+                }
+                "receipt" => Ok(json!({"ok": false, "code": "not_found", "error": "missing"})),
+                other => panic!("unexpected command {other}"),
+            }
+        };
+        let mut launch = || Ok(());
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let error = request_with_launch_via(
+            &json!({"command": "type", "text": "hello"}),
+            true,
+            &mut runtime,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("dispatched may be unknown; re-observe before retrying"),
+            "{error}"
+        );
+        assert_eq!(*executions.lock().unwrap(), 1);
+        assert_eq!(sent.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mutating_lost_response_receipt_query_error_without_request_id_is_unknown() {
+        let mut send = |request: &Value| match request_command(request).as_str() {
+            "click" => Err(SendFailure {
+                connected: true,
+                message: "read response: timed out".into(),
+            }),
+            "receipt" => Ok(json!({
+                "ok": false,
+                "code": "unknown_command",
+                "error": "unknown command: receipt"
+            })),
+            other => panic!("unexpected command {other}"),
+        };
+        let mut launch = || Ok(());
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let error = request_with_launch_via(
+            &json!({"command": "click", "x": 1, "y": 2}),
+            true,
+            &mut runtime,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("dispatched may be unknown; re-observe before retrying")
+                && error.contains("unknown_command"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn mutating_lost_response_cached_action_error_with_request_id_is_returned() {
+        let mut send = |request: &Value| match request_command(request).as_str() {
+            "click" => Err(SendFailure {
+                connected: true,
+                message: "read response: timed out".into(),
+            }),
+            "receipt" => {
+                let id = request["requestId"].as_str().unwrap().to_string();
+                Ok(json!({
+                    "ok": false,
+                    "code": "coords_out_of_bounds",
+                    "error": "outside",
+                    "requestId": id
+                }))
+            }
+            other => panic!("unexpected command {other}"),
+        };
+        let mut launch = || Ok(());
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let response = request_with_launch_via(
+            &json!({"command": "click", "x": 1, "y": 2}),
+            true,
+            &mut runtime,
+        )
+        .expect("cached action error receipt");
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["code"], "coords_out_of_bounds");
+        assert!(response["requestId"].is_string());
+    }
+
+    #[test]
+    fn read_only_startup_launches_and_sends_once_without_request_id() {
+        let sent: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let running = Arc::new(Mutex::new(false));
+        let mut launches = 0usize;
+        let sent_ref = sent.clone();
+        let running_ref = running.clone();
+        let mut send = move |request: &Value| {
+            sent_ref.lock().unwrap().push(request.clone());
+            if *running_ref.lock().unwrap() {
+                Ok(json!({"ok": true, "protocol": 1}))
+            } else {
+                Err(SendFailure {
+                    connected: false,
+                    message: "connect: not found".into(),
+                })
+            }
+        };
+        let running_launch = running.clone();
+        let mut launch = || {
+            launches += 1;
+            *running_launch.lock().unwrap() = true;
+            Ok(())
+        };
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let response = request_with_launch_via(&json!({"command": "status"}), true, &mut runtime)
+            .expect("status after launch");
+        assert_eq!(response["ok"], true);
+        assert_eq!(launches, 1);
+        let requests = sent.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "one failed connect then one success");
+        assert!(requests[0].get("requestId").is_none(), "{:?}", requests[0]);
+        assert!(requests[1].get("requestId").is_none(), "{:?}", requests[1]);
+
+        // launch=false never spawns and sends once, preserving status(false).
+        let mut send = |_request: &Value| {
+            Err(SendFailure {
+                connected: false,
+                message: "connect: refused".into(),
+            })
+        };
+        let mut launch = || {
+            panic!("launch=false must not launch");
+            #[allow(unreachable_code)]
+            Ok(())
+        };
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let error = request_with_launch_via(&json!({"command": "status"}), false, &mut runtime)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("is not running"), "{error}");
+    }
+
+    #[test]
+    fn mutating_startup_waits_for_helper_then_sends_once() {
+        let sent: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let executions = Arc::new(Mutex::new(0usize));
+        let running = Arc::new(Mutex::new(false));
+        let sent_ref = sent.clone();
+        let executions_ref = executions.clone();
+        let running_ref = running.clone();
+        let mut send = move |request: &Value| {
+            sent_ref.lock().unwrap().push(request.clone());
+            if *running_ref.lock().unwrap() {
+                *executions_ref.lock().unwrap() += 1;
+                Ok(json!({"ok": true, "text": "Invoked."}))
+            } else {
+                Err(SendFailure {
+                    connected: false,
+                    message: "connect: refused".into(),
+                })
+            }
+        };
+        let mut launches = 0usize;
+        let running_launch = running.clone();
+        let mut launch = || {
+            launches += 1;
+            *running_launch.lock().unwrap() = true;
+            Ok(())
+        };
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let response =
+            request_with_launch_via(&json!({"command": "invoke", "id": "0"}), true, &mut runtime)
+                .expect("invoke after launch");
+        assert_eq!(response["ok"], true);
+        assert_eq!(launches, 1);
+        assert_eq!(*executions.lock().unwrap(), 1);
+        let requests = sent.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0]["requestId"].is_string());
+        assert_eq!(requests[0]["requestId"], requests[1]["requestId"]);
     }
 }

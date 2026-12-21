@@ -3,6 +3,9 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Carbon
+import ScreenCaptureKit
+import CoreMedia
+import CoreVideo
 import Darwin
 
 // ─── FutureOS Computer Use Helper ──────────────────────────────────────────
@@ -90,17 +93,184 @@ struct ScreenFrame {
     let screenBounds: CGRect
 }
 
+/// Un-zoomed base screenshot. Every `zoom` crops from these two values, so
+/// consecutive zooms address the same coordinate space no matter how often the
+/// view was zoomed. A new full-screen or window screenshot replaces both.
+var baseFrame: ScreenFrame?
+var baseImage: CGImage?
+/// Active view for coordinate mapping. Pointer coordinates map through this
+/// frame: after a zoom it is the zoomed view; a new screenshot replaces it.
 var currentFrame: ScreenFrame?
 /// The app whose main window is the active frame. Post-action refreshes use
 /// it to stay window-scoped instead of falling back to a full-screen capture.
 var currentFrameApp: NSRunningApplication?
+/// Window metadata for the active window-scoped frame, preserved across zoom.
+/// `nil` when the active frame is a full-screen capture.
+var currentFrameWindowId: String?
+var currentFrameWindowTitle: String?
 /// Most recently observed target application (tree or screenshot), used as the
 /// default recipient for app-directed keyboard input even if focus changes.
 var lastObservedApp: NSRunningApplication?
-/// Pixels of the frame the model is working against. `zoom` crops these
-/// directly so a per-window frame stays window-scoped even when another window
-/// covers it.
+/// Pixels of the active view (the zoomed crop after a zoom). `zoom` itself
+/// crops `baseImage` so a per-window frame stays window-scoped even when
+/// another window covers it.
 var currentImage: CGImage?
+
+// P2 observation versions and request receipts (same contract as the shared
+// Rust helper): every fresh screenshot/zoom gets a monotonic frameId, every
+// accessibility tree gets a monotonic treeRevision per target, and a request
+// carrying requestId can be resolved through command:"receipt" without replay.
+var protocolFrameSequence: UInt64 = 0
+var protocolCurrentFrameId: UInt64?
+var protocolBaseFrameId: UInt64?
+var protocolTreeSequence: UInt64 = 0
+var protocolTreeRevisions: [String: UInt64] = [:]
+struct ProtocolReceipt {
+    let requestId: String
+    let response: [String: Any]
+    let createdAt: TimeInterval
+}
+var protocolReceipts: [ProtocolReceipt] = []
+let protocolMaxReceipts = 32
+let protocolReceiptTtl: TimeInterval = 60
+
+func nextProtocolFrameId() -> UInt64 {
+    protocolFrameSequence &+= 1
+    return protocolFrameSequence
+}
+
+func protocolFrameIdForRequest(base: Bool) -> UInt64? {
+    if base { return protocolBaseFrameId ?? protocolCurrentFrameId }
+    return protocolCurrentFrameId
+}
+
+func protocolTreeTargetKey(_ req: [String: Any]) -> String {
+    if let wid = string(req, "windowId")?.trimmingCharacters(in: .whitespacesAndNewlines), !wid.isEmpty {
+        return "w:\(wid)"
+    }
+    if let app = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty {
+        return "a:\(app)"
+    }
+    return "default"
+}
+
+/// A batch carries only one top-level expectedTreeRevision; when its items all
+/// address the same explicit app/window, validate at that target rather than
+/// the request-level "default".
+func protocolBatchTreeTargetKey(_ req: [String: Any]) -> String {
+    let parent = protocolTreeTargetKey(req)
+    if parent != "default" { return parent }
+    guard let actions = req["actions"] as? [[String: Any]] else { return parent }
+    var common: String?
+    for action in actions {
+        let key = protocolTreeTargetKey(action)
+        if key == "default" { continue }
+        if let existing = common, existing != key { return parent }
+        common = key
+    }
+    return common ?? parent
+}
+
+func protocolExpectedUInt(_ req: [String: Any], _ key: String) throws -> UInt64? {
+    guard let raw = req[key], !(raw is NSNull) else { return nil }
+    if let number = raw as? NSNumber {
+        if CFGetTypeID(number) == CFBooleanGetTypeID() {
+            throw HelperError(code: "bad_request", message: "\(key) must be a non-negative integer")
+        }
+        let value = number.doubleValue
+        guard value >= 0, value.rounded() == value else {
+            throw HelperError(code: "bad_request", message: "\(key) must be a non-negative integer")
+        }
+        return number.uint64Value
+    }
+    if let text = raw as? String, let value = UInt64(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        return value
+    }
+    throw HelperError(code: "bad_request", message: "\(key) must be a non-negative integer")
+}
+
+func validateProtocolGuards(_ req: [String: Any], command: String) throws {
+    if let expected = try protocolExpectedUInt(req, "expectedFrameId") {
+        let current = protocolFrameIdForRequest(base: command == "zoom")
+        if current != expected {
+            let actual = current.map(String.init) ?? "none"
+            throw HelperError(code: "stale_target", message: "expectedFrameId \(expected) does not match the current frame (\(actual))")
+        }
+    }
+    if let expected = try protocolExpectedUInt(req, "expectedTreeRevision") {
+        let target = command == "batch" ? protocolBatchTreeTargetKey(req) : protocolTreeTargetKey(req)
+        let current = protocolTreeRevisions[target]
+        if current != expected {
+            let actual = current.map(String.init) ?? "none"
+            throw HelperError(code: "stale_target", message: "expectedTreeRevision \(expected) does not match the current tree revision for \(target) (\(actual))")
+        }
+    }
+}
+
+func pruneProtocolReceipts(now: TimeInterval = Date().timeIntervalSince1970) {
+    protocolReceipts.removeAll { now - $0.createdAt > protocolReceiptTtl }
+}
+
+func lookupProtocolReceipt(_ requestId: String) -> [String: Any]? {
+    pruneProtocolReceipts()
+    return protocolReceipts.first(where: { $0.requestId == requestId })?.response
+}
+
+func recordProtocolReceipt(_ requestId: String, response: [String: Any]) {
+    pruneProtocolReceipts()
+    protocolReceipts.removeAll { $0.requestId == requestId }
+    protocolReceipts.append(ProtocolReceipt(requestId: requestId, response: response, createdAt: Date().timeIntervalSince1970))
+    while protocolReceipts.count > protocolMaxReceipts {
+        protocolReceipts.removeFirst()
+    }
+}
+
+func screenshotDirectory() -> String {
+    if let home = ProcessInfo.processInfo.environment["FUTURE_HOME"], !home.isEmpty {
+        return (home as NSString).appendingPathComponent("cua-screenshots")
+    }
+    return (NSTemporaryDirectory() as NSString).appendingPathComponent("futureos-cua-screenshots")
+}
+
+func saveScreenshotFile(_ jpeg: Data) -> String? {
+    let dir = screenshotDirectory()
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+    let token = UUID().uuidString.prefix(8)
+    let path = (dir as NSString).appendingPathComponent("screenshot-\(stamp)-\(token).jpg")
+    do {
+        try jpeg.write(to: URL(fileURLWithPath: path), options: .atomic)
+    } catch {
+        return nil
+    }
+    if let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) {
+        let files = entries.filter { $0.hasSuffix(".jpg") || $0.hasSuffix(".jpeg") }
+            .map { (dir as NSString).appendingPathComponent($0) }
+            .sorted { left, right in
+                let l = (try? FileManager.default.attributesOfItem(atPath: left)[.modificationDate] as? Date) ?? .distantPast
+                let r = (try? FileManager.default.attributesOfItem(atPath: right)[.modificationDate] as? Date) ?? .distantPast
+                return l > r
+            }
+        for old in files.dropFirst(64) {
+            try? FileManager.default.removeItem(atPath: old)
+        }
+    }
+    return path
+}
+
+/// Install a fresh un-zoomed screenshot as both the base and the active view.
+func installScreenshotBase(image: CGImage, frame: ScreenFrame, app: NSRunningApplication?, windowId: String?, windowTitle: String?) {
+    baseFrame = frame
+    baseImage = image
+    currentFrame = frame
+    currentImage = image
+    currentFrameApp = app
+    currentFrameWindowId = windowId
+    currentFrameWindowTitle = windowTitle
+    let frameId = nextProtocolFrameId()
+    protocolCurrentFrameId = frameId
+    protocolBaseFrameId = frameId
+}
 
 func frontmostInfo() -> [String: Any] {
     let app = NSWorkspace.shared.frontmostApplication
@@ -152,25 +322,133 @@ func encodeJpeg(_ image: CGImage) throws -> Data {
     return jpeg
 }
 
-/// Capture the main display and scale the longest edge to at most maxEdge.
-/// Does not mutate currentFrame; callers decide which frame becomes active.
-func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect) {
-    if !CGPreflightScreenCaptureAccess() {
-        throw HelperError(code: "permission_screen_recording", message: "Screen Recording permission is not granted to FutureOS Computer Use. Open System Settings → Privacy & Security → Screen Recording and enable FutureOS Computer Use, then retry.")
+/// Fields every screenshot/zoom response carries to match the shared protocol.
+func screenshotDimensionFields(width: Int, height: Int) -> [String: Any] {
+    [
+        "width": width,
+        "height": height,
+        "imageWidth": width,
+        "imageHeight": height,
+        "pixelWidth": width,
+        "pixelHeight": height,
+    ]
+}
+
+func screenRecordingPermissionError() -> HelperError {
+    HelperError(code: "permission_screen_recording", message: "Screen Recording permission is not granted to FutureOS Computer Use. Open System Settings → Privacy & Security → Screen Recording and enable FutureOS Computer Use, then retry.")
+}
+
+// ─── ScreenCaptureKit in-process capture (macOS 14+) ──────────────────────
+
+/// Cap how long an in-process capture waits before falling back to the legacy
+/// process path. Requests are handled on the socket dispatch queue, never on
+/// the main thread, so waiting on a semaphore here cannot deadlock the main
+/// run loop.
+let screenCaptureKitTimeout: TimeInterval = 5.0
+
+final class ScreenCaptureKitResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var image: CGImage?
+    private var error: NSError?
+
+    func store(image: CGImage?, error: NSError?) {
+        lock.lock()
+        self.image = image
+        self.error = error
+        lock.unlock()
     }
+
+    func read() -> (CGImage?, NSError?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (image, error)
+    }
+}
+
+func isScreenCapturePermissionError(_ error: NSError) -> Bool {
+    // SCStreamErrorUserDeclined (-3801) means the user refused capture.
+    error.domain == SCStreamErrorDomain && error.code == -3801
+}
+
+/// Capture the main display (`displayID`) or one window (`windowID`) directly
+/// in-process with ScreenCaptureKit. Returns an image, or a nil image so the
+/// caller can fall back to the screencapture path (an error is reported only
+/// when it is meaningful, such as the user declining permission).
+@available(macOS 14.0, *)
+func screenCaptureKitImage(displayID: CGDirectDisplayID?, windowID: UInt32?, timeout: TimeInterval) -> (CGImage?, NSError?) {
+    let result = ScreenCaptureKitResult()
+    let done = DispatchSemaphore(value: 0)
+    let task = Task.detached {
+        defer { done.signal() }
+        do {
+            let content = try await SCShareableContent.current
+            let filter: SCContentFilter
+            let configuration = SCStreamConfiguration()
+            configuration.showsCursor = false
+            configuration.capturesAudio = false
+            configuration.scalesToFit = true
+            if let windowID {
+                guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
+                    result.store(image: nil, error: nil)
+                    return
+                }
+                filter = SCContentFilter(desktopIndependentWindow: window)
+                let scale = max(1.0, CGFloat(filter.pointPixelScale))
+                configuration.width = max(1, Int((window.frame.width * scale).rounded()))
+                configuration.height = max(1, Int((window.frame.height * scale).rounded()))
+                configuration.ignoreShadowsSingleWindow = true
+            } else {
+                let targetDisplayID = displayID ?? CGMainDisplayID()
+                guard let display = content.displays.first(where: { $0.displayID == targetDisplayID }) else {
+                    result.store(image: nil, error: nil)
+                    return
+                }
+                filter = SCContentFilter(display: display, excludingWindows: [])
+                let scale = max(1.0, CGFloat(filter.pointPixelScale))
+                configuration.width = max(1, Int((CGFloat(display.width) * scale).rounded()))
+                configuration.height = max(1, Int((CGFloat(display.height) * scale).rounded()))
+            }
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+            result.store(image: image, error: nil)
+        } catch {
+            result.store(image: nil, error: error as NSError)
+        }
+    }
+    if done.wait(timeout: .now() + timeout) == .timedOut {
+        task.cancel()
+        return (nil, nil)
+    }
+    return result.read()
+}
+
+/// Legacy fallback used only when ScreenCaptureKit is unavailable or fails.
+/// `/usr/sbin/screencapture` only writes files, so this path alone uses a
+/// temporary PNG; the normal capture path never reaches it.
+func runScreencapture(arguments: [String], timeout: TimeInterval = 10.0) throws -> CGImage {
     let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("future-cua-\(UUID().uuidString).png")
     defer { try? FileManager.default.removeItem(atPath: tmp) }
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    proc.arguments = ["-x", "-t", "png", "-D", "1", tmp]
-    let errPipe = Pipe()
-    proc.standardError = errPipe
+    proc.arguments = arguments + [tmp]
+    proc.standardError = FileHandle.nullDevice
     do {
         try proc.run()
     } catch {
         throw HelperError(code: "capture_failed", message: "Could not launch screencapture: \(error.localizedDescription)")
     }
-    proc.waitUntilExit()
+    let deadline = Date().addingTimeInterval(timeout)
+    while proc.isRunning && Date() < deadline {
+        usleep(20_000)
+    }
+    if proc.isRunning {
+        proc.terminate()
+        let grace = Date().addingTimeInterval(1.0)
+        while proc.isRunning && Date() < grace {
+            usleep(20_000)
+        }
+        if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+        throw HelperError(code: "capture_failed", message: "screencapture timed out after \(Int(timeout))s")
+    }
     guard proc.terminationStatus == 0 else {
         throw HelperError(code: "capture_failed", message: "screencapture failed with exit code \(proc.terminationStatus)")
     }
@@ -178,35 +456,634 @@ func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect) {
           let original = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
         throw HelperError(code: "capture_failed", message: "screencapture produced no readable image")
     }
+    return original
+}
+
+// ─── Short-burst SCStream latest-frame fast path (macOS 14+) ──────────────
+//
+// `screenshot` with `stream: true` opts into a short-lived SCStream of the
+// main display. While the stream runs only the newest frame is retained (older
+// frames are dropped, queueDepth = 1), a frame is returned only when its
+// timestamp is at or after the request start so a mutating action never gets a
+// pre-action frame, and the stream stops itself after a bounded idle period
+// (~1.5 s) so no long-running capture service persists. Any start/freshness
+// failure falls back to the SCScreenshotManager single capture.
+
+/// A single stream frame kept by `LatestFrameBuffer`.
+struct BufferedStreamFrame {
+    let image: CGImage
+    let timestamp: CMTime
+    let receivedUptime: TimeInterval
+    let sequence: UInt64
+}
+
+/// Requirement a stream frame must satisfy to answer a screenshot request.
+/// `hostTime` is compared against the frame capture timestamp; `uptime` is the
+/// fallback when a frame carries no usable host-domain timestamp.
+struct FrameFreshnessBarrier {
+    let hostTime: CMTime
+    let uptime: TimeInterval
+
+    static func now() -> FrameFreshnessBarrier {
+        FrameFreshnessBarrier(
+            hostTime: CMClockGetTime(CMClockGetHostTimeClock()),
+            uptime: ProcessInfo.processInfo.systemUptime
+        )
+    }
+}
+
+func frameIsFresh(_ frame: BufferedStreamFrame, since barrier: FrameFreshnessBarrier) -> Bool {
+    if frame.timestamp.isNumeric && barrier.hostTime.isNumeric {
+        return CMTimeCompare(frame.timestamp, barrier.hostTime) >= 0
+    }
+    return frame.receivedUptime >= barrier.uptime
+}
+
+/// SCStream sample-buffer presentation timestamps are host-clock times on
+/// macOS. A frame whose timestamp is invalid or far outside the host clock
+/// domain (for example a relative time) uses the delivery host time instead,
+/// so freshness checks never silently accept a stale frame.
+func normalizedFrameTimestamp(presentation: CMTime, hostNow: CMTime) -> CMTime {
+    guard presentation.isNumeric, hostNow.isNumeric else { return hostNow }
+    let delta = abs(CMTimeGetSeconds(presentation) - CMTimeGetSeconds(hostNow))
+    if delta.isFinite && delta <= 5.0 { return presentation }
+    return hostNow
+}
+
+/// Latest-frame store with a single slot: every new frame replaces the slot,
+/// older frames are dropped (never queued), and reads are thread-safe because
+/// frames arrive on the SCStream output queue while requests run on the socket
+/// dispatch queue.
+final class LatestFrameBuffer {
+    private let lock = NSLock()
+    private var latestFrame: BufferedStreamFrame?
+    private var sequenceValue: UInt64 = 0
+    private var storedCountValue = 0
+    private var droppedCountValue = 0
+    private var clearCountValue = 0
+
+    @discardableResult
+    func store(image: CGImage, timestamp: CMTime, receivedUptime: TimeInterval) -> BufferedStreamFrame {
+        lock.lock()
+        defer { lock.unlock() }
+        if latestFrame != nil { droppedCountValue += 1 }
+        sequenceValue &+= 1
+        storedCountValue += 1
+        let frame = BufferedStreamFrame(
+            image: image,
+            timestamp: timestamp,
+            receivedUptime: receivedUptime,
+            sequence: sequenceValue
+        )
+        latestFrame = frame
+        return frame
+    }
+
+    func latest(freshSince barrier: FrameFreshnessBarrier) -> BufferedStreamFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let frame = latestFrame, frameIsFresh(frame, since: barrier) else { return nil }
+        return frame
+    }
+
+    func current() -> BufferedStreamFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+        return latestFrame
+    }
+
+    func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        if latestFrame != nil { clearCountValue += 1 }
+        latestFrame = nil
+    }
+
+    var sequence: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return sequenceValue
+    }
+
+    var storedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedCountValue
+    }
+
+    var droppedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return droppedCountValue
+    }
+
+    var clearCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return clearCountValue
+    }
+}
+
+/// Idle-stop bookkeeping. Every request bumps `generation`; a scheduled idle
+/// check only stops the stream when its generation still matches and no
+/// request is in flight, so a late timer can never stop a stream that was
+/// just reused. Pure value logic, exercised by the self-test.
+struct StreamIdleTracker {
+    let idleInterval: TimeInterval
+    private(set) var lastRequestUptime: TimeInterval = 0
+    private(set) var generation: UInt64 = 0
+
+    init(idleInterval: TimeInterval) {
+        self.idleInterval = max(0.05, idleInterval)
+    }
+
+    @discardableResult
+    mutating func touch(now: TimeInterval) -> UInt64 {
+        lastRequestUptime = now
+        generation &+= 1
+        return generation
+    }
+
+    @discardableResult
+    mutating func invalidate() -> UInt64 {
+        generation &+= 1
+        return generation
+    }
+
+    func shouldStop(generation: UInt64, now: TimeInterval, activeRequests: Int) -> Bool {
+        guard generation == self.generation, activeRequests == 0 else { return false }
+        return now - lastRequestUptime >= idleInterval
+    }
+}
+
+/// Convert an SCStream BGRA/ARGB pixel buffer into a self-contained CGImage
+/// (its own backing storage, so the pixel buffer can be reused immediately).
+func cgImageFromPixelBuffer(_ pixelBuffer: CVPixelBuffer) -> CGImage? {
+    CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+    let width = CVPixelBufferGetWidth(pixelBuffer)
+    let height = CVPixelBufferGetHeight(pixelBuffer)
+    guard width > 0, height > 0, let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+    let sourceStride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+    let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+    let bitmapInfo: UInt32
+    switch pixelFormat {
+    case kCVPixelFormatType_32BGRA:
+        bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    case kCVPixelFormatType_32ARGB:
+        bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    default:
+        bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    }
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+    ), let destination = ctx.data else { return nil }
+    let destinationStride = ctx.bytesPerRow
+    let copyBytes = min(sourceStride, destinationStride)
+    for row in 0..<height {
+        memcpy(destination.advanced(by: row * destinationStride), base.advanced(by: row * sourceStride), copyBytes)
+    }
+    return ctx.makeImage()
+}
+
+@available(macOS 14.0, *)
+final class LatestFrameStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
+    let buffer: LatestFrameBuffer
+    let frameSignal: DispatchSemaphore
+    var onStop: ((SCStream) -> Void)?
+
+    init(buffer: LatestFrameBuffer, frameSignal: DispatchSemaphore) {
+        self.buffer = buffer
+        self.frameSignal = frameSignal
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of outputType: SCStreamOutputType) {
+        guard outputType == .screen, sampleBuffer.isValid else { return }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+           let attachment = attachments.first,
+           let statusNumber = attachment[SCStreamFrameInfo.status] as? NSNumber,
+           let status = SCFrameStatus(rawValue: statusNumber.intValue),
+           status != .complete {
+            return
+        }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let image = cgImageFromPixelBuffer(pixelBuffer) else { return }
+        let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
+        let timestamp = normalizedFrameTimestamp(
+            presentation: CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+            hostNow: hostNow
+        )
+        buffer.store(image: image, timestamp: timestamp, receivedUptime: ProcessInfo.processInfo.systemUptime)
+        frameSignal.signal()
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        onStop?(stream)
+        frameSignal.signal()
+    }
+}
+
+struct StreamFrameMetadata {
+    let sequence: UInt64
+    let ageMs: Double
+}
+
+enum StreamCaptureOutcome {
+    case frame(CGImage, StreamFrameMetadata)
+    case fallback
+    case permissionDenied
+}
+
+final class StreamStartResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var error: NSError?
+
+    func store(error: NSError?) {
+        lock.lock()
+        self.error = error
+        lock.unlock()
+    }
+
+    func read() -> NSError? {
+        lock.lock()
+        defer { lock.unlock() }
+        return error
+    }
+}
+
+@available(macOS 14.0, *)
+final class StreamStopBox: @unchecked Sendable {
+    let stream: SCStream
+    let output: LatestFrameStreamOutput?
+
+    init(stream: SCStream, output: LatestFrameStreamOutput?) {
+        self.stream = stream
+        self.output = output
+    }
+}
+
+/// Stop an SCStream and detach its output without blocking the caller.
+@available(macOS 14.0, *)
+func stopStreamDetached(_ stream: SCStream, output: LatestFrameStreamOutput?, completion: DispatchSemaphore? = nil) {
+    let box = StreamStopBox(stream: stream, output: output)
+    Task.detached {
+        try? await box.stream.stopCapture()
+        if let output = box.output {
+            try? box.stream.removeStreamOutput(output, type: .screen)
+        }
+        completion?.signal()
+    }
+}
+
+/// Identity check used by stream stop callbacks so a late stop from an older
+/// stream cannot clear the shared buffer or reset state belonging to a newer
+/// stream.
+func isCurrentStream<T: AnyObject>(_ current: T?, stopped: T) -> Bool {
+    guard let current else { return false }
+    return current === stopped
+}
+
+@available(macOS 14.0, *)
+final class FullScreenStreamCapture {
+    static let shared = FullScreenStreamCapture()
+    /// Bounded idle period before the stream stops itself (kept in 1–2 s).
+    static let defaultIdleInterval: TimeInterval = 1.5
+    /// Bounded wait for stream start plus the first fresh frame.
+    static let startTimeout: TimeInterval = 1.5
+    /// Bounded wait for a post-barrier frame on an already running stream.
+    static let freshFrameTimeout: TimeInterval = 0.45
+
+    let idleInterval: TimeInterval
+    var idleIntervalMs: Int { Int((idleInterval * 1000.0).rounded()) }
+
+    private let lock = NSLock()
+    private let frameSignal = DispatchSemaphore(value: 0)
+    private let controlQueue = DispatchQueue(label: "com.futureos.computer-use.stream-idle")
+    private let frameBuffer = LatestFrameBuffer()
+    private var idleTracker: StreamIdleTracker
+    private var stream: SCStream?
+    private var streamOutput: LatestFrameStreamOutput?
+    private var activeRequests = 0
+    private var startToken: UInt64 = 0
+    private var lastStartError: NSError?
+    private var idleStopCountValue = 0
+
+    init(idleInterval: TimeInterval = FullScreenStreamCapture.defaultIdleInterval) {
+        self.idleInterval = idleInterval
+        self.idleTracker = StreamIdleTracker(idleInterval: idleInterval)
+    }
+
+    var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stream != nil
+    }
+
+    var idleStopCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return idleStopCountValue
+    }
+
+    /// Return a fresh frame no older than `barrier`, starting the stream on
+    /// demand and scheduling its idle stop. Never blocks the main thread; the
+    /// caller runs on the socket dispatch queue.
+    func capture(
+        maxEdge: CGFloat,
+        barrier: FrameFreshnessBarrier,
+        freshTimeout: TimeInterval = FullScreenStreamCapture.freshFrameTimeout
+    ) -> StreamCaptureOutcome {
+        lock.lock()
+        activeRequests += 1
+        let _ = idleTracker.touch(now: ProcessInfo.processInfo.systemUptime)
+        let wasRunning = stream != nil
+        lock.unlock()
+
+        defer {
+            lock.lock()
+            activeRequests = max(0, activeRequests - 1)
+            let generation = idleTracker.touch(now: ProcessInfo.processInfo.systemUptime)
+            let idle = idleTracker.idleInterval
+            let stillRunning = stream != nil
+            lock.unlock()
+            if stillRunning {
+                scheduleIdleStop(generation: generation, after: idle)
+            }
+        }
+
+        if !wasRunning {
+            let started = startStream()
+            if !started.started {
+                if let error = started.error, isScreenCapturePermissionError(error) {
+                    return .permissionDenied
+                }
+                return .fallback
+            }
+        }
+
+        // Wait up to the bounded freshness timeout for a frame at or after the
+        // request barrier. A frame older than the barrier is stale (captured
+        // before a mutating action) and is ignored.
+        let waitDeadline = Date().addingTimeInterval(freshTimeout)
+        var drainedStaleSignals = false
+        while true {
+            if let frame = frameBuffer.latest(freshSince: barrier) {
+                return scaledOutcome(frame, maxEdge: maxEdge)
+            }
+            if !drainedStaleSignals {
+                // Drain wakeups from frames buffered before this request.
+                drainedStaleSignals = true
+                while frameSignal.wait(timeout: .now()) == .success {}
+                if let frame = frameBuffer.latest(freshSince: barrier) {
+                    return scaledOutcome(frame, maxEdge: maxEdge)
+                }
+            }
+            let remaining = waitDeadline.timeIntervalSinceNow
+            if remaining <= 0 { break }
+            _ = frameSignal.wait(timeout: .now() + min(remaining, 0.05))
+            lock.lock()
+            let running = stream != nil
+            lock.unlock()
+            if !running {
+                if let frame = frameBuffer.latest(freshSince: barrier) {
+                    return scaledOutcome(frame, maxEdge: maxEdge)
+                }
+                break
+            }
+        }
+        return .fallback
+    }
+
+    /// Stop the stream immediately (used by `shutdown`). Bounded wait so the
+    /// helper exits cleanly without hanging the socket queue.
+    func stopNow() {
+        lock.lock()
+        let streamToStop = stream
+        let outputToStop = streamOutput
+        stream = nil
+        streamOutput = nil
+        startToken &+= 1
+        let _ = idleTracker.invalidate()
+        frameBuffer.clear()
+        lock.unlock()
+        guard let streamToStop else { return }
+        let stopped = DispatchSemaphore(value: 0)
+        stopStreamDetached(streamToStop, output: outputToStop, completion: stopped)
+        _ = stopped.wait(timeout: .now() + 0.5)
+    }
+
+    private func scaledOutcome(_ frame: BufferedStreamFrame, maxEdge: CGFloat) -> StreamCaptureOutcome {
+        guard let scaled = scaleImage(frame.image, maxEdge: maxEdge, allowUpscale: false) else {
+            return .fallback
+        }
+        let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
+        let ageMs: Double
+        if frame.timestamp.isNumeric && hostNow.isNumeric {
+            ageMs = max(0, (CMTimeGetSeconds(hostNow) - CMTimeGetSeconds(frame.timestamp)) * 1000.0)
+        } else {
+            ageMs = 0
+        }
+        return .frame(scaled, StreamFrameMetadata(sequence: frame.sequence, ageMs: ageMs))
+    }
+
+    private func scheduleIdleStop(generation: UInt64, after delay: TimeInterval) {
+        controlQueue.asyncAfter(deadline: .now() + delay + 0.02) { [weak self] in
+            self?.stopIfIdle(generation: generation)
+        }
+    }
+
+    private func stopIfIdle(generation: UInt64) {
+        lock.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldStop = stream != nil
+            && idleTracker.shouldStop(generation: generation, now: now, activeRequests: activeRequests)
+        guard shouldStop else {
+            lock.unlock()
+            return
+        }
+        let streamToStop = stream
+        let outputToStop = streamOutput
+        stream = nil
+        streamOutput = nil
+        startToken &+= 1
+        let _ = idleTracker.invalidate()
+        idleStopCountValue += 1
+        frameBuffer.clear()
+        lock.unlock()
+        guard let streamToStop else { return }
+        stopStreamDetached(streamToStop, output: outputToStop)
+    }
+
+    private func streamDidStop(_ stopped: SCStream) {
+        lock.lock()
+        if isCurrentStream(stream, stopped: stopped) {
+            stream = nil
+            streamOutput = nil
+            startToken &+= 1
+            let _ = idleTracker.invalidate()
+            frameBuffer.clear()
+        }
+        lock.unlock()
+    }
+
+    private func startStream() -> (started: Bool, error: NSError?) {
+        lock.lock()
+        if stream != nil {
+            lock.unlock()
+            return (true, nil)
+        }
+        startToken &+= 1
+        let token = startToken
+        lastStartError = nil
+        lock.unlock()
+
+        let ready = DispatchSemaphore(value: 0)
+        let box = StreamStartResultBox()
+        let buffer = frameBuffer
+        let signal = frameSignal
+        let timeout = FullScreenStreamCapture.startTimeout
+        Task.detached { [weak self] in
+            do {
+                let content = try await SCShareableContent.current
+                let targetDisplayID = CGMainDisplayID()
+                guard let display = content.displays.first(where: { $0.displayID == targetDisplayID }) else {
+                    _ = self?.finishStart(token: token, stream: nil, output: nil, error: nil)
+                    box.store(error: nil)
+                    ready.signal()
+                    return
+                }
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                let configuration = SCStreamConfiguration()
+                configuration.showsCursor = false
+                configuration.capturesAudio = false
+                configuration.scalesToFit = true
+                configuration.pixelFormat = kCVPixelFormatType_32BGRA
+                // Bounded queue and frame rate: frames older than the newest
+                // are dropped in LatestFrameBuffer as well.
+                configuration.queueDepth = 1
+                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 15)
+                let scale = max(1.0, CGFloat(filter.pointPixelScale))
+                configuration.width = max(1, Int((CGFloat(display.width) * scale).rounded()))
+                configuration.height = max(1, Int((CGFloat(display.height) * scale).rounded()))
+                let output = LatestFrameStreamOutput(buffer: buffer, frameSignal: signal)
+                let stream = SCStream(filter: filter, configuration: configuration, delegate: output)
+                output.onStop = { [weak self] stopped in
+                    self?.streamDidStop(stopped)
+                }
+                let frameQueue = DispatchQueue(label: "com.futureos.computer-use.stream-frames", qos: .userInitiated)
+                try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: frameQueue)
+                try await stream.startCapture()
+                let installed = self?.finishStart(token: token, stream: stream, output: output, error: nil) ?? false
+                if !installed {
+                    stopStreamDetached(stream, output: output)
+                }
+                box.store(error: nil)
+            } catch {
+                let nsError = error as NSError
+                _ = self?.finishStart(token: token, stream: nil, output: nil, error: nsError)
+                box.store(error: nsError)
+            }
+            ready.signal()
+        }
+
+        if ready.wait(timeout: .now() + timeout) == .timedOut {
+            lock.lock()
+            if startToken == token {
+                // Invalidate the late starter; it stops its own stream.
+                startToken &+= 1
+            }
+            let alreadyRunning = stream != nil
+            lock.unlock()
+            if alreadyRunning {
+                return (true, nil)
+            }
+            return (false, nil)
+        }
+        let error = box.read()
+        lock.lock()
+        let started = stream != nil && error == nil
+        lock.unlock()
+        return (started, error)
+    }
+
+    /// Install a started stream if its start token is still current. Returns
+    /// false when the start timed out or was cancelled, so the caller stops
+    /// the late stream itself.
+    private func finishStart(token: UInt64, stream newStream: SCStream?, output: LatestFrameStreamOutput?, error: NSError?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard startToken == token else { return false }
+        if let newStream, let output {
+            stream = newStream
+            streamOutput = output
+            lastStartError = nil
+            return true
+        }
+        lastStartError = error
+        return false
+    }
+}
+
+/// Capture the main display and scale the longest edge to at most maxEdge.
+/// Does not mutate currentFrame; callers decide which frame becomes active.
+/// The returned mode names the path: `screenshot_manager` (SCScreenshotManager)
+/// or `screencapture` (legacy process fallback).
+func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect, String) {
+    if !CGPreflightScreenCaptureAccess() {
+        throw screenRecordingPermissionError()
+    }
+    var original: CGImage?
+    var mode = "screenshot_manager"
+    if #available(macOS 14.0, *) {
+        let (image, error) = screenCaptureKitImage(displayID: CGMainDisplayID(), windowID: nil, timeout: screenCaptureKitTimeout)
+        if let image {
+            original = image
+        } else if let error, isScreenCapturePermissionError(error) {
+            throw screenRecordingPermissionError()
+        }
+    }
+    if original == nil {
+        original = try runScreencapture(arguments: ["-x", "-t", "png", "-D", "1"])
+        mode = "screencapture"
+    }
+    guard let original else {
+        throw HelperError(code: "capture_failed", message: "screencapture produced no readable image")
+    }
     guard let scaled = scaleImage(original, maxEdge: maxEdge, allowUpscale: false) else {
         throw HelperError(code: "capture_failed", message: "could not resample screenshot")
     }
     let bounds = CGDisplayBounds(CGMainDisplayID())
-    return (scaled, bounds)
+    return (scaled, bounds, mode)
 }
 
-func captureJpeg(maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame) {
-    let (scaled, bounds) = try captureScaledImage(maxEdge: maxEdge)
+func captureJpeg(maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame, String) {
+    let (scaled, bounds, mode) = try captureScaledImage(maxEdge: maxEdge)
     let jpeg = try encodeJpeg(scaled)
     let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: bounds)
-    currentFrame = frame
-    currentFrameApp = nil
-    currentImage = scaled
+    installScreenshotBase(image: scaled, frame: frame, app: nil, windowId: nil, windowTitle: nil)
     if let front = NSWorkspace.shared.frontmostApplication { lastObservedApp = front }
-    return (jpeg, scaled.width, scaled.height, frame)
+    return (jpeg, scaled.width, scaled.height, frame, mode)
 }
 
-/// Crop the region (given as x/y/w/h in the currently active frame pixels)
-/// from the latest captured image and upscale it so small controls are easier
-/// to see. Cropping the stored frame (instead of taking a fresh full-screen
+/// Crop the region (given as x/y/w/h in the un-zoomed base frame pixels)
+/// from the stored base image and upscale it so small controls are easier to
+/// see. Cropping the stored base image (instead of taking a fresh full-screen
 /// capture) keeps a per-window screenshot window-scoped while another window
-/// covers it, and keeps the zoomed frame aligned with the base frame.
+/// covers it, and keeping the base separate from the active zoomed view lets
+/// consecutive zooms address different regions of the same base frame.
 func captureZoomJpeg(base: ScreenFrame, x: Double, y: Double, w: Double, h: Double, maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame) {
     guard w > 0, h > 0, x >= 0, y >= 0,
           x + w <= Double(base.imageWidth), y + h <= Double(base.imageHeight) else {
         throw HelperError(code: "bad_request", message: "zoom region x/y/w/h must lie inside the latest screenshot \(Int(base.imageWidth))x\(Int(base.imageHeight)) pixels")
     }
-    guard let source = currentImage,
+    guard let source = baseImage,
           source.width == Int(base.imageWidth), source.height == Int(base.imageHeight) else {
         throw HelperError(code: "no_screenshot", message: "The latest screenshot is no longer available. Call action=screenshot first.")
     }
@@ -229,6 +1106,7 @@ func captureZoomJpeg(base: ScreenFrame, x: Double, y: Double, w: Double, h: Doub
     let frame = ScreenFrame(imageWidth: CGFloat(zoomed.width), imageHeight: CGFloat(zoomed.height), screenBounds: screenBounds)
     currentFrame = frame
     currentImage = zoomed
+    protocolCurrentFrameId = nextProtocolFrameId()
     return (jpeg, zoomed.width, zoomed.height, frame)
 }
 
@@ -596,7 +1474,7 @@ func pasteText(_ text: String, req: [String: Any]) throws -> [String: Any] {
         postKeyCode(9, flags: .maskCommand)
     }
     usleep(80_000)
-    return keyboardTreeReply(prefix: "Pasted \(text.count) characters.", app: target, refresh: refreshTree)
+    return keyboardTreeReply(prefix: "Pasted \(text.count) characters.", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
 }
 
 func mouseMovePoint(_ req: [String: Any]) throws -> [String: Any] {
@@ -690,7 +1568,7 @@ func sendKeyEventRequest(_ req: [String: Any]) throws -> [String: Any] {
     }
     usleep(30_000)
     let refreshTree = (req["refreshTree"] as? Bool) ?? false
-    return keyboardTreeReply(prefix: "Key \(key) \(down ? "down" : "up").", app: target, refresh: refreshTree)
+    return keyboardTreeReply(prefix: "Key \(key) \(down ? "down" : "up").", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
 }
 
 
@@ -986,6 +1864,7 @@ var axLastMaxElements = 300
 var axLastMaxDepth = 12
 var axLastTreeKey: String?
 var axLastTreeLines: [String] = []
+var axLastTreeRevision: UInt64?
 
 func axNormalizedLineForDiff(_ line: String) -> String {
     let trimmed = line.drop(while: { $0 == " " })
@@ -1047,7 +1926,7 @@ func diffAXLines(previous: [String], current: [String]) -> [String] {
     return out
 }
 
-func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, showDiff: Bool = false) -> [String: Any] {
+func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, showDiff: Bool = false, targetKey: String = "default") -> [String: Any] {
     let appElement = AXUIElementCreateApplication(app.processIdentifier)
     _ = AXUIElementSetMessagingTimeout(appElement, 1.5)
     // Ask AppKit/Electron apps to expose their accessibility tree even when
@@ -1064,6 +1943,7 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
     axLastMaxDepth = maxDepth
     let lines = built.text.isEmpty ? [] : built.text.components(separatedBy: "\n")
     let key = "\(app.processIdentifier)|\(app.bundleIdentifier ?? "")|\(app.localizedName ?? "")|\(built.windowTitle)|\(maxElements)|\(maxDepth)"
+    let previousRevision = (showDiff && axLastTreeKey == key) ? axLastTreeRevision : nil
     let body: String
     var changed = true
     if showDiff {
@@ -1079,15 +1959,20 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
     } else {
         body = built.text
     }
+    protocolTreeSequence &+= 1
+    let revision = protocolTreeSequence
+    protocolTreeRevisions[targetKey] = revision
     axLastTreeKey = key
     axLastTreeLines = lines
+    axLastTreeRevision = revision
     let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
     let windowPart = built.windowTitle.isEmpty ? "" : ", window \"\(axEscape(built.windowTitle, limit: 120))\""
     let countPart = built.truncated
         ? "\(built.count) elements, truncated (raise maxElements/maxDepth for more)"
         : "\(built.count) elements"
     let header = "Accessibility tree for \(name) (\(app.bundleIdentifier ?? "unknown")) pid \(app.processIdentifier)\(windowPart) — \(countPart):"
-    let text = body.isEmpty ? header : header + "\n" + body
+    var text = body.isEmpty ? header : header + "\n" + body
+    text += "\ntreeRevision: \(revision)"
     var payload: [String: Any] = [
         "ok": true,
         "text": text,
@@ -1096,10 +1981,14 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
         "elementCount": built.count,
         "actionableCount": built.elements.count,
         "truncated": built.truncated,
+        "treeRevision": Int(revision),
     ]
     if showDiff {
         payload["diff"] = true
         payload["changed"] = changed
+        if let previousRevision {
+            payload["previousTreeRevision"] = Int(previousRevision)
+        }
     }
     return payload
 }
@@ -1113,7 +2002,7 @@ func buildAXTreePayload(req: [String: Any]) throws -> [String: Any] {
     let maxElements = Int(max(20.0, min(1000.0, number(req, "maxElements") ?? 300.0)))
     let maxDepth = Int(max(1.0, min(32.0, number(req, "maxDepth") ?? 12.0)))
     let showDiff = (req["showDiff"] as? Bool) ?? false
-    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth, showDiff: showDiff)
+    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth, showDiff: showDiff, targetKey: protocolTreeTargetKey(req))
 }
 
 func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
@@ -1150,7 +2039,7 @@ func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "dispatched": true, "elementId": id, "text": text]
     let shouldRefresh = (req["refresh"] as? Bool) ?? true
     if shouldRefresh, axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid) {
-        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req))
         if let freshText = fresh["text"] as? String {
             text += "\n" + freshText
             payload["text"] = text
@@ -1158,6 +2047,7 @@ func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
         payload["elementCount"] = fresh["elementCount"]
         payload["truncated"] = fresh["truncated"]
         payload["app"] = axTargetInfo
+        payload["treeRevision"] = fresh["treeRevision"]
     }
     payload["frontmost"] = frontmostInfo()
     return payload
@@ -1197,7 +2087,7 @@ func selectElement(_ req: [String: Any]) throws -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "dispatched": true, "elementId": id, "text": text]
     let shouldRefresh = (req["refresh"] as? Bool) ?? true
     if shouldRefresh, axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid) {
-        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req))
         if let freshText = fresh["text"] as? String {
             text += "\n" + freshText
             payload["text"] = text
@@ -1206,6 +2096,7 @@ func selectElement(_ req: [String: Any]) throws -> [String: Any] {
         payload["actionableCount"] = fresh["actionableCount"]
         payload["truncated"] = fresh["truncated"]
         payload["app"] = axTargetInfo
+        payload["treeRevision"] = fresh["treeRevision"]
     }
     payload["frontmost"] = frontmostInfo()
     return payload
@@ -1246,11 +2137,11 @@ func refreshAXAfterAction(_ req: [String: Any], prefix: String) -> [String: Any]
             ?? (axTargetPid > 0 ? NSRunningApplication(processIdentifier: axTargetPid) : nil)
             ?? NSWorkspace.shared.frontmostApplication
         if let app = target, !app.isTerminated {
-            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req))
             if let freshText = fresh["text"] as? String {
                 payload["text"] = prefix + "\n" + freshText
             }
-            for key in ["elementCount", "actionableCount", "truncated", "app", "windowTitle"] {
+            for key in ["elementCount", "actionableCount", "truncated", "app", "windowTitle", "treeRevision"] {
                 if let value = fresh[key] { payload[key] = value }
             }
         }
@@ -1398,7 +2289,7 @@ func mainWindowInfo(for app: NSRunningApplication) -> (windowID: UInt32, bounds:
 /// record a frame whose bounds map screenshot pixels back to global points.
 func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID: UInt32? = nil) throws -> (Data, Int, Int, ScreenFrame, String) {
     if !CGPreflightScreenCaptureAccess() {
-        throw HelperError(code: "permission_screen_recording", message: "Screen Recording permission is not granted to FutureOS Computer Use. Open System Settings → Privacy & Security → Screen Recording and enable FutureOS Computer Use, then retry.")
+        throw screenRecordingPermissionError()
     }
     let info: (windowID: UInt32, bounds: CGRect, title: String)
     if let windowID {
@@ -1413,24 +2304,19 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID:
         }
         info = main
     }
-    let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("future-cua-\(UUID().uuidString).png")
-    defer { try? FileManager.default.removeItem(atPath: tmp) }
-    let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    proc.arguments = ["-x", "-o", "-t", "png", "-l", String(info.windowID), tmp]
-    let errPipe = Pipe()
-    proc.standardError = errPipe
-    do {
-        try proc.run()
-    } catch {
-        throw HelperError(code: "capture_failed", message: "Could not launch screencapture: \(error.localizedDescription)")
+    var original: CGImage?
+    if #available(macOS 14.0, *) {
+        let (image, error) = screenCaptureKitImage(displayID: nil, windowID: info.windowID, timeout: screenCaptureKitTimeout)
+        if let image {
+            original = image
+        } else if let error, isScreenCapturePermissionError(error) {
+            throw screenRecordingPermissionError()
+        }
     }
-    proc.waitUntilExit()
-    guard proc.terminationStatus == 0 else {
-        throw HelperError(code: "capture_failed", message: "screencapture failed with exit code \(proc.terminationStatus)")
+    if original == nil {
+        original = try runScreencapture(arguments: ["-x", "-o", "-t", "png", "-l", String(info.windowID)])
     }
-    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: tmp) as CFURL, nil),
-          let original = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+    guard let original else {
         throw HelperError(code: "capture_failed", message: "screencapture produced no readable image")
     }
     guard let scaled = scaleImage(original, maxEdge: maxEdge, allowUpscale: false) else {
@@ -1438,23 +2324,29 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID:
     }
     let jpeg = try encodeJpeg(scaled)
     let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: info.bounds)
-    currentFrame = frame
-    currentFrameApp = app
+    installScreenshotBase(
+        image: scaled,
+        frame: frame,
+        app: app,
+        windowId: windowID.map { String($0) },
+        windowTitle: info.title
+    )
     lastObservedApp = app
-    currentImage = scaled
     return (jpeg, scaled.width, scaled.height, frame, info.title)
 }
 
-func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, windowID: UInt32? = nil) throws -> [String: Any] {
+func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, windowID: UInt32? = nil, persist: Bool = true) throws -> [String: Any] {
     let (jpeg, w, h, frame, title) = try captureAppWindowJpeg(app: app, maxEdge: maxEdge, windowID: windowID)
     let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
     let windowLabel = title.isEmpty ? "" : "window \"\(title)\" owned by "
-    return [
+    let savedPath = persist ? saveScreenshotFile(jpeg) : nil
+    var text = "Screenshot attached: \(w)x\(h) pixels of \(windowLabel)\(name). Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left."
+    if let savedPath { text += "\nSaved image: \(savedPath)" }
+    if let frameId = protocolCurrentFrameId { text += "\nframeId: \(frameId)" }
+    var payload: [String: Any] = [
         "ok": true,
-        "text": "Screenshot attached: \(w)x\(h) pixels of \(windowLabel)\(name). Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left.",
+        "text": text,
         "image": jpeg.base64EncodedString(),
-        "imageWidth": w,
-        "imageHeight": h,
         "frontmost": frontmostInfo(),
         "app": appInfo(app),
         "windowTitle": title,
@@ -1464,6 +2356,10 @@ func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, window
             "height": Int(frame.screenBounds.height),
         ],
     ]
+    payload.merge(screenshotDimensionFields(width: w, height: h)) { _, new in new }
+    if let savedPath { payload["path"] = savedPath }
+    if let frameId = protocolCurrentFrameId { payload["frameId"] = Int(frameId) }
+    return payload
 }
 
 // ─── Input events ──────────────────────────────────────────────────────────
@@ -1795,10 +2691,10 @@ func postDirectedText(_ text: String, pid: pid_t) -> Bool {
 
 /// Capture a refreshed AX tree for the app that received keyboard input so the
 /// tool can return text confirmation instead of an expensive full screenshot.
-func keyboardTreeReply(prefix: String, app: NSRunningApplication?, refresh: Bool) -> [String: Any] {
+func keyboardTreeReply(prefix: String, app: NSRunningApplication?, refresh: Bool, targetKey: String = "default") -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "text": prefix]
     guard refresh, let app, !app.isTerminated, !isBlockedControlApp(app) else { return payload }
-    let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+    let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: targetKey)
     if let freshText = fresh["text"] as? String {
         payload["text"] = prefix + "\n" + freshText
         payload["mode"] = "ax"
@@ -1807,6 +2703,7 @@ func keyboardTreeReply(prefix: String, app: NSRunningApplication?, refresh: Bool
         payload["truncated"] = fresh["truncated"]
         payload["app"] = fresh["app"]
         payload["windowTitle"] = fresh["windowTitle"]
+        payload["treeRevision"] = fresh["treeRevision"]
     }
     return payload
 }
@@ -1976,7 +2873,7 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
             ?? (axTargetPid > 0 ? NSRunningApplication(processIdentifier: axTargetPid) : nil)
             ?? NSWorkspace.shared.frontmostApplication
         if let app = target, !app.isTerminated, !isBlockedControlApp(app) {
-            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolBatchTreeTargetKey(req))
             if let freshText = fresh["text"] as? String {
                 payload["text"] = "ok (\(rawActions.count) actions)\n" + freshText
                 payload["mode"] = "ax"
@@ -1985,7 +2882,51 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
                 payload["truncated"] = fresh["truncated"]
                 payload["app"] = fresh["app"]
                 payload["windowTitle"] = fresh["windowTitle"]
+                payload["treeRevision"] = fresh["treeRevision"]
             }
+        }
+    }
+    return payload
+}
+
+/// Build the JSON-lines payload shared by full-screen and zoomed captures:
+/// image/text plus the shared protocol dimension fields (`width`, `height`,
+/// `imageWidth`, `imageHeight`, `pixelWidth`, `pixelHeight`) and window scope
+/// metadata when the active frame belongs to a window.
+func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame, zoom: Bool, captureMode: String? = nil, streamInfo: [String: Any]? = nil, persist: Bool = false) -> [String: Any] {
+    let savedPath = persist ? saveScreenshotFile(image) : nil
+    var text: String
+    if zoom {
+        text = "Zoomed screenshot attached: \(width)x\(height) pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns a fresh frame; another zoom selects from the un-zoomed screenshot."
+    } else {
+        text = "Screenshot attached: \(width)x\(height) pixels. Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left."
+    }
+    if let savedPath { text += "\nSaved image: \(savedPath)" }
+    if let frameId = protocolCurrentFrameId { text += "\nframeId: \(frameId)" }
+    var payload: [String: Any] = [
+        "ok": true,
+        "text": text,
+        "image": image.base64EncodedString(),
+        "frontmost": frontmostInfo(),
+        "screenPoints": [
+            "width": Int(frame.screenBounds.width),
+            "height": Int(frame.screenBounds.height),
+        ],
+    ]
+    payload.merge(screenshotDimensionFields(width: width, height: height)) { _, new in new }
+    if let savedPath { payload["path"] = savedPath }
+    if let frameId = protocolCurrentFrameId { payload["frameId"] = Int(frameId) }
+    if let captureMode {
+        payload["captureMode"] = captureMode
+    }
+    if let streamInfo {
+        payload.merge(streamInfo) { _, new in new }
+    }
+    if let title = currentFrameWindowTitle {
+        payload["windowTitle"] = title
+        payload["windowId"] = currentFrameWindowId ?? NSNull()
+        if let app = currentFrameApp {
+            payload["app"] = appInfo(app)
         }
     }
     return payload
@@ -1993,6 +2934,42 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
 
 func handleRequest(_ req: [String: Any]) -> [String: Any] {
     let command = (req["command"] as? String ?? "").lowercased()
+    let requestId = string(req, "requestId")?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectiveRequestId = (requestId?.isEmpty ?? true) ? nil : requestId
+    if command == "receipt" {
+        guard let requestId = effectiveRequestId else {
+            return ["ok": false, "code": "bad_request", "error": "command receipt requires a requestId"]
+        }
+        if let cached = lookupProtocolReceipt(requestId) {
+            return cached
+        }
+        return [
+            "ok": false,
+            "code": "not_found",
+            "requestId": requestId,
+            "error": "No recent receipt for requestId \(requestId)",
+        ]
+    }
+    if let requestId = effectiveRequestId, let cached = lookupProtocolReceipt(requestId) {
+        return cached
+    }
+    var response: [String: Any]
+    do {
+        try validateProtocolGuards(req, command: command)
+        response = dispatchRequest(req, command: command)
+    } catch let error as HelperError {
+        response = ["ok": false, "code": error.code, "error": error.message]
+    } catch {
+        response = ["ok": false, "code": "internal_error", "error": error.localizedDescription]
+    }
+    if let requestId = effectiveRequestId {
+        response["requestId"] = requestId
+        recordProtocolReceipt(requestId, response: response)
+    }
+    return response
+}
+
+func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
     do {
         switch command {
         case "status":
@@ -2036,22 +3013,27 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 guard let app = NSRunningApplication(processIdentifier: pid_t(details.pid)) else {
                     throw HelperError(code: "no_window", message: "Window \(wid) has no running owner application.")
                 }
-                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, windowID: wid)
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, windowID: wid, persist: (req["persist"] as? Bool) ?? true)
             }
             if command == "screenshot", !appSelector.isEmpty {
                 let app = try resolveRunningApp(appSelector)
-                return try windowScreenshotPayload(app: app, maxEdge: maxEdge)
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, persist: (req["persist"] as? Bool) ?? true)
             }
             if command == "screenshot", (req["followApp"] as? Bool) == true,
                let app = currentFrameApp, !app.isTerminated, mainWindowInfo(for: app) != nil {
                 // Keep a post-action refresh on the same window frame the model
                 // is working with, so a covered background window stays scoped
                 // and pixel coordinates continue to map to that window.
-                return try windowScreenshotPayload(app: app, maxEdge: maxEdge)
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, persist: (req["persist"] as? Bool) ?? true)
             }
-            let (jpeg, w, h, frame): (Data, Int, Int, ScreenFrame)
+            var jpeg = Data()
+            var w = 0
+            var h = 0
+            var frame = ScreenFrame(imageWidth: 0, imageHeight: 0, screenBounds: .zero)
+            var captureMode: String? = nil
+            var streamInfo: [String: Any]? = nil
             if command == "zoom" {
-                guard let base = currentFrame else {
+                guard let base = baseFrame else {
                     throw HelperError(code: "no_screenshot", message: "Action=zoom needs a previous screenshot. Call action=screenshot first.")
                 }
                 guard let x = number(req, "x"), let y = number(req, "y"), let ww = number(req, "w"), let hh = number(req, "h") else {
@@ -2059,24 +3041,68 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 }
                 (jpeg, w, h, frame) = try captureZoomJpeg(base: base, x: x, y: y, w: ww, h: hh, maxEdge: maxEdge)
             } else {
-                (jpeg, w, h, frame) = try captureJpeg(maxEdge: maxEdge)
+                let wantsStream = (req["stream"] as? Bool) == true
+                let requestBarrier = FrameFreshnessBarrier.now()
+                var usedStream = false
+                if wantsStream {
+                    if !CGPreflightScreenCaptureAccess() {
+                        throw screenRecordingPermissionError()
+                    }
+                    if #available(macOS 14.0, *) {
+                        let streamCapture = FullScreenStreamCapture.shared
+                        switch streamCapture.capture(maxEdge: maxEdge, barrier: requestBarrier) {
+                        case .permissionDenied:
+                            throw screenRecordingPermissionError()
+                        case .frame(let scaledImage, let meta):
+                            let encoded = try encodeJpeg(scaledImage)
+                            let bounds = CGDisplayBounds(CGMainDisplayID())
+                            let capturedFrame = ScreenFrame(
+                                imageWidth: CGFloat(scaledImage.width),
+                                imageHeight: CGFloat(scaledImage.height),
+                                screenBounds: bounds
+                            )
+                            installScreenshotBase(image: scaledImage, frame: capturedFrame, app: nil, windowId: nil, windowTitle: nil)
+                            if let front = NSWorkspace.shared.frontmostApplication { lastObservedApp = front }
+                            (jpeg, w, h, frame) = (encoded, scaledImage.width, scaledImage.height, capturedFrame)
+                            captureMode = "stream"
+                            usedStream = true
+                            streamInfo = [
+                                "streamSequence": Int(meta.sequence),
+                                "streamFrameAgeMs": Int(meta.ageMs.rounded()),
+                                "streamIdleStopMs": streamCapture.idleIntervalMs,
+                                "streamIdleStopCount": streamCapture.idleStopCount,
+                                "streamActive": streamCapture.isRunning,
+                            ]
+                        case .fallback:
+                            break
+                        }
+                    }
+                }
+                if !usedStream {
+                    let (encoded, ew, eh, capturedFrame, mode) = try captureJpeg(maxEdge: maxEdge)
+                    (jpeg, w, h, frame) = (encoded, ew, eh, capturedFrame)
+                    captureMode = mode
+                    if wantsStream {
+                        var fallbackInfo: [String: Any] = ["streamFallback": true]
+                        if #available(macOS 14.0, *) {
+                            let streamCapture = FullScreenStreamCapture.shared
+                            fallbackInfo["streamIdleStopMs"] = streamCapture.idleIntervalMs
+                            fallbackInfo["streamActive"] = streamCapture.isRunning
+                        }
+                        streamInfo = fallbackInfo
+                    }
+                }
             }
-            var payload: [String: Any] = [
-                "ok": true,
-                "text": "Screenshot attached: \(w)x\(h) pixels. Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left.",
-                "image": jpeg.base64EncodedString(),
-                "imageWidth": w,
-                "imageHeight": h,
-                "frontmost": frontmostInfo(),
-                "screenPoints": [
-                    "width": Int(frame.screenBounds.width),
-                    "height": Int(frame.screenBounds.height),
-                ],
-            ]
-            if command == "zoom" {
-                payload["text"] = "Zoomed screenshot attached: \(w)x\(h) pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns a fresh frame."
-            }
-            return payload
+            return screenshotPayload(
+                image: jpeg,
+                width: w,
+                height: h,
+                frame: frame,
+                zoom: command == "zoom",
+                captureMode: captureMode,
+                streamInfo: streamInfo,
+                persist: (req["persist"] as? Bool) ?? true
+            )
         case "click", "double_click", "right_click":
             let point = try pointForLatestFrame(req)
             let requestedButton: String? = (string(req, "button") ?? string(req, "mouseButton"))?
@@ -2163,7 +3189,7 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 }
                 postText(text)
             }
-            return keyboardTreeReply(prefix: "Typed \(text.count) characters.", app: target, refresh: refreshTree)
+            return keyboardTreeReply(prefix: "Typed \(text.count) characters.", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
         case "key":
             let combo = string(req, "key") ?? ""
             guard let (code, flags) = parseCombo(combo) else {
@@ -2184,7 +3210,7 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 }
                 postKeyCode(code, flags: flags)
             }
-            return keyboardTreeReply(prefix: "Pressed \(combo).", app: target, refresh: refreshTree)
+            return keyboardTreeReply(prefix: "Pressed \(combo).", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
         case "scroll":
             let dy = Int32(max(-20000.0, min(20000.0, number(req, "dy") ?? 0)))
             let dx = Int32(max(-20000.0, min(20000.0, number(req, "dx") ?? 0)))
@@ -2245,6 +3271,9 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
         case "send_key_event":
             return try sendKeyEventRequest(req)
         case "shutdown":
+            if #available(macOS 14.0, *) {
+                FullScreenStreamCapture.shared.stopNow()
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { exit(0) }
             return ["ok": true, "text": "shutting down"]
         default:
@@ -2337,6 +3366,7 @@ func serve(_ serverFD: Int32) {
     }
 }
 
+#if !CUA_SELF_TEST
 let socketPath = envSocketPath()
 if existingHelperIsRunning(path: socketPath) {
     // A helper is already serving this FutureOS home; launching a second copy
@@ -2352,3 +3382,4 @@ serve(serverFD)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 app.run()
+#endif

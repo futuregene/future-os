@@ -1,6 +1,9 @@
 // Token usage: one SQLite read per range (the backend caches for 45 s), then
 // paint the KPIs, a stacked daily chart and two leaderboards. No framework.
 
+import { createLifecycle, createPoller } from "./_shared/app-lifecycle.js";
+import { createQuery } from "./_shared/app-query.js";
+
 const POLL_MS = 60_000;
 const $ = (id) => document.getElementById(id);
 
@@ -33,13 +36,10 @@ const ui = {
 };
 
 const RANGE_LABELS = { today: "今天", "7d": "最近 7 天", "30d": "最近 30 天" };
-const CACHE_PREFIX = "token-usage:overview:";
 let range = "7d";
 let selectedDay = null;
 let lastDays = [];
-let shownRange = null;
 let lastLoaded = 0;
-let loading = false;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -284,49 +284,43 @@ function render(data) {
   }
   ui.empty.hidden = true;
   ui.content.hidden = false;
-  shownRange = data.range;
   const dbName = String(data.db?.path || "").split(/[\\/]/).pop() || "agent.db";
   ui.subtitle.textContent = `${dbName} · 数据截至 ${shortTime(data.updatedAt)}`;
   renderKpis(data.totals);
   renderCharts(data.daily);
   renderModels(data.models, data.totals.tokens);
   renderSessions(data.sessions || [], data.totals.tokens);
-  try {
-    localStorage.setItem(`${CACHE_PREFIX}${data.range}:${data.tz}`, JSON.stringify({ at: Date.now(), data }));
-  } catch {
-    // storage full or unavailable: the server cache still covers it
-  }
 }
 
-function showCached(r) {
-  if (shownRange === r) return;
-  const tz = -new Date().getTimezoneOffset();
-  try {
-    const raw = localStorage.getItem(`${CACHE_PREFIX}${r}:${tz}`);
-    if (!raw) return;
-    const entry = JSON.parse(raw);
-    if (entry?.data?.available && entry.data.range === r) render(entry.data);
-  } catch {
-    // ignore malformed cache
-  }
-}
-
-async function load(refresh = false) {
-  if (loading) return;
-  loading = true;
-  const tz = -new Date().getTimezoneOffset();
-  if (!refresh) showCached(range);
-  const params = new URLSearchParams({ range, tz: String(tz) });
-  if (refresh) params.set("refresh", "1");
-  try {
-    const response = await fetch(`./api/overview?${params.toString()}`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    render(await response.json());
-  } catch (error) {
+// One cached query per range + timezone: the shared SDK serves fresh results
+// from its TTL cache, shows older cached data immediately while one background
+// refresh runs, and persists the latest small result under this app's id.
+const query = createQuery(async ({ key, force, signal }) => {
+  const separator = key.indexOf(":");
+  const rangeKey = separator === -1 ? key : key.slice(0, separator);
+  const tz = separator === -1 ? String(-new Date().getTimezoneOffset()) : key.slice(separator + 1);
+  const params = new URLSearchParams({ range: rangeKey, tz });
+  if (force) params.set("refresh", "1");
+  const response = await fetch(`./api/overview?${params.toString()}`, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}, {
+  key: () => `${range}:${-new Date().getTimezoneOffset()}`,
+  ttlMs: 30_000,
+  staleMs: 24 * 60 * 60 * 1000,
+  persist: { maxBytes: 256 * 1024 },
+  onData: (data) => render(data),
+  onError: (error) => {
     setStatus("error");
     ui.subtitle.textContent = `读取失败：${error.message}`;
-  } finally {
-    loading = false;
+  },
+});
+
+async function load(refresh = false) {
+  try {
+    await query.load(refresh ? { force: true } : undefined);
+  } catch {
+    // onError already painted the failure; keep load settled for handlers.
   }
   if (Date.now() - lastLoaded > POLL_MS * 3 && lastLoaded !== 0) setStatus("stale");
 }
@@ -362,21 +356,22 @@ for (const container of [ui.tokensChart, ui.creditsChart]) {
   });
 }
 
-// Kept-alive frames stay mounted while hidden, so check `futureApp.active`
-// as well as `document.hidden`; the runtime fires `futureapp:visibilitychange`
-// whenever the app shows or hides this app.
-function appActive() {
-  return !document.hidden && !(window.futureApp && window.futureApp.active === false);
-}
+// Remember the selected range/day across hide/reload, scoped to this app id.
+createLifecycle({
+  storageKey: "view",
+  saveState: () => ({ range, selectedDay }),
+  restoreState: (state) => {
+    if (state && typeof state.range === "string" && RANGE_LABELS[state.range]) {
+      range = state.range;
+      for (const button of ui.ranges.querySelectorAll("button[data-range]")) {
+        button.setAttribute("aria-selected", String(button.dataset.range === range));
+      }
+    }
+    if (state && typeof state.selectedDay === "string") selectedDay = state.selectedDay;
+  },
+});
 
-load();
-setInterval(() => {
-  if (!appActive()) return;
-  load();
-}, POLL_MS);
-document.addEventListener("visibilitychange", () => {
-  if (appActive()) load();
-});
-window.addEventListener("futureapp:visibilitychange", () => {
-  if (appActive()) load();
-});
+// Pause polling while hidden and refresh once on show (shared helper tracks
+// both document.hidden and futureApp.active).
+const poller = createPoller(() => load(), { intervalMs: POLL_MS });
+poller.start();

@@ -15,6 +15,7 @@ mod tasks;
 mod terminal;
 mod transfers;
 mod wire_limits;
+pub(crate) use history::read_exchange_page;
 pub(crate) use prompt::*;
 pub(crate) use wire_limits::*;
 
@@ -137,10 +138,13 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         // `list_git_commits` itself answers (`isRepo`) — one read instead of a
         // probe command that exists only to gate another one.
         "probe_git_repo" | "list_git_commits" | "get_git_commit" => Route::Git,
-        // Apps: the catalogue, one app's self-contained remote bundle and the
-        // proxy for its loopback API calls.
-        "list_apps" | "open_app" | "renew_app_token" | "app_http" | "update_app_meta"
-        | "prepare_app_modify" | "set_app_pinned" | "move_app" | "delete_app" => Route::Apps,
+        // Apps: the catalogue, one app's self-contained remote bundle, the
+        // proxy for its loopback API calls, live diagnostics and card widget
+        // summaries.
+        "list_apps" | "open_app" | "renew_app_token" | "app_http" | "app_status"
+        | "update_app_meta" | "prepare_app_modify" | "set_app_pinned" | "move_app"
+        | "delete_app" | "app_manifest" | "app_resource" | "app_bridge"
+        | "app_widget_summaries" => Route::Apps,
         _ => return None,
     })
 }
@@ -383,6 +387,9 @@ mod tests {
         "get_reasoning",
         "install_skill",
         "list_apps",
+        "app_manifest",
+        "app_resource",
+        "app_bridge",
         "prepare_app_modify",
         "update_app_meta",
         "set_app_pinned",
@@ -446,6 +453,8 @@ mod tests {
     #[test]
     fn routing_is_by_exact_command_name() {
         assert_eq!(route("list_tasks"), Some(Route::Tasks));
+        assert_eq!(route("app_widget_summaries"), Some(Route::Apps));
+        assert_eq!(route("app_status"), Some(Route::Apps));
         for unknown in [
             "",
             " ",

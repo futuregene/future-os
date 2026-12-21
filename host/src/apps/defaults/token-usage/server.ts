@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-type Request = { dataDir: string; query: URLSearchParams };
+type Request = { dataDir: string; query: URLSearchParams; json?: () => unknown };
 type Row = Record<string, unknown>;
 type Param = number | string;
 
@@ -691,6 +691,23 @@ export const routes = {
       | { available: false };
     if (!result.available) return result;
     return { at: new Date().toISOString(), ...result.totals };
+  },
+  "POST /refresh": async (request: Request) => {
+    let range = "today";
+    try {
+      const body = typeof request.json === "function" ? (request.json() as { range?: unknown } | null) : null;
+      if (body && typeof body === "object" && typeof body.range === "string" && Object.hasOwn(RANGES, body.range)) {
+        range = body.range;
+      }
+    } catch {
+      // Empty or malformed optional body: refresh the default range.
+    }
+    const tz = -new Date().getTimezoneOffset();
+    const result = await overview({
+      ...request,
+      query: new URLSearchParams(`range=${range}&refresh=1&tz=${tz}`),
+    });
+    return { refreshed: true, range, ...(result as object) };
   },
 };
 

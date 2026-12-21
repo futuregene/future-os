@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::backend::Backend;
+use crate::transport::TransportError;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -93,27 +94,33 @@ pub fn request_once(payload: &str) -> Result<String, String> {
 }
 
 pub fn request_once_timeout(payload: &str, wait_ms: u32) -> Result<String, String> {
+    request_once_detailed(payload, wait_ms).map_err(|error| error.message)
+}
+
+pub fn request_once_detailed(payload: &str, wait_ms: u32) -> Result<String, TransportError> {
     let _ = wait_ms;
     let path = socket_path();
-    let stream =
-        UnixStream::connect(&path).map_err(|e| format!("connect {}: {e}", path.display()))?;
+    let stream = UnixStream::connect(&path)
+        .map_err(|e| TransportError::not_connected(format!("connect {}: {e}", path.display())))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(45)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let mut writer = stream
         .try_clone()
-        .map_err(|e| format!("clone helper socket: {e}"))?;
+        .map_err(|e| TransportError::after_connect(format!("clone helper socket: {e}")))?;
     let line = format!("{}\n", payload.trim());
     writer
         .write_all(line.as_bytes())
-        .map_err(|e| format!("write request: {e}"))?;
+        .map_err(|e| TransportError::after_connect(format!("write request: {e}")))?;
     writer.flush().ok();
     let mut reader = BufReader::new(stream);
     let mut response = String::new();
     let read = reader
         .read_line(&mut response)
-        .map_err(|e| format!("read response: {e}"))?;
+        .map_err(|e| TransportError::after_connect(format!("read response: {e}")))?;
     if read == 0 {
-        return Err("helper closed the connection without a response".into());
+        return Err(TransportError::after_connect(
+            "helper closed the connection without a response",
+        ));
     }
     Ok(response.trim().to_string())
 }

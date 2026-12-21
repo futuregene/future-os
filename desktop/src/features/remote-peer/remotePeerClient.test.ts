@@ -33,14 +33,17 @@ const {
   listRemoteSettingsModels,
   forkRemoteConversation,
   generateRemoteTitle,
+  getRemoteAppStatus,
   getRemoteConversationSettings,
   getRemoteApprovalSettings,
   getRemoteGitCommit,
   installRemoteSkill,
+  listRemoteApps,
   listRemoteAvailableSkills,
   listRemoteGitCommits,
   listRemoteInstalledSkills,
   listRemoteModels,
+  listRemoteWidgetSummaries,
   getRemotePromptReceipt,
   listRemotePeers,
   pairRemotePeer,
@@ -1459,6 +1462,197 @@ describe("shelving and restoring a workspace", () => {
   });
 });
 
+describe("a host's app catalogue", () => {
+  it("keeps each row's lite declaration and drops malformed ones", async () => {
+    invokeMock.mockResolvedValue({
+      apps: [
+        {
+          id: "quick-reference",
+          title: "Quick reference",
+          hasBackend: false,
+          pinned: false,
+          status: "ok",
+          lite: {
+            title: "Around here",
+            refreshSeconds: 30,
+            components: [
+              { type: "metric", label: "Tokens", value: 1200, unit: "today" },
+              { type: "metric", label: "Live", source: { api: "/api/stats", path: "summary.today" } },
+            ],
+          },
+        },
+        {
+          id: "system-monitor",
+          title: "System monitor",
+          hasBackend: true,
+          pinned: true,
+          status: "ok",
+        },
+        {
+          id: "broken-lite",
+          title: "Broken lite",
+          hasBackend: false,
+          pinned: false,
+          status: "ok",
+          lite: { components: "not-an-array" },
+        },
+        {
+          id: "unknown-component",
+          title: "Unknown component",
+          hasBackend: false,
+          pinned: false,
+          status: "ok",
+          lite: { components: [{ type: "iframe" }] },
+        },
+      ],
+      serverRunning: true,
+    });
+
+    const snapshot = await listRemoteApps("desktop_a");
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "list_apps" },
+      lane: "list",
+    });
+    expect(snapshot.apps[0]?.lite).toEqual({
+      title: "Around here",
+      refreshSeconds: 30,
+      components: [
+        { type: "metric", label: "Tokens", value: 1200, unit: "today" },
+        { type: "metric", label: "Live", source: { api: "/api/stats", path: "summary.today" } },
+      ],
+    });
+    expect(snapshot.apps[1]?.lite).toBeNull();
+    expect(snapshot.apps[2]?.lite).toBeNull();
+    expect(snapshot.apps[3]?.lite).toBeNull();
+  });
+});
+
+describe("remote app diagnostics", () => {
+  it("requests every app when no ids are passed and parses the host snapshot", async () => {
+    invokeMock.mockResolvedValue({
+      server: { running: true, pid: 4242, port: 5555, startedAt: 1_700_000_000_000 },
+      caches: {
+        route: { entries: 3, bytes: 2048, budgetEntries: 100, budgetAppBytes: 4096, budgetTotalBytes: 32768 },
+        html: { entries: 2, bytes: 4096, budgetEntries: 50, budgetBytes: 1024 },
+        remoteResource: { entries: 1, bytes: 512, budgetEntries: 20, budgetBytes: 2048 },
+      },
+      idle: { thresholdMs: 300000, unloaded: 4, dbsClosed: 2, loadedApps: ["demo", 7] },
+      isolation: {
+        enabled: true,
+        idleMs: 60000,
+        workers: ["demo"],
+        spawns: 7,
+        requests: 11,
+        crashes: 1,
+        idleExits: 2,
+        fallbacks: 3,
+      },
+      apps: [
+        {
+          id: "demo",
+          title: "Demo",
+          status: "ok",
+          draft: false,
+          hasBackend: true,
+          ok: true,
+          error: null,
+          isolated: true,
+          loaded: true,
+          workerRunning: true,
+          data: { path: "/home/.future/apps/demo/data", bytes: 2048, files: 3 },
+        },
+        {
+          id: "broken",
+          title: "",
+          status: "weird",
+          draft: true,
+          hasBackend: false,
+          ok: false,
+          error: "boom",
+          isolated: false,
+          loaded: false,
+          workerRunning: false,
+          data: { path: 7, bytes: "x", files: null },
+        },
+        { id: "", title: "ignored" },
+        null,
+        "junk",
+      ],
+    });
+
+    const status = await getRemoteAppStatus("desktop_a");
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "app_status" },
+      lane: "list",
+    });
+    expect(status.server).toEqual({ running: true, pid: 4242, port: 5555, startedAt: 1_700_000_000_000 });
+    expect(status.caches.route).toEqual({
+      entries: 3,
+      bytes: 2048,
+      budgetEntries: 100,
+      budgetAppBytes: 4096,
+      budgetTotalBytes: 32768,
+    });
+    expect(status.caches.html.entries).toBe(2);
+    expect(status.caches.remoteResource.budgetBytes).toBe(2048);
+    expect(status.idle).toEqual({ thresholdMs: 300000, unloaded: 4, dbsClosed: 2, loadedApps: ["demo"] });
+    expect(status.isolation.workers).toEqual(["demo"]);
+    expect(status.isolation.fallbacks).toBe(3);
+    expect(status.apps).toEqual([
+      {
+        id: "demo",
+        title: "Demo",
+        status: "ok",
+        draft: false,
+        hasBackend: true,
+        ok: true,
+        error: null,
+        isolated: true,
+        loaded: true,
+        workerRunning: true,
+        data: { path: "/home/.future/apps/demo/data", bytes: 2048, files: 3 },
+      },
+      {
+        id: "broken",
+        title: "broken",
+        status: "ok",
+        draft: true,
+        hasBackend: false,
+        ok: false,
+        error: "boom",
+        isolated: false,
+        loaded: false,
+        workerRunning: false,
+        data: { path: "", bytes: 0, files: 0 },
+      },
+    ]);
+  });
+
+  it("sends a selected id list as appRequest.ids", async () => {
+    invokeMock.mockResolvedValue({ apps: [] });
+    await getRemoteAppStatus("desktop_a", ["system-monitor", "trade-os"]);
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "app_status", appRequest: { ids: ["system-monitor", "trade-os"] } },
+      lane: "list",
+    });
+  });
+
+  it("throws on an unusable reply so the dialog can show a retryable error", async () => {
+    invokeMock.mockResolvedValue(null);
+    await expect(getRemoteAppStatus("desktop_a")).rejects.toThrow("remote app status was empty");
+    invokeMock.mockResolvedValue("nonsense");
+    await expect(getRemoteAppStatus("desktop_a")).rejects.toThrow("remote app status was empty");
+  });
+
+  it("propagates the host's no-service error unchanged", async () => {
+    invokeMock.mockRejectedValue(new Error("app service is not running (start it with `future app open <id>`)"));
+    await expect(getRemoteAppStatus("desktop_a")).rejects.toThrow("app service is not running");
+  });
+});
+
 describe("an unusable prompt receipt", () => {
   /**
    * "Do not send it again" needs both ids: without a run id the prompt may have
@@ -1480,5 +1674,77 @@ describe("an unusable prompt receipt", () => {
       invokeMock.mockResolvedValue(answer);
       await expect(getRemotePromptReceipt("desktop_a", "cmd_1")).resolves.toBeNull();
     }
+  });
+});
+
+describe("remote app widgets", () => {
+  it("keeps the widget flag on the remote app list", async () => {
+    invokeMock.mockResolvedValue({
+      apps: [
+        { id: "system-monitor", title: "System", hasBackend: true, pinned: true, status: "ok", hasWidget: true },
+        { id: "trade-os", title: "Trade", hasBackend: false, pinned: false, status: "ok" },
+      ],
+      serverRunning: true,
+    });
+    const list = await listRemoteApps("desktop_a");
+    expect(list.apps[0]?.hasWidget).toBe(true);
+    expect(list.apps[1]?.hasWidget).toBe(false);
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "list_apps" },
+      lane: "list",
+    });
+  });
+
+  it("requests one widget batch and parses summaries with per-entry errors", async () => {
+    invokeMock.mockResolvedValue([
+      {
+        appId: "system-monitor",
+        summary: {
+          appId: "system-monitor",
+          metrics: [{ label: "CPU", value: "12%" }, { label: "bad" }],
+          text: "Ready",
+          updatedAt: 1_700_000_000_000,
+          fetchedAt: 1_700_000_001_000,
+        },
+        error: null,
+      },
+      { appId: "trade-os", summary: null, error: "widget route returned 500" },
+    ]);
+    const entries = await listRemoteWidgetSummaries("desktop_a", ["system-monitor", "trade-os"]);
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: {
+        type: "app_widget_summaries",
+        appRequest: { ids: ["system-monitor", "trade-os"] },
+      },
+      lane: "list",
+    });
+    expect(entries).toEqual([
+      {
+        appId: "system-monitor",
+        summary: {
+          appId: "system-monitor",
+          metrics: [{ label: "CPU", value: "12%" }],
+          text: "Ready",
+          updatedAt: 1_700_000_000_000,
+          fetchedAt: 1_700_000_001_000,
+        },
+        error: null,
+      },
+      { appId: "trade-os", summary: null, error: "widget route returned 500" },
+    ]);
+  });
+
+  it("does not send an empty batch", async () => {
+    await expect(listRemoteWidgetSummaries("desktop_a", [])).resolves.toEqual([]);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("throws on an unusable reply so the card can fall back", async () => {
+    invokeMock.mockResolvedValue(null);
+    await expect(listRemoteWidgetSummaries("desktop_a", ["system-monitor"]))
+      .rejects
+      .toThrow("remote widget summaries were empty");
   });
 });

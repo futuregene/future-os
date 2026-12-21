@@ -19,6 +19,7 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, Plus, RefreshCw, TriangleAlert, X } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionMenu } from "../components/ActionMenu";
+import { AppWidgetCard } from "../components/AppWidgetCard";
 import { Button } from "../components/Button";
 import { DialogSurface } from "../components/DialogSurface";
 import { useAttachmentPicker } from "../features/chat/useAttachmentPicker";
@@ -34,6 +35,9 @@ import type {
   RemoteAppHttpResponse,
   RemoteAppSummary,
 } from "../remote/appTypes";
+import type { LiteLoader } from "../remote/liteApp";
+import { LiteAppView } from "../components/LiteAppView";
+import { useAppWidgets, widgetAppIds } from "../remote/useAppWidgets";
 import {
   DesktopAppsProbes,
   useDesktopAppsCatalog,
@@ -173,9 +177,10 @@ function AppMetaDialog({ app, onClose, onSaved }: {
   </Modal>;
 }
 
-function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySent }: {
+function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChange, onModifySent }: {
   desktopId: string;
   state: DeviceAppsState | undefined;
+  widgetReload: number;
   onReloadApps(): void;
   onAppOpenChange(desktopId: string, open: boolean): void;
   onModifySent(): void;
@@ -195,10 +200,37 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     moveApp: moveRemoteApp,
     openSessionOnDesktop,
     newConversationOn,
+    listAppWidgetSummaries,
   } = remote;
   const canEdit = remote.capabilities.has("apps_edit_v1");
   const canManage = remote.capabilities.has("apps_manage_v1");
   const [openApp, setOpenApp] = useState<RemoteAppSummary | null>(null);
+  // Only visible, healthy, non-draft apps that declare a widget are asked for;
+  // an open app pauses the batch just like a hidden page.
+  const widgetIds = useMemo(
+    () => (openApp ? [] : widgetAppIds(state?.apps ?? [])),
+    [openApp, state?.apps],
+  );
+  const widgetFetch = useCallback(
+    (ids: string[]) => listAppWidgetSummaries(ids),
+    [listAppWidgetSummaries],
+  );
+  const widgetOptions = useMemo(
+    () => ({ scope: desktopId, fetch: widgetFetch }),
+    [desktopId, widgetFetch],
+  );
+  const { widgets, refresh: refreshWidgets } = useAppWidgets(
+    !openApp,
+    !openApp,
+    widgetIds,
+    widgetOptions,
+  );
+  const lastWidgetReloadRef = useRef(widgetReload);
+  useEffect(() => {
+    if (lastWidgetReloadRef.current === widgetReload) return;
+    lastWidgetReloadRef.current = widgetReload;
+    refreshWidgets();
+  }, [widgetReload, refreshWidgets]);
   const [bundle, setBundle] = useState<RemoteAppBundle | null>(null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
@@ -271,6 +303,10 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
   }, []);
 
   const building = openApp?.draft === true;
+  const liteLoader = useMemo<LiteLoader>(
+    () => ({ renewToken: renewRemoteAppToken, requestHttp: requestAppHttp }),
+    [renewRemoteAppToken, requestAppHttp],
+  );
 
   // The open app's draft flag flips in the list snapshot when the agent
   // finishes building it; adopt the fresh entry so the frame opens on its own.
@@ -301,6 +337,12 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     setOpenError(null);
     setLoaded(false);
     tokenRef.current = "";
+    if (openApp.lite) {
+      // Lite apps render natively from the manifest; there is no HTML bundle
+      // to fetch or WebView to load.
+      setOpening(false);
+      return () => { alive = false; };
+    }
     if (openApp.draft === true) {
       // A draft is still the scaffold `future app new` wrote — wait for the
       // agent to clear the flag instead of loading the placeholder page.
@@ -643,7 +685,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
           <ArrowLeft size={20} color={colors.ink} />
         </Pressable>
         <Text accessibilityRole="header" numberOfLines={1} style={styles.appTitle}>{openApp.title || openApp.id}</Text>
-        {canEdit && bundle && !openError
+        {canEdit && !openError && (openApp.lite ? !building : bundle !== null)
           ? <Pressable
               accessibilityLabel={t("apps.modify")}
               accessibilityRole="button"
@@ -701,13 +743,21 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
               <Text style={styles.errorBody}>{t("desktopSettings.appsBuildingBody")}</Text>
             </View>
           : null}
-        {!openError && !building && (opening || !bundle)
+        {!openError && !building && !openApp.lite && (opening || !bundle)
           ? <View style={styles.center}>
               <ActivityIndicator color={colors.accent} />
               <Text style={styles.loadingText}>{t("desktopSettings.appsLoading")}</Text>
             </View>
           : null}
-        {!openError && !building && bundle && source
+        {!openError && !building && openApp.lite
+          ? <LiteAppView
+              active
+              app={openApp}
+              loader={liteLoader}
+              reloadNonce={bundleNonce}
+            />
+          : null}
+        {!openError && !building && !openApp.lite && bundle && source
           ? <WebView<object>
               key={`${openApp.id}:${bundleNonce}`}
               ref={webRef}
@@ -720,7 +770,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
               style={styles.webview}
             />
           : null}
-        {modifyOpen && bundle && !openError
+        {modifyOpen && !openError && (openApp.lite ? !building : bundle !== null)
           ? <View
               testID="apps-modify-panel"
               onLayout={(event) => {
@@ -734,7 +784,9 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
                 <View style={styles.modifyDragHandle} />
               </View>
               <View style={styles.modifyHead}>
-                <Text style={styles.modifyHint}>{t("apps.annotateHint")}</Text>
+                <Text style={styles.modifyHint}>
+                  {t(openApp.lite ? "apps.liteModifyHint" : "apps.annotateHint")}
+                </Text>
                 <Pressable
                   accessibilityLabel={t("apps.annotateClose")}
                   accessibilityRole="button"
@@ -745,7 +797,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
                   <X size={16} color={colors.inkMuted} />
                 </Pressable>
               </View>
-              {annotations.length > 0
+              {!openApp.lite && annotations.length > 0
                 ? <ScrollView style={styles.annotationList} nestedScrollEnabled>
                     {annotations.map((item, index) => (
                       <View key={`${item.selector}-${index}`} style={styles.annotationRow}>
@@ -793,11 +845,11 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
                 ? <Text accessibilityRole="alert" style={styles.modifyError}>{modifyError}</Text>
                 : null}
               <TextInput
-                accessibilityLabel={t("apps.annotatePlaceholderGeneral")}
+                accessibilityLabel={t(openApp.lite ? "apps.liteModifyPlaceholder" : "apps.annotatePlaceholderGeneral")}
                 editable={!modifySending}
                 multiline
                 onChangeText={setModifyDraft}
-                placeholder={t("apps.annotatePlaceholderGeneral")}
+                placeholder={t(openApp.lite ? "apps.liteModifyPlaceholder" : "apps.annotatePlaceholderGeneral")}
                 placeholderTextColor={colors.inkMuted}
                 style={styles.modifyInput}
                 value={modifyDraft}
@@ -813,13 +865,15 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
                 >
                   <ImagePlus size={20} color={colors.inkSoft} />
                 </Pressable>
-                <Button
-                  compact
-                  disabled={!modifyDraft.trim() || modifySending}
-                  label={t("apps.annotateAdd")}
-                  onPress={commitModifyDraft}
-                  variant="secondary"
-                />
+                {!openApp.lite
+                  ? <Button
+                      compact
+                      disabled={!modifyDraft.trim() || modifySending}
+                      label={t("apps.annotateAdd")}
+                      onPress={commitModifyDraft}
+                      variant="secondary"
+                    />
+                  : null}
                 <View style={styles.modifySend}>
                   <Button
                     compact
@@ -933,6 +987,9 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
             </View>
             {app.description
               ? <Text numberOfLines={2} style={settingsStyles.description}>{app.description}</Text>
+              : null}
+            {app.hasWidget === true && app.status === "ok" && !app.draft
+              ? <AppWidgetCard state={widgets[app.id]} />
               : null}
           </View>
           {canManage
@@ -1152,6 +1209,7 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
               key={selectedDesktop.desktopId}
               desktopId={selectedDesktop.desktopId}
               state={selectedState}
+              widgetReload={refreshVersions[selectedDesktop.desktopId] ?? 0}
               onReloadApps={() => refreshDesktop(selectedDesktop.desktopId)}
               onAppOpenChange={handleAppOpenChange}
               onModifySent={onBack}

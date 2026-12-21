@@ -52,12 +52,50 @@
     "invalid": "Invalid manifest",
     "backendError": "Backend error"
   },
+  "widget": {
+    "loading": "Loading summary…",
+    "updated": "Updated {{time}}",
+    "unavailable": "Summary unavailable"
+  },
   "back": "Back to the list",
   "reload": "Reload",
   "openInBrowser": "Open in browser",
   "loading": "Starting the app service…",
   "frameError": "The app did not open",
   "retry": "Retry",
+  "history": {
+    "open": "Version history",
+    "title": "Version history",
+    "description": "Commits that changed “{{title}}”. Roll back to an earlier version at any time; data/ is kept.",
+    "loading": "Loading version history…",
+    "loadFailed": "Could not load the history: {{error}}",
+    "retry": "Retry",
+    "empty": "No commits touch this app yet.",
+    "latest": "Latest",
+    "previous": "Roll back to previous version",
+    "rollback": "Roll back",
+    "rollbackTo": "Roll back to {{sha}}",
+    "confirmTitle": "Roll back to {{sha}}?",
+    "confirmDescription": "Restore “{{title}}” to an earlier version",
+    "confirmBody": "“{{sha}}” — {{subject}}",
+    "previewTitle": "Changes preview",
+    "previewLoading": "Checking what will change…",
+    "previewFailed": "Could not preview the rollback: {{error}}",
+    "previewSummary": "{{count}} file(s) will change (added {{added}}, modified {{modified}}, deleted {{deleted}})",
+    "previewNoChanges": "No tracked files change — the app already matches this version.",
+    "fileAdded": "Added",
+    "fileModified": "Modified",
+    "fileDeleted": "Deleted",
+    "fileChanged": "Changed",
+    "confirmNote": "The app's tracked files are restored and recorded as a new commit. Other apps and data/ are untouched; uncommitted changes in this app block the rollback.",
+    "confirm": "Roll back",
+    "rollingBack": "Rolling back…",
+    "cancel": "Cancel",
+    "close": "Close",
+    "rollbackFailed": "Rollback failed: {{error}}",
+    "success": "Rolled back to {{sha}}. The app has been reloaded.",
+    "undo": "Undo last change"
+  },
   "empty": {
     "title": "No apps yet",
     "body": "Apps are small tools inside FutureOS: a single page for the things you check often, one click away. Ask the agent to make one and it will show up here."
@@ -65,6 +103,17 @@
   "fullscreen": "Fullscreen",
   "exitFullscreen": "Exit fullscreen",
   "modifyFailed": "Could not start the modification: {{error}}",
+  "lite": {
+    "badge": "Lite",
+    "modifyHint": "Describe the change you want; the agent updates this lite app. You can also paste a screenshot.",
+    "modifyPlaceholder": "Describe how to change this lite app, or paste an image…",
+    "loading": "Loading app data…",
+    "loadingShort": "Loading…",
+    "empty": "No data yet",
+    "invalidData": "The app returned data in an unexpected shape",
+    "sourceError": "Could not read data: {{error}}",
+    "lineLabel": "Line chart"
+  },
   "building": {
     "badge": "Building",
     "title": "This app is still being built",
@@ -90,7 +139,84 @@
     "deleting": "Deleting…"
   },
   "runtime": {
-    "setupPrompt": "Install the TypeScript runtime the apps feature needs (Node.js 22.6 or newer, or Bun) and finish setting up apps.\n\nSteps:\n1. Run `future app doctor` first to see the current state.\n2. If no usable Node.js 22.6+ / Bun is found, install one (Homebrew on macOS, the official installer or the platform package manager elsewhere); tell me the command before running it.\n3. Run `future app doctor` again and confirm the runtime is detected.\n4. Run `future app list` and confirm the starter apps (System resources, Token usage, Minesweeper, Daily toolkit) are installed and healthy.\n5. Report the result briefly.\n\nDo not create or edit any app; only install the runtime and check the setup."
+    "setupPrompt": "Install the TypeScript runtime the apps feature needs (Node.js 22.6 or newer, or Bun) and finish setting up apps.\n\nSteps:\n1. Run `future app doctor` first to see the current state.\n2. If no usable Node.js 22.6+ / Bun is found, install one (Homebrew on macOS, the official installer or the platform package manager elsewhere); tell me the command before running it.\n3. Run `future app doctor` again and confirm the runtime is detected.\n4. Run `future app list` and confirm the starter apps (System resources, Token usage, Minesweeper, Daily toolkit, Quick reference) are installed and healthy.\n5. Report the result briefly.\n\nDo not create or edit any app; only install the runtime and check the setup."
+  },
+  "diagnostics": {
+    "open": "App diagnostics",
+    "title": "App diagnostics",
+    "description": "Live status of the app service, its caches and workers, and every app's health and data usage.",
+    "refresh": "Refresh",
+    "close": "Close",
+    "retry": "Retry",
+    "loading": "Reading app service status…",
+    "loadFailed": "Could not read app status: {{error}}",
+    "none": "None",
+    "serviceNotRunning": {
+      "title": "App service is not running",
+      "body": "Open an app or run `future app open <id>` to start the shared app service, then refresh."
+    },
+    "noRuntime": {
+      "title": "No app backend available",
+      "body": "This desktop has no app runtime installed yet, so the app service cannot run."
+    },
+    "empty": {
+      "title": "No apps to diagnose",
+      "body": "Apps will appear here once they are created."
+    },
+    "service": {
+      "title": "Service",
+      "state": "State",
+      "running": "Running",
+      "stopped": "Stopped",
+      "pid": "PID",
+      "port": "Port",
+      "startedAt": "Started"
+    },
+    "caches": {
+      "title": "Caches",
+      "route": "Route cache",
+      "html": "HTML cache",
+      "remoteResource": "Remote resource cache",
+      "usage": "{{entries}} / {{entryBudget}} entries · {{bytes}} / {{byteBudget}}",
+      "appBudget": "Per-app budget {{budget}}"
+    },
+    "idle": {
+      "title": "Idle unloading",
+      "threshold": "Threshold",
+      "unloaded": "Unloaded",
+      "dbsClosed": "Databases closed",
+      "loadedApps": "Loaded apps"
+    },
+    "isolation": {
+      "title": "Worker isolation",
+      "enabled": "Enabled",
+      "yes": "Yes",
+      "no": "No",
+      "idle": "Worker idle",
+      "workers": "Running workers",
+      "spawns": "Spawns",
+      "requests": "Requests",
+      "crashes": "Crashes",
+      "idleExits": "Idle exits",
+      "fallbacks": "Fallbacks"
+    },
+    "apps": {
+      "title": "Apps",
+      "health": "Health",
+      "healthy": "Healthy",
+      "unhealthy": "Unhealthy",
+      "backend": "Backend",
+      "isolated": "Isolated",
+      "loaded": "Loaded",
+      "worker": "Worker",
+      "running": "Running",
+      "stopped": "Stopped",
+      "data": "Data",
+      "dataSummary": "{{bytes}} in {{files}} file(s)",
+      "path": "Path",
+      "draft": "Draft",
+      "error": "Error"
+    }
   },
   "guide": {
     "open": "Show the guide",

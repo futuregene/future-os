@@ -1,5 +1,6 @@
 import type { FutureAuthState, FutureAuthStatus } from "../../../integrations/agent/providers";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { invalidateThreadMessageSnapshots } from "../../../features/agent/threadMessageCache";
 import {
   clearFutureBalanceCache,
   clearFutureProfileCache,
@@ -54,6 +55,7 @@ export function useFutureAccount(initialAuth?: FutureAuthState): FutureAccount {
           generationRef.current += 1;
           clearFutureProfileCache();
           clearFutureBalanceCache();
+          invalidateThreadMessageSnapshots();
           setEmail(null);
           setBalance(null);
           setBalanceStatus("idle");
@@ -127,6 +129,7 @@ export function useFutureAccount(initialAuth?: FutureAuthState): FutureAccount {
       generationRef.current += 1;
       clearFutureBalanceCache();
       clearFutureProfileCache();
+      invalidateThreadMessageSnapshots();
       setBalance(null);
       setEmail(null);
       setBalanceStatus("idle");

@@ -6,5 +6,21 @@
   "entry": "index.html",
   "backend": "server.ts",
   "draft": false,
-  "version": 1
+  "version": 2,
+  "actions": [
+    {
+      "id": "stats",
+      "title": "读取专注统计",
+      "description": "读取今日与累计的专注次数和分钟数",
+      "method": "GET",
+      "path": "/api/stats"
+    },
+    {
+      "id": "notes",
+      "title": "读取便签",
+      "description": "读取已保存的便签与专注统计",
+      "method": "GET",
+      "path": "/api/notes"
+    }
+  ]
 }

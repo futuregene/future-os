@@ -180,8 +180,8 @@ vi.mock("./MessageList", () => ({
   ),
 }));
 vi.mock("./ApprovalPrompt", () => ({
-  ApprovalPrompt: (props: { threadMode?: string }) => (
-    <div data-approval="" data-thread-mode={props.threadMode ?? ""} />
+  ApprovalPrompt: (props: { offline?: boolean; threadMode?: string }) => (
+    <div data-approval="" data-offline={String(Boolean(props.offline))} data-thread-mode={props.threadMode ?? ""} />
   ),
 }));
 vi.mock("../../components/ui/FloatingScrollbar", () => ({
@@ -1794,5 +1794,78 @@ describe("the queue's controls with no conversation open", () => {
     await act(async () => restore!.click());
 
     expect(onRestoreArchived).toHaveBeenCalledWith(expect.objectContaining({ id: "T1" }));
+  });
+});
+
+describe("d6 execution presentation", () => {
+  it("marks cached content offline and disables sending with a reason until the agent is reachable", () => {
+    render({ agentConnection: { error: "offline", kind: "agent_unavailable", status: "disconnected" } });
+    const status = container.querySelector<HTMLElement>("[data-execution-status]");
+    expect(status?.dataset.connection).toBe("disconnected");
+    expect(status?.dataset.freshness).toBe("cached");
+    expect(status?.dataset.caughtUp).toBe("false");
+    expect(status?.textContent).toContain("Offline — showing cached content");
+    expect(composer().getAttribute("data-disabled")).toBe("true");
+    expect(status?.textContent).toContain("Sending is unavailable until the connection returns.");
+  });
+
+  it("does not call a streaming reply preview caught up", () => {
+    setMessages([user("u1"), assistant("a1", { status: "streaming" })]);
+    render();
+    const status = container.querySelector<HTMLElement>("[data-execution-status]");
+    expect(status?.dataset.freshness).toBe("preview");
+    expect(status?.dataset.caughtUp).toBe("false");
+    expect(status?.textContent).toContain("Receiving a reply preview");
+  });
+
+  it("passes the offline state to the approval prompt without auto-approving", () => {
+    const approval = { id: "a1", threadId: "T1", toolName: "shell" } as unknown as StoredApprovalRequest;
+    render({ activeApproval: approval, agentConnection: { error: "offline", kind: "agent_unavailable", status: "disconnected" } });
+    expect(container.querySelector("[data-approval]")?.getAttribute("data-offline")).toBe("true");
+    expect(props.onApprovalDecision).not.toHaveBeenCalled();
+  });
+
+  it("surfaces stopping and a failed stop request instead of hiding them", async () => {
+    setMessages([user("u1"), assistant("a1", { status: "streaming" })]);
+    let reject!: (error: Error) => void;
+    h.state.handleAbort.mockImplementationOnce(() => new Promise<void>((_, no) => {
+      reject = no;
+    }));
+    render();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-abort]")!.click();
+      await Promise.resolve();
+    });
+    let status = container.querySelector<HTMLElement>("[data-execution-status]");
+    expect(status?.dataset.run).toBe("stopping");
+    await act(async () => {
+      reject(new Error("stop failed"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    status = container.querySelector<HTMLElement>("[data-execution-status]");
+    expect(status?.dataset.run).not.toBe("stopping");
+    expect(status?.textContent).toContain("Could not confirm the stop request");
+  });
+
+  it("counts failed steps in a partial reply while keeping the result visible", () => {
+    setMessages([
+      user("u1"),
+      assistant("a1", {
+        activityItems: [{
+          id: "t1",
+          kind: "shell",
+          status: "failed",
+        }] as AgentMessage["activityItems"],
+        content: "Partial result",
+        status: "complete",
+      }),
+    ]);
+    render();
+    const status = container.querySelector<HTMLElement>("[data-execution-status]");
+    expect(status?.dataset.run).toBe("partial");
+    expect(status?.dataset.failedItems).toBe("1");
+    expect(status?.textContent).toContain("Partial result");
+    expect(container.querySelector("[data-list]")?.getAttribute("data-count")).toBe("2");
   });
 });

@@ -105,12 +105,72 @@ export interface SyncDeps {
   onRecovered?(sessionId: string): void;
   /** Replay progress is independent of whether a cached timeline is readable. */
   onSyncStatus?(sessionId: string, status: TimelineSyncStatus): void;
+  /** Richer D5 sync phase: readable preview vs syncing vs caught up. */
+  onSyncState?(sessionId: string, state: TimelineSyncState): void;
+  /** A replay had to fall back or failed validation; reports why and how many bytes were read. */
+  onReplayFallback?(fallback: ReplayFallback): void;
+  /** The live queue crossed its byte high-water mark and dropped replayable copies. */
+  onBackpressure?(info: BackpressureInfo): void;
   /** One metadata-only timing sample per reconcile attempt, including failures. */
   onTiming?(timing: SyncTiming): void;
 }
 
 export type TimelineSyncStatus = "idle" | "syncing" | "retrying";
+export type TimelineSyncPhase = "unreadable" | "readable" | "readable-syncing" | "syncing" | "caught-up";
 export type SyncStage = "get_state" | "history" | "replay";
+
+/** Bounded scheduling defaults from the D5 flow-control experiment. */
+export interface SyncEngineOptions {
+  /** Coalescing window for text deltas; control events bypass it. */
+  liveEventFrameMs?: number;
+  /** Maximum live events applied in one cooperative slice. */
+  batchEventLimit?: number;
+  /** Time budget for one cooperative slice (first of limit/budget yields). */
+  batchBudgetMs?: number;
+  /** Pending live-op byte high-water mark (default 2 MiB). */
+  backlogHighWaterBytes?: number;
+  /** Backpressure clears once the pending queue falls to this mark. */
+  backlogLowWaterBytes?: number;
+}
+
+const DEFAULT_SYNC_OPTIONS: Required<SyncEngineOptions> = {
+  liveEventFrameMs: 80,
+  batchEventLimit: 128,
+  batchBudgetMs: 4,
+  backlogHighWaterBytes: 2 * 1024 * 1024,
+  backlogLowWaterBytes: 1 * 1024 * 1024,
+};
+export { DEFAULT_SYNC_OPTIONS };
+
+/** Result of one sync lane, separating readable content from caught-up state. */
+export interface TimelineSyncState {
+  readable: boolean;
+  syncing: boolean;
+  caughtUp: boolean;
+  /** The readable timeline is only a history preview; replay has not settled. */
+  preview: boolean;
+  phase: TimelineSyncPhase;
+  status: TimelineSyncStatus;
+  pendingReconciles: number;
+  backlogBytes: number;
+  backpressured: boolean;
+  /** High-water mark proven applied only when caughtUp is true. */
+  caughtUpHighWater: number;
+}
+
+export interface ReplayFallback {
+  sessionId: string;
+  runId?: string;
+  reason: string;
+  bytes: number;
+}
+
+export interface BackpressureInfo {
+  sessionId: string;
+  droppedEvents: number;
+  backlogBytes: number;
+  highWaterBytes: number;
+}
 
 export type PrefixReuseDecision =
   | "reused" | "reconcile-requires-full" | "no-cache" | "baseline-untrusted"
@@ -131,6 +191,11 @@ export interface SyncTiming {
     sinceIdx: number;
     cachedHighWater: number;
     prefixDecision: PrefixReuseDecision;
+  };
+  /** Present only when this attempt had to fall back during replay. */
+  replayFallback?: {
+    reason: string;
+    bytes: number;
   };
   outcome: "success" | "failure" | "stale";
 }
@@ -158,7 +223,9 @@ export interface Commit {
 /** A synchronous timeline mutation (approval decision, optimistic bubble…). */
 type Mutator = (timeline: TimelineState) => TimelineState;
 
-type Op = { kind: "event"; event: StreamEvent; bytes: number } | { kind: "mutate"; apply: Mutator };
+type Op =
+  | { kind: "event"; event: StreamEvent; bytes: number; replayable: boolean; seq: number }
+  | { kind: "mutate"; apply: Mutator; seq: number };
 
 interface ReconcileRequest {
   reason: ReconcileReason;
@@ -175,10 +242,19 @@ interface SessionLane {
   cursor: RunCursor;
   timeline: TimelineState | null;
   ops: Op[];
+  nextSeq: number;
   bufferedBytes: number;
+  droppedEvents: number;
   replayQueue: ReconcileRequest[];
   reconciling?: ReconcileRequest;
   syncStatus?: TimelineSyncStatus;
+  /** History was committed before the reconcile's replay completed. */
+  preview: boolean;
+  /** Pending live ops crossed the high-water mark and dropped replayable copies. */
+  backpressured: boolean;
+  /** Last replay validation fallback observed by this lane's current attempt. */
+  replayFallback?: { reason: string; bytes: number };
+  lastSyncStateKey: string;
   established: boolean;
   /** Invalidations also fence in-flight replay and survive a warm restart. */
   baselineVersion: number;
@@ -189,23 +265,51 @@ interface SessionLane {
 
 const MAX_REPLAY_QUEUE = 6;
 const RECONCILE_RETRY_MAX_MS = 30_000;
-// Text needs readable updates, not display-refresh-rate React commits. Control
-// events bypass this coalescing window; backlog continuations yield separately.
-const LIVE_EVENT_FRAME_MS = 80;
-const LIVE_OP_BATCH_SIZE = 64;
-const LIVE_OP_BUDGET_MS = 8;
+// Approval, failure and terminal events must publish on their own ordered
+// boundary instead of waiting behind a text batch's yield.
+const CONTROL_EVENT_TYPES = new Set([
+  "approval_request",
+  "approval_decision",
+  "error",
+  "agent_end",
+  "run_snapshot",
+]);
 
 export class SyncEngine {
   private lanes = new Map<string, SessionLane>();
   private subscribers = new Set<(commit: Commit) => void>();
   private generation = 0;
   private cacheClock = 0;
+  private scope = "";
   private deps: SyncDeps;
+  private options: Required<SyncEngineOptions>;
   private liveFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private liveFlushLanes = new Set<SessionLane>();
 
-  constructor(deps: SyncDeps) {
+  constructor(deps: SyncDeps, options: SyncEngineOptions = {}) {
     this.deps = deps;
+    this.options = { ...DEFAULT_SYNC_OPTIONS, ...options };
+  }
+
+  /** Current isolation generation key (host/account identity). */
+  scopeKey(): string {
+    return this.scope;
+  }
+
+  /**
+   * Switch the host/account scope. A changed scope fences every in-flight
+   * response and drops the old lanes, so a late reply can never write into the
+   * new scope's state. Returns true when the scope changed.
+   */
+  setScope(scope: string): boolean {
+    if (scope === this.scope) return false;
+    const before = [...this.lanes.keys()];
+    this.scope = scope;
+    this.clear();
+    for (const sessionId of before) {
+      this.deps.onSyncState?.(sessionId, this.syncStateFor(sessionId));
+    }
+    return true;
   }
 
   subscribe(fn: (commit: Commit) => void): () => void {
@@ -224,23 +328,26 @@ export class SyncEngine {
     if (establishing) {
       this.enqueueReplay(lane, { reason: "open" });
     }
-    const bytes = JSON.stringify(event).length * 2;
-    if (lane.ops.length >= 4096 || lane.bufferedBytes + bytes > 8 * 1024 * 1024) {
-      lane.ops = lane.ops.filter((op) => op.kind !== "event");
-      lane.bufferedBytes = 0;
-      this.enqueueReplay(lane, { reason: "prefix" });
-      // Oversized live packets are recovered from bounded durable replay pages.
-      if (bytes > 8 * 1024 * 1024) return;
+    const bytes = liveEventBytes(event);
+    const replayable = isReplayableEvent(event);
+    const highWater = this.options.backlogHighWaterBytes;
+    if (lane.bufferedBytes + bytes > highWater) {
+      this.applyBackpressure(lane, replayable ? (event.runId ?? "") : null);
+      // A dropped replayable copy (including an oversized live packet) is
+      // covered by the durable prefix replay queued above; never buffer it.
+      if (replayable) return;
+      // A non-replayable event larger than the high-water still has to survive:
+      // keep it in the reliable queue below.
     }
     lane.bufferedBytes += bytes;
-    lane.ops.push({ kind: "event", event, bytes });
+    lane.ops.push({ kind: "event", event, bytes, replayable, seq: ++lane.nextSeq });
     // First contact already queued an immediate reconcile step, which will
     // drain this op. Established lanes collect live deltas for one display
     // frame so React Native receives one timeline commit instead of one per
     // token, while retaining every event and its cursor in order.
     if (!establishing) {
       if (["text_chunk", "thinking_delta", "tool_delta", "toolcall_delta"].includes(event.type)) {
-        this.scheduleLiveFlush(lane);
+        this.scheduleLiveFlush(lane, this.options.liveEventFrameMs);
       } else {
         // Approval, failure and terminal state must not wait behind the text
         // cadence. Drain in order, including any text already queued.
@@ -252,6 +359,45 @@ export class SyncEngine {
         this.loop(lane);
       }
     }
+  }
+
+  /**
+   * Pending live queue crossed the high-water mark: drop only replayable event
+   * copies, keep every non-replayable op, and schedule a prefix rebuild for the
+   * runs whose copies were dropped. `extraRunId` names a replayable incoming
+   * event that is being dropped instead of queued.
+   */
+  private applyBackpressure(lane: SessionLane, extraRunId: string | null): void {
+    const runs = new Set<string>();
+    let droppedEvents = 0;
+    const kept: Op[] = [];
+    for (const op of lane.ops) {
+      if (op.kind === "event" && op.replayable) {
+        if (op.event.runId) runs.add(op.event.runId);
+        droppedEvents += 1;
+        continue;
+      }
+      kept.push(op);
+    }
+    if (extraRunId !== null) {
+      if (extraRunId) runs.add(extraRunId);
+      droppedEvents += 1;
+    }
+    lane.ops = kept;
+    lane.bufferedBytes = kept.reduce((total, op) => total + (op.kind === "event" ? op.bytes : 0), 0);
+    lane.droppedEvents += droppedEvents;
+    lane.backpressured = true;
+    for (const runId of runs) {
+      this.enqueueReplay(lane, { reason: "prefix", ...(runId ? { runId } : {}) });
+    }
+    if (droppedEvents > 0 && runs.size === 0) this.enqueueReplay(lane, { reason: "prefix" });
+    this.deps.onBackpressure?.({
+      sessionId: lane.sessionId,
+      droppedEvents,
+      backlogBytes: lane.bufferedBytes,
+      highWaterBytes: this.options.backlogHighWaterBytes,
+    });
+    this.emitSyncState(lane);
   }
 
   /** Enqueue a reconcile. Repeats of the same reason+run are folded. */
@@ -295,12 +441,13 @@ export class SyncEngine {
 
   /**
    * Immediately restart one lane, preserving its last committed UI snapshot and
-   * the mutations it was still holding (see `carryMutations`).
+   * the non-replayable work it was still holding (see `carryReliableOps`).
    */
   restart(sessionId: string, reason: ReconcileReason, initialState?: Promise<RemoteSessionState>): void {
     if (!sessionId || !this.isVisible(sessionId)) return;
     const previous = this.lanes.get(sessionId);
     if (previous?.retryTimer) clearTimeout(previous.retryTimer);
+    const carried = carryReliableOps(previous);
     const lane: SessionLane = {
       sessionId,
       lastUsed: ++this.cacheClock,
@@ -309,9 +456,15 @@ export class SyncEngine {
       chain: Promise.resolve(),
       cursor: previous ? new Map(previous.cursor) : newCursor(),
       timeline: previous?.timeline ?? null,
-      ops: carryMutations(previous),
-      bufferedBytes: 0,
+      ops: carried,
+      nextSeq: carried.reduce((max, op) => Math.max(max, op.seq), 0),
+      bufferedBytes: carried.reduce((total, op) => total + (op.kind === "event" ? op.bytes : 0), 0),
+      droppedEvents: previous?.droppedEvents ?? 0,
       replayQueue: [],
+      syncStatus: undefined,
+      preview: previous?.preview ?? false,
+      backpressured: previous?.backpressured ?? false,
+      lastSyncStateKey: "",
       established: previous?.established ?? false,
       baselineVersion: previous?.baselineVersion ?? 0,
       retryAttempt: 0,
@@ -327,11 +480,11 @@ export class SyncEngine {
    *
    * A mutation is local intent the durable journal cannot rebuild, so it
    * outlives the lane it was queued on: a restart hands it to its successor,
-   * which applies it after its own reconcile — see `carryMutations`.
+   * which applies it after its own reconcile — see `carryReliableOps`.
    */
   mutate(sessionId: string, apply: Mutator): void {
     const lane = this.laneFor(sessionId);
-    lane.ops.push({ kind: "mutate", apply });
+    lane.ops.push({ kind: "mutate", apply, seq: ++lane.nextSeq });
     this.loop(lane);
   }
 
@@ -347,7 +500,7 @@ export class SyncEngine {
    *
    * The answer is deliberately conservative: a replaced lane is reported as
    * unable to publish even though its queued mutations are carried to the
-   * successor (see `carryMutations`), so a false answer means "not from this
+   * successor (see `carryReliableOps`), so a false answer means "not from this
    * lane", not "the work is gone".
    */
   canCommit(sessionId: string): boolean {
@@ -363,6 +516,67 @@ export class SyncEngine {
   /** Current committed timeline, or null before the lane establishes. */
   timelineFor(sessionId: string): TimelineState | null {
     return this.lanes.get(sessionId)?.timeline ?? null;
+  }
+
+  /** D5 sync state: readable preview, syncing, and caught-up are distinct. */
+  syncStateFor(sessionId: string): TimelineSyncState {
+    const lane = this.lanes.get(sessionId);
+    if (!lane) {
+      return {
+        readable: false,
+        syncing: false,
+        caughtUp: false,
+        preview: false,
+        phase: "unreadable",
+        status: "idle",
+        pendingReconciles: 0,
+        backlogBytes: 0,
+        backpressured: false,
+        caughtUpHighWater: -1,
+      };
+    }
+    const status = lane.syncStatus ?? "idle";
+    const pendingReconciles = lane.replayQueue.length + (lane.reconciling ? 1 : 0);
+    const readable = lane.timeline !== null;
+    const backlogBytes = lane.bufferedBytes;
+    const busy = status !== "idle" || pendingReconciles > 0 || lane.retryTimer !== null
+      || lane.retryNotBefore > Date.now() || lane.backpressured;
+    const caughtUp = readable && lane.established && !lane.preview && !busy
+      && lane.ops.length === 0;
+    const syncing = !caughtUp && (busy || lane.ops.length > 0 || !lane.established && readable);
+    const phase: TimelineSyncPhase = caughtUp
+      ? "caught-up"
+      : readable
+        ? (syncing ? "readable-syncing" : "readable")
+        : (syncing ? "syncing" : "unreadable");
+    return {
+      readable,
+      syncing,
+      caughtUp,
+      preview: lane.preview,
+      phase,
+      status,
+      pendingReconciles,
+      backlogBytes,
+      backpressured: lane.backpressured,
+      caughtUpHighWater: caughtUp ? highWaterForLane(lane) : -1,
+    };
+  }
+
+  isReadable(sessionId: string): boolean {
+    return this.syncStateFor(sessionId).readable;
+  }
+
+  isCaughtUp(sessionId: string): boolean {
+    return this.syncStateFor(sessionId).caughtUp;
+  }
+
+  isBackpressured(sessionId: string): boolean {
+    return this.lanes.get(sessionId)?.backpressured ?? false;
+  }
+
+  backlogBytesFor(sessionId: string): number {
+    return this.lanes.get(sessionId)?.bufferedBytes ?? 0;
   }
 
   cursorFor(sessionId: string): RunCursor {
@@ -455,6 +669,7 @@ export class SyncEngine {
       if (lane.retryTimer) clearTimeout(lane.retryTimer);
       this.liveFlushLanes.delete(lane);
       lane.ops = [];
+      lane.bufferedBytes = 0;
       lane.replayQueue = [];
       this.lanes.delete(lane.sessionId);
       bytes -= (lane.cachedBytes ?? 0) + lane.bufferedBytes;
@@ -487,8 +702,14 @@ export class SyncEngine {
         cursor: newCursor(),
         timeline: null,
         ops: [],
+        nextSeq: 0,
         bufferedBytes: 0,
+        droppedEvents: 0,
         replayQueue: [],
+        syncStatus: undefined,
+        preview: false,
+        backpressured: false,
+        lastSyncStateKey: "",
         established: false,
         baselineVersion: 0,
         retryAttempt: 0,
@@ -500,7 +721,7 @@ export class SyncEngine {
     return lane;
   }
 
-  private scheduleLiveFlush(lane: SessionLane, delay = LIVE_EVENT_FRAME_MS): void {
+  private scheduleLiveFlush(lane: SessionLane, delay = this.options.liveEventFrameMs): void {
     this.liveFlushLanes.add(lane);
     if (this.liveFlushTimer) return;
     this.liveFlushTimer = setTimeout(() => {
@@ -519,7 +740,15 @@ export class SyncEngine {
   }
 
   private enqueueReplay(lane: SessionLane, request: ReconcileRequest): void {
-    if (requiresFreshPrefix(request.reason)) this.invalidateBaseline(lane);
+    // A prefix request queued behind an opening full replay does not need to
+    // discard that in-flight pass: the open already reads from -1, and the
+    // prefix request will run its own fresh pass after it settles. Other fresh
+    // reasons (resend/truncated) still supersede an in-flight pass.
+    const behindOpeningFullReplay = request.reason === "prefix"
+      && lane.reconciling?.reason === "open";
+    if (requiresFreshPrefix(request.reason) && !behindOpeningFullReplay) {
+      this.invalidateBaseline(lane);
+    }
     const matches = (existing: ReconcileRequest) =>
       existing.reason === request.reason && existing.runId === request.runId;
     const duplicate = (lane.reconciling && matches(lane.reconciling)) || lane.replayQueue.some(matches);
@@ -527,6 +756,7 @@ export class SyncEngine {
     if (lane.replayQueue.length >= MAX_REPLAY_QUEUE) return;
     lane.replayQueue.push(request);
     this.setSyncStatus(lane, lane.retryNotBefore > Date.now() ? "retrying" : "syncing");
+    this.emitSyncState(lane);
     this.loop(lane);
   }
 
@@ -591,12 +821,33 @@ export class SyncEngine {
     if (lane.replayQueue.length === 0 && lane.retryNotBefore === 0) {
       this.setSyncStatus(lane, "idle");
     }
+    this.maybeClearBackpressure(lane);
+    this.emitSyncState(lane);
   }
 
   private setSyncStatus(lane: SessionLane, status: TimelineSyncStatus): void {
     if (!this.isCurrent(lane) || lane.syncStatus === status) return;
     lane.syncStatus = status;
     this.deps.onSyncStatus?.(lane.sessionId, status);
+    this.emitSyncState(lane);
+  }
+
+  private emitSyncState(lane: SessionLane): void {
+    if (!this.deps.onSyncState || !this.isCurrent(lane)) return;
+    const state = this.syncStateFor(lane.sessionId);
+    const key = `${state.readable}:${state.syncing}:${state.caughtUp}:${state.preview}:${state.phase}:${state.status}:${state.pendingReconciles}:${state.backpressured}:${state.caughtUpHighWater}:${state.backlogBytes}`;
+    if (key === lane.lastSyncStateKey) return;
+    lane.lastSyncStateKey = key;
+    this.deps.onSyncState(lane.sessionId, state);
+  }
+
+  private maybeClearBackpressure(lane: SessionLane): void {
+    if (!lane.backpressured) return;
+    if (lane.bufferedBytes <= this.options.backlogLowWaterBytes
+      && lane.replayQueue.length === 0 && !lane.reconciling) {
+      lane.backpressured = false;
+      this.emitSyncState(lane);
+    }
   }
 
   private scheduleRetry(lane: SessionLane): void {
@@ -624,6 +875,7 @@ export class SyncEngine {
     const stagesMs: SyncTiming["stagesMs"] = {};
     let replayPlan: SyncTiming["replayPlan"];
     let outcome: SyncTiming["outcome"] = "failure";
+    lane.replayFallback = undefined;
     const enterStage = (next: SyncStage) => {
       const now = performance.now();
       stagesMs[stage] = now - stageStarted;
@@ -709,7 +961,11 @@ export class SyncEngine {
                   : item,
               ),
             };
+            // A preview is readable history, not a caught-up lane: replay is
+            // still in flight and its cursor/baseline are not established yet.
+            lane.preview = true;
             this.commit(lane);
+            this.emitSyncState(lane);
           }
           enterStage("replay");
           const replay = await this.replayInto(lane, base, targetRunId, since);
@@ -784,7 +1040,10 @@ export class SyncEngine {
         }
       }
       lane.established = true;
+      lane.preview = false;
+      this.maybeClearBackpressure(lane);
       outcome = "success";
+      this.emitSyncState(lane);
       return null;
     } catch (error) {
       // Network/desktop failure mid-reconcile — keep the last committed
@@ -805,8 +1064,10 @@ export class SyncEngine {
         elapsedMs: now - started,
         stagesMs,
         ...(replayPlan ? { replayPlan } : {}),
+        ...(lane.replayFallback ? { replayFallback: lane.replayFallback } : {}),
         outcome: isCurrent() ? outcome : "stale",
       });
+      this.emitSyncState(lane);
     }
   }
 
@@ -839,7 +1100,14 @@ export class SyncEngine {
   ): Promise<{ timeline: TimelineState; cursor: RunCursor; usedSnapshot?: boolean }> {
     const version = lane.baselineVersion;
     const isCurrent = () => this.isCurrent(lane) && lane.baselineVersion === version;
-    const result = await this.deps.fetchReplay(lane.sessionId, runId, since, isCurrent);
+    let result: ReplayResult;
+    try {
+      result = await this.deps.fetchReplay(lane.sessionId, runId, since, isCurrent);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (isReplayFallbackReason(reason)) this.reportReplayFallback(lane, runId, reason, null);
+      throw error;
+    }
     if (!isCurrent()) throw new Error("stale_sync_lane");
     const cursor = new Map(lane.cursor);
     // A replacement can rewind. Never pair a rebuilt prefix with a cursor or
@@ -855,9 +1123,19 @@ export class SyncEngine {
       const events = withRun(result.projection.events, runId);
       const cursorIdx = result.projection.cursor;
       const projectionRun = result.projection.runId;
+      let previousIdx = -1;
+      const ordered = events.every(event => {
+        const idx = event.idx;
+        const valid = Number.isSafeInteger(idx) && (idx as number) >= 0
+          && (idx as number) <= (cursorIdx as number) && (idx as number) > previousIdx;
+        previousIdx = idx ?? -1;
+        return valid;
+      });
       if ((projectionRun && projectionRun !== runId) || events.some(event => event.runId !== runId)
         || !Number.isSafeInteger(cursorIdx) || cursorIdx < 0
+        || !ordered
         || (result.watermark !== undefined && cursorIdx !== result.watermark)) {
+        this.reportReplayFallback(lane, runId, "replay_projection_invalid", result);
         this.invalidateBaseline(lane);
         throw new Error("replay_projection_invalid");
       }
@@ -881,6 +1159,7 @@ export class SyncEngine {
     }
     const events = withRun(result.events, runId);
     if (events.some(event => event.runId !== runId)) {
+      this.reportReplayFallback(lane, runId, "replay_run_changed", result);
       this.invalidateBaseline(lane);
       throw new Error("replay_run_changed");
     }
@@ -903,6 +1182,7 @@ export class SyncEngine {
       const invalid = result.truncated
         || !tailCoversRange(events, validationSince, result.watermark, result.rawEvents);
       if (invalid) {
+        this.reportReplayFallback(lane, runId, "replay_prefix_invalid", result);
         this.invalidateBaseline(lane);
         throw new Error("replay_prefix_invalid");
       }
@@ -937,6 +1217,22 @@ export class SyncEngine {
     return { timeline: { ...next, streaming: settled ? false : next.streaming }, cursor };
   }
 
+  private reportReplayFallback(
+    lane: SessionLane,
+    runId: string,
+    reason: string,
+    result: ReplayResult | null,
+  ): void {
+    const bytes = result ? estimateReplayBytes(result) : 0;
+    lane.replayFallback = { reason, bytes };
+    this.deps.onReplayFallback?.({
+      sessionId: lane.sessionId,
+      ...(runId ? { runId } : {}),
+      reason,
+      bytes,
+    });
+  }
+
   /**
    * Apply the queued synchronous ops to the snapshot in order. `justReconciledRun`
    * is the run the immediately-preceding reconcile covered. If the journal
@@ -944,25 +1240,41 @@ export class SyncEngine {
    * backoff; neither dropping it nor an immediate replay loop is safe.
    */
   private async applyOps(lane: SessionLane, justReconciledRun: string | null): Promise<void> {
-    if (lane.ops.length === 0) return;
+    if (lane.ops.length === 0) {
+      this.maybeClearBackpressure(lane);
+      this.emitSyncState(lane);
+      return;
+    }
     let timeline = lane.timeline ?? emptyTimeline();
     const ops = lane.ops;
     lane.ops = [];
-    const deadline = Date.now() + LIVE_OP_BUDGET_MS;
+    const deadline = Date.now() + this.options.batchBudgetMs;
     const generation = lane.generation;
     const isCurrent = () => lane.generation === generation && this.isVisible(lane.sessionId);
     const beforeStreaming = timeline.streaming;
     let flipRunId: string | undefined;
     let changed = false;
+    let processedEvents = 0;
+    const pendingKeys = new Set<string>();
     let batch: ReturnType<typeof createStreamEventBatch> | null = null;
     const flushBatch = () => {
       if (!batch) return;
       timeline = batch.finish();
       batch = null;
     };
+    const commitBoundary = () => {
+      flushBatch();
+      if (changed) {
+        lane.timeline = timeline;
+        this.commit(lane);
+        changed = false;
+      }
+    };
     const append = (event: StreamEvent) => {
       batch ??= createStreamEventBatch(timeline);
       batch.append(event);
+      if (event.runId != null && typeof event.idx === "number" && event.idx >= 0)
+        pendingKeys.add(`${event.runId}:${event.idx}`);
       changed = true;
       if (event.type === "agent_end") flipRunId = event.runId ?? flipRunId;
     };
@@ -972,13 +1284,17 @@ export class SyncEngine {
       // microtask starves native back/touch events, even though navigation
       // itself never awaits the run. Commit a bounded prefix, then yield via
       // a timer (not another promise) so the UI can leave the conversation.
-      if (index >= LIVE_OP_BATCH_SIZE || (index > 0 && Date.now() >= deadline)) {
+      // The batch yields on whichever comes first: the event limit or the
+      // time budget.
+      const op = ops[index];
+      if (!op) continue;
+      const budgetReached = (processedEvents > 0 || index > 0) && Date.now() >= deadline;
+      if ((op.kind === "event" && processedEvents >= this.options.batchEventLimit) || budgetReached) {
         lane.ops.unshift(...ops.slice(index));
         this.scheduleLiveFlush(lane, 0);
         break;
       }
-      const op = ops[index];
-      if (!op) continue;
+      if (op.kind === "event") processedEvents += 1;
       if (op.kind === "mutate") {
         flushBatch();
         const next = op.apply(timeline);
@@ -1024,6 +1340,7 @@ export class SyncEngine {
       if (isRunStampedCompaction(event)) {
         lane.bufferedBytes -= op.bytes;
         append(event);
+        if (CONTROL_EVENT_TYPES.has(event.type)) commitBoundary();
         continue;
       }
       const wasFirst = event.runId != null && !lane.cursor.has(event.runId);
@@ -1069,10 +1386,26 @@ export class SyncEngine {
         break;
       }
       lane.bufferedBytes -= op.bytes;
-      if (verdict.kind === "dup") continue;
+      if (verdict.kind === "dup") {
+        // A late out-of-order event below the high-water is not always a
+        // duplicate: if its own key never reached the timeline but the index
+        // right before it did, the prefix has a hole. Rebuild from the durable
+        // journal rather than silently dropping it.
+        const key = event.runId != null && typeof event.idx === "number" && event.idx >= 0
+          ? `${event.runId}:${event.idx}` : null;
+        if (key && !timeline.seenEvents.has(key) && !pendingKeys.has(key)) {
+          const prevKey = `${event.runId}:${(event.idx as number) - 1}`;
+          if ((event.idx as number) > 0
+            && (timeline.seenEvents.has(prevKey) || pendingKeys.has(prevKey))) {
+            this.enqueueReplay(lane, { reason: "gap", runId: event.runId ?? "" });
+          }
+        }
+        continue;
+      }
       if (verdict.kind === "apply") {
         advanceCursor(lane.cursor, event.runId!, verdict.idx);
         append(event);
+        if (CONTROL_EVENT_TYPES.has(event.type)) commitBoundary();
         // A run whose first seen frame leaves its prefix incomplete is a run
         // this client joined in flight: the beginning — the prompt, the reply's
         // first half — is only in the journal, so reconcile it from -1. The
@@ -1094,6 +1427,7 @@ export class SyncEngine {
       } else {
         // untracked — no cursor, apply as-is (dedup lives in the reducer).
         append(event);
+        if (CONTROL_EVENT_TYPES.has(event.type)) commitBoundary();
       }
     }
 
@@ -1102,6 +1436,8 @@ export class SyncEngine {
       lane.timeline = timeline;
       this.commit(lane);
     }
+    this.maybeClearBackpressure(lane);
+    this.emitSyncState(lane);
     // A run settling in this batch may have lost its tail (M11) — reconcile
     // the settled run so the durable journal supersedes the partial replay.
     // Only when it might have: a terminal applied over a contiguous prefix
@@ -1189,13 +1525,48 @@ function isRunStampedCompaction(event: StreamEvent): boolean {
  * after its own reconcile — over the fresh baseline they describe, which is
  * exactly where the intent belongs.
  *
- * Live events deliberately do not come across. A restart rebuilds the lane's
- * content from durable replay, so a carried live frame could only duplicate
- * what that rebuild already applied (or, for a frame the journal has not
- * caught up with, strand an idx the successor's cursor has moved past).
+ * Replayable live events deliberately do not come across. A restart rebuilds
+ * the lane's content from durable replay, so a carried live frame could only
+ * duplicate what that rebuild already applied (or, for a frame the journal has
+ * not caught up with, strand an idx the successor's cursor has moved past).
+ * Non-replayable live events (no run/idx, or run-stamped compaction fan-out)
+ * cannot be rebuilt from the journal, so they travel with the mutations.
  */
-function carryMutations(previous: SessionLane | undefined): Op[] {
-  return (previous?.ops ?? []).filter((op) => op.kind === "mutate");
+function carryReliableOps(previous: SessionLane | undefined): Op[] {
+  return (previous?.ops ?? []).filter(
+    (op) => op.kind === "mutate" || !op.replayable,
+  );
+}
+
+/** Live events with a replayable position can be rebuilt from durable history. */
+function isReplayableEvent(event: StreamEvent): boolean {
+  return event.runId != null && typeof event.idx === "number"
+    && Number.isSafeInteger(event.idx) && event.idx >= 0
+    && !isRunStampedCompaction(event);
+}
+
+function liveEventBytes(event: StreamEvent): number {
+  return JSON.stringify(event).length * 2;
+}
+
+function estimateReplayBytes(result: ReplayResult): number {
+  try {
+    return JSON.stringify(result).length * 2;
+  } catch {
+    return 0;
+  }
+}
+
+function isReplayFallbackReason(reason: string): boolean {
+  return reason.startsWith("replay_");
+}
+
+function highWaterForLane(lane: SessionLane): number {
+  const current = lane.timeline?.currentRunId ?? "";
+  if (current && lane.cursor.has(current)) return cursorHighWater(lane.cursor, current);
+  let max = -1;
+  for (const cursor of lane.cursor.values()) max = Math.max(max, cursor.highWater);
+  return max;
 }
 
 /**

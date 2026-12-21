@@ -3,19 +3,22 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { BackHandler, StyleSheet, Text } from "react-native";
 import { AppsScreen } from "../AppsScreen";
 import { ActionMenu } from "../../components/ActionMenu";
-import type { RemoteAppSummary } from "../../remote/appTypes";
+import type { AppWidgetEntry, RemoteAppSummary, LiteApp } from "../../remote/appTypes";
+import { clearAppWidgetCache } from "../../remote/useAppWidgets";
 
-const app = (id: string, title: string): RemoteAppSummary => ({
+const app = (id: string, title: string, overrides: Partial<RemoteAppSummary> = {}): RemoteAppSummary => ({
   id,
   title,
   description: null,
   icon: null,
   hasBackend: false,
+  hasWidget: false,
   pinned: false,
   status: "ok",
   error: null,
   lastOpened: null,
   draft: false,
+  ...overrides,
 });
 
 function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "apps_edit_v1", "apps_manage_v1"]) {
@@ -24,6 +27,7 @@ function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "ap
     desktopOnline: true,
     readable: true,
     listApps: jest.fn(async () => ({ apps, serverRunning: true })),
+    listAppWidgetSummaries: jest.fn(async (_ids: string[]): Promise<AppWidgetEntry[]> => []),
     openApp: jest.fn(async (appId: string) => ({
       appId,
       title: apps.find(item => item.id === appId)?.title ?? appId,
@@ -74,11 +78,15 @@ jest.mock("../../remote/RemoteContext", () => {
 });
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { name?: string; title?: string; selector?: string }) => {
+    t: (key: string, options?: { name?: string; title?: string; id?: string; selector?: string; error?: string; time?: string }) => {
       if (options?.selector) return `${key}: ${options.selector}`;
+      if (options?.error) return `${key}: ${options.error}`;
+      if (options?.time) return `${key}: ${options.time}`;
       const label = options?.name ?? options?.title;
-      return label ? `${key}: ${label}` : key;
+      const withId = options?.id ? `${label ?? ""} (${options.id})` : label;
+      return withId ? `${key}: ${withId}` : key;
     },
+    i18n: { language: "en" },
   }),
 }));
 jest.mock("lucide-react-native", () => ({
@@ -139,11 +147,21 @@ const button = (label: string) => tree.root.findAll(node =>
   node.props.accessibilityLabel === label && typeof node.props.onPress === "function",
 )[0]!;
 const appHint = (name: string) => `desktopSettings.appsOpenHint: ${name}`;
+const withLite = (id: string, title: string, lite: LiteApp): RemoteAppSummary => ({
+  ...app(id, title),
+  lite,
+});
+function paintedTexts(): string[] {
+  return tree.root.findAllByType(Text).map(node => Array.isArray(node.props.children)
+    ? node.props.children.filter((part: unknown) => typeof part === "string").join("")
+    : String(node.props.children ?? ""));
+}
 const deviceMenu = () => tree.root.findAllByType(ActionMenu)
   .find(node => node.props.title === "apps.deviceMenuTitle")!;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  clearAppWidgetCache();
   mockInjected = [];
   mockWebViewProps = null;
   mockRootRemote = {
@@ -635,6 +653,299 @@ test("drags a remote app handle to reorder within its group", async () => {
 
   expect(mockScoped.get("d1")!.moveApp).toHaveBeenCalledWith("watchlist", false, 1);
   expect(mockScoped.get("d1")!.listApps).toHaveBeenCalledTimes(2);
+});
+
+test("opens a static lite app natively without loading a remote HTML bundle", async () => {
+  mockScoped.set("d1", remoteWithApps([
+    withLite("quick-reference", "Quick reference", {
+      title: "At a glance",
+      components: [
+        { type: "metric", label: "Done", value: 7 },
+        { type: "text", title: "Note", text: "Inline body" },
+      ],
+    }),
+  ]));
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  await act(async () => button(appHint("Quick reference")).props.onPress());
+  await flush();
+
+  const remote = mockScoped.get("d1")!;
+  expect(remote.openApp).not.toHaveBeenCalled();
+  expect(remote.renewAppToken).not.toHaveBeenCalled();
+  expect(mockWebViewProps).toBeNull();
+  expect(tree.root.findAll(node => typeof node.type === "string" && node.props.testID === "apps-lite-view")).toHaveLength(1);
+  expect(tree.root.findAll(node => node.props.source?.html)).toHaveLength(0);
+  const texts = paintedTexts();
+  expect(texts).toContain("At a glance");
+  expect(texts).toContain("7");
+  expect(texts).toContain("Inline body");
+  // Lite apps still offer Modify for plain-text requests, without a WebView.
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.modify")).not.toHaveLength(0);
+
+  act(() => button("common.back").props.onPress());
+  await flush();
+  expect(onBack).not.toHaveBeenCalled();
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === appHint("Quick reference")).length)
+    .toBeGreaterThan(0);
+});
+
+test("sends a modification for a lite app from the plain-text composer", async () => {
+  mockScoped.set("d1", remoteWithApps([
+    withLite("quick-reference", "Quick reference", {
+      components: [{ type: "text", text: "Inline body" }],
+    }),
+  ]));
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Quick reference")).props.onPress());
+  await flush();
+
+  await act(async () => button("apps.modify").props.onPress());
+  await flush();
+  const panel = tree.root.findAll(node => node.props.testID === "apps-modify-panel");
+  expect(panel.length).toBeGreaterThan(0);
+  // Lite has no DOM elements to annotate: plain text input, no Add button, no iframe messages.
+  expect(paintedTexts()).toContain("apps.liteModifyHint");
+  expect(button("apps.annotateAttach")).toBeDefined();
+  expect(mockInjected).toHaveLength(0);
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.annotateAdd")).toHaveLength(0);
+
+  const input = tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.liteModifyPlaceholder"
+    && typeof node.props.onChangeText === "function",
+  )[0]!;
+  expect(input.props.placeholder).toBe("apps.liteModifyPlaceholder");
+  expect(button("apps.annotateSend").props.disabled).toBe(true);
+  act(() => input.props.onChangeText("Add a second metric"));
+  expect(button("apps.annotateSend").props.disabled).toBe(false);
+
+  await act(async () => button("apps.annotateSend").props.onPress());
+  await flush();
+  const remote = mockScoped.get("d1")!;
+  expect(remote.prepareAppModify).toHaveBeenCalledWith("quick-reference");
+  expect(remote.openSessionOnDesktop).toHaveBeenCalledWith("d1", "sess-1");
+  const [prompt, files] = remote.sendMessage.mock.calls[0] as unknown as [string, unknown];
+  expect(prompt).toContain("apps.modifyPromptTitle: Quick reference");
+  expect(prompt).toContain("quick-reference");
+  expect(prompt).toContain("apps.modifyGeneralLine");
+  expect(prompt).toContain("Add a second metric");
+  expect(prompt).not.toContain("apps.modifyElementLine");
+  expect(files).toBeUndefined();
+  expect(remote.openApp).not.toHaveBeenCalled();
+  expect(onBack).toHaveBeenCalledTimes(1);
+  // The composer closes and clears its draft.
+  expect(tree.root.findAll(node => node.props.testID === "apps-modify-panel")).toHaveLength(0);
+  await act(async () => button("apps.modify").props.onPress());
+  await flush();
+  const reopened = tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.liteModifyPlaceholder"
+    && typeof node.props.onChangeText === "function",
+  )[0]!;
+  expect(reopened.props.value).toBe("");
+});
+
+test("hides the lite Modify entry while building or without apps_edit_v1", async () => {
+  const lite: LiteApp = { components: [{ type: "text", text: "Draft body" }] };
+  const draft = withLite("draftlite", "Draft lite", lite);
+  draft.draft = true;
+  mockScoped.set("d1", remoteWithApps([draft]));
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Draft lite")).props.onPress());
+  await flush();
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.modify")).toHaveLength(0);
+  await act(async () => { tree.unmount(); });
+
+  mockScoped.set("d1", remoteWithApps([
+    withLite("quick-reference", "Quick reference", lite),
+  ], ["apps_v1"]));
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Quick reference")).props.onPress());
+  await flush();
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.modify")).toHaveLength(0);
+});
+
+test("a sourced lite app reuses the remote session and app_http with refresh and back", async () => {
+  const remote = remoteWithApps([
+    withLite("sourced", "Sourced", {
+      components: [
+        { type: "metric", label: "Open", source: { api: "/api/summary", path: "issues.open" } },
+        { type: "text", title: "Static", text: "Always here" },
+      ],
+    }),
+  ]);
+  remote.requestAppHttp.mockResolvedValueOnce({
+    status: 200,
+    headers: { "content-type": "application/json" },
+    body: Buffer.from(JSON.stringify({ issues: { open: 4 } }), "utf8").toString("base64url"),
+  });
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  await act(async () => button(appHint("Sourced")).props.onPress());
+  await flush();
+
+  expect(remote.openApp).not.toHaveBeenCalled();
+  expect(remote.renewAppToken).toHaveBeenCalledWith("sourced");
+  expect(remote.requestAppHttp).toHaveBeenCalledWith("sourced", "tok-2", {
+    method: "GET",
+    path: "/api/summary",
+    headers: {},
+  });
+  expect(paintedTexts()).toContain("4");
+  expect(paintedTexts()).toContain("Always here");
+
+  // The header refresh re-reads the sourced route with a fresh session token.
+  await act(async () => button("desktopSettings.appsReload").props.onPress());
+  await flush();
+  expect(remote.renewAppToken).toHaveBeenCalledTimes(2);
+  expect(remote.requestAppHttp).toHaveBeenCalledTimes(2);
+  expect(paintedTexts()).toContain("apps.lite.empty");
+
+  act(() => button("common.back").props.onPress());
+  await flush();
+  expect(onBack).not.toHaveBeenCalled();
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === appHint("Sourced")).length)
+    .toBeGreaterThan(0);
+});
+
+test("a failed lite source paints its error inside the native view without a WebView", async () => {
+  const remote = remoteWithApps([
+    withLite("sourced", "Sourced", {
+      components: [
+        { type: "metric", label: "Open", source: { api: "/api/summary" } },
+      ],
+    }),
+  ]);
+  remote.requestAppHttp.mockResolvedValueOnce({
+    status: 500,
+    headers: { "content-type": "application/json" },
+    body: Buffer.from(JSON.stringify({ error: "boom" }), "utf8").toString("base64url"),
+  });
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Sourced")).props.onPress());
+  await flush();
+
+  expect(mockWebViewProps).toBeNull();
+  expect(paintedTexts()).toContain("apps.lite.sourceError: boom");
+});
+
+test("a draft lite app waits for the draft flag to clear before rendering natively", async () => {
+  const lite: LiteApp = {
+    components: [{ type: "text", text: "Ready now" }],
+  };
+  const draft = withLite("draftlite", "Draft lite", lite);
+  draft.draft = true;
+  const remote = remoteWithApps([draft]);
+  remote.listApps
+    .mockResolvedValueOnce({ apps: [draft], serverRunning: true })
+    .mockResolvedValueOnce({
+      apps: [{ ...withLite("draftlite", "Draft lite", lite), draft: false }],
+      serverRunning: true,
+    });
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  await act(async () => button(appHint("Draft lite")).props.onPress());
+  await flush();
+  expect(remote.openApp).not.toHaveBeenCalled();
+  expect(tree.root.findAll(node => node.props.testID === "apps-app-building").length)
+    .toBeGreaterThan(0);
+
+  await act(async () => button("desktopSettings.appsReload").props.onPress());
+  await flush();
+  expect(remote.openApp).not.toHaveBeenCalled();
+  expect(tree.root.findAll(node => typeof node.type === "string" && node.props.testID === "apps-lite-view")).toHaveLength(1);
+  expect(paintedTexts()).toContain("Ready now");
+});
+
+test("renders a native widget summary on remote app cards without opening a WebView", async () => {
+  const monitor = app("monitor", "Monitor", { hasWidget: true });
+  const plain = app("plain", "Plain");
+  const broken = app("broken", "Broken", { hasWidget: true, status: "backendError" });
+  const draft = app("draft", "Draft", { hasWidget: true, draft: true });
+  const remote = remoteWithApps([monitor, plain, broken, draft]);
+  const updatedAt = new Date(2026, 11, 21, 9, 30).getTime();
+  remote.listAppWidgetSummaries.mockResolvedValueOnce([{
+    appId: "monitor",
+    summary: {
+      appId: "monitor",
+      metrics: [{ label: "CPU", value: "12%" }],
+      text: "All systems nominal",
+      updatedAt,
+      fetchedAt: updatedAt,
+    },
+  }]);
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  // Only the visible, healthy, non-draft widget app is asked for.
+  expect(remote.listAppWidgetSummaries).toHaveBeenCalledWith(["monitor"]);
+  expect(remote.openApp).not.toHaveBeenCalled();
+  expect(mockWebViewProps).toBeNull();
+  expect(tree.root.findAll(node => typeof node.type === "string" && node.props.testID === "apps-widget")).toHaveLength(1);
+  expect(paintedTexts()).toEqual(expect.arrayContaining(["CPU", "12%", "All systems nominal"]));
+  expect(paintedTexts().some(text => text.startsWith("apps.widget.updated"))).toBe(true);
+
+  // The card still opens the app as before.
+  await act(async () => button(appHint("Monitor")).props.onPress());
+  await flush();
+  expect(remote.openApp).toHaveBeenCalledWith("monitor", "light");
+});
+
+test("keeps cards usable with an unavailable note when widget summaries fail", async () => {
+  const monitor = app("monitor", "Monitor", { hasWidget: true });
+  const remote = remoteWithApps([monitor]);
+  remote.listAppWidgetSummaries.mockRejectedValueOnce(new Error("host down"));
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  expect(remote.listAppWidgetSummaries).toHaveBeenCalledWith(["monitor"]);
+  expect(tree.root.findAll(node => typeof node.type === "string" && node.props.testID === "apps-widget-error")).toHaveLength(1);
+  expect(paintedTexts()).toContain("apps.widget.unavailable");
+  expect(button(appHint("Monitor"))).toBeDefined();
+  await act(async () => button(appHint("Monitor")).props.onPress());
+  await flush();
+  expect(remote.openApp).toHaveBeenCalledWith("monitor", "light");
+});
+
+test("keeps a per-entry widget error on its own card", async () => {
+  const monitor = app("monitor", "Monitor", { hasWidget: true });
+  const remote = remoteWithApps([monitor]);
+  remote.listAppWidgetSummaries.mockResolvedValueOnce([{
+    appId: "monitor",
+    summary: null,
+    error: "widget route returned 500",
+  }]);
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  expect(tree.root.findAll(node => typeof node.type === "string" && node.props.testID === "apps-widget-error")).toHaveLength(1);
+  expect(tree.root.findAll(node => node.props.accessibilityHint === "widget route returned 500").length)
+    .toBeGreaterThan(0);
+});
+
+test("the list refresh button also refreshes widget summaries", async () => {
+  const monitor = app("monitor", "Monitor", { hasWidget: true });
+  const remote = remoteWithApps([monitor]);
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  expect(remote.listAppWidgetSummaries).toHaveBeenCalledTimes(1);
+
+  await act(async () => button("desktopSettings.refresh").props.onPress());
+  await flush();
+  expect(remote.listAppWidgetSummaries).toHaveBeenCalledTimes(2);
 });
 
 test("hides app editing and management on a desktop that only advertises apps_v1", async () => {

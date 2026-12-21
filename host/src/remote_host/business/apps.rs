@@ -2,9 +2,10 @@
 //!
 //! The app runtime is loopback-only, so a remote client cannot reach it
 //! directly. `list_apps` answers the catalogue, `open_app` returns one app's
-//! page as a self-contained bundle with the remote bridge installed, and
+//! page as a self-contained bundle with the remote bridge installed,
 //! `app_http` proxies the page's API/static requests back to the loopback
-//! runtime.
+//! runtime, and `app_status` reports the same live diagnostics as the local
+//! `apps_status` command without starting the service.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -18,6 +19,15 @@ use super::reply;
 /// travels as one NATS message and must stay under its 1 MiB budget; base64
 /// adds a third on top of the raw bytes.
 const MAX_APP_HTTP_BODY: usize = 512 * 1024;
+
+/// Upper bound on one `app_widget_summaries` batch. The app list only asks for
+/// the widget apps on screen, so this is far above a normal view and keeps one
+/// remote reply bounded.
+const MAX_WIDGET_IDS: usize = 32;
+
+/// Upper bound on one `app_status` selection. Omitting `ids` reports every
+/// app; an explicit selection is capped so one remote reply stays bounded.
+const MAX_STATUS_IDS: usize = 64;
 
 pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
     match cmd.cmd_type.as_str() {
@@ -45,6 +55,117 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             .await;
             match result {
                 Ok(Ok(data)) => reply(sink, true, data, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "app_manifest" => {
+            let have = match parse_app_have(cmd) {
+                Ok(have) => have,
+                Err(error) => {
+                    reply(sink, false, Value::Null, Some(&error)).await;
+                    return;
+                }
+            };
+            let id = cmd.app_id.clone();
+            let theme = cmd.app_theme.clone();
+            let result = crate::runtime::run_blocking(move || {
+                crate::apps::remote_manifest(
+                    &id,
+                    Some(theme.as_str()).filter(|theme| !theme.is_empty()),
+                    &have,
+                )
+                .and_then(|manifest| {
+                    serde_json::to_value(manifest).map_err(|error| error.to_string())
+                })
+            })
+            .await;
+            match result {
+                Ok(Ok(data)) => reply(sink, true, data, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "app_resource" => {
+            let hash = match parse_app_hash(cmd) {
+                Ok(hash) => hash,
+                Err(error) => {
+                    reply(sink, false, Value::Null, Some(&error)).await;
+                    return;
+                }
+            };
+            let id = cmd.app_id.clone();
+            let response_id = cmd.app_id.clone();
+            let response_hash = hash.clone();
+            let result =
+                crate::runtime::run_blocking(move || crate::apps::remote_resource(&id, &hash))
+                    .await;
+            match result {
+                Ok(Ok(body)) => {
+                    if body.len() > MAX_APP_HTTP_BODY {
+                        reply(
+                            sink,
+                            false,
+                            Value::Null,
+                            Some(&format!(
+                                "app resource is {} bytes, above the {}-byte remote limit",
+                                body.len(),
+                                MAX_APP_HTTP_BODY
+                            )),
+                        )
+                        .await;
+                        return;
+                    }
+                    reply(
+                        sink,
+                        true,
+                        json!({
+                            "appId": response_id,
+                            "hash": response_hash,
+                            "size": body.len(),
+                            "body": URL_SAFE_NO_PAD.encode(&body),
+                        }),
+                        None,
+                    )
+                    .await
+                }
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "app_bridge" => {
+            let id = cmd.app_id.clone();
+            let response_id = cmd.app_id.clone();
+            let token = cmd.app_token.clone();
+            if token.trim().is_empty() {
+                reply(
+                    sink,
+                    false,
+                    Value::Null,
+                    Some("app session token is required"),
+                )
+                .await;
+                return;
+            }
+            let theme = cmd.app_theme.clone();
+            let result = crate::runtime::run_blocking(move || {
+                crate::apps::remote_bridge(
+                    &id,
+                    &token,
+                    Some(theme.as_str()).filter(|theme| !theme.is_empty()),
+                )
+            })
+            .await;
+            match result {
+                Ok(Ok(script)) => {
+                    reply(
+                        sink,
+                        true,
+                        json!({"appId": response_id, "script": script}),
+                        None,
+                    )
+                    .await
+                }
                 Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
@@ -114,6 +235,45 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                     )
                     .await
                 }
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "app_status" => {
+            let ids = match parse_status_ids(cmd) {
+                Ok(ids) => ids,
+                Err(error) => {
+                    reply(sink, false, Value::Null, Some(&error)).await;
+                    return;
+                }
+            };
+            let result = crate::runtime::run_blocking(move || {
+                crate::apps::status::status(&ids).and_then(|status| {
+                    serde_json::to_value(status).map_err(|error| error.to_string())
+                })
+            })
+            .await;
+            match result {
+                Ok(Ok(data)) => reply(sink, true, data, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "app_widget_summaries" => {
+            let ids = match parse_widget_ids(cmd) {
+                Ok(ids) => ids,
+                Err(error) => {
+                    reply(sink, false, Value::Null, Some(&error)).await;
+                    return;
+                }
+            };
+            let result = crate::runtime::run_blocking(move || {
+                serde_json::to_value(crate::apps::widget::summaries(&ids))
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+            match result {
+                Ok(Ok(data)) => reply(sink, true, data, None).await,
                 Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
@@ -201,6 +361,94 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
 struct ParsedAppMeta {
     title: String,
     description: Option<String>,
+}
+
+fn parse_status_ids(cmd: &IncomingCmd) -> Result<Vec<String>, String> {
+    let request = match &cmd.app_request {
+        Value::Null => return Ok(Vec::new()),
+        Value::Object(request) => request,
+        _ => return Err("appRequest must be an object".to_string()),
+    };
+    let raw = match request.get("ids") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(raw) => raw,
+    };
+    let items = raw
+        .as_array()
+        .ok_or_else(|| "appRequest.ids must be an array of strings".to_string())?;
+    if items.len() > MAX_STATUS_IDS {
+        return Err(format!(
+            "appRequest.ids may hold at most {MAX_STATUS_IDS} ids"
+        ));
+    }
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| "appRequest.ids must be an array of non-empty strings".to_string())
+        })
+        .collect()
+}
+
+fn parse_widget_ids(cmd: &IncomingCmd) -> Result<Vec<String>, String> {
+    let request = cmd
+        .app_request
+        .as_object()
+        .ok_or_else(|| "appRequest must be an object".to_string())?;
+    let raw = request
+        .get("ids")
+        .ok_or_else(|| "appRequest.ids is required".to_string())?;
+    let items = raw
+        .as_array()
+        .ok_or_else(|| "appRequest.ids must be an array of strings".to_string())?;
+    if items.len() > MAX_WIDGET_IDS {
+        return Err(format!(
+            "appRequest.ids may hold at most {MAX_WIDGET_IDS} ids"
+        ));
+    }
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| "appRequest.ids must be an array of non-empty strings".to_string())
+        })
+        .collect()
+}
+
+fn parse_app_have(cmd: &IncomingCmd) -> Result<Vec<String>, String> {
+    match &cmd.app_request {
+        Value::Null => Ok(Vec::new()),
+        Value::Object(request) => match request.get("have") {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| "appRequest.have must be an array of strings".to_string())
+                })
+                .collect(),
+            Some(_) => Err("appRequest.have must be an array of strings".to_string()),
+        },
+        _ => Err("appRequest must be an object".to_string()),
+    }
+}
+
+fn parse_app_hash(cmd: &IncomingCmd) -> Result<String, String> {
+    let request = cmd
+        .app_request
+        .as_object()
+        .ok_or_else(|| "appRequest must be an object".to_string())?;
+    request
+        .get("hash")
+        .and_then(Value::as_str)
+        .filter(|hash| !hash.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "appRequest.hash is required".to_string())
 }
 
 fn parse_app_meta(cmd: &IncomingCmd) -> Result<ParsedAppMeta, String> {
@@ -296,6 +544,397 @@ mod tests {
             cmd_type: cmd_type.to_string(),
             ..Default::default()
         }
+    }
+
+    fn write_widget_app(id: &str, ttl_seconds: u32) {
+        let root = crate::apps::manifest::root();
+        let dir = crate::apps::manifest::app_dir(&root, id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "ok").unwrap();
+        std::fs::write(dir.join("server.ts"), "export default {};").unwrap();
+        let manifest = json!({
+            "id": id,
+            "title": "Widget demo",
+            "entry": "index.html",
+            "backend": "server.ts",
+            "widget": {
+                "path": "/api/summary",
+                "ttlSeconds": ttl_seconds,
+                "fields": [{ "label": "CPU", "key": "cpu", "suffix": "%" }]
+            }
+        });
+        std::fs::write(
+            dir.join("app.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn app_status_ids_are_validated_before_querying_the_service() {
+        assert_eq!(
+            parse_status_ids(&command("app_status")).expect("absent means all"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_status_ids(&IncomingCmd {
+                app_request: json!({"ids": null}),
+                ..Default::default()
+            })
+            .expect("null means all"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_status_ids(&IncomingCmd {
+                app_request: json!({"ids": ["system-monitor", "trade-os"]}),
+                ..Default::default()
+            })
+            .expect("parses"),
+            vec!["system-monitor".to_string(), "trade-os".to_string()]
+        );
+        assert!(parse_status_ids(&IncomingCmd {
+            app_request: json!({"ids": "system-monitor"}),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_status_ids(&IncomingCmd {
+            app_request: json!({"ids": ["system-monitor", 4]}),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_status_ids(&IncomingCmd {
+            app_request: json!({"ids": ["system-monitor", "  "]}),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_status_ids(&IncomingCmd {
+            app_request: json!(["system-monitor"]),
+            ..Default::default()
+        })
+        .is_err());
+
+        let at_limit: Vec<String> = (0..MAX_STATUS_IDS)
+            .map(|index| format!("app-{index}"))
+            .collect();
+        assert_eq!(
+            parse_status_ids(&IncomingCmd {
+                app_request: json!({"ids": at_limit}),
+                ..Default::default()
+            })
+            .expect("at limit")
+            .len(),
+            MAX_STATUS_IDS
+        );
+        let over_limit: Vec<String> = (0..=MAX_STATUS_IDS)
+            .map(|index| format!("app-{index}"))
+            .collect();
+        let error = parse_status_ids(&IncomingCmd {
+            app_request: json!({"ids": over_limit}),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert!(error.contains("at most 64"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn app_status_reports_the_same_errors_as_the_local_status_command() {
+        let _home = HomeGuard::new("business-apps-status-errors");
+        crate::apps::server::stop();
+        crate::apps::create("demo-app", "Demo app", None).expect("create app");
+
+        let mut invalid = command("app_status");
+        invalid.app_request = json!({"ids": ["../bad"]});
+        let sink = RecordingSink::default();
+        execute(&invalid, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(!success);
+        assert!(data.is_null());
+        let local_invalid = crate::apps::status::status(&["../bad".to_string()]).unwrap_err();
+        assert_eq!(error.as_deref(), Some(local_invalid.as_str()));
+        assert!(error.unwrap_or_default().contains("invalid app id"));
+
+        let mut unknown = command("app_status");
+        unknown.app_request = json!({"ids": ["missing-app"]});
+        let sink = RecordingSink::default();
+        execute(&unknown, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(!success);
+        assert!(data.is_null());
+        let local_unknown = crate::apps::status::status(&["missing-app".to_string()]).unwrap_err();
+        assert_eq!(error.as_deref(), Some(local_unknown.as_str()));
+        assert!(error.unwrap_or_default().contains("does not exist"));
+
+        let sink = RecordingSink::default();
+        execute(&command("app_status"), &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(!success);
+        assert!(data.is_null());
+        assert_eq!(
+            error.as_deref(),
+            Some(crate::apps::status::SERVICE_NOT_RUNNING)
+        );
+
+        let mut malformed = command("app_status");
+        malformed.app_request = json!({"ids": "demo-app"});
+        let sink = RecordingSink::default();
+        execute(&malformed, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(!success);
+        assert!(data.is_null());
+        assert!(error.unwrap_or_default().contains("array of strings"));
+    }
+
+    #[tokio::test]
+    async fn app_status_returns_live_diagnostics_for_all_or_selected_ids_without_starting_the_service(
+    ) {
+        let _home = HomeGuard::new("business-apps-status-live");
+        crate::apps::server::stop();
+        crate::apps::create("demo-app", "Demo app", None).expect("create demo");
+        crate::apps::create("other-app", "Other app", None).expect("create other");
+        let root = crate::apps::manifest::root();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake health server");
+        let port = listener.local_addr().expect("addr").port();
+        let body = json!({
+            "ok": true,
+            "pid": 4242,
+            "port": 5555,
+            "startedAt": 1_700_000_000_u64,
+            "apps": [
+                {"id": "demo-app", "title": "Demo app", "backend": false, "ok": true, "error": null},
+                {"id": "other-app", "title": "Other app", "backend": false, "ok": true, "error": null}
+            ],
+            "caches": {
+                "routeEntries": 3,
+                "routeBytes": 1024,
+                "htmlEntries": 2,
+                "htmlBytes": 2048,
+                "remoteResourceEntries": 1,
+                "remoteResourceBytes": 4096,
+                "budgets": {
+                    "routeEntries": 64,
+                    "routeAppBytes": 4 * 1024 * 1024,
+                    "routeTotalBytes": 32 * 1024 * 1024,
+                    "htmlEntries": 32,
+                    "htmlBytes": 8 * 1024 * 1024,
+                    "remoteResourceEntries": 16,
+                    "remoteResourceBytes": 16 * 1024 * 1024
+                }
+            },
+            "idle": {
+                "thresholdMs": 900000,
+                "unloaded": 2,
+                "dbsClosed": 1,
+                "loadedApps": ["demo-app"]
+            },
+            "isolation": {
+                "enabled": true,
+                "idleMs": 60000,
+                "workers": ["demo-app"],
+                "spawns": 3,
+                "requests": 7,
+                "crashes": 0,
+                "idleExits": 1,
+                "fallbacks": 0
+            }
+        })
+        .to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buffer = [0_u8; 4096];
+                let _ = std::io::Read::read(&mut stream, &mut buffer);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+            }
+        });
+        std::fs::create_dir_all(root.join(".state")).expect("state dir");
+        let state_path = root.join(".state/server.json");
+        std::fs::write(
+            &state_path,
+            json!({"port": port, "token": "recorded-test-token"}).to_string(),
+        )
+        .expect("write recorded state");
+
+        let sink = RecordingSink::default();
+        execute(&command("app_status"), &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "app_status failed: {error:?}");
+        assert_eq!(data["server"]["running"], json!(true));
+        assert_eq!(data["server"]["pid"], json!(4242));
+        assert_eq!(data["server"]["port"], json!(5555));
+        assert_eq!(data["server"]["startedAt"], json!(1_700_000_000_u64));
+        assert_eq!(data["caches"]["route"]["entries"], json!(3));
+        assert_eq!(data["caches"]["route"]["budgetEntries"], json!(64));
+        assert_eq!(data["caches"]["remoteResource"]["bytes"], json!(4096));
+        assert_eq!(data["idle"]["thresholdMs"], json!(900000));
+        assert_eq!(data["idle"]["loadedApps"], json!(["demo-app"]));
+        assert_eq!(data["isolation"]["enabled"], json!(true));
+        assert_eq!(data["isolation"]["workers"], json!(["demo-app"]));
+        let apps = data["apps"].as_array().expect("apps array");
+        assert!(
+            apps.iter().any(|app| app["id"] == json!("other-app")),
+            "all apps include other-app: {apps:?}"
+        );
+        let demo = apps
+            .iter()
+            .find(|app| app["id"] == json!("demo-app"))
+            .expect("demo row");
+        assert_eq!(demo["title"], json!("Demo app"));
+        assert_eq!(demo["loaded"], json!(true));
+        assert_eq!(demo["ok"], json!(true));
+        let demo_data_path = demo["data"]["path"].as_str().unwrap_or_default();
+        assert!(
+            std::path::Path::new(demo_data_path)
+                .ends_with(std::path::Path::new("demo-app").join("data")),
+            "{demo_data_path}"
+        );
+
+        let mut selected = command("app_status");
+        selected.app_request = json!({"ids": ["other-app"]});
+        let sink = RecordingSink::default();
+        execute(&selected, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "selected app_status failed: {error:?}");
+        let apps = data["apps"].as_array().expect("apps array");
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0]["id"], json!("other-app"));
+
+        let recorded = std::fs::read_to_string(&state_path).expect("state file kept");
+        assert!(
+            recorded.contains("recorded-test-token"),
+            "app_status must not start the app service and rewrite the state file: {recorded}"
+        );
+    }
+
+    #[test]
+    fn app_widget_ids_are_validated_before_reading_widgets() {
+        let parsed = parse_widget_ids(&IncomingCmd {
+            app_request: json!({"ids": ["system-monitor", "trade-os"]}),
+            ..Default::default()
+        })
+        .expect("parses");
+        assert_eq!(parsed, vec!["system-monitor", "trade-os"]);
+        assert_eq!(
+            parse_widget_ids(&IncomingCmd {
+                app_request: json!({"ids": []}),
+                ..Default::default()
+            })
+            .expect("empty batch"),
+            Vec::<String>::new()
+        );
+        assert!(parse_widget_ids(&command("app_widget_summaries")).is_err());
+        assert!(parse_widget_ids(&IncomingCmd {
+            app_request: json!({"ids": "system-monitor"}),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_widget_ids(&IncomingCmd {
+            app_request: json!({"ids": ["system-monitor", 4]}),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_widget_ids(&IncomingCmd {
+            app_request: json!({"ids": ["system-monitor", "  "]}),
+            ..Default::default()
+        })
+        .is_err());
+
+        let at_limit: Vec<String> = (0..MAX_WIDGET_IDS)
+            .map(|index| format!("app-{index}"))
+            .collect();
+        assert_eq!(
+            parse_widget_ids(&IncomingCmd {
+                app_request: json!({"ids": at_limit}),
+                ..Default::default()
+            })
+            .expect("at limit")
+            .len(),
+            MAX_WIDGET_IDS
+        );
+        let over_limit: Vec<String> = (0..=MAX_WIDGET_IDS)
+            .map(|index| format!("app-{index}"))
+            .collect();
+        let error = parse_widget_ids(&IncomingCmd {
+            app_request: json!({"ids": over_limit}),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert!(error.contains("at most 32"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn app_widget_summaries_reports_per_entry_errors() {
+        let _home = HomeGuard::new("business-apps-widget-errors");
+        let mut cmd = command("app_widget_summaries");
+        cmd.app_request = json!({"ids": ["../bad", "missing-app", "../bad"]});
+        let sink = RecordingSink::default();
+        execute(&cmd, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "batch failed: {error:?}");
+        assert!(error.is_none());
+        let entries = data.as_array().expect("entries array");
+        assert_eq!(entries.len(), 2, "duplicate ids collapse: {entries:?}");
+        assert_eq!(entries[0]["appId"], json!("../bad"));
+        assert!(entries[0]["summary"].is_null());
+        assert!(entries[0]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("invalid app id"));
+        assert_eq!(entries[1]["appId"], json!("missing-app"));
+        assert!(entries[1]["summary"].is_null());
+        assert!(entries[1]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("missing-app"));
+    }
+
+    #[tokio::test]
+    async fn app_widget_summaries_serves_a_cached_summary_without_starting_a_backend() {
+        let _home = HomeGuard::new("business-apps-widget-cache");
+        write_widget_app("cached-widget", 60);
+        let root = crate::apps::manifest::root();
+        let manifest = crate::apps::manifest::load(&root, "cached-widget").expect("manifest");
+        let widget = manifest.widget.clone().expect("widget");
+        crate::apps::widget::invalidate("cached-widget");
+        crate::apps::widget::seed_cache_for_test(
+            "cached-widget",
+            &widget,
+            crate::apps::AppWidgetSummary {
+                app_id: "cached-widget".to_string(),
+                metrics: vec![crate::apps::WidgetMetric {
+                    label: "CPU".to_string(),
+                    value: "7%".to_string(),
+                }],
+                text: Some("Warm".to_string()),
+                updated_at: None,
+                fetched_at: 1_000,
+            },
+        );
+        crate::apps::server::stop();
+        assert!(crate::apps::server::server_info().is_none());
+
+        let mut cmd = command("app_widget_summaries");
+        cmd.app_request = json!({"ids": ["cached-widget"]});
+        let sink = RecordingSink::default();
+        execute(&cmd, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "batch failed: {error:?}");
+        let entries = data.as_array().expect("entries array");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["appId"], json!("cached-widget"));
+        assert_eq!(entries[0]["summary"]["metrics"][0]["label"], json!("CPU"));
+        assert_eq!(entries[0]["summary"]["metrics"][0]["value"], json!("7%"));
+        assert_eq!(entries[0]["summary"]["text"], json!("Warm"));
+        assert!(entries[0]["error"].is_null());
+        assert!(
+            crate::apps::server::server_info().is_none(),
+            "a cache hit must not start the app runtime"
+        );
+        crate::apps::widget::invalidate("cached-widget");
     }
 
     #[test]
@@ -471,6 +1110,126 @@ mod tests {
         let (success, _data, error) = sink.last();
         assert!(!success);
         assert!(error.unwrap_or_default().contains("futureos-missing-app"));
+    }
+
+    #[test]
+    fn app_resource_arguments_parse_their_shape() {
+        assert_eq!(
+            parse_app_have(&command("app_manifest")).expect("empty"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_app_have(&IncomingCmd {
+                app_request: json!({"have": ["a", "b"]}),
+                ..Default::default()
+            })
+            .expect("parses"),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert!(parse_app_have(&IncomingCmd {
+            app_request: json!({"have": "a"}),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_app_have(&IncomingCmd {
+            app_request: json!({"have": [1]}),
+            ..Default::default()
+        })
+        .is_err());
+        assert_eq!(
+            parse_app_hash(&IncomingCmd {
+                app_request: json!({"hash": "abc"}),
+                ..Default::default()
+            })
+            .expect("parses"),
+            "abc"
+        );
+        assert!(parse_app_hash(&command("app_resource")).is_err());
+        assert!(parse_app_hash(&IncomingCmd {
+            app_request: json!({"hash": ""}),
+            ..Default::default()
+        })
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn manifest_resource_and_bridge_commands_serve_an_app() {
+        let _home = HomeGuard::new("business-apps-resources");
+        crate::apps::server::stop();
+        crate::apps::create("resource-app", "Resource App", None).expect("create app");
+
+        let mut manifest_cmd = command("app_manifest");
+        manifest_cmd.app_id = "resource-app".into();
+        manifest_cmd.app_theme = "dark".into();
+        manifest_cmd.app_request = json!({"have": []});
+        let sink = RecordingSink::default();
+        execute(&manifest_cmd, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "app_manifest failed: {error:?}");
+        assert_eq!(data["appId"], json!("resource-app"));
+        assert_eq!(data["theme"], json!("dark"));
+        assert_eq!(data["entry"], json!("index.html"));
+        let resources = data["resources"].as_array().expect("resources array");
+        let entry = resources
+            .iter()
+            .find(|resource| resource["path"] == "index.html")
+            .expect("entry resource");
+        let entry_hash = entry["hash"].as_str().expect("hash").to_string();
+        assert_eq!(entry_hash.len(), 64);
+        let expected_bytes = std::fs::read(
+            crate::apps::manifest::app_dir(&crate::apps::manifest::root(), "resource-app")
+                .join("index.html"),
+        )
+        .expect("read entry");
+
+        let mut have_cmd = command("app_manifest");
+        have_cmd.app_id = "resource-app".into();
+        have_cmd.app_request = json!({"have": [entry_hash]});
+        let sink = RecordingSink::default();
+        execute(&have_cmd, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "app_manifest with have failed: {error:?}");
+        let missing: Vec<&str> = data["missing"]
+            .as_array()
+            .expect("missing array")
+            .iter()
+            .map(|value| value.as_str().expect("hash"))
+            .collect();
+        assert!(!missing.contains(&entry_hash.as_str()));
+
+        let mut resource_cmd = command("app_resource");
+        resource_cmd.app_id = "resource-app".into();
+        resource_cmd.app_request = json!({"hash": entry_hash});
+        let sink = RecordingSink::default();
+        execute(&resource_cmd, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "app_resource failed: {error:?}");
+        let body = data["body"].as_str().expect("body");
+        let bytes = URL_SAFE_NO_PAD.decode(body).expect("body base64url");
+        assert_eq!(bytes, expected_bytes);
+        assert_eq!(data["size"], json!(expected_bytes.len()));
+
+        let mut bridge_cmd = command("app_bridge");
+        bridge_cmd.app_id = "resource-app".into();
+        bridge_cmd.app_token = "bridge-token".into();
+        bridge_cmd.app_theme = "light".into();
+        let sink = RecordingSink::default();
+        execute(&bridge_cmd, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "app_bridge failed: {error:?}");
+        let script = data["script"].as_str().expect("script");
+        assert!(script.contains("\"token\":\"bridge-token\""), "{script}");
+        assert!(script.contains("\"theme\":\"light\""), "{script}");
+
+        let mut missing_token = command("app_bridge");
+        missing_token.app_id = "resource-app".into();
+        let sink = RecordingSink::default();
+        execute(&missing_token, &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(!success);
+        assert!(error.unwrap_or_default().contains("token"));
+
+        crate::apps::server::stop();
     }
 
     #[tokio::test]

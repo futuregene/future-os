@@ -3,6 +3,7 @@ import type { StoredThread } from "../../../integrations/storage/threadStore";
 import type { ArchiveDialogState, BatchArchiveDialogState, BatchDeleteDialogState, DeleteDialogState, RenameDialogState } from "../AppShellDialogs";
 import type { RefreshStoreOptions } from "./useThreadStore";
 import { useRef, useState } from "react";
+import { deleteThreadMessageSnapshot } from "../../../features/agent/threadMessageCache";
 import i18n, { getLanguage } from "../../../i18n";
 import { invalidateAgentState, prefetchAgentState } from "../../../integrations/agent/agentStateCache";
 import {
@@ -205,6 +206,7 @@ export function useThreadDialogs({
     setDeleteDialog(current => current ? { ...current, error: null, submitting: true } : current);
     try {
       await deleteThread({ threadId: deleted.id, deleteFiles: false });
+      deleteThreadMessageSnapshot(deleted.id);
       // The archived view keeps its own lists, and the store's pages cannot say
       // a shelved row is gone: deleting from the shelf left the row drawn, and
       // clicking it asked the backend for a conversation that no longer existed
@@ -263,6 +265,7 @@ export function useThreadDialogs({
       // Invalidate caches for all deleted threads.
       for (const threadId of threadIds) {
         invalidateAgentState(threadId);
+        deleteThreadMessageSnapshot(threadId);
       }
       // Same as a single delete: the rows are gone, not merely off the page. A
       // batch that included the open conversation must move the column on too.

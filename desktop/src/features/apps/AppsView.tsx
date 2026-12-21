@@ -1,9 +1,12 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
+import type { AppDiagnosticsAdapter } from "./AppDiagnosticsDialog";
 import type { AppsSnapshot, AppSummary } from "./appsClient";
+import type { KeptAliveFrames } from "./keptAlive";
+import type { AppWidgetMap, AppWidgetOptions } from "./useAppWidgets";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
+import { Activity, ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -15,18 +18,25 @@ import { useCommand } from "../keyboard/commands";
 import { useShortcutScope } from "../keyboard/scopes";
 import {
   deleteRemoteApp,
-  listRemoteApps,
+  getRemoteAppStatus,
+  listRemoteWidgetSummaries,
   moveRemoteApp,
   setRemoteAppPinned,
   takeoverRemotePeer,
   updateRemoteAppMeta,
 } from "../remote-peer/remotePeerClient";
+import { AppDiagnosticsDialog } from "./AppDiagnosticsDialog";
 import { AppFrame } from "./AppFrame";
 import { APP_ICONS, appIconKey } from "./appIcons";
-import { matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
+import { appWidgetSummaries, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
+import { AppWidgetCard } from "./AppWidgetCard";
+import { activateKeptAlive, forgetKeptAlive } from "./keptAlive";
+import { LiteAppFrame } from "./LiteAppFrame";
 import { RemoteAppFrame } from "./RemoteAppFrame";
+import { fetchRemoteApps } from "./remoteAppsCache";
+import { useAppWidgets } from "./useAppWidgets";
 
 /** Absent snapshot: the same empty list every render. */
 const NO_APPS: AppSummary[] = [];
@@ -128,6 +138,14 @@ interface AppsViewProps {
   onSendModify: (appId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
   onReload: () => void;
   onToggleLeftPanel: () => void;
+  /**
+   * An app the shell asks this view to open (the command palette's app rows).
+   * `desktopId` names the paired desktop holding it; absent or `"local"` means
+   * this computer. `nonce` makes the same app requestable again without
+   * remounting the view, and the object is stable in the shell so
+   * `memo(AppsView)` still holds.
+   */
+  openRequest?: { desktopId?: string; id: string; nonce: number } | null;
   /** Paired desktops; hosts advertising `apps_v1` are offered in the switcher. */
   remotePeers: RemotePeer[];
 }
@@ -164,6 +182,7 @@ function AppsViewInner({
   onSendModify,
   onReload,
   onToggleLeftPanel,
+  openRequest = null,
   remotePeers,
 }: AppsViewProps) {
   const { t } = useTranslation("apps");
@@ -186,16 +205,18 @@ function AppsViewInner({
   // desktop, so take control before asking it for its list.
   const remoteStandby = remotePeer?.control === "standby";
   const [remoteSnapshot, setRemoteSnapshot] = useState<AppsSnapshot | null>(null);
+  /** The desktop `remoteSnapshot` belongs to, so a switch cannot read a stale list. */
+  const [remoteSnapshotFor, setRemoteSnapshotFor] = useState<string | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [remoteOpenId, setRemoteOpenId] = useState<string | null>(null);
   const [remoteNonce, setRemoteNonce] = useState(0);
   const [selectedRemoteId, setSelectedRemoteId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(() => readStoredOpenId());
-  /** App ids whose frame is kept alive, in mount order (cap 3, oldest evicted). */
-  const [visited, setVisited] = useState<string[]>(() => {
+  /** App frames kept alive (cap 3): mount order for rendering, LRU order for eviction. */
+  const [kept, setKept] = useState<KeptAliveFrames>(() => {
     const stored = readStoredOpenId();
-    return stored ? [stored] : [];
+    return stored ? { mounted: [stored], recent: [stored] } : { mounted: [], recent: [] };
   });
   const [fullscreen, setFullscreen] = useState(false);
   /** Whether we put the window into native fullscreen (so leaving only undoes ours). */
@@ -211,6 +232,7 @@ function AppsViewInner({
   const [dragId, setDragId] = useState<string | null>(null);
   const viewRef = useRef<HTMLElement | null>(null);
   const [listGuideOpen, setListGuideOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   // Pointer position at the moment the card was picked up; the floating card
   // is positioned imperatively after that so moves do not re-render.
   const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(null);
@@ -297,6 +319,38 @@ function AppsViewInner({
     || (remotePeer?.features.includes("apps_manage_v1") ?? false);
   const canEditActive = !remoteTarget
     || (remotePeer?.features.includes("apps_edit_v1") ?? false);
+  // Only healthy, finished apps that declare a widget are asked for, and only
+  // while the list is actually on screen — for this computer and for the paired
+  // desktop whose list is showing.
+  const widgetIds = useMemo(
+    () => (active && !activeOpen
+      ? visibleActive
+          .filter(app => app.hasWidget === true && app.status === "ok" && app.draft !== true)
+          .map(app => app.id)
+      : []),
+    [active, activeOpen, visibleActive],
+  );
+  const widgetOptions = useMemo<AppWidgetOptions>(
+    () => ({
+      scope: remoteTarget ?? "local",
+      fetch: remoteTarget
+        ? (ids: string[]) => listRemoteWidgetSummaries(remoteTarget, ids)
+        : appWidgetSummaries,
+    }),
+    [remoteTarget],
+  );
+  const widgetState = useAppWidgets(active && !activeOpen, active, widgetIds, widgetOptions);
+  // Stable per desktop so opening the diagnostics dialog does not refetch on
+  // every render; local uses the dialog's built-in `apps_status` adapter.
+  const remoteDiagnosticsAdapter = useMemo<AppDiagnosticsAdapter | undefined>(
+    () => remoteTarget
+      ? { load: (ids?: string[]) => getRemoteAppStatus(remoteTarget, ids) }
+      : undefined,
+    [remoteTarget],
+  );
+  const diagnosticsRuntimeAvailable = remoteTarget
+    ? (remoteSnapshot ? remoteSnapshot.runtime != null : undefined)
+    : (snapshot ? snapshot.runtime != null : undefined);
   // An inline edit is dropped when its app disappears from the active
   // snapshot (deleted elsewhere) so the form can never target a missing card.
   useEffect(() => {
@@ -314,11 +368,14 @@ function AppsViewInner({
   useEffect(() => {
     setRemoteOpenId(null);
     setRemoteSnapshot(null);
+    setRemoteSnapshotFor(null);
     setSelectedRemoteId(null);
     setRemoteError(null);
+    setRemoteNonce(0);
+    setDiagnosticsOpen(false);
   }, [remoteTarget]);
 
-  const loadRemote = useCallback(async () => {
+  const loadRemote = useCallback(async (force = false) => {
     if (!remoteTarget)
       return;
     setRemoteLoading(true);
@@ -326,11 +383,15 @@ function AppsViewInner({
     try {
       if (remoteStandby)
         await takeoverRemotePeer(remoteTarget);
-      const next = await listRemoteApps(remoteTarget);
+      // The palette and this page share the list cache: opening an app the
+      // palette just listed reuses that read instead of asking the host again.
+      const next = await fetchRemoteApps(remoteTarget, force);
       setRemoteSnapshot(next);
+      setRemoteSnapshotFor(remoteTarget);
       setRemoteError(next.error ?? null);
     }
     catch (caught) {
+      setRemoteSnapshotFor(remoteTarget);
       setRemoteError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
@@ -341,7 +402,7 @@ function AppsViewInner({
   useEffect(() => {
     if (!active || !remoteTarget)
       return;
-    void loadRemote();
+    void loadRemote(remoteNonce > 0);
   }, [active, remoteTarget, remoteNonce, loadRemote]);
 
   // A draft app on the remote desktop flips its flag in the list snapshot once
@@ -349,7 +410,7 @@ function AppsViewInner({
   useEffect(() => {
     if (!active || !remoteTarget || remoteOpen?.draft !== true)
       return;
-    const timer = window.setInterval(() => void loadRemote(), 5000);
+    const timer = window.setInterval(() => void loadRemote(true), 5000);
     return () => window.clearInterval(timer);
   }, [active, remoteTarget, remoteOpen?.draft, loadRemote]);
 
@@ -382,12 +443,66 @@ function AppsViewInner({
     }
   }, [snapshot, openId, changeFullscreen]);
 
-  // Frames of removed apps go away with their cards.
+  // React to any shell request to open an app without re-rendering the
+  // memoised view on unrelated shell state. Wait for the snapshot before acting
+  // so a request made while the list was still loading is not dropped, and mark
+  // the nonce as handled only once the app is known to exist.
+  const lastOpenRequestRef = useRef<number | null>(null);
+  const remoteRequestRefreshRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!openRequest || lastOpenRequestRef.current === openRequest.nonce)
+      return;
+    const requestDesktop = openRequest.desktopId ?? "local";
+    if (requestDesktop === "local") {
+      if (!snapshot?.apps.some(app => app.id === openRequest.id))
+        return;
+      lastOpenRequestRef.current = openRequest.nonce;
+      setDesktopId("local");
+      setSelectedId(openRequest.id);
+      setOpenId(openRequest.id);
+      writeStoredOpenId(openRequest.id);
+      const requested = snapshot?.apps.find(app => app.id === openRequest.id);
+      // A lite app is rendered natively and never takes a kept-alive slot.
+      if (!requested?.lite)
+        setKept(prev => activateKeptAlive(prev, openRequest.id));
+      return;
+    }
+    // A remote request first switches the view to the host that owns the app;
+    // that change starts `loadRemote`, and the snapshot's arrival opens the
+    // frame. The local kept-alive frames and their LRU order are untouched.
+    if (!capablePeers.some(peer => peer.desktopId === requestDesktop))
+      return;
+    if (desktopId !== requestDesktop) {
+      // The switch itself fetches (or reuses) the target's list; remember that
+      // this request already gets a fresh read so a missing app does not cause
+      // a second immediate refresh.
+      remoteRequestRefreshRef.current = openRequest.nonce;
+      setDesktopId(requestDesktop);
+      return;
+    }
+    if (remoteSnapshotFor !== requestDesktop)
+      return;
+    if (!remoteSnapshot?.apps.some(app => app.id === openRequest.id)) {
+      // The page's list may be older than the palette's; one forced refresh
+      // gives the requested app a chance to appear without looping on errors.
+      if (remoteRequestRefreshRef.current !== openRequest.nonce) {
+        remoteRequestRefreshRef.current = openRequest.nonce;
+        void loadRemote(true);
+      }
+      return;
+    }
+    lastOpenRequestRef.current = openRequest.nonce;
+    setSelectedRemoteId(openRequest.id);
+    setRemoteOpenId(openRequest.id);
+  }, [openRequest, snapshot, capablePeers, desktopId, remoteSnapshot, remoteSnapshotFor, loadRemote]);
+
+  // Frames of removed apps (and lite apps, which have no iframe) go away
+  // with their cards.
   useEffect(() => {
     if (!snapshot)
       return;
-    const ids = new Set(snapshot.apps.map(app => app.id));
-    setVisited(prev => (prev.every(id => ids.has(id)) ? prev : prev.filter(id => ids.has(id))));
+    const ids = new Set(snapshot.apps.filter(app => !app.lite).map(app => app.id));
+    setKept(prev => forgetKeptAlive(prev, ids));
   }, [snapshot]);
 
   // The bare keys (arrows, Enter, Esc, f) are the app page's while this
@@ -472,6 +587,7 @@ function AppsViewInner({
     setDesktopId(next);
     setRemoteOpenId(null);
     setRemoteSnapshot(null);
+    setRemoteSnapshotFor(null);
     setRemoteError(null);
     setEdit(null);
     setDeleteTarget(null);
@@ -541,7 +657,7 @@ function AppsViewInner({
       else
         await setAppPinned(app.id, !app.pinned);
       if (remoteTarget)
-        await loadRemote();
+        await loadRemote(true);
       else
         onReload();
     }
@@ -589,7 +705,7 @@ function AppsViewInner({
         await updateAppMeta(id, title, description || null);
       setEdit(current => (current && current.id === id ? null : current));
       if (remoteTarget)
-        await loadRemote();
+        await loadRemote(true);
       else
         onReload();
     }
@@ -613,7 +729,7 @@ function AppsViewInner({
         if (selectedRemoteId === deleteTarget.id)
           setSelectedRemoteId(null);
         setDeleteTarget(null);
-        await loadRemote();
+        await loadRemote(true);
       }
       else {
         await removeApp(deleteTarget.id);
@@ -644,7 +760,7 @@ function AppsViewInner({
       else
         await moveApp(id, pinnedTarget, index);
       if (remoteTarget)
-        await loadRemote();
+        await loadRemote(true);
       else
         onReload();
     }
@@ -830,9 +946,13 @@ function AppsViewInner({
     setSelectedId(id);
     setOpenId(id);
     writeStoredOpenId(id);
-    // Append to the kept-alive frames; a fourth distinct app evicts the
-    // oldest document, its state going with it.
-    setVisited(prev => (prev.includes(id) ? prev : [...prev, id].slice(-3)));
+    // Refresh LRU recency; a fourth distinct app evicts the least recently
+    // activated frame, its state going with it. A mounted app is never
+    // remounted on reactivation. Lite apps render natively and never occupy a
+    // kept-alive iframe slot.
+    if (apps.find(app => app.id === id)?.lite)
+      return;
+    setKept(prev => activateKeptAlive(prev, id));
   }
 
   // While dragging, keep both groups visible as drop zones: an empty pinned
@@ -936,6 +1056,8 @@ function AppsViewInner({
       setDeleteError(null);
       setDeleteTarget(app);
     },
+    showWidgets: true,
+    widgets: widgetState.widgets,
     editing: edit,
     onEditStart: beginEdit,
     onEditCancel: cancelEdit,
@@ -1002,14 +1124,27 @@ function AppsViewInner({
         <CircleHelp className="size-3.5" />
       </Button>
       <Button
+        aria-label={t("diagnostics.open")}
+        data-testid="apps-diagnostics-open"
+        size="xs"
+        title={t("diagnostics.open")}
+        variant="ghost"
+        onClick={() => setDiagnosticsOpen(true)}
+      >
+        <Activity className="size-3.5" />
+      </Button>
+      <Button
         aria-label={t("refresh")}
         size="xs"
         variant="ghost"
         onClick={() => {
-          if (remoteTarget)
+          if (remoteTarget) {
             setRemoteNonce(value => value + 1);
-          else
+          }
+          else {
             onReload();
+          }
+          widgetState.refresh();
         }}
       >
         <RefreshCw className={cn("size-3.5", currentLoading && "animate-spin")} />
@@ -1128,6 +1263,24 @@ function AppsViewInner({
             </div>
           )
         : null}
+      {!remoteTarget && open?.lite
+        ? (
+            <LiteAppFrame
+              active={active}
+              app={open}
+              fullscreen={fullscreen}
+              onAfterRollback={onReload}
+              onBack={() => {
+                setOpenId(null);
+                writeStoredOpenId(null);
+                changeFullscreen(false);
+                onReload();
+              }}
+              onFullscreenChange={changeFullscreen}
+              onSendModify={onSendModify}
+            />
+          )
+        : null}
       {listGuideOpen && !activeOpen && active
         ? (
             <AppsGuide
@@ -1140,6 +1293,12 @@ function AppsViewInner({
             />
           )
         : null}
+      <AppDiagnosticsDialog
+        adapter={remoteDiagnosticsAdapter}
+        onClose={() => setDiagnosticsOpen(false)}
+        open={diagnosticsOpen}
+        runtimeAvailable={diagnosticsRuntimeAvailable}
+      />
       <Dialog
         description={deleteTarget ? t("delete.body", { title: deleteTarget.title }) : undefined}
         footer={(
@@ -1173,9 +1332,9 @@ function AppsViewInner({
           ? <p className="mt-3 text-xs text-danger">{deleteError}</p>
           : null}
       </Dialog>
-      {visited.map((id) => {
+      {kept.mounted.map((id) => {
         const app = apps.find(item => item.id === id);
-        if (!app)
+        if (!app || app.lite)
           return null;
         const isActive = !remoteTarget && open?.id === id;
         return (
@@ -1218,6 +1377,8 @@ interface SharedSectionProps {
   canDrag: boolean;
   canEdit: boolean;
   canManage: boolean;
+  showWidgets: boolean;
+  widgets: AppWidgetMap;
   guideActive?: boolean;
   dragId: string | null;
   dragApp: AppSummary | undefined;
@@ -1275,6 +1436,8 @@ function AppSection({
   canDrag,
   canEdit,
   canManage,
+  showWidgets,
+  widgets,
   dragId,
   dragApp,
   dropHint,
@@ -1485,6 +1648,16 @@ function AppSection({
                             {draft
                               ? <span className="shrink-0 rounded border border-accent/40 bg-accent-soft px-1 py-px text-[10px] font-medium text-accent">{t("building.badge")}</span>
                               : null}
+                            {app.lite
+                              ? (
+                                  <span
+                                    className="shrink-0 rounded border border-line-soft bg-surface-subtle px-1 py-px text-[10px] font-medium text-ink-muted"
+                                    data-testid="lite-badge"
+                                  >
+                                    {t("lite.badge")}
+                                  </span>
+                                )
+                              : null}
                           </span>
                           <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">
                             {app.description || app.id}
@@ -1500,6 +1673,9 @@ function AppSection({
                             : null}
                         </span>
                       </button>
+                      {showWidgets && app.hasWidget === true && !broken && !draft
+                        ? <AppWidgetCard state={widgets[app.id]} />
+                        : null}
                       {canManage
                         ? (
                             <>

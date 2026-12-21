@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import type { RemoteClient } from "../client";
@@ -164,12 +165,228 @@ test("task commands address the desktop, with the phone never keeping a copy", a
 });
 
 /**
+ * Remote apps: the incremental manifest/asset protocol runs first, injects the
+ * renewed token through the bridge command, and falls back to the full
+ * `open_app` bundle when a host does not support the new commands.
+ */
+test("both remote app resource commands run and an older host falls back", async () => {
+  const h = mount();
+  try {
+    const html = "<html><head></head><body>hello</body></html>";
+    const bytes = new TextEncoder().encode(html);
+    const hash = createHash("sha256").update(Buffer.from(bytes)).digest("hex");
+    h.requestRetry.mockImplementation(async (command: { type: string }) => {
+      if (command.type === "app_manifest") {
+        return {
+          data: {
+            appId: "demo",
+            title: "Demo",
+            theme: "dark",
+            revision: hash,
+            entry: "index.html",
+            resources: [{ path: "index.html", hash, size: bytes.length, mime: "text/html", url: "" }],
+            missing: [hash],
+            unchanged: 0,
+          },
+        };
+      }
+      if (command.type === "app_resource") {
+        return { data: { appId: "demo", hash, size: bytes.length, body: Buffer.from(bytes).toString("base64url") } };
+      }
+      if (command.type === "renew_app_token") return { data: { token: "tok-1" } };
+      if (command.type === "app_bridge") {
+        return { data: { appId: "demo", script: "window.__bridge={token:\"tok-1\"};" } };
+      }
+      if (command.type === "open_app") {
+        return { data: { appId: "demo", title: "Demo", token: "legacy", html: "<html>legacy</html>" } };
+      }
+      return { data: {} };
+    });
+
+    const bundle = await h.api.openApp("demo", "dark");
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      { type: "app_manifest", appId: "demo", appTheme: "dark", appRequest: { have: [] } },
+      "settings",
+    );
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      { type: "app_resource", appId: "demo", appRequest: { hash } },
+      "settings",
+    );
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      { type: "app_bridge", appId: "demo", appToken: "tok-1", appTheme: "dark" },
+      "settings",
+    );
+    expect(bundle.token).toBe("tok-1");
+    expect(bundle.html).toContain("hello");
+    expect(bundle.html).toContain("window.__bridge");
+
+    // Second open sends the cached hash and downloads nothing.
+    h.requestRetry.mockClear();
+    await h.api.openApp("demo", "dark");
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      { type: "app_manifest", appId: "demo", appTheme: "dark", appRequest: { have: [hash] } },
+      "settings",
+    );
+    expect(h.requestRetry).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "app_resource" }),
+      "settings",
+    );
+
+    // An older desktop with no `app_manifest` command falls back to `open_app`.
+    h.requestRetry.mockImplementation(async (command: { type: string }) => {
+      if (command.type === "app_manifest") throw new Error("unsupported command");
+      if (command.type === "open_app") {
+        return { data: { appId: "legacy-demo", title: "Legacy", token: "old", html: "<html>legacy</html>" } };
+      }
+      return { data: {} };
+    });
+    const legacy = await h.api.openApp("legacy-demo", "light");
+    expect(legacy.html).toBe("<html>legacy</html>");
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      { type: "open_app", appId: "legacy-demo", appTheme: "light" },
+      "settings",
+    );
+  } finally { act(() => h.tree.unmount()); }
+});
+
+/**
  * The fusion editor's two reads and the thinking-level probe.
  *
  * The probe is one level per call and lives on the *mutation* lane even though
  * it only answers a question: the desktop waits for the provider's first stream
  * frame, which outlives the ordinary command budget.
  */
+test("list_apps keeps a desktop's declarative lite manifest and drops malformed ones", async () => {
+  const h = mount();
+  try {
+    h.requestRetry.mockResolvedValueOnce({
+      data: {
+        serverRunning: true,
+        apps: [
+          {
+            id: "quick-reference",
+            title: "Quick reference",
+            description: null,
+            icon: "book",
+            hasBackend: false,
+            pinned: false,
+            status: "ok",
+            error: null,
+            lastOpened: null,
+            draft: false,
+            lite: {
+              title: "At a glance",
+              refreshSeconds: 30,
+              components: [
+                { type: "metric", label: "Open", value: 3 },
+                { type: "text", text: "Hi" },
+              ],
+            },
+          },
+          {
+            id: "html-app",
+            title: "HTML app",
+            hasBackend: false,
+            pinned: false,
+            status: "ok",
+          },
+          {
+            id: "broken-lite",
+            title: "Broken lite",
+            hasBackend: true,
+            pinned: false,
+            status: "ok",
+            lite: { components: [{ type: "mystery" }] },
+          },
+        ],
+      },
+    });
+    const snapshot = await h.api.listApps();
+    expect(snapshot.apps[0]!.lite).toEqual({
+      title: "At a glance",
+      refreshSeconds: 30,
+      components: [
+        { type: "metric", label: "Open", unit: null, hint: null, value: 3 },
+        { type: "text", title: null, text: "Hi" },
+      ],
+    });
+    expect(snapshot.apps[1]!.lite).toBeNull();
+    expect(snapshot.apps[2]!.lite).toBeNull();
+  } finally { act(() => h.tree.unmount()); }
+});
+
+test("list_apps carries hasWidget and widget summaries parse entries with per-entry errors", async () => {
+  const h = mount();
+  try {
+    h.requestRetry.mockResolvedValueOnce({
+      data: {
+        serverRunning: true,
+        apps: [
+          { id: "monitor", title: "Monitor", hasBackend: true, hasWidget: true, pinned: false, status: "ok" },
+          { id: "plain", title: "Plain", hasBackend: false, pinned: false, status: "ok" },
+        ],
+      },
+    });
+    const snapshot = await h.api.listApps();
+    expect(snapshot.apps[0]!.hasWidget).toBe(true);
+    expect(snapshot.apps[1]!.hasWidget).toBe(false);
+
+    // An empty batch never reaches the desktop.
+    await expect(h.api.listAppWidgetSummaries([])).resolves.toEqual([]);
+    await expect(h.api.listAppWidgetSummaries(["  "])).resolves.toEqual([]);
+    expect(h.requestRetry).toHaveBeenCalledTimes(1);
+
+    h.requestRetry.mockResolvedValueOnce({
+      data: [
+        {
+          appId: "monitor",
+          summary: {
+            appId: "monitor",
+            metrics: [{ label: "CPU", value: "12%" }, { label: "bad" }],
+            text: "All systems nominal",
+            updatedAt: 1700000000000,
+            fetchedAt: 1700000000001,
+          },
+        },
+        { appId: "broken", summary: null, error: "widget route returned 500" },
+        { bad: true },
+      ],
+    });
+    const entries = await h.api.listAppWidgetSummaries(["monitor", "monitor", " ", "broken"]);
+    expect(h.requestRetry).toHaveBeenLastCalledWith(
+      { type: "app_widget_summaries", appRequest: { ids: ["monitor", "broken"] } },
+      "settings",
+    );
+    expect(entries).toEqual([
+      {
+        appId: "monitor",
+        summary: {
+          appId: "monitor",
+          metrics: [{ label: "CPU", value: "12%" }],
+          text: "All systems nominal",
+          updatedAt: 1700000000000,
+          fetchedAt: 1700000000001,
+        },
+        error: null,
+      },
+      { appId: "broken", summary: null, error: "widget route returned 500" },
+    ]);
+
+    // `{ entries }` is accepted too, and a malformed reply rejects so the
+    // caller keeps its last good summary and marks it unavailable.
+    h.requestRetry.mockResolvedValueOnce({
+      data: { entries: [{ appId: "wrapped", summary: null, error: "nope" }] },
+    });
+    await expect(h.api.listAppWidgetSummaries(["wrapped"])).resolves.toEqual([
+      { appId: "wrapped", summary: null, error: "nope" },
+    ]);
+    h.requestRetry.mockResolvedValueOnce({ data: { nonsense: true } });
+    await expect(h.api.listAppWidgetSummaries(["monitor"])).rejects.toThrow("remote widget summaries were empty");
+    h.requestRetry.mockResolvedValueOnce({ data: null });
+    await expect(h.api.listAppWidgetSummaries(["monitor"])).rejects.toThrow("remote widget summaries were empty");
+  } finally { act(() => h.tree.unmount()); }
+});
+
 test("the fusion editor reads and writes on the settings lane", async () => {
   const h = mount();
   try {

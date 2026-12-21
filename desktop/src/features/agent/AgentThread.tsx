@@ -14,8 +14,10 @@ import type { ChoiceCardAnswer } from "../markdown/MarkdownContent";
 import type { ComposerHandle, ComposerSendPayload } from "./Composer";
 import type { ChoiceAnswer, ChoiceCardQuestion } from "./composer/choiceAnswer";
 import type { ApprovalChipTier } from "./composer/ComposerControls";
+import type { StopState } from "./executionPresentation";
 import type { SendQueueAttachmentItem, SendQueueChoiceItem } from "./SendQueuePanel";
 import type { SessionMentionOption } from "./sessionMention";
+import type { VirtualMessageListHandle } from "./useVirtualExchanges";
 import { ArrowDown, History } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -40,6 +42,8 @@ import {
 } from "./buildContinuePrompt";
 import { Composer } from "./Composer";
 import { clearComposerDraftIfMatches } from "./composerDraft";
+import { executionPresentation } from "./executionPresentation";
+import { fetchLocalReplyProcess, forgetLocalProcesses } from "./history/localProcess";
 import { MessageList } from "./MessageList";
 import { QuestionNavControl } from "./QuestionNavControl";
 import { replyCopyText } from "./replyBlocks";
@@ -312,6 +316,7 @@ export function AgentThread({
   // marked row here, the pill down in the box.
   const composerApiRef = useRef<ComposerHandle | null>(null);
   const [choiceAnswer, setChoiceAnswer] = useState<ChoiceAnswer | null>(null);
+  const [stopState, setStopState] = useState<StopState>("idle");
   const handleChoiceSelect = useCallback((optionId: string, card: ChoiceCardQuestion) => {
     composerApiRef.current?.selectChoice(optionId, card);
   }, []);
@@ -356,6 +361,7 @@ export function AgentThread({
     preserveViewport,
     scrollToLatest,
     showJumpToLatest,
+    newContentCount,
     showLoadOlderHint,
     coolingDown,
     handleScroll: handlePagingScroll,
@@ -381,6 +387,35 @@ export function AgentThread({
   useEffect(() => {
     takeOverQuestionNavRef.current = preserveViewport;
   }, [preserveViewport]);
+  const virtualListRef = useRef<VirtualMessageListHandle | null>(null);
+  const handleVirtualList = useCallback((handle: VirtualMessageListHandle | null) => {
+    virtualListRef.current = handle;
+  }, []);
+  const localProcessSourceKey = historyStatus?.sourceKey ?? null;
+  const onResolveProcess = useCallback(
+    (startOrdinal: number, endOrdinal: number) => {
+      const threadId = thread?.id;
+      return threadId
+        ? fetchLocalReplyProcess({ threadId, startOrdinal, endOrdinal, sourceKey: localProcessSourceKey })
+        : Promise.resolve([]);
+    },
+    [localProcessSourceKey, thread?.id],
+  );
+  useEffect(() => {
+    const threadId = thread?.id;
+    return () => {
+      if (threadId)
+        forgetLocalProcesses(threadId);
+    };
+  }, [thread?.id]);
+  const revealVirtualMessage = useCallback(
+    (messageId: string) => virtualListRef.current?.ensureMessageMounted(messageId) ?? Promise.resolve(null),
+    [],
+  );
+  const revealQuestionMessage = useCallback(
+    (messageId: string) => virtualListRef.current?.ensureMessageMounted(messageId) ?? Promise.resolve(null),
+    [],
+  );
   const {
     hasPrevious: hasPreviousQuestion,
     hasNext: hasNextQuestion,
@@ -390,6 +425,7 @@ export function AgentThread({
     messages: visibleMessages,
     scrollRef,
     onTakeOver: () => takeOverQuestionNavRef.current(),
+    revealMessage: revealQuestionMessage,
   });
 
   // A run is in flight while its assistant bubble is still streaming; the agent
@@ -413,7 +449,32 @@ export function AgentThread({
   // The composer's own `disabled` and the send queue's flush both read it, so a
   // queue can never fire into a conversation that refuses to be written to.
   const archived = thread?.status === "archived";
-  const composerDisabled = archived || !thread || loadingThread || loadingStore || historyStatus?.canContinue === false;
+  const execution = executionPresentation({
+    archived,
+    canContinue: historyStatus?.canContinue,
+    connection: agentConnection,
+    hasThread: Boolean(thread),
+    historyError,
+    isStreaming: isReplyStreaming,
+    loading: loadingThread || loadingStore,
+    messages,
+    receipt: pendingPrompt ? "sending" : "idle",
+    stopState: isReplyStreaming ? stopState : "idle",
+  });
+  const composerDisabled = !execution.canSend;
+
+  useEffect(() => {
+    if (!isReplyStreaming)
+      setStopState("idle");
+  }, [isReplyStreaming, thread?.id]);
+
+  const handleComposerAbort = useCallback(() => {
+    setStopState("stopping");
+    void Promise.resolve(handleAbort()).then(
+      stopped => setStopState(stopped === false ? "stop-failed" : "idle"),
+      () => setStopState("stop-failed"),
+    );
+  }, [handleAbort]);
 
   /**
    * No model to send with: a press here would reach the Agent with no model and
@@ -528,7 +589,7 @@ export function AgentThread({
   // Settings → Keyboard: the same interrupt the send button turns into while a
   // reply streams. Registered only then, so the key is unclaimed whenever there
   // is nothing to stop — and a press outside a stream stays the app's own.
-  useCommand("chat.stop", () => void handleAbort(), isReplyStreaming && ownsCommands);
+  useCommand("chat.stop", handleComposerAbort, isReplyStreaming && ownsCommands);
 
   /**
    * The last reply's prose, for `thread.copyReply` — or null when this turn has
@@ -692,9 +753,6 @@ export function AgentThread({
   // Stable wrappers for the memoized Composer: inline arrows here would be
   // fresh on every render (and AgentThread renders on every streaming push),
   // which would defeat the memo outright.
-  const handleComposerAbort = useCallback(() => {
-    void handleAbort();
-  }, [handleAbort]);
   const handleComposerSend = useCallback(
     (payload: ComposerSendPayload) => new Promise<void>((resolve, reject) => {
       // The input layer exists to ask one question. Once the draft is handed over
@@ -763,6 +821,7 @@ export function AgentThread({
         <div className="pointer-events-auto mx-auto w-full max-w-3xl">
           <ApprovalPrompt
             approval={activeApproval}
+            offline={execution.approvalOffline}
             onDecision={onApprovalDecision}
             threadMode={thread?.mode}
           />
@@ -793,6 +852,31 @@ export function AgentThread({
             the one thing the eye is on. The reading layer holds it, and the target
             bar says one is waiting. */}
         {isInput ? null : approvalCard}
+        {execution.showStatus
+          ? (
+              <div
+                data-caught-up={String(execution.caughtUp)}
+                data-connection={execution.connection}
+                data-execution-status=""
+                data-failed-items={String(execution.failedItemCount)}
+                data-freshness={execution.freshness}
+                data-receipt={execution.receipt}
+                data-run={execution.run}
+                aria-live="polite"
+                className="pointer-events-auto mx-auto w-full max-w-3xl rounded-lg border border-line-soft bg-surface px-3.5 py-2 text-xs leading-5 text-ink-soft shadow-panel"
+              >
+                <span className="font-medium text-ink">
+                  {t(execution.statusTitleKey, { count: execution.failedItemCount })}
+                </span>
+                {execution.statusDetailKey
+                  ? <span className="ml-2">{t(execution.statusDetailKey)}</span>
+                  : null}
+                {execution.sendDisabledReasonKey && !execution.canSend
+                  ? <span className="ml-2">{t(execution.sendDisabledReasonKey)}</span>
+                  : null}
+              </div>
+            )
+          : null}
         {archived && !isInput && thread
           ? (
               <div
@@ -840,6 +924,9 @@ export function AgentThread({
                 >
                   <ArrowDown className="size-3.5" />
                   {t("thread.jumpToLatest")}
+                  {newContentCount > 0
+                    ? <span data-new-content-count={newContentCount}>{` · ${newContentCount}`}</span>
+                    : null}
                 </button>
               )
             : <div />}
@@ -966,6 +1053,8 @@ export function AgentThread({
               onPrepareSearch={prepareSearch}
               onRevealMatch={revealSearchMatch}
               rootRef={searchRootRef}
+              searchMessages={visibleMessages}
+              onEnsureMessageMounted={revealVirtualMessage}
             />
           )
         : null}
@@ -1059,6 +1148,10 @@ export function AgentThread({
                     <MessageList
                       choiceAnswer={choiceSurface}
                       messages={shownMessages}
+                      scrollRef={scrollRef}
+                      onVirtualHandle={handleVirtualList}
+                      activeApprovalRunId={activeApproval?.runId ?? null}
+                      activeApprovalToolCallId={activeApproval?.toolCallId ?? null}
                       // More air between turns where the panel reads: same list, different
                       // rhythm, because the reading layer has no composer competing for
                       // the eye and is read from further away.
@@ -1068,6 +1161,7 @@ export function AgentThread({
                       onContinue={handleContinueMessage}
                       onFork={handleFork}
                       onRetry={handleRetryMessage}
+                      onResolveProcess={onResolveProcess}
                     />
                   )}
           {isRead ? null : <div aria-hidden="true" style={{ height: composerHeight }} />}

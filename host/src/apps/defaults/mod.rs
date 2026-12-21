@@ -62,6 +62,10 @@ pub const DEFAULT_APPS: &[DefaultApp] = &[
             ("style.css", include_str!("daily-toolkit/style.css")),
         ],
     },
+    DefaultApp {
+        id: "quick-reference",
+        files: &[("app.json", include_str!("quick-reference/app.json"))],
+    },
 ];
 
 /// Write one starter app's bundled files under `root/<id>`.
@@ -184,6 +188,15 @@ pub fn installed(root: &Path) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn file_for(id: &str, name: &str) -> &'static str {
+        DEFAULT_APPS
+            .iter()
+            .find(|app| app.id == id)
+            .and_then(|app| app.files.iter().find(|(file, _)| *file == name))
+            .map(|(_, contents)| *contents)
+            .unwrap_or_else(|| panic!("{id}/{name} is bundled"))
+    }
+
     #[test]
     fn every_starter_app_installs_and_validates() {
         let root =
@@ -194,9 +207,114 @@ mod tests {
         for app in DEFAULT_APPS {
             let manifest =
                 manifest::load(&root, app.id).unwrap_or_else(|error| panic!("{}: {error}", app.id));
-            assert!(manifest.backend.is_some(), "{} has a backend", app.id);
+            if app.id == "quick-reference" {
+                let lite = manifest
+                    .lite
+                    .as_ref()
+                    .expect("quick-reference is a lite app");
+                assert!(manifest.backend.is_none());
+                let kinds: Vec<&str> = lite
+                    .components
+                    .iter()
+                    .map(|component| match component {
+                        crate::apps::LiteComponent::Metric { .. } => "metric",
+                        crate::apps::LiteComponent::Text { .. } => "text",
+                        crate::apps::LiteComponent::List { .. } => "list",
+                        crate::apps::LiteComponent::Table { .. } => "table",
+                        crate::apps::LiteComponent::Bar { .. } => "bar",
+                        crate::apps::LiteComponent::Line { .. } => "line",
+                    })
+                    .collect();
+                for kind in ["metric", "text", "list", "table", "bar", "line"] {
+                    assert!(kinds.contains(&kind), "quick-reference shows {kind}");
+                }
+            } else {
+                assert!(manifest.backend.is_some(), "{} has a backend", app.id);
+            }
             assert!(manifest::app_dir(&root, app.id).join("data").is_dir());
         }
+        // Every starter page loads the shared lifecycle helper as an ES module.
+        for id in [
+            "system-monitor",
+            "token-usage",
+            "minesweeper",
+            "daily-toolkit",
+        ] {
+            let app = DEFAULT_APPS.iter().find(|app| app.id == id).unwrap();
+            let file = |name: &str| app.files.iter().find(|(file, _)| *file == name).unwrap().1;
+            assert!(
+                file("app.js").contains("./_shared/app-lifecycle.js"),
+                "{id} imports the shared lifecycle helper"
+            );
+            assert!(
+                file("index.html").contains(r#"<script type="module" src="./app.js"></script>"#),
+                "{id} loads app.js as a module"
+            );
+            assert!(
+                file("index.html").contains(r#"name="viewport""#),
+                "{id} keeps the mobile viewport"
+            );
+            assert!(
+                file("style.css").contains("@media (max-width:"),
+                "{id} keeps its narrow-screen layout"
+            );
+            assert!(
+                file("style.css").contains("prefers-reduced-motion"),
+                "{id} honours reduced motion"
+            );
+        }
+        // daily-toolkit and minesweeper also adopt the shared render budget.
+        for id in ["daily-toolkit", "minesweeper"] {
+            let app = DEFAULT_APPS.iter().find(|app| app.id == id).unwrap();
+            let file = |name: &str| app.files.iter().find(|(file, _)| *file == name).unwrap().1;
+            assert!(
+                file("app.js").contains("./_shared/render-budget.js")
+                    && file("app.js").contains("detectRenderBudget("),
+                "{id} uses the shared render budget"
+            );
+            assert!(
+                file("app.js").contains("createLifecycle(")
+                    && file("app.js").contains("saveState")
+                    && file("app.js").contains("restoreState"),
+                "{id} persists and restores state through the lifecycle helper"
+            );
+        }
+        // token-usage's heavy SQLite scan runs in its own worker.
+        let token_manifest: serde_json::Value =
+            serde_json::from_str(file_for("token-usage", "app.json")).unwrap();
+        assert_eq!(token_manifest["isolate"], serde_json::json!(true));
+        assert!(
+            token_manifest["actions"]
+                .as_array()
+                .map(|actions| actions.iter().any(|action| action["id"] == "refresh"))
+                .unwrap_or(false),
+            "token-usage declares a refresh action"
+        );
+        let monitor_manifest: serde_json::Value =
+            serde_json::from_str(file_for("system-monitor", "app.json")).unwrap();
+        assert!(
+            monitor_manifest["actions"]
+                .as_array()
+                .map(|actions| actions.iter().any(|action| action["id"] == "refresh"))
+                .unwrap_or(false),
+            "system-monitor declares a refresh action"
+        );
+        // token-usage routes its overview fetch through the shared query cache.
+        let token_usage = DEFAULT_APPS
+            .iter()
+            .find(|app| app.id == "token-usage")
+            .unwrap();
+        let token_usage_js = token_usage
+            .files
+            .iter()
+            .find(|(file, _)| *file == "app.js")
+            .unwrap()
+            .1;
+        assert!(
+            token_usage_js.contains("./_shared/app-query.js")
+                && token_usage_js.contains("createQuery("),
+            "token-usage uses the shared query cache"
+        );
         // A second pass writes nothing: a starter app a user altered stays theirs.
         let edited = manifest::app_dir(&root, DEFAULT_APPS[0].id).join("index.html");
         std::fs::write(&edited, "edited").unwrap();
@@ -256,5 +374,27 @@ mod tests {
         // Current again: a further pass is a no-op.
         assert!(install_missing_at(&root).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn defaults_contract_tests_pass() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/apps/defaults_contract.test.mjs");
+        let output = std::process::Command::new("node")
+            .arg("--test")
+            .arg(&script)
+            .stdin(std::process::Stdio::null())
+            .output();
+        let output = match output {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("run default app contract tests: {error}"),
+        };
+        assert!(
+            output.status.success(),
+            "default app contract tests failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

@@ -1,6 +1,6 @@
 # FutureOS 10× plan: from opening a conversation to using the result
 
-[中文](experience-10x.zh-CN.md) · 2026-12-21 · Proposal against `2ca4fa21d`. No implementation or new benchmark results.
+[中文](experience-10x.zh-CN.md) · [Technical design and work breakdown](tenx-design.md) · 2026-12-21 · Proposal against `2ca4fa21d`. No implementation or new benchmark results.
 
 ## Start with one task
 

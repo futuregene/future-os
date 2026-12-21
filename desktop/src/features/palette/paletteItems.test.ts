@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { entryRank, flattenSections, matchRank, paletteSections } from "./paletteItems";
 
 const labels = {
+  apps: "Apps",
   category: (category: string) => `cat:${category}`,
   commands: "Commands",
   conversations: "Conversations",
@@ -134,6 +135,80 @@ describe("paletteSections", () => {
       expect(query.length > 0 ? paletteSections({ commands: [settings], labels, query, targets: [] }) : []).toHaveLength(1);
     // An unrelated word still finds nothing.
     expect(paletteSections({ commands: [settings], labels, query: "zzz", targets: [] })).toEqual([]);
+  });
+
+  it("lists apps as their own section after workspaces, with the localized title", () => {
+    const sections = query("", [], [
+      target("A chat"),
+      target("A workspace", "workspace", "/tmp/w"),
+      target("System monitor", "app", "Live CPU, GPU and memory"),
+    ]);
+    expect(sections.map(section => section.key)).toEqual(["conversations", "workspaces", "apps"]);
+    const apps = sections[sections.length - 1]!;
+    expect(apps.title).toBe("Apps");
+    expect(apps.entries[0]!.label).toBe("System monitor");
+    expect(apps.entries[0]!.hint).toBe("Live CPU, GPU and memory");
+  });
+
+  it("keeps a stable app order when nothing is typed and ranks matches when typing", () => {
+    const apps = [
+      { key: "app:monitor", kind: "app" as const, run: vi.fn(), subtitle: "Live CPU", title: "System monitor" },
+      { key: "app:trade", kind: "app" as const, run: vi.fn(), subtitle: "Quotes", title: "Trade OS" },
+      { key: "app:trader", kind: "app" as const, run: vi.fn(), subtitle: "Positions", title: "Quick Trader" },
+    ];
+    expect(query("", [], apps).find(section => section.key === "apps")!.entries.map(entry => entry.label))
+      .toEqual(["System monitor", "Trade OS", "Quick Trader"]);
+    const hits = query("trade", [], apps).find(section => section.key === "apps")!.entries;
+    expect(hits.map(entry => entry.label)).toEqual(["Trade OS", "Quick Trader"]);
+    expect(hits[0]!.run).toBe(apps[1]!.run);
+  });
+
+  it("finds an app through its description alias without putting it above a title match", () => {
+    const byDescription = { key: "app:clock", kind: "app" as const, run: vi.fn(), title: "Clock", aliases: ["world time zones"] };
+    const byTitle = { key: "app:zones", kind: "app" as const, run: vi.fn(), title: "Zones" };
+    const sections = query("zones", [], [byDescription, byTitle]);
+    const entries = sections.find(section => section.key === "apps")!.entries;
+    expect(entries.map(entry => entry.label)).toEqual(["Zones", "Clock"]);
+  });
+
+  it("carries an app's optional icon onto its palette row", () => {
+    const sections = query("", [], [{ icon: "gauge", key: "app:m", kind: "app", run: vi.fn(), title: "Monitor" }]);
+    expect(sections[0]!.entries[0]!.icon).toBe("gauge");
+  });
+
+  it("keeps remote app rows in stable source order and finds them by description", () => {
+    const remoteApps = [
+      {
+        aliases: ["Live CPU, GPU and memory", "Studio iMac"],
+        key: "remote-app:desktop_studio:system-monitor",
+        kind: "app" as const,
+        run: vi.fn(),
+        subtitle: "On Studio iMac · Live CPU, GPU and memory",
+        title: "System monitor",
+      },
+      {
+        aliases: ["Quotes, macro and a watchlist", "Studio iMac"],
+        key: "remote-app:desktop_studio:trade-os",
+        kind: "app" as const,
+        run: vi.fn(),
+        subtitle: "On Studio iMac · Quotes, macro and a watchlist",
+        title: "Trade OS",
+      },
+      {
+        aliases: ["Shared inbox", "Office PC"],
+        key: "remote-app:desktop_office:inbox",
+        kind: "app" as const,
+        run: vi.fn(),
+        subtitle: "On Office PC · Shared inbox",
+        title: "Inbox",
+      },
+    ];
+    expect(query("", [], remoteApps).find(section => section.key === "apps")!.entries.map(entry => entry.label))
+      .toEqual(["System monitor", "Trade OS", "Inbox"]);
+    const hits = query("watchlist", [], remoteApps).find(section => section.key === "apps")!.entries;
+    expect(hits.map(entry => entry.label)).toEqual(["Trade OS"]);
+    expect(hits[0]!.hint).toContain("On Studio iMac");
+    expect(hits[0]!.run).toBe(remoteApps[1]!.run);
   });
 
   it("flattens to the reading order the arrow keys walk", () => {

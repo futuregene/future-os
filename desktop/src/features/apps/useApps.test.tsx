@@ -3,6 +3,7 @@ import type { AppsSnapshot } from "./appsClient";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushAsync, renderHook } from "../../test/renderHook";
+import { APPS_CHANGED_EVENT, notifyAppsChanged } from "./appsEvents";
 import { useApps } from "./useApps";
 
 const listApps = vi.fn<() => Promise<AppsSnapshot>>();
@@ -79,6 +80,30 @@ describe("useApps", () => {
     });
     expect(hook.current.snapshot).not.toBe(first);
     expect(hook.current.snapshot?.apps[0]?.title).toBe("Renamed");
+    hook.unmount();
+  });
+
+  it("rescans immediately when another feature announces an app change", async () => {
+    listApps.mockResolvedValue(snapshot("Demo"));
+    const hook = renderHook(() => useApps(true, true));
+    await flushAsync();
+    expect(listApps).toHaveBeenCalledTimes(1);
+
+    listApps.mockResolvedValue(snapshot("Saved from artifact"));
+    await act(async () => {
+      notifyAppsChanged();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listApps).toHaveBeenCalledTimes(2);
+    expect(hook.current.snapshot?.apps[0]?.title).toBe("Saved from artifact");
+
+    await act(async () => {
+      window.dispatchEvent(new Event(APPS_CHANGED_EVENT));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listApps).toHaveBeenCalledTimes(3);
     hook.unmount();
   });
 

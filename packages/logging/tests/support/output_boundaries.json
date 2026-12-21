@@ -108,7 +108,7 @@
     "function": "main",
     "macro": "console::eprintln",
     "tokens": "\"{error}\"",
-    "count": 2,
+    "count": 3,
     "reason": "Command-line help, argument errors and helper-dispatch protocol errors"
   },
   {

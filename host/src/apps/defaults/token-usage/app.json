@@ -5,5 +5,22 @@
   "icon": "coins",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 2
+  "version": 5,
+  "isolate": true,
+  "actions": [
+    {
+      "id": "refresh",
+      "title": "刷新用量统计",
+      "description": "绕过缓存重新读取 agent.db 并返回指定时间范围的用量统计（默认今天）",
+      "method": "POST",
+      "path": "/api/refresh"
+    },
+    {
+      "id": "summary",
+      "title": "读取今日用量摘要",
+      "description": "读取今天的 token、缓存命中与花费摘要",
+      "method": "GET",
+      "path": "/api/summary"
+    }
+  ]
 }

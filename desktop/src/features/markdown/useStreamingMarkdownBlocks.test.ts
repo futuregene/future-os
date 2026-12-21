@@ -1,4 +1,4 @@
-import type { StreamingMarkdownWorkerResponse } from "./streamingMarkdown.worker";
+import type { LegacyStreamingMarkdownWorkerResponse, StreamingMarkdownWorkerRequest, StreamingMarkdownWorkerResponse } from "./streamingMarkdown.worker";
 // @vitest-environment jsdom
 import { act, createElement, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -12,17 +12,14 @@ function useStreamingMarkdownBlocks(text: string, live: boolean) {
   return useProjectedBlocks(text, live).map(({ content, live, start }) => ({ content, live, start }));
 }
 
-interface PostedRequest {
-  id: number;
-  live: boolean;
-  text: string;
-}
+type PostedRequest = StreamingMarkdownWorkerRequest;
 
 class FakeWorker {
   static instances: FakeWorker[] = [];
   onmessage: ((event: MessageEvent<StreamingMarkdownWorkerResponse>) => void) | null = null;
   onerror: ((event: ErrorEvent) => void) | null = null;
   posted: PostedRequest[] = [];
+  targetText = "";
   terminated = false;
 
   constructor(_url: string | URL, _options?: WorkerOptions) {
@@ -31,13 +28,19 @@ class FakeWorker {
 
   postMessage(message: PostedRequest) {
     this.posted.push(message);
+    if (!("type" in message))
+      this.targetText = message.text;
+    else if (message.type === "init")
+      this.targetText = message.text;
+    else if (message.type === "append")
+      this.targetText += message.tail;
   }
 
   terminate() {
     this.terminated = true;
   }
 
-  emit(response: StreamingMarkdownWorkerResponse) {
+  emit(response: StreamingMarkdownWorkerResponse | LegacyStreamingMarkdownWorkerResponse) {
     this.onmessage?.({
       data: response,
     } as MessageEvent<StreamingMarkdownWorkerResponse>);
@@ -53,7 +56,7 @@ beforeEach(() => {
   vi.stubGlobal("Worker", FakeWorker);
 });
 
-function respond(worker: FakeWorker, response: StreamingMarkdownWorkerResponse) {
+function respond(worker: FakeWorker, response: StreamingMarkdownWorkerResponse | LegacyStreamingMarkdownWorkerResponse) {
   act(() => worker.emit(response));
 }
 
@@ -145,7 +148,7 @@ describe("useStreamingMarkdownBlocks", () => {
   it("creates a worker and posts the initial request", () => {
     const h = renderHook(() => useStreamingMarkdownBlocks("A", true));
     expect(FakeWorker.instances).toHaveLength(1);
-    expect(FakeWorker.instances[0]!.posted).toEqual([{ id: 1, live: true, text: "A" }]);
+    expect(FakeWorker.instances[0]!.posted).toEqual([{ type: "init", id: 1, generation: 1, version: 1, live: true, text: "A" }]);
     // Unchanged text returns the current block projection unchanged.
     expect(h.current).toEqual([{ content: "A", live: true, start: 0 }]);
     h.unmount();
@@ -186,15 +189,15 @@ describe("useStreamingMarkdownBlocks", () => {
     text = "AB";
     h.rerender();
     // The in-flight request has not answered yet, so the newer one is queued.
-    expect(worker.posted).toEqual([{ id: 1, live: true, text: "A" }]);
+    expect(worker.posted).toEqual([{ type: "init", id: 1, generation: 1, version: 1, live: true, text: "A" }]);
     respond(worker, {
       id: 1,
       blocks: [{ content: "A", live: true, start: 0 }],
       text: "A",
     });
     expect(worker.posted).toEqual([
-      { id: 1, live: true, text: "A" },
-      { id: 2, live: true, text: "AB" },
+      { type: "init", id: 1, generation: 1, version: 1, live: true, text: "A" },
+      { type: "append", id: 2, generation: 1, baseVersion: 1, version: 2, offset: 1, live: true, tail: "B" },
     ]);
     h.unmount();
   });
@@ -205,13 +208,14 @@ describe("useStreamingMarkdownBlocks", () => {
     const worker = FakeWorker.instances[0]!;
     for (let step = 0; step < 5; step++) {
       const request = worker.posted[worker.posted.length - 1]!;
+      const snapshot = worker.targetText;
       // Tokens arrive faster than the worker can split the previous snapshot.
       text += `paragraph ${step}\n\n`;
       h.rerender();
       respond(worker, {
         id: request.id,
-        text: request.text,
-        blocks: streamingMarkdownBlocks.splitStreamingMarkdown(request.text, true),
+        text: snapshot,
+        blocks: streamingMarkdownBlocks.splitStreamingMarkdown(snapshot, true),
       });
     }
     // Prefix-compatible responses are useful progress, not obsolete work:
@@ -290,7 +294,7 @@ describe("useStreamingMarkdownBlocks", () => {
     text = "AB";
     h.rerender();
     expect(FakeWorker.instances).toHaveLength(2);
-    expect(FakeWorker.instances[1]!.posted).toEqual([{ id: 2, live: true, text: "AB" }]);
+    expect(FakeWorker.instances[1]!.posted).toEqual([{ type: "init", id: 2, generation: 2, version: 1, live: true, text: "AB" }]);
     h.unmount();
   });
 

@@ -19,25 +19,29 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
-    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
-    TextUnit_Character, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
-    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
-    UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId,
+    AutomationElementMode_Full, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest,
+    IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern,
+    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
+    UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
+    UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
     UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId,
-    UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
-    UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
-    UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
-    UIA_RangeValuePatternId, UIA_ScrollBarControlTypeId, UIA_SelectionItemPatternId,
-    UIA_SemanticZoomControlTypeId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId,
-    UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
-    UIA_TextPatternId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
+    UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_ListControlTypeId,
+    UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
+    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
+    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
+    UIA_ScrollBarControlTypeId, UIA_SelectionItemPatternId, UIA_SemanticZoomControlTypeId,
+    UIA_SeparatorControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
+    UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId, UIA_TabControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId, UIA_TextPatternId,
+    UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
     UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
     UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
+    UIA_PATTERN_ID,
 };
 use windows::Win32::UI::Shell::IVirtualDesktopManager;
 use windows_sys::Win32::Foundation::{
@@ -250,7 +254,12 @@ impl WindowsBackend {
     /// seen. Restricting the comparison to the foreground window ignores
     /// animations in other windows (streaming text, clocks, video) that are
     /// unrelated to the action that triggered the wait.
-    fn changed_sample_count(&self, baseline: &[u32], limit: usize) -> Option<usize> {
+    fn changed_sample_count(
+        &self,
+        baseline: &[u32],
+        limit: usize,
+        changed_bounds: Option<dxgi::RectI>,
+    ) -> Option<usize> {
         let capture = self.dxgi.as_ref()?;
         let (ptr, pitch) = capture.pixels()?;
         let width = capture.width() as usize;
@@ -289,6 +298,23 @@ impl WindowsBackend {
                 sx1 = right.div_ceil(4).min(cols);
                 sy0 = (top / 4).min(rows);
                 sy1 = bottom.div_ceil(4).min(rows);
+            }
+        }
+        // Restrict the comparison to the DXGI dirty/move region when the
+        // frame carried validated rect metadata. The sample grid is rounded
+        // outward so every sample touching a changed rect is included; this
+        // is a superset, never missing a changed sample and still a valid
+        // baseline comparison.
+        if let Some(bounds) = changed_bounds {
+            let left = bounds.left.max(0) as usize;
+            let top = bounds.top.max(0) as usize;
+            let right = (bounds.right.max(0) as usize).min(width);
+            let bottom = (bounds.bottom.max(0) as usize).min(height);
+            if right > left && bottom > top {
+                sx0 = sx0.max((left / 4).min(cols));
+                sx1 = sx1.min(right.div_ceil(4).min(cols));
+                sy0 = sy0.max((top / 4).min(rows));
+                sy1 = sy1.min(bottom.div_ceil(4).min(rows));
             }
         }
         let mut changed = 0usize;
@@ -423,6 +449,11 @@ impl WindowsBackend {
             return false;
         }
         let baseline_samples = self.current_frame_samples();
+        // Accumulated dirty/move bounds since the baseline snapshot. A new
+        // frame whose rect metadata is unavailable switches this wait back to
+        // full-frame comparison.
+        let mut observed_bounds: Option<dxgi::RectI> = None;
+        let mut full_frame_compare = false;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -446,9 +477,31 @@ impl WindowsBackend {
                         self.generation_signature = signature;
                         self.mark_new_frame();
                     }
+                    let frame_bounds = self.dxgi.as_ref().and_then(|c| c.changed_bounds());
+                    match frame_bounds {
+                        Some(bounds) if !full_frame_compare => {
+                            observed_bounds = Some(match observed_bounds {
+                                Some(current) => current.union(bounds),
+                                None => bounds,
+                            });
+                        }
+                        _ => {
+                            full_frame_compare = true;
+                            observed_bounds = None;
+                        }
+                    }
+                    let compare_bounds = if full_frame_compare {
+                        None
+                    } else {
+                        observed_bounds
+                    };
                     let changed = baseline_samples.as_ref().map_or(usize::MAX, |baseline| {
-                        self.changed_sample_count(baseline, MIN_POST_ACTION_CHANGED_SAMPLES)
-                            .unwrap_or(usize::MAX)
+                        self.changed_sample_count(
+                            baseline,
+                            MIN_POST_ACTION_CHANGED_SAMPLES,
+                            compare_bounds,
+                        )
+                        .unwrap_or(usize::MAX)
                     });
                     if changed >= MIN_POST_ACTION_CHANGED_SAMPLES {
                         return true;
@@ -1623,13 +1676,29 @@ impl Backend for WindowsBackend {
     ) -> Result<AxTree, HelperError> {
         let uia = self.uia_client()?;
         let hwnd = find_window_for_target(app, window_id)?;
-        let root = unsafe { uia.ElementFromHandle(windows::Win32::Foundation::HWND(hwnd)) }
-            .map_err(|error| {
-                HelperError::new(
-                    "ax_unavailable",
-                    format!("UI Automation ElementFromHandle failed: {error}"),
-                )
-            })?;
+        // Batch every node's properties and pattern availability into one
+        // BuildCache round trip. If the cache request cannot be configured
+        // (or the root cannot be built with it), walk_uia falls back to the
+        // live Current* / GetCurrentPattern* path.
+        let from_handle = || {
+            unsafe { uia.ElementFromHandle(windows::Win32::Foundation::HWND(hwnd)) }.map_err(
+                |error| {
+                    HelperError::new(
+                        "ax_unavailable",
+                        format!("UI Automation ElementFromHandle failed: {error}"),
+                    )
+                },
+            )
+        };
+        let (root, cache_request) = match build_uia_cache_request(&uia) {
+            Some(cache) => match unsafe {
+                uia.ElementFromHandleBuildCache(windows::Win32::Foundation::HWND(hwnd), &cache)
+            } {
+                Ok(root) => (root, Some(cache)),
+                Err(_) => (from_handle()?, None),
+            },
+            None => (from_handle()?, None),
+        };
         let walker = unsafe { uia.ControlViewWalker() }.map_err(|error| {
             HelperError::new(
                 "ax_unavailable",
@@ -1643,6 +1712,7 @@ impl Backend for WindowsBackend {
         let mut next_id = 0usize;
         walk_uia(
             &root,
+            cache_request.as_ref(),
             &walker,
             0,
             max_elements,
@@ -3039,9 +3109,85 @@ fn uia_role(control_type: i32) -> String {
     .to_string()
 }
 
+fn uia_toggle_state_label(state: i32) -> String {
+    match state {
+        1 => "true",
+        0 => "false",
+        _ => "indeterminate",
+    }
+    .to_string()
+}
+
+fn non_empty_uia_text(text: String) -> Option<String> {
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// Builds the per-traversal cache request: the six element properties read by
+/// `walk_uia` plus the control patterns it probes. Properties that the walk
+/// never reads (e.g. BoundingRectangle) stay out so each node caches only
+/// what it consumes. `AutomationElementMode_Full` keeps the returned elements
+/// usable for later actions through `GetCurrentPatternAs`.
+fn build_uia_cache_request(uia: &IUIAutomation) -> Option<IUIAutomationCacheRequest> {
+    let cache = unsafe { uia.CreateCacheRequest() }.ok()?;
+    for property in [
+        UIA_ControlTypePropertyId,
+        UIA_NamePropertyId,
+        UIA_AutomationIdPropertyId,
+        UIA_ClassNamePropertyId,
+        UIA_HasKeyboardFocusPropertyId,
+        UIA_IsEnabledPropertyId,
+    ] {
+        unsafe { cache.AddProperty(property) }.ok()?;
+    }
+    for pattern in [
+        UIA_InvokePatternId,
+        UIA_TogglePatternId,
+        UIA_SelectionItemPatternId,
+        UIA_ExpandCollapsePatternId,
+        UIA_ValuePatternId,
+        UIA_RangeValuePatternId,
+        UIA_TextPatternId,
+    ] {
+        unsafe { cache.AddPattern(pattern) }.ok()?;
+    }
+    unsafe { cache.SetAutomationElementMode(AutomationElementMode_Full) }.ok()?;
+    Some(cache)
+}
+
+fn uia_pattern_state<P, T>(
+    element: &IUIAutomationElement,
+    pattern: &P,
+    pattern_id: UIA_PATTERN_ID,
+    prefer_cached: bool,
+    read_cached: impl FnOnce(&P) -> windows::core::Result<T>,
+    read_current: impl Fn(&P) -> windows::core::Result<T>,
+) -> Option<T>
+where
+    P: windows::core::Interface,
+{
+    if prefer_cached {
+        if let Ok(value) = read_cached(pattern) {
+            return Some(value);
+        }
+    }
+    if let Ok(value) = read_current(pattern) {
+        return Some(value);
+    }
+    if prefer_cached {
+        let live = unsafe { element.GetCurrentPatternAs::<P>(pattern_id) }.ok()?;
+        return read_current(&live).ok();
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_uia(
     element: &IUIAutomationElement,
+    cache_request: Option<&IUIAutomationCacheRequest>,
     walker: &IUIAutomationTreeWalker,
     depth: usize,
     max_elements: usize,
@@ -3061,103 +3207,139 @@ fn walk_uia(
         *truncated = true;
         return;
     }
-    let role = unsafe { element.CurrentControlType() }
+    let has_cache = cache_request.is_some();
+    macro_rules! element_property {
+        ($cached:ident, $current:ident) => {{
+            if has_cache {
+                unsafe { element.$cached() }.or_else(|_| unsafe { element.$current() })
+            } else {
+                unsafe { element.$current() }
+            }
+        }};
+    }
+    macro_rules! cached_pattern {
+        ($ty:ty, $id:expr) => {{
+            unsafe {
+                if has_cache {
+                    element.GetCachedPatternAs::<$ty>($id).ok()
+                } else {
+                    element.GetCurrentPatternAs::<$ty>($id).ok()
+                }
+            }
+        }};
+    }
+    let role = element_property!(CachedControlType, CurrentControlType)
         .map(|control_type| uia_role(control_type.0))
         .unwrap_or_else(|_| "element".to_string());
-    let name = unsafe { element.CurrentName() }
+    let name = element_property!(CachedName, CurrentName)
         .map(|value| value.to_string())
         .unwrap_or_default();
-    let automation_id = unsafe { element.CurrentAutomationId() }
+    let automation_id = element_property!(CachedAutomationId, CurrentAutomationId)
         .map(|value| value.to_string())
         .ok()
         .filter(|value| !value.trim().is_empty());
-    let class_name = unsafe { element.CurrentClassName() }
+    let class_name = element_property!(CachedClassName, CurrentClassName)
         .map(|value| value.to_string())
         .ok()
         .filter(|value| !value.trim().is_empty());
     let mut patterns: Vec<String> = Vec::new();
-    let invoke = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-            .ok()
-    };
+    let invoke = cached_pattern!(IUIAutomationInvokePattern, UIA_InvokePatternId);
     if invoke.is_some() {
         patterns.push("Invoke".to_string());
     }
-    let toggle = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-            .ok()
-    };
+    let toggle = cached_pattern!(IUIAutomationTogglePattern, UIA_TogglePatternId);
     let mut toggle_value = None;
     if let Some(pattern) = &toggle {
         patterns.push("Toggle".to_string());
-        if let Ok(state) = unsafe { pattern.CurrentToggleState() } {
-            toggle_value = Some(match state.0 {
-                1 => "true".to_string(),
-                0 => "false".to_string(),
-                _ => "indeterminate".to_string(),
-            });
+        if let Some(state) = uia_pattern_state(
+            element,
+            pattern,
+            UIA_TogglePatternId,
+            has_cache,
+            |pattern| unsafe { pattern.CachedToggleState() },
+            |pattern| unsafe { pattern.CurrentToggleState() },
+        ) {
+            toggle_value = Some(uia_toggle_state_label(state.0));
         }
     }
-    let selection = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
-            .ok()
-    };
+    let selection = cached_pattern!(
+        IUIAutomationSelectionItemPattern,
+        UIA_SelectionItemPatternId
+    );
     let selectable = selection.is_some();
     if selectable {
         patterns.push("SelectionItem".to_string());
     }
-    let expand = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
-            .ok()
-    };
+    let expand = cached_pattern!(
+        IUIAutomationExpandCollapsePattern,
+        UIA_ExpandCollapsePatternId
+    );
     if expand.is_some() {
         patterns.push("ExpandCollapse".to_string());
     }
-    let value_pattern = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-            .ok()
-    };
+    let value_pattern = cached_pattern!(IUIAutomationValuePattern, UIA_ValuePatternId);
     let mut value_writable = None;
     let mut value = None;
     if let Some(pattern) = &value_pattern {
         patterns.push("Value".to_string());
-        value = unsafe { pattern.CurrentValue().ok() }
-            .map(|value| value.to_string())
-            .filter(|value| !value.trim().is_empty());
-        value_writable =
-            unsafe { pattern.CurrentIsReadOnly().ok() }.map(|read_only| !read_only.as_bool());
+        value = uia_pattern_state(
+            element,
+            pattern,
+            UIA_ValuePatternId,
+            has_cache,
+            |pattern| unsafe { pattern.CachedValue() },
+            |pattern| unsafe { pattern.CurrentValue() },
+        )
+        .map(|value| value.to_string())
+        .and_then(non_empty_uia_text);
+        value_writable = uia_pattern_state(
+            element,
+            pattern,
+            UIA_ValuePatternId,
+            has_cache,
+            |pattern| unsafe { pattern.CachedIsReadOnly() },
+            |pattern| unsafe { pattern.CurrentIsReadOnly() },
+        )
+        .map(|read_only| !read_only.as_bool());
     }
-    let range_pattern = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
-            .ok()
-    };
+    let range_pattern = cached_pattern!(IUIAutomationRangeValuePattern, UIA_RangeValuePatternId);
     if let Some(pattern) = &range_pattern {
         patterns.push("RangeValue".to_string());
         if value.is_none() {
-            value = unsafe { pattern.CurrentValue().ok() }.map(|number| number.to_string());
+            value = uia_pattern_state(
+                element,
+                pattern,
+                UIA_RangeValuePatternId,
+                has_cache,
+                |pattern| unsafe { pattern.CachedValue() },
+                |pattern| unsafe { pattern.CurrentValue() },
+            )
+            .map(|number| number.to_string());
         }
     }
-    let text_pattern = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-            .ok()
-    };
+    let text_pattern = cached_pattern!(IUIAutomationTextPattern, UIA_TextPatternId);
     if let Some(pattern) = &text_pattern {
         patterns.push("Text".to_string());
         if value.is_none() {
-            if let Ok(document) = unsafe { pattern.DocumentRange() } {
-                if let Ok(text) = unsafe { document.GetText(2000) } {
-                    let text = text.to_string();
-                    if !text.trim().is_empty() {
-                        value = Some(text);
+            let read_document = |pattern: &IUIAutomationTextPattern| unsafe {
+                pattern
+                    .DocumentRange()
+                    .ok()
+                    .and_then(|document| document.GetText(2000).ok())
+            };
+            let text = read_document(pattern).or_else(|| {
+                if has_cache {
+                    unsafe {
+                        element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                     }
+                    .ok()
+                    .and_then(|live| read_document(&live))
+                } else {
+                    None
                 }
+            });
+            if let Some(text) = text {
+                value = non_empty_uia_text(text.to_string());
             }
         }
     }
@@ -3166,7 +3348,16 @@ fn walk_uia(
     }
     let selected = selection
         .as_ref()
-        .and_then(|pattern| unsafe { pattern.CurrentIsSelected().ok() })
+        .and_then(|pattern| {
+            uia_pattern_state(
+                element,
+                pattern,
+                UIA_SelectionItemPatternId,
+                has_cache,
+                |pattern| unsafe { pattern.CachedIsSelected() },
+                |pattern| unsafe { pattern.CurrentIsSelected() },
+            )
+        })
         .map(|value| value.as_bool())
         .unwrap_or(false);
     let invokable = invoke.is_some() || toggle.is_some();
@@ -3176,10 +3367,10 @@ fn walk_uia(
         || range_pattern.is_some()
         || text_pattern.is_some()
         || expand.is_some();
-    let focused = unsafe { element.CurrentHasKeyboardFocus() }
+    let focused = element_property!(CachedHasKeyboardFocus, CurrentHasKeyboardFocus)
         .map(|value| value.as_bool())
         .unwrap_or(false);
-    let enabled = unsafe { element.CurrentIsEnabled() }
+    let enabled = element_property!(CachedIsEnabled, CurrentIsEnabled)
         .map(|value| value.as_bool())
         .unwrap_or(true);
     let mut node = AxNode::new(depth, role.clone());
@@ -3230,7 +3421,10 @@ fn walk_uia(
         return;
     }
     let child_depth = depth + usize::from(!transparent);
-    let mut child = unsafe { walker.GetFirstChildElement(element).ok() };
+    let mut child = match cache_request {
+        Some(cache) => unsafe { walker.GetFirstChildElementBuildCache(element, cache).ok() },
+        None => unsafe { walker.GetFirstChildElement(element).ok() },
+    };
     while let Some(current) = child {
         if *visited >= max_elements {
             *truncated = true;
@@ -3238,6 +3432,7 @@ fn walk_uia(
         }
         walk_uia(
             &current,
+            cache_request,
             walker,
             child_depth,
             max_elements,
@@ -3248,7 +3443,10 @@ fn walk_uia(
             targets,
             next_id,
         );
-        child = unsafe { walker.GetNextSiblingElement(&current).ok() };
+        child = match cache_request {
+            Some(cache) => unsafe { walker.GetNextSiblingElementBuildCache(&current, cache).ok() },
+            None => unsafe { walker.GetNextSiblingElement(&current).ok() },
+        };
     }
 }
 
@@ -5170,5 +5368,23 @@ mod tests {
         let mut painted = [0u8; 16];
         painted[7] = 1;
         assert!(!surface_is_blank(painted.as_ptr(), painted.len()));
+    }
+
+    #[test]
+    fn uia_toggle_state_labels_match_protocol_values() {
+        assert_eq!(uia_toggle_state_label(0), "false");
+        assert_eq!(uia_toggle_state_label(1), "true");
+        assert_eq!(uia_toggle_state_label(2), "indeterminate");
+        assert_eq!(uia_toggle_state_label(-1), "indeterminate");
+    }
+
+    #[test]
+    fn non_empty_uia_text_drops_blank_document_text() {
+        assert_eq!(non_empty_uia_text(String::new()), None);
+        assert_eq!(non_empty_uia_text("  \r\n\t ".to_string()), None);
+        assert_eq!(
+            non_empty_uia_text("  hello \u{4f60}\u{597d}  ".to_string()),
+            Some("  hello \u{4f60}\u{597d}  ".to_string())
+        );
     }
 }
