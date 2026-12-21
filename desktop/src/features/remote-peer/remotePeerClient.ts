@@ -9,6 +9,7 @@ import type { GitCommitDetail, GitGraphListing } from "../git-history/types";
 import type { RemoteCatalog, RemoteSessionRow, RemoteWorkspaceRow } from "./mergeConversations";
 import { requestNativeRead } from "../../integrations/storage/historyTransfer";
 import { invokeCommand } from "../../integrations/tauri/invoke";
+import { probeMark, probeOn } from "./sendTiming";
 
 /**
  * The client-role command surface: "who am I connected to", as opposed to
@@ -1733,13 +1734,25 @@ export async function requestRemoteAppHttp(
   };
 }
 
-export function requestRemotePeer<T = unknown>(
+export async function requestRemotePeer<T = unknown>(
+
   desktopId: string,
   command: Record<string, unknown>,
   lane: string,
   isCurrent?: () => boolean,
 ): Promise<T> {
-  if (["get_session_entries", "get_session_entries_folded", "get_session_exchange_entries", "get_event_content_range", "get_events_since", "get_messages", "get_tool_call_args"].includes(command.type as string))
-    return requestNativeRead<T>("remote_peer_request", { desktopId, command, lane }, isCurrent);
-  return invokeCommand<T>("remote_peer_request", { desktopId, command, lane });
+  // TEMPORARY probe: the round trip each command of a send actually cost, so
+  // "one fewer request" can be turned into milliseconds on a real link.
+  const type = typeof command.type === "string" ? command.type : "unknown";
+  const timed = probeOn() && ["prompt", "get_prompt_receipt", "continue_run", "get_session_entries", "get_state"].includes(type);
+  const started = timed ? performance.now() : 0;
+  try {
+    if (["get_session_entries", "get_session_entries_folded", "get_session_exchange_entries", "get_event_content_range", "get_events_since", "get_messages", "get_tool_call_args"].includes(type))
+      return await requestNativeRead<T>("remote_peer_request", { desktopId, command, lane }, isCurrent);
+    return await invokeCommand<T>("remote_peer_request", { desktopId, command, lane });
+  }
+  finally {
+    if (timed)
+      probeMark(`wire:${type}`, `${Math.round(performance.now() - started)}ms`);
+  }
 }

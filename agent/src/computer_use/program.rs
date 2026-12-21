@@ -20,7 +20,7 @@ use boa_engine::{js_string, Context, JsNativeError, JsResult, JsValue, NativeFun
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -51,11 +51,17 @@ pub struct ProgramResult {
 
 pub type HelperCall = Arc<dyn Fn(&Value) -> Result<Value> + Send + Sync>;
 
+/// Session working directory shared between a [`ProgramSession`] and its
+/// worker's JS runtime. `process.cwd()` and relative `fs` paths resolve
+/// against it; `None` falls back to the agent process directory.
+type SharedCwd = Arc<parking_lot::RwLock<Option<PathBuf>>>;
+
 struct ProgramEnv {
     call: HelperCall,
     output: RefCell<ProgramOutput>,
     timers: RefCell<TimerState>,
     last_receipt: RefCell<Value>,
+    cwd: SharedCwd,
 }
 
 #[derive(Default)]
@@ -144,6 +150,7 @@ pub struct ProgramSession {
     inner: Mutex<SessionState>,
     call: HelperCall,
     idle_timeout: Duration,
+    cwd: SharedCwd,
 }
 
 struct SessionState {
@@ -175,6 +182,20 @@ impl ProgramSession {
     }
 
     fn new_with_idle_timeout(call: HelperCall, idle_timeout: Duration) -> Self {
+        Self::with_idle_timeout_and_cwd(call, idle_timeout, None)
+    }
+
+    /// A session whose `process.cwd()` and relative `require("fs")` paths
+    /// resolve against the session's working directory.
+    pub fn with_cwd(call: HelperCall, cwd: impl Into<PathBuf>) -> Self {
+        Self::with_idle_timeout_and_cwd(call, SESSION_IDLE_TIMEOUT, Some(cwd.into()))
+    }
+
+    fn with_idle_timeout_and_cwd(
+        call: HelperCall,
+        idle_timeout: Duration,
+        cwd: Option<PathBuf>,
+    ) -> Self {
         Self {
             inner: Mutex::new(SessionState {
                 worker: None,
@@ -182,20 +203,42 @@ impl ProgramSession {
             }),
             call,
             idle_timeout,
+            cwd: Arc::new(parking_lot::RwLock::new(cwd)),
         }
+    }
+
+    /// Keep the JS runtime's working directory in step with the session when
+    /// the user switches the session's cwd mid-conversation.
+    pub fn set_cwd(&self, cwd: impl Into<PathBuf>) {
+        *self.cwd.write() = Some(cwd.into());
+    }
+
+    pub fn cwd(&self) -> Option<PathBuf> {
+        self.cwd.read().clone()
     }
 
     /// Run one program on this session's persistent JS context.
     pub fn run(&self, code: &str) -> Result<ProgramResult> {
         let mut recycled = false;
+        let run_start = Instant::now();
         for _ in 0..2 {
+            let lock_start = Instant::now();
             let tx = {
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let lock_ms = lock_start.elapsed().as_millis() as u64;
                 if guard.worker.is_none() {
                     if guard.has_run {
                         recycled = true;
                     }
-                    guard.worker = Some(Worker::spawn(self.call.clone(), self.idle_timeout)?);
+                    let spawn_start = Instant::now();
+                    guard.worker = Some(Worker::spawn(
+                        self.call.clone(),
+                        self.idle_timeout,
+                        self.cwd.clone(),
+                    )?);
+                    tracing::debug!(target: "future_agent::computer_use", lock_ms, spawn_ms = spawn_start.elapsed().as_millis() as u64, recycled, "computer_run_code worker spawned");
+                } else {
+                    tracing::debug!(target: "future_agent::computer_use", lock_ms, recycled, "computer_run_code reuses live worker");
                 }
                 guard
                     .worker
@@ -218,6 +261,7 @@ impl ProgramSession {
             }
             match reply_rx.recv() {
                 Ok(result) => {
+                    tracing::debug!(target: "future_agent::computer_use", elapsed_ms = run_start.elapsed().as_millis() as u64, "computer_run_code worker replied");
                     self.inner.lock().unwrap_or_else(|e| e.into_inner()).has_run = true;
                     let mut result = result?;
                     if recycled {
@@ -256,12 +300,14 @@ impl Drop for ProgramSession {
 }
 
 impl Worker {
-    fn spawn(call: HelperCall, idle_timeout: Duration) -> Result<Self> {
+    fn spawn(call: HelperCall, idle_timeout: Duration, cwd: SharedCwd) -> Result<Self> {
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
         let join = std::thread::Builder::new()
             .name("future-cua-program".to_string())
             .spawn(move || {
-                let mut runtime = Runtime::new(call);
+                let thread_start = Instant::now();
+                let mut runtime = Runtime::new(call, cwd);
+                tracing::debug!(target: "future_agent::computer_use", elapsed_ms = thread_start.elapsed().as_millis() as u64, ok = runtime.is_ok(), "computer_run_code worker thread ready");
                 while let Ok(command) = rx.recv_timeout(idle_timeout) {
                     let result = match runtime.as_mut() {
                         Ok(runtime) => runtime.execute(&command.code),
@@ -285,7 +331,7 @@ pub fn run(code: &str) -> Result<ProgramResult> {
 }
 
 fn execute_with(code: &str, call: HelperCall) -> Result<ProgramResult> {
-    let mut runtime = Runtime::new(call)?;
+    let mut runtime = Runtime::new(call, Arc::new(parking_lot::RwLock::new(None)))?;
     runtime.execute(code)
 }
 
@@ -294,7 +340,7 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn new(call: HelperCall) -> Result<Self> {
+    fn new(call: HelperCall, cwd: SharedCwd) -> Result<Self> {
         let mut context = Context::default();
         context
             .runtime_limits_mut()
@@ -304,6 +350,7 @@ impl Runtime {
             output: RefCell::new(ProgramOutput::default()),
             timers: RefCell::new(TimerState::default()),
             last_receipt: RefCell::new(Value::Null),
+            cwd,
         });
         install_globals(&mut context)
             .map_err(|error| anyhow!("JS runtime setup failed: {error}"))?;
@@ -3501,11 +3548,31 @@ fn fire_due_timers(context: &mut Context, now: Instant) -> JsResult<()> {
     Ok(())
 }
 
-fn js_process_cwd(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
-    let cwd = std::env::current_dir()
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
-    Ok(JsValue::from(js_string!(cwd)))
+fn js_process_cwd(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let session_cwd = context
+        .get_data::<ProgramEnv>()
+        .and_then(|env| env.cwd.read().clone());
+    let cwd = match session_cwd {
+        Some(path) => path,
+        None => std::env::current_dir().unwrap_or_default(),
+    };
+    Ok(JsValue::from(js_string!(cwd.display().to_string())))
+}
+
+/// Resolve an `fs` path argument against the session working directory when
+/// it is relative, the way Node resolves relative paths against `process.cwd()`.
+fn resolve_fs_path(context: &mut Context, path: &str) -> PathBuf {
+    let candidate = PathBuf::from(path);
+    if candidate.is_absolute() {
+        return candidate;
+    }
+    let session_cwd = context
+        .get_data::<ProgramEnv>()
+        .and_then(|env| env.cwd.read().clone());
+    match session_cwd {
+        Some(cwd) => cwd.join(candidate),
+        None => candidate,
+    }
 }
 
 fn native_fn(context: &Context, function: NativeFunction) -> JsValue {
@@ -3576,7 +3643,8 @@ fn js_fs_read_file_sync(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let path = arg_string(args, 0, "fs.readFileSync", "path", context)?;
-    std::fs::read_to_string(&path)
+    let resolved = resolve_fs_path(context, &path);
+    std::fs::read_to_string(&resolved)
         .map(|s| JsValue::from(js_string!(s)))
         .map_err(|error| js_error(format!("fs.readFileSync({path}): {error}")))
 }
@@ -3588,7 +3656,8 @@ fn js_fs_write_file_sync(
 ) -> JsResult<JsValue> {
     let path = arg_string(args, 0, "fs.writeFileSync", "path", context)?;
     let data = arg_string(args, 1, "fs.writeFileSync", "data", context)?;
-    std::fs::write(&path, data)
+    let resolved = resolve_fs_path(context, &path);
+    std::fs::write(&resolved, data)
         .map_err(|error| js_error(format!("fs.writeFileSync({path}): {error}")))?;
     Ok(JsValue::undefined())
 }
@@ -3599,7 +3668,8 @@ fn js_fs_exists_sync(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let path = arg_string(args, 0, "fs.existsSync", "path", context)?;
-    Ok(JsValue::from(Path::new(&path).exists()))
+    let resolved = resolve_fs_path(context, &path);
+    Ok(JsValue::from(resolved.exists()))
 }
 
 fn js_fs_readdir_sync(
@@ -3608,7 +3678,8 @@ fn js_fs_readdir_sync(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let path = arg_string(args, 0, "fs.readdirSync", "path", context)?;
-    let mut names: Vec<String> = std::fs::read_dir(&path)
+    let resolved = resolve_fs_path(context, &path);
+    let mut names: Vec<String> = std::fs::read_dir(&resolved)
         .map_err(|error| js_error(format!("fs.readdirSync({path}): {error}")))?
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
@@ -3623,7 +3694,8 @@ fn js_fs_readdir_sync(
 
 fn js_fs_mkdir_sync(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let path = arg_string(args, 0, "fs.mkdirSync", "path", context)?;
-    std::fs::create_dir_all(&path)
+    let resolved = resolve_fs_path(context, &path);
+    std::fs::create_dir_all(&resolved)
         .map_err(|error| js_error(format!("fs.mkdirSync({path}): {error}")))?;
     Ok(JsValue::undefined())
 }
@@ -4401,5 +4473,41 @@ mod tests {
         assert!(first.text.contains("42"), "{}", first.text);
         let second = session.run("inspect(answer);").unwrap();
         assert!(second.text.contains("40"), "{}", second.text);
+    }
+
+    #[test]
+    fn session_cwd_drives_process_cwd_and_relative_fs_paths() {
+        let dir = std::env::temp_dir().join(format!("future-cua-cwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (call, _) = mock_call(ok_text);
+        let session = ProgramSession::with_cwd(call, dir.clone());
+        assert_eq!(session.cwd().as_deref(), Some(dir.as_path()));
+        let first = session
+            .run(r#"const fs = require("fs"); fs.writeFileSync("note.txt", "hello"); inspect(process.cwd());"#)
+            .unwrap();
+        assert!(
+            first.text.contains(&dir.display().to_string()),
+            "{}",
+            first.text
+        );
+        let second = session
+            .run(r#"const fs = require("fs"); inspect(fs.existsSync("note.txt"), fs.readFileSync("note.txt"));"#)
+            .unwrap();
+        assert!(second.text.contains("true hello"), "{}", second.text);
+
+        let moved = dir.join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        session.set_cwd(&moved);
+        let third = session
+            .run(r#"const fs = require("fs"); inspect(process.cwd(), fs.existsSync("note.txt"));"#)
+            .unwrap();
+        assert!(
+            third.text.contains(&moved.display().to_string()),
+            "{}",
+            third.text
+        );
+        assert!(third.text.ends_with("false"), "{}", third.text);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

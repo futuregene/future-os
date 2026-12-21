@@ -9,6 +9,7 @@ import type { MobileAttachment, SessionReferenceMap, TimelineItem } from "../../
 import { expandSessionReferences } from "./sessionCompletion";
 import { useCommittedRef } from "../../lib/useCommittedRef";
 import { useConversationOperation } from "./useConversationOperation";
+import { probeMark, probeNoteLinkIssue, probeStart } from "../../remote/sendTiming";
 import { showToast } from "./utils";
 
 type Remote = ReturnType<typeof useRemote>;
@@ -226,6 +227,9 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
     const value = expandSessionReferences(draftValue, sessionRefs);
     if (!value && !attachments.length) return false;
     const isCurrent = captureOperation();
+    // TEMPORARY probe: the gate is checked here because this is the only place
+    // that both presses and knows the link's state.
+    probeStart({ phase: remote.phase, error: remote.error, desktopOnline: remote.desktopOnline });
     const sameText = () => [message.trim(), draftValue].includes(inputRef.current.message.trim());
     // A message written while a reply streams is not refused here: it is handed
     // to the session with a policy that says what it means, and the session holds
@@ -241,8 +245,10 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
       await remote.sendMessage(value, attachments, (done, total) => {
         if (isCurrent()) setTransferProgress(total > 0 ? done / total : null);
       }, busyPolicy ? { busyPolicy } : undefined);
+      probeMark("ack");
       if (!isCurrent()) return false;
       if (sameText()) setMessage("");
+      probeMark("draft-cleared");
       const submitted = new Set(attachments.map(item => item.localUri));
       setAttachments(inputRef.current.attachments.filter(item => !submitted.has(item.localUri)));
       return true;
@@ -250,6 +256,7 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
       if (!isCurrent()) return false;
       if (sameText()) setMessage(draftValue);
       const failure = sendFailureText(error, readableDeviceName(remote.presence?.holder?.name));
+      probeNoteLinkIssue(failure.key);
       showToast(t(failure.key, failure.params));
       return false;
     } finally {

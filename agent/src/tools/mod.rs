@@ -2690,7 +2690,14 @@ mod tests {
             .iter()
             .find(|tool| tool.def.function.name == "computer_run_code")
             .expect("computer_run_code tool present");
-        assert_eq!(run_code.def.function.parameters["required"][0], "code");
+        assert_eq!(
+            run_code.def.function.parameters["properties"]["code"]["type"],
+            "string"
+        );
+        assert_eq!(
+            run_code.def.function.parameters["properties"]["codeFile"]["type"],
+            "string"
+        );
         assert_eq!(all_tools_with(false).len(), all_tools().len());
         assert_eq!(all_tools_with(true).len(), all_tools().len() + 2);
         assert!(!coding_tools_for(false, false)

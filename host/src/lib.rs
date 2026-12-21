@@ -15,10 +15,13 @@ pub use future_agent::console;
 pub mod approval_rules;
 mod git_diff_parse;
 mod proc;
-pub use proc::NoWindow;
+pub use proc::{spawn_inheriting_only_stdio, NoWindow};
 pub mod run_error;
 
 pub mod runtime;
+// TEMPORARY: the remote-send timing probe (FUTURE_SEND_PROBE=1). Delete with the
+// measurement it exists for.
+mod send_probe;
 
 /// This process's descriptor budget and what a failed store open reports.
 pub mod fd;
@@ -72,6 +75,8 @@ pub mod files;
 
 pub mod agent_host;
 mod crash_log;
+/// Allocation-failure reporting installed as the Desktop global allocator.
+pub use crash_log::ReportingAlloc;
 pub mod environment;
 
 pub mod agent_bridge;

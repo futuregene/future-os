@@ -847,6 +847,7 @@ impl Loop {
     ) -> (String, Option<String>, String) {
         let tool_name = tc.function.name.clone();
         let tool_id = tc.id.clone();
+        let trace_start = Instant::now();
 
         // Normalize and prepare before approval so it sees executable arguments.
         let raw_args = tc.function.arguments.clone();
@@ -861,6 +862,9 @@ impl Loop {
         } else {
             normalized_args
         };
+        if crate::computer_use::is_tool_name(&tool_name) {
+            tracing::debug!(target: "future_agent::tools", tool = %tool_name, elapsed_ms = trace_start.elapsed().as_millis() as u64, "prepared computer tool call");
+        }
 
         if tool_name == "shell" {
             if let Err(error) = crate::tools::shell::validate(&effective_args) {
@@ -912,6 +916,9 @@ impl Loop {
 
         // Execute the tool
         let start = Instant::now();
+        if crate::computer_use::is_tool_name(&tool_name) {
+            tracing::debug!(target: "future_agent::tools", tool = %tool_name, elapsed_ms = trace_start.elapsed().as_millis() as u64, "gates passed, starting computer tool");
+        }
         let mut result: Result<String> = Err(anyhow!(
             "Unknown tool '{}'. The model requested a tool that is not available. \
              This may happen if the model is not compatible with the tool set.",
@@ -943,6 +950,9 @@ impl Loop {
             }
         }
         let _duration = start.elapsed().as_millis() as u64;
+        if crate::computer_use::is_tool_name(&tool_name) {
+            tracing::debug!(target: "future_agent::tools", tool = %tool_name, elapsed_ms = start.elapsed().as_millis() as u64, "computer tool finished");
+        }
 
         // Stage 3: FinalizeToolCall hook
         let (final_result, final_err) = if let Some(ref hook) = config.finalize_tool_call {
