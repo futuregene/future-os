@@ -591,7 +591,26 @@ const FUTURE_IMAGE_INPUT_MODELS: &[&str] = &["deepseek-flash"];
 /// before the catalogue's `architecture.modality` catches up. GPT 6.3 Astra
 /// shipped with `text+image->text` in the platform payload and native audio /
 /// video input on the model; drop this once `/v1/models` declares them.
+///
+/// It is also the runtime gate for inline audio/video: see
+/// [`accepts_inline_audio_video`].
 const FUTURE_AV_INPUT_MODELS: &[&str] = &["gpt-6.3-astra"];
+
+/// Whether audio and video attachments are sent as inline media blocks for
+/// this model.
+///
+/// Only the Future platform's Astra is wired end-to-end for them (`input_audio`
+/// / `video_url`, and a `/files` upload for video). The built-in catalogue
+/// declares `audio`/`video` on hundreds of third-party models, but those keep
+/// the path-manifest projection — an inline block is not something every
+/// OpenAI-compatible endpoint accepts, and neither the adapters nor the video
+/// upload path were verified against them.
+pub(crate) fn accepts_inline_audio_video(provider: &str, id: &str) -> bool {
+    provider == "future"
+        && FUTURE_AV_INPUT_MODELS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(id))
+}
 
 fn apply_known_input_modalities(id: &str, input: &mut Vec<String>) {
     if FUTURE_IMAGE_INPUT_MODELS
@@ -1561,6 +1580,16 @@ mod tests {
                 model.input
             );
         }
+    }
+
+    #[test]
+    fn accepts_inline_audio_video_only_for_future_astra() {
+        assert!(accepts_inline_audio_video("future", "gpt-6.3-astra"));
+        assert!(accepts_inline_audio_video("future", "GPT-6.3-Astra"));
+        // Same model name under another provider, or another Future model, is
+        // not covered by the Astra wiring.
+        assert!(!accepts_inline_audio_video("custom", "gpt-6.3-astra"));
+        assert!(!accepts_inline_audio_video("future", "gemini-2.5-flash"));
     }
 
     #[test]
