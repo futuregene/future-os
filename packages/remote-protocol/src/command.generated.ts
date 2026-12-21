@@ -132,6 +132,10 @@ export interface RemoteCommand {
   appTheme?: string;
   /** Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url). */
   appRequest?: Record<string, unknown>;
+  /** Remote apps: the manifest-declared action an `app_action` command invokes. */
+  appActionId?: string;
+  /** Remote apps: optional request body for `app_action` (raw UTF-8 JSON or text). */
+  appActionBody?: string;
   /** Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`). */
   appMeta?: Record<string, unknown>;
   /** Remote apps: the target pinned group for `set_app_pinned` and `move_app`. */

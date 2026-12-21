@@ -463,7 +463,7 @@ future app history <id> [--lines N] [--json]
                                            commits touching the app's subdirectory (default 20)
 future app rollback <id> <commit> [--yes]
                                            restore the app to an earlier commit as a new commit
-future app bench <id> [--iterations N] [--json] [--timeout MS]
+future app bench <id> [--iterations N] [--json] [--timeout MS] [--baseline FILE]
                                            cold/hot list, open and API latency baseline
 future app skill [--print]               install the future-app agent skill
 ```
@@ -523,26 +523,35 @@ status, with the response body when there is one. JSON responses are
 pretty-printed; `--raw` prints the body verbatim.
 
 The desktop command palette also lists actions declared by healthy, non-draft
-local apps next to the open-app rows; choosing one calls `apps_call_action`
-and shows the action, `app · HTTP status` and the formatted response in a
-dialog with copy support. Actions should stay non-destructive: a non-GET
-action runs immediately on the app backend without a confirmation step.
+local and paired-desktop apps next to the open-app rows (remote actions run
+through the `app_action` command on the host); choosing one runs it and shows
+the action, `app · HTTP status` and the formatted response in a dialog with
+copy support. Actions should stay non-destructive: a non-GET action runs
+immediately on the app backend without a confirmation step.
 
 `bench <id>` measures the real cost of the paths the desktop pays: the app list
 snapshot (`list`), opening the app — session mint plus entry request (`open`) —
 and the backend's `__health` plus every `GET` route it advertises (`api`). Cold
 values unload the app first, so module import, HTML/route caches and sessions
-are gone; hot values repeat the request `--iterations N` times (default 5, max
-100) and report min/median/max with every sample. Requests run against a private
+are gone; hot values repeat the request `--iterations N` times (default 5, max 100) and
+report min/median/`p50`/`p95`/`p99`/max with every sample (linear-interpolated
+percentiles). Requests run against a private
 app-host process on its own ephemeral port, so a running desktop service, its
 port and open app sessions are not disturbed; each request has a `--timeout MS`
 budget (default 10000). Non-GET routes are listed in `skippedRoutes` instead of
 being called, so measuring never mutates app data. `--json` prints the stable
 report `{id, iterations, timeoutMs, isolated, runtime, list, open, api, ok}`
-with timing fields `coldMs`, `hotMedianMs`, `hotMinMs`, `hotMaxMs` and
-`samplesMs`; a failed or timed-out route carries `ok: false`, `status` and
-`error`. Unknown apps, invalid options, a missing runtime or a failing health
-check exit non-zero; a failing route still prints the report and exits 1.
+with timing fields `coldMs`, `hotMedianMs`, `hotP50Ms`, `hotP95Ms`, `hotP99Ms`,
+`hotMinMs`, `hotMaxMs` and `samplesMs`; a failed or timed-out route carries
+`ok: false`, `status` and `error`. Unknown apps, invalid options, a missing
+runtime or a failing health check exit non-zero; a failing route still prints
+the report and exits 1.
+
+Save a `--json` report and pass it with `--baseline FILE` to compare a later
+run: text output lists absolute and percentage deltas for `list`, `open`, `api
+health` and each route (positive means slower) and flags added or removed
+routes; `--json` adds a `baseline` object carrying the same per-metric
+`deltaMs`, `deltaPercent`, baseline/current values and route presence flags.
 
 ## Card widgets
 
@@ -649,8 +658,8 @@ backend session, extracts only the listed fields, and caches the result:
   takes a history adapter, so a paired desktop's app frame can supply the same
   operations over the remote lane once the host exposes them.
 - Command palette: searches and opens local and paired-desktop apps; actions
-  declared by healthy, non-draft local apps also appear (their subtitle names
-  the source app) and run results open in a dialog.
+  declared by healthy, non-draft local and remote apps also appear (their
+  subtitle names the source app/desktop) and run results open in a dialog.
 - App diagnostics: the activity button in the app list header opens a
   read-only diagnostics dialog backed by the desktop's `apps_status` command
   on this computer, or the host's remote `app_status` command when a paired

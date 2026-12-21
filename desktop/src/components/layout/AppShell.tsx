@@ -44,7 +44,7 @@ import { RemoteConversationSettings } from "../../features/remote-peer/RemoteCon
 import { RemoteConversationView } from "../../features/remote-peer/RemoteConversationView";
 import { RemoteDraftTargetChooser } from "../../features/remote-peer/RemoteDraftTargetChooser";
 import { RemoteFilesPanel } from "../../features/remote-peer/RemoteFilesPanel";
-import { compactRemoteConversation, deleteRemoteConversation, dismissRemoteChoice, forkRemoteConversation, installRemoteSkill, pinRemoteConversation, takeoverRemotePeer } from "../../features/remote-peer/remotePeerClient";
+import { callRemoteAppAction, compactRemoteConversation, deleteRemoteConversation, dismissRemoteChoice, forkRemoteConversation, installRemoteSkill, pinRemoteConversation, takeoverRemotePeer } from "../../features/remote-peer/remotePeerClient";
 import { sendRemoteContinuation } from "../../features/remote-peer/remotePromptOutbox";
 import { RemoteRenameDialog } from "../../features/remote-peer/RemoteRenameDialog";
 import { remoteSkillRecoSource } from "../../features/remote-peer/remoteSkillRecoSource";
@@ -1192,6 +1192,13 @@ function ReadyAppShell({
       .catch(error => emitFutureEvent("toast", { message: errorMessage(error), tone: "error" }));
   }, []);
 
+  /** Run a paired host's app action from the palette and show its response. */
+  const handleRunRemoteAppAction = useCallback((desktopId: string, appId: string, actionId: string) => {
+    void callRemoteAppAction(desktopId, appId, actionId)
+      .then(result => setAppActionResult(result))
+      .catch(error => emitFutureEvent("toast", { message: errorMessage(error), tone: "error" }));
+  }, []);
+
   function handleSectionChange(nextSection: ActivitySection) {
     if (nextSection === "settings") {
       setSettingsTab("appearance");
@@ -2267,15 +2274,32 @@ function ReadyAppShell({
               return [];
             const desktop = peer.name || peer.desktopId;
             const source = tPalette("sources.remote", { desktop });
-            return snapshot.apps.map((app): PaletteTarget => ({
-              aliases: [app.description, desktop].filter((value): value is string => Boolean(value)),
-              icon: app.icon ?? undefined,
-              key: `remote-app:${peer.desktopId}:${app.id}`,
-              kind: "app",
-              run: () => handleOpenAppFromPalette(app.id, peer.desktopId),
-              subtitle: [source, app.description].filter(Boolean).join(" · ") || undefined,
-              title: app.title,
-            }));
+            return snapshot.apps.flatMap((app): PaletteTarget[] => {
+              const open: PaletteTarget = {
+                aliases: [app.description, desktop].filter((value): value is string => Boolean(value)),
+                icon: app.icon ?? undefined,
+                key: `remote-app:${peer.desktopId}:${app.id}`,
+                kind: "app",
+                run: () => handleOpenAppFromPalette(app.id, peer.desktopId),
+                subtitle: [source, app.description].filter(Boolean).join(" · ") || undefined,
+                title: app.title,
+              };
+              if (app.status !== "ok" || app.draft || !app.actions?.length)
+                return [open];
+              const actions = app.actions.map((action): PaletteTarget => ({
+                aliases: [action.description, action.id, app.title, desktop]
+                  .filter((value): value is string => Boolean(value)),
+                icon: app.icon ?? undefined,
+                key: `remote-app-action:${peer.desktopId}:${app.id}:${action.id}`,
+                kind: "app",
+                run: () => handleRunRemoteAppAction(peer.desktopId, app.id, action.id),
+                subtitle: [source, action.description]
+                  .filter((value): value is string => Boolean(value))
+                  .join(" · "),
+                title: action.title || action.id,
+              }));
+              return [open, ...actions];
+            });
           }),
         ]
       : [];
@@ -2290,6 +2314,7 @@ function ReadyAppShell({
     apps.snapshot,
     handleOpenAppFromPalette,
     handleRunAppAction,
+    handleRunRemoteAppAction,
     remoteApps.snapshots,
     remoteCatalogs,
     remotePeers,
