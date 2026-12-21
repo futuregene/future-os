@@ -21,7 +21,9 @@ import { useTranslation } from "react-i18next";
 import { AgentThread } from "../../features/agent/AgentThread";
 import { saveComposerDraft } from "../../features/agent/composerDraft";
 import { NewConversation } from "../../features/agent/NewConversation";
+import { activeRunThreadIds, stoppingThreadIds, streamingThreadIds } from "../../features/agent/rendererRecycle";
 import { sessionMentionOptions } from "../../features/agent/sessionMention";
+import { useRendererRecycle } from "../../features/agent/useRendererRecycle";
 import { useSkillRecommendation } from "../../features/agent/useSkillRecommendation";
 import { actionNeedsConfirmation } from "../../features/apps/appActionConfirm";
 import { AppActionConfirmDialog } from "../../features/apps/AppActionConfirmDialog";
@@ -91,6 +93,7 @@ import {
 import { invokeCommand } from "../../integrations/tauri/invoke";
 import { errorMessage } from "../../lib/errors";
 import { emitFutureEvent, onFutureEvent } from "../../lib/futureEvents";
+import { isMacOS } from "../../lib/platform";
 import { reportUpgradePromptClicked, reportUpgradeTarget } from "../../lib/telemetry";
 import { useTauriEvent } from "../../lib/useTauriEvent";
 import { ToastHost } from "../ui/ToastHost";
@@ -2535,6 +2538,28 @@ function ReadyAppShell({
 
   // The startup coordinator has already settled the first account/provider
   // snapshot, so this branch can choose its first visible page atomically.
+  // Renderer recycling is a hook, so it runs above the onboarding early return.
+  const recycleStreaming = useMemo(() => streamingThreadIds(threadStreamingStatuses), [threadStreamingStatuses]);
+  const recycleActiveRuns = useMemo(() => activeRunThreadIds(threadRunStatuses), [threadRunStatuses]);
+  const recycleStopping = stoppingThreadIds();
+  const recycleOverlayOpen = settingsOpen || modelSetupOpen || paletteOpen || cheatSheetOpen || vibeOpen
+    || renameDialog !== null || deleteDialog !== null || batchDeleteDialog !== null
+    || archiveDialog !== null || batchArchiveDialog !== null
+    || workspaceRenameDialog !== null || workspaceDeleteDialog !== null
+    || archiveWorkspaceDialog !== null || remoteRename !== null || remoteWorkspaceRename !== null
+    || appActionResult !== null || pendingAppAction !== null
+    || workspaceDeviceChoice || newChatDeviceChoice || remoteWorkspaceHost !== null;
+  useRendererRecycle({
+    activeThreadId: activeThread?.id ?? null,
+    isMacOS,
+    localThreadVisible: centerMode === "thread" && (section === "chat" || section === "workspace") && activeRemote === null,
+    overlayOpen: recycleOverlayOpen,
+    streamingThreadIds: recycleStreaming,
+    activeRunThreadIds: recycleActiveRuns,
+    stoppingThreadIds: recycleStopping,
+    hasActiveApproval: activeApproval !== null,
+    hasPendingPrompt: pendingPrompt !== null,
+  });
   if (showGate)
     return <OnboardingGate communityEdition={communityEdition} autoLogin={forceOnboarding} hasAnyProvider={hasAnyProvider} initPending={initPending} modelsReady={modelOptions.length > 0} onEnableBYOK={enableBYOK} onInitComplete={finishInit} onCancelLogin={cancelLogin} />;
 
