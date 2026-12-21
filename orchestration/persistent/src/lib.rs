@@ -77,6 +77,9 @@ pub enum Control {
     UpdateProgress {
         summary: String,
         evidence_refs: Vec<String>,
+        /// Host-computed content fingerprint for file evidence. When present,
+        /// wording changes alone do not reset stagnation.
+        artifact_fingerprint: Option<String>,
     },
     SetVerification(Option<String>),
     Rebind {
@@ -218,8 +221,11 @@ impl Task {
             Control::UpdateProgress {
                 summary,
                 evidence_refs,
+                artifact_fingerprint,
             } => {
-                let fp = format!("{}|{}", summary.trim(), evidence_refs.join(","));
+                let fp = artifact_fingerprint
+                    .map(|fingerprint| format!("artifact:{fingerprint}"))
+                    .unwrap_or_else(|| format!("{}|{}", summary.trim(), evidence_refs.join(",")));
                 if self.last_progress_fingerprint.as_deref() == Some(fp.as_str()) {
                     self.stagnation = self.stagnation.saturating_add(1);
                 } else {
@@ -360,12 +366,40 @@ mod tests {
                 Control::UpdateProgress {
                     summary: "same".into(),
                     evidence_refs: vec![],
+                    artifact_fingerprint: None,
                 },
                 2,
             )
             .unwrap();
         }
         assert_eq!(t.can_continue(10), Err("no_progress"));
+    }
+    #[test]
+    fn artifact_fingerprint_overrides_rewording_but_changed_artifact_progresses() {
+        let mut t = task();
+        for n in 0..4 {
+            t.apply(
+                Control::UpdateProgress {
+                    summary: format!("rewording {n}"),
+                    evidence_refs: vec!["answer.txt".into()],
+                    artifact_fingerprint: Some("answer.txt:1:aaa".into()),
+                },
+                2,
+            )
+            .unwrap();
+        }
+        assert_eq!(t.can_continue(10), Err("no_progress"));
+        t.apply(
+            Control::UpdateProgress {
+                summary: "rewording".into(),
+                evidence_refs: vec!["answer.txt".into()],
+                artifact_fingerprint: Some("answer.txt:2:bbb".into()),
+            },
+            2,
+        )
+        .unwrap();
+        assert_eq!(t.stagnation, 0);
+        assert_eq!(t.can_continue(10), Ok(()));
     }
     #[test]
     fn budgets_are_hard() {
@@ -421,6 +455,7 @@ mod tests {
                         Control::UpdateProgress {
                             summary: format!("s{}", t.spent_micros),
                             evidence_refs: vec![],
+                            artifact_fingerprint: None,
                         },
                         i,
                     )

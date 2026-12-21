@@ -7,7 +7,7 @@ Design: [Persistent Mode technical design](persistent.md). Date: 2026-12-21.
 | Layer | Files | Content |
 |---|---|---|
 | Pure policy crate | `orchestration/persistent/` | State machine, hot switching, generation invalidation, objective/progress, time/round/Credits/stagnation budgets, bounded context; zero I/O |
-| Agent adapter | `agent/src/persistent.rs` | Per-session SQLite task, restart-to-paused recovery, idempotent start, human/automatic prompt binding, two-phase finish, terminal decisions, timer generations, tools and events |
+| Agent adapter | `agent/src/persistent.rs` | Per-session SQLite task, restart-to-paused recovery, idempotent start, human/automatic prompt binding, two-phase finish, terminal decisions, timer generations, tools and events, workspace evidence-file content fingerprints |
 | Agent tools | `persistent_update` / `persistent_finish` / `persistent_wait` / `persistent_pause` | Record evidence, declare completion, user verification command, wait without model polling, hand back to the user; exposed only while the current run belongs to an enabled persistent task |
 | Runtime | `agent/src/agent/{mod,run_loop}.rs`, `rpc/session.rs`, `rpc/session_prompt.rs`, `rpc/commands/run_control.rs` | Recompute persistent context, tool visibility and budget preflight for every model request; `PersistentWake`, continuation admission, run terminal boundary; pause and clear the ticket when admission fails; Fusion child rounds are skipped |
 | RPC | `persistent_get`, `persistent_control` | Snapshot and start/continueExisting/off/pause/resume/stop/setLimits/setVerification; `expectedRevision` conflicts; `persistent_changed` stream event |
@@ -26,6 +26,7 @@ Off by default; 12 rounds, 30 minutes, no Credits cap unless configured. Off onl
 - **Pause is decoupled from human messages.** Human messages bind and count a round only for Active/Waiting tasks, never automatically resume Paused; casual follow-ups, status questions or the first message after restart cannot restart old work accidentally.
 - **Two-phase completion.** After verification passes, `persistent_finish` writes only a `finish_pending` candidate; it becomes Done only when the round ends `completed`, the task is still enabled and its phase is Active/Waiting. Run failure or user off/pause clears the candidate, and a task changed during verification rejects the candidate write.
 - **Budget and scheduling causes are visible.** Added `pause_reason` (`credit_limit`, `time_limit`, `enqueue_failed`, `error`, `user_off`, `restart`, etc.); resume clears it. Deadline and Credits limits are checked before each model request; reaching a limit pauses the task and is not overwritten by a run error. Failed continuation admission clears the ticket and pauses.
+- **No-progress detection uses real artifact fingerprints.** `persistent_update` computes SHA-256 content digests for `evidenceRefs` that resolve to files inside the current workspace (at most 16 references and 32 MiB total; large files use 8 MiB from each end plus length). Content fingerprints replace summary wording plus reference names as the progress basis: rewording alone or re-reading an unchanged file accumulates stagnation, while a real file-content change resets it. Missing paths and plain `verify:` text still fall back to the textual fingerprint.
 - **Client state is event based.** Local desktop uses authoritative server events; remote desktop, mobile and TUI share the same server state and are capability-gated by `persistent_v1`. `persistent_changed` is now a session-scoped event, so it is no longer dropped for targeting a sealed run journal.
 - **Boundaries exposed by real launches are fixed.** `start` on an idle session launches the first round; `on --max-rounds` / `--max-minutes` now persist to task limits; `future persistent verify` accepts commands with spaces/flags and `on --verify` works; native 16-byte SQLite session keys are used for Persistent read/write, foreign keys and `run_status` instead of treating UUID text as the session primary key.
 
@@ -62,8 +63,8 @@ Raw results: [persistent-pilot-2026-12-21.json](persistent-pilot-2026-12-21.json
 
 ## Commands Executed
 
-- `cargo test -p future-persistent --offline` — 13/13 passed.
-- `cargo test -p future-agent --lib --offline persistent:: -- --test-threads=1` — 21/21 passed (including idle start, blob session keys, budget reasons and two-phase completion).
+- `cargo test -p future-persistent --offline` — 14/14 passed (including artifact fingerprint taking precedence over wording changes).
+- `cargo test -p future-agent --lib --offline persistent:: -- --test-threads=1` — 22/22 passed (including idle start, blob session keys, budget reasons, two-phase completion and content fingerprints).
 - `cargo test -p future-remote-protocol --offline` — passed.
 - `cargo test -p future-host --lib persistent_route` — passed.
 - `cargo test -p future-tui --lib every_palette_entry_has_a_handler` — passed.
@@ -79,4 +80,4 @@ Raw results: [persistent-pilot-2026-12-21.json](persistent-pilot-2026-12-21.json
 1. The designed 30 tasks × A/B/C × 3 runs across 10 debug, 10 source-check and 10 external-wait tasks is still outstanding; the 18-run pilot (3 task types × 2 models × 3 groups, [raw results](persistent-pilot-2026-12-21.json)) cannot support a 10 percentage-point gain or cost-gate claim yet.
 2. Real control round trips, reconnect and screenshots for Windows/macOS/Linux Host × Android/iOS/remote desktop have not been executed; current cross-client evidence is type checking, component tests and protocol/route tests.
 3. Real model-lifecycle terminal barriers, per-point power-loss injection and full Fusion/Goal integration scenarios remain.
-4. Stagnation detection still mainly compares latest summary/evidence text rather than deterministic file/test artifact fingerprints; Credits is a pre-request check rather than a strict single-request cap.
+4. Credits are checked before every request and settle after the in-flight response, so one in-flight model request can still overshoot the cap slightly; per-request and concurrent reservations remain unimplemented. No-progress detection now includes workspace file-content fingerprints, but full Fusion/Goal integration scenarios are still uncovered.
