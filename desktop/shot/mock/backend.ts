@@ -13,7 +13,7 @@ import { fusionProgressFixture } from "../../../scripts/screenshots/fixtures/fus
  */
 import { applyFusionSettings, fusionSettingsModels, initialFusionSettings } from "../../../scripts/screenshots/fixtures/fusion-settings";
 import fusionFixture from "../../../scripts/screenshots/fixtures/fusion.json";
-import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot, appsStatus } from "./apps";
+import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot, appsStatus, appsWidgetSummaries } from "./apps";
 import {
   appSettings,
   availableSkills,
@@ -1692,6 +1692,10 @@ const handlers: Record<string, (args: any) => unknown> = {
     switch (command.type) {
       case "list_apps":
         return appsSnapshot();
+      case "app_status":
+        return appsStatus(command.appRequest as { ids?: string[] | null } | null | undefined);
+      case "app_widget_summaries":
+        return appsWidgetSummaries(command.appRequest as { ids?: string[] | null } | null | undefined);
       case "get_fusion":
         return handlers.get_fusion!({ stepId: command.entryId, offset: command.offset });
       case "get_fusion_settings":
@@ -1945,6 +1949,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   // ── Apps (only with ?apps=1; see ./apps.ts) ──────────────────────
   apps_list: () => appsSnapshot(),
   apps_status: args => appsStatus(args),
+  apps_widget_summaries: args => appsWidgetSummaries(args),
   apps_open: args => appsOpenUrl(args),
   apps_set_pinned: () => null,
   apps_move: () => null,
