@@ -21,8 +21,7 @@ import { useCommand } from "../keyboard/commands";
 import { splitFileName } from "./attachments";
 import { answerFromPick, answerOrNull } from "./composer/choiceAnswer";
 import { ComposerControls } from "./composer/ComposerControls";
-import { PersistentControl } from "./composer/PersistentControl";
-import { SessionComputerUseControl } from "./composer/SessionComputerUseControl";
+import { SessionModesControl } from "./composer/SessionModesControl";
 import { useComposerAttachments } from "./composer/useComposerAttachments";
 import { clearComposerDraft, loadComposerDraft, saveComposerDraft } from "./composerDraft";
 import { createComposerHistoryCursor } from "./composerHistory";
@@ -1185,14 +1184,6 @@ function ComposerImpl({
         ? null
         : (
             <>
-              {persistentSessionId && (
-                <PersistentControl
-                  sessionId={persistentSessionId}
-                  disabled={disabled}
-                  getDraft={getPersistentDraft}
-                  companion={<SessionComputerUseControl sessionId={persistentSessionId} disabled={disabled} />}
-                />
-              )}
               <ComposerControls
                 disabled={disabled}
                 preparing={preparing}
@@ -1208,6 +1199,9 @@ function ComposerImpl({
                 futureSessionStatus={futureSessionStatus}
                 subscriptionActive={subscriptionActive}
                 onChangeApprovalTier={onChangeApprovalTier}
+                sessionModes={persistentSessionId
+                  ? <SessionModesControl sessionId={persistentSessionId} disabled={disabled} getDraft={getPersistentDraft} />
+                  : undefined}
                 sending={sending}
                 onAbort={onAbort}
                 handleAttachFiles={handleAttachFiles}
