@@ -20,8 +20,8 @@ import { useOperationLifetime } from "../../lib/useOperationLifetime";
 import { useCommand } from "../keyboard/commands";
 import { splitFileName } from "./attachments";
 import { answerFromPick, answerOrNull } from "./composer/choiceAnswer";
-import { PersistentControl } from "./composer/PersistentControl";
 import { ComposerControls } from "./composer/ComposerControls";
+import { PersistentControl } from "./composer/PersistentControl";
 import { useComposerAttachments } from "./composer/useComposerAttachments";
 import { clearComposerDraft, loadComposerDraft, saveComposerDraft } from "./composerDraft";
 import { createComposerHistoryCursor } from "./composerHistory";
@@ -1173,41 +1173,41 @@ function ComposerImpl({
         ? null
         : (
             <>
-            {persistentSessionId && <PersistentControl sessionId={persistentSessionId} disabled={disabled} />}
-            <ComposerControls
-              disabled={disabled}
-              preparing={preparing}
-              sendBlocked={sendBlocked}
-              modelId={modelId}
-              modelOptions={modelOptions}
-              modelsEmptyReason={modelsEmptyReason}
-              onModelChange={onModelChange}
-              onOpenModels={onOpenModels}
-              thinkingLevel={thinkingLevel}
-              onThinkingLevelChange={onThinkingLevelChange}
-              approvalTier={approvalTier}
-              futureSessionStatus={futureSessionStatus}
-              subscriptionActive={subscriptionActive}
-              onChangeApprovalTier={onChangeApprovalTier}
-              sending={sending}
-              onAbort={onAbort}
-              handleAttachFiles={handleAttachFiles}
-              inputEmpty={inputEmpty}
-              attachmentCount={attachments.length}
-              sendPending={sendPending}
-              recommendPending={recommendPending}
-              compactionPending={Boolean(compactionPending)}
-              sendHolding={holdingSend}
-              queue={onEnqueue
-                ? {
-                    choiceOpen: queueChoiceOpen,
-                    count: queueCount,
-                    onChoiceOpenChange: setQueueChoiceOpen,
-                    onEnqueue: () => queueDraft(false),
-                    onInterruptAndSend: () => queueDraft(true),
-                  }
-                : undefined}
-            />
+              {persistentSessionId && <PersistentControl sessionId={persistentSessionId} disabled={disabled} />}
+              <ComposerControls
+                disabled={disabled}
+                preparing={preparing}
+                sendBlocked={sendBlocked}
+                modelId={modelId}
+                modelOptions={modelOptions}
+                modelsEmptyReason={modelsEmptyReason}
+                onModelChange={onModelChange}
+                onOpenModels={onOpenModels}
+                thinkingLevel={thinkingLevel}
+                onThinkingLevelChange={onThinkingLevelChange}
+                approvalTier={approvalTier}
+                futureSessionStatus={futureSessionStatus}
+                subscriptionActive={subscriptionActive}
+                onChangeApprovalTier={onChangeApprovalTier}
+                sending={sending}
+                onAbort={onAbort}
+                handleAttachFiles={handleAttachFiles}
+                inputEmpty={inputEmpty}
+                attachmentCount={attachments.length}
+                sendPending={sendPending}
+                recommendPending={recommendPending}
+                compactionPending={Boolean(compactionPending)}
+                sendHolding={holdingSend}
+                queue={onEnqueue
+                  ? {
+                      choiceOpen: queueChoiceOpen,
+                      count: queueCount,
+                      onChoiceOpenChange: setQueueChoiceOpen,
+                      onEnqueue: () => queueDraft(false),
+                      onInterruptAndSend: () => queueDraft(true),
+                    }
+                  : undefined}
+              />
             </>
           )}
     </form>
