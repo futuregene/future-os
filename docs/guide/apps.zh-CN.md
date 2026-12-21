@@ -421,7 +421,7 @@ iframe、不开页面会话、也不进入常驻帧。宿主用应用正常的�
   回退为普通卡片加一行简短提示；刷新失败时保留上一次成功的摘要。刷新按 60 秒的
   慢节奏批量进行（外加窗口聚焦/可见与列表刷新按钮），窗口隐藏、列表不在屏幕上或
   已打开应用时暂停；列表里没有声明 widget 的应用时不发请求。
-- 远程应用列表保留 `hasWidget` 标志作为扩展点；桌面目前只获取本机应用的摘要。
+- 远程桌面列表也使用同一套摘要：`list_apps` 返回 `hasWidget`，桌面只对列表中可见且声明 widget 的应用向配对宿主发一次 `app_widget_summaries` 批量请求（`{ ids: [...] }`，最多 32 个非空字符串 id，属于 `apps_v1` 能力）。宿主逐项返回 `{ appId, summary?, error? }`，复用同一份 TTL 缓存（命中缓存不启动后端），单个应用失败只落在自己的条目里。桌面按桌面分别缓存上一次成功摘要，仍用同一张卡片渲染；旧宿主不支持该命令或请求失败时回退为简短的不可用提示，不阻塞列表。列表隐藏、已打开应用或切换到别的桌面时，远程 widget 轮询暂停。
 
 ## 桌面
 
@@ -581,7 +581,7 @@ iframe、不开页面会话、也不进入常驻帧。宿主用应用正常的�
 远程 **lite** 应用在 `listRemoteApps` 映射里保留 `lite` 声明，改用 `LiteAppFrame` 原生渲染而不是
 iframe：静态 lite 应用完全不调用宿主的 open/token 命令（不启动宿主运行时）；带 `source` 路由的
 lite 应用通过 `renew_app_token` 签发应用会话（旧宿主回退到 `open_app`），再经 `app_http` 读取每个
-不同的路由，并显示加载、空数据、数据形状不对和单个数据源错误状态。
+不同的路由，并显示加载、空数据、数据形状不对和单个数据源错误状态。声明了 `hasWidget` 的远程应用卡片也会显示摘要块，经 `app_widget_summaries` 从该宿主读取，不打开应用包也不创建页面会话。
 
 **手机端**：会话列表右上角的「更多」（`⋯`）菜单里有「应用」入口；只要至少一个已配对桌面声明了
 `apps_v1`（即使其应用列表为空）就显示。进入后会探测每个声明了 `apps_v1` 的已配对桌面，设备下拉菜单
@@ -663,9 +663,11 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
 - 设置：`host/src/apps/setup.rs` 与 `defaults/mod.rs` 覆盖开启时装技能与默认应用、
   不覆盖已有目录、关闭时卸载技能但保留应用。
 - 卡片摘要：`host/src/apps/widget.rs` 覆盖声明字段提取、值截断、时间戳解析、TTL
-  缓存复用与逐项批量错误，`manifest.rs` 覆盖 `widget` 校验。桌面
+  缓存复用与逐项批量错误，`manifest.rs` 覆盖 `widget` 校验，远程命令的 id 校验、
+  逐项错误与“命中缓存不启动后端”在 `host/src/remote_host/business/apps.rs` 覆盖。桌面
   `useAppWidgets.test.tsx`、`AppWidgetCard.test.tsx` 与 `AppsView.test.tsx` 的
-  widget 用例覆盖批量缓存、慢轮询、隐藏窗口暂停、失败回退与不创建 iframe 的渲染。
+  widget 用例覆盖批量缓存、慢轮询、隐藏窗口暂停、失败回退、不创建 iframe 的渲染，
+  以及远程桌面批量摘要（按桌面隔离缓存、打开应用时暂停、不可用回退）。
 - 默认应用：`host/src/apps/defaults/mod.rs` 与
   `host/src/apps/defaults_contract.test.mjs` 覆盖内嵌版本、清单动作与后端路由的
   对应、`daily-toolkit` 与 `minesweeper` 对生命周期与渲染预算的接入、静态 lite

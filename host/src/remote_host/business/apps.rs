@@ -19,6 +19,11 @@ use super::reply;
 /// adds a third on top of the raw bytes.
 const MAX_APP_HTTP_BODY: usize = 512 * 1024;
 
+/// Upper bound on one `app_widget_summaries` batch. The app list only asks for
+/// the widget apps on screen, so this is far above a normal view and keeps one
+/// remote reply bounded.
+const MAX_WIDGET_IDS: usize = 32;
+
 pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
     match cmd.cmd_type.as_str() {
         "list_apps" => {
@@ -229,6 +234,25 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
         }
+        "app_widget_summaries" => {
+            let ids = match parse_widget_ids(cmd) {
+                Ok(ids) => ids,
+                Err(error) => {
+                    reply(sink, false, Value::Null, Some(&error)).await;
+                    return;
+                }
+            };
+            let result = crate::runtime::run_blocking(move || {
+                serde_json::to_value(crate::apps::widget::summaries(&ids))
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+            match result {
+                Ok(Ok(data)) => reply(sink, true, data, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
         "update_app_meta" => {
             let parsed = match parse_app_meta(cmd) {
                 Ok(parsed) => parsed,
@@ -312,6 +336,33 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
 struct ParsedAppMeta {
     title: String,
     description: Option<String>,
+}
+
+fn parse_widget_ids(cmd: &IncomingCmd) -> Result<Vec<String>, String> {
+    let request = cmd
+        .app_request
+        .as_object()
+        .ok_or_else(|| "appRequest must be an object".to_string())?;
+    let raw = request
+        .get("ids")
+        .ok_or_else(|| "appRequest.ids is required".to_string())?;
+    let items = raw
+        .as_array()
+        .ok_or_else(|| "appRequest.ids must be an array of strings".to_string())?;
+    if items.len() > MAX_WIDGET_IDS {
+        return Err(format!(
+            "appRequest.ids may hold at most {MAX_WIDGET_IDS} ids"
+        ));
+    }
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| "appRequest.ids must be an array of non-empty strings".to_string())
+        })
+        .collect()
 }
 
 fn parse_app_have(cmd: &IncomingCmd) -> Result<Vec<String>, String> {
@@ -439,6 +490,157 @@ mod tests {
             cmd_type: cmd_type.to_string(),
             ..Default::default()
         }
+    }
+
+    fn write_widget_app(id: &str, ttl_seconds: u32) {
+        let root = crate::apps::manifest::root();
+        let dir = crate::apps::manifest::app_dir(&root, id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "ok").unwrap();
+        std::fs::write(dir.join("server.ts"), "export default {};").unwrap();
+        let manifest = json!({
+            "id": id,
+            "title": "Widget demo",
+            "entry": "index.html",
+            "backend": "server.ts",
+            "widget": {
+                "path": "/api/summary",
+                "ttlSeconds": ttl_seconds,
+                "fields": [{ "label": "CPU", "key": "cpu", "suffix": "%" }]
+            }
+        });
+        std::fs::write(
+            dir.join("app.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn app_widget_ids_are_validated_before_reading_widgets() {
+        let parsed = parse_widget_ids(&IncomingCmd {
+            app_request: json!({"ids": ["system-monitor", "trade-os"]}),
+            ..Default::default()
+        })
+        .expect("parses");
+        assert_eq!(parsed, vec!["system-monitor", "trade-os"]);
+        assert_eq!(
+            parse_widget_ids(&IncomingCmd {
+                app_request: json!({"ids": []}),
+                ..Default::default()
+            })
+            .expect("empty batch"),
+            Vec::<String>::new()
+        );
+        assert!(parse_widget_ids(&command("app_widget_summaries")).is_err());
+        assert!(parse_widget_ids(&IncomingCmd {
+            app_request: json!({"ids": "system-monitor"}),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_widget_ids(&IncomingCmd {
+            app_request: json!({"ids": ["system-monitor", 4]}),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_widget_ids(&IncomingCmd {
+            app_request: json!({"ids": ["system-monitor", "  "]}),
+            ..Default::default()
+        })
+        .is_err());
+
+        let at_limit: Vec<String> = (0..MAX_WIDGET_IDS)
+            .map(|index| format!("app-{index}"))
+            .collect();
+        assert_eq!(
+            parse_widget_ids(&IncomingCmd {
+                app_request: json!({"ids": at_limit}),
+                ..Default::default()
+            })
+            .expect("at limit")
+            .len(),
+            MAX_WIDGET_IDS
+        );
+        let over_limit: Vec<String> = (0..=MAX_WIDGET_IDS)
+            .map(|index| format!("app-{index}"))
+            .collect();
+        let error = parse_widget_ids(&IncomingCmd {
+            app_request: json!({"ids": over_limit}),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert!(error.contains("at most 32"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn app_widget_summaries_reports_per_entry_errors() {
+        let _home = HomeGuard::new("business-apps-widget-errors");
+        let mut cmd = command("app_widget_summaries");
+        cmd.app_request = json!({"ids": ["../bad", "missing-app", "../bad"]});
+        let sink = RecordingSink::default();
+        execute(&cmd, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "batch failed: {error:?}");
+        assert!(error.is_none());
+        let entries = data.as_array().expect("entries array");
+        assert_eq!(entries.len(), 2, "duplicate ids collapse: {entries:?}");
+        assert_eq!(entries[0]["appId"], json!("../bad"));
+        assert!(entries[0]["summary"].is_null());
+        assert!(entries[0]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("invalid app id"));
+        assert_eq!(entries[1]["appId"], json!("missing-app"));
+        assert!(entries[1]["summary"].is_null());
+        assert!(entries[1]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("missing-app"));
+    }
+
+    #[tokio::test]
+    async fn app_widget_summaries_serves_a_cached_summary_without_starting_a_backend() {
+        let _home = HomeGuard::new("business-apps-widget-cache");
+        write_widget_app("cached-widget", 60);
+        let root = crate::apps::manifest::root();
+        let manifest = crate::apps::manifest::load(&root, "cached-widget").expect("manifest");
+        let widget = manifest.widget.clone().expect("widget");
+        crate::apps::widget::invalidate("cached-widget");
+        crate::apps::widget::seed_cache_for_test(
+            "cached-widget",
+            &widget,
+            crate::apps::AppWidgetSummary {
+                app_id: "cached-widget".to_string(),
+                metrics: vec![crate::apps::WidgetMetric {
+                    label: "CPU".to_string(),
+                    value: "7%".to_string(),
+                }],
+                text: Some("Warm".to_string()),
+                updated_at: None,
+                fetched_at: 1_000,
+            },
+        );
+        crate::apps::server::stop();
+        assert!(crate::apps::server::server_info().is_none());
+
+        let mut cmd = command("app_widget_summaries");
+        cmd.app_request = json!({"ids": ["cached-widget"]});
+        let sink = RecordingSink::default();
+        execute(&cmd, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "batch failed: {error:?}");
+        let entries = data.as_array().expect("entries array");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["appId"], json!("cached-widget"));
+        assert_eq!(entries[0]["summary"]["metrics"][0]["label"], json!("CPU"));
+        assert_eq!(entries[0]["summary"]["metrics"][0]["value"], json!("7%"));
+        assert_eq!(entries[0]["summary"]["text"], json!("Warm"));
+        assert!(entries[0]["error"].is_null());
+        assert!(
+            crate::apps::server::server_info().is_none(),
+            "a cache hit must not start the app runtime"
+        );
+        crate::apps::widget::invalidate("cached-widget");
     }
 
     #[test]

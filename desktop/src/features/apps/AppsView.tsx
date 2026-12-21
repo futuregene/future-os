@@ -3,7 +3,7 @@ import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
 import type { AppsSnapshot, AppSummary } from "./appsClient";
 import type { KeptAliveFrames } from "./keptAlive";
-import type { AppWidgetMap } from "./useAppWidgets";
+import type { AppWidgetMap, AppWidgetOptions } from "./useAppWidgets";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -17,6 +17,7 @@ import { useCommand } from "../keyboard/commands";
 import { useShortcutScope } from "../keyboard/scopes";
 import {
   deleteRemoteApp,
+  listRemoteWidgetSummaries,
   moveRemoteApp,
   setRemoteAppPinned,
   takeoverRemotePeer,
@@ -24,7 +25,7 @@ import {
 } from "../remote-peer/remotePeerClient";
 import { AppFrame } from "./AppFrame";
 import { APP_ICONS, appIconKey } from "./appIcons";
-import { matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
+import { appWidgetSummaries, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 import { AppWidgetCard } from "./AppWidgetCard";
@@ -314,18 +315,27 @@ function AppsViewInner({
     || (remotePeer?.features.includes("apps_manage_v1") ?? false);
   const canEditActive = !remoteTarget
     || (remotePeer?.features.includes("apps_edit_v1") ?? false);
-  // Widget summaries are local-only for now (remote can add its own batch
-  // endpoint later); only healthy, finished apps that declare one are asked for,
-  // and only while the list is actually on screen.
+  // Only healthy, finished apps that declare a widget are asked for, and only
+  // while the list is actually on screen — for this computer and for the paired
+  // desktop whose list is showing.
   const widgetIds = useMemo(
-    () => (active && !remoteTarget && !activeOpen
-      ? visible
+    () => (active && !activeOpen
+      ? visibleActive
           .filter(app => app.hasWidget === true && app.status === "ok" && app.draft !== true)
           .map(app => app.id)
       : []),
-    [active, remoteTarget, activeOpen, visible],
+    [active, activeOpen, visibleActive],
   );
-  const widgetState = useAppWidgets(active && !remoteTarget && !activeOpen, active, widgetIds);
+  const widgetOptions = useMemo<AppWidgetOptions>(
+    () => ({
+      scope: remoteTarget ?? "local",
+      fetch: remoteTarget
+        ? (ids: string[]) => listRemoteWidgetSummaries(remoteTarget, ids)
+        : appWidgetSummaries,
+    }),
+    [remoteTarget],
+  );
+  const widgetState = useAppWidgets(active && !activeOpen, active, widgetIds, widgetOptions);
   // An inline edit is dropped when its app disappears from the active
   // snapshot (deleted elsewhere) so the form can never target a missing card.
   useEffect(() => {
@@ -1030,7 +1040,7 @@ function AppsViewInner({
       setDeleteError(null);
       setDeleteTarget(app);
     },
-    showWidgets: !remoteTarget,
+    showWidgets: true,
     widgets: widgetState.widgets,
     editing: edit,
     onEditStart: beginEdit,
@@ -1107,8 +1117,8 @@ function AppsViewInner({
           }
           else {
             onReload();
-            widgetState.refresh();
           }
+          widgetState.refresh();
         }}
       >
         <RefreshCw className={cn("size-3.5", currentLoading && "animate-spin")} />

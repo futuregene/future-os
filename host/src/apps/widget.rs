@@ -81,6 +81,23 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
+/// Seed one fresh cache entry without calling a backend, so tests can prove a
+/// cache hit returns the summary without starting the runtime.
+pub(crate) fn seed_cache_for_test(id: &str, widget: &AppWidget, summary: AppWidgetSummary) {
+    if let Ok(mut map) = cache().lock() {
+        map.insert(
+            id.to_string(),
+            CachedWidget {
+                path: widget.path.clone(),
+                ttl_seconds: widget.ttl_seconds,
+                expires_at: Instant::now() + Duration::from_secs(u64::from(widget.ttl_seconds)),
+                summary,
+            },
+        );
+    }
+}
+
 fn cache_get(id: &str, widget: &AppWidget, now: Instant) -> Option<AppWidgetSummary> {
     let map = cache().lock().ok()?;
     let entry = map.get(id)?;

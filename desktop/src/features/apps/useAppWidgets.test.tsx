@@ -139,4 +139,52 @@ describe("useAppWidgets", () => {
     expect(appWidgetSummaries).toHaveBeenCalledTimes(1);
     second.unmount();
   });
+
+  it("reads a remote desktop batch in its own cache scope", async () => {
+    appWidgetSummaries.mockResolvedValue([{ appId: "shared", summary: summary("shared", 1) }]);
+    const local = renderHook(() => useAppWidgets(true, true, ["shared"]));
+    await flushAsync();
+    expect(local.current.widgets.shared?.summary?.metrics[0]?.value).toBe("1%");
+    local.unmount();
+
+    const remoteFetch = vi.fn(async () => [
+      { appId: "shared", summary: summary("shared", 9) },
+    ]);
+    const remote = renderHook(() =>
+      useAppWidgets(true, true, ["shared"], { scope: "desktop_a", fetch: remoteFetch }));
+    // The local summary must not seed another desktop's card.
+    expect(remote.current.widgets.shared?.summary).toBeUndefined();
+    await flushAsync();
+    expect(remoteFetch).toHaveBeenCalledWith(["shared"]);
+    expect(remote.current.widgets.shared?.summary?.metrics[0]?.value).toBe("9%");
+    remote.unmount();
+
+    remoteFetch.mockReturnValue(new Promise(() => {}));
+    const again = renderHook(() =>
+      useAppWidgets(true, true, ["shared"], { scope: "desktop_a", fetch: remoteFetch }));
+    expect(again.current.widgets.shared?.summary?.metrics[0]?.value).toBe("9%");
+    await flushAsync();
+    expect(remoteFetch).toHaveBeenCalledTimes(2);
+    again.unmount();
+  });
+
+  it("keeps a remote desktop's last summary when its batch fails", async () => {
+    const remoteFetch = vi.fn(async () => [
+      { appId: "shared", summary: summary("shared", 4) },
+    ]);
+    const hook = renderHook(() =>
+      useAppWidgets(true, true, ["shared"], { scope: "desktop_a", fetch: remoteFetch }));
+    await flushAsync();
+    expect(hook.current.widgets.shared?.summary?.metrics[0]?.value).toBe("4%");
+
+    remoteFetch.mockRejectedValueOnce(new Error("desktop is offline"));
+    await act(async () => {
+      hook.current.refresh();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.widgets.shared?.summary?.metrics[0]?.value).toBe("4%");
+    expect(hook.current.widgets.shared?.error).toBe("desktop is offline");
+    hook.unmount();
+  });
 });
