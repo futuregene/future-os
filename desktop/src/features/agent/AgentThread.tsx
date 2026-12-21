@@ -486,9 +486,13 @@ export function AgentThread({
    * this view with none, and a send button that neither sent nor explained
    * itself would be worse than the old one.
    */
+  // While the Agent is unreachable the catalogue is empty for a reason the
+  // status strip already states (offline / connecting); asking for a model
+  // here would misattribute the failure to the user's configuration.
   const sendBlocked = onNeedsModel !== undefined
     && modelOptions.length === 0
-    && agentConnection.status !== "checking";
+    && agentConnection.status !== "checking"
+    && agentConnection.status !== "disconnected";
 
   // ── Send while the reply streams ─────────────────────────────────────────
   // A message written while a reply is streaming leaves immediately and the
@@ -852,31 +856,49 @@ export function AgentThread({
             the one thing the eye is on. The reading layer holds it, and the target
             bar says one is waiting. */}
         {isInput ? null : approvalCard}
-        {execution.showStatus
-          ? (
-              <div
-                data-caught-up={String(execution.caughtUp)}
-                data-connection={execution.connection}
-                data-execution-status=""
-                data-failed-items={String(execution.failedItemCount)}
-                data-freshness={execution.freshness}
-                data-receipt={execution.receipt}
-                data-run={execution.run}
-                aria-live="polite"
-                className="pointer-events-auto mx-auto w-full max-w-3xl rounded-lg border border-line-soft bg-surface px-3.5 py-2 text-xs leading-5 text-ink-soft shadow-panel"
-              >
-                <span className="font-medium text-ink">
-                  {t(execution.statusTitleKey, { count: execution.failedItemCount })}
-                </span>
-                {execution.statusDetailKey
-                  ? <span className="ml-2">{t(execution.statusDetailKey)}</span>
-                  : null}
-                {execution.sendDisabledReasonKey && !execution.canSend
-                  ? <span className="ml-2">{t(execution.sendDisabledReasonKey)}</span>
-                  : null}
-              </div>
-            )
-          : null}
+        {/* One live region for the whole lifetime of the thread: a region that
+            is inserted together with its text may not announce the first
+            update. It stays mounted but visually hidden until there is a
+            status to show; `role="status"` + `aria-atomic` make each update
+            read as one complete sentence group. The explicit space text nodes
+            separate title, detail and disabled reason for screen readers
+            without changing the visual gap (the margin keeps it at ~8 px). */}
+        <div
+          aria-atomic="true"
+          aria-live="polite"
+          className={cn(
+            "mx-auto w-full max-w-3xl",
+            execution.showStatus
+              ? "pointer-events-auto rounded-lg border border-line-soft bg-surface px-3.5 py-2 text-xs leading-5 text-ink-soft shadow-panel"
+              : "sr-only",
+          )}
+          data-caught-up={String(execution.caughtUp)}
+          data-connection={execution.connection}
+          data-execution-status=""
+          data-failed-items={String(execution.failedItemCount)}
+          data-freshness={execution.freshness}
+          data-receipt={execution.receipt}
+          data-run={execution.run}
+          role="status"
+        >
+          {execution.showStatus
+            ? (
+                <>
+                  <span className="font-medium text-ink">
+                    {t(execution.statusTitleKey, { count: execution.failedItemCount })}
+                  </span>
+                  {" "}
+                  {execution.statusDetailKey
+                    ? <span className="ml-1">{t(execution.statusDetailKey)}</span>
+                    : null}
+                  {" "}
+                  {execution.sendDisabledReasonKey && !execution.canSend
+                    ? <span className="ml-1">{t(execution.sendDisabledReasonKey)}</span>
+                    : null}
+                </>
+              )
+            : null}
+        </div>
         {archived && !isInput && thread
           ? (
               <div

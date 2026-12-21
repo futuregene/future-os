@@ -289,7 +289,7 @@ export function ApprovalPrompt({
             </div>
           )
         : null}
-      <div className="mt-4 flex items-center justify-between gap-3">
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <Button
           className="shadow-xs"
           disabled={deciding !== null || offline}
@@ -299,7 +299,7 @@ export function ApprovalPrompt({
         >
           {deciding === "rejected" ? t("approval.denying") : t("approval.deny")}
         </Button>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {saveSuggestion
             ? (
                 <Button
