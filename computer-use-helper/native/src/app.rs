@@ -20,7 +20,10 @@ const MAX_SCREENSHOT_CACHE_ENTRIES: usize = 4;
 /// resolved through `command: "receipt"` after a lost response without
 /// replaying the action.
 const MAX_RECEIPT_ENTRIES: usize = 32;
+const MAX_RECEIPT_BYTES: usize = 8 * 1024 * 1024;
 const RECEIPT_TTL: Duration = Duration::from_secs(60);
+const MAX_SESSIONS: usize = 32;
+const MAX_TOTAL_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_WAIT_FOR_NEW_FRAME_MS: u32 = 1_000;
 /// Upper bound on the actions in one `batch` request. Each action is a full
 /// helper command; keeping the list short bounds the wall time of the single
@@ -180,6 +183,15 @@ impl ImageStore {
         Some(clone)
     }
 
+    fn remove_oldest(&mut self) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        let removed = self.entries.remove(0);
+        self.total_bytes = self.total_bytes.saturating_sub(removed.jpeg.len());
+        true
+    }
+
     fn clear(&mut self) {
         self.entries.clear();
         self.total_bytes = 0;
@@ -223,6 +235,7 @@ struct TreeSnapshot {
 struct ReceiptEntry {
     request_id: String,
     response: Value,
+    approx_bytes: usize,
     created: Instant,
 }
 
@@ -412,6 +425,18 @@ impl<B: Backend> App<B> {
             let state = self.take_session_state();
             self.sessions.insert(previous, state);
         }
+        while self.sessions.len() >= MAX_SESSIONS {
+            let Some(evict) = self
+                .sessions
+                .keys()
+                .find(|candidate| *candidate != key)
+                .cloned()
+            else {
+                break;
+            };
+            self.sessions.remove(&evict);
+        }
+        self.enforce_global_image_budget();
         let state = self.sessions.remove(key).unwrap_or_else(|| SessionState {
             ax_max_elements: 300,
             ax_max_depth: 12,
@@ -419,6 +444,39 @@ impl<B: Backend> App<B> {
         });
         self.apply_session_state(state);
         self.active_session = Some(key.to_string());
+    }
+
+    /// Keep the combined byte footprint of image handles across active and
+    /// parked sessions bounded. Oldest inactive handles are dropped first; the
+    /// active session keeps its own per-session limit and TTL.
+    fn enforce_global_image_budget(&mut self) {
+        let mut total = self.images.total_bytes
+            + self
+                .sessions
+                .values()
+                .map(|state| state.images.total_bytes)
+                .sum::<usize>();
+        while total > MAX_TOTAL_IMAGE_BYTES {
+            let Some(session) = self
+                .sessions
+                .values_mut()
+                .find(|state| !state.images.entries.is_empty())
+            else {
+                break;
+            };
+            let before = session.images.total_bytes;
+            if !session.images.remove_oldest() {
+                break;
+            }
+            total = total.saturating_sub(before - session.images.total_bytes);
+        }
+    }
+
+    /// Periodic idle maintenance: expire held inputs without waiting for the
+    /// next client request and bound parked-session image memory.
+    pub fn tick_idle(&mut self) {
+        self.release_expired_held();
+        self.enforce_global_image_budget();
     }
 
     /// Invalidate all observation references (frames, trees, revisions, image
@@ -511,16 +569,6 @@ impl<B: Backend> App<B> {
 
     fn release_expired_held(&mut self) {
         let now = Instant::now();
-        let other_session_mouse: Vec<MouseButton> = self
-            .sessions
-            .values()
-            .flat_map(|state| state.held_mouse.iter().map(|held| held.button))
-            .collect();
-        let other_session_keys: Vec<String> = self
-            .sessions
-            .values()
-            .flat_map(|state| state.held_keys.iter().map(|held| held.key.clone()))
-            .collect();
         let mut expired_mouse: Vec<MouseButton> = Vec::new();
         self.held_mouse.retain(|entry| {
             let expired = entry.expires_at.is_some_and(|at| at <= now);
@@ -529,15 +577,6 @@ impl<B: Backend> App<B> {
             }
             !expired
         });
-        expired_mouse.sort_by_key(|button| *button as u8);
-        expired_mouse.dedup();
-        for button in expired_mouse {
-            if !self.held_mouse.iter().any(|held| held.button == button)
-                && !other_session_mouse.contains(&button)
-            {
-                let _ = self.backend.toggle_mouse(false, button);
-            }
-        }
         let mut expired_keys: Vec<String> = Vec::new();
         self.held_keys.retain(|entry| {
             let expired = entry.expires_at.is_some_and(|at| at <= now);
@@ -546,12 +585,53 @@ impl<B: Backend> App<B> {
             }
             !expired
         });
+        for state in self.sessions.values_mut() {
+            state.held_mouse.retain(|entry| {
+                let expired = entry.expires_at.is_some_and(|at| at <= now);
+                if expired {
+                    expired_mouse.push(entry.button);
+                }
+                !expired
+            });
+            state.held_keys.retain(|entry| {
+                let expired = entry.expires_at.is_some_and(|at| at <= now);
+                if expired {
+                    expired_keys.push(entry.key.clone());
+                }
+                !expired
+            });
+        }
+        let still_held_mouse: Vec<MouseButton> = self
+            .held_mouse
+            .iter()
+            .chain(
+                self.sessions
+                    .values()
+                    .flat_map(|state| state.held_mouse.iter()),
+            )
+            .map(|held| held.button)
+            .collect();
+        let still_held_keys: Vec<String> = self
+            .held_keys
+            .iter()
+            .chain(
+                self.sessions
+                    .values()
+                    .flat_map(|state| state.held_keys.iter()),
+            )
+            .map(|held| held.key.clone())
+            .collect();
+        expired_mouse.sort_by_key(|button| *button as u8);
+        expired_mouse.dedup();
+        for button in expired_mouse {
+            if !still_held_mouse.contains(&button) {
+                let _ = self.backend.toggle_mouse(false, button);
+            }
+        }
         expired_keys.sort();
         expired_keys.dedup();
         for key in expired_keys {
-            if !self.held_keys.iter().any(|held| held.key == key)
-                && !other_session_keys.iter().any(|held| held == &key)
-            {
+            if !still_held_keys.contains(&key) {
                 let _ = self.backend.send_key_event_window(&key, false, None, None);
             }
         }
@@ -768,13 +848,29 @@ impl<B: Backend> App<B> {
     fn record_receipt(&mut self, request_id: &str, response: &Value) {
         self.prune_receipts();
         self.receipts.retain(|entry| entry.request_id != request_id);
+        let approx_bytes = 256
+            + response
+                .get("image")
+                .and_then(Value::as_str)
+                .map(str::len)
+                .unwrap_or(0)
+            + response
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::len)
+                .unwrap_or(0);
         self.receipts.push(ReceiptEntry {
             request_id: request_id.to_string(),
             response: response.clone(),
+            approx_bytes,
             created: Instant::now(),
         });
-        while self.receipts.len() > MAX_RECEIPT_ENTRIES {
-            self.receipts.remove(0);
+        let mut total_bytes: usize = self.receipts.iter().map(|entry| entry.approx_bytes).sum();
+        while self.receipts.len() > MAX_RECEIPT_ENTRIES
+            || (total_bytes > MAX_RECEIPT_BYTES && self.receipts.len() > 1)
+        {
+            let removed = self.receipts.remove(0);
+            total_bytes = total_bytes.saturating_sub(removed.approx_bytes);
         }
     }
 

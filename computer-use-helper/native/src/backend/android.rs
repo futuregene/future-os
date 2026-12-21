@@ -945,6 +945,12 @@ impl Backend for AndroidBackend {
                         self.ax_elements.clear();
                         return Ok(format!("{} [{}] {}", target.role, id, message));
                     }
+                    Err(error)
+                        if crate::backend::android_service::action_outcome_unknown(&error) =>
+                    {
+                        self.invalidate_after_service_error();
+                        return Err(HelperError::new("action_outcome_unknown", error));
+                    }
                     Err(_) => self.invalidate_after_service_error(),
                 }
             }
@@ -973,6 +979,12 @@ impl Backend for AndroidBackend {
                         self.invalidate_observation_cache();
                         self.ax_elements.clear();
                         return Ok(format!("{} [{}] {}", target.role, id, message));
+                    }
+                    Err(error)
+                        if crate::backend::android_service::action_outcome_unknown(&error) =>
+                    {
+                        self.invalidate_after_service_error();
+                        return Err(HelperError::new("action_outcome_unknown", error));
                     }
                     Err(_) => self.invalidate_after_service_error(),
                 }
@@ -1033,6 +1045,12 @@ impl Backend for AndroidBackend {
                         self.invalidate_observation_cache();
                         self.ax_elements.clear();
                         return Ok(format!("{} [{}] {}", target.role, id, message));
+                    }
+                    Err(error)
+                        if crate::backend::android_service::action_outcome_unknown(&error) =>
+                    {
+                        self.invalidate_after_service_error();
+                        return Err(HelperError::new("action_outcome_unknown", error));
                     }
                     Err(_) => self.invalidate_after_service_error(),
                 }

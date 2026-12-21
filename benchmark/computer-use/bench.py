@@ -1125,9 +1125,9 @@ def cmd_run(args):
             "matrix_markdown": str(Path(args.out) / "matrix.md"),
         }
         report["ok"] = bool(report["ok"] and matrix_report["ok"])
-        json_path, markdown_path = emit_report(
-            report, args.out, json_path=args.json, markdown_path=args.markdown
-        )
+    json_path, markdown_path = emit_report(
+        report, args.out, json_path=args.json, markdown_path=args.markdown
+    )
     print(
         f"run: ok={report['ok']} success_rate={report['success_rate']:.2f} "
         f"source={source['source_kind']}:{source['commit'][:12]}"

@@ -143,6 +143,18 @@ pub struct WindowsBackend {
     /// Stable AutomationId strings mapped to actionable positional ids from
     /// the latest tree, so `invoke("WpfButton")` works across tree refreshes.
     ax_aliases: HashMap<String, Vec<String>>,
+    /// Session owning the active AX maps above.
+    ax_session: String,
+    /// Suspended AX maps for other helper sessions. Switching sessions swaps
+    /// these in instead of resolving an id against another session's tree.
+    ax_sessions: HashMap<String, WindowsAxSession>,
+}
+
+#[derive(Default)]
+struct WindowsAxSession {
+    elements: HashMap<String, WindowsAxTarget>,
+    aliases: HashMap<String, Vec<String>>,
+    target_hwnd: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -188,6 +200,34 @@ impl WindowsBackend {
             ax_elements: HashMap::new(),
             ax_target_hwnd: None,
             ax_aliases: HashMap::new(),
+            ax_session: String::new(),
+            ax_sessions: HashMap::new(),
+        }
+    }
+
+    fn switch_ax_session(&mut self, session: &str) {
+        let session = session.trim();
+        if session == self.ax_session {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.ax_session, session.to_string());
+        let old = WindowsAxSession {
+            elements: std::mem::take(&mut self.ax_elements),
+            aliases: std::mem::take(&mut self.ax_aliases),
+            target_hwnd: self.ax_target_hwnd.take(),
+        };
+        if !old.elements.is_empty() || !old.aliases.is_empty() || old.target_hwnd.is_some() {
+            self.ax_sessions.insert(previous, old);
+        }
+        if self.ax_sessions.len() > 64 {
+            if let Some(evict) = self.ax_sessions.keys().find(|key| *key != session).cloned() {
+                self.ax_sessions.remove(&evict);
+            }
+        }
+        if let Some(next) = self.ax_sessions.remove(session) {
+            self.ax_elements = next.elements;
+            self.ax_aliases = next.aliases;
+            self.ax_target_hwnd = next.target_hwnd;
         }
     }
 
@@ -901,6 +941,10 @@ fn tap_key(vk: u16, extended: bool) -> Result<(), HelperError> {
 }
 
 impl Backend for WindowsBackend {
+    fn set_request_context(&mut self, session_id: Option<&str>, _request_id: Option<&str>) {
+        self.switch_ax_session(session_id.unwrap_or(""));
+    }
+
     fn platform(&self) -> &'static str {
         "windows"
     }
