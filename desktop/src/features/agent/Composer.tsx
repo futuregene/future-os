@@ -22,6 +22,7 @@ import { splitFileName } from "./attachments";
 import { answerFromPick, answerOrNull } from "./composer/choiceAnswer";
 import { ComposerControls } from "./composer/ComposerControls";
 import { PersistentControl } from "./composer/PersistentControl";
+import { SessionComputerUseControl } from "./composer/SessionComputerUseControl";
 import { useComposerAttachments } from "./composer/useComposerAttachments";
 import { clearComposerDraft, loadComposerDraft, saveComposerDraft } from "./composerDraft";
 import { createComposerHistoryCursor } from "./composerHistory";
@@ -1184,7 +1185,14 @@ function ComposerImpl({
         ? null
         : (
             <>
-              {persistentSessionId && <PersistentControl sessionId={persistentSessionId} disabled={disabled} getDraft={getPersistentDraft} />}
+              {persistentSessionId && (
+                <PersistentControl
+                  sessionId={persistentSessionId}
+                  disabled={disabled}
+                  getDraft={getPersistentDraft}
+                  companion={<SessionComputerUseControl sessionId={persistentSessionId} disabled={disabled} />}
+                />
+              )}
               <ComposerControls
                 disabled={disabled}
                 preparing={preparing}

@@ -16,6 +16,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const JPEG_QUALITY: u8 = 85;
@@ -76,10 +77,13 @@ struct Frame {
     bounds: ScreenBounds,
 }
 
+type JpegBytes = Arc<[u8]>;
+
 struct CachedScreenshot {
     generation: u64,
-    /// Raw JPEG bytes; Base64 is materialized only when a response needs it.
-    jpeg: Vec<u8>,
+    /// Raw JPEG bytes shared with live image handles; Base64 is materialized
+    /// only when a response needs it.
+    jpeg: JpegBytes,
     frame: Frame,
     frame_id: u64,
 }
@@ -101,7 +105,8 @@ struct HeldKey {
 #[derive(Debug, Clone)]
 struct ImageEntry {
     id: String,
-    jpeg: Vec<u8>,
+    /// Shared immutable encoded frame; never duplicated per cache or handle.
+    jpeg: JpegBytes,
     width: u32,
     height: u32,
     frame_id: u64,
@@ -119,7 +124,7 @@ impl ImageStore {
     #[allow(clippy::too_many_arguments)]
     fn insert_with_limits(
         &mut self,
-        jpeg: Vec<u8>,
+        jpeg: JpegBytes,
         width: u32,
         height: u32,
         frame_id: u64,
@@ -154,7 +159,7 @@ impl ImageStore {
         id
     }
 
-    fn insert(&mut self, jpeg: Vec<u8>, width: u32, height: u32, frame_id: u64) -> String {
+    fn insert(&mut self, jpeg: JpegBytes, width: u32, height: u32, frame_id: u64) -> String {
         self.insert_with_limits(
             jpeg,
             width,
@@ -2281,7 +2286,7 @@ impl<B: Backend> App<B> {
                 self.frame_app = requested_app.clone();
                 self.frame_window = requested_window.clone();
             }
-            let jpeg = encode_jpeg(&zoomed)?;
+            let jpeg: JpegBytes = encode_jpeg(&zoomed)?.into();
             let frame_id = self.next_frame_id();
             return Ok(self.capture_response(
                 CaptureResponseArgs {
@@ -2292,7 +2297,7 @@ impl<B: Backend> App<B> {
                     include_image,
                 },
                 frame,
-                &jpeg,
+                jpeg,
             ));
         }
 
@@ -2317,7 +2322,7 @@ impl<B: Backend> App<B> {
                 image_height: image.height() as f64,
                 bounds: fresh.bounds,
             };
-            let jpeg = encode_jpeg(&image)?;
+            let jpeg: JpegBytes = encode_jpeg(&image)?.into();
             self.frame_app = requested_app.clone();
             self.frame_window = requested_window.clone();
             self.frame_window_title = target_title;
@@ -2337,7 +2342,7 @@ impl<B: Backend> App<B> {
                     include_image,
                 },
                 frame,
-                &jpeg,
+                jpeg,
             ));
         }
 
@@ -2359,7 +2364,7 @@ impl<B: Backend> App<B> {
                             include_image,
                         },
                         frame,
-                        &jpeg,
+                        jpeg,
                     ));
                 }
             }
@@ -2381,14 +2386,14 @@ impl<B: Backend> App<B> {
             image_height: scaled.image.height() as f64,
             bounds: scaled.bounds,
         };
-        let jpeg = encode_jpeg(&scaled.image)?;
+        let jpeg: JpegBytes = encode_jpeg(&scaled.image)?.into();
         let frame_id = self.next_frame_id();
         if let Some(generation) = self.backend.frame_generation() {
             self.screenshot_cache
                 .retain(|_, entry| entry.generation == generation);
             let entry = CachedScreenshot {
                 generation,
-                jpeg: jpeg.clone(),
+                jpeg: Arc::clone(&jpeg),
                 frame,
                 frame_id,
             };
@@ -2406,7 +2411,7 @@ impl<B: Backend> App<B> {
                 include_image,
             },
             frame,
-            &jpeg,
+            jpeg,
         ))
     }
 
@@ -2730,7 +2735,12 @@ impl<B: Backend> App<B> {
         Ok("system")
     }
 
-    fn capture_response(&mut self, args: CaptureResponseArgs, frame: Frame, jpeg: &[u8]) -> Value {
+    fn capture_response(
+        &mut self,
+        args: CaptureResponseArgs,
+        frame: Frame,
+        jpeg: JpegBytes,
+    ) -> Value {
         let CaptureResponseArgs {
             zoom,
             scope_key,
@@ -2753,9 +2763,9 @@ impl<B: Backend> App<B> {
         }
         let width = frame.image_width as u32;
         let height = frame.image_height as u32;
-        let image_id = self.images.insert(jpeg.to_vec(), width, height, frame_id);
+        let image_id = self.images.insert(Arc::clone(&jpeg), width, height, frame_id);
         let saved_path = if persist {
-            save_screenshot_file(jpeg)
+            save_screenshot_file(&jpeg)
         } else {
             None
         };
@@ -2804,7 +2814,7 @@ impl<B: Backend> App<B> {
             },
         });
         if include_image {
-            payload["image"] = json!(base64::engine::general_purpose::STANDARD.encode(jpeg));
+            payload["image"] = json!(base64::engine::general_purpose::STANDARD.encode(&jpeg));
         } else {
             payload["imageOmitted"] = json!(true);
         }
@@ -5584,7 +5594,7 @@ mod tests {
         let now = Instant::now();
         let mut store = ImageStore::default();
         for index in 0..4 {
-            let old = store.insert_with_limits(vec![index as u8; 10], 10, 10, index, now, 3, 100);
+            let old = store.insert_with_limits(vec![index as u8; 10].into(), 10, 10, index, now, 3, 100);
             if index > 0 {
                 assert!(store.lookup(&old).is_some(), "recent handle {old} is live");
             }
@@ -5597,8 +5607,8 @@ mod tests {
         );
 
         let mut byte_store = ImageStore::default();
-        byte_store.insert_with_limits(vec![0u8; 60], 10, 10, 1, now, 8, 100);
-        byte_store.insert_with_limits(vec![0u8; 45], 10, 10, 2, now, 8, 100);
+        byte_store.insert_with_limits(vec![0u8; 60].into(), 10, 10, 1, now, 8, 100);
+        byte_store.insert_with_limits(vec![0u8; 45].into(), 10, 10, 2, now, 8, 100);
         assert_eq!(
             byte_store.entries.len(),
             1,
@@ -5606,7 +5616,7 @@ mod tests {
         );
         assert_eq!(byte_store.total_bytes, 45);
 
-        let expired_id = byte_store.insert_with_limits(vec![0u8; 10], 10, 10, 3, now, 8, 100);
+        let expired_id = byte_store.insert_with_limits(vec![0u8; 10].into(), 10, 10, 3, now, 8, 100);
         assert!(byte_store.lookup(&expired_id).is_some());
         byte_store.prune_with(now + IMAGE_HANDLE_TTL + Duration::from_millis(1));
         assert!(byte_store.entries.is_empty(), "TTL expiry clears handles");

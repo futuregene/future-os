@@ -1320,6 +1320,7 @@ impl ServerSession {
             self.source_meta.clone()
         };
         let auto_compaction = self.auto_compaction;
+        let computer_use_enabled = self.computer_use_enabled;
         let append_system_prompt = if segmented_storage {
             String::new()
         } else {
@@ -1705,6 +1706,9 @@ impl ServerSession {
         self.computer_use_full_access
             .store(full_access, std::sync::atomic::Ordering::Relaxed);
         let full_access_flag = self.computer_use_full_access.clone();
+        // Live session gate for old callers, replayed tool calls and a toggle
+        // made while this run is already in flight.
+        let computer_use_program = self.cua_program.clone();
         run_loop.config.before_tool_call = Some(Arc::new(move |tool_name, tool_id, arguments| {
             if fusion_inner {
                 return (!future_fusion::INNER_TOOL_NAMES.contains(&tool_name)).then(|| {
@@ -1721,6 +1725,12 @@ impl ServerSession {
                 if !crate::computer_use::settings_enabled() {
                     return Some(crate::types::ToolCallResult {
                         result: "Computer Use is unavailable in this build.".to_string(),
+                        is_error: true,
+                    });
+                }
+                if !computer_use_program.is_enabled() {
+                    return Some(crate::types::ToolCallResult {
+                        result: "Computer Use is turned off for this session.".to_string(),
                         is_error: true,
                     });
                 }
@@ -2183,6 +2193,10 @@ impl ServerSession {
                     "cost_split_complete": cost_split_complete
                         .load(std::sync::atomic::Ordering::Relaxed),
                     "session_name": resolved_name,
+                    // Persisted for the first run of a brand-new session; an
+                    // existing session writes mid-run changes via update_info,
+                    // and legacy commits merge the latest value by key.
+                    "computer_use_enabled": computer_use_enabled,
                 });
                 if segmented_storage && !automatic_name {
                     // A frozen explicit title is not a run-owned counter. A
@@ -2632,7 +2646,9 @@ impl ServerSession {
         &self,
         model_supports_images: bool,
     ) -> Vec<crate::types::AgentTool> {
-        let cua_enabled = crate::computer_use::settings_enabled() && model_supports_images;
+        let cua_enabled = crate::computer_use::settings_enabled()
+            && self.computer_use_enabled
+            && model_supports_images;
         if self.tools_customized {
             if let Some(names) = &self.custom_tool_names {
                 return crate::tools::all_tools_for(cua_enabled, model_supports_images)
@@ -2677,6 +2693,7 @@ impl ServerSession {
                 let name = &tool.def.function.name;
                 if crate::computer_use::is_tool_name(name) {
                     return crate::computer_use::settings_enabled()
+                        && self.computer_use_enabled
                         && current
                             .iter()
                             .any(|t| crate::computer_use::is_tool_name(&t.def.function.name))
@@ -2709,6 +2726,14 @@ impl ServerSession {
         thinking_level: &str,
         no_context_files: bool,
     ) -> (String, Vec<String>) {
+        // Prompt and wire schema must agree: with either the global or this
+        // session's switch off, no Computer Use section is injected even if a
+        // caller passed an unfiltered/stale tool list (e.g. the live-loop
+        // fallback in current_system_prompt).
+        let mut tools = tools;
+        if !(crate::computer_use::settings_enabled() && self.computer_use_enabled) {
+            tools.retain(|tool| !crate::computer_use::is_tool_name(&tool.def.function.name));
+        }
         PromptIdentity::of(self).build(cwd, tools, model, thinking_level, no_context_files)
     }
 
@@ -2823,6 +2848,7 @@ impl ServerSession {
                     .load(std::sync::atomic::Ordering::Relaxed),
                 "session_name": session_name,
                 "auto_compaction": self.auto_compaction,
+                "computer_use_enabled": self.computer_use_enabled,
                 "append_system_prompt": self.append_system_prompt.clone(),
                 "system_prompt": self.custom_system_prompt.clone(),
                 "parent_session_id": parent_session_id,

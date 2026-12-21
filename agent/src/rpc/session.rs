@@ -150,6 +150,11 @@ pub struct ServerSession {
     pub auto_retry: bool,
     /// Session-local opt-out of project instruction discovery (not workspace memory).
     pub no_context_files: bool,
+    /// Whether this conversation has opted into Computer Use. Off by default:
+    /// the global `computerUse.enabled` setting alone must not inject the tool
+    /// schema and prompt into every conversation. Effective only together with
+    /// the global setting; persisted in `session_info` as `computer_use_enabled`.
+    pub computer_use_enabled: bool,
     /// Whether this session's reader draws `futureos-choice` cards.
     ///
     /// Not persisted with the session: it is the *client's* saved preference
@@ -473,6 +478,12 @@ impl ServerSession {
         ));
         let persistence =
             crate::session::SessionPersistence::new(manager.clone(), session_id.clone());
+        let cua_program = Arc::new(crate::computer_use::program::ProgramSession::with_cwd(
+            Arc::new(crate::computer_use::call),
+            cwd,
+        ));
+        // A new conversation starts opted out, matching `computer_use_enabled`.
+        cua_program.set_enabled(false);
         Self {
             service_work: Arc::new(crate::service::work::ServiceWork::default()),
             scheduler_task: parking_lot::Mutex::new(None),
@@ -492,13 +503,11 @@ impl ServerSession {
             auto_compaction: true,
             auto_retry: true,
             no_context_files: false,
+            computer_use_enabled: false,
             choice_cards: false,
             tools_customized: false,
             custom_tool_names: None,
-            cua_program: Arc::new(crate::computer_use::program::ProgramSession::with_cwd(
-                Arc::new(crate::computer_use::call),
-                cwd,
-            )),
+            cua_program,
             custom_system_prompt: String::new(),
             append_system_prompt: String::new(),
             compaction_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1509,6 +1518,28 @@ impl ServerSession {
         self.agent_loop.try_write().unwrap().output_continuation = enabled;
     }
 
+    /// Toggle Computer Use for this conversation only. The global
+    /// `computerUse.enabled` setting remains the outer gate. The change is
+    /// persisted in session_info and applied to the live tool/program gate so
+    /// an in-flight run stops calling the helper immediately when switched off.
+    pub fn set_computer_use_enabled(&mut self, enabled: bool) {
+        self.computer_use_enabled = enabled;
+        self.cua_program.set_enabled(enabled);
+        // A never-run session has no row yet; its first-run session_info will
+        // carry this value. An existing session persists it immediately so a
+        // restart restores the same opt-in.
+        if !self.initializing
+            && !matches!(self.session_manager.contains(&self.session_id), Ok(false))
+        {
+            if let Err(error) = self
+                .persistence
+                .update_info("computer_use_enabled", serde_json::Value::Bool(enabled))
+            {
+                tracing::warn!("Failed to persist session Computer Use switch: {error:#}");
+            }
+        }
+    }
+
     pub fn set_system_prompt(&mut self, prompt: &str) {
         self.approval_gate.invalidate();
         // Stored with the session and fed to `build_prompt` as `custom_prompt`
@@ -2060,6 +2091,11 @@ impl ServerSession {
             // for one whose entry predates the field.
             self.append_system_prompt = String::new();
             self.custom_system_prompt = String::new();
+            // Computer Use is opted in per conversation and off when absent,
+            // including for older records. Reset both the field and the live
+            // handler gate before restoring this session's saved choice.
+            self.computer_use_enabled = false;
+            self.cua_program.set_enabled(false);
             // Restore metadata from session_info entry
             if let Some(info) = session.get_session_info() {
                 if let Some(v) = info.get("system_prompt").and_then(|v| v.as_str()) {
@@ -2078,6 +2114,10 @@ impl ServerSession {
                 // applied it (the old inner fallback arm was unreachable).
                 if let Some(v) = info.get("auto_compaction").and_then(|v| v.as_bool()) {
                     self.auto_compaction = v;
+                }
+                if let Some(v) = info.get("computer_use_enabled").and_then(|v| v.as_bool()) {
+                    self.computer_use_enabled = v;
+                    self.cua_program.set_enabled(v);
                 }
                 // Restore the persistent system-prompt append segment.
                 if let Some(v) = info.get("append_system_prompt").and_then(|v| v.as_str()) {

@@ -19,6 +19,52 @@ fn windows_probe_unavailable() -> serde_json::Value {
 }
 
 const COMPUTER_USE_STATUS: &str = "get_computer_use_status";
+const SESSION_COMPUTER_USE_EVENT: &str = "session_computer_use_changed";
+
+/// Effective session state. Both switches are reported separately so a client
+/// can explain why the session control has no effect while the global master
+/// switch is off.
+fn session_computer_use_state(session: &ServerSession) -> serde_json::Value {
+    let global = crate::computer_use::settings_enabled();
+    let enabled = session.computer_use_enabled;
+    serde_json::json!({
+        "enabled": enabled,
+        "globalEnabled": global,
+        "effective": global && enabled,
+    })
+}
+
+pub(crate) fn handle_get_session_computer_use(
+    session: &Arc<parking_lot::RwLock<ServerSession>>,
+    id: &str,
+) -> String {
+    let value = session_computer_use_state(&session.read());
+    RpcResponse::ok(id, "get_session_computer_use", value)
+}
+
+pub(crate) fn handle_set_session_computer_use(
+    session: &Arc<parking_lot::RwLock<ServerSession>>,
+    cmd: &RpcCommand,
+    id: &str,
+) -> String {
+    let enabled = cmd.enabled;
+    let mut guard = session.write();
+    guard.set_computer_use_enabled(enabled);
+    let value = session_computer_use_state(&guard);
+    guard.broadcaster.broadcast(SseEvent {
+        event_type: SESSION_COMPUTER_USE_EVENT.to_string(),
+        data: serde_json::json!({
+            "type": SESSION_COMPUTER_USE_EVENT,
+            "sessionId": guard.session_id(),
+            "enabled": value["enabled"],
+            "globalEnabled": value["globalEnabled"],
+            "effective": value["effective"],
+        })
+        .to_string(),
+        ..Default::default()
+    });
+    RpcResponse::ok(id, "set_session_computer_use", value)
+}
 
 pub(crate) fn handle_get_computer_use_status(id: &str) -> String {
     // Reading a disabled switch must never spawn the helper or touch OS

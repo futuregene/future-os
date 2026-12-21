@@ -830,6 +830,7 @@ const SESSION_INFO_MERGE_KEYS: &[&str] = &[
     "session_name",
     "cwd",
     "auto_compaction",
+    "computer_use_enabled",
     "append_system_prompt",
     "system_prompt",
 ];

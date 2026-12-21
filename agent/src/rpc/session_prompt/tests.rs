@@ -142,6 +142,84 @@ fn view_image_tool_is_only_offered_to_vision_models() {
 }
 
 #[test]
+fn computer_use_tools_and_prompt_require_both_global_and_session_switches() {
+    let home = crate::test_support::TestHome::new();
+    let settings = home.settings_path();
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        serde_json::json!({"computerUse": {"enabled": true}}).to_string(),
+    )
+    .unwrap();
+    let provider = ScriptedProvider::new(vec![]);
+    let mut fixture = run_fixture(provider, "computer-use-session-gate");
+    let names = |tools: Vec<crate::types::AgentTool>| {
+        tools
+            .into_iter()
+            .map(|tool| tool.def.function.name)
+            .collect::<Vec<_>>()
+    };
+    let has_cua = |tools: Vec<crate::types::AgentTool>| {
+        tools
+            .iter()
+            .any(|tool| crate::computer_use::is_tool_name(&tool.def.function.name))
+    };
+
+    // Global on, session off (the default): neither wire tools nor prompt names
+    // Computer Use, even if a caller passes a stale unfiltered list to prompt
+    // construction.
+    let off_tools = fixture.session.effective_run_tools(true);
+    assert!(!has_cua(off_tools.clone()));
+    let (off_prompt, _) = fixture.session.build_system_prompt(
+        &fixture.workspace.to_string_lossy(),
+        crate::tools::all_tools_for(true, true),
+        "mock",
+        "default",
+        false,
+    );
+    assert!(
+        !off_prompt.contains("# Computer Use"),
+        "session switch ignored"
+    );
+
+    fixture.session.set_computer_use_enabled(true);
+    let on_tools = fixture.session.effective_run_tools(true);
+    let on_names = names(on_tools.clone());
+    assert!(
+        on_names.iter().any(|name| name == "computer"),
+        "{on_names:?}"
+    );
+    assert!(
+        on_names.iter().any(|name| name == "computer_run_code"),
+        "{on_names:?}"
+    );
+    assert!(
+        !has_cua(fixture.session.effective_run_tools(false)),
+        "a text-only model still cannot use Computer Use"
+    );
+    let (on_prompt, _) = fixture.session.build_system_prompt(
+        &fixture.workspace.to_string_lossy(),
+        on_tools,
+        "mock",
+        "default",
+        false,
+    );
+    assert!(on_prompt.contains("# Computer Use"));
+
+    // Global master switch off overrides a session that is still opted in.
+    std::fs::write(&settings, r#"{"computerUse":{"enabled":false}}"#).unwrap();
+    assert!(!has_cua(fixture.session.effective_run_tools(true)));
+    let (global_off_prompt, _) = fixture.session.build_system_prompt(
+        &fixture.workspace.to_string_lossy(),
+        crate::tools::all_tools_for(true, true),
+        "mock",
+        "default",
+        false,
+    );
+    assert!(!global_off_prompt.contains("# Computer Use"));
+}
+
+#[test]
 fn custom_view_image_tool_survives_a_text_only_model_run() {
     let provider = ScriptedProvider::new(vec![]);
     let mut fixture = run_fixture(provider, "view-image-custom-gate");

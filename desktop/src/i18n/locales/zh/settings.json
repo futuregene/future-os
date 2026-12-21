@@ -571,7 +571,7 @@
   "computerUse": {
     "title": "电脑操作",
     "description": "允许助手查看屏幕并控制鼠标和键盘。默认关闭；关闭时不会启动辅助服务，工具和系统提示词与现在完全一致。",
-    "enabledNote": "开启后，支持图像输入的模型会获得 computer 工具和 Computer Use 提示词；首次控制某个应用前会请求你的批准。",
+    "enabledNote": "全局总开关：还需在会话输入框的持续执行模式旁开启该会话的 Computer Use，支持图像输入的模型才会获得 computer 工具和 Computer Use 提示词；首次控制某个应用前会请求你的批准。",
     "loading": "正在读取状态…",
     "error": "电脑操作设置没有生效：{{message}}",
     "platformUnsupported": {
