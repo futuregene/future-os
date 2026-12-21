@@ -61,7 +61,7 @@ pub fn computer_schema() -> Value {
             "action": {
                 "type": "string",
                 "enum": ["screenshot", "zoom", "tree", "invoke", "select", "click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "batch", "set_value", "perform_action", "select_text", "list_actions"],
-                "description": "Action to perform. Prefer `tree` (accessibility tree) then `invoke`/`select`/`set_value`/`perform_action` for standard controls: it works in the background without moving the pointer or stealing focus (macOS AX, Windows UI Automation, Linux AT-SPI when available, Android uiautomator). Pixel actions (`click`, `drag`, ...) use coordinates in the latest screenshot, or 0..999 thousandths of the frame when `relative: true`. Keyboard and pointer input is app/window-directed by default on macOS; on Windows, targets that ignore posted messages (WPF/UWP/WinUI pointer input and modifier clicks/drags) automatically use real system input and report `route: system`; pass input=\"system\" to force it. Android pixel input uses the foreground input path after resolving/bringing an `app` name or package to the foreground. Use `batch` to run several deterministic actions in one call."
+                "description": "Action to perform. Prefer `tree` (accessibility tree) then `invoke`/`select`/`set_value`/`perform_action` for standard controls: on macOS/Windows/Linux the accessibility path works in the background without moving the pointer or stealing focus (macOS AX, Windows UI Automation, Linux AT-SPI when available), while Android uiautomator invoke/select/set_value use foreground input taps (route=system). Pixel actions (`click`, `drag`, ...) use coordinates in the latest screenshot, or 0..999 thousandths of the frame when `relative: true`. Keyboard and pointer input is app/window-directed by default on macOS; on Windows, targets that ignore posted messages (WPF/UWP/WinUI pointer input and modifier clicks/drags) automatically use real system input and report `route: system`; pass input=\"system\" to force it. Android pixel input uses the foreground input path after resolving/bringing an `app` name or package to the foreground. Use `batch` to run several deterministic actions in one call."
             },
             "actions": {
                 "type": "array",
@@ -581,6 +581,37 @@ const POST_ACTION_NEW_FRAME_WAIT_MS: u64 = 50;
 /// Maximum actions in one `action=batch` call (mirrors the helper's cap).
 const MAX_BATCH_ACTIONS: usize = 32;
 
+/// Build the automatic screenshot request attached to an `action=tree`
+/// result (`includeScreenshot` or the no-actionable visual fallback). It
+/// targets the same app/window the tree inspected and, like the post-action
+/// refresh, keeps the JPEG ephemeral (`persist: false`).
+fn tree_fallback_screenshot_request(request: &Value, response: &Value) -> Value {
+    let mut shot_request = json!({"command": "screenshot", "persist": false});
+    let requested_app = request
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|app| !app.is_empty());
+    let target_app = requested_app.map(str::to_string).or_else(|| {
+        // No explicit app: resolve the same app the tree inspected
+        // so the fallback captures its window, not the whole screen.
+        let info = response.get("app")?;
+        let bundle = info.get("bundleId").and_then(Value::as_str).unwrap_or("");
+        if !bundle.is_empty() {
+            return Some(bundle.to_string());
+        }
+        let name = info.get("app").and_then(Value::as_str).unwrap_or("");
+        (!name.is_empty() && name != "Application").then(|| name.to_string())
+    });
+    if let Some(app) = target_app {
+        shot_request["app"] = json!(app);
+    }
+    if let Some(window_id) = request.get("windowId").and_then(Value::as_str) {
+        shot_request["windowId"] = json!(window_id);
+    }
+    shot_request
+}
+
 fn post_action_screenshot_request(action: &str) -> Value {
     // Internal post-action refresh: the observation is ephemeral, so skip
     // writing the JPEG file (explicit screenshot/zoom calls still persist).
@@ -642,26 +673,7 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
                 } else {
                     "Attached a window screenshot alongside the AX tree."
                 };
-                let mut shot_request = json!({"command": "screenshot"});
-                let requested_app = request
-                    .get("app")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|app| !app.is_empty());
-                let target_app = requested_app.map(str::to_string).or_else(|| {
-                    // No explicit app: resolve the same app the tree inspected
-                    // so the fallback captures its window, not the whole screen.
-                    let info = response.get("app")?;
-                    let bundle = info.get("bundleId").and_then(Value::as_str).unwrap_or("");
-                    if !bundle.is_empty() {
-                        return Some(bundle.to_string());
-                    }
-                    let name = info.get("app").and_then(Value::as_str).unwrap_or("");
-                    (!name.is_empty() && name != "Application").then(|| name.to_string())
-                });
-                if let Some(app) = target_app {
-                    shot_request["app"] = json!(app);
-                }
+                let shot_request = tree_fallback_screenshot_request(&request, &response);
                 if let Ok(mut shot) = computer_use::call(&shot_request) {
                     let shot_text = shot
                         .get("text")
@@ -740,13 +752,13 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
 pub fn computer_tool() -> AgentTool {
     make_tool(
         "computer",
-        "See the screen and control desktop apps on this computer. Prefer the accessibility path for standard controls: action=tree (optionally with app; showDiff=true returns only changes since the previous comparable tree; includeScreenshot=true also attaches that app's window screenshot where window capture is supported: macOS/Windows/Linux; Android crops the target package window when bounds are available, else full display) returns the app's accessibility tree with element ids (if no actionable controls exist, a window screenshot is attached automatically), action=invoke (or a batch of invokes) presses a control by id, action=select selects a row/cell/list item (for file lists, then use a directed key such as return or cmd+o), action=set_value writes a control value, action=perform_action runs an advertised accessibility action, action=select_text selects or places the caret beside literal text, and action=list_actions lists the actions an element advertises. AX is platform-native on macOS (AX), Windows (UI Automation), Linux (AT-SPI when available) and Android (uiautomator); these AX actions run in the background without moving the pointer. Pixel actions (screenshot, zoom, click, double_click, right_click, drag, type, key, scroll, wait) work from the latest screenshot; x/y coordinates are always integer pixels in that image (origin top-left), or 0..999 thousandths of the frame width/height when relative=true. On macOS click/type/key/drag/scroll are app/window-directed by default; Windows/Linux use window/app-directed PostMessage/XSendEvent and fall back automatically to system input when the target rejects directed input (the receipt reports route=system and foregroundChanged); Android pixel input uses the foreground input path and an app name/package is resolved and brought to the foreground first. Pass app or input=\"system\" to override; modifiers are supported on clicks/drags, and held mouse buttons/keys are reported in the receipt until released (system input is the most disruptive choice). action=screenshot with app captures just that app's window at native resolution on macOS/Windows/Linux (Android crops the target package window from dumpsys bounds, falling back to full display). On AX-capable platforms type and key return a refreshed accessibility tree (no screenshot) so text/value changes can be verified cheaply. Use action=batch with an `actions` array to run several deterministic actions in ONE call and one model turn; a batch of only AX-like items (invoke, select, type, key, wait) returns a refreshed tree (no screenshot), while a batch with pixel actions returns one fresh screenshot after the whole batch (observe=ax or screenshot overrides); if AX is unavailable the tool falls back to a screenshot. Actions report dispatch, not verified completion: verify from the returned tree or screenshot before deciding the next step, and after any error re-observe instead of retrying blindly.",
+        "See the screen and control desktop apps on this computer. Prefer the accessibility path for standard controls: action=tree (optionally with app; showDiff=true returns only changes since the previous comparable tree; includeScreenshot=true also attaches that app's window screenshot where window capture is supported: macOS/Windows/Linux; Android crops the target package window when bounds are available, else full display) returns the app's accessibility tree with element ids (if no actionable controls exist, a window screenshot is attached automatically), action=invoke (or a batch of invokes) presses a control by id, action=select selects a row/cell/list item (for file lists, then use a directed key such as return or cmd+o), action=set_value writes a control value, action=perform_action runs an advertised accessibility action, action=select_text selects or places the caret beside literal text, and action=list_actions lists the actions an element advertises. AX is platform-native on macOS (AX), Windows (UI Automation), Linux (AT-SPI when available) and Android (uiautomator); macOS/Windows/Linux AX actions run in the background without moving the pointer, while Android AX invoke/select/set_value use the foreground `input tap` path (route=system). Pixel actions (screenshot, zoom, click, double_click, right_click, drag, type, key, scroll, wait) work from the latest screenshot; x/y coordinates are always integer pixels in that image (origin top-left), or 0..999 thousandths of the frame width/height when relative=true. On macOS click/type/key/drag/scroll are app/window-directed by default; Windows/Linux use window/app-directed PostMessage/XSendEvent and fall back automatically to system input when the target rejects directed input (the receipt reports route=system and foregroundChanged); Android pixel input uses the foreground input path and an app name/package is resolved and brought to the foreground first. Pass app or input=\"system\" to override; modifiers are supported on clicks/drags, and held mouse buttons/keys are reported in the receipt until released (system input is the most disruptive choice). action=screenshot with app captures just that app's window at native resolution on macOS/Windows/Linux (Android crops the target package window from dumpsys bounds, falling back to full display). On AX-capable platforms type and key return a refreshed accessibility tree (no screenshot) so text/value changes can be verified cheaply. Use action=batch with an `actions` array to run several deterministic actions in ONE call and one model turn; a batch of only AX-like items (invoke, select, type, key, wait) returns a refreshed tree (no screenshot), while a batch with pixel actions returns one fresh screenshot after the whole batch (observe=ax or screenshot overrides); if AX is unavailable the tool falls back to a screenshot. Actions report dispatch, not verified completion: verify from the returned tree or screenshot before deciding the next step, and after any error re-observe instead of retrying blindly.",
         computer_schema(),
         computer_handler,
         vec![
             "Use the least disruptive path that completes the task: background accessibility actions (invoke/select/set_value/perform_action on element ids) do not move the pointer or steal focus; app-directed input (app=...) works without activating the app; foreground activation or input=\"system\" is reserved for cases where background actions fail or a real system gesture is required. Start in the background.",
             "Prefer accessibility over pixels when it works: call action=\"tree\" (pass app when the target is not frontmost on macOS/Windows/Linux; Android resolves an app name or package and launches the target if needed, otherwise reads the active window) to list controls with element ids, then action=\"invoke\" with an id (or action=\"select\" for a selectable row such as a Finder/Explorer file row), or one action=\"batch\" of ids. Use action=\"set_value\" (id + value) for text fields/controls whose value is directly settable. Use action=\"list_actions\" first when you need an action beyond the default invoke, then action=\"perform_action\" with id + axAction. Use action=\"select_text\" with id + text (optional prefix/suffix/selectionType) to select a literal occurrence or place the caret beside it. A batch of only invoke/select/type/key/wait items returns a refreshed accessibility tree instead of a screenshot: use that text to verify the change, and skip an extra screenshot when the tree already shows the result. On AX-capable platforms standalone invoke/select/set_value/perform_action/select_text/type/key return a refreshed tree; do not call screenshot just to confirm text already visible there. After a mutating action on a large tree, call action=\"tree\" with showDiff=true to get only the changed lines instead of re-reading the whole tree. If a control is not in the tree, has no settable value/action, is custom-drawn, or you need to see layout/visual state (bold, color, image, canvas), fall back to screenshot + click, or use observe=\"screenshot\" / includeScreenshot=true.",
-            "Keyboard and pointer input is app/window-directed by default on macOS and window/app-directed on Windows/Linux with automatic system fallback: pass app (or rely on the app from the latest tree/screenshot) and it reaches that app even when another app is frontmost; Windows/Linux use PostMessage/XSendEvent and fall back automatically to foreground events when directed input is unsupported or rejected. Use input=\"system\" only when a directed event is ignored or a system-level gesture is needed. On Android, AX invoke/select work in the background but pixel click/type/key go to the foreground app; when app is set to a package or application name, the backend resolves it from installed packages and brings it to the foreground first (returning app_not_found if launch fails).",
+            "Keyboard and pointer input is app/window-directed by default on macOS and window/app-directed on Windows/Linux with automatic system fallback: pass app (or rely on the app from the latest tree/screenshot) and it reaches that app even when another app is frontmost; Windows/Linux use PostMessage/XSendEvent and fall back automatically to foreground events when directed input is unsupported or rejected. Use input=\"system\" only when a directed event is ignored or a system-level gesture is needed. On Android, AX invoke/select use foreground `input tap` (route=system), the same as pixel click/type/key, which also go to the foreground app; when app is set to a package or application name, the backend resolves it from installed packages and brings it to the foreground first (returning app_not_found if launch fails).",
             "Finder file lists have selectable rows and textfields but rows do not advertise AXPress: action=\"select\" the row id, then action=\"key\" with return or cmd+o (app-directed) opens it. Rename with select/field id, set_value when AXValue is settable, or directed cmd+a + type while the row is selected.",
             "All coordinates for the computer tool are integer pixels in the latest screenshot it returned by default; never convert to screen points yourself. If you have normalized 0..999 coordinates, pass relative=true with integer x/y (or x1/y1/x2/y2) in 0..999; the helper maps them across the latest frame.",
             "Before acting on a new screen, call action=screenshot (or action=screenshot with app for just that app's window on macOS/Windows/Linux; Android crops the target package window when bounds are available, else full display). After a pixel action, inspect the fresh screenshot the tool returns; use action=zoom when a target is small.",
@@ -941,6 +953,34 @@ mod tests {
         assert_eq!(waited["followApp"], true);
         assert_eq!(click["persist"], false);
         assert_eq!(waited["persist"], false);
+    }
+
+    #[test]
+    fn tree_fallback_screenshot_targets_window_and_does_not_persist() {
+        let (_, request) = parse_action(&json!({
+            "action": "tree", "app": "Notes", "windowId": "77", "includeScreenshot": true
+        }))
+        .unwrap();
+        let response = json!({"ok": true, "text": "tree", "actionableCount": 0});
+        let shot = tree_fallback_screenshot_request(&request, &response);
+        assert_eq!(shot["command"], "screenshot");
+        assert_eq!(shot["app"], "Notes");
+        assert_eq!(shot["windowId"], "77");
+        assert_eq!(shot["persist"], false);
+
+        // Without windowId/app, resolve the app the tree inspected and skip persist.
+        let (_, plain) = parse_action(&json!({"action": "tree"})).unwrap();
+        let inspected = json!({"ok": true, "app": {"bundleId": "com.apple.Notes", "app": "Notes"}});
+        let fallback = tree_fallback_screenshot_request(&plain, &inspected);
+        assert_eq!(fallback["command"], "screenshot");
+        assert_eq!(fallback["app"], "com.apple.Notes");
+        assert!(fallback.get("windowId").is_none(), "{fallback}");
+        assert_eq!(fallback["persist"], false);
+
+        let named = json!({"ok": true, "app": {"app": "Calculator"}});
+        let by_name = tree_fallback_screenshot_request(&plain, &named);
+        assert_eq!(by_name["app"], "Calculator");
+        assert_eq!(by_name["persist"], false);
     }
 
     #[test]
