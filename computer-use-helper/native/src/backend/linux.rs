@@ -372,6 +372,88 @@ impl X11Backend {
         ))
     }
 
+    fn root_size(&self) -> Result<(u32, u32), HelperError> {
+        let (conn, _) = self.connection()?;
+        let root = self.root()?;
+        let geometry = conn
+            .get_geometry(root)
+            .map_err(|e| HelperError::new("x11_failed", format!("get_geometry: {e}")))?
+            .reply()
+            .map_err(|e| HelperError::new("x11_failed", format!("get_geometry reply: {e}")))?;
+        Ok((geometry.width.into(), geometry.height.into()))
+    }
+
+    /// Read only the given root-relative rectangle with `GetImage` instead of
+    /// fetching the whole root window and cropping it afterwards.
+    fn capture_region_frame(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<CapturedFrame, HelperError> {
+        let (conn, screen_idx) = self.connection()?;
+        let screen_idx = *screen_idx;
+        let root = self.root()?;
+        let reply = conn
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                root,
+                x as i16,
+                y as i16,
+                width as u16,
+                height as u16,
+                !0u32,
+            )
+            .map_err(|e| HelperError::new("x11_failed", format!("GetImage: {e}")))?
+            .reply()
+            .map_err(|e| HelperError::new("capture_failed", format!("GetImage reply: {e}")))?;
+        let image = decode_x11_image(
+            conn,
+            screen_idx,
+            reply.depth,
+            reply.visual,
+            &reply.data,
+            width,
+            height,
+        )?;
+        Ok(CapturedFrame {
+            image,
+            bounds: ScreenBounds {
+                x: x as f64,
+                y: y as f64,
+                width: width as f64,
+                height: height as f64,
+            },
+        })
+    }
+
+    fn capture_window_fallback(
+        &mut self,
+        gx: i32,
+        gy: i32,
+        gw: u32,
+        gh: u32,
+    ) -> Result<CapturedFrame, HelperError> {
+        let full = self.capture()?;
+        let img_w = full.image.width() as i32;
+        let img_h = full.image.height() as i32;
+        let x = gx.clamp(0, img_w.saturating_sub(1)) as u32;
+        let y = gy.clamp(0, img_h.saturating_sub(1)) as u32;
+        let w = (gw as i32).min(img_w - x as i32).max(1) as u32;
+        let h = (gh as i32).min(img_h - y as i32).max(1) as u32;
+        let cropped = crop_imm(&full.image, x, y, w, h).to_image();
+        Ok(CapturedFrame {
+            image: cropped,
+            bounds: ScreenBounds {
+                x: x as f64,
+                y: y as f64,
+                width: w as f64,
+                height: h as f64,
+            },
+        })
+    }
+
     fn find_window_for_app(&self, selector: &str) -> Result<Option<xproto::Window>, HelperError> {
         let mut best: Option<(xproto::Window, u64)> = None;
         for win in self.client_windows()? {
@@ -729,38 +811,15 @@ impl Backend for X11Backend {
             .map_err(|e| HelperError::new("x11_failed", format!("GetImage: {e}")))?
             .reply()
             .map_err(|e| HelperError::new("capture_failed", format!("GetImage reply: {e}")))?;
-        let screen = &conn.setup().roots[screen_idx];
-        let depth = reply.depth;
-        let visual = screen
-            .allowed_depths
-            .iter()
-            .flat_map(|d| d.visuals.iter())
-            .find(|v| v.visual_id == reply.visual)
-            .cloned();
-        let (red_mask, green_mask, blue_mask) = match visual {
-            Some(v) => (v.red_mask, v.green_mask, v.blue_mask),
-            None => {
-                // Standard 24/32-bit TrueColor fallback.
-                if depth == 24 || depth == 32 {
-                    (0x00ff0000, 0x0000ff00, 0x000000ff)
-                } else {
-                    return Err(HelperError::new(
-                        "capture_failed",
-                        format!("unsupported X11 visual/depth {depth}"),
-                    ));
-                }
-            }
-        };
-        let byte_order = conn.setup().image_byte_order;
-        let image = x11_pixels_to_rgba(
+        let image = decode_x11_image(
+            conn,
+            screen_idx,
+            reply.depth,
+            reply.visual,
             &reply.data,
             width as u32,
             height as u32,
-            depth,
-            byte_order,
-            [red_mask, green_mask, blue_mask],
-        )
-        .ok_or_else(|| HelperError::new("capture_failed", "unexpected X11 image buffer size"))?;
+        )?;
         Ok(CapturedFrame {
             image,
             bounds: ScreenBounds {
@@ -847,7 +906,6 @@ impl Backend for X11Backend {
     }
 
     fn capture_window(&mut self, app: &str) -> Result<CapturedFrame, HelperError> {
-        let full = self.capture()?;
         let window = self.find_window_for_app(app)?.ok_or_else(|| {
             HelperError::new(
                 "app_not_found",
@@ -855,22 +913,30 @@ impl Backend for X11Backend {
             )
         })?;
         let (gx, gy, gw, gh) = self.window_geometry_root(window)?;
-        let img_w = full.image.width() as i32;
-        let img_h = full.image.height() as i32;
-        let x = gx.clamp(0, img_w.saturating_sub(1)) as u32;
-        let y = gy.clamp(0, img_h.saturating_sub(1)) as u32;
-        let w = (gw as i32).min(img_w - x as i32).max(1) as u32;
-        let h = (gh as i32).min(img_h - y as i32).max(1) as u32;
-        let cropped = crop_imm(&full.image, x, y, w, h).to_image();
-        Ok(CapturedFrame {
-            image: cropped,
-            bounds: ScreenBounds {
-                x: x as f64,
-                y: y as f64,
-                width: w as f64,
-                height: h as f64,
-            },
-        })
+        let (screen_w, screen_h) = self.root_size()?;
+        if screen_w == 0 || screen_h == 0 {
+            return Err(HelperError::new(
+                "capture_failed",
+                "X11 root window has zero size",
+            ));
+        }
+        let gx_end = gx as i64 + gw as i64;
+        let gy_end = gy as i64 + gh as i64;
+        let in_bounds = gw > 0
+            && gh > 0
+            && gx_end > 0
+            && gy_end > 0
+            && gx < screen_w as i32
+            && gy < screen_h as i32;
+        if in_bounds {
+            let (x, y, w, h) = clip_capture_region(gx, gy, gw, gh, screen_w, screen_h);
+            if let Ok(frame) = self.capture_region_frame(x, y, w, h) {
+                return Ok(frame);
+            }
+        }
+        // Zero/out-of-range geometry, or a failed region read: preserve the
+        // previous full-root capture plus crop behavior.
+        self.capture_window_fallback(gx, gy, gw, gh)
     }
 
     fn click_directed(
@@ -1273,6 +1339,68 @@ fn key_name_to_keysym(key: &str) -> Option<u32> {
         "+" => 0x2b,
         _ => return None,
     })
+}
+
+fn decode_x11_image(
+    conn: &RustConnection,
+    screen_idx: usize,
+    depth: u8,
+    visual_id: u32,
+    data: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<image::RgbaImage, HelperError> {
+    let screen = &conn.setup().roots[screen_idx];
+    let visual = screen
+        .allowed_depths
+        .iter()
+        .flat_map(|d| d.visuals.iter())
+        .find(|v| v.visual_id == visual_id)
+        .cloned();
+    let (red_mask, green_mask, blue_mask) = match visual {
+        Some(v) => (v.red_mask, v.green_mask, v.blue_mask),
+        None => {
+            // Standard 24/32-bit TrueColor fallback.
+            if depth == 24 || depth == 32 {
+                (0x00ff0000, 0x0000ff00, 0x000000ff)
+            } else {
+                return Err(HelperError::new(
+                    "capture_failed",
+                    format!("unsupported X11 visual/depth {depth}"),
+                ));
+            }
+        }
+    };
+    let byte_order = conn.setup().image_byte_order;
+    x11_pixels_to_rgba(
+        data,
+        width,
+        height,
+        depth,
+        byte_order,
+        [red_mask, green_mask, blue_mask],
+    )
+    .ok_or_else(|| HelperError::new("capture_failed", "unexpected X11 image buffer size"))
+}
+
+/// Clip a root-relative window rectangle to the root screen while preserving
+/// the bounds mapping the previous crop-from-full-screen implementation used
+/// (at least 1x1, pinned to the last edge pixel when the window is off-screen).
+fn clip_capture_region(
+    gx: i32,
+    gy: i32,
+    gw: u32,
+    gh: u32,
+    screen_w: u32,
+    screen_h: u32,
+) -> (u32, u32, u32, u32) {
+    let max_x = screen_w.saturating_sub(1) as i32;
+    let max_y = screen_h.saturating_sub(1) as i32;
+    let x = gx.clamp(0, max_x) as u32;
+    let y = gy.clamp(0, max_y) as u32;
+    let w = (gw as i32).min(screen_w as i32 - x as i32).max(1) as u32;
+    let h = (gh as i32).min(screen_h as i32 - y as i32).max(1) as u32;
+    (x, y, w, h)
 }
 
 fn x11_pixels_to_rgba(
@@ -2055,5 +2183,34 @@ mod tests {
         .unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(img.get_pixel(1, 0).0, [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn clips_x11_capture_regions_like_full_crop() {
+        // Normal in-bounds window preserves position and size.
+        assert_eq!(
+            clip_capture_region(100, 50, 640, 480, 1920, 1080),
+            (100, 50, 640, 480)
+        );
+        // Partially off the right/bottom edge is truncated to the root.
+        assert_eq!(
+            clip_capture_region(1800, 1000, 400, 300, 1920, 1080),
+            (1800, 1000, 120, 80)
+        );
+        // Negative origin clamps to 0 while keeping the requested size.
+        assert_eq!(
+            clip_capture_region(-40, -20, 200, 100, 1920, 1080),
+            (0, 0, 200, 100)
+        );
+        // Zero-size window still yields a 1x1 region at the clamped origin.
+        assert_eq!(
+            clip_capture_region(300, 200, 0, 0, 1920, 1080),
+            (300, 200, 1, 1)
+        );
+        // Fully off-screen pins to the last root pixel with at least 1x1.
+        assert_eq!(
+            clip_capture_region(4000, 3000, 100, 100, 1920, 1080),
+            (1919, 1079, 1, 1)
+        );
     }
 }

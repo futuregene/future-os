@@ -44,6 +44,9 @@ struct Frame {
 struct CachedScreenshot {
     generation: u64,
     image_b64: String,
+    /// Raw JPEG bytes of `image_b64`, saved directly without decoding the
+    /// Base64 string again on every persisted screenshot.
+    jpeg: Vec<u8>,
     frame: Frame,
 }
 
@@ -1091,6 +1094,9 @@ impl<B: Backend> App<B> {
     }
 
     fn capture_command(&mut self, req: &Value, zoom: bool) -> Result<Value, HelperError> {
+        // Persisting the JPEG to disk is the default (protocol v1 behavior).
+        // Internal automatic refreshes opt out with `persist: false`.
+        let persist = req.get("persist").and_then(Value::as_bool).unwrap_or(true);
         let max_edge = number_value(req, "maxWidth")
             .unwrap_or(DEFAULT_SCREENSHOT_MAX_EDGE as f64)
             .clamp(64.0, MAX_SCREENSHOT_MAX_EDGE as f64)
@@ -1222,8 +1228,8 @@ impl<B: Backend> App<B> {
                 self.frame_window = requested_window.clone();
             }
             let jpeg = encode_jpeg(&zoomed)?;
-            let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
-            return Ok(self.capture_response(true, frame, image_b64, scope_key));
+            let image_b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+            return Ok(self.capture_response(true, frame, &jpeg, image_b64, scope_key, persist));
         }
 
         let wait_ms = number_value(req, "waitForNewFrameMs")
@@ -1248,7 +1254,7 @@ impl<B: Backend> App<B> {
                 bounds: fresh.bounds,
             };
             let jpeg = encode_jpeg(&image)?;
-            let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+            let image_b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
             self.frame_app = requested_app.clone();
             self.frame_window = requested_window.clone();
             self.frame_window_title = target_title;
@@ -1258,7 +1264,7 @@ impl<B: Backend> App<B> {
             if requested_window.is_some() {
                 self.ax_window = requested_window;
             }
-            return Ok(self.capture_response(false, frame, image_b64, scope_key));
+            return Ok(self.capture_response(false, frame, &jpeg, image_b64, scope_key, persist));
         }
 
         if let Some(generation) = self.backend.frame_generation() {
@@ -1266,10 +1272,11 @@ impl<B: Backend> App<B> {
                 if entry.generation == generation {
                     let frame = entry.frame;
                     let image_b64 = entry.image_b64.clone();
+                    let jpeg = entry.jpeg.clone();
                     self.frame_app = None;
                     self.frame_window = None;
                     self.frame_window_title = None;
-                    return Ok(self.capture_response(false, frame, image_b64, None));
+                    return Ok(self.capture_response(false, frame, &jpeg, image_b64, None, persist));
                 }
             }
         }
@@ -1291,7 +1298,7 @@ impl<B: Backend> App<B> {
             bounds: scaled.bounds,
         };
         let jpeg = encode_jpeg(&scaled.image)?;
-        let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+        let image_b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
         if let Some(generation) = self.backend.frame_generation() {
             self.screenshot_cache
                 .retain(|_, entry| entry.generation == generation);
@@ -1307,6 +1314,7 @@ impl<B: Backend> App<B> {
                 CachedScreenshot {
                     generation,
                     image_b64: image_b64.clone(),
+                    jpeg: jpeg.clone(),
                     frame,
                 },
             );
@@ -1314,7 +1322,7 @@ impl<B: Backend> App<B> {
         self.frame_app = None;
         self.frame_window = None;
         self.frame_window_title = None;
-        Ok(self.capture_response(false, frame, image_b64, None))
+        Ok(self.capture_response(false, frame, &jpeg, image_b64, None, persist))
     }
 
     fn wants_directed_input(&self, req: &Value) -> bool {
@@ -1419,7 +1427,7 @@ impl<B: Backend> App<B> {
             if background {
                 self.record_input_target(req);
                 return Ok(ActionReceipt {
-                    route: "background",
+                    route: self.backend.directed_input_route(),
                     foreground_changed: None,
                 });
             }
@@ -1488,7 +1496,7 @@ impl<B: Backend> App<B> {
             if background {
                 self.record_input_target(req);
                 return Ok(ActionReceipt {
-                    route: "background",
+                    route: self.backend.directed_input_route(),
                     foreground_changed: None,
                 });
             }
@@ -1539,7 +1547,7 @@ impl<B: Backend> App<B> {
             )? {
                 self.record_input_target(req);
                 return Ok(ActionReceipt {
-                    route: "background",
+                    route: self.backend.directed_input_route(),
                     foreground_changed: None,
                 });
             }
@@ -1564,7 +1572,7 @@ impl<B: Backend> App<B> {
                 .type_directed_window(text, app.as_deref(), window_id.as_deref())?
             {
                 self.record_input_target(req);
-                return Ok("background");
+                return Ok(self.backend.directed_input_route());
             }
         }
         self.ensure_controllable()?;
@@ -1596,7 +1604,7 @@ impl<B: Backend> App<B> {
                 .key_directed_window(combo, app.as_deref(), window_id.as_deref())?
             {
                 self.record_input_target(req);
-                return Ok("background");
+                return Ok(self.backend.directed_input_route());
             }
         }
         self.ensure_controllable()?;
@@ -1609,8 +1617,10 @@ impl<B: Backend> App<B> {
         &mut self,
         zoom: bool,
         frame: Frame,
+        jpeg: &[u8],
         image_b64: String,
         scope_key: Option<String>,
+        persist: bool,
     ) -> Value {
         self.frame = Some(frame);
         if let Some(key) = scope_key.as_deref() {
@@ -1623,7 +1633,11 @@ impl<B: Backend> App<B> {
         }
         let width = frame.image_width as u32;
         let height = frame.image_height as u32;
-        let saved_path = save_screenshot_file(&image_b64);
+        let saved_path = if persist {
+            save_screenshot_file(jpeg)
+        } else {
+            None
+        };
         let mut text = if zoom {
             format!(
                 "Zoomed screenshot attached: {width}x{height} pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns the full-screen frame; another zoom selects from the un-zoomed screenshot."
@@ -1836,18 +1850,16 @@ fn prune_screenshot_dir(dir: &Path) {
     }
 }
 
-/// Persist the exact JPEG the model sees and return its absolute path. The
-/// in-memory response still carries base64 for existing clients; the path lets
-/// a harness open the capture later without decoding or copying it.
-fn save_screenshot_file(image_b64: &str) -> Option<String> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(image_b64)
-        .ok()?;
+/// Persist the exact JPEG bytes the model sees and return their absolute path.
+/// The caller already has the encoded bytes, so this writes them directly
+/// instead of Base64-decoding the response string again. The in-memory
+/// response still carries base64 for existing clients.
+fn save_screenshot_file(jpeg: &[u8]) -> Option<String> {
     let dir = screenshot_cache_dir();
     std::fs::create_dir_all(&dir).ok()?;
     let seq = SCREENSHOT_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = dir.join(format!("cua-{}-{seq:06}.jpg", std::process::id()));
-    std::fs::write(&path, bytes).ok()?;
+    std::fs::write(&path, jpeg).ok()?;
     prune_screenshot_dir(&dir);
     Some(path.to_string_lossy().to_string())
 }
@@ -2052,6 +2064,11 @@ mod tests {
         listed_windows: Vec<Value>,
         directed_clicks: Vec<(Option<String>, Option<String>, f64, f64)>,
         directed_click_ok: bool,
+        directed_drag_ok: bool,
+        directed_scroll_ok: bool,
+        directed_type_ok: bool,
+        directed_key_ok: bool,
+        directed_route: &'static str,
         session_locked: bool,
         elevated: Option<bool>,
         capture_available: Option<bool>,
@@ -2094,6 +2111,11 @@ mod tests {
                 listed_windows: Vec::new(),
                 directed_clicks: Vec::new(),
                 directed_click_ok: true,
+                directed_drag_ok: false,
+                directed_scroll_ok: false,
+                directed_type_ok: false,
+                directed_key_ok: false,
+                directed_route: "background",
                 session_locked: false,
                 elevated: None,
                 capture_available: None,
@@ -2381,6 +2403,10 @@ mod tests {
             Ok(())
         }
 
+        fn directed_input_route(&self) -> &'static str {
+            self.directed_route
+        }
+
         fn click_directed_window(
             &mut self,
             x: f64,
@@ -2400,6 +2426,47 @@ mod tests {
                 y,
             ));
             Ok(self.directed_click_ok)
+        }
+
+        fn drag_directed_window(
+            &mut self,
+            _x1: f64,
+            _y1: f64,
+            _x2: f64,
+            _y2: f64,
+            _app: Option<&str>,
+            _window_id: Option<&str>,
+        ) -> Result<bool, HelperError> {
+            Ok(self.directed_drag_ok)
+        }
+
+        fn scroll_directed_window(
+            &mut self,
+            _point: Option<(f64, f64)>,
+            _dy: i32,
+            _dx: i32,
+            _app: Option<&str>,
+            _window_id: Option<&str>,
+        ) -> Result<bool, HelperError> {
+            Ok(self.directed_scroll_ok)
+        }
+
+        fn type_directed_window(
+            &mut self,
+            _text: &str,
+            _app: Option<&str>,
+            _window_id: Option<&str>,
+        ) -> Result<bool, HelperError> {
+            Ok(self.directed_type_ok)
+        }
+
+        fn key_directed_window(
+            &mut self,
+            _combo: &str,
+            _app: Option<&str>,
+            _window_id: Option<&str>,
+        ) -> Result<bool, HelperError> {
+            Ok(self.directed_key_ok)
         }
 
         fn mouse_move(&mut self, x: f64, y: f64) -> Result<(), HelperError> {
@@ -3343,6 +3410,110 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_file(path);
         assert_eq!(bytes, decoded);
+    }
+
+    #[test]
+    fn screenshot_persist_opt_out_skips_file_and_path_while_explicit_true_persists() {
+        let mut app = App::new(FakeBackend::new());
+        let skipped = app.handle_request(&json!({
+            "command": "screenshot", "maxWidth": 200, "persist": false
+        }));
+        assert_eq!(skipped["ok"], true, "{skipped}");
+        assert!(skipped.get("path").is_none(), "{skipped}");
+        assert!(
+            !skipped["text"].as_str().unwrap().contains("Saved image:"),
+            "{skipped}"
+        );
+        assert!(skipped["image"].as_str().unwrap().starts_with("/9j/"));
+
+        // Zoom follows the same opt-out; explicit true keeps default behavior.
+        let zoom = app.handle_request(&json!({
+            "command": "zoom",
+            "x": 0, "y": 0, "w": 50, "h": 50, "maxWidth": 100,
+            "persist": false
+        }));
+        assert_eq!(zoom["ok"], true, "{zoom}");
+        assert!(zoom.get("path").is_none(), "{zoom}");
+        assert!(!zoom["text"].as_str().unwrap().contains("Saved image:"));
+
+        let persisted = app.handle_request(&json!({
+            "command": "screenshot", "maxWidth": 200, "persist": true
+        }));
+        assert_eq!(persisted["ok"], true, "{persisted}");
+        let path = persisted["path"].as_str().expect("explicit persist path");
+        let bytes = std::fs::read(path).expect("saved screenshot exists");
+        let _ = std::fs::remove_file(path);
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(persisted["image"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes, decoded);
+        assert!(persisted["text"]
+            .as_str()
+            .unwrap()
+            .contains("Saved image: "));
+
+        // A cached frame still honors persist: false on the cache-hit path.
+        let cached_skip = app.handle_request(&json!({
+            "command": "screenshot", "maxWidth": 200, "persist": false
+        }));
+        assert_eq!(cached_skip["ok"], true, "{cached_skip}");
+        assert!(cached_skip.get("path").is_none(), "{cached_skip}");
+
+        let cached_save = app.handle_request(&json!({
+            "command": "screenshot", "maxWidth": 200, "persist": true
+        }));
+        let cached_path = cached_save["path"].as_str().expect("cached save path");
+        let _ = std::fs::remove_file(cached_path);
+    }
+
+    #[test]
+    fn directed_input_route_hook_labels_directed_receipts_without_duplicating_input() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        app.backend.directed_route = "system";
+        app.backend.directed_drag_ok = true;
+        app.backend.directed_scroll_ok = true;
+        app.backend.directed_type_ok = true;
+        app.backend.directed_key_ok = true;
+
+        let click = app.handle_request(&json!({"command": "click", "x": 100, "y": 50}));
+        assert_eq!(click["ok"], true, "{click}");
+        assert_eq!(click["dispatched"], true, "{click}");
+        assert_eq!(click["route"], "system", "{click}");
+        // The directed call succeeded: the system fallback must not run again.
+        assert_eq!(app.backend.clicks.len(), 1);
+
+        let drag = app.handle_request(&json!({
+            "command": "drag", "x1": 1, "y1": 2, "x2": 3, "y2": 4
+        }));
+        assert_eq!(drag["ok"], true, "{drag}");
+        assert_eq!(drag["route"], "system", "{drag}");
+
+        let scroll = app.handle_request(&json!({
+            "command": "scroll", "x": 10, "y": 10, "dy": -3
+        }));
+        assert_eq!(scroll["ok"], true, "{scroll}");
+        assert_eq!(scroll["route"], "system", "{scroll}");
+
+        let typed = app.handle_request(&json!({"command": "type", "text": "hi"}));
+        assert_eq!(typed["ok"], true, "{typed}");
+        assert_eq!(typed["route"], "system", "{typed}");
+        assert!(
+            app.backend.typed.is_empty(),
+            "system fallback must not type"
+        );
+
+        let keyed = app.handle_request(&json!({"command": "key", "key": "return"}));
+        assert_eq!(keyed["ok"], true, "{keyed}");
+        assert_eq!(keyed["route"], "system", "{keyed}");
+
+        // The default hook keeps the previous background label.
+        let mut default_app = App::new(FakeBackend::new());
+        let _ = default_app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let background = default_app.handle_request(&json!({
+            "command": "click", "x": 100, "y": 50
+        }));
+        assert_eq!(background["route"], "background", "{background}");
     }
 
     #[test]

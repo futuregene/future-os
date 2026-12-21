@@ -3,6 +3,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Carbon
+import ScreenCaptureKit
 import Darwin
 
 // ─── FutureOS Computer Use Helper ──────────────────────────────────────────
@@ -90,17 +91,39 @@ struct ScreenFrame {
     let screenBounds: CGRect
 }
 
+/// Un-zoomed base screenshot. Every `zoom` crops from these two values, so
+/// consecutive zooms address the same coordinate space no matter how often the
+/// view was zoomed. A new full-screen or window screenshot replaces both.
+var baseFrame: ScreenFrame?
+var baseImage: CGImage?
+/// Active view for coordinate mapping. Pointer coordinates map through this
+/// frame: after a zoom it is the zoomed view; a new screenshot replaces it.
 var currentFrame: ScreenFrame?
 /// The app whose main window is the active frame. Post-action refreshes use
 /// it to stay window-scoped instead of falling back to a full-screen capture.
 var currentFrameApp: NSRunningApplication?
+/// Window metadata for the active window-scoped frame, preserved across zoom.
+/// `nil` when the active frame is a full-screen capture.
+var currentFrameWindowId: String?
+var currentFrameWindowTitle: String?
 /// Most recently observed target application (tree or screenshot), used as the
 /// default recipient for app-directed keyboard input even if focus changes.
 var lastObservedApp: NSRunningApplication?
-/// Pixels of the frame the model is working against. `zoom` crops these
-/// directly so a per-window frame stays window-scoped even when another window
-/// covers it.
+/// Pixels of the active view (the zoomed crop after a zoom). `zoom` itself
+/// crops `baseImage` so a per-window frame stays window-scoped even when
+/// another window covers it.
 var currentImage: CGImage?
+
+/// Install a fresh un-zoomed screenshot as both the base and the active view.
+func installScreenshotBase(image: CGImage, frame: ScreenFrame, app: NSRunningApplication?, windowId: String?, windowTitle: String?) {
+    baseFrame = frame
+    baseImage = image
+    currentFrame = frame
+    currentImage = image
+    currentFrameApp = app
+    currentFrameWindowId = windowId
+    currentFrameWindowTitle = windowTitle
+}
 
 func frontmostInfo() -> [String: Any] {
     let app = NSWorkspace.shared.frontmostApplication
@@ -152,30 +175,162 @@ func encodeJpeg(_ image: CGImage) throws -> Data {
     return jpeg
 }
 
-/// Capture the main display and scale the longest edge to at most maxEdge.
-/// Does not mutate currentFrame; callers decide which frame becomes active.
-func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect) {
-    if !CGPreflightScreenCaptureAccess() {
-        throw HelperError(code: "permission_screen_recording", message: "Screen Recording permission is not granted to FutureOS Computer Use. Open System Settings → Privacy & Security → Screen Recording and enable FutureOS Computer Use, then retry.")
+/// Fields every screenshot/zoom response carries to match the shared protocol.
+func screenshotDimensionFields(width: Int, height: Int) -> [String: Any] {
+    [
+        "width": width,
+        "height": height,
+        "imageWidth": width,
+        "imageHeight": height,
+        "pixelWidth": width,
+        "pixelHeight": height,
+    ]
+}
+
+func screenRecordingPermissionError() -> HelperError {
+    HelperError(code: "permission_screen_recording", message: "Screen Recording permission is not granted to FutureOS Computer Use. Open System Settings → Privacy & Security → Screen Recording and enable FutureOS Computer Use, then retry.")
+}
+
+// ─── ScreenCaptureKit in-process capture (macOS 14+) ──────────────────────
+
+/// Cap how long an in-process capture waits before falling back to the legacy
+/// process path. Requests are handled on the socket dispatch queue, never on
+/// the main thread, so waiting on a semaphore here cannot deadlock the main
+/// run loop.
+let screenCaptureKitTimeout: TimeInterval = 5.0
+
+final class ScreenCaptureKitResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var image: CGImage?
+    private var error: NSError?
+
+    func store(image: CGImage?, error: NSError?) {
+        lock.lock()
+        self.image = image
+        self.error = error
+        lock.unlock()
     }
+
+    func read() -> (CGImage?, NSError?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (image, error)
+    }
+}
+
+func isScreenCapturePermissionError(_ error: NSError) -> Bool {
+    // SCStreamErrorUserDeclined (-3801) means the user refused capture.
+    error.domain == SCStreamErrorDomain && error.code == -3801
+}
+
+/// Capture the main display (`displayID`) or one window (`windowID`) directly
+/// in-process with ScreenCaptureKit. Returns an image, or a nil image so the
+/// caller can fall back to the screencapture path (an error is reported only
+/// when it is meaningful, such as the user declining permission).
+@available(macOS 14.0, *)
+func screenCaptureKitImage(displayID: CGDirectDisplayID?, windowID: UInt32?, timeout: TimeInterval) -> (CGImage?, NSError?) {
+    let result = ScreenCaptureKitResult()
+    let done = DispatchSemaphore(value: 0)
+    let task = Task.detached {
+        defer { done.signal() }
+        do {
+            let content = try await SCShareableContent.current
+            let filter: SCContentFilter
+            let configuration = SCStreamConfiguration()
+            configuration.showsCursor = false
+            configuration.capturesAudio = false
+            configuration.scalesToFit = true
+            if let windowID {
+                guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
+                    result.store(image: nil, error: nil)
+                    return
+                }
+                filter = SCContentFilter(desktopIndependentWindow: window)
+                let scale = max(1.0, CGFloat(filter.pointPixelScale))
+                configuration.width = max(1, Int((window.frame.width * scale).rounded()))
+                configuration.height = max(1, Int((window.frame.height * scale).rounded()))
+                configuration.ignoreShadowsSingleWindow = true
+            } else {
+                let targetDisplayID = displayID ?? CGMainDisplayID()
+                guard let display = content.displays.first(where: { $0.displayID == targetDisplayID }) else {
+                    result.store(image: nil, error: nil)
+                    return
+                }
+                filter = SCContentFilter(display: display, excludingWindows: [])
+                let scale = max(1.0, CGFloat(filter.pointPixelScale))
+                configuration.width = max(1, Int((CGFloat(display.width) * scale).rounded()))
+                configuration.height = max(1, Int((CGFloat(display.height) * scale).rounded()))
+            }
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+            result.store(image: image, error: nil)
+        } catch {
+            result.store(image: nil, error: error as NSError)
+        }
+    }
+    if done.wait(timeout: .now() + timeout) == .timedOut {
+        task.cancel()
+        return (nil, nil)
+    }
+    return result.read()
+}
+
+/// Legacy fallback used only when ScreenCaptureKit is unavailable or fails.
+/// `/usr/sbin/screencapture` only writes files, so this path alone uses a
+/// temporary PNG; the normal capture path never reaches it.
+func runScreencapture(arguments: [String], timeout: TimeInterval = 10.0) throws -> CGImage {
     let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("future-cua-\(UUID().uuidString).png")
     defer { try? FileManager.default.removeItem(atPath: tmp) }
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    proc.arguments = ["-x", "-t", "png", "-D", "1", tmp]
-    let errPipe = Pipe()
-    proc.standardError = errPipe
+    proc.arguments = arguments + [tmp]
+    proc.standardError = FileHandle.nullDevice
     do {
         try proc.run()
     } catch {
         throw HelperError(code: "capture_failed", message: "Could not launch screencapture: \(error.localizedDescription)")
     }
-    proc.waitUntilExit()
+    let deadline = Date().addingTimeInterval(timeout)
+    while proc.isRunning && Date() < deadline {
+        usleep(20_000)
+    }
+    if proc.isRunning {
+        proc.terminate()
+        let grace = Date().addingTimeInterval(1.0)
+        while proc.isRunning && Date() < grace {
+            usleep(20_000)
+        }
+        if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+        throw HelperError(code: "capture_failed", message: "screencapture timed out after \(Int(timeout))s")
+    }
     guard proc.terminationStatus == 0 else {
         throw HelperError(code: "capture_failed", message: "screencapture failed with exit code \(proc.terminationStatus)")
     }
     guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: tmp) as CFURL, nil),
           let original = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        throw HelperError(code: "capture_failed", message: "screencapture produced no readable image")
+    }
+    return original
+}
+
+/// Capture the main display and scale the longest edge to at most maxEdge.
+/// Does not mutate currentFrame; callers decide which frame becomes active.
+func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect) {
+    if !CGPreflightScreenCaptureAccess() {
+        throw screenRecordingPermissionError()
+    }
+    var original: CGImage?
+    if #available(macOS 14.0, *) {
+        let (image, error) = screenCaptureKitImage(displayID: CGMainDisplayID(), windowID: nil, timeout: screenCaptureKitTimeout)
+        if let image {
+            original = image
+        } else if let error, isScreenCapturePermissionError(error) {
+            throw screenRecordingPermissionError()
+        }
+    }
+    if original == nil {
+        original = try runScreencapture(arguments: ["-x", "-t", "png", "-D", "1"])
+    }
+    guard let original else {
         throw HelperError(code: "capture_failed", message: "screencapture produced no readable image")
     }
     guard let scaled = scaleImage(original, maxEdge: maxEdge, allowUpscale: false) else {
@@ -189,24 +344,23 @@ func captureJpeg(maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame) {
     let (scaled, bounds) = try captureScaledImage(maxEdge: maxEdge)
     let jpeg = try encodeJpeg(scaled)
     let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: bounds)
-    currentFrame = frame
-    currentFrameApp = nil
-    currentImage = scaled
+    installScreenshotBase(image: scaled, frame: frame, app: nil, windowId: nil, windowTitle: nil)
     if let front = NSWorkspace.shared.frontmostApplication { lastObservedApp = front }
     return (jpeg, scaled.width, scaled.height, frame)
 }
 
-/// Crop the region (given as x/y/w/h in the currently active frame pixels)
-/// from the latest captured image and upscale it so small controls are easier
-/// to see. Cropping the stored frame (instead of taking a fresh full-screen
+/// Crop the region (given as x/y/w/h in the un-zoomed base frame pixels)
+/// from the stored base image and upscale it so small controls are easier to
+/// see. Cropping the stored base image (instead of taking a fresh full-screen
 /// capture) keeps a per-window screenshot window-scoped while another window
-/// covers it, and keeps the zoomed frame aligned with the base frame.
+/// covers it, and keeping the base separate from the active zoomed view lets
+/// consecutive zooms address different regions of the same base frame.
 func captureZoomJpeg(base: ScreenFrame, x: Double, y: Double, w: Double, h: Double, maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame) {
     guard w > 0, h > 0, x >= 0, y >= 0,
           x + w <= Double(base.imageWidth), y + h <= Double(base.imageHeight) else {
         throw HelperError(code: "bad_request", message: "zoom region x/y/w/h must lie inside the latest screenshot \(Int(base.imageWidth))x\(Int(base.imageHeight)) pixels")
     }
-    guard let source = currentImage,
+    guard let source = baseImage,
           source.width == Int(base.imageWidth), source.height == Int(base.imageHeight) else {
         throw HelperError(code: "no_screenshot", message: "The latest screenshot is no longer available. Call action=screenshot first.")
     }
@@ -1398,7 +1552,7 @@ func mainWindowInfo(for app: NSRunningApplication) -> (windowID: UInt32, bounds:
 /// record a frame whose bounds map screenshot pixels back to global points.
 func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID: UInt32? = nil) throws -> (Data, Int, Int, ScreenFrame, String) {
     if !CGPreflightScreenCaptureAccess() {
-        throw HelperError(code: "permission_screen_recording", message: "Screen Recording permission is not granted to FutureOS Computer Use. Open System Settings → Privacy & Security → Screen Recording and enable FutureOS Computer Use, then retry.")
+        throw screenRecordingPermissionError()
     }
     let info: (windowID: UInt32, bounds: CGRect, title: String)
     if let windowID {
@@ -1413,24 +1567,19 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID:
         }
         info = main
     }
-    let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("future-cua-\(UUID().uuidString).png")
-    defer { try? FileManager.default.removeItem(atPath: tmp) }
-    let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    proc.arguments = ["-x", "-o", "-t", "png", "-l", String(info.windowID), tmp]
-    let errPipe = Pipe()
-    proc.standardError = errPipe
-    do {
-        try proc.run()
-    } catch {
-        throw HelperError(code: "capture_failed", message: "Could not launch screencapture: \(error.localizedDescription)")
+    var original: CGImage?
+    if #available(macOS 14.0, *) {
+        let (image, error) = screenCaptureKitImage(displayID: nil, windowID: info.windowID, timeout: screenCaptureKitTimeout)
+        if let image {
+            original = image
+        } else if let error, isScreenCapturePermissionError(error) {
+            throw screenRecordingPermissionError()
+        }
     }
-    proc.waitUntilExit()
-    guard proc.terminationStatus == 0 else {
-        throw HelperError(code: "capture_failed", message: "screencapture failed with exit code \(proc.terminationStatus)")
+    if original == nil {
+        original = try runScreencapture(arguments: ["-x", "-o", "-t", "png", "-l", String(info.windowID)])
     }
-    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: tmp) as CFURL, nil),
-          let original = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+    guard let original else {
         throw HelperError(code: "capture_failed", message: "screencapture produced no readable image")
     }
     guard let scaled = scaleImage(original, maxEdge: maxEdge, allowUpscale: false) else {
@@ -1438,10 +1587,14 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID:
     }
     let jpeg = try encodeJpeg(scaled)
     let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: info.bounds)
-    currentFrame = frame
-    currentFrameApp = app
+    installScreenshotBase(
+        image: scaled,
+        frame: frame,
+        app: app,
+        windowId: windowID.map { String($0) },
+        windowTitle: info.title
+    )
     lastObservedApp = app
-    currentImage = scaled
     return (jpeg, scaled.width, scaled.height, frame, info.title)
 }
 
@@ -1449,12 +1602,10 @@ func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, window
     let (jpeg, w, h, frame, title) = try captureAppWindowJpeg(app: app, maxEdge: maxEdge, windowID: windowID)
     let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
     let windowLabel = title.isEmpty ? "" : "window \"\(title)\" owned by "
-    return [
+    var payload: [String: Any] = [
         "ok": true,
         "text": "Screenshot attached: \(w)x\(h) pixels of \(windowLabel)\(name). Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left.",
         "image": jpeg.base64EncodedString(),
-        "imageWidth": w,
-        "imageHeight": h,
         "frontmost": frontmostInfo(),
         "app": appInfo(app),
         "windowTitle": title,
@@ -1464,6 +1615,8 @@ func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, window
             "height": Int(frame.screenBounds.height),
         ],
     ]
+    payload.merge(screenshotDimensionFields(width: w, height: h)) { _, new in new }
+    return payload
 }
 
 // ─── Input events ──────────────────────────────────────────────────────────
@@ -1991,6 +2144,38 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
     return payload
 }
 
+/// Build the JSON-lines payload shared by full-screen and zoomed captures:
+/// image/text plus the shared protocol dimension fields (`width`, `height`,
+/// `imageWidth`, `imageHeight`, `pixelWidth`, `pixelHeight`) and window scope
+/// metadata when the active frame belongs to a window.
+func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame, zoom: Bool) -> [String: Any] {
+    let text: String
+    if zoom {
+        text = "Zoomed screenshot attached: \(width)x\(height) pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns a fresh frame; another zoom selects from the un-zoomed screenshot."
+    } else {
+        text = "Screenshot attached: \(width)x\(height) pixels. Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left."
+    }
+    var payload: [String: Any] = [
+        "ok": true,
+        "text": text,
+        "image": image.base64EncodedString(),
+        "frontmost": frontmostInfo(),
+        "screenPoints": [
+            "width": Int(frame.screenBounds.width),
+            "height": Int(frame.screenBounds.height),
+        ],
+    ]
+    payload.merge(screenshotDimensionFields(width: width, height: height)) { _, new in new }
+    if let title = currentFrameWindowTitle {
+        payload["windowTitle"] = title
+        payload["windowId"] = currentFrameWindowId ?? NSNull()
+        if let app = currentFrameApp {
+            payload["app"] = appInfo(app)
+        }
+    }
+    return payload
+}
+
 func handleRequest(_ req: [String: Any]) -> [String: Any] {
     let command = (req["command"] as? String ?? "").lowercased()
     do {
@@ -2051,7 +2236,7 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             }
             let (jpeg, w, h, frame): (Data, Int, Int, ScreenFrame)
             if command == "zoom" {
-                guard let base = currentFrame else {
+                guard let base = baseFrame else {
                     throw HelperError(code: "no_screenshot", message: "Action=zoom needs a previous screenshot. Call action=screenshot first.")
                 }
                 guard let x = number(req, "x"), let y = number(req, "y"), let ww = number(req, "w"), let hh = number(req, "h") else {
@@ -2061,22 +2246,7 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             } else {
                 (jpeg, w, h, frame) = try captureJpeg(maxEdge: maxEdge)
             }
-            var payload: [String: Any] = [
-                "ok": true,
-                "text": "Screenshot attached: \(w)x\(h) pixels. Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left.",
-                "image": jpeg.base64EncodedString(),
-                "imageWidth": w,
-                "imageHeight": h,
-                "frontmost": frontmostInfo(),
-                "screenPoints": [
-                    "width": Int(frame.screenBounds.width),
-                    "height": Int(frame.screenBounds.height),
-                ],
-            ]
-            if command == "zoom" {
-                payload["text"] = "Zoomed screenshot attached: \(w)x\(h) pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns a fresh frame."
-            }
-            return payload
+            return screenshotPayload(image: jpeg, width: w, height: h, frame: frame, zoom: command == "zoom")
         case "click", "double_click", "right_click":
             let point = try pointForLatestFrame(req)
             let requestedButton: String? = (string(req, "button") ?? string(req, "mouseButton"))?
@@ -2337,6 +2507,7 @@ func serve(_ serverFD: Int32) {
     }
 }
 
+#if !CUA_SELF_TEST
 let socketPath = envSocketPath()
 if existingHelperIsRunning(path: socketPath) {
     // A helper is already serving this FutureOS home; launching a second copy
@@ -2352,3 +2523,4 @@ serve(serverFD)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 app.run()
+#endif
