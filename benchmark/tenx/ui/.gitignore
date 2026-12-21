@@ -1,0 +1,2 @@
+# Audit screenshots stay on disk, not in git (see README.md).
+/captures/
