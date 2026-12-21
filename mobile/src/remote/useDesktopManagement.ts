@@ -18,6 +18,7 @@ import type {
   RemoteAppResource,
   RemoteAppSnapshot,
 } from "./appTypes";
+import { parseRemoteLiteApp } from "./liteApp";
 import {
   clearRemoteAppResourceCache,
   openRemoteAppWithResources,
@@ -271,6 +272,7 @@ export function useDesktopManagement(
           error: typeof row.error === "string" ? row.error : null,
           lastOpened: typeof row.lastOpened === "number" ? row.lastOpened : null,
           draft: row.draft === true,
+          lite: parseRemoteLiteApp(row.lite),
         }];
       });
       await pruneRemoteAppResourceCache(desktopId, apps.map(app => app.id));

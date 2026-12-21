@@ -143,6 +143,13 @@ JavaScript). The field is optional, so ordinary HTML/JS apps are unchanged:
   tokens, a responsive 1/2/3-column grid, loading/empty/error states, a refresh
   button and optional active-only auto-refresh. Lite apps never use the iframe
   path or a kept-alive slot.
+- On the **mobile**, a paired desktop's lite app is rendered natively by
+  `LiteAppView` with React Native views (no WebView): inline components paint
+  immediately, while sourced components mint an app session through
+  `renew_app_token` and read each `source.api` over `app_http`, with loading,
+  empty, invalid-data and per-source error states. The app header keeps back
+  and refresh; the Modify composer is hidden because a lite app is read-only.
+  Ordinary HTML apps still take the WebView bundle/manifest path.
 
 ## The service
 
@@ -807,8 +814,12 @@ is selected when all are empty or disconnected, showing a blank no-apps page
 instead of an error. Selecting an empty desktop shows its empty state with a
 **Create app with Agent** action, which opens a new draft conversation on that
 desktop with the create-app prompt; a non-empty desktop's app list starts with
-a dashed **Create app** card that does the same. Tapping an app opens
-the bundle in a WebView whose bridge messages go through `app_http`, with the
+a dashed **Create app** card that does the same. `list_apps` keeps each app's
+`lite` block, so tapping a lite app opens the native `LiteAppView` instead —
+no WebView, manifest download, asset cache or `open_app` bundle: inline
+components render directly and sourced components use `renew_app_token` plus
+`app_http` GETs (back/refresh work as usual, Modify is hidden). Tapping an HTML
+app opens the bundle in a WebView whose bridge messages go through `app_http`, with the
 token renewed on `future-app:unauthorized` and the theme kept in step with the
 phone. Opening a remote app first tries the incremental manifest/asset
 commands: the phone keeps a content-addressed per-desktop/app cache in
@@ -903,6 +914,14 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   `app_http` decoding, token fallback, per-route errors), and remote lite cases
   in `RemoteAppFrame.test.tsx` and `AppsView.test.tsx` (static and sourced
   remote lite apps render natively with no iframe).
+- Mobile: `mobile/src/remote/__tests__/liteApp.test.ts` covers `lite` parsing,
+  source collection, path resolution, session + `app_http` fetching and error
+  isolation; `components/__tests__/LiteAppView.test.ts` covers all six component
+  types, loading/empty/invalid/error and refresh; `screens/__tests__/AppsScreen.test.ts`
+  covers opening lite apps natively without `open_app`/WebView, sourced
+  refresh/error and draft handoff while HTML apps keep the WebView path;
+  `remote/__tests__/useDesktopManagement.test.ts` covers `list_apps` preserving
+  `lite` and dropping malformed declarations.
 - Settings: `host/src/apps/setup.rs` and `defaults/mod.rs` cover installing
   the skill and starter apps on enable, refreshing outdated starter apps when
   their bundled version is newer while keeping edits at the current version

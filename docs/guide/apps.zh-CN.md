@@ -113,6 +113,11 @@ http://127.0.0.1:<临时端口>/__apps/*         应用监督器控制面
 - 桌面用 `LiteAppFrame` 原生渲染：跟随浅/深色语义主题 token、移动端优先的 1/2/3 列
   响应式网格、加载/空/错误状态、手动刷新和仅在应用激活时运行的自动刷新。lite 应用
   不走 iframe，也不占用 kept-alive 槽位。
+- **手机端**用 `LiteAppView` 以 React Native 原生组件渲染配对桌面上的 lite 应用
+  （不用 WebView）：内联组件立即绘制；带 `source` 的组件通过 `renew_app_token` 签发
+  应用会话，再经 `app_http` 读取每个 `source.api`，并显示加载/空/数据格式非法/单源
+  错误等状态。应用顶栏保留返回和刷新；lite 应用只读，因此隐藏「修改」。普通 HTML
+  应用仍走 WebView 的 bundle/清单路径。
 
 ## 服务
 
@@ -589,7 +594,9 @@ lite 应用通过 `renew_app_token` 签发应用会话（旧宿主回退到 `ope
 列出所有这些桌面，只在当前有应用的桌面中自动选中当前桌面或第一个；所有桌面都没有应用或之前有应用的
 桌面断开时，不默认选中任何桌面，而是显示没有应用的空白页（可继续用下拉菜单选择桌面）。
 没有应用的桌面被选中后会显示空缺状态和「让 Agent 创建应用」
-按钮，点击会在该桌面打开新对话并填入创建应用的提示；已有应用的桌面列表顶部也有一张虚线「创建应用」卡片，作用相同。点开应用后在 WebView 里渲染这个包，桥消息经
+按钮，点击会在该桌面打开新对话并填入创建应用的提示；已有应用的桌面列表顶部也有一张虚线「创建应用」卡片，作用相同。`list_apps` 会保留每个应用的 `lite` 块：点开 lite 应用时用原生 `LiteAppView` 渲染，
+不进 WebView，也不下载清单、资源缓存或 `open_app` 包——内联组件直接显示，带 `source` 的组件经
+`renew_app_token` 与 `app_http` GET 读取（返回/刷新照常，隐藏「修改」）。点开普通 HTML 应用仍在 WebView 里渲染这个包，桥消息经
 `app_http` 转发，收到 `future-app:unauthorized` 时自动续 token，并跟随手机主题切换；打开远程
 应用时优先走增量清单/资源命令：手机按「桌面 + 应用」在 AsyncStorage 里缓存内容寻址资源
 （`futureos.remote.app-resource.v1:<desktop>:<appId>:meta` 与 `:blob:<hash>`），把已有哈希作为
@@ -661,6 +668,12 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
   `remoteLiteData.test.ts`（会话签发、`app_http` 解码、token 回退、逐路由错误），以及
   `RemoteAppFrame.test.tsx` / `AppsView.test.tsx` 的远程 lite 用例（静态与 source 远程 lite
   都原生渲染、不创建 iframe）。
+- 手机端：`mobile/src/remote/__tests__/liteApp.test.ts` 覆盖 `lite` 解析、source 收集、
+  路径取值、会话 + `app_http` 读取与错误隔离；`components/__tests__/LiteAppView.test.ts`
+  覆盖六种组件、加载/空/非法/错误与刷新；`screens/__tests__/AppsScreen.test.ts` 覆盖
+  lite 原生打开（不调 `open_app`、不渲染 WebView）、source 刷新/错误和草稿交接，同时
+  HTML 应用仍走 WebView；`remote/__tests__/useDesktopManagement.test.ts` 覆盖
+  `list_apps` 保留 `lite` 并丢弃非法声明。
 - 设置：`host/src/apps/setup.rs` 与 `defaults/mod.rs` 覆盖开启时装技能与默认应用、
   不覆盖已有目录、关闭时卸载技能但保留应用。
 - 卡片摘要：`host/src/apps/widget.rs` 覆盖声明字段提取、值截断、时间戳解析、TTL
