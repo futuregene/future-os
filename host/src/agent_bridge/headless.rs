@@ -160,6 +160,18 @@ pub async fn run_prepared_prompt_with_acceptance(
     run_prepared_prompt_inner(prepared, Some(receipt)).await
 }
 
+/// Whether a prepared-prompt `Err` is the `run_queued` outcome: the Agent
+/// accepted the turn and is holding it behind an older run. Nothing failed and
+/// the row stays `queued` for the session observer; headless callers still see
+/// `Err` so they never record a finished answer for a turn that has not run.
+pub fn is_queued_run_error(error: &crate::Error) -> bool {
+    matches!(
+        error,
+        crate::Error::Message(message)
+            if message == super::stream::termination_error(Some("run_queued"))
+    )
+}
+
 async fn run_prepared_prompt_inner(
     prepared: PreparedPrompt,
     receipt: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
