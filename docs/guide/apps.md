@@ -326,8 +326,10 @@ it.
   back to the list, switching to another app, or leaving the section and
   returning only hides its iframe, so scroll position, typed input, chart state
   and running scripts are still there when it is shown again — no reload and no
-  new session. The three most recently opened apps stay alive; older ones
-  reload the next time they are opened. A hidden app does not answer
+  new session. The three most recently activated apps stay alive (opening or
+  switching to an app makes it most recent, and reactivating a mounted app
+  keeps its iframe); the least recently activated one is evicted when a fourth
+  opens and reloads the next time it is opened. A hidden app does not answer
   shortcuts, closes its modify box, and is told it is off screen: the runtime
   sets `window.futureApp.active = false` and fires
   `futureapp:visibilitychange`, so polling pauses until it is shown again.
