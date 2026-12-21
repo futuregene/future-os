@@ -124,16 +124,16 @@ describe("remote app frame history seam", () => {
     ];
     const adapter = {
       load: vi.fn(async () => commits),
-      rollback: vi.fn(async () => ({
+      rollback: vi.fn(async (_id: string, sha: string, apply = true) => ({
         appId: APP.id,
-        target: commits[1]!.sha,
+        target: sha,
         targetShort: commits[1]!.shortSha,
         targetSubject: commits[1]!.subject,
         targetTime: commits[1]!.time,
         current: commits[0]!.sha,
-        commit: "dddddddddddddddddddddddddddddddddddddddd",
-        files: [],
-        applied: true,
+        commit: apply ? "dddddddddddddddddddddddddddddddddddddddd" : null,
+        files: [{ path: `${APP.id}/index.html`, status: "modified" }],
+        applied: apply,
       })),
     };
     act(() => root.render(
@@ -162,7 +162,12 @@ describe("remote app frame history seam", () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-testid='app-history-previous']")!.click();
       await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
     });
+    expect(adapter.rollback).toHaveBeenCalledWith(APP.id, commits[1]!.sha, false);
+    expect(container.querySelector("[data-testid='app-history-preview-file']")?.textContent)
+      .toContain(`${APP.id}/index.html`);
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!.click();
       await Promise.resolve();

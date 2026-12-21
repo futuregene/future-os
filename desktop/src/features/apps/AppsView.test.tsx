@@ -1179,9 +1179,31 @@ describe("app history and rollback", () => {
     },
   ];
 
-  it("opens the history dialog from the toolbar, confirms rollback and reloads the iframe with a fresh session", async () => {
+  function rollbackReport(applied: boolean) {
+    return {
+      appId: "system-monitor",
+      target: COMMITS[1]!.sha,
+      targetShort: COMMITS[1]!.shortSha,
+      targetSubject: COMMITS[1]!.subject,
+      targetTime: COMMITS[1]!.time,
+      current: COMMITS[0]!.sha,
+      commit: applied ? "dddddddddddddddddddddddddddddddddddddddd" : null,
+      files: [{ path: "system-monitor/index.html", status: "modified" }],
+      applied,
+    };
+  }
+
+  async function settleDialog() {
+    for (let index = 0; index < 6; index += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  }
+
+  it("opens the history dialog from the toolbar, previews the dry run, confirms rollback and reloads the iframe with a fresh session", async () => {
     let opens = 0;
-    invokeCommand.mockImplementation(async (command) => {
+    invokeCommand.mockImplementation(async (command, args) => {
       if (command === "apps_open") {
         opens += 1;
         return opens === 1
@@ -1191,17 +1213,8 @@ describe("app history and rollback", () => {
       if (command === "apps_history")
         return COMMITS;
       if (command === "apps_rollback") {
-        return {
-          appId: "system-monitor",
-          target: COMMITS[1]!.sha,
-          targetShort: COMMITS[1]!.shortSha,
-          targetSubject: COMMITS[1]!.subject,
-          targetTime: COMMITS[1]!.time,
-          current: COMMITS[0]!.sha,
-          commit: "dddddddddddddddddddddddddddddddddddddddd",
-          files: [{ path: "system-monitor/index.html", status: "modified" }],
-          applied: true,
-        };
+        const { apply } = args as { apply: boolean };
+        return rollbackReport(apply);
       }
       return undefined;
     });
@@ -1213,21 +1226,25 @@ describe("app history and rollback", () => {
     expect(appFrame().getAttribute("src")).toBe(SESSION_URL);
 
     await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-button']")!);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await settleDialog();
     expect(invokeCommand).toHaveBeenCalledWith("apps_history", { id: "system-monitor", limit: undefined });
     expect(container.querySelectorAll("[data-testid='app-history-commit']")).toHaveLength(2);
 
     await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-previous']")!);
+    await settleDialog();
     expect(container.querySelector("[data-testid='app-history-confirm']")?.textContent).toContain("aaaaaaa");
-    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "system-monitor",
+      commit: COMMITS[1]!.sha,
+      apply: false,
     });
+    expect(container.querySelector("[data-testid='app-history-preview-file']")?.textContent)
+      .toContain("system-monitor/index.html");
+    // The preview alone has not reloaded the page or changed the runner URL yet.
+    expect(appFrame().getAttribute("src")).toBe(SESSION_URL);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await settleDialog();
 
     expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
       id: "system-monitor",
@@ -1237,6 +1254,71 @@ describe("app history and rollback", () => {
     expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_history")).toHaveLength(2);
     expect(appFrame().getAttribute("src")).toContain("__token=fresh");
     expect(container.querySelector("[data-testid='app-history-success']")?.textContent).toContain("aaaaaaa");
+  });
+
+  it("undoes the last change from the toolbar and reloads only that kept-alive frame", async () => {
+    let systemOpens = 0;
+    const tradeUrl = "http://127.0.0.1:4321/a/trade-os/#__token=trade&__theme=dark";
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_open") {
+        const { id } = args as { id: string };
+        if (id === "trade-os")
+          return tradeUrl;
+        systemOpens += 1;
+        return systemOpens === 1
+          ? SESSION_URL
+          : "http://127.0.0.1:4321/a/system-monitor/#__token=undone&__theme=dark";
+      }
+      if (command === "apps_history")
+        return COMMITS;
+      if (command === "apps_rollback") {
+        const { apply } = args as { apply: boolean };
+        return rollbackReport(apply);
+      }
+      return undefined;
+    });
+    view(snapshot(APPS));
+    await click(openButton("System monitor"));
+    await settleDialog();
+    expect(appFrame().getAttribute("src")).toBe(SESSION_URL);
+
+    // Keep a second app alive; undoing in the first must reload only its frame.
+    view(snapshot(APPS), { openRequest: { id: "trade-os", nonce: 2 } });
+    await settleDialog();
+    const tradeFrame = appFrame();
+    expect(tradeFrame.getAttribute("src")).toBe(tradeUrl);
+
+    view(snapshot(APPS), { openRequest: { id: "system-monitor", nonce: 3 } });
+    await settleDialog();
+    const beforeUndo = appFrame();
+    expect(beforeUndo.getAttribute("src")).toBe(SESSION_URL);
+    expect(container.contains(tradeFrame)).toBe(true);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-undo-button']")!);
+    await settleDialog();
+    // Opening undo previews the previous version straight away (dry run only).
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "system-monitor",
+      commit: COMMITS[1]!.sha,
+      apply: false,
+    });
+    expect(container.querySelector("[data-testid='app-history-confirm']")?.textContent).toContain("aaaaaaa");
+    expect(container.querySelector("[data-testid='app-history-preview-file']")?.textContent)
+      .toContain("system-monitor/index.html");
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await settleDialog();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "system-monitor",
+      commit: COMMITS[1]!.sha,
+      apply: true,
+    });
+    expect(appFrame().getAttribute("src")).toContain("__token=undone");
+    // The other kept-alive document and the frame slot stay untouched.
+    expect(container.contains(tradeFrame)).toBe(true);
+    expect(tradeFrame.getAttribute("src")).toBe(tradeUrl);
+    expect(tradeFrame.closest("[hidden]")).not.toBeNull();
+    expect(container.querySelectorAll("[data-app-frame-active='true']")).toHaveLength(1);
   });
 });
 

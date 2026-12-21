@@ -11,7 +11,7 @@ import { cn } from "../../lib/cn";
 import { useResolvedTheme, useThemePalette } from "../../lib/theme";
 import { imageExtensionFromMime, MAX_IMAGES_PER_TURN, READ_SOURCE_MAX_BYTES } from "../agent/attachments";
 import { useCommand } from "../keyboard/commands";
-import { AppHistoryButton, AppHistoryDialog } from "./AppHistoryDialog";
+import { AppHistoryButton, AppHistoryDialog, AppUndoButton } from "./AppHistoryDialog";
 import { openApp } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APP_MODIFY_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
@@ -133,6 +133,7 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   const rootRef = useRef<HTMLElement | null>(null);
   const [appGuideOpen, setAppGuideOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyUndo, setHistoryUndo] = useState(false);
   const modifyOpenRef = useRef(false);
   const guideOpenedModifyRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -452,6 +453,7 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   useEffect(() => {
     setModifyOpen(false);
     setHistoryOpen(false);
+    setHistoryUndo(false);
     setAnnotations([]);
     setDraft("");
     setAttachError(null);
@@ -546,6 +548,7 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
     if (!active) {
       closeModify();
       setHistoryOpen(false);
+      setHistoryUndo(false);
     }
   }, [active, closeModify]);
 
@@ -726,7 +729,18 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
                       >
                         {t("modify")}
                       </Button>
-                      <AppHistoryButton onClick={() => setHistoryOpen(true)} />
+                      <AppHistoryButton
+                        onClick={() => {
+                          setHistoryUndo(false);
+                          setHistoryOpen(true);
+                        }}
+                      />
+                      <AppUndoButton
+                        onClick={() => {
+                          setHistoryUndo(true);
+                          setHistoryOpen(true);
+                        }}
+                      />
                       <Button
                         aria-label={t("reload")}
                         size="xs"
@@ -939,7 +953,11 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
       <AppHistoryDialog
         app={app}
         open={active && historyOpen && !building}
-        onClose={() => setHistoryOpen(false)}
+        startWithPrevious={historyUndo}
+        onClose={() => {
+          setHistoryOpen(false);
+          setHistoryUndo(false);
+        }}
         onRolledBack={() => setNonce(value => value + 1)}
       />
     </section>
