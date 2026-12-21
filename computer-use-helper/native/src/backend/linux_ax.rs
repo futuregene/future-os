@@ -125,7 +125,7 @@ pub fn text_window_bounds(
             if sel_end - sel_start >= limit {
                 sel_start
             } else {
-                (sel_start - (limit - (sel_end - sel_start)) / 2).max(0)
+                (sel_start - limit / 2).max(0)
             }
         } else {
             0
@@ -1004,14 +1004,40 @@ fn get_interfaces(
     reply.body().deserialize::<Vec<String>>()
 }
 
+/// Read one AT-SPI Accessible string property.
+///
+/// AT-SPI2 exposes `Name` and `Description` as D-Bus properties, not as
+/// `GetName`/`GetDescription` methods (at-spi2-core returns `UnknownMethod`
+/// for the method form). `Properties.Get` returns a variant, decoded here to
+/// its string value.
+fn get_accessible_string_property(
+    conn: &Connection,
+    service: &str,
+    path: &str,
+    property: &str,
+) -> Result<String, zbus::Error> {
+    let reply = call(
+        conn,
+        service,
+        path,
+        PROPERTIES,
+        "Get",
+        &(ACCESSIBLE, property),
+    )?;
+    let value = reply.body().deserialize::<OwnedValue>()?;
+    value_as_string(&value).ok_or_else(|| {
+        zbus::Error::Variant(zbus::zvariant::Error::Message(format!(
+            "AT-SPI property {property} is not a string"
+        )))
+    })
+}
+
 fn get_name(conn: &Connection, service: &str, path: &str) -> Result<String, zbus::Error> {
-    let reply = call(conn, service, path, ACCESSIBLE, "GetName", &())?;
-    reply.body().deserialize::<String>()
+    get_accessible_string_property(conn, service, path, "Name")
 }
 
 fn get_description(conn: &Connection, service: &str, path: &str) -> Result<String, zbus::Error> {
-    let reply = call(conn, service, path, ACCESSIBLE, "GetDescription", &())?;
-    reply.body().deserialize::<String>()
+    get_accessible_string_property(conn, service, path, "Description")
 }
 
 fn get_role_name(conn: &Connection, service: &str, path: &str) -> Result<String, zbus::Error> {
