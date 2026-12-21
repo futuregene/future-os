@@ -104,13 +104,6 @@ interface CodeCheckpoint {
   node: Extract<MarkdownNode, { type: "code" }>;
 }
 
-interface TailCheckpoint {
-  text: string;
-  blocks: StreamingMarkdownBlock[];
-  hasDefinitions: boolean;
-  hasDocumentFence: boolean;
-}
-
 /**
  * A document-language fence can be rewritten by `repairNestedDocumentFence`
  * when a later fence arrives, so its block boundary is not append-local.
@@ -148,6 +141,7 @@ function listCheckpoint(text: string, blocks: StreamingMarkdownBlock[], tree: Ro
   const list = block?.document?.nodes.length === 1 ? block.document.nodes[0] : undefined;
   if (sourceList?.type !== "list" || list?.type !== "list" || !block
     || block.document?.references.length || sourceList.children.length === 0
+    || list.items.some(item => item.blocks !== undefined)
     || hasDocumentFenceSource(text)) {
     return null;
   }
@@ -199,17 +193,15 @@ function codeCheckpoint(text: string, blocks: StreamingMarkdownBlock[], tree: Ro
 }
 
 /**
- * One projector per worker. Appending text can only rewiden the trailing
- * top-level block (or the last row/item of a single table/list), so keep the
- * completed prefix and reparse just that mutable tail. Any change of document
- * shape, replacement, definitions or a Future-reference context falls back to
- * the full parser.
+ * One projector per worker. Appending text to a single table, list or fenced
+ * code block can only rewiden its mutable tail, so keep the completed prefix
+ * and reparse just that tail. Any change of document shape, replacement,
+ * definitions or a Future-reference context falls back to the full parser.
  */
 export function createStreamingMarkdownProjector() {
   let previous: TableCheckpoint | null = null;
   let previousList: ListCheckpoint | null = null;
   let previousCode: CodeCheckpoint | null = null;
-  let previousTail: TailCheckpoint | null = null;
   let latest: { text: string; blocks: StreamingMarkdownBlock[] } | null = null;
   return (text: string, live: boolean): StreamingMarkdownBlock[] => {
     // Retain only the current version, not every intermediate live document in
@@ -227,8 +219,6 @@ export function createStreamingMarkdownProjector() {
         previousList = { ...previousList, block: blocks[0]! };
       if (previousCode && blocks.length === 1)
         previousCode = { ...previousCode, block: blocks[0]! };
-      if (previousTail)
-        previousTail = { ...previousTail, blocks };
       return blocks;
     }
     const blocks = project(text, live);
@@ -264,7 +254,6 @@ export function createStreamingMarkdownProjector() {
           };
           previousList = null;
           previousCode = null;
-          previousTail = null;
           return [block];
         }
       }
@@ -280,7 +269,8 @@ export function createStreamingMarkdownProjector() {
         const firstItemOffset = sourceList.children[0]?.position?.start.offset;
         const lastItemOffset = sourceList.children[sourceList.children.length - 1]?.position?.start.offset;
         if (document.nodes.length === 1 && list?.type === "list"
-          && firstItemOffset === 0 && lastItemOffset !== undefined) {
+          && firstItemOffset === 0 && lastItemOffset !== undefined
+          && list.items.every(item => item.blocks === undefined)) {
           const merged: Extract<MarkdownNode, { type: "list" }> = {
             ...previousList.list,
             items: [...previousList.list.items.slice(0, -1), ...list.items],
@@ -300,7 +290,6 @@ export function createStreamingMarkdownProjector() {
           };
           previous = null;
           previousCode = null;
-          previousTail = null;
           return [block];
         }
       }
@@ -331,37 +320,13 @@ export function createStreamingMarkdownProjector() {
           : { text, contentStart: previousCode.contentStart, block, node };
         previous = null;
         previousList = null;
-        previousTail = null;
         return [block];
-      }
-    }
-    if (previousTail && previousTail.blocks.length > 1
-      && text.length > previousTail.text.length && text.startsWith(previousTail.text)
-      && !previousTail.hasDefinitions && !previousTail.hasDocumentFence) {
-      const last = previousTail.blocks[previousTail.blocks.length - 1]!;
-      const tailStart = last.start;
-      if (tailStart > 0) {
-        const fragment = text.slice(tailStart);
-        const tree = parseStreamingSource(fragment);
-        if (!hasDefinitions(tree)) {
-          const tailBlocks = projectTree(fragment, live, tree).map(block => ({
-            ...block,
-            start: block.start + tailStart,
-          }));
-          const blocks = [...previousTail.blocks.slice(0, -1), ...tailBlocks];
-          previousTail = { text, blocks, hasDefinitions: false, hasDocumentFence: hasDocumentFenceSource(text) };
-          previous = null;
-          previousList = null;
-          previousCode = null;
-          return blocks;
-        }
       }
     }
     if (!text) {
       previous = null;
       previousList = null;
       previousCode = null;
-      previousTail = null;
       return [];
     }
     const tree = parseStreamingSource(text);
@@ -369,7 +334,6 @@ export function createStreamingMarkdownProjector() {
     previous = tableCheckpoint(text, blocks, tree);
     previousList = listCheckpoint(text, blocks, tree);
     previousCode = codeCheckpoint(text, blocks, tree);
-    previousTail = { text, blocks, hasDefinitions: hasDefinitions(tree), hasDocumentFence: hasDocumentFenceSource(text) };
     return blocks;
   }
 }

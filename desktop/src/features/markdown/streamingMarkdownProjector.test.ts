@@ -130,7 +130,20 @@ describe("incremental single-table projection", () => {
     }
   });
 
-  it("matches full parsing for multi-block documents while retaining completed block identity", () => {
+  it("matches full parsing when an append can change an earlier block", () => {
+    for (const source of [
+      "Paragraph\n\n    indented\n\n- ",
+      "- item\n  cont\n中文😀\n[id]: https://e.com\n$$a\n",
+      "1. a\n\n2.",
+    ]) {
+      const project = createStreamingMarkdownProjector();
+      for (let length = 0; length <= source.length; length++)
+        assertEquivalent(project, source.slice(0, length));
+      assertEquivalent(project, source, false);
+    }
+  });
+
+  it("matches full parsing for multi-block documents", () => {
     const sources = [
       "# Title\n\nFirst paragraph.\n\nSecond paragraph **bold**.\n\n- a\n- b\n\n```ts\nconst n = 1;\n```\n\nTail paragraph",
       "Intro\n\n| A | B |\n| --- | --- |\n| one | two |\n| three | four |\n\nAfter table",
@@ -151,14 +164,6 @@ describe("incremental single-table projection", () => {
       assertEquivalent(project, source);
       assertEquivalent(project, source, false);
     }
-
-    const project = createStreamingMarkdownProjector();
-    const text = "# Stable\n\nFirst **paragraph**\n\nSecond";
-    const before = assertEquivalent(project, text);
-    const after = assertEquivalent(project, `${text} grows`);
-    expect(after[0]).toBe(before[0]);
-    expect(after[1]).toBe(before[1]);
-    expect(after[2]).not.toBe(before[2]);
   });
 
   it("repairs an unclosed link destination in the tree it reuses for a single block", () => {
