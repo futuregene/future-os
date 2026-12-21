@@ -1002,6 +1002,200 @@ pub fn remote_http(
     Ok((response.status, response.headers, response.body))
 }
 
+/// Maximum UTF-8 byte length of HTML or text accepted by [`save_as_app`].
+pub const SAVE_AS_APP_MAX_BYTES: usize = 2 * 1024 * 1024;
+const SAVE_AS_APP_SLUG_MAX: usize = 40;
+const SAVE_AS_APP_TITLE_MAX_CHARS: usize = 80;
+
+/// Save HTML or plain text from a conversation artifact as a page-only local
+/// app (no backend, not a draft) and return its generated app id.
+///
+/// The id is a kebab-case slug of the title; when that directory already
+/// exists a numeric suffix is appended, so an existing app is never
+/// overwritten. A complete HTML document is written as-is, an HTML fragment is
+/// wrapped in a minimal document with the title, and plain text is escaped
+/// inside a `<pre>` so it renders as readable text. The new app is committed
+/// to the shared apps workspace (best effort), like [`create`].
+pub fn save_as_app(title: &str, html: &str) -> Result<String, String> {
+    let raw = html.strip_prefix('\u{feff}').unwrap_or(html);
+    if raw.len() > SAVE_AS_APP_MAX_BYTES {
+        return Err(format!(
+            "content is too large ({} bytes; maximum {SAVE_AS_APP_MAX_BYTES})",
+            raw.len()
+        ));
+    }
+    if raw.contains('\0') {
+        return Err("content contains a NUL character".to_string());
+    }
+    if raw.trim().is_empty() {
+        return Err("content is empty".to_string());
+    }
+    let mut title: String = title
+        .trim()
+        .chars()
+        .take(SAVE_AS_APP_TITLE_MAX_CHARS)
+        .collect();
+    if title.is_empty() {
+        title = "Saved app".to_string();
+    }
+    let base = app_slug(&title);
+    if !manifest::valid_id(&base) {
+        return Err(format!("could not derive an app id from title {title:?}"));
+    }
+    let root = manifest::root();
+    std::fs::create_dir_all(&root).map_err(|error| format!("{}: {error}", root.display()))?;
+    let (id, dir) = create_unique_app_dir(&root, &base)?;
+    let written = (|| -> Result<(), String> {
+        let manifest = serde_json::json!({
+            "id": id,
+            "title": title,
+            "entry": "index.html",
+            "createdAt": chrono::Utc::now().to_rfc3339(),
+            "version": 1,
+            "draft": false,
+        });
+        write(
+            &dir.join("app.json"),
+            &serde_json::to_string_pretty(&manifest).expect("manifest serializes"),
+        )?;
+        write(&dir.join("index.html"), &render_saved_html(&title, raw))?;
+        Ok(())
+    })();
+    if let Err(error) = written {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(error);
+    }
+    if let Err(error) = workspace::prepare_root(&root) {
+        tracing::warn!(
+            event = "app_workspace_prepare_failed",
+            app = %id,
+            %error,
+            "FutureOS: could not prepare the shared apps workspace"
+        );
+    } else {
+        let path = format!("{id}/");
+        if let Err(error) = git::commit_paths(&root, &[path.as_str()], "Save artifact as app") {
+            tracing::warn!(
+                event = "app_git_commit_failed",
+                app = %id,
+                %error,
+                "FutureOS: could not commit the saved artifact app"
+            );
+        }
+    }
+    Ok(id)
+}
+
+/// Byte-input variant of [`save_as_app`] that explicitly rejects invalid UTF-8.
+pub fn save_as_app_bytes(title: &str, bytes: &[u8]) -> Result<String, String> {
+    let html = std::str::from_utf8(bytes)
+        .map_err(|error| format!("content is not valid UTF-8: {error}"))?;
+    save_as_app(title, html)
+}
+
+/// Alias used by the desktop command: create a page-only app from HTML/text.
+pub fn create_from_html(title: &str, html: &str) -> Result<String, String> {
+    save_as_app(title, html)
+}
+
+/// Lowercase kebab slug of a title, bounded to leave room for a conflict
+/// suffix inside the 48-character app id limit.
+fn app_slug(title: &str) -> String {
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if pending_dash && !slug.is_empty() && slug.len() < SAVE_AS_APP_SLUG_MAX {
+                slug.push('-');
+            }
+            pending_dash = false;
+            if slug.len() < SAVE_AS_APP_SLUG_MAX {
+                slug.push(ch.to_ascii_lowercase());
+            }
+        } else if !slug.is_empty() {
+            pending_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.len() < 2 {
+        "app".to_string()
+    } else {
+        slug
+    }
+}
+
+fn app_id_with_suffix(base: &str, index: u32) -> String {
+    if index <= 1 {
+        return base.to_string();
+    }
+    let suffix = format!("-{index}");
+    let trimmed = base.trim_end_matches('-');
+    let limit = 48usize.saturating_sub(suffix.len());
+    let prefix: String = trimmed.chars().take(limit).collect();
+    let prefix = prefix.trim_end_matches('-');
+    format!("{prefix}{suffix}")
+}
+
+/// Claim a fresh `<root>/<id>` directory atomically (`create_dir` fails when it
+/// exists), trying `base`, `base-2`, `base-3`, … and never touching an existing
+/// directory.
+fn create_unique_app_dir(root: &Path, base: &str) -> Result<(String, std::path::PathBuf), String> {
+    for index in 1..=10_000u32 {
+        let id = app_id_with_suffix(base, index);
+        if !manifest::valid_id(&id) {
+            return Err(format!("generated app id {id:?} is invalid"));
+        }
+        let dir = manifest::app_dir(root, &id);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok((id, dir)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+    }
+    Err(format!("could not find a free app directory for {base:?}"))
+}
+
+fn contains_html_tag(content: &str) -> bool {
+    let bytes = content.as_bytes();
+    bytes.iter().enumerate().any(|(index, byte)| {
+        *byte == b'<'
+            && bytes
+                .get(index + 1)
+                .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'/' || *next == b'!')
+    })
+}
+
+fn escape_html_text(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn render_saved_html(title: &str, content: &str) -> String {
+    let trimmed = content.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("<!doctype html") || lower.starts_with("<html") || lower.contains("<html")
+    {
+        return content.to_string();
+    }
+    let escaped_title = escape_html_text(title);
+    let body = if contains_html_tag(content) {
+        content.to_string()
+    } else {
+        format!(
+            "<pre style=\"white-space: pre-wrap; word-break: break-word; margin: 0; padding: 16px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\">{}</pre>",
+            escape_html_text(content)
+        )
+    };
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{escaped_title}</title>\n</head>\n<body>\n{body}\n</body>\n</html>\n"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1247,5 +1441,115 @@ mod tests {
             .error
             .unwrap_or_default()
             .contains("actions require a backend"));
+    }
+
+    #[test]
+    fn save_as_app_writes_a_page_only_non_draft_app() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("apps-save-as-app");
+        let root = manifest::root();
+        let id = save_as_app("My Report", "<h1>Hello</h1>").expect("save fragment");
+        assert_eq!(id, "my-report");
+        let loaded = manifest::load(&root, &id).expect("manifest loads");
+        assert_eq!(loaded.title, "My Report");
+        assert_eq!(loaded.entry, "index.html");
+        assert_eq!(loaded.version, Some(1));
+        assert!(!loaded.draft);
+        assert!(loaded.backend.is_none());
+        assert!(loaded.actions.is_empty());
+        assert!(loaded.lite.is_none());
+
+        let html = std::fs::read_to_string(root.join(&id).join("index.html")).unwrap();
+        assert!(html.starts_with("<!doctype html>"), "{html}");
+        assert!(html.contains("<title>My Report</title>"), "{html}");
+        assert!(html.contains("<h1>Hello</h1>"), "{html}");
+        assert!(html.contains("charset=\"utf-8\""), "{html}");
+
+        let apps = manifest::scan(&root).expect("scan");
+        let summary = apps.iter().find(|app| app.id == id).expect("listed");
+        assert_eq!(summary.status, AppStatus::Ok);
+        assert!(!summary.has_backend);
+        assert!(!summary.draft);
+        assert_eq!(summary.title, "My Report");
+
+        // A complete HTML document is stored verbatim, not wrapped twice.
+        let document = "<!doctype html><html><body><p>full</p></body></html>";
+        let doc_id = save_as_app("Full Document", document).expect("save document");
+        let stored = std::fs::read_to_string(root.join(&doc_id).join("index.html")).unwrap();
+        assert_eq!(stored, document);
+
+        // Plain text is escaped inside a readable <pre>, never interpreted.
+        let text_id = save_as_app("Notes <1>", "a < b & c").expect("save text");
+        let stored = std::fs::read_to_string(root.join(&text_id).join("index.html")).unwrap();
+        assert!(stored.contains("<pre "), "{stored}");
+        assert!(stored.contains("a &lt; b &amp; c"), "{stored}");
+        assert!(
+            stored.contains("<title>Notes &lt;1&gt;</title>"),
+            "{stored}"
+        );
+    }
+
+    #[test]
+    fn save_as_app_generates_unique_ids_without_overwriting_existing_apps() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("apps-save-as-app-unique");
+        let root = manifest::root();
+        // An existing directory with no manifest still owns its name.
+        let existing = root.join("weekly-digest");
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::write(existing.join("sentinel.txt"), "keep").unwrap();
+
+        let first = create_from_html("Weekly digest", "<p>one</p>").unwrap();
+        let second = save_as_app("Weekly digest", "<p>two</p>").unwrap();
+        let third = save_as_app("Weekly digest", "<p>three</p>").unwrap();
+        assert_eq!(first, "weekly-digest-2");
+        assert_eq!(second, "weekly-digest-3");
+        assert_eq!(third, "weekly-digest-4");
+        assert_eq!(
+            std::fs::read_to_string(existing.join("sentinel.txt")).unwrap(),
+            "keep"
+        );
+        assert!(!existing.join("app.json").exists());
+
+        // A long title is truncated so the suffixed id stays within 48 chars.
+        let long_title = "A".repeat(120);
+        let long_first = save_as_app(&long_title, "<p>1</p>").unwrap();
+        let long_second = save_as_app(&long_title, "<p>2</p>").unwrap();
+        assert!(manifest::valid_id(&long_first), "{long_first}");
+        assert!(manifest::valid_id(&long_second), "{long_second}");
+        assert_ne!(long_first, long_second);
+        assert!(long_first.len() <= 48 && long_second.len() <= 48);
+        let loaded = manifest::load(&root, &long_first).unwrap();
+        assert_eq!(loaded.title.chars().count(), 80);
+    }
+
+    #[test]
+    fn save_as_app_validates_content_title_and_paths() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("apps-save-as-app-validate");
+        let root = manifest::root();
+        assert!(save_as_app("Title", "  \n ").unwrap_err().contains("empty"));
+        assert!(save_as_app("Title", "bad\0html")
+            .unwrap_err()
+            .contains("NUL"));
+        let huge = "x".repeat(SAVE_AS_APP_MAX_BYTES + 1);
+        assert!(save_as_app("Title", &huge)
+            .unwrap_err()
+            .contains("too large"));
+        assert!(save_as_app_bytes("Title", &[0xff, 0xfe])
+            .unwrap_err()
+            .contains("UTF-8"));
+
+        // Blank and non-ASCII titles still yield a valid id.
+        let blank = save_as_app("   ", "<p>blank</p>").unwrap();
+        assert_eq!(blank, "saved-app");
+        assert_eq!(manifest::load(&root, &blank).unwrap().title, "Saved app");
+        let unicode = save_as_app("周报 2026", "<p>中文</p>").unwrap();
+        assert_eq!(unicode, "2026");
+
+        // Path-like titles become slugs under the apps root, never traversal.
+        let traversal = save_as_app("../../etc/passwd", "<p>x</p>").unwrap();
+        assert_eq!(traversal, "etc-passwd");
+        assert!(manifest::valid_id(&traversal));
+        let dir = root.join(&traversal);
+        assert!(dir.join("app.json").is_file());
+        assert!(dir.starts_with(&root));
     }
 }

@@ -17,6 +17,7 @@ import {
   removeApp,
   restartApps,
   rollbackApp,
+  saveArtifactAsApp,
   setAppPinned,
   updateAppMeta,
   warmApps,
@@ -124,6 +125,13 @@ describe("supervisor commands", () => {
     invokeCommand.mockResolvedValueOnce(report);
     await expect(removeApp("trade-os")).resolves.toBe(report);
     expect(invokeCommand).toHaveBeenLastCalledWith("apps_remove", { id: "trade-os" });
+
+    invokeCommand.mockResolvedValueOnce("weekly-digest-2");
+    await expect(saveArtifactAsApp("Weekly digest", "<h1>Hi</h1>")).resolves.toBe("weekly-digest-2");
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_save_as_app", {
+      title: "Weekly digest",
+      html: "<h1>Hi</h1>",
+    });
   });
 
   it("batch-fetches widget summaries for the listed apps", async () => {

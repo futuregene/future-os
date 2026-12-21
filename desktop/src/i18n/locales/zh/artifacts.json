@@ -45,6 +45,9 @@
     "opening": "打开中",
     "export": "导出",
     "exporting": "导出中",
+    "saveAsApp": "保存为应用",
+    "savingAsApp": "保存中…",
+    "saveAsAppSuccess": "已保存为应用 {{id}}",
     "deleteAction": "删除",
     "deleting": "删除中"
   },
