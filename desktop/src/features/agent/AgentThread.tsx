@@ -46,6 +46,7 @@ import { executionPresentation } from "./executionPresentation";
 import { fetchLocalReplyProcess, forgetLocalProcesses } from "./history/localProcess";
 import { MessageList } from "./MessageList";
 import { QuestionNavControl } from "./QuestionNavControl";
+import { setThreadStopping } from "./rendererRecycle";
 import { replyCopyText } from "./replyBlocks";
 import { useThreadCompaction } from "./runtime/useThreadCompaction";
 import { SendQueuePanel } from "./SendQueuePanel";
@@ -467,6 +468,13 @@ export function AgentThread({
     if (!isReplyStreaming)
       setStopState("idle");
   }, [isReplyStreaming, thread?.id]);
+
+  // Publish the stop-confirmation window (press → agent confirmed) so the
+  // renderer-recycle trigger never replaces WebContent under it.
+  useEffect(() => {
+    setThreadStopping(thread?.id, stopState === "stopping");
+    return () => setThreadStopping(thread?.id, false);
+  }, [stopState, thread?.id]);
 
   const handleComposerAbort = useCallback(() => {
     setStopState("stopping");
