@@ -1,6 +1,7 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
+import type { AppDiagnosticsAdapter } from "./AppDiagnosticsDialog";
 import type { AppsSnapshot, AppSummary } from "./appsClient";
 import type { KeptAliveFrames } from "./keptAlive";
 import type { AppWidgetMap, AppWidgetOptions } from "./useAppWidgets";
@@ -17,6 +18,7 @@ import { useCommand } from "../keyboard/commands";
 import { useShortcutScope } from "../keyboard/scopes";
 import {
   deleteRemoteApp,
+  getRemoteAppStatus,
   listRemoteWidgetSummaries,
   moveRemoteApp,
   setRemoteAppPinned,
@@ -338,6 +340,17 @@ function AppsViewInner({
     [remoteTarget],
   );
   const widgetState = useAppWidgets(active && !activeOpen, active, widgetIds, widgetOptions);
+  // Stable per desktop so opening the diagnostics dialog does not refetch on
+  // every render; local uses the dialog's built-in `apps_status` adapter.
+  const remoteDiagnosticsAdapter = useMemo<AppDiagnosticsAdapter | undefined>(
+    () => remoteTarget
+      ? { load: (ids?: string[]) => getRemoteAppStatus(remoteTarget, ids) }
+      : undefined,
+    [remoteTarget],
+  );
+  const diagnosticsRuntimeAvailable = remoteTarget
+    ? (remoteSnapshot ? remoteSnapshot.runtime != null : undefined)
+    : (snapshot ? snapshot.runtime != null : undefined);
   // An inline edit is dropped when its app disappears from the active
   // snapshot (deleted elsewhere) so the form can never target a missing card.
   useEffect(() => {
@@ -359,6 +372,7 @@ function AppsViewInner({
     setSelectedRemoteId(null);
     setRemoteError(null);
     setRemoteNonce(0);
+    setDiagnosticsOpen(false);
   }, [remoteTarget]);
 
   const loadRemote = useCallback(async (force = false) => {
@@ -1109,20 +1123,16 @@ function AppsViewInner({
       >
         <CircleHelp className="size-3.5" />
       </Button>
-      {!remoteTarget
-        ? (
-            <Button
-              aria-label={t("diagnostics.open")}
-              data-testid="apps-diagnostics-open"
-              size="xs"
-              title={t("diagnostics.open")}
-              variant="ghost"
-              onClick={() => setDiagnosticsOpen(true)}
-            >
-              <Activity className="size-3.5" />
-            </Button>
-          )
-        : null}
+      <Button
+        aria-label={t("diagnostics.open")}
+        data-testid="apps-diagnostics-open"
+        size="xs"
+        title={t("diagnostics.open")}
+        variant="ghost"
+        onClick={() => setDiagnosticsOpen(true)}
+      >
+        <Activity className="size-3.5" />
+      </Button>
       <Button
         aria-label={t("refresh")}
         size="xs"
@@ -1284,9 +1294,10 @@ function AppsViewInner({
           )
         : null}
       <AppDiagnosticsDialog
+        adapter={remoteDiagnosticsAdapter}
         onClose={() => setDiagnosticsOpen(false)}
         open={diagnosticsOpen}
-        runtimeAvailable={snapshot ? snapshot.runtime != null : undefined}
+        runtimeAvailable={diagnosticsRuntimeAvailable}
       />
       <Dialog
         description={deleteTarget ? t("delete.body", { title: deleteTarget.title }) : undefined}

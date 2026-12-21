@@ -576,18 +576,21 @@ backend session, extracts only the listed fields, and caches the result:
   that rolled back; the other mounted documents stay untouched. The dialog
   takes a history adapter, so a paired desktop's app frame can supply the same
   operations over the remote lane once the host exposes them.
-- App diagnostics: the activity button in the local app list header opens a
+- App diagnostics: the activity button in the app list header opens a
   read-only diagnostics dialog backed by the desktop's `apps_status` command
-  (the same host data as `future app status`). It shows the app service's
-  state, pid, port and start time; route, HTML and remote-resource cache entries
-  and bytes against their budgets; idle-unload counters; worker-isolation
-  counters and the loaded/worker app ids; and for every app its status, health,
+  on this computer, or the host's remote `app_status` command when a paired
+  desktop's list is selected (both report the same data as `future app status`
+  through the dialog's adapter seam). It shows the app service's state, pid,
+  port and start time; route, HTML and remote-resource cache entries and bytes
+  against their budgets; idle-unload counters; worker-isolation counters and
+  the loaded/worker app ids; and for every app its status, health,
   backend/isolated/loaded/worker flags, error and `data/` bytes, files and path.
   Refresh reloads the snapshot and Close dismisses the dialog. Opening it never
   starts the service; a stopped app service, a desktop without an app runtime
-  and an empty app list each get their own clear empty state. The button is
-  local-only and leaves opening, editing, rollback and remote desktops
-  unchanged.
+  and an empty app list each get their own clear empty state, with a retry
+  action after a failed load. On a remote list the button calls that host's
+  `app_status` for every app and closes the dialog when the selected desktop
+  changes; the local list and all other app actions behave as before.
 - First-run guides: the first visit to the app list shows a five-step tour
   (add an app, pin, rename and describe, delete, reorder); the first time a
   app is opened a four-step tour shows clicking Modify, picking an element,
@@ -800,6 +803,12 @@ Apps can be used from a remote client of a paired desktop (capability
   `move_app` reorders it inside a pin group (`{pinned, index}`), and
   `delete_app` removes the app's files and tasks, keeps the shared workspace and
   conversations, and commits the removal.
+- `app_status` reports the live diagnostics snapshot (`apps::status::status`):
+  no `appRequest`, or `appRequest: { ids }` (at most 64 non-empty string ids; an
+  empty list means every app). It returns the same server, cache, idle,
+  isolation and per-app payload as `future app status --json`, reports
+  malformed/unknown ids and a stopped app service with the same errors as the
+  local command, and never starts the service.
 
 On the **desktop**, the Apps page always opens on this computer (even when its
 list is empty) and remembers another desktop only while the view stays
@@ -819,7 +828,10 @@ through `app_http`, with loading, empty, invalid-data and per-source error
 states. Remote lite frames hide Modify and history unless the host supplies an
 adapter (no remote modify/history lane yet). Remote cards whose app declares `hasWidget` also show the widget
 summary block, fetched from that host with `app_widget_summaries` without
-opening its bundle or starting a page session.
+opening its bundle or starting a page session. The diagnostics button is also
+shown on the remote list: it opens the same dialog and loads that host's
+`app_status` snapshot, with the same service-down, empty and retryable-error
+states.
 
 On the **mobile**, the conversation list's **More** menu (`⋯`) has an **Apps**
 destination, shown when at least one paired desktop advertises `apps_v1` —
@@ -955,6 +967,13 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   `AppsView.test.tsx` cover batch caching, slow polling, hidden-window pause,
   failure fallback, no-iframe rendering and remote-desktop widget batches
   (per-scope cache, pausing while an app is open, unavailable fallback).
+- App diagnostics: `AppDiagnosticsDialog.test.tsx` and `AppsView.test.tsx`
+  cover the local dialog and the remote list's `app_status` flow (service,
+  cache, idle, isolation and per-app content, empty state, service-down and
+  load-error retry); `remotePeerClient.test.ts` covers the `app_status` command
+  shape, selected ids and defensive parsing; `host/src/remote_host/business/apps.rs`
+  covers id validation/limit, live snapshot parity and error parity with the
+  local status command.
 - Starter apps: `host/src/apps/defaults/mod.rs` and
   `host/src/apps/defaults_contract.test.mjs` cover bundled versions, manifest
   actions against backend routes, the `system-monitor` widget declaration, the lifecycle/render-budget adoption of

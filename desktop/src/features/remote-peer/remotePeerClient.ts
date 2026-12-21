@@ -5,6 +5,8 @@ import type {
   ThinkingLevelProbeOutcome,
 } from "../../integrations/agent/providers";
 import type {
+  AppRuntimeStatus,
+  AppsRuntimeStatus,
   AppsSnapshot,
   AppSummary,
   AppWidgetEntry,
@@ -1690,6 +1692,109 @@ export async function listRemoteWidgetSummaries(
       error: typeof row.error === "string" ? row.error : null,
     }];
   });
+}
+
+/** A paired host's live app diagnostics (`app_status`), same shape as `apps_status`. */
+export async function getRemoteAppStatus(
+  desktopId: string,
+  ids?: string[],
+): Promise<AppsRuntimeStatus> {
+  const command = ids && ids.length > 0
+    ? { type: "app_status", appRequest: { ids } }
+    : { type: "app_status" };
+  const raw = await requestRemotePeer<Record<string, unknown> | null>(desktopId, command, "list");
+  if (!raw || typeof raw !== "object")
+    throw new Error("remote app status was empty");
+  const object = (value: unknown): Record<string, unknown> | null =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : null;
+  const count = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : 0;
+  const maybeCount = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) ? value : null;
+  const flag = (value: unknown) => value === true;
+  const names = (value: unknown) =>
+    Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  const server = object(raw.server) ?? {};
+  const caches = object(raw.caches) ?? {};
+  const route = object(caches.route) ?? {};
+  const html = object(caches.html) ?? {};
+  const remoteResource = object(caches.remoteResource) ?? {};
+  const idle = object(raw.idle) ?? {};
+  const isolation = object(raw.isolation) ?? {};
+  const apps = Array.isArray(raw.apps)
+    ? raw.apps.flatMap((entry): AppRuntimeStatus[] => {
+        const row = object(entry);
+        if (!row || typeof row.id !== "string" || !row.id)
+          return [];
+        const data = object(row.data) ?? {};
+        return [{
+          id: row.id,
+          title: typeof row.title === "string" && row.title ? row.title : row.id,
+          status: row.status === "ok" || row.status === "invalid" || row.status === "backendError"
+            ? row.status
+            : "ok",
+          draft: flag(row.draft),
+          hasBackend: flag(row.hasBackend),
+          ok: flag(row.ok),
+          error: typeof row.error === "string" ? row.error : null,
+          isolated: flag(row.isolated),
+          loaded: flag(row.loaded),
+          workerRunning: flag(row.workerRunning),
+          data: {
+            path: typeof data.path === "string" ? data.path : "",
+            bytes: count(data.bytes),
+            files: count(data.files),
+          },
+        }];
+      })
+    : [];
+  return {
+    server: {
+      running: flag(server.running),
+      pid: maybeCount(server.pid),
+      port: maybeCount(server.port),
+      startedAt: maybeCount(server.startedAt),
+    },
+    caches: {
+      route: {
+        entries: count(route.entries),
+        bytes: count(route.bytes),
+        budgetEntries: count(route.budgetEntries),
+        budgetAppBytes: count(route.budgetAppBytes),
+        budgetTotalBytes: count(route.budgetTotalBytes),
+      },
+      html: {
+        entries: count(html.entries),
+        bytes: count(html.bytes),
+        budgetEntries: count(html.budgetEntries),
+        budgetBytes: count(html.budgetBytes),
+      },
+      remoteResource: {
+        entries: count(remoteResource.entries),
+        bytes: count(remoteResource.bytes),
+        budgetEntries: count(remoteResource.budgetEntries),
+        budgetBytes: count(remoteResource.budgetBytes),
+      },
+    },
+    idle: {
+      thresholdMs: count(idle.thresholdMs),
+      unloaded: count(idle.unloaded),
+      dbsClosed: count(idle.dbsClosed),
+      loadedApps: names(idle.loadedApps),
+    },
+    isolation: {
+      enabled: flag(isolation.enabled),
+      idleMs: count(isolation.idleMs),
+      workers: names(isolation.workers),
+      spawns: count(isolation.spawns),
+      requests: count(isolation.requests),
+      crashes: count(isolation.crashes),
+      idleExits: count(isolation.idleExits),
+      fallbacks: count(isolation.fallbacks),
+    },
+    apps,
+  };
 }
 
 /** Write one remote app's display name/description (`apps_edit_v1`). */
