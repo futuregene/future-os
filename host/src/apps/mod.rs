@@ -312,10 +312,30 @@ pub struct CheckReport {
     /// module import when the preload has not finished yet.
     pub backend_ms: Option<u64>,
     pub routes: Vec<String>,
+    /// One outcome per route an app declares in its manifest (`widget` and
+    /// `actions`). The widget route is fetched with a read-only GET and must
+    /// return 2xx JSON; action routes are matched against the advertised route
+    /// table (method included) without invoking them, so check has no side
+    /// effects.
+    pub declared_routes: Vec<DeclaredRouteReport>,
     pub error: Option<String>,
     /// The app still carries `"draft": true`; check fails until the agent
     /// clears it after finishing the app.
     pub draft: bool,
+}
+
+/// One declared route's check outcome: `kind` is `"widget"` or `"action"`,
+/// and `id` is the action id (`"widget"` for the card widget).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclaredRouteReport {
+    pub kind: String,
+    pub id: String,
+    pub method: String,
+    pub path: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// One API call a app's backend answered, as `future app api` prints it.
@@ -408,6 +428,7 @@ pub fn check(id: &str) -> CheckReport {
         backend_status: None,
         backend_ms: None,
         routes: Vec::new(),
+        declared_routes: Vec::new(),
         error: None,
         draft: false,
     };
@@ -508,6 +529,19 @@ pub fn check(id: &str) -> CheckReport {
                     checked.push(source);
                 }
             }
+            // Manifest-declared routes are part of the app's contract too:
+            // the widget route must be advertised as GET and answer JSON, and
+            // every action's method + path must exist in the route table.
+            report.declared_routes =
+                check_declared_routes(&manifest, &base, &session, &report.routes);
+            if let Some(error) = report
+                .declared_routes
+                .iter()
+                .find(|route| !route.ok)
+                .and_then(|route| route.error.clone())
+            {
+                return Err(error);
+            }
         }
         Ok(())
     })();
@@ -519,6 +553,117 @@ pub fn check(id: &str) -> CheckReport {
         Err(error) => report.error = Some(error),
     }
     finish_check(report)
+}
+
+/// Does the backend's `/__health` route table advertise `method path`?
+/// Advertised keys are backend-local (`GET /summary` for `/api/summary`), and
+/// a bare path key without a method matches any method, mirroring the
+/// runtime's `routes[key] ?? routes[path]` lookup.
+fn route_advertised(routes: &[String], method: &str, path: &str) -> bool {
+    let declared = path.split('?').next().unwrap_or(path);
+    let relative = declared.strip_prefix("/api").unwrap_or(declared);
+    let wanted = method.trim().to_ascii_uppercase();
+    routes.iter().any(|entry| {
+        let mut parts = entry.split_whitespace();
+        let first = parts.next().unwrap_or("");
+        let (route_method, route_path) = match parts.next() {
+            Some(route_path) => (Some(first.to_ascii_uppercase()), route_path),
+            None => (None, first),
+        };
+        let route_path = route_path.split('?').next().unwrap_or(route_path);
+        if route_path != declared && route_path != relative {
+            return false;
+        }
+        route_method.is_none_or(|route_method| route_method == wanted)
+    })
+}
+
+fn check_declared_routes(
+    manifest: &AppManifest,
+    base: &str,
+    session: &str,
+    routes: &[String],
+) -> Vec<DeclaredRouteReport> {
+    let id = &manifest.id;
+    let mut results = Vec::new();
+    if let Some(widget) = &manifest.widget {
+        let method = "GET".to_string();
+        let mut entry = DeclaredRouteReport {
+            kind: "widget".to_string(),
+            id: "widget".to_string(),
+            method: method.clone(),
+            path: widget.path.clone(),
+            ok: false,
+            error: None,
+        };
+        if !route_advertised(routes, &method, &widget.path) {
+            entry.error = Some(format!(
+                "widget route {method} {} is not advertised by the backend route table",
+                widget.path
+            ));
+        } else {
+            let url = format!("{base}/a/{id}{}", widget.path);
+            match server::request(
+                "GET",
+                &url,
+                &[("authorization", &format!("Bearer {session}"))],
+                None,
+            ) {
+                Ok(response) if (200..300).contains(&response.status) => match response.json() {
+                    Ok(_) => entry.ok = true,
+                    Err(error) => {
+                        entry.error = Some(format!(
+                            "widget route {method} {} did not return JSON: {error}",
+                            widget.path
+                        ));
+                    }
+                },
+                Ok(response) => {
+                    let detail = serde_json::from_slice::<Value>(&response.body)
+                        .ok()
+                        .and_then(|value| {
+                            value
+                                .get("error")
+                                .and_then(Value::as_str)
+                                .map(|message| format!(": {message}"))
+                        })
+                        .unwrap_or_default();
+                    entry.error = Some(format!(
+                        "widget route {method} {} returned {}{detail}",
+                        widget.path, response.status
+                    ));
+                }
+                Err(error) => {
+                    entry.error = Some(format!(
+                        "widget route {method} {} failed: {error}",
+                        widget.path
+                    ));
+                }
+            }
+        }
+        results.push(entry);
+    }
+    for action in &manifest.actions {
+        let method = action.method.trim().to_ascii_uppercase();
+        let ok = route_advertised(routes, &method, &action.path);
+        let error = if ok {
+            None
+        } else {
+            Some(format!(
+                "action {:?} route {method} {} is not advertised by the backend route table",
+                action.id, action.path
+            ))
+        };
+        results.push(DeclaredRouteReport {
+            kind: "action".to_string(),
+            id: action.id.clone(),
+            method,
+            path: action.path.clone(),
+            ok,
+            error,
+        });
+    }
+    results
 }
 
 /// Every backend route a lite app reads through `source.api`.
@@ -924,6 +1069,110 @@ mod tests {
     }
 
     #[test]
+    fn advertised_routes_match_method_and_path() {
+        let routes = vec![
+            "GET /summary".to_string(),
+            "POST /refresh".to_string(),
+            "/legacy".to_string(),
+        ];
+        assert!(route_advertised(&routes, "get", "/api/summary"));
+        assert!(route_advertised(&routes, "GET", "/summary"));
+        assert!(route_advertised(&routes, "GET", "/api/summary?range=7d"));
+        assert!(!route_advertised(&routes, "POST", "/api/summary"));
+        assert!(route_advertised(&routes, "POST", "/api/refresh"));
+        assert!(!route_advertised(&routes, "GET", "/api/missing"));
+        // A path-only key accepts any method, like the runtime's lookup.
+        assert!(route_advertised(&routes, "POST", "/api/legacy"));
+    }
+
+    #[test]
+    fn check_verifies_declared_widget_and_action_routes() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("apps-declared-check");
+        let root = manifest::root();
+        let id = "contract";
+        let dir = manifest::app_dir(&root, id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><h1>contract</h1>").unwrap();
+        std::fs::write(
+            dir.join("server.ts"),
+            r#"export const routes = {
+  "GET /widget": () => ({ cpu: 42, at: "2026-12-21T00:00:00Z" }),
+  "GET /text": () => "not json",
+  "GET /summary": () => ({ ok: true }),
+  "POST /refresh": () => ({ ok: true }),
+};
+"#,
+        )
+        .unwrap();
+        let manifest = |widget_path: &str, action_method: &str| {
+            serde_json::json!({
+                "id": id,
+                "title": "Contract",
+                "backend": "server.ts",
+                "widget": {
+                    "path": widget_path,
+                    "ttlSeconds": 60,
+                    "fields": [{ "label": "CPU", "key": "cpu", "suffix": "%" }]
+                },
+                "actions": [
+                    { "id": "refresh", "method": action_method, "path": "/api/refresh" },
+                    { "id": "summary", "method": "GET", "path": "/api/summary" }
+                ]
+            })
+        };
+        let write = |value: serde_json::Value| {
+            std::fs::write(dir.join("app.json"), value.to_string()).unwrap();
+        };
+
+        // Every declared route exists with its method and the widget answers JSON.
+        write(manifest("/api/widget", "POST"));
+        let report = check(id);
+        assert!(report.ok, "{report:?}");
+        assert_eq!(report.declared_routes.len(), 3, "{report:?}");
+        assert!(report.declared_routes.iter().all(|route| route.ok));
+        let widget = report
+            .declared_routes
+            .iter()
+            .find(|route| route.kind == "widget")
+            .unwrap();
+        assert_eq!(widget.method, "GET");
+        assert_eq!(widget.path, "/api/widget");
+        assert!(report.error.is_none());
+
+        // A declared action whose method is not advertised fails the check.
+        write(manifest("/api/widget", "GET"));
+        let report = check(id);
+        assert!(!report.ok, "{report:?}");
+        let refresh = report
+            .declared_routes
+            .iter()
+            .find(|route| route.kind == "action" && route.id == "refresh")
+            .unwrap();
+        assert!(!refresh.ok);
+        let error = report.error.unwrap_or_default();
+        assert!(error.contains("action \"refresh\""), "{error}");
+        assert!(error.contains("GET /api/refresh"), "{error}");
+
+        // An advertised widget route that does not return JSON fails the check.
+        write(manifest("/api/text", "POST"));
+        let report = check(id);
+        assert!(!report.ok, "{report:?}");
+        let widget = report
+            .declared_routes
+            .iter()
+            .find(|route| route.kind == "widget")
+            .unwrap();
+        assert!(!widget.ok);
+        assert!(widget.error.as_deref().unwrap_or_default().contains("JSON"));
+
+        // A widget path the backend does not advertise never passes.
+        write(manifest("/api/missing", "POST"));
+        let report = check(id);
+        assert!(!report.ok, "{report:?}");
+        assert!(report.error.unwrap_or_default().contains("not advertised"));
+    }
+
+    #[test]
     fn lite_apps_check_as_static_without_starting_the_service() {
         let _home = crate::auth_store::test_support::HomeGuard::new("apps-lite-check");
         let root = manifest::root();
@@ -967,5 +1216,36 @@ mod tests {
         assert!(!report.ok);
         assert!(report.draft);
         assert!(report.error.unwrap_or_default().contains("draft"));
+
+        // A lite app without a backend cannot declare widget or actions: the
+        // manifest schema rejects both before a service is ever started.
+        let widget_lite = serde_json::json!({
+            "id": "quick", "title": "Quick",
+            "lite": {"components": [{"type": "metric", "label": "X", "value": 1}]},
+            "widget": {
+                "path": "/api/widget",
+                "fields": [{"label": "X", "key": "x"}]
+            }
+        });
+        std::fs::write(dir.join("app.json"), widget_lite.to_string()).unwrap();
+        let report = check("quick");
+        assert!(!report.ok);
+        assert!(report
+            .error
+            .unwrap_or_default()
+            .contains("widget requires a backend"));
+
+        let actions_lite = serde_json::json!({
+            "id": "quick", "title": "Quick",
+            "lite": {"components": [{"type": "metric", "label": "X", "value": 1}]},
+            "actions": [{"id": "summary", "path": "/api/summary"}]
+        });
+        std::fs::write(dir.join("app.json"), actions_lite.to_string()).unwrap();
+        let report = check("quick");
+        assert!(!report.ok);
+        assert!(report
+            .error
+            .unwrap_or_default()
+            .contains("actions require a backend"));
     }
 }

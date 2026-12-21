@@ -1408,13 +1408,18 @@ Usage:
 
 With no ids it checks every app. For each one: manifest validation, the
 static entry over HTTP, the backend module import, and the route table the
-backend exposes. Entry and backend lines carry the first-response latency in
-milliseconds — treat it as a budget to hold down, not just a number to print.
-An app created by `future app new` starts with "draft": true` in
-app.json and fails the check until that is set to false, which is the step
-that marks the app finished and replaces the desktop's "being made" state.
-Exits non-zero when any check fails, so it works as the acceptance step in an
-agent workflow."#;
+backend exposes. Declared `widget` and `actions` routes are part of the
+contract too: the widget path must be an advertised GET returning 2xx JSON
+(fetched read-only), and each action's method and path must exist in the
+advertised route table (matched without calling it, so check stays
+side-effect free). Each line is shown as `declared` in human output and as
+`declaredRoutes` in --json. Entry and backend lines carry the first-response
+latency in milliseconds — treat it as a budget to hold down, not just a
+number to print. An app created by `future app new` starts with
+`"draft": true` in app.json and fails the check until that is set to false,
+which is the step that marks the app finished and replaces the desktop's
+"being made" state. Exits non-zero when any check fails, so it works as the
+acceptance step in an agent workflow."#;
 
 pub const APP_OPEN_HELP: &str = r#"future app open — URL for an app
 

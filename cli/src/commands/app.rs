@@ -332,6 +332,27 @@ fn check(rest: &[String], out: &Output) -> Result<()> {
             if !report.routes.is_empty() {
                 out.log(&format!("  routes     {}", report.routes.join(", ")));
             }
+            for route in &report.declared_routes {
+                let label = if route.kind == "widget" {
+                    "widget".to_string()
+                } else {
+                    format!("action {}", route.id)
+                };
+                if route.ok {
+                    out.log(&format!(
+                        "  declared   {} {} {} ok",
+                        label, route.method, route.path
+                    ));
+                } else {
+                    out.log(&format!(
+                        "  declared   {} {} {} FAILED: {}",
+                        label,
+                        route.method,
+                        route.path,
+                        route.error.as_deref().unwrap_or("failed")
+                    ));
+                }
+            }
             if report.draft {
                 out.log(
                     "  draft      true — set \"draft\": false in app.json when the app is ready",
