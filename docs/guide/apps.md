@@ -272,6 +272,10 @@ future app rm <id> --yes                 remove the directory + data/ and app ta
 future app serve [--port N]              the runtime in the foreground
 future app doctor [--json]               interpreter, runtime files, service, log path
 future app logs [--lines N] [--follow]   the service log
+future app history <id> [--lines N] [--json]
+                                           commits touching the app's subdirectory (default 20)
+future app rollback <id> <commit> [--yes]
+                                           restore the app to an earlier commit as a new commit
 future app skill [--print]               install the future-app agent skill
 ```
 
@@ -407,6 +411,18 @@ been picked, or the saved choice is now unavailable or hidden, does the agent
 fall back to the platform-declared default and then the first available model.
 Changes an agent makes to an app are therefore reviewable commits in the
 shared repository (`git diff -- <id>/`, `git log -- <id>/`).
+
+`future app history <id>` lists the commits touching one app's subdirectory
+(short SHA, author date, author and subject; `--lines N` limits, default 20;
+`--json` prints an array of `{sha, shortSha, time, author, subject, body}`).
+`future app rollback <id> <commit>` restores the tracked files under that
+app's subdirectory to the commit and records the result as one new forward
+commit (`app(<id>): rollback to <short>`), without rewriting history, running
+a reset, touching other apps' files, or including other apps' staged or
+unstaged changes. It is a dry run unless `--yes` is passed; the app must have
+no uncommitted changes, the target commit must contain the app directory, and
+ignored/untracked `data/` is preserved. Any validation failure leaves the
+working tree untouched.
 
 ## Remote access
 

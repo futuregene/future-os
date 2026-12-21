@@ -12,7 +12,7 @@ use serde_json::json;
 type Result<T> = std::result::Result<T, String>;
 
 const USAGE: &str =
-    "future app <list|new|check|open|api|pin|unpin|rm|serve|doctor|logs|skill> [args]";
+    "future app <list|new|check|open|api|pin|unpin|rm|serve|doctor|logs|history|rollback|skill> [args]";
 
 /// Parse the group and dispatch. Unknown flags are refused here rather than
 /// ignored: a typo must not create or delete a app.
@@ -36,6 +36,8 @@ pub async fn app(command: Option<&str>, rest: &[String], out: &Output) -> Result
         "serve" => serve(rest, out),
         "doctor" => doctor(rest, out),
         "logs" => logs(rest, out),
+        "history" => history(rest, out),
+        "rollback" => rollback(rest, out),
         "skill" => install_skill(rest, out),
         other => Err(format!("unknown app command {other:?}\n\n{USAGE}")),
     }
@@ -358,6 +360,102 @@ fn doctor(rest: &[String], out: &Output) -> Result<()> {
     }
     if report.interpreter.is_none() {
         out.set_exit_code(1);
+    }
+    Ok(())
+}
+
+fn history(rest: &[String], out: &Output) -> Result<()> {
+    if has(rest, "--help") {
+        out.log(help::APP_HISTORY_HELP);
+        return Ok(());
+    }
+    // `--lines` takes a value that must not be mistaken for the app id.
+    let mut id: Option<&str> = None;
+    let mut lines = apps::DEFAULT_HISTORY_LIMIT;
+    let mut index = 0;
+    while index < rest.len() {
+        let arg = rest[index].as_str();
+        if arg == "--lines" {
+            let raw = rest
+                .get(index + 1)
+                .ok_or_else(|| "--lines needs a number".to_string())?;
+            lines = raw
+                .parse::<usize>()
+                .ok()
+                .filter(|value| *value > 0)
+                .ok_or_else(|| "--lines must be a positive number".to_string())?;
+            index += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        if id.is_none() {
+            id = Some(arg);
+        }
+        index += 1;
+    }
+    let id = id.ok_or_else(|| format!("missing app id\n\n{}", help::APP_HISTORY_HELP))?;
+    let commits = apps::history(id, lines)?;
+    if has(rest, "--json") {
+        out.log(&serde_json::to_string_pretty(&commits).map_err(|error| error.to_string())?);
+        return Ok(());
+    }
+    if commits.is_empty() {
+        out.log(&format!("No history yet for {id}."));
+        return Ok(());
+    }
+    for commit in &commits {
+        out.log(&format!(
+            "{}  {}  {}  {}",
+            commit.short_sha, commit.time, commit.author, commit.subject
+        ));
+        for line in commit.body.lines() {
+            out.log(&format!("    {line}"));
+        }
+    }
+    Ok(())
+}
+
+fn rollback(rest: &[String], out: &Output) -> Result<()> {
+    if has(rest, "--help") {
+        out.log(help::APP_ROLLBACK_HELP);
+        return Ok(());
+    }
+    let words = positional(rest);
+    let id = words
+        .first()
+        .copied()
+        .ok_or_else(|| format!("missing app id\n\n{}", help::APP_ROLLBACK_HELP))?;
+    let commit = words
+        .get(1)
+        .copied()
+        .ok_or_else(|| format!("missing commit\n\n{}", help::APP_ROLLBACK_HELP))?;
+    let apply = has(rest, "--yes");
+    let report = apps::rollback(id, commit, apply)?;
+    let target = format!("{} ({})", report.target_short, report.target_subject);
+    if report.files.is_empty() {
+        out.log(&format!(
+            "{id} already matches {target}; nothing to roll back."
+        ));
+        return Ok(());
+    }
+    if !apply {
+        out.log(&format!("Dry run: roll back {id} to {target}"));
+        for change in &report.files {
+            out.log(&format!("  {:<9} {}", change.status, change.path));
+        }
+        out.log("No files changed. Re-run with --yes to apply.");
+        return Ok(());
+    }
+    out.log(&format!("Rolled back {id} to {target}"));
+    for change in &report.files {
+        out.log(&format!("  {:<9} {}", change.status, change.path));
+    }
+    if let Some(commit) = &report.commit {
+        let short = &commit[..commit.len().min(7)];
+        out.log(&format!("Recorded as commit {short}."));
     }
     Ok(())
 }

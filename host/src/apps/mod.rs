@@ -23,6 +23,7 @@ use serde::Serialize;
 use crate::store;
 use serde_json::Value;
 
+pub use git::{AppCommit, RollbackChange, RollbackReport, DEFAULT_HISTORY_LIMIT};
 pub use manifest::{valid_id, AppManifest, AppStatus, AppSummary};
 pub use remove::{remove, RemoveReport};
 
@@ -124,6 +125,19 @@ pub fn move_app(id: &str, pinned: bool, index: usize) -> Result<(), String> {
         return Err(format!("invalid app id {id:?}"));
     }
     state::move_app(&manifest::root(), id, pinned, index).map_err(|error| error.to_string())
+}
+
+/// Commit history touching one app's subdirectory in the shared workspace
+/// repository, newest first, capped at `limit`.
+pub fn history(id: &str, limit: usize) -> Result<Vec<AppCommit>, String> {
+    git::history(&manifest::root(), id, limit)
+}
+
+/// Restore one app's tracked files to an earlier commit in the shared
+/// workspace repository. `apply = false` is a dry run; `apply = true` records
+/// one new forward commit containing only that app's paths.
+pub fn rollback(id: &str, commit: &str, apply: bool) -> Result<RollbackReport, String> {
+    git::rollback(&manifest::root(), id, commit, apply)
 }
 
 /// Edit a app's display name and description in `app.json`, keeping the
