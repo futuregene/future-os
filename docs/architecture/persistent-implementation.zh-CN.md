@@ -7,7 +7,7 @@
 | 层 | 文件 | 内容 |
 |---|---|---|
 | 纯策略 crate | `orchestration/persistent/` | 状态机、热开关、代次失效、目标/进度、时间/轮次/Credits/停滞预算、有界上下文；零 I/O |
-| Agent 适配 | `agent/src/persistent.rs` | SQLite 单会话任务、启动恢复暂停、幂等 start、人工/自动 prompt 绑定、两阶段完成、收尾决策、定时器代次、工具与事件 |
+| Agent 适配 | `agent/src/persistent.rs` | SQLite 单会话任务、启动恢复暂停、幂等 start、人工/自动 prompt 绑定、两阶段完成、收尾决策、定时器代次、工具与事件、工作区证据文件内容指纹 |
 | Agent 工具 | `persistent_update` / `persistent_finish` / `persistent_wait` / `persistent_pause` | 记录证据、显式完成、用户验收命令、无模型轮询等待、交还用户；仅在当前运行属于启用中的持久任务时暴露 |
 | 运行时 | `agent/src/agent/{mod,run_loop}.rs`, `rpc/session.rs`, `rpc/session_prompt.rs`, `rpc/commands/run_control.rs` | 每次模型请求重算模式上下文、工具可见性和预算 preflight；`PersistentWake`、续跑入队、运行收尾边界；入队失败暂停并清理票据；Fusion 子轮不注入 |
 | RPC | `persistent_get`, `persistent_control` | 快照与 start/continueExisting/off/pause/resume/stop/setLimits/setVerification；expectedRevision 冲突、流事件 `persistent_changed` |
@@ -26,6 +26,7 @@
 - **暂停与人工消息解耦。** 人工消息只绑定 Active/Waiting 任务并计数轮次，不自动恢复 Paused；普通闲聊、追问或重启后的第一条消息都不会意外重启旧工作。
 - **两阶段完成。** `persistent_finish` 通过验收后只写 `finish_pending` 候选；只有本轮正常 `completed`、任务仍启用且处于 Active/Waiting 时才转 Done。运行失败、用户 off/pause 会清除候选，验收期间任务被改动则拒绝写回候选。
 - **预算与调度原因可追踪。** 新增 `pause_reason`（如 `credit_limit`、`time_limit`、`enqueue_failed`、`error`、`user_off`、`restart`）；Resume 清空。模型请求前会检查截止时间和 Credits 上限，达到上限即暂停且不会被收尾错误覆盖；自动续跑入队失败会清票据并暂停。
+- **无进展改用真实产物指纹。** `persistent_update` 会为 `evidenceRefs` 中位于当前工作区的文件计算 SHA-256 内容摘要（最多 16 个引用、总计 32 MiB；大文件取首尾各 8 MiB 并带长度），并以内容指纹代替“摘要文字 + 引用名”作为进展依据。仅供改措辞或重复引用未变化文件会累计停滞；文件内容实际变化会清零停滞。引用不存在或只是 `verify:` 文本时仍退回文字指纹。
 - **客户端状态实时化。** 本地桌面改为服务端事件驱动；远程桌面、移动端和 TUI 均接入同一服务端权威状态，并受 `persistent_v1` 能力门控。`persistent_changed` 归入会话级事件，不再写入已封存 run 日志而被丢弃。
 - **真实启动暴露的边界已修复。** 空闲会话 `start` 会真正启动第一轮；`on` 的 `--max-rounds` / `--max-minutes` 会落入任务限制；`future persistent verify` 支持带空格和参数的 shell 命令，`on --verify` 同步生效；原生 SQLite 16 字节会话键用于 Persistent 读写、外键和 `run_status`，不再把 UUID 文本当会话主键。
 
@@ -62,8 +63,8 @@
 
 ## 已执行命令
 
-- `cargo test -p future-persistent --offline`：13/13 通过。
-- `cargo test -p future-agent --lib --offline persistent:: -- --test-threads=1`：21/21 通过（含空闲启动、blob 会话键、预算原因、两阶段完成）。
+- `cargo test -p future-persistent --offline`：14/14 通过（含产物指纹优先于文字改写）。
+- `cargo test -p future-agent --lib --offline persistent:: -- --test-threads=1`：22/22 通过（含空闲启动、blob 会话键、预算原因、两阶段完成、证据文件内容指纹）。
 - `cargo test -p future-remote-protocol --offline`：通过。
 - `cargo test -p future-host --lib persistent_route`：通过。
 - `cargo test -p future-tui --lib every_palette_entry_has_a_handler`：通过。
@@ -79,4 +80,4 @@
 1. 设计中的 30 个任务 × A/B/C × 3 次、覆盖调试/资料核对/外部等待各 10 个的发布级真实模型对照尚未完成；已完成 3 类任务 × 2 模型 × 3 组的 18 次试点（[原始结果](persistent-pilot-2026-12-21.json)），不能宣称达到 10 个百分点提升或成本门槛。
 2. Windows/macOS/Linux Host 与 Android/iOS/远程桌面的真实控制往返、断线重连和截图尚未执行；目前跨端证据是类型检查、组件测试和协议/路由测试。
 3. 真实模型生命周期中的并发收尾屏障、逐故障点断电注入、完整 Fusion/Goal 集成场景尚未补齐。
-4. 无进展检测目前仍主要比较最新摘要与证据引用，尚未升级为文件/测试结果等确定性产物指纹；Credits 为请求前检查而非严格单请求封顶。
+4. Credits 为每次请求前检查、在途请求结算后才入账，因此单次在途模型请求仍可能小幅超出上限；逐请求预留与并发预留尚未实现。无进展检测已加入工作区文件内容指纹，但尚无完整 Fusion/Goal 集成场景覆盖。

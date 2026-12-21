@@ -743,6 +743,7 @@ fn finish_invoke(
                         Control::UpdateProgress {
                             summary: format!("Verification failed: {detail}"),
                             evidence_refs: evidence,
+                            artifact_fingerprint: None,
                         },
                         now_ms(),
                     )
@@ -808,6 +809,97 @@ fn wait_invoke(
     })
 }
 
+fn evidence_fingerprint(workspace: &std::path::Path, refs: &[String]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+
+    const SPAN: u64 = 8 * 1024 * 1024;
+    const MAX_TOTAL: u64 = 32 * 1024 * 1024;
+    const MAX_REFS: usize = 16;
+    let root = std::fs::canonicalize(workspace).ok()?;
+    let mut used = 0u64;
+    let mut files = std::collections::BTreeMap::new();
+    for raw in refs.iter().take(MAX_REFS) {
+        let raw = raw.trim();
+        if raw.is_empty() || raw.starts_with("verify:") || raw.contains("://") {
+            continue;
+        }
+        let candidate = raw.strip_prefix("file:").unwrap_or(raw);
+        let path = std::path::Path::new(candidate);
+        let joined = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        };
+        let Ok(resolved) = std::fs::canonicalize(&joined) else {
+            continue;
+        };
+        if !resolved.starts_with(&root) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&resolved) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        let budget = len.min(2 * SPAN);
+        if used.saturating_add(budget) > MAX_TOTAL {
+            continue;
+        }
+        let Ok(mut file) = std::fs::File::open(&resolved) else {
+            continue;
+        };
+        let mut hasher = Sha256::new();
+        let mut read_span = |file: &mut std::fs::File, remaining: &mut u64| -> bool {
+            let mut buf = [0u8; 64 * 1024];
+            while *remaining > 0 {
+                let want = (*remaining as usize).min(buf.len());
+                match file.read(&mut buf[..want]) {
+                    Ok(0) => return false,
+                    Ok(n) => {
+                        hasher.update(&buf[..n]);
+                        *remaining -= n as u64;
+                    }
+                    Err(_) => return false,
+                }
+            }
+            true
+        };
+        let (ok, mode) = if len > 2 * SPAN {
+            let mut head = SPAN;
+            let head_ok = read_span(&mut file, &mut head);
+            let tail_ok = file.seek(SeekFrom::Start(len - SPAN)).is_ok() && {
+                let mut tail = SPAN;
+                read_span(&mut file, &mut tail)
+            };
+            (head_ok && tail_ok, "ends")
+        } else {
+            let mut whole = len;
+            (read_span(&mut file, &mut whole), "full")
+        };
+        if !ok {
+            continue;
+        }
+        used = used.saturating_add(budget);
+        let rel = resolved
+            .strip_prefix(&root)
+            .unwrap_or(&resolved)
+            .to_string_lossy()
+            .replace('\\', "/");
+        files.insert(
+            rel.clone(),
+            format!("{rel}:{len}:{mode}:{:x}", hasher.finalize()),
+        );
+    }
+    if files.is_empty() {
+        None
+    } else {
+        Some(files.into_values().collect::<Vec<_>>().join("|"))
+    }
+}
+
 fn update_invoke(
     args: Value,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
@@ -833,12 +925,14 @@ fn update_invoke(
                     .collect()
             })
             .unwrap_or_default();
+        let artifact_fingerprint = evidence_fingerprint(&scope.workspace, &refs);
         record
             .task
             .apply(
                 Control::UpdateProgress {
                     summary,
                     evidence_refs: refs,
+                    artifact_fingerprint,
                 },
                 now_ms(),
             )
@@ -1040,6 +1134,7 @@ mod tests {
             Control::UpdateProgress {
                 summary: "step 3".into(),
                 evidence_refs: vec!["file:3".into()],
+                artifact_fingerprint: None,
             },
         )
         .unwrap();
@@ -1713,6 +1808,28 @@ mod tests {
         assert_eq!(task.objective, "native key");
         let read = read_record(&manager, &wire).unwrap().unwrap();
         assert_eq!(read.task.id, task.id);
+    }
+
+    #[test]
+    fn evidence_fingerprint_tracks_content_not_wording_or_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "v1").unwrap();
+        let first =
+            evidence_fingerprint(dir.path(), &["a.txt".into(), "file:./a.txt".into()]).unwrap();
+        std::fs::write(dir.path().join("a.txt"), "v1").unwrap();
+        let same = evidence_fingerprint(dir.path(), &["a.txt".into()]).unwrap();
+        assert_eq!(first, same);
+        std::fs::write(dir.path().join("a.txt"), "v2").unwrap();
+        let changed = evidence_fingerprint(dir.path(), &["a.txt".into()]).unwrap();
+        assert_ne!(first, changed);
+        assert_eq!(
+            evidence_fingerprint(dir.path(), &["verify: tests exited 0".into()]),
+            None
+        );
+        assert_eq!(
+            evidence_fingerprint(dir.path(), &["../outside.txt".into()]),
+            None
+        );
     }
 
     #[tokio::test]
