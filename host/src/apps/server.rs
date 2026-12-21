@@ -667,6 +667,12 @@ impl Supervisor {
 
     fn start(&mut self, root: &Path, watch_parent: bool) -> Result<ServerInfo, String> {
         std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+        // `ensure()` already reused a healthy recorded runtime. Reaching here
+        // means this root has no usable service, so any runtime still holding
+        // the old port is an orphan — a detached host whose state record was
+        // lost, or one whose record `ensure()` just discarded as stale. Left
+        // alive it would keep listening forever beside the new one.
+        reclaim_runtime_processes(root);
         let main = runtime::ensure_runtime(root).map_err(|error| error.to_string())?;
         let interpreter = discover()?;
         let token = random_token();
@@ -789,20 +795,21 @@ impl Supervisor {
         if owned_token.is_empty() {
             return;
         }
-        let path = state_path(root);
-        let names_ours = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|value| {
-                value
-                    .get("token")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .is_some_and(|token| token == owned_token);
-        if names_ours {
-            let _ = std::fs::remove_file(path);
+        let Some(recorded) = read_state(root) else {
+            return;
+        };
+        if recorded.token != owned_token {
+            return;
         }
+        // An adopted service that this process did not spawn (usually a
+        // detached `future app open` host) is not our `Child`; killing only
+        // `self.child` would delete its record while leaving it listening.
+        if let Some(pid) = recorded.pid {
+            if runtime_process_pids(root).contains(&pid) {
+                terminate_runtime_pid(pid);
+            }
+        }
+        forget_state(root, &recorded.raw);
     }
 }
 
@@ -833,6 +840,7 @@ impl IsolatedService {
             .arg(root)
             .arg("--token")
             .arg(&token)
+            .arg("--isolated")
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .stdin(Stdio::null())
@@ -957,6 +965,8 @@ fn append_log(path: &Path, file: &mut Option<std::fs::File>, line: &str) {
 struct StateFile {
     port: u16,
     token: String,
+    #[serde(default)]
+    pid: Option<u32>,
 }
 
 /// A readable `server.json` and the bytes it was read from. Keeping the bytes
@@ -966,6 +976,7 @@ struct RecordedState {
     raw: String,
     info: ServerInfo,
     token: String,
+    pid: Option<u32>,
 }
 
 fn read_state(root: &Path) -> Option<RecordedState> {
@@ -981,7 +992,251 @@ fn read_state(root: &Path) -> Option<RecordedState> {
             port: state.port,
         },
         token: state.token,
+        pid: state.pid,
     })
+}
+
+/// Verify that one argv token is the runtime entry `<root>/.runtime/<v>/main.ts`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn argv_names_runtime(args: &[String], root: &Path) -> bool {
+    if args.iter().any(|arg| arg == "--isolated") {
+        return false;
+    }
+    let home = args
+        .windows(2)
+        .any(|pair| pair[0] == "--home" && Path::new(&pair[1]) == root);
+    if !home {
+        return false;
+    }
+    args.iter().any(|arg| runtime_entry_matches(arg, root))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn runtime_entry_matches(arg: &str, root: &Path) -> bool {
+    let path = Path::new(arg);
+    let Ok(relative) = path.strip_prefix(root.join(".runtime")) else {
+        return false;
+    };
+    let mut components = relative.components();
+    let Some(version) = components.next() else {
+        return false;
+    };
+    if !matches!(version, std::path::Component::Normal(_)) {
+        return false;
+    }
+    let Some(main) = components.next() else {
+        return false;
+    };
+    main.as_os_str() == "main.ts" && components.next().is_none()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn command_has_home(command: &str, root: &Path) -> bool {
+    let value = root.to_string_lossy();
+    for pattern in [
+        format!("--home {value}"),
+        format!("--home \"{value}\""),
+        format!("--home '{value}'"),
+    ] {
+        let mut start = 0;
+        while let Some(offset) = command[start..].find(pattern.as_str()) {
+            let index = start + offset;
+            let end = index + pattern.len();
+            if command[end..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace)
+            {
+                return true;
+            }
+            start = end;
+        }
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn command_line_names_runtime(command: &str, root: &Path) -> bool {
+    if command.split_whitespace().any(|arg| arg == "--isolated") {
+        return false;
+    }
+    if !command_has_home(command, root) {
+        return false;
+    }
+    let runtime_dir = root.join(".runtime").to_string_lossy().into_owned();
+    let separator = std::path::MAIN_SEPARATOR;
+    let mut start = 0;
+    while let Some(offset) = command[start..].find(runtime_dir.as_str()) {
+        let index = start + offset;
+        let after = &command[index + runtime_dir.len()..];
+        if let Some(after) = after.strip_prefix(separator) {
+            let mut pieces = after.splitn(2, separator);
+            let version = pieces.next().unwrap_or("");
+            let tail = pieces.next().unwrap_or("");
+            if !version.is_empty() {
+                if tail == "main.ts" {
+                    return true;
+                }
+                if let Some(rest) = tail.strip_prefix("main.ts") {
+                    if rest
+                        .chars()
+                        .next()
+                        .is_none_or(|c| c.is_whitespace() || c == '"' || c == '\'')
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        start = index + runtime_dir.len();
+    }
+    false
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn runtime_process_pids(root: &Path) -> Vec<u32> {
+    let mut pids = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return pids;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid == std::process::id() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let args: Vec<String> = raw
+            .split(|byte| *byte == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect();
+        if argv_names_runtime(&args, root) {
+            pids.push(pid);
+        }
+    }
+    pids.sort_unstable();
+    pids
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn runtime_process_pids(root: &Path) -> Vec<u32> {
+    let Ok(output) = Command::new("ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut pids = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_start();
+        let Some((pid, command)) = line.split_once(|c: char| c.is_whitespace()) else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        if pid == std::process::id() {
+            continue;
+        }
+        if command_line_names_runtime(command, root) {
+            pids.push(pid);
+        }
+    }
+    pids.sort_unstable();
+    pids
+}
+
+#[cfg(windows)]
+fn runtime_process_pids(root: &Path) -> Vec<u32> {
+    let script = "Get-CimInstance Win32_Process | ForEach-Object { [string]$_.ProcessId + \"`t\" + [string]$_.CommandLine }";
+    let Ok(output) = Command::new("powershell")
+        .no_window()
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut pids = Vec::new();
+    for line in text.lines() {
+        let Some((pid, command)) = line.split_once('\t') else {
+            continue;
+        };
+        let Ok(pid) = pid.trim().parse::<u32>() else {
+            continue;
+        };
+        if pid == std::process::id() {
+            continue;
+        }
+        if command_line_names_runtime(command, root) {
+            pids.push(pid);
+        }
+    }
+    pids.sort_unstable();
+    pids
+}
+
+#[cfg(not(any(unix, windows)))]
+fn runtime_process_pids(_root: &Path) -> Vec<u32> {
+    Vec::new()
+}
+
+#[cfg(unix)]
+fn runtime_pid_alive(pid: u32) -> bool {
+    crate::terminal::pty::pid_running(pid as i32)
+}
+
+fn terminate_runtime_pid(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: signalling a pid already identified as this root's runtime.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
+            if !runtime_pid_alive(pid) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if runtime_pid_alive(pid) {
+            // SAFETY: SIGKILL after the graceful window for the same pid.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while std::time::Instant::now() < deadline && runtime_pid_alive(pid) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = future_rpc::instance_lock::terminate_process(pid);
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+    }
+}
+
+fn reclaim_runtime_processes(root: &Path) {
+    for pid in runtime_process_pids(root) {
+        terminate_runtime_pid(pid);
+    }
 }
 
 /// Drop a state file that names a service nobody answers for, but only while it
@@ -2324,5 +2579,305 @@ export const routes = {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(status.success(), "exit status {status}");
+    }
+
+    struct ReclaimRoot {
+        root: PathBuf,
+    }
+
+    impl ReclaimRoot {
+        fn new(name: &str) -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock after the epoch")
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "futureos-app-runtime-{name}-{}-{stamp}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            Self { root }
+        }
+
+        fn path(&self) -> &Path {
+            &self.root
+        }
+    }
+
+    impl Drop for ReclaimRoot {
+        fn drop(&mut self) {
+            for pid in test_runtime_pids(&self.root) {
+                let _ = future_rpc::instance_lock::terminate_process(pid);
+            }
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// Runtime processes whose argv names this apps root, for the regression
+    /// assertion that exactly one survives. Kept independent of production
+    /// helpers so the same test also runs against the old supervisor code.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn test_runtime_pids(root: &Path) -> Vec<u32> {
+        let mut pids = Vec::new();
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return pids;
+        };
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            if pid == std::process::id() {
+                continue;
+            }
+            let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
+                continue;
+            };
+            if raw.is_empty() {
+                continue;
+            }
+            let args: Vec<String> = raw
+                .split(|byte| *byte == 0)
+                .filter(|part| !part.is_empty())
+                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .collect();
+            let home = args
+                .windows(2)
+                .any(|pair| pair[0] == "--home" && Path::new(&pair[1]) == root);
+            let entry = args.iter().any(|arg| {
+                let path = Path::new(arg);
+                path.file_name().and_then(|name| name.to_str()) == Some("main.ts")
+                    && path.starts_with(root.join(".runtime"))
+            });
+            if home && entry {
+                pids.push(pid);
+            }
+        }
+        pids.sort_unstable();
+        pids
+    }
+
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+    fn test_runtime_pids(root: &Path) -> Vec<u32> {
+        let Ok(output) = Command::new("ps")
+            .args(["-axww", "-o", "pid=,command="])
+            .output()
+        else {
+            return Vec::new();
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let root_text = root.to_string_lossy();
+        let home = format!("--home {root_text}");
+        let runtime_dir = root.join(".runtime");
+        let runtime_text = runtime_dir.to_string_lossy();
+        let mut pids = Vec::new();
+        for line in text.lines() {
+            let line = line.trim_start();
+            let Some((pid, command)) = line.split_once(|c: char| c.is_whitespace()) else {
+                continue;
+            };
+            let Ok(pid) = pid.parse::<u32>() else {
+                continue;
+            };
+            if pid == std::process::id() {
+                continue;
+            }
+            if command.contains(home.as_str())
+                && command.contains(runtime_text.as_ref())
+                && command.contains("main.ts")
+            {
+                pids.push(pid);
+            }
+        }
+        pids.sort_unstable();
+        pids
+    }
+
+    #[cfg(windows)]
+    fn test_runtime_pids(root: &Path) -> Vec<u32> {
+        let output = Command::new("powershell")
+            .no_window()
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_Process | ForEach-Object { [string]$_.ProcessId + \"`t\" + [string]$_.CommandLine }",
+            ])
+            .output();
+        let Ok(output) = output else {
+            return Vec::new();
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let root_text = root.to_string_lossy();
+        let home = format!("--home {root_text}");
+        let runtime_dir = root.join(".runtime");
+        let runtime_text = runtime_dir.to_string_lossy();
+        let mut pids = Vec::new();
+        for line in text.lines() {
+            let Some((pid, command)) = line.split_once('\t') else {
+                continue;
+            };
+            let Ok(pid) = pid.trim().parse::<u32>() else {
+                continue;
+            };
+            if pid == std::process::id() {
+                continue;
+            }
+            if command.contains(home.as_str())
+                && command.contains(runtime_text.as_ref())
+                && command.contains("main.ts")
+            {
+                pids.push(pid);
+            }
+        }
+        pids.sort_unstable();
+        pids
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn test_runtime_pids(_root: &Path) -> Vec<u32> {
+        Vec::new()
+    }
+
+    struct DetachedRuntime {
+        pid: u32,
+        port: u16,
+        token: String,
+    }
+
+    fn spawn_detached_runtime(root: &Path) -> DetachedRuntime {
+        std::fs::create_dir_all(root).unwrap();
+        let main = runtime::ensure_runtime(root).unwrap();
+        let interpreter = discover().expect("app runtime interpreter");
+        let token = random_token();
+        let mut command = Command::new(&interpreter.program);
+        command
+            .args(&interpreter.extra_args)
+            .arg(&main)
+            .arg("--port")
+            .arg("0")
+            .arg("--home")
+            .arg(root)
+            .arg("--token")
+            .arg(&token)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .no_window();
+        let mut child = command.spawn().expect("spawn detached runtime");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("ready line");
+        let port = serde_json::from_str::<Value>(line.trim())
+            .ok()
+            .and_then(|value| value.get("port").and_then(Value::as_u64))
+            .expect("ready port") as u16;
+        let pid = child.id();
+        // Reap it when it exits just as init would for a detached CLI host.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        DetachedRuntime { pid, port, token }
+    }
+
+    fn record_runtime_state(root: &Path, runtime: &DetachedRuntime, token: &str) {
+        let state = json!({
+            "pid": runtime.pid,
+            "port": runtime.port,
+            "token": token,
+            "startedAt": now_millis(),
+        });
+        let path = state_path(root);
+        std::fs::create_dir_all(path.parent().expect("state parent")).unwrap();
+        std::fs::write(path, state.to_string()).unwrap();
+    }
+
+    fn empty_supervisor() -> Supervisor {
+        Supervisor {
+            child: None,
+            info: None,
+            token: String::new(),
+            log_path: PathBuf::new(),
+        }
+    }
+
+    #[test]
+    fn healthy_recorded_runtime_is_reused_without_spawning_or_replacing_it() {
+        let root = ReclaimRoot::new("reuse");
+        let old = spawn_detached_runtime(root.path());
+        record_runtime_state(root.path(), &old, &old.token);
+        let mut supervisor = empty_supervisor();
+        let (info, started) = supervisor.ensure(root.path(), true).unwrap();
+        assert!(!started, "a healthy recorded runtime must be reused");
+        assert_eq!(info.port, old.port);
+        assert_eq!(supervisor.token, old.token);
+        assert_eq!(test_runtime_pids(root.path()), vec![old.pid]);
+        assert!(future_rpc::instance_lock::process_alive(old.pid));
+    }
+
+    #[test]
+    fn stopping_an_adopted_detached_runtime_reclaims_it_before_restart() {
+        let root = ReclaimRoot::new("adopted-stop");
+        let old = spawn_detached_runtime(root.path());
+        record_runtime_state(root.path(), &old, &old.token);
+        let mut supervisor = empty_supervisor();
+        let (info, started) = supervisor.ensure(root.path(), true).unwrap();
+        assert!(!started);
+        assert_eq!(info.port, old.port);
+        assert_eq!(supervisor.token, old.token);
+
+        // This is what `restart()` does after the desktop adopted a detached
+        // CLI instance: stop the adopted service, then start a fresh one.
+        supervisor.stop(root.path());
+        assert!(
+            !future_rpc::instance_lock::process_alive(old.pid),
+            "stopping an adopted runtime left pid {} running",
+            old.pid
+        );
+        let info = supervisor.start(root.path(), true).unwrap();
+        assert_ne!(info.port, old.port);
+        let new_pid = supervisor.child.as_ref().expect("owned child").id();
+        assert_eq!(test_runtime_pids(root.path()), vec![new_pid]);
+        supervisor.stop(root.path());
+    }
+
+    #[test]
+    fn starting_without_state_reclaims_orphaned_runtime_for_same_root() {
+        let root = ReclaimRoot::new("lost-state");
+        let old = spawn_detached_runtime(root.path());
+        // Simulate a lost state record: nothing names the old process.
+        let mut supervisor = empty_supervisor();
+        let (_, started) = supervisor.ensure(root.path(), true).unwrap();
+        assert!(started);
+        assert!(
+            !future_rpc::instance_lock::process_alive(old.pid),
+            "starting a new runtime left orphaned pid {} running",
+            old.pid
+        );
+        let new_pid = supervisor.child.as_ref().expect("owned child").id();
+        assert_eq!(test_runtime_pids(root.path()), vec![new_pid]);
+        supervisor.stop(root.path());
+    }
+
+    #[test]
+    fn starting_after_a_stale_record_reclaims_the_recorded_runtime() {
+        let root = ReclaimRoot::new("stale-record");
+        let old = spawn_detached_runtime(root.path());
+        // A readable record whose token no longer answers: ensure() treats it
+        // as stale and must not orphan the process it replaces.
+        record_runtime_state(root.path(), &old, "wrong-token");
+        let mut supervisor = empty_supervisor();
+        let (_, started) = supervisor.ensure(root.path(), true).unwrap();
+        assert!(started, "a stale record should start a fresh runtime");
+        assert!(
+            !future_rpc::instance_lock::process_alive(old.pid),
+            "replacing a stale record left old pid {} running",
+            old.pid
+        );
+        let new_pid = supervisor.child.as_ref().expect("owned child").id();
+        assert_eq!(test_runtime_pids(root.path()), vec![new_pid]);
+        supervisor.stop(root.path());
     }
 }

@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn scan_exposes_callable_actions_and_skips_them_for_invalid_apps() {
         let root =
-            std::env::temp_dir().join(format!("futureos-app-actions-{}", std::process::id()));
+            std::env::temp_dir().join(format!("futureos-app-scan-actions-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let demo = root.join("demo");
         std::fs::create_dir_all(&demo).unwrap();
