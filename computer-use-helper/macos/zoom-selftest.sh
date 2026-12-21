@@ -133,7 +133,139 @@ do {
     cuaAssert(shotPayload["image"] as? String == "AQID", "screenshot payload keeps base64 image string")
     cuaAssert((shotPayload["text"] as? String)?.contains("1280x720") == true, "screenshot payload keeps text")
 
-    print("SELFTEST PASS: zoom base, consecutive zooms, click mapping, window-scoped zoom, response fields, multibyte JSON")
+    // ── Short-burst SCStream latest-frame buffer & idle-stop policy ──
+    let t0 = CMTime(seconds: 100.0, preferredTimescale: 1_000_000)
+    let t1 = CMTime(seconds: 101.0, preferredTimescale: 1_000_000)
+    let frameBuffer = LatestFrameBuffer()
+    let streamImg1 = patternImage(width: 64, height: 48, seed: 5)
+    let streamImg2 = patternImage(width: 64, height: 48, seed: 6)
+    let streamImg3 = patternImage(width: 64, height: 48, seed: 7)
+    let stored1 = frameBuffer.store(image: streamImg1, timestamp: t0, receivedUptime: 50.0)
+    cuaAssert(stored1.sequence == 1, "first stored frame sequence 1, got \(stored1.sequence)")
+    let barrierBeforeStream = FrameFreshnessBarrier(hostTime: CMTime(seconds: 99.0, preferredTimescale: 1_000_000), uptime: 49.0)
+    let barrierAfterFirst = FrameFreshnessBarrier(hostTime: CMTime(seconds: 100.5, preferredTimescale: 1_000_000), uptime: 50.5)
+    cuaAssert(frameBuffer.latest(freshSince: barrierBeforeStream)?.sequence == 1, "frame newer than barrier accepted")
+    cuaAssert(frameBuffer.latest(freshSince: barrierAfterFirst) == nil, "frame older than request barrier rejected (stale)")
+    let stored2 = frameBuffer.store(image: streamImg2, timestamp: t1, receivedUptime: 51.0)
+    cuaAssert(stored2.sequence == 2 && frameBuffer.sequence == 2, "sequence increments per stored frame")
+    cuaAssert(frameBuffer.storedCount == 2 && frameBuffer.droppedCount == 1, "only the latest frame is kept; older frames dropped")
+    cuaAssert(frameBuffer.current()?.image === streamImg2, "latest-frame slot holds newest image")
+    cuaAssert(frameBuffer.latest(freshSince: barrierAfterFirst)?.sequence == 2, "post-barrier frame accepted")
+    let stored3 = frameBuffer.store(image: streamImg3, timestamp: CMTime(seconds: 102.0, preferredTimescale: 1_000_000), receivedUptime: 52.0)
+    cuaAssert(stored3.sequence == 3 && frameBuffer.droppedCount == 2 && frameBuffer.current()?.image === streamImg3, "third frame replaces second without queueing")
+    let exactBarrier = FrameFreshnessBarrier(hostTime: CMTime(seconds: 102.0, preferredTimescale: 1_000_000), uptime: 52.0)
+    cuaAssert(frameBuffer.latest(freshSince: exactBarrier)?.sequence == 3, "frame at exact barrier timestamp accepted")
+    frameBuffer.clear()
+    cuaAssert(frameBuffer.current() == nil && frameBuffer.latest(freshSince: barrierBeforeStream) == nil && frameBuffer.clearCount == 1, "clear drops buffered frame")
+    cuaAssert(frameBuffer.sequence == 3, "clear does not reset sequence")
+
+    let invalidTsBuffer = LatestFrameBuffer()
+    invalidTsBuffer.store(image: streamImg1, timestamp: .invalid, receivedUptime: 60.0)
+    cuaAssert(invalidTsBuffer.latest(freshSince: FrameFreshnessBarrier(hostTime: .invalid, uptime: 59.0))?.sequence == 1, "invalid timestamp falls back to received uptime (fresh)")
+    cuaAssert(invalidTsBuffer.latest(freshSince: FrameFreshnessBarrier(hostTime: .invalid, uptime: 61.0)) == nil, "invalid timestamp falls back to received uptime (stale)")
+
+    let hostNow = CMTime(seconds: 500.0, preferredTimescale: 1_000_000)
+    let hostLikePTS = CMTime(seconds: 499.85, preferredTimescale: 1_000_000)
+    cuaAssert(CMTimeCompare(normalizedFrameTimestamp(presentation: hostLikePTS, hostNow: hostNow), hostLikePTS) == 0, "host-domain PTS preserved")
+    let relativePTS = CMTime(value: 1, timescale: 15)
+    cuaAssert(CMTimeCompare(normalizedFrameTimestamp(presentation: relativePTS, hostNow: hostNow), hostNow) == 0, "relative PTS replaced by host time")
+    cuaAssert(CMTimeCompare(normalizedFrameTimestamp(presentation: .invalid, hostNow: hostNow), hostNow) == 0, "invalid PTS replaced by host time")
+    let nowBarrier = FrameFreshnessBarrier.now()
+    cuaAssert(nowBarrier.hostTime.isNumeric && nowBarrier.uptime > 0, "freshness barrier uses host time and uptime")
+
+    var idleTracker = StreamIdleTracker(idleInterval: 1.5)
+    cuaAssert(idleTracker.idleInterval == 1.5, "idle interval configured")
+    let g1 = idleTracker.touch(now: 100.0)
+    cuaAssert(g1 == 1, "first touch generation 1")
+    cuaAssert(!idleTracker.shouldStop(generation: g1, now: 100.5, activeRequests: 0), "stream stays alive before idle interval")
+    cuaAssert(!idleTracker.shouldStop(generation: g1, now: 103.0, activeRequests: 1), "in-flight request blocks idle stop")
+    cuaAssert(idleTracker.shouldStop(generation: g1, now: 101.5, activeRequests: 0), "stream stops after idle interval")
+    cuaAssert(!idleTracker.shouldStop(generation: g1 &+ 1, now: 102.0, activeRequests: 0), "stale timer generation ignored")
+    let g2 = idleTracker.touch(now: 101.0)
+    cuaAssert(g2 == 2, "touch bumps generation")
+    cuaAssert(!idleTracker.shouldStop(generation: g1, now: 104.0, activeRequests: 0), "earlier timer cannot stop reused stream")
+    cuaAssert(idleTracker.shouldStop(generation: g2, now: 102.5, activeRequests: 0), "new timer stops after interval")
+    let g3 = idleTracker.invalidate()
+    cuaAssert(g3 == 3 && !idleTracker.shouldStop(generation: g2, now: 105.0, activeRequests: 0), "invalidate cancels pending timer")
+    if #available(macOS 14.0, *) {
+        cuaAssert(FullScreenStreamCapture.defaultIdleInterval == 1.5 && FullScreenStreamCapture.defaultIdleInterval >= 1.0 && FullScreenStreamCapture.defaultIdleInterval <= 2.0, "idle stop bounded 1–2 s")
+    }
+
+    func testPixelBuffer(width: Int, height: Int, b: UInt8, g: UInt8, r: UInt8) -> CVPixelBuffer? {
+        var pb: CVPixelBuffer?
+        let attrs = [
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+        ] as CFDictionary
+        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attrs, &pb) == kCVReturnSuccess,
+              let buffer = pb else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<height {
+            for x in 0..<width {
+                let p = ptr + y * stride + x * 4
+                p[0] = b
+                p[1] = g
+                p[2] = r
+                p[3] = 255
+            }
+        }
+        return buffer
+    }
+    func sampleRGB(_ image: CGImage, x: Int, y: Int) -> (Int, Int, Int)? {
+        guard let crop = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else { return nil }
+        var data = [UInt8](repeating: 0, count: 4)
+        let drawn = data.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(
+                data: raw.baseAddress,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            ctx.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        guard drawn else { return nil }
+        return (Int(data[0]), Int(data[1]), Int(data[2]))
+    }
+    if let pb = testPixelBuffer(width: 32, height: 24, b: 0x20, g: 0x40, r: 0x60),
+       let converted = cgImageFromPixelBuffer(pb) {
+        cuaAssert(converted.width == 32 && converted.height == 24, "pixel buffer conversion dimensions got \(converted.width)x\(converted.height)")
+        if let rgb = sampleRGB(converted, x: 5, y: 5) {
+            cuaAssert(abs(rgb.0 - 0x60) <= 2 && abs(rgb.1 - 0x40) <= 2 && abs(rgb.2 - 0x20) <= 2, "BGRA pixel buffer converted to RGB, got \(rgb)")
+        } else {
+            cuaAssert(false, "could not sample converted pixel buffer image")
+        }
+    } else {
+        cuaAssert(false, "could not create/convert test CVPixelBuffer")
+    }
+
+    let streamReply = screenshotPayload(
+        image: Data([9, 8, 7]),
+        width: 64,
+        height: 48,
+        frame: base,
+        zoom: false,
+        captureMode: "stream",
+        streamInfo: [
+            "streamSequence": 7,
+            "streamFrameAgeMs": 12,
+            "streamIdleStopMs": 1500,
+        ]
+    )
+    cuaAssert(streamReply["captureMode"] as? String == "stream", "screenshot payload reports captureMode stream")
+    cuaAssert(streamReply["streamSequence"] as? Int == 7 && streamReply["streamFrameAgeMs"] as? Int == 12 && streamReply["streamIdleStopMs"] as? Int == 1500, "screenshot payload keeps stream metadata fields")
+    cuaAssert(shotPayload["captureMode"] == nil, "default screenshot payload omits captureMode")
+    let fallbackReply = screenshotPayload(image: Data([1]), width: 64, height: 48, frame: base, zoom: false, captureMode: "screenshot_manager", streamInfo: ["streamFallback": true])
+    cuaAssert(fallbackReply["captureMode"] as? String == "screenshot_manager" && fallbackReply["streamFallback"] as? Bool == true, "fallback payload reports captureMode and streamFallback")
+
+    print("SELFTEST PASS: zoom base, consecutive zooms, click mapping, window-scoped zoom, response fields, multibyte JSON, stream latest-frame buffer, freshness barrier, idle stop, pixel-buffer conversion")
 } catch {
     FileHandle.standardError.write(Data("SELFTEST ERROR: \(error)\n".utf8))
     exit(1)
