@@ -5,6 +5,7 @@
 //! its contract are documented in `runtime/main.ts` and `docs/guide/apps.md`.
 
 pub mod actions;
+pub mod bench;
 pub mod conversation;
 pub mod defaults;
 pub mod git;

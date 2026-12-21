@@ -664,3 +664,163 @@ fn app_action_calls_routes_and_propagates_failures() {
     assert!(error.contains("slow"), "{error}");
     assert!(error.contains("timed out"), "{error}");
 }
+
+#[test]
+fn bench_help_errors_and_unknown_app() {
+    let home = Home::new("bench-help");
+    let (code, stdout, _) = future(home.path(), &["app", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("bench <id>"), "{stdout}");
+
+    let (code, stdout, _) = future(home.path(), &["app", "bench", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("future app bench"), "{stdout}");
+    assert!(stdout.contains("--iterations"), "{stdout}");
+    assert!(stdout.contains("--json"), "{stdout}");
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "bench"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        format!("{stdout}{stderr}").contains("missing app id"),
+        "{stdout}{stderr}"
+    );
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "bench", "ghost"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        format!("{stdout}{stderr}").contains("does not exist"),
+        "{stdout}{stderr}"
+    );
+
+    let (code, stdout, stderr) =
+        future(home.path(), &["app", "bench", "ghost", "--iterations", "0"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        format!("{stdout}{stderr}").contains("--iterations"),
+        "{stdout}{stderr}"
+    );
+
+    let (code, stdout, stderr) =
+        future(home.path(), &["app", "bench", "ghost", "--timeout", "nope"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        format!("{stdout}{stderr}").contains("--timeout"),
+        "{stdout}{stderr}"
+    );
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "bench", "ghost", "--timeout"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        format!("{stdout}{stderr}").contains("--timeout"),
+        "{stdout}{stderr}"
+    );
+}
+
+#[test]
+fn bench_reports_measurements_and_leaves_the_running_service_alone() {
+    let home = Home::new("bench");
+    let (_, doctor, _) = future(home.path(), &["app", "doctor", "--json"]);
+    if doctor.contains("\"interpreter\": null") {
+        eprintln!("skipping: no Node.js 22.6+ or Bun found, so no app host can start");
+        return;
+    }
+
+    let (code, _, stderr) = future(home.path(), &["app", "new", "demo", "--title", "Demo"]);
+    assert_eq!(code, Some(0), "app new demo failed: {stderr}");
+
+    // Start the shared service the desktop would use, and keep it running for
+    // the whole measurement.
+    let (code, url, stderr) = future(home.path(), &["app", "open", "demo"]);
+    assert_eq!(code, Some(0), "app open failed: {stderr}");
+    let pid = state_pid(&home.state()).unwrap_or_else(|| {
+        panic!(
+            "no service pid recorded in {} after `app open`",
+            home.state().display()
+        )
+    });
+    let service = Service {
+        pid,
+        state: home.state(),
+    };
+    let raw_before = std::fs::read_to_string(home.state()).expect("read service state");
+
+    let (code, stdout, stderr) = future(
+        home.path(),
+        &["app", "bench", "demo", "--iterations", "2", "--json"],
+    );
+    assert_eq!(code, Some(0), "bench --json failed:\n{stdout}{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("bench json");
+    assert_eq!(report["id"], "demo");
+    assert_eq!(report["iterations"], 2);
+    assert_eq!(report["timeoutMs"], 10000);
+    assert_eq!(report["isolated"], true);
+    assert_eq!(report["ok"], true, "{stdout}");
+    assert!(
+        report["list"]["apps"].as_u64().unwrap_or(0) >= 1,
+        "{stdout}"
+    );
+    assert!(report["list"]["coldMs"].as_f64().is_some(), "{stdout}");
+    assert!(report["list"]["hotMedianMs"].as_f64().is_some(), "{stdout}");
+    assert_eq!(
+        report["list"]["samplesMs"].as_array().map(Vec::len),
+        Some(2),
+        "{stdout}"
+    );
+    assert!(report["open"]["coldMs"].as_f64().is_some(), "{stdout}");
+    assert_eq!(
+        report["open"]["samplesMs"].as_array().map(Vec::len),
+        Some(2),
+        "{stdout}"
+    );
+    assert_eq!(
+        report["api"]["health"]["samplesMs"]
+            .as_array()
+            .map(Vec::len),
+        Some(2),
+        "{stdout}"
+    );
+    let routes = report["api"]["routes"].as_array().expect("routes array");
+    assert!(routes.iter().all(|route| route["ok"] == true), "{stdout}");
+    let state_route = routes
+        .iter()
+        .find(|route| route["route"] == "GET /state")
+        .unwrap_or_else(|| panic!("GET /state route missing: {stdout}"));
+    assert_eq!(state_route["path"], "/state");
+    assert_eq!(state_route["status"], 200);
+    assert_eq!(
+        state_route["samplesMs"].as_array().map(Vec::len),
+        Some(2),
+        "{stdout}"
+    );
+    let skipped = report["api"]["skippedRoutes"]
+        .as_array()
+        .expect("skippedRoutes");
+    assert!(
+        skipped.iter().any(|route| route == "POST /increment"),
+        "{stdout}"
+    );
+
+    // The shared service is untouched: same pid, same state file, still
+    // answering on its own port.
+    assert_eq!(
+        std::fs::read_to_string(home.state()).expect("read state after bench"),
+        raw_before,
+        "bench rewrote the shared service state file"
+    );
+    assert_eq!(state_pid(&home.state()), Some(pid));
+    assert!(
+        AppUrl::parse(url.trim()).reachable(),
+        "the shared service stopped answering after bench"
+    );
+
+    // Human summary is readable and names every measured section.
+    let (code, stdout, stderr) =
+        future(home.path(), &["app", "bench", "demo", "--iterations", "1"]);
+    assert_eq!(code, Some(0), "bench failed:\n{stdout}{stderr}");
+    assert!(stdout.contains("list"), "{stdout}");
+    assert!(stdout.contains("open"), "{stdout}");
+    assert!(stdout.contains("GET /state"), "{stdout}");
+    assert!(stdout.contains("Benchmark: ok"), "{stdout}");
+
+    service.close();
+}

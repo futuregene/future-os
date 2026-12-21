@@ -433,6 +433,10 @@ impl LoopbackResponse {
     pub fn json(&self) -> Result<Value, String> {
         serde_json::from_slice(&self.body).map_err(|error| format!("not JSON: {error}"))
     }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
 }
 
 /// Parse `http://127.0.0.1:PORT/path?query` into (port, path-and-query).
@@ -476,6 +480,12 @@ pub(crate) fn request_with_timeout(
     let io_timeout = Some(timeout);
     let _ = stream.set_read_timeout(io_timeout);
     let _ = stream.set_write_timeout(io_timeout);
+    let timed_out = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+            format!("app host timed out after {} ms", timeout.as_millis())
+        }
+        _ => format!("app host write failed: {error}"),
+    };
     let mut head =
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     for (name, value) in headers {
@@ -485,13 +495,9 @@ pub(crate) fn request_with_timeout(
         head.push_str(&format!("Content-Length: {}\r\n", bytes.len()));
     }
     head.push_str("\r\n");
-    stream
-        .write_all(head.as_bytes())
-        .map_err(|error| format!("app host write failed: {error}"))?;
+    stream.write_all(head.as_bytes()).map_err(timed_out)?;
     if let Some(bytes) = body {
-        stream
-            .write_all(bytes)
-            .map_err(|error| format!("app host write failed: {error}"))?;
+        stream.write_all(bytes).map_err(timed_out)?;
     }
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).map_err(|error| {
@@ -797,6 +803,136 @@ impl Supervisor {
         if names_ours {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+/// A private app-host process on its own ephemeral port, for `future app
+/// bench`. It writes no `.state/server.json` and never reuses the shared
+/// supervisor, so measuring cold/hot paths cannot disturb a running desktop
+/// service or the sessions of its open apps.
+pub(crate) struct IsolatedService {
+    child: Child,
+    info: ServerInfo,
+    token: String,
+    runtime: RuntimeInfo,
+}
+
+impl IsolatedService {
+    pub(crate) fn start(root: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+        let main = runtime::ensure_runtime(root).map_err(|error| error.to_string())?;
+        let interpreter = discover()?;
+        let token = random_token();
+        let mut command = Command::new(&interpreter.program);
+        command
+            .args(&interpreter.extra_args)
+            .arg(&main)
+            .arg("--port")
+            .arg("0")
+            .arg("--home")
+            .arg(root)
+            .arg("--token")
+            .arg(&token)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .no_window();
+        let mut child = command.spawn().map_err(|error| {
+            format!(
+                "cannot start app host ({}): {error}",
+                interpreter.program.display()
+            )
+        })?;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (ready_tx, ready_rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut first = String::new();
+            if reader.read_line(&mut first).is_ok() {
+                let _ = ready_tx.send(first);
+            }
+            // Keep draining so a chatty host never blocks on a full pipe.
+            for _ in reader.lines() {}
+        });
+        let ready = ready_rx
+            .recv_timeout(Duration::from_secs(20))
+            .map_err(|_| {
+                let _ = child.kill();
+                let _ = child.wait();
+                "app host did not become ready".to_string()
+            })?;
+        let port = serde_json::from_str::<Value>(ready.trim())
+            .ok()
+            .and_then(|value| value.get("port").and_then(Value::as_u64))
+            .map(|port| port as u16)
+            .ok_or_else(|| {
+                let _ = child.kill();
+                let _ = child.wait();
+                format!("app host startup line was not understood: {}", ready.trim())
+            })?;
+        let info = ServerInfo {
+            url: format!("http://127.0.0.1:{port}"),
+            port,
+        };
+        if let Err(error) = health_with(&info.url, &token) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok(Self {
+            child,
+            info,
+            token,
+            runtime: interpreter.info(),
+        })
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.info.url
+    }
+
+    pub(crate) fn runtime(&self) -> &RuntimeInfo {
+        &self.runtime
+    }
+
+    pub(crate) fn request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<LoopbackResponse, String> {
+        request_with_timeout(method, url, headers, body, timeout)
+    }
+
+    pub(crate) fn session(&self, app: &str) -> Result<String, String> {
+        mint_with(&self.info.url, &self.token, app)
+    }
+
+    pub(crate) fn unload(&self, app: &str) -> Result<(), String> {
+        let body = serde_json::to_vec(&json!({ "app": app })).expect("unload body serializes");
+        let response = request_with_timeout(
+            "POST",
+            &format!("{}/__apps/unload", self.info.url),
+            &[
+                ("x-app-host-token", self.token.as_str()),
+                ("content-type", "application/json"),
+            ],
+            Some(&body),
+            Duration::from_secs(5),
+        )?;
+        if !(200..300).contains(&response.status) {
+            return Err(format!("app host unload returned {}", response.status));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for IsolatedService {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -1664,7 +1800,6 @@ export const routes = {
             std::fs::write(dir.join("server.ts"), backend).unwrap();
         }
 
-        fn write_file(&self, id: &str, name: &str, bytes: &[u8]) {
         fn write_file(&self, id: &str, name: &str, bytes: &[u8]) {
             std::fs::write(self.root.join(id).join(name), bytes).unwrap();
         }

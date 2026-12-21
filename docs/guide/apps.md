@@ -231,7 +231,9 @@ requested) — one import shared with the first request — so import-time warm-
 overlaps the browser loading the page. Every API request is logged with its
 latency and cache state (`[app:<id>] GET /overview 346ms (miss)` then `0ms
 (hit)`), visible in `future app logs`; `future app check` prints the entry
-and first-backend latency in ms. The starters show the pattern: `system-monitor`
+and first-backend latency in ms, and `future app bench <id>` records a repeatable
+cold/hot baseline for the list, open and every GET route without touching the
+running service. The starters show the pattern: `system-monitor`
 answers in ~20 ms by reading GPU details from `ioreg` and letting the slow
 `system_profiler` refresh in the background; `token-usage` runs one 30-day
 SQLite scan at import (single-flight, shared with the first `/overview`) and
@@ -300,6 +302,8 @@ future app history <id> [--lines N] [--json]
                                            commits touching the app's subdirectory (default 20)
 future app rollback <id> <commit> [--yes]
                                            restore the app to an earlier commit as a new commit
+future app bench <id> [--iterations N] [--json] [--timeout MS]
+                                           cold/hot list, open and API latency baseline
 future app skill [--print]               install the future-app agent skill
 ```
 
@@ -325,6 +329,22 @@ The call has a 15 s timeout (one route, not a background job); a non-2xx
 response, timeout or network error exits non-zero and reports the action and
 status, with the response body when there is one. JSON responses are
 pretty-printed; `--raw` prints the body verbatim.
+
+`bench <id>` measures the real cost of the paths the desktop pays: the app list
+snapshot (`list`), opening the app — session mint plus entry request (`open`) —
+and the backend's `__health` plus every `GET` route it advertises (`api`). Cold
+values unload the app first, so module import, HTML/route caches and sessions
+are gone; hot values repeat the request `--iterations N` times (default 5, max
+100) and report min/median/max with every sample. Requests run against a private
+app-host process on its own ephemeral port, so a running desktop service, its
+port and open app sessions are not disturbed; each request has a `--timeout MS`
+budget (default 10000). Non-GET routes are listed in `skippedRoutes` instead of
+being called, so measuring never mutates app data. `--json` prints the stable
+report `{id, iterations, timeoutMs, isolated, runtime, list, open, api, ok}`
+with timing fields `coldMs`, `hotMedianMs`, `hotMinMs`, `hotMaxMs` and
+`samplesMs`; a failed or timed-out route carries `ok: false`, `status` and
+`error`. Unknown apps, invalid options, a missing runtime or a failing health
+check exit non-zero; a failing route still prints the report and exits 1.
 
 ## Desktop
 
