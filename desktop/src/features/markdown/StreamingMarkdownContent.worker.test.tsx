@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { StreamingMarkdownContent } from "./MarkdownContent";
 import { parseFutureMarkdown } from "./parseFutureMarkdown";
 import { projectStreamingMarkdown } from "./streamingMarkdownBlocks";
+import { createStreamingMarkdownWorkerResponder } from "./streamingMarkdownWorkerProtocol";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -19,6 +20,7 @@ class ParserWorker {
   onmessage: Worker["onmessage"] = null;
   pending: StreamingMarkdownWorkerRequest | null = null;
   terminated = false;
+  private respond = createStreamingMarkdownWorkerResponder();
   constructor() {
     ParserWorker.current = this;
   }
@@ -29,7 +31,7 @@ class ParserWorker {
 
   finish() {
     const request = this.pending!;
-    const response = structuredClone({ ...request, blocks: projectStreamingMarkdown(request.text, request.live) });
+    const response = structuredClone(this.respond(request));
     this.onmessage?.call(this as unknown as Worker, { data: response } as MessageEvent);
   }
 
