@@ -1,6 +1,8 @@
 // Token usage: one SQLite read per range (the backend caches for 45 s), then
 // paint the KPIs, a stacked daily chart and two leaderboards. No framework.
 
+import { createLifecycle, createPoller } from "./_shared/app-lifecycle.js";
+
 const POLL_MS = 60_000;
 const $ = (id) => document.getElementById(id);
 
@@ -362,21 +364,22 @@ for (const container of [ui.tokensChart, ui.creditsChart]) {
   });
 }
 
-// Kept-alive frames stay mounted while hidden, so check `futureApp.active`
-// as well as `document.hidden`; the runtime fires `futureapp:visibilitychange`
-// whenever the app shows or hides this app.
-function appActive() {
-  return !document.hidden && !(window.futureApp && window.futureApp.active === false);
-}
+// Remember the selected range/day across hide/reload, scoped to this app id.
+createLifecycle({
+  storageKey: "view",
+  saveState: () => ({ range, selectedDay }),
+  restoreState: (state) => {
+    if (state && typeof state.range === "string" && RANGE_LABELS[state.range]) {
+      range = state.range;
+      for (const button of ui.ranges.querySelectorAll("button[data-range]")) {
+        button.setAttribute("aria-selected", String(button.dataset.range === range));
+      }
+    }
+    if (state && typeof state.selectedDay === "string") selectedDay = state.selectedDay;
+  },
+});
 
-load();
-setInterval(() => {
-  if (!appActive()) return;
-  load();
-}, POLL_MS);
-document.addEventListener("visibilitychange", () => {
-  if (appActive()) load();
-});
-window.addEventListener("futureapp:visibilitychange", () => {
-  if (appActive()) load();
-});
+// Pause polling while hidden and refresh once on show (shared helper tracks
+// both document.hidden and futureApp.active).
+const poller = createPoller(() => load(), { intervalMs: POLL_MS });
+poller.start();
