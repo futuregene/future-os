@@ -668,7 +668,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("AGENTS.md")).unwrap();
         std::fs::write(dir.path().join("CLAUDE.md"), "agent notes").unwrap();
         let context = crate::prompt::load_project_context(&dir.path().to_string_lossy(), true);
-        assert_eq!(context.file_names(), ["CLAUDE.md"]);
+        assert_eq!(context.content, "agent notes");
     }
 
     /// A `--profile` destination whose parent cannot become a directory is
@@ -705,7 +705,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(
             crate::prompt::load_project_context(&dir.path().to_string_lossy(), true)
-                .file_names()
+                .content
                 .is_empty()
         );
     }
