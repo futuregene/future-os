@@ -16,6 +16,7 @@ import type { ChoiceAnswer, ChoiceCardQuestion } from "./composer/choiceAnswer";
 import type { ApprovalChipTier } from "./composer/ComposerControls";
 import type { SendQueueAttachmentItem, SendQueueChoiceItem } from "./SendQueuePanel";
 import type { SessionMentionOption } from "./sessionMention";
+import type { VirtualMessageListHandle } from "./useVirtualExchanges";
 import { ArrowDown, History } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -356,6 +357,7 @@ export function AgentThread({
     preserveViewport,
     scrollToLatest,
     showJumpToLatest,
+    newContentCount,
     showLoadOlderHint,
     coolingDown,
     handleScroll: handlePagingScroll,
@@ -381,6 +383,18 @@ export function AgentThread({
   useEffect(() => {
     takeOverQuestionNavRef.current = preserveViewport;
   }, [preserveViewport]);
+  const virtualListRef = useRef<VirtualMessageListHandle | null>(null);
+  const handleVirtualList = useCallback((handle: VirtualMessageListHandle | null) => {
+    virtualListRef.current = handle;
+  }, []);
+  const revealVirtualMessage = useCallback(
+    (messageId: string) => virtualListRef.current?.ensureMessageMounted(messageId) ?? Promise.resolve(null),
+    [],
+  );
+  const revealQuestionMessage = useCallback(
+    (messageId: string) => virtualListRef.current?.ensureMessageMounted(messageId) ?? Promise.resolve(null),
+    [],
+  );
   const {
     hasPrevious: hasPreviousQuestion,
     hasNext: hasNextQuestion,
@@ -390,6 +404,7 @@ export function AgentThread({
     messages: visibleMessages,
     scrollRef,
     onTakeOver: () => takeOverQuestionNavRef.current(),
+    revealMessage: revealQuestionMessage,
   });
 
   // A run is in flight while its assistant bubble is still streaming; the agent
@@ -840,6 +855,9 @@ export function AgentThread({
                 >
                   <ArrowDown className="size-3.5" />
                   {t("thread.jumpToLatest")}
+                  {newContentCount > 0
+                    ? <span data-new-content-count={newContentCount}>{` · ${newContentCount}`}</span>
+                    : null}
                 </button>
               )
             : <div />}
@@ -966,6 +984,8 @@ export function AgentThread({
               onPrepareSearch={prepareSearch}
               onRevealMatch={revealSearchMatch}
               rootRef={searchRootRef}
+              searchMessages={visibleMessages}
+              onEnsureMessageMounted={revealVirtualMessage}
             />
           )
         : null}
@@ -1059,6 +1079,10 @@ export function AgentThread({
                     <MessageList
                       choiceAnswer={choiceSurface}
                       messages={shownMessages}
+                      scrollRef={scrollRef}
+                      onVirtualHandle={handleVirtualList}
+                      activeApprovalRunId={activeApproval?.runId ?? null}
+                      activeApprovalToolCallId={activeApproval?.toolCallId ?? null}
                       // More air between turns where the panel reads: same list, different
                       // rhythm, because the reading layer has no composer competing for
                       // the eye and is read from further away.

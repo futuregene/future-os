@@ -924,3 +924,53 @@ describe("useQuestionNav inside a row taller than the viewport", () => {
     container.remove();
   });
 });
+
+describe("useQuestionNav with a virtualized mounted window", () => {
+  it("reveals an off-screen prompt, waits for its row to mount, then lands on it", async () => {
+    const messages = [
+      user("u1"),
+      assistant("a1"),
+      user("u2"),
+      assistant("a2"),
+      user("u3"),
+      assistant("a3"),
+    ];
+    const world = transcript(messages, {
+      heights: [100, 100, 100, 100, 100, 100],
+      viewportHeight: 300,
+    });
+    // Only the tail exchange is mounted at first, as a virtualized list would.
+    world.rows.slice(0, 4).forEach(row => row.remove());
+    world.container.scrollTop = 300;
+    const onTakeOver = vi.fn();
+    const revealMessage = vi.fn(async (id: string) => {
+      act(() => {
+        for (const row of world.rows.slice(0, 4))
+          world.container.insertBefore(row, world.rows[4]!);
+      });
+      return world.rows.find(row => row.dataset.messageId === id) ?? null;
+    });
+    const hook = renderHook(() => useQuestionNav({
+      messages,
+      onTakeOver,
+      revealMessage,
+      scrollRef: world.scrollRef,
+    }));
+
+    // The prompt above the mounted window is still offered, even though its
+    // row is not in the DOM yet.
+    expect(hook.current.previous).toBe(2);
+    expect(hook.current.hasPrevious).toBe(true);
+
+    act(() => hook.current.goToPrevious());
+    expect(revealMessage).toHaveBeenCalledWith("u2");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // u2 now lands 16px below the container's top edge (content offset 200).
+    expect(world.container.scrollTop).toBe(200 - 16);
+    expect(onTakeOver).toHaveBeenCalled();
+    hook.unmount();
+    world.container.remove();
+  });
+});

@@ -97,6 +97,7 @@ export function useQuestionNav<T extends TranscriptMessage>({
   hasOlderHistory = false,
   loadingOlder = false,
   loadOlder,
+  revealMessage,
 }: {
   messages: T[];
   scrollRef: RefObject<HTMLElement | null>;
@@ -115,9 +116,22 @@ export function useQuestionNav<T extends TranscriptMessage>({
   loadingOlder?: boolean;
   /** Ask for the next page up. Resolves once the page has been fetched. */
   loadOlder?: () => void | Promise<unknown>;
+  /**
+   * Bring an off-screen message into the mounted window (virtualized list)
+   * before the walk lands on it. When absent, the walk only sees mounted rows.
+   */
+  revealMessage?: (messageId: string) => void | Promise<unknown>;
 }): QuestionNavApi {
   const questions = useMemo(() => questionIndices(messages), [messages]);
   const questionsRef = useCommittedRef(questions);
+  const messagesRef = useCommittedRef(messages);
+  const messageIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    messages.forEach((message, index) => map.set(message.id, index));
+    return map;
+  }, [messages]);
+  const messageIndexByIdRef = useCommittedRef(messageIndexById);
+  const revealMessageRef = useCommittedRef(revealMessage);
   const onTakeOverRef = useCommittedRef(onTakeOver);
   const hasOlderRef = useCommittedRef(hasOlderHistory);
   const loadingOlderRef = useCommittedRef(loadingOlder);
@@ -126,6 +140,9 @@ export function useQuestionNav<T extends TranscriptMessage>({
   const pagePendingRef = useRef(false);
   /** The frame loop looking for that page's rows, or null when none is armed. */
   const pageFrameRef = useRef<number | null>(null);
+  /** A virtualized landing waiting for its row to mount. */
+  const revealPendingRef = useRef(false);
+  const revealFrameRef = useRef<number | null>(null);
   /**
    * Whether the view that started a page landing is still on screen.
    *
@@ -175,8 +192,16 @@ export function useQuestionNav<T extends TranscriptMessage>({
       return 0;
     const box = container.getBoundingClientRect();
     let partlyVisible: MessageIndex | null = null;
-    for (let index = 0; index < measured.length; index += 1) {
-      const rect = measured[index]!.getBoundingClientRect();
+    let fallback: MessageIndex | null = null;
+    for (let rowIndex = 0; rowIndex < measured.length; rowIndex += 1) {
+      const row = measured[rowIndex]!;
+      const id = row.dataset.messageId;
+      const index = id ? messageIndexByIdRef.current.get(id) : undefined;
+      if (index === undefined) {
+        fallback ??= rowIndex;
+        continue;
+      }
+      const rect = row.getBoundingClientRect();
       if (rect.bottom <= box.top + 1)
         continue;
       if (rect.top >= box.bottom - 1)
@@ -187,8 +212,8 @@ export function useQuestionNav<T extends TranscriptMessage>({
       if (middle >= box.top && middle <= box.bottom)
         return index;
     }
-    return partlyVisible ?? 0;
-  }, [scrollRef]);
+    return partlyVisible ?? fallback ?? 0;
+  }, [messageIndexByIdRef, scrollRef]);
 
   /**
    * Where landing a rung would put the viewport: the prompt's own top edge
@@ -198,14 +223,17 @@ export function useQuestionNav<T extends TranscriptMessage>({
     const container = scrollRef.current;
     if (!container)
       return null;
-    const row = measured[index];
+    const targetId = messagesRef.current[index]?.id;
+    const row = targetId
+      ? measured.find(element => element.dataset.messageId === targetId) ?? null
+      : measured[index] ?? null;
     if (!row)
       return null;
     const containerTop = container.getBoundingClientRect().top;
     const targetTop = row.getBoundingClientRect().top - containerTop + container.scrollTop;
     const max = Math.max(0, container.scrollHeight - container.clientHeight);
     return Math.min(Math.max(0, targetTop - JUMP_TOP_INSET_PX), max);
-  }, [scrollRef]);
+  }, [messagesRef, scrollRef]);
 
   /**
    * One step of the walk from the row the reader is reading: ↑ the closest
@@ -230,10 +258,14 @@ export function useQuestionNav<T extends TranscriptMessage>({
       const offset = landingOffset(candidate, measured);
       if (offset !== null && Math.abs(offset - here) > LANDING_MOVES_PX)
         return candidate;
+      // A virtualized candidate whose row is not mounted yet is still reachable
+      // through `revealMessage`; the landing mounts it and then lands on it.
+      if (offset === null && revealMessageRef.current)
+        return candidate;
       candidate = from(candidate);
     }
     return null;
-  }, [landingOffset, readerRowIndex, rows, questionsRef, scrollRef]);
+  }, [landingOffset, readerRowIndex, revealMessageRef, rows, questionsRef, scrollRef]);
 
   /** What the two buttons offer right now. */
   const publish = useCallback(() => {
@@ -271,20 +303,55 @@ export function useQuestionNav<T extends TranscriptMessage>({
     const target = step(direction);
     if (target === null)
       return;
-    const offset = landingOffset(target, rows());
-    if (offset === null)
+    const land = () => {
+      const offset = landingOffset(target, rows());
+      if (offset === null)
+        return false;
+      container.scrollTop = offset;
+      // Hand the viewport over *after* the move, within the same tick: the
+      // handover stops the list following the tail (so a streaming reply cannot
+      // pull the reader back), and it also records where the reader now is — a
+      // handover taken before the move records the position the press is leaving,
+      // and the app's own next settle faithfully drags the jump back to it.
+      onTakeOverRef.current();
+      // The buttons' own offer follows the press: a landing that could not move
+      // the viewport produces no scroll event to publish from.
+      publish();
+      return true;
+    };
+    if (land())
       return;
-    container.scrollTop = offset;
-    // Hand the viewport over *after* the move, within the same tick: the
-    // handover stops the list following the tail (so a streaming reply cannot
-    // pull the reader back), and it also records where the reader now is — a
-    // handover taken before the move records the position the press is leaving,
-    // and the app's own next settle faithfully drags the jump back to it.
+    const reveal = revealMessageRef.current;
+    const targetId = messagesRef.current[target]?.id;
+    if (!reveal || !targetId || revealPendingRef.current)
+      return;
+    revealPendingRef.current = true;
     onTakeOverRef.current();
-    // The buttons' own offer follows the press: a landing that could not move
-    // the viewport produces no scroll event to publish from.
-    publish();
-  }, [landingOffset, onTakeOverRef, publish, rows, scrollRef, step]);
+    const settle = (frame: number) => {
+      if (!landingAliveRef.current) {
+        revealPendingRef.current = false;
+        revealFrameRef.current = null;
+        return;
+      }
+      if (land()) {
+        revealPendingRef.current = false;
+        revealFrameRef.current = null;
+        return;
+      }
+      if (frame >= PAGE_LANDING_FRAMES) {
+        revealPendingRef.current = false;
+        revealFrameRef.current = null;
+        return;
+      }
+      revealFrameRef.current = window.requestAnimationFrame(() => settle(frame + 1));
+    };
+    try {
+      Promise.resolve(reveal(targetId)).then(() => settle(0), () => settle(0));
+    }
+    catch {
+      settle(0);
+    }
+  }, [landingOffset, messagesRef, onTakeOverRef, publish, revealMessageRef, rows, scrollRef, step]);
 
   /**
    * ↑ above the loaded window's top: fetch the page there, then land the press.
@@ -398,8 +465,12 @@ export function useQuestionNav<T extends TranscriptMessage>({
       landingAliveRef.current = false;
       if (pageFrameRef.current !== null)
         window.cancelAnimationFrame(pageFrameRef.current);
+      if (revealFrameRef.current !== null)
+        window.cancelAnimationFrame(revealFrameRef.current);
       pageFrameRef.current = null;
+      revealFrameRef.current = null;
       pagePendingRef.current = false;
+      revealPendingRef.current = false;
     },
     [],
   );
