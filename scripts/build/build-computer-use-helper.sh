@@ -28,6 +28,7 @@ xcrun swiftc -O -swift-version 5 \
   -framework ApplicationServices \
   -framework CoreGraphics \
   -framework Carbon \
+  -framework ScreenCaptureKit \
   "$SRC" -o "$APP/Contents/MacOS/FutureOSComputerUse"
 
 IDENTITY="${FUTURE_CODESIGN_IDENTITY:--}"
