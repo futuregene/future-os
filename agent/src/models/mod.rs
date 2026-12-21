@@ -11,8 +11,8 @@ mod future;
 mod reasoning_tests;
 pub use future::set_future_models_sync_callback;
 pub(crate) use future::{
-    cached_model_count, display_base_url_from_auth, future_catalogue_fetched_at,
-    sweep_stale_cache_temps,
+    accepts_inline_audio_video, cached_model_count, display_base_url_from_auth,
+    future_catalogue_fetched_at, sweep_stale_cache_temps,
 };
 use future::{
     derive_thinking_compat, get_future_models_with_cache,
@@ -1269,11 +1269,11 @@ impl Registry {
     }
 
     pub fn request_model_accepts_audio(&self, id: &str) -> bool {
-        self.request_model_accepts_media(id, "audio")
+        self.request_model_input_modalities(id).audio
     }
 
     pub fn request_model_accepts_video(&self, id: &str) -> bool {
-        self.request_model_accepts_media(id, "video")
+        self.request_model_input_modalities(id).video
     }
 
     fn request_model_accepts_media(&self, id: &str, kind: &str) -> bool {
@@ -1282,9 +1282,21 @@ impl Registry {
     }
 
     /// The complete input-modality set for a model resolved at request time.
+    ///
+    /// Image follows the catalogue's `input` list. Audio and video are further
+    /// narrowed to the models [`accepts_inline_audio_video`] names: a model that
+    /// only declares them in its catalogue entry still takes them through the
+    /// path manifest, not as inline media blocks.
     pub fn request_model_input_modalities(&self, id: &str) -> crate::types::InputModalities {
         self.resolve_request_target(id)
-            .map(|(_, model, _)| crate::types::InputModalities::from_inputs(&model.input))
+            .map(|(_, model, _)| {
+                let mut modalities = crate::types::InputModalities::from_inputs(&model.input);
+                if !accepts_inline_audio_video(&model.provider, &model.id) {
+                    modalities.audio = false;
+                    modalities.video = false;
+                }
+                modalities
+            })
             .unwrap_or_default()
     }
 
@@ -3270,5 +3282,47 @@ mod tests {
         // A reference with no provider half has no provider to defend.
         assert_eq!(registry.same_provider_replacement("a-plain"), None);
         assert_eq!(registry.same_provider_replacement("/a-plain"), None);
+    }
+
+    #[test]
+    fn request_media_modalities_limit_audio_video_to_future_astra() {
+        let with_media = |id: &str, provider: &str| {
+            let mut model = make_model(id, provider);
+            model.api = "chat".into();
+            model.input = vec![
+                "text".into(),
+                "image".into(),
+                "audio".into(),
+                "video".into(),
+            ];
+            model.output = vec!["text".into()];
+            model
+        };
+        let registry = Registry::from_models_and_auth(
+            vec![
+                with_media("gemini-2.5-flash", "gemini"),
+                with_media("gemini-2.5-pro", "future"),
+                with_media("gpt-6.3-astra", "future"),
+            ],
+            r#"{"gemini":{"type":"api_key","key":"g"},"future":{"type":"api_key","key":"f"}}"#,
+        );
+
+        let gemini = registry.request_model_input_modalities("gemini/gemini-2.5-flash");
+        assert!(gemini.image, "image input follows the catalogue");
+        assert!(!gemini.audio, "third-party audio stays path-manifest");
+        assert!(!gemini.video, "third-party video stays path-manifest");
+        assert!(registry.request_model_accepts_images("gemini/gemini-2.5-flash"));
+        assert!(!registry.request_model_accepts_audio("gemini/gemini-2.5-flash"));
+        assert!(!registry.request_model_accepts_video("gemini/gemini-2.5-flash"));
+
+        let other_future = registry.request_model_input_modalities("future/gemini-2.5-pro");
+        assert!(other_future.image);
+        assert!(!other_future.audio);
+        assert!(!other_future.video);
+
+        let astra = registry.request_model_input_modalities("future/gpt-6.3-astra");
+        assert!(astra.image && astra.audio && astra.video);
+        assert!(registry.request_model_accepts_audio("future/gpt-6.3-astra"));
+        assert!(registry.request_model_accepts_video("future/gpt-6.3-astra"));
     }
 }

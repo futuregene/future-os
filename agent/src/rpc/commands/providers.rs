@@ -263,13 +263,17 @@ pub(crate) fn list_models_response(
             // a level the request would be rejected for.
             let default_thinking_level =
                 starting_thinking_level(model.default_thinking_level.as_deref(), &thinking_levels);
+            // Mirrors the runtime gate: only models that receive audio/video as
+            // inline blocks advertise support; every other catalogue model keeps
+            // the attachment path manifest.
+            let inline_av = crate::models::accepts_inline_audio_video(&model.provider, &model.id);
             serde_json::json!({
                 "id": id.clone(),
                 "label": label,
                 "provider": model.provider.clone(),
                 "supportsImages": model.input.iter().any(|input| input == "image"),
-                "supportsAudio": model.input.iter().any(|input| input == "audio"),
-                "supportsVideo": model.input.iter().any(|input| input == "video"),
+                "supportsAudio": inline_av && model.input.iter().any(|input| input == "audio"),
+                "supportsVideo": inline_av && model.input.iter().any(|input| input == "video"),
                 "thinkingLevel": default_thinking_level.clone(),
                 "thinkingLevels": thinking_levels,
                 "defaultThinkingLevel": default_thinking_level,
