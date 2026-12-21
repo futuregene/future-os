@@ -41,7 +41,7 @@ function manifest(id) {
 
 test("starter manifests carry bumped versions, safe actions and matching routes", () => {
   const minimumVersions = {
-    "system-monitor": 4,
+    "system-monitor": 5,
     "token-usage": 5,
     minesweeper: 3,
     "daily-toolkit": 2,
@@ -76,6 +76,18 @@ test("starter manifests carry bumped versions, safe actions and matching routes"
   assert.ok(usage.actions.some((action) => action.id === "refresh" && action.method === "POST"));
   const monitor = manifest("system-monitor");
   assert.ok(monitor.actions.some((action) => action.id === "refresh" && action.method === "POST"));
+  const widget = monitor.widget;
+  assert.ok(widget && typeof widget === "object", "system-monitor declares a widget");
+  assert.equal(widget.path, "/api/summary", "system-monitor widget reuses the read-only summary route");
+  assert.ok(Number.isInteger(widget.ttlSeconds) && widget.ttlSeconds >= 5 && widget.ttlSeconds <= 3600);
+  assert.ok(Array.isArray(widget.fields) && widget.fields.length > 0, "widget declares display fields");
+  assert.ok(widget.fields.every((field) => typeof field.label === "string" && field.label && typeof field.key === "string" && field.key));
+  assert.equal(widget.updatedAt, "at", "widget reads the summary timestamp");
+  const monitorServer = appFile("system-monitor", monitor.backend);
+  assert.ok(
+    monitorServer.includes(`"GET ${widget.path.slice("/api".length)}"`),
+    "system-monitor: widget route exists in server.ts",
+  );
 });
 
 test("daily-toolkit and minesweeper adopt shared lifecycle and render-budget contracts", () => {

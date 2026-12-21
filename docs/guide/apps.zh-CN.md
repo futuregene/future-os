@@ -234,7 +234,10 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
   `notes`）与 `minesweeper`（`scores`）。`refresh` 只重新采样或读取、不修改应用
   数据；`token-usage` 的 `refresh` 绕过两层缓存并返回指定 `range`（默认
   `today`）。
-- 内嵌版本号已提升（`system-monitor` 4、`token-usage` 5、`minesweeper` 3、
+- `system-monitor` 还在现有的只读 `GET /api/summary` 路由上声明了卡片
+  `widget`（`cpu`、`memory`、`gpu`、`disk` 与 `at` 时间），列表卡片不打开应用
+  也能显示实时占用。
+- 内嵌版本号已提升（`system-monitor` 5、`token-usage` 5、`minesweeper` 3、
   `daily-toolkit` 2），已有安装会在原位刷新内嵌文件，同时保留 `data/` 与用户新增
   文件。
 
@@ -316,6 +319,50 @@ session 不受影响；每个请求有 `--timeout MS` 预算（默认 10000）�
 `coldMs`、`hotMedianMs`、`hotMinMs`、`hotMaxMs` 与 `samplesMs`；失败或超时的路由带
 `ok: false`、`status` 和 `error`。未知应用、非法参数、缺少运行时或 health 失败会
 非零退出；路由失败仍打印报告并以 1 退出。
+
+## 应用卡片摘要
+
+应用可以在 `app.json` 声明 `widget`，在应用列表的卡片上展示一块只读摘要——不创建
+iframe、不开页面会话、也不进入常驻帧。宿主用应用正常的后端会话请求声明的路由，只
+提取列出的字段并缓存结果：
+
+```json
+{
+  "id": "system-monitor",
+  "title": "系统资源",
+  "backend": "server.ts",
+  "widget": {
+    "path": "/api/summary",
+    "ttlSeconds": 60,
+    "text": "note",
+    "updatedAt": "at",
+    "fields": [
+      { "label": "CPU", "key": "cpu", "suffix": "%" },
+      { "label": "内存", "key": "memory", "suffix": "%" }
+    ]
+  }
+}
+```
+
+- `path` 必须是应用自己的只读 `GET /api/...` 路由（路径规则同应用动作：不能有 `..`、
+  `//`、`#` 或空白），且应用必须有后端。宿主用新签发的单应用会话调用它，鉴权与
+  loopback 边界不变。
+- `ttlSeconds` 默认 60，范围 5–3600；宿主按此缓存该应用的摘要，命中缓存时不会
+  触发后端。修改 `path` 或 `ttlSeconds` 会让旧缓存立即失效。
+- `fields` 最多 6 项指标；每项 `key` 是摘要 JSON 的平铺或点分路径（如 `stats.today`、
+  `items.0.value`），`prefix`/`suffix` 可选且各不超过 12 个字符。`text` 与
+  `updatedAt` 指定可选的文本行和更新时间字段（ISO 8601 或秒/毫秒时间戳）。缺失、
+  null 与对象值会被跳过；只渲染字符串、数字与布尔值，指标值上限 48 个字符，文本
+  上限 160 个字符。
+- 宿主接口在 `future_host::apps::widget`：`summary(id)` 读取单个应用，`summaries(ids)`
+  返回一批 `{ appId, summary?, error? }`（单个应用失败不影响整批）。桌面通过
+  `apps_widget_summaries` 调用，只请求列表快照里 `hasWidget`、状态正常且不是草稿的
+  应用。
+- 桌面卡片用摘要渲染指标、可选文本与更新时间：首次加载显示小骨架；首次读取失败
+  回退为普通卡片加一行简短提示；刷新失败时保留上一次成功的摘要。刷新按 60 秒的
+  慢节奏批量进行（外加窗口聚焦/可见与列表刷新按钮），窗口隐藏、列表不在屏幕上或
+  已打开应用时暂停；列表里没有声明 widget 的应用时不发请求。
+- 远程应用列表保留 `hasWidget` 标志作为扩展点；桌面目前只获取本机应用的摘要。
 
 ## 桌面
 
@@ -536,6 +583,10 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
   （跟随设置开关）、置顶、以及 frame 的 sandbox 属性。
 - 设置：`host/src/apps/setup.rs` 与 `defaults/mod.rs` 覆盖开启时装技能与默认应用、
   不覆盖已有目录、关闭时卸载技能但保留应用。
+- 卡片摘要：`host/src/apps/widget.rs` 覆盖声明字段提取、值截断、时间戳解析、TTL
+  缓存复用与逐项批量错误，`manifest.rs` 覆盖 `widget` 校验。桌面
+  `useAppWidgets.test.tsx`、`AppWidgetCard.test.tsx` 与 `AppsView.test.tsx` 的
+  widget 用例覆盖批量缓存、慢轮询、隐藏窗口暂停、失败回退与不创建 iframe 的渲染。
 - 默认应用：`host/src/apps/defaults/mod.rs` 与
   `host/src/apps/defaults_contract.test.mjs` 覆盖内嵌版本、清单动作与后端路由的
   对应、`daily-toolkit` 与 `minesweeper` 对生命周期与渲染预算的接入，以及用

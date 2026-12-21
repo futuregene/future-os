@@ -5,7 +5,34 @@
   "icon": "gauge",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 4,
+  "version": 5,
+  "widget": {
+    "path": "/api/summary",
+    "ttlSeconds": 60,
+    "updatedAt": "at",
+    "fields": [
+      {
+        "label": "CPU",
+        "key": "cpu",
+        "suffix": "%"
+      },
+      {
+        "label": "内存",
+        "key": "memory",
+        "suffix": "%"
+      },
+      {
+        "label": "GPU",
+        "key": "gpu",
+        "suffix": "%"
+      },
+      {
+        "label": "磁盘",
+        "key": "disk",
+        "suffix": "%"
+      }
+    ]
+  },
   "actions": [
     {
       "id": "refresh",

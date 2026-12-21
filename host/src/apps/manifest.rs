@@ -75,6 +75,63 @@ fn default_action_method() -> String {
     "GET".to_string()
 }
 
+/// Default cache lifetime of one widget summary.
+pub const WIDGET_DEFAULT_TTL_SECONDS: u32 = 60;
+pub const WIDGET_MIN_TTL_SECONDS: u32 = 5;
+pub const WIDGET_MAX_TTL_SECONDS: u32 = 3600;
+pub const WIDGET_MAX_FIELDS: usize = 6;
+
+/// A read-only summary the app's backend serves for its card on the app list.
+/// The host fetches `path` with a normal per-app session and keeps only the
+/// declared fields, so the card needs no iframe and no page session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppWidget {
+    /// App-local GET route returning the summary as JSON (`/api/...`).
+    pub path: String,
+    #[serde(default = "default_widget_ttl")]
+    pub ttl_seconds: u32,
+    /// Optional JSON key (flat or dotted) of a short text line to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Optional JSON key of the summary's update time (ISO 8601 or epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// Values shown as labelled metrics, in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<AppWidgetField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppWidgetField {
+    pub label: String,
+    /// Flat or dotted path into the summary JSON (`cpu`, `stats.today`).
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+}
+
+fn default_widget_ttl() -> u32 {
+    WIDGET_DEFAULT_TTL_SECONDS
+}
+
+/// A widget key is a dotted path of ASCII letters, digits, `_` and `-`.
+pub fn valid_widget_key(key: &str) -> bool {
+    if key.is_empty() || key.len() > 64 {
+        return false;
+    }
+    key.split('.').all(|segment| {
+        !segment.is_empty()
+            && segment.len() <= 32
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppManifest {
@@ -106,6 +163,9 @@ pub struct AppManifest {
     /// synchronous work in its routes cannot stall other apps' requests.
     #[serde(default)]
     pub isolate: bool,
+    /// Optional read-only summary for the app's card on the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget: Option<AppWidget>,
 }
 
 fn default_entry() -> String {
@@ -133,6 +193,8 @@ pub struct AppSummary {
     pub error: Option<String>,
     pub created_at: Option<String>,
     pub draft: bool,
+    /// The manifest declares a `widget` summary card.
+    pub has_widget: bool,
 }
 
 /// The apps root under a FutureOS home, migrating the legacy `panels/`
@@ -233,6 +295,9 @@ fn validate(root: &Path, id: &str, manifest: &AppManifest) -> Result<(), String>
     if !manifest.actions.is_empty() && manifest.backend.is_none() {
         return Err("actions require a backend (add \"backend\" to app.json)".to_string());
     }
+    if let Some(widget) = &manifest.widget {
+        validate_widget(manifest, widget)?;
+    }
     let mut action_ids = std::collections::HashSet::new();
     for action in &manifest.actions {
         if !valid_action_id(&action.id) {
@@ -277,6 +342,71 @@ fn validate(root: &Path, id: &str, manifest: &AppManifest) -> Result<(), String>
     Ok(())
 }
 
+fn validate_widget(manifest: &AppManifest, widget: &AppWidget) -> Result<(), String> {
+    if manifest.backend.is_none() {
+        return Err("widget requires a backend (add \"backend\" to app.json)".to_string());
+    }
+    if !valid_action_path(&widget.path) {
+        return Err(format!(
+            "widget path {:?} must be an app-local path starting with /api/ (no .., //, # or whitespace)",
+            widget.path
+        ));
+    }
+    if !(WIDGET_MIN_TTL_SECONDS..=WIDGET_MAX_TTL_SECONDS).contains(&widget.ttl_seconds) {
+        return Err(format!(
+            "widget ttlSeconds must be {WIDGET_MIN_TTL_SECONDS}–{WIDGET_MAX_TTL_SECONDS}"
+        ));
+    }
+    if widget.fields.len() > WIDGET_MAX_FIELDS {
+        return Err(format!(
+            "widget declares at most {WIDGET_MAX_FIELDS} fields"
+        ));
+    }
+    if widget.fields.is_empty() && widget.text.is_none() {
+        return Err("widget must declare at least one field or a text key".to_string());
+    }
+    let mut keys = std::collections::HashSet::new();
+    for field in &widget.fields {
+        let label = field.label.trim();
+        if label.is_empty() || label.chars().count() > 40 {
+            return Err("widget field label must be 1–40 characters".to_string());
+        }
+        if !valid_widget_key(&field.key) {
+            return Err(format!(
+                "widget field {:?} has invalid key {:?}",
+                field.label, field.key
+            ));
+        }
+        if !keys.insert(field.key.as_str()) {
+            return Err(format!("duplicate widget field key {:?}", field.key));
+        }
+        for (name, value) in [
+            ("prefix", field.prefix.as_ref()),
+            ("suffix", field.suffix.as_ref()),
+        ] {
+            if let Some(text) = value {
+                if text.chars().count() > 12 || text.chars().any(char::is_control) {
+                    return Err(format!(
+                        "widget field {:?} {name} must be at most 12 characters",
+                        field.label
+                    ));
+                }
+            }
+        }
+    }
+    for (name, key) in [
+        ("text", widget.text.as_ref()),
+        ("updatedAt", widget.updated_at.as_ref()),
+    ] {
+        if let Some(key) = key {
+            if !valid_widget_key(key) {
+                return Err(format!("widget {name} key {key:?} is invalid"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Every app directory, invalid manifests included: a broken app must be
 /// visible in the list (and say why), not silently absent.
 pub fn scan(root: &Path) -> Result<Vec<AppSummary>, Error> {
@@ -316,6 +446,7 @@ pub fn scan(root: &Path) -> Result<Vec<AppSummary>, Error> {
                 error: None,
                 created_at: manifest.created_at,
                 draft: manifest.draft,
+                has_widget: manifest.widget.is_some(),
             }),
             Err(error) => apps.push(AppSummary {
                 id: id.clone(),
@@ -328,6 +459,7 @@ pub fn scan(root: &Path) -> Result<Vec<AppSummary>, Error> {
                 error: Some(error),
                 created_at: None,
                 draft: false,
+                has_widget: false,
             }),
         }
     }
@@ -633,6 +765,117 @@ mod tests {
         let raw: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("app.json")).unwrap()).unwrap();
         assert_eq!(raw["actions"][0]["actionPath"], "/api/refresh");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn widget_declarations_are_validated() {
+        let root = std::env::temp_dir().join(format!("futureos-app-widget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "ok").unwrap();
+        std::fs::write(dir.join("server.ts"), "export const routes = {};").unwrap();
+        let write = |widget: serde_json::Value| {
+            std::fs::write(
+                dir.join("app.json"),
+                serde_json::json!({
+                    "id": "demo",
+                    "title": "Demo",
+                    "backend": "server.ts",
+                    "widget": widget,
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        write(serde_json::json!({
+            "path": "/api/summary",
+            "fields": [
+                {"label": "CPU", "key": "cpu", "suffix": "%"},
+                {"label": "Stats", "key": "stats.today"},
+            ],
+            "text": "note",
+            "updatedAt": "at",
+        }));
+        let manifest = load(&root, "demo").unwrap();
+        let widget = manifest.widget.expect("widget parsed");
+        assert_eq!(widget.ttl_seconds, WIDGET_DEFAULT_TTL_SECONDS);
+        assert_eq!(widget.fields.len(), 2);
+        assert_eq!(widget.fields[0].suffix.as_deref(), Some("%"));
+        assert!(scan(&root).unwrap()[0].has_widget);
+
+        write(serde_json::json!({"path": "/api/summary", "ttlSeconds": 5}));
+        assert!(load(&root, "demo").unwrap_err().contains("field or a text"));
+
+        let cases = [
+            (
+                serde_json::json!({"path": "api/summary", "text": "note"}),
+                "/api/",
+            ),
+            (
+                serde_json::json!({"path": "/api/../x", "text": "note"}),
+                "/api/",
+            ),
+            (
+                serde_json::json!({"path": "/api/summary", "text": "note", "ttlSeconds": 4}),
+                "ttlSeconds",
+            ),
+            (
+                serde_json::json!({"path": "/api/summary", "text": "note", "ttlSeconds": 3601}),
+                "ttlSeconds",
+            ),
+            (
+                serde_json::json!({
+                    "path": "/api/summary",
+                    "fields": (0..7)
+                        .map(|index| serde_json::json!({"label": format!("F{index}"), "key": format!("k{index}")}))
+                        .collect::<Vec<_>>(),
+                }),
+                "at most",
+            ),
+            (
+                serde_json::json!({"path": "/api/summary", "fields": [{"label": "   ", "key": "cpu"}]}),
+                "label",
+            ),
+            (
+                serde_json::json!({"path": "/api/summary", "fields": [{"label": "CPU", "key": "cpu..x"}]}),
+                "invalid key",
+            ),
+            (
+                serde_json::json!({"path": "/api/summary", "fields": [
+                    {"label": "CPU", "key": "cpu"},
+                    {"label": "CPU2", "key": "cpu"},
+                ]}),
+                "duplicate widget field",
+            ),
+            (
+                serde_json::json!({"path": "/api/summary", "text": "note", "updatedAt": "bad key"}),
+                "updatedAt",
+            ),
+            (
+                serde_json::json!({"path": "/api/summary", "fields": [{"label": "CPU", "key": "cpu", "suffix": "1234567890123"}]}),
+                "suffix",
+            ),
+        ];
+        for (widget, expected) in cases {
+            write(widget.clone());
+            let error = load(&root, "demo").unwrap_err();
+            assert!(error.contains(expected), "{widget}: {error}");
+        }
+
+        // A widget needs a backend route to call.
+        std::fs::write(
+            dir.join("app.json"),
+            serde_json::json!({
+                "id": "demo", "title": "Demo",
+                "widget": {"path": "/api/summary", "text": "note"},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(load(&root, "demo").unwrap_err().contains("backend"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

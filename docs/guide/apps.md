@@ -305,7 +305,10 @@ The four starter apps ship with the features other apps are expected to copy:
   `daily-toolkit` (`stats`, `notes`) and `minesweeper` (`scores`). `refresh`
   re-samples or re-reads without mutating app data; `token-usage`'s `refresh`
   bypasses both caches and returns the requested `range` (default `today`).
-- Their bundled versions are bumped (`system-monitor` 4, `token-usage` 5,
+- `system-monitor` also declares a card `widget` over its existing read-only
+  `GET /api/summary` route (`cpu`, `memory`, `gpu`, `disk` and the `at`
+  timestamp), so its list card shows live usage without opening the app.
+- Their bundled versions are bumped (`system-monitor` 5, `token-usage` 5,
   `minesweeper` 3, `daily-toolkit` 2), so existing installs refresh the bundled
   files in place while keeping `data/` and user-added files.
 
@@ -393,6 +396,59 @@ with timing fields `coldMs`, `hotMedianMs`, `hotMinMs`, `hotMaxMs` and
 `samplesMs`; a failed or timed-out route carries `ok: false`, `status` and
 `error`. Unknown apps, invalid options, a missing runtime or a failing health
 check exit non-zero; a failing route still prints the report and exits 1.
+
+## Card widgets
+
+An app can declare a `widget` in `app.json` to show a compact read-only
+summary on its card in the app list — no iframe, no page session and no
+kept-alive slot. The host fetches the declared route through the app's normal
+backend session, extracts only the listed fields, and caches the result:
+
+```json
+{
+  "id": "system-monitor",
+  "title": "System resources",
+  "backend": "server.ts",
+  "widget": {
+    "path": "/api/summary",
+    "ttlSeconds": 60,
+    "text": "note",
+    "updatedAt": "at",
+    "fields": [
+      { "label": "CPU", "key": "cpu", "suffix": "%" },
+      { "label": "Memory", "key": "memory", "suffix": "%" }
+    ]
+  }
+}
+```
+
+- `path` must be a read-only app-local `GET /api/...` route (same path rules as
+  actions: no `..`, `//`, `#` or whitespace) and the app must have a backend.
+  The host calls it with a freshly minted per-app session, so the app auth and
+  loopback boundary are unchanged.
+- `ttlSeconds` defaults to 60 and must be between 5 and 3600; the host keeps a
+  per-app summary cache for that long and a cache hit starts no backend work.
+  Changing `path` or `ttlSeconds` invalidates the entry early.
+- `fields` lists up to 6 metrics; each `key` is a flat or dotted path into the
+  summary JSON (`stats.today`, `items.0.value`), with optional `prefix` and
+  `suffix` (at most 12 characters each). `text` and `updatedAt` name optional
+  keys for one text line and the update time (ISO 8601 or epoch seconds/ms).
+  Missing, null and object values are skipped; string, number and boolean
+  values are rendered, with values capped at 48 characters and text at 160.
+- The host surface is `future_host::apps::widget`: `summary(id)` fetches one
+  app, and `summaries(ids)` returns a batch of `{ appId, summary?, error? }`
+  entries (per-app failures never fail the whole batch). The desktop invokes
+  it through `apps_widget_summaries` and requests only healthy, non-draft apps
+  that declare `hasWidget` in the list snapshot.
+- The desktop card renders metrics, the optional text and the update time from
+  that summary. Loading shows a small skeleton, a failed first read falls back
+  to a compact note on the ordinary card, and a failed refresh keeps showing
+  the last good summary. Refreshes are batched on a slow 60-second cadence
+  (plus focus/visibility and the list refresh button), paused while the window
+  is hidden, the view is off screen or an app is open over the list, and no
+  request is made when no listed app declares a widget.
+- Remote app lists keep the same `hasWidget` flag as an extension point; the
+  desktop only fetches local widgets today.
 
 ## Desktop
 
@@ -729,9 +785,15 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   their bundled version is newer while keeping edits at the current version
   and `data/`/extra files during an update, and removing the skill while
   keeping apps on disable.
+- Card widgets: `host/src/apps/widget.rs` covers declared-field extraction,
+  value caps, timestamp parsing, TTL cache reuse and per-entry batch errors;
+  `manifest.rs` covers the `widget` schema checks. Desktop
+  `useAppWidgets.test.tsx`, `AppWidgetCard.test.tsx` and the widget cases in
+  `AppsView.test.tsx` cover batch caching, slow polling, hidden-window pause,
+  failure fallback and no-iframe rendering.
 - Starter apps: `host/src/apps/defaults/mod.rs` and
   `host/src/apps/defaults_contract.test.mjs` cover bundled versions, manifest
-  actions against backend routes, the lifecycle/render-budget adoption of
+  actions against backend routes, the `system-monitor` widget declaration, the lifecycle/render-budget adoption of
   `daily-toolkit` and `minesweeper`, and a live `token-usage` run in its
   isolated worker with a SQLite fixture (health, route cache hit/miss and a
   cache-bypassing `POST /api/refresh`). `workspace_app_query.test.mjs` covers

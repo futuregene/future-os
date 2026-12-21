@@ -62,6 +62,16 @@ pub async fn apps_move(id: String, pinned: bool, index: usize) -> Result<(), App
         .map_err(AppError::from)
 }
 
+/// Read-only widget summaries for a batch of local apps, served from the
+/// host's TTL cache and the apps' normal backend sessions. No iframe or page
+/// session is created.
+#[tauri::command]
+pub async fn apps_widget_summaries(
+    ids: Vec<String>,
+) -> Result<Vec<future_host::apps::widget::AppWidgetEntry>, AppError> {
+    blocking(move || future_host::apps::widget::summaries(&ids)).await
+}
+
 /// Edit a app's display name and description in its `app.json`.
 #[tauri::command]
 pub async fn apps_update_meta(
@@ -175,6 +185,24 @@ mod tests {
             std::fs::create_dir_all(parent).expect("create parent");
         }
         std::fs::write(path, contents).expect("write fixture file");
+    }
+
+    /// The batch widget command returns a per-entry error for an invalid id
+    /// instead of failing the whole list, without starting the app service.
+    #[tokio::test]
+    async fn widget_summary_command_reports_invalid_ids_per_entry() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("cmd-apps-widget");
+        let entries = apps_widget_summaries(vec!["../bad".into()])
+            .await
+            .expect("widget batch");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].app_id, "../bad");
+        assert!(entries[0].summary.is_none());
+        assert!(entries[0]
+            .error
+            .as_deref()
+            .expect("error")
+            .contains("invalid app id"));
     }
 
     /// The desktop's history and rollback commands round-trip through the

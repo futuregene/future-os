@@ -9,6 +9,7 @@ import { ShortcutHost } from "../keyboard/ShortcutHost";
 import { APP_MODIFY_GUIDE_KEY, APPS_LIST_GUIDE_KEY } from "./appsGuideState";
 import { AppsView } from "./AppsView";
 import { clearRemoteAppsCache, fetchRemoteApps } from "./remoteAppsCache";
+import { clearAppWidgetCache } from "./useAppWidgets";
 
 /**
  * The app list and the frame it opens.
@@ -63,6 +64,7 @@ beforeEach(async () => {
   readNativeClipboardImage.mockReset().mockResolvedValue(null);
   window.localStorage.clear();
   clearRemoteAppsCache();
+  clearAppWidgetCache();
   // The first-run tours have their own describe block; every other test starts
   // with them already seen so they do not appear over the UI under test.
   window.localStorage.setItem(APPS_LIST_GUIDE_KEY, "1");
@@ -73,6 +75,8 @@ beforeEach(async () => {
   invokeCommand.mockImplementation(async (command) => {
     if (command === "apps_open")
       return SESSION_URL;
+    if (command === "apps_widget_summaries")
+      return [];
     return undefined;
   });
 });
@@ -1887,6 +1891,93 @@ it("keeps the header and desktop switcher visible on a remote desktop's app list
   expect(remoteSwitcher.value).toBe("desktop_studio");
   expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
   expect(container.querySelectorAll("[data-testid='app-card']").length).toBe(APPS.length);
+});
+
+describe("app widget cards", () => {
+  const widgetApp = {
+    id: "system-monitor",
+    title: "System monitor",
+    description: "Live CPU, GPU and memory",
+    icon: "gauge",
+    hasBackend: true,
+    pinned: true,
+    status: "ok" as const,
+    lastOpened: 200,
+    hasWidget: true,
+  };
+  const plainApp = {
+    id: "trade-os",
+    title: "Trade OS",
+    description: "Quotes, macro and a watchlist",
+    icon: "chart-line",
+    hasBackend: true,
+    pinned: false,
+    status: "ok" as const,
+    lastOpened: 100,
+    hasWidget: false,
+  };
+
+  it("renders a declared widget from the host without an iframe or kept-alive frame", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "apps_open")
+        return SESSION_URL;
+      if (command === "apps_widget_summaries") {
+        return [{
+          appId: "system-monitor",
+          summary: {
+            appId: "system-monitor",
+            metrics: [{ label: "CPU", value: "12%" }],
+            text: "Host ready",
+            updatedAt: 1_700_000_000_000,
+            fetchedAt: 1_700_000_000_000,
+          },
+          error: null,
+        }];
+      }
+      return undefined;
+    });
+    view(snapshot([widgetApp, plainApp]));
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_widget_summaries", { ids: ["system-monitor"] });
+    const widget = card("System monitor").querySelector<HTMLElement>("[data-testid='app-widget']")!;
+    expect(widget.textContent).toContain("CPU");
+    expect(widget.textContent).toContain("12%");
+    expect(widget.textContent).toContain("Host ready");
+    expect(card("Trade OS").querySelector("[data-testid='app-widget']")).toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(0);
+  });
+
+  it("keeps the ordinary card when the summary fails", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "apps_widget_summaries") {
+        return [{ appId: "system-monitor", summary: null, error: "widget route returned 500" }];
+      }
+      return undefined;
+    });
+    view(snapshot([widgetApp]));
+    await flushRemote();
+    const target = card("System monitor");
+    expect(target.textContent).toContain("Live CPU, GPU and memory");
+    expect(openButton("System monitor")).toBeTruthy();
+    const error = target.querySelector<HTMLElement>("[data-testid='app-widget-error']")!;
+    expect(error.textContent).toContain("Summary unavailable");
+    expect(error.getAttribute("title")).toBe("widget route returned 500");
+  });
+
+  it("does not ask for widgets while an app is open over the list", async () => {
+    window.localStorage.setItem("future.apps.openId", "system-monitor");
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "apps_open")
+        return SESSION_URL;
+      if (command === "apps_widget_summaries")
+        return [];
+      return undefined;
+    });
+    view(snapshot([widgetApp]));
+    await flushRemote();
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_widget_summaries")).toHaveLength(0);
+  });
 });
 
 it("always opens on this computer even when a remote desktop was chosen before", () => {

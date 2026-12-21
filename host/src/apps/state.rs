@@ -175,6 +175,7 @@ mod tests {
             error: None,
             created_at: Some(created_at.to_string()),
             draft: false,
+            has_widget: false,
         }
     }
 
