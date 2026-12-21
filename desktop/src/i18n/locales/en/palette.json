@@ -8,6 +8,9 @@
     "conversations": "Conversations",
     "workspaces": "Workspaces"
   },
+  "sources": {
+    "remote": "On {{desktop}}"
+  },
   "footer": {
     "move": "↑↓ move",
     "run": "↩ run",

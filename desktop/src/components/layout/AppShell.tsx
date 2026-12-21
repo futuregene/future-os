@@ -24,6 +24,7 @@ import { useSkillRecommendation } from "../../features/agent/useSkillRecommendat
 import { appThreadContext, ensureAppWorkspace, warmApps } from "../../features/apps/appsClient";
 import { useApps } from "../../features/apps/useApps";
 import { useAppsSetup } from "../../features/apps/useAppsSetup";
+import { useRemoteApps } from "../../features/apps/useRemoteApps";
 import { COMMANDS, isCommandId } from "../../features/keyboard/catalog";
 import { runCommand, useCommand } from "../../features/keyboard/commands";
 import { useShortcutDispatcher } from "../../features/keyboard/useDispatcher";
@@ -366,7 +367,7 @@ function ReadyAppShell({
    * when the palette chooses an app, so `memo(AppsView)` keeps its identity
    * across the shell's streaming re-renders.
    */
-  const [appOpenRequest, setAppOpenRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [appOpenRequest, setAppOpenRequest] = useState<{ desktopId: string; id: string; nonce: number } | null>(null);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
 
@@ -383,6 +384,8 @@ function ReadyAppShell({
   } = useFutureAccount(initialAuth);
   const { appSettings, appSettingsReady, changeSettings } = useAppSettings(futureSessionStatus);
   const { t: tApps } = useTranslation("apps");
+  // The palette's source caption for a remote app row.
+  const { t: tPalette } = useTranslation("palette");
   // The rail's apps entry follows the settings switch, and while apps are
   // off the shell does not poll the directory at all. The poll also pauses
   // while the apps view is not on screen: nothing visible can change.
@@ -457,6 +460,10 @@ function ReadyAppShell({
     sessionsRemaining: remoteSessionsRemaining,
     loadMoreSessions: loadMoreRemoteSessions,
   } = useRemotePeers(true);
+  // Remote apps follow the same gate as local ones and are only listed while
+  // the palette is open. The hook shares its short-lived list cache with the
+  // Apps view, so choosing a remote row does not ask the host a second time.
+  const remoteApps = useRemoteApps(remotePeers, appSettings.appsEnabled, paletteOpen);
   /**
    * Close the open remote conversation's card without answering it (§5.9.4).
    *
@@ -1162,12 +1169,16 @@ function ReadyAppShell({
     },
   );
 
-  /** Open a local app from the command palette, from any section. */
-  const handleOpenAppFromPalette = useCallback((appId: string) => {
+  /** Open an app (local or on a paired desktop) from the command palette. */
+  const handleOpenAppFromPalette = useCallback((appId: string, desktopId = "local") => {
     setSection("apps");
     setCenterMode("thread");
     setNewChatWorkspaceId(null);
-    setAppOpenRequest(current => ({ id: appId, nonce: (current?.nonce ?? 0) + 1 }));
+    setAppOpenRequest(current => ({
+      desktopId,
+      id: appId,
+      nonce: (current?.nonce ?? 0) + 1,
+    }));
   }, []);
 
   function handleSectionChange(nextSection: ActivitySection) {
@@ -2209,15 +2220,37 @@ function ReadyAppShell({
         title: workspace.name,
       }));
     const appTargets: PaletteTarget[] = appSettings.appsEnabled
-      ? (apps.snapshot?.apps ?? []).map(app => ({
-          aliases: app.description ? [app.description] : undefined,
-          icon: app.icon ?? undefined,
-          key: `app:${app.id}`,
-          kind: "app",
-          run: () => handleOpenAppFromPalette(app.id),
-          subtitle: app.description ?? undefined,
-          title: app.title,
-        }))
+      ? [
+          ...(apps.snapshot?.apps ?? []).map((app): PaletteTarget => ({
+            aliases: app.description ? [app.description] : undefined,
+            icon: app.icon ?? undefined,
+            key: `app:${app.id}`,
+            kind: "app",
+            run: () => handleOpenAppFromPalette(app.id),
+            subtitle: app.description ?? undefined,
+            title: app.title,
+          })),
+          ...remotePeers.flatMap((peer): PaletteTarget[] => {
+            // A disconnected host or one without `apps_v1` has nothing the
+            // palette can open; an empty/error list simply contributes no rows.
+            if (!peer.connected || !peer.features.includes("apps_v1"))
+              return [];
+            const snapshot = remoteApps.snapshots[peer.desktopId];
+            if (!snapshot)
+              return [];
+            const desktop = peer.name || peer.desktopId;
+            const source = tPalette("sources.remote", { desktop });
+            return snapshot.apps.map((app): PaletteTarget => ({
+              aliases: [app.description, desktop].filter((value): value is string => Boolean(value)),
+              icon: app.icon ?? undefined,
+              key: `remote-app:${peer.desktopId}:${app.id}`,
+              kind: "app",
+              run: () => handleOpenAppFromPalette(app.id, peer.desktopId),
+              subtitle: [source, app.description].filter(Boolean).join(" · ") || undefined,
+              title: app.title,
+            }));
+          }),
+        ]
       : [];
     return [...local, ...remote, ...workspaceTargets, ...appTargets];
     // The handlers are stable in what they do (they read current state through
@@ -2229,8 +2262,10 @@ function ReadyAppShell({
     appSettings.appsEnabled,
     apps.snapshot,
     handleOpenAppFromPalette,
+    remoteApps.snapshots,
     remoteCatalogs,
     remotePeers,
+    tPalette,
     threads,
     workspaces,
   ]);

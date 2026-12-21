@@ -8,6 +8,9 @@
     "conversations": "对话",
     "workspaces": "工作区"
   },
+  "sources": {
+    "remote": "来自 {{desktop}}"
+  },
   "footer": {
     "move": "↑↓ 移动",
     "run": "↩ 执行",

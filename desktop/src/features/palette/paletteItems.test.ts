@@ -176,6 +176,41 @@ describe("paletteSections", () => {
     expect(sections[0]!.entries[0]!.icon).toBe("gauge");
   });
 
+  it("keeps remote app rows in stable source order and finds them by description", () => {
+    const remoteApps = [
+      {
+        aliases: ["Live CPU, GPU and memory", "Studio iMac"],
+        key: "remote-app:desktop_studio:system-monitor",
+        kind: "app" as const,
+        run: vi.fn(),
+        subtitle: "On Studio iMac · Live CPU, GPU and memory",
+        title: "System monitor",
+      },
+      {
+        aliases: ["Quotes, macro and a watchlist", "Studio iMac"],
+        key: "remote-app:desktop_studio:trade-os",
+        kind: "app" as const,
+        run: vi.fn(),
+        subtitle: "On Studio iMac · Quotes, macro and a watchlist",
+        title: "Trade OS",
+      },
+      {
+        aliases: ["Shared inbox", "Office PC"],
+        key: "remote-app:desktop_office:inbox",
+        kind: "app" as const,
+        run: vi.fn(),
+        subtitle: "On Office PC · Shared inbox",
+        title: "Inbox",
+      },
+    ];
+    expect(query("", [], remoteApps).find(section => section.key === "apps")!.entries.map(entry => entry.label))
+      .toEqual(["System monitor", "Trade OS", "Inbox"]);
+    const hits = query("watchlist", [], remoteApps).find(section => section.key === "apps")!.entries;
+    expect(hits.map(entry => entry.label)).toEqual(["Trade OS"]);
+    expect(hits[0]!.hint).toContain("On Studio iMac");
+    expect(hits[0]!.run).toBe(remoteApps[1]!.run);
+  });
+
   it("flattens to the reading order the arrow keys walk", () => {
     const sections = query("", [command("A"), command("B")], [target("C"), target("D", "workspace")]);
     expect(flattenSections(sections).map(entry => entry.label)).toEqual(["A", "B", "C", "D"]);
