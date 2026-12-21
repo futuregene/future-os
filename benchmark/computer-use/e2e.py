@@ -775,10 +775,18 @@ def self_test() -> None:
                     check=False,
                 )
                 assert done.returncode == 0, done.stdout + done.stderr
+        benchapp_path = Path(__file__).resolve().parent / "benchapp.py"
+        benchapp = subprocess.run(
+            [sys.executable, str(benchapp_path), "--self-test"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert benchapp.returncode == 0, benchapp.stdout + benchapp.stderr
         print(
             "E2E SELFTEST PASS: paired ordering, verification, token/wall metrics, "
             "paired bootstrap, deterministic replay, adapter contract failure, "
-            "real agent adapter + design-matrix suite fixtures"
+            "real agent adapter + design-matrix suite fixtures + BenchApp state server"
         )
 
 

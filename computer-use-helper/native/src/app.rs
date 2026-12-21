@@ -4,6 +4,10 @@ use crate::backend::{
 };
 use crate::protocol::{HelperError, HELPER_VERSION, PROTOCOL_VERSION};
 use base64::Engine;
+use fast_image_resize::images::{Image as FastImage, ImageRef as FastImageRef};
+use fast_image_resize::{
+    FilterType as FastFilterType, PixelType as FastPixelType, ResizeAlg, ResizeOptions, Resizer,
+};
 use image::imageops::{crop_imm, resize, FilterType};
 use image::RgbaImage;
 use jpeg_encoder::{ColorType, Encoder as JpegEncoder};
@@ -2918,14 +2922,38 @@ fn scale_to_max_edge(image: RgbaImage, max_edge: u32, allow_upscale: bool) -> Rg
     let (nw, nh) = scaled_dimensions(w, h, max_edge, allow_upscale);
     if nw == w && nh == h {
         image
-    } else if nw <= w && nh <= h {
-        // Screenshots are downscaled by an integer-ish factor. Area averaging
-        // (thumbnail) is both faster than a Lanczos kernel and avoids aliasing
-        // thin UI strokes; it is the common path for full-screen captures.
-        image::imageops::thumbnail(&image, nw, nh)
     } else {
-        // Zoom can upscale a small crop; use a smooth filter for that path.
-        resize(&image, nw, nh, FilterType::CatmullRom)
+        let downscale = nw <= w && nh <= h;
+        // Full-screen captures are downscaled with a SIMD box filter, which
+        // avoids aliasing thin UI strokes while staying faster than scalar
+        // thumbnailing. Zoom can upscale a small crop; use a smooth SIMD
+        // Catmull-Rom filter there. Keep the image-crate paths as fallbacks
+        // for uncommon layouts the fast resizer rejects.
+        let mut resized = RgbaImage::new(nw, nh);
+        let filter = if downscale {
+            FastFilterType::Box
+        } else {
+            FastFilterType::CatmullRom
+        };
+        // Screen captures are opaque; skipping alpha premultiplication avoids a
+        // second full-frame temporary buffer without changing screenshot pixels.
+        let options = ResizeOptions::new()
+            .resize_alg(ResizeAlg::Convolution(filter))
+            .use_alpha(false);
+        let resized_ok = match (
+            FastImageRef::new(w, h, image.as_raw(), FastPixelType::U8x4),
+            FastImage::from_slice_u8(nw, nh, resized.as_mut(), FastPixelType::U8x4),
+        ) {
+            (Ok(src), Ok(mut dst)) => Resizer::new().resize(&src, &mut dst, &options).is_ok(),
+            _ => false,
+        };
+        if resized_ok {
+            resized
+        } else if downscale {
+            image::imageops::thumbnail(&image, nw, nh)
+        } else {
+            resize(&image, nw, nh, FilterType::CatmullRom)
+        }
     }
 }
 
@@ -3386,6 +3414,20 @@ mod tests {
     use crate::backend::{CapturedFrame, MouseButton, ScreenBounds, StatusInfo};
     use crate::protocol::Permissions;
     use image::RgbaImage;
+
+    #[test]
+    fn scale_to_max_edge_preserves_dimensions_and_solid_color() {
+        let source = RgbaImage::from_pixel(64, 32, image::Rgba([10, 200, 30, 255]));
+        let downscaled = scale_to_max_edge(source.clone(), 16, false);
+        assert_eq!(downscaled.dimensions(), (16, 8));
+        assert!(downscaled
+            .pixels()
+            .all(|pixel| pixel.0 == [10, 200, 30, 255]));
+
+        let upscaled = scale_to_max_edge(source, 128, true);
+        assert_eq!(upscaled.dimensions(), (128, 64));
+        assert!(upscaled.pixels().all(|pixel| pixel.0 == [10, 200, 30, 255]));
+    }
 
     struct FakeBackend {
         width: u32,
