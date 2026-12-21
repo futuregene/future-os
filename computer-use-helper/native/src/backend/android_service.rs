@@ -333,23 +333,22 @@ impl AndroidServiceClient {
                 "receipt",
                 json!({ "requestId": request_id }),
             );
-            match self.send_once(&receipt_call_id, "receipt", &receipt_request, IO_TIMEOUT) {
-                Ok(Value::Object(receipt)) => {
-                    // `receipt` returns the original response envelope as its
-                    // `result`; send_once unwraps the outer envelope, leaving
-                    // that cached envelope. Its `result` is the action result.
-                    if receipt.get("ok").and_then(Value::as_bool) == Some(true) {
-                        return Ok(receipt.get("result").cloned().unwrap_or(Value::Null));
-                    }
-                    if receipt.get("ok").and_then(Value::as_bool) == Some(false) {
-                        let message = receipt
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("service reported the action failed");
-                        return Err(message.to_string());
-                    }
+            if let Ok(Value::Object(receipt)) =
+                self.send_once(&receipt_call_id, "receipt", &receipt_request, IO_TIMEOUT)
+            {
+                // `receipt` returns the original response envelope as its
+                // `result`; send_once unwraps the outer envelope, leaving
+                // that cached envelope. Its `result` is the action result.
+                if receipt.get("ok").and_then(Value::as_bool) == Some(true) {
+                    return Ok(receipt.get("result").cloned().unwrap_or(Value::Null));
                 }
-                _ => {}
+                if receipt.get("ok").and_then(Value::as_bool) == Some(false) {
+                    let message = receipt
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("service reported the action failed");
+                    return Err(message.to_string());
+                }
             }
             return Err(format!(
                 "{ACTION_OUTCOME_UNKNOWN_PREFIX}{}",
