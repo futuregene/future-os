@@ -104,6 +104,9 @@
   "exitFullscreen": "Exit fullscreen",
   "modifyFailed": "Could not start the modification: {{error}}",
   "lite": {
+    "badge": "Lite",
+    "modifyHint": "Describe the change you want; the agent updates this lite app. You can also paste a screenshot.",
+    "modifyPlaceholder": "Describe how to change this lite app, or paste an image…",
     "loading": "Loading app data…",
     "loadingShort": "Loading…",
     "empty": "No data yet",

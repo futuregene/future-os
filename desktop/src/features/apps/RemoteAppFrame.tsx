@@ -42,13 +42,14 @@ export function RemoteAppFrame(props: RemoteAppFrameProps) {
   // components the local desktop uses and read its routes over the host's
   // app session lane, leaving ordinary HTML apps on the iframe/bridge path.
   if (props.app.lite) {
-    const { desktopId, app, active, fullscreen, onFullscreenChange, onBack } = props;
+    const { desktopId, app, active, fullscreen, onFullscreenChange, onBack, historyAdapter } = props;
     return (
       <LiteAppFrame
         active={active}
         app={app}
         fetchSources={(nextApp, theme) => fetchRemoteLiteSources(desktopId, nextApp, theme)}
         fullscreen={fullscreen}
+        historyAdapter={historyAdapter ?? null}
         onBack={onBack}
         onFullscreenChange={onFullscreenChange}
       />

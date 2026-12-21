@@ -1,12 +1,24 @@
 // @vitest-environment jsdom
 import type { Root } from "react-dom/client";
-import type { AppSummary, LiteApp, LiteComponent } from "./appsClient";
+import type { AppHistoryAdapter } from "./AppHistoryDialog";
+import type { AppCommit, AppSummary, LiteApp, LiteComponent, RollbackReport } from "./appsClient";
 import type { LiteSourceResults } from "./liteData";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
 import { LiteAppFrame } from "./LiteAppFrame";
+
+const savePastedImage = vi.hoisted(() => vi.fn());
+const deleteTempAttachment = vi.hoisted(() => vi.fn(async () => {}));
+const readNativeClipboardImage = vi.hoisted(() => vi.fn(async () => null));
+vi.mock("../../integrations/storage/files", () => ({
+  deleteTempAttachment,
+  openExternalUrl: vi.fn(async () => {}),
+  readNativeClipboardImage,
+  savePastedImage,
+}));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => `asset://${path}` }));
 
 const fetchLiteSourcesMock = vi.hoisted(() => vi.fn());
 vi.mock("./liteData", async (importOriginal) => {
@@ -45,6 +57,9 @@ beforeEach(async () => {
   root = createRoot(container);
   fetchLiteSourcesMock.mockReset().mockResolvedValue({});
   themeState.resolved = "light";
+  savePastedImage.mockReset().mockImplementation(async () => ({ name: "pasted.png", path: "/tmp/pasted.png" }));
+  deleteTempAttachment.mockClear();
+  readNativeClipboardImage.mockReset().mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -60,7 +75,15 @@ async function flush() {
   });
 }
 
-function render(appValue: AppSummary, over: Partial<{ active: boolean; fullscreen: boolean; onFullscreenChange: (value: boolean) => void; onBack: () => void }> = {}) {
+function render(appValue: AppSummary, over: Partial<{
+  active: boolean;
+  fullscreen: boolean;
+  onFullscreenChange: (value: boolean) => void;
+  onBack: () => void;
+  onSendModify: (appId: string, prompt: string, attachments?: unknown[]) => void | Promise<void>;
+  historyAdapter: AppHistoryAdapter | null;
+  onAfterRollback: () => void;
+}> = {}) {
   const props = {
     active: true,
     fullscreen: false,
@@ -70,6 +93,55 @@ function render(appValue: AppSummary, over: Partial<{ active: boolean; fullscree
   };
   act(() => root.render(<LiteAppFrame app={appValue} {...props} />));
   return props;
+}
+
+function typeLiteTextarea(value: string) {
+  const textarea = container.querySelector<HTMLTextAreaElement>("[data-testid='lite-modify-input']")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    setValue.call(textarea, value);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+const COMMITS: AppCommit[] = [
+  {
+    sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    shortSha: "bbbbbbb",
+    time: "2026-12-20T10:30:00Z",
+    author: "FutureOS",
+    subject: "app(quick-reference): v2",
+    body: "",
+  },
+  {
+    sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    shortSha: "aaaaaaa",
+    time: "2026-12-19T09:15:00Z",
+    author: "FutureOS",
+    subject: "Create app",
+    body: "",
+  },
+];
+
+function historyAdapter() {
+  const rollback = vi.fn(async (_id: string, sha: string, apply = true): Promise<RollbackReport> => {
+    const target = COMMITS.find(commit => commit.sha === sha) ?? COMMITS[0]!;
+    return {
+      appId: "quick-reference",
+      target: target.sha,
+      targetShort: target.shortSha,
+      targetSubject: target.subject,
+      targetTime: target.time,
+      current: COMMITS[0]!.sha,
+      commit: apply ? "dddddddddddddddddddddddddddddddddddddddd" : null,
+      files: [{ path: "quick-reference/app.json", status: "modified" }],
+      applied: apply,
+    };
+  });
+  return {
+    load: vi.fn(async () => COMMITS),
+    rollback,
+  };
 }
 
 async function click(element: HTMLElement) {
@@ -141,17 +213,147 @@ describe("inline lite apps", () => {
       fullscreen: false,
       onFullscreenChange: vi.fn(),
       onBack: vi.fn(),
+      onSendModify: vi.fn(),
     };
     act(() => root.render(<LiteAppFrame app={draft} {...props} />));
     await flush();
     expect(container.querySelector("[data-testid='lite-building']")).not.toBeNull();
     expect(container.querySelector("[data-testid='lite-refresh']")).toBeNull();
+    expect(container.querySelector("[data-testid='lite-modify-button']")).toBeNull();
+    expect(container.querySelector("[data-testid='app-history-button']")).toBeNull();
     expect(fetchLiteSourcesMock).not.toHaveBeenCalled();
 
     act(() => root.render(<LiteAppFrame app={{ ...draft, draft: false }} {...props} />));
     await flush();
     expect(container.querySelector("[data-testid='lite-building']")).toBeNull();
+    expect(container.querySelector("[data-testid='lite-refresh']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='lite-modify-button']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='app-history-button']")).not.toBeNull();
     expect(container.textContent).toContain("hi");
+  });
+});
+
+describe("lite modify and history", () => {
+  it("sends a plain-text modification request and closes the composer", async () => {
+    const onSendModify = vi.fn();
+    render(app({ components: [{ type: "text", text: "hi" }] }), { onSendModify });
+    await flush();
+    const modify = container.querySelector<HTMLButtonElement>("[data-testid='lite-modify-button']")!;
+    expect(modify.textContent).toBe("Modify");
+    await click(modify);
+    expect(container.querySelector("[data-testid='lite-modify-app']")).not.toBeNull();
+    expect(container.textContent).toContain("agent updates this lite app");
+    const send = container.querySelector<HTMLButtonElement>("[data-testid='lite-modify-send']")!;
+    expect(send.disabled).toBe(true);
+
+    typeLiteTextarea("Make the metric show yesterday too");
+    expect(send.disabled).toBe(false);
+    await click(send);
+    expect(onSendModify).toHaveBeenCalledTimes(1);
+    expect(onSendModify.mock.calls[0]?.[0]).toBe("quick-reference");
+    expect(String(onSendModify.mock.calls[0]?.[1])).toContain("Modify the app \"Quick reference\" (subdirectory `quick-reference/`):");
+    expect(String(onSendModify.mock.calls[0]?.[1])).toContain("General:");
+    expect(String(onSendModify.mock.calls[0]?.[1])).toContain("Make the metric show yesterday too");
+    expect(onSendModify.mock.calls[0]?.[2]).toBeUndefined();
+    expect(container.querySelector("[data-testid='lite-modify-app']")).toBeNull();
+    expect(container.querySelector("[data-testid='lite-grid']")).not.toBeNull();
+  });
+
+  it("pastes a screenshot attachment into the lite modifier and sends it", async () => {
+    const onSendModify = vi.fn();
+    render(app({ components: [{ type: "text", text: "hi" }] }), { onSendModify });
+    await flush();
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='lite-modify-button']")!);
+    const textarea = container.querySelector<HTMLTextAreaElement>("[data-testid='lite-modify-input']")!;
+    const file = {
+      type: "image/png",
+      size: 4,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    } as File;
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        getData: () => "",
+        items: [{ kind: "file", getAsFile: () => file }],
+      },
+    });
+    await act(async () => {
+      textarea.dispatchEvent(event);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(savePastedImage).toHaveBeenCalledWith({ bytes: [1, 2, 3, 4], extension: "png" });
+    expect(container.querySelectorAll("[data-testid='lite-attachment']")).toHaveLength(1);
+    expect(container.querySelector<HTMLImageElement>("[data-testid='lite-attachment'] img")?.getAttribute("src"))
+      .toBe("asset:///tmp/pasted.png");
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='lite-modify-send']")!);
+    expect(onSendModify).toHaveBeenCalledTimes(1);
+    expect(String(onSendModify.mock.calls[0]?.[1])).toContain("Apply the change shown in the attached image(s).");
+    expect(onSendModify.mock.calls[0]?.[2]).toEqual([
+      { kind: "image", name: "pasted.png", path: "/tmp/pasted.png", temporary: true },
+    ]);
+  });
+
+  it("opens version history, previews a rollback, applies it and refreshes the lite data", async () => {
+    const adapter = historyAdapter();
+    const onAfterRollback = vi.fn();
+    const sourced = app({
+      components: [{ type: "metric", label: "Today", source: { api: "/api/stats", path: "summary.today" } }],
+    });
+    render(sourced, { historyAdapter: adapter, onAfterRollback });
+    await flush();
+    expect(fetchLiteSourcesMock).toHaveBeenCalledTimes(1);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-button']")!);
+    await flush();
+    expect(adapter.load).toHaveBeenCalledWith("quick-reference");
+    expect(container.querySelectorAll("[data-testid='app-history-commit']")).toHaveLength(2);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-previous']")!);
+    await flush();
+    expect(adapter.rollback).toHaveBeenCalledWith("quick-reference", COMMITS[1]!.sha, false);
+    expect(container.querySelector("[data-testid='app-history-confirm']")?.textContent).toContain("aaaaaaa");
+    expect(container.querySelector("[data-testid='app-history-preview-file']")?.textContent)
+      .toContain("quick-reference/app.json");
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await flush();
+    expect(adapter.rollback).toHaveBeenCalledWith("quick-reference", COMMITS[1]!.sha, true);
+    expect(onAfterRollback).toHaveBeenCalledTimes(1);
+    expect(fetchLiteSourcesMock).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("[data-testid='app-history-success']")?.textContent).toContain("aaaaaaa");
+  });
+
+  it("undoes the last change straight from the toolbar and refreshes the lite data", async () => {
+    const adapter = historyAdapter();
+    const onAfterRollback = vi.fn();
+    const sourced = app({
+      components: [{ type: "metric", label: "Today", source: { api: "/api/stats", path: "summary.today" } }],
+    });
+    render(sourced, { historyAdapter: adapter, onAfterRollback });
+    await flush();
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-undo-button']")!);
+    await flush();
+    expect(adapter.rollback).toHaveBeenCalledWith("quick-reference", COMMITS[1]!.sha, false);
+    expect(container.querySelector("[data-testid='app-history-confirm']")?.textContent).toContain("aaaaaaa");
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await flush();
+    expect(adapter.rollback).toHaveBeenCalledWith("quick-reference", COMMITS[1]!.sha, true);
+    expect(onAfterRollback).toHaveBeenCalledTimes(1);
+    expect(fetchLiteSourcesMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides history and modify controls when the host does not provide them", async () => {
+    render(app({ components: [{ type: "text", text: "hi" }] }), { historyAdapter: null });
+    await flush();
+    expect(container.querySelector("[data-testid='app-history-button']")).toBeNull();
+    expect(container.querySelector("[data-testid='app-undo-button']")).toBeNull();
+    expect(container.querySelector("[data-testid='lite-modify-button']")).toBeNull();
+    expect(container.querySelector("[data-testid='lite-refresh']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='lite-fullscreen']") ?? container.querySelector("button[aria-label='Fullscreen']")).not.toBeNull();
   });
 });
 

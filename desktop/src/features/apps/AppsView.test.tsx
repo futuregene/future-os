@@ -2586,4 +2586,165 @@ describe("lite apps", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("marks lite cards with a Lite badge", async () => {
+    view(snapshot([...APPS, liteApp]));
+    expect(card("Quick reference").querySelector("[data-testid='lite-badge']")?.textContent).toBe("Lite");
+    expect(card("System monitor").querySelector("[data-testid='lite-badge']")).toBeNull();
+  });
+
+  it("sends a modification from a lite app's Modify composer", async () => {
+    const onSendModify = vi.fn();
+    view(snapshot([...APPS, liteApp]), { onSendModify });
+    await click(openButton("Quick reference"));
+    const modify = container.querySelector<HTMLButtonElement>("[data-testid='lite-modify-button']")!;
+    expect(modify.textContent).toBe("Modify");
+    await click(modify);
+    const textarea = container.querySelector<HTMLTextAreaElement>("[data-testid='lite-modify-input']")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      setValue.call(textarea, "Add a compact view of today's spend");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='lite-modify-send']")!);
+    expect(onSendModify).toHaveBeenCalledTimes(1);
+    expect(onSendModify.mock.calls[0]?.[0]).toBe("quick-reference");
+    const prompt = String(onSendModify.mock.calls[0]?.[1] ?? "");
+    expect(prompt).toContain("Modify the app \"Quick reference\" (subdirectory `quick-reference/`):");
+    expect(prompt).toContain("Add a compact view of today's spend");
+    expect(container.querySelector("[data-testid='lite-modify-app']")).toBeNull();
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+
+  it("opens lite version history, previews rollback and refreshes the app list after applying", async () => {
+    const COMMITS = [
+      {
+        sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        shortSha: "bbbbbbb",
+        time: "2026-12-20T10:30:00Z",
+        author: "FutureOS",
+        subject: "app(quick-reference): v2",
+        body: "",
+      },
+      {
+        sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        shortSha: "aaaaaaa",
+        time: "2026-12-19T09:15:00Z",
+        author: "FutureOS",
+        subject: "Create app",
+        body: "",
+      },
+    ];
+    const rollbackReport = (applied: boolean) => ({
+      appId: "quick-reference",
+      target: COMMITS[1]!.sha,
+      targetShort: COMMITS[1]!.shortSha,
+      targetSubject: COMMITS[1]!.subject,
+      targetTime: COMMITS[1]!.time,
+      current: COMMITS[0]!.sha,
+      commit: applied ? "dddddddddddddddddddddddddddddddddddddddd" : null,
+      files: [{ path: "quick-reference/app.json", status: "modified" }],
+      applied,
+    });
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_history")
+        return COMMITS;
+      if (command === "apps_rollback") {
+        const { apply } = args as { apply: boolean };
+        return rollbackReport(apply);
+      }
+      return undefined;
+    });
+    const onReload = vi.fn();
+    view(snapshot([...APPS, liteApp]), { onReload });
+    await click(openButton("Quick reference"));
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-button']")!);
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_history", { id: "quick-reference", limit: undefined });
+    expect(container.querySelectorAll("[data-testid='app-history-commit']")).toHaveLength(2);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-previous']")!);
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "quick-reference",
+      commit: COMMITS[1]!.sha,
+      apply: false,
+    });
+    expect(container.querySelector("[data-testid='app-history-preview-file']")?.textContent)
+      .toContain("quick-reference/app.json");
+    expect(onReload).not.toHaveBeenCalled();
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "quick-reference",
+      commit: COMMITS[1]!.sha,
+      apply: true,
+    });
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-testid='app-history-success']")?.textContent).toContain("aaaaaaa");
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+  });
+
+  it("undoes the last lite change straight from the toolbar", async () => {
+    const COMMITS = [
+      {
+        sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        shortSha: "bbbbbbb",
+        time: "2026-12-20T10:30:00Z",
+        author: "FutureOS",
+        subject: "app(quick-reference): v2",
+        body: "",
+      },
+      {
+        sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        shortSha: "aaaaaaa",
+        time: "2026-12-19T09:15:00Z",
+        author: "FutureOS",
+        subject: "Create app",
+        body: "",
+      },
+    ];
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_history")
+        return COMMITS;
+      if (command === "apps_rollback") {
+        const { apply } = args as { apply: boolean };
+        return {
+          appId: "quick-reference",
+          target: COMMITS[1]!.sha,
+          targetShort: COMMITS[1]!.shortSha,
+          targetSubject: COMMITS[1]!.subject,
+          targetTime: COMMITS[1]!.time,
+          current: COMMITS[0]!.sha,
+          commit: apply ? "dddddddddddddddddddddddddddddddddddddddd" : null,
+          files: [{ path: "quick-reference/app.json", status: "modified" }],
+          applied: apply,
+        };
+      }
+      return undefined;
+    });
+    const onReload = vi.fn();
+    view(snapshot([...APPS, liteApp]), { onReload });
+    await click(openButton("Quick reference"));
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-undo-button']")!);
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "quick-reference",
+      commit: COMMITS[1]!.sha,
+      apply: false,
+    });
+    expect(container.querySelector("[data-testid='app-history-confirm']")?.textContent).toContain("aaaaaaa");
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "quick-reference",
+      commit: COMMITS[1]!.sha,
+      apply: true,
+    });
+    expect(onReload).toHaveBeenCalledTimes(1);
+  });
 });
