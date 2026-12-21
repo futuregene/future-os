@@ -617,6 +617,35 @@ describe("opening a app", () => {
     expect(list.hidden).toBe(true);
   });
 
+  it("opens the app the shell requests, switching between kept-alive frames without remounting", async () => {
+    view(snapshot(APPS), { openRequest: { id: "trade-os", nonce: 1 } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(invokeCommand).toHaveBeenCalledWith("apps_open", { id: "trade-os", theme: "dark" });
+    const first = appFrame();
+    expect(container.querySelector<HTMLElement>("[data-testid='app-list']")!.hidden).toBe(true);
+
+    view(snapshot(APPS), { openRequest: { id: "system-monitor", nonce: 2 } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(invokeCommand).toHaveBeenCalledWith("apps_open", { id: "system-monitor", theme: "dark" });
+    const second = appFrame();
+    expect(second).not.toBe(first);
+    expect(container.contains(first)).toBe(true);
+
+    view(snapshot(APPS), { openRequest: { id: "trade-os", nonce: 3 } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(appFrame()).toBe(first);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(2);
+  });
+
   it("restores the same document when coming back to a app from the list", async () => {
     view(snapshot(APPS));
     await click(openButton("System monitor"));

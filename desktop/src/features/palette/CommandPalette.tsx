@@ -51,6 +51,7 @@ export function CommandPalette({
   const listRef = useRef<HTMLDivElement>(null);
 
   const labels = useMemo(() => ({
+    apps: t("sections.apps"),
     commands: t("sections.commands"),
     // A category name comes from the shortcuts namespace: it is the same word the
     // settings page groups those commands under, so the two cannot drift.
