@@ -4,6 +4,7 @@ use std::time::Duration;
 
 #[cfg(target_os = "android")]
 pub mod android;
+pub mod android_service;
 #[cfg(target_os = "windows")]
 pub mod dxgi;
 #[cfg(target_os = "linux")]
