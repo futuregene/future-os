@@ -2276,6 +2276,7 @@ dependencies = [
  "base64 0.23.1",
  "image",
  "jpeg-encoder",
+ "libc",
  "quick-xml 0.36.2",
  "serde",
  "serde_json",
