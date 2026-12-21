@@ -4,6 +4,7 @@
 //! this module is discovery, scaffolding and the supervisor. The HTTP runtime and
 //! its contract are documented in `runtime/main.ts` and `docs/guide/apps.md`.
 
+pub mod actions;
 pub mod conversation;
 pub mod defaults;
 pub mod git;
@@ -23,8 +24,9 @@ use serde::Serialize;
 use crate::store;
 use serde_json::Value;
 
+pub use actions::ActionCall;
 pub use git::{AppCommit, RollbackChange, RollbackReport, DEFAULT_HISTORY_LIMIT};
-pub use manifest::{valid_id, AppManifest, AppStatus, AppSummary};
+pub use manifest::{valid_action_id, valid_id, AppAction, AppManifest, AppStatus, AppSummary};
 pub use remove::{remove, RemoveReport};
 
 #[derive(Clone, Debug, Serialize)]

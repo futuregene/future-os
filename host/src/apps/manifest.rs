@@ -25,6 +25,56 @@ pub fn valid_id(id: &str) -> bool {
         && !id.ends_with('-')
 }
 
+/// An action id: lowercase kebab, 1–48 characters. Action ids are unique
+/// within one app and are the name `future app action <id> <action>` takes.
+pub fn valid_action_id(id: &str) -> bool {
+    if !(1..=48).contains(&id.len()) {
+        return false;
+    }
+    let first = id.as_bytes()[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    id.bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !id.ends_with('-')
+}
+
+/// An action path is an app-local backend API path: it starts with `/api/`,
+/// has no `..` segments, double slashes, fragments or whitespace, and stays
+/// under this app's `/a/<id>/api` prefix.
+pub fn valid_action_path(path: &str) -> bool {
+    if path.len() > 512
+        || !path.starts_with("/api/")
+        || path.len() <= "/api/".len()
+        || path.contains("//")
+        || path.contains('#')
+        || path.contains('\\')
+        || path.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return false;
+    }
+    path.split('/')
+        .all(|segment| segment != ".." && segment != ".")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppAction {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default = "default_action_method")]
+    pub method: String,
+    pub path: String,
+}
+
+fn default_action_method() -> String {
+    "GET".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppManifest {
@@ -48,6 +98,10 @@ pub struct AppManifest {
     /// draft so the flow cannot lose that last step.
     #[serde(default)]
     pub draft: bool,
+    /// Actions the agent or CLI may invoke by id. Each runs one of the app's
+    /// own `/api/...` routes through the local app service.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<AppAction>,
 }
 
 fn default_entry() -> String {
@@ -170,6 +224,50 @@ fn validate(root: &Path, id: &str, manifest: &AppManifest) -> Result<(), String>
         let file = app_dir(root, id).join(relative);
         if !file.is_file() {
             return Err(format!("{label} {value:?} does not exist"));
+        }
+    }
+    if !manifest.actions.is_empty() && manifest.backend.is_none() {
+        return Err("actions require a backend (add \"backend\" to app.json)".to_string());
+    }
+    let mut action_ids = std::collections::HashSet::new();
+    for action in &manifest.actions {
+        if !valid_action_id(&action.id) {
+            return Err(format!(
+                "invalid action id {:?} (use 1–48 lowercase letters, digits and dashes)",
+                action.id
+            ));
+        }
+        if !action_ids.insert(action.id.as_str()) {
+            return Err(format!("duplicate action id {:?}", action.id));
+        }
+        if let Some(title) = &action.title {
+            if title.trim().is_empty() || title.chars().count() > 80 {
+                return Err(format!(
+                    "action {:?} title must be 1–80 characters",
+                    action.id
+                ));
+            }
+        }
+        if let Some(description) = &action.description {
+            if description.chars().count() > 240 {
+                return Err(format!(
+                    "action {:?} description must be at most 240 characters",
+                    action.id
+                ));
+            }
+        }
+        let method = action.method.trim().to_ascii_uppercase();
+        if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
+            return Err(format!(
+                "action {:?} has unsupported method {:?} (use GET, POST, PUT, PATCH or DELETE)",
+                action.id, action.method
+            ));
+        }
+        if !valid_action_path(&action.path) {
+            return Err(format!(
+                "action {:?} path {:?} must be an app-local path starting with /api/ (no .., //, # or whitespace)",
+                action.id, action.path
+            ));
         }
     }
     Ok(())
@@ -422,6 +520,115 @@ mod tests {
         assert_eq!(apps.len(), 1);
         assert!(apps[0].draft);
         assert_eq!(apps[0].status, AppStatus::Ok);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn action_declarations_are_validated() {
+        let root =
+            std::env::temp_dir().join(format!("futureos-app-actions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "ok").unwrap();
+        std::fs::write(dir.join("server.ts"), "export const routes = {};").unwrap();
+        let write = |actions: serde_json::Value| {
+            std::fs::write(
+                dir.join("app.json"),
+                serde_json::json!({
+                    "id": "demo",
+                    "title": "Demo",
+                    "backend": "server.ts",
+                    "actions": actions,
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        write(serde_json::json!([
+            {"id": "refresh", "title": "Refresh", "description": "Reload data", "method": "POST", "path": "/api/refresh"},
+            {"id": "status", "path": "/api/status?full=1"},
+        ]));
+        let manifest = load(&root, "demo").unwrap();
+        assert_eq!(manifest.actions.len(), 2);
+        assert_eq!(manifest.actions[0].method, "POST");
+        assert_eq!(manifest.actions[1].method, "GET");
+
+        let cases = [
+            (
+                serde_json::json!([{"id": "a", "path": "/api/x"}, {"id": "a", "path": "/api/y"}]),
+                "duplicate",
+            ),
+            (
+                serde_json::json!([{"id": "Bad_Id", "path": "/api/x"}]),
+                "invalid action id",
+            ),
+            (
+                serde_json::json!([{"id": "-x", "path": "/api/x"}]),
+                "invalid action id",
+            ),
+            (serde_json::json!([{"id": "a", "path": "api/x"}]), "/api/"),
+            (serde_json::json!([{"id": "a", "path": "/status"}]), "/api/"),
+            (
+                serde_json::json!([{"id": "a", "path": "/api/../escape"}]),
+                "/api/",
+            ),
+            (serde_json::json!([{"id": "a", "path": "/api//x"}]), "/api/"),
+            (
+                serde_json::json!([{"id": "a", "path": "/api/x#frag"}]),
+                "/api/",
+            ),
+            (
+                serde_json::json!([{"id": "a", "path": "/api/x y"}]),
+                "/api/",
+            ),
+            (serde_json::json!([{"id": "a", "path": "/api/"}]), "/api/"),
+            (
+                serde_json::json!([{"id": "a", "method": "TRACE", "path": "/api/x"}]),
+                "unsupported method",
+            ),
+            (
+                serde_json::json!([{"id": "a", "title": "   ", "path": "/api/x"}]),
+                "title",
+            ),
+            (
+                serde_json::json!([{"id": "a", "description": "x".repeat(241), "path": "/api/x"}]),
+                "description",
+            ),
+        ];
+        for (actions, expected) in cases {
+            write(actions.clone());
+            let error = load(&root, "demo").unwrap_err();
+            assert!(error.contains(expected), "{actions}: {error}");
+        }
+
+        // Actions need a backend to route to.
+        std::fs::write(
+            dir.join("app.json"),
+            serde_json::json!({"id": "demo", "title": "Demo", "actions": [{"id": "a", "path": "/api/x"}]})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(load(&root, "demo").unwrap_err().contains("backend"));
+
+        // Metadata edits keep the declared actions verbatim.
+        std::fs::write(
+            dir.join("app.json"),
+            serde_json::json!({
+                "id": "demo", "title": "Demo", "backend": "server.ts",
+                "actions": [{"id": "refresh", "actionPath": "/api/refresh", "path": "/api/refresh", "method": "POST"}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let updated = update_meta(&root, "demo", "Renamed", None).unwrap();
+        assert_eq!(updated.title, "Renamed");
+        assert_eq!(updated.actions.len(), 1);
+        assert_eq!(updated.actions[0].id, "refresh");
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("app.json")).unwrap()).unwrap();
+        assert_eq!(raw["actions"][0]["actionPath"], "/api/refresh");
         let _ = std::fs::remove_dir_all(&root);
     }
 

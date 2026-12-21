@@ -12,7 +12,7 @@ use serde_json::json;
 type Result<T> = std::result::Result<T, String>;
 
 const USAGE: &str =
-    "future app <list|new|check|open|api|pin|unpin|rm|serve|doctor|logs|history|rollback|skill> [args]";
+    "future app <list|new|check|open|api|actions|action|pin|unpin|rm|serve|doctor|logs|history|rollback|skill> [args]";
 
 /// Parse the group and dispatch. Unknown flags are refused here rather than
 /// ignored: a typo must not create or delete a app.
@@ -30,6 +30,8 @@ pub async fn app(command: Option<&str>, rest: &[String], out: &Output) -> Result
         "check" => check(rest, out),
         "open" => open(rest, out),
         "api" => api(rest, out),
+        "actions" => actions_cmd(rest, out),
+        "action" => action_cmd(rest, out),
         "pin" => pin(rest, out, true),
         "unpin" => pin(rest, out, false),
         "rm" => remove(rest, out).await,
@@ -259,6 +261,137 @@ fn api(rest: &[String], out: &Output) -> Result<()> {
         ));
     }
     if has(rest, "--raw") {
+        out.log(text.trim_end_matches(['\r', '\n']));
+        return Ok(());
+    }
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(value) => {
+            out.log(&serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?)
+        }
+        Err(_) => out.log(text.trim_end_matches(['\r', '\n'])),
+    }
+    Ok(())
+}
+
+fn actions_cmd(rest: &[String], out: &Output) -> Result<()> {
+    if has(rest, "--help") {
+        out.log(help::APP_ACTIONS_HELP);
+        return Ok(());
+    }
+    let mut id: Option<&str> = None;
+    let mut json = false;
+    for arg in rest {
+        match arg.as_str() {
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown option {other}\n\n{}",
+                    help::APP_ACTIONS_HELP
+                ))
+            }
+            other => {
+                if id.replace(other).is_some() {
+                    return Err(format!(
+                        "unexpected argument {other:?}\n\n{}",
+                        help::APP_ACTIONS_HELP
+                    ));
+                }
+            }
+        }
+    }
+    let id = id.ok_or_else(|| format!("missing app id\n\n{}", help::APP_ACTIONS_HELP))?;
+    let actions = apps::actions::actions(id)?;
+    if json {
+        out.log(&serde_json::to_string_pretty(&actions).map_err(|error| error.to_string())?);
+        return Ok(());
+    }
+    if actions.is_empty() {
+        out.log(&format!("App {id} declares no actions."));
+        return Ok(());
+    }
+    out.log(&format!("{:<20} {:<7} {}", "ID", "METHOD", "PATH"));
+    for action in &actions {
+        out.log(&format!(
+            "{:<20} {:<7} {}",
+            action.id,
+            action.method.trim().to_ascii_uppercase(),
+            action.path
+        ));
+        if let Some(title) = &action.title {
+            out.log(&format!("  {title}"));
+        }
+        if let Some(description) = &action.description {
+            out.log(&format!("  {description}"));
+        }
+    }
+    Ok(())
+}
+
+fn action_cmd(rest: &[String], out: &Output) -> Result<()> {
+    if has(rest, "--help") {
+        out.log(help::APP_ACTION_HELP);
+        return Ok(());
+    }
+    let mut words: Vec<&str> = Vec::new();
+    let mut body: Option<&str> = None;
+    let mut raw = false;
+    let mut index = 0;
+    while index < rest.len() {
+        let arg = rest[index].as_str();
+        match arg {
+            "--json-body" => {
+                let value = rest.get(index + 1).ok_or_else(|| {
+                    format!(
+                        "--json-body needs a JSON value\n\n{}",
+                        help::APP_ACTION_HELP
+                    )
+                })?;
+                body = Some(value);
+                index += 2;
+            }
+            "--raw" => {
+                raw = true;
+                index += 1;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown option {other}\n\n{}",
+                    help::APP_ACTION_HELP
+                ));
+            }
+            other => {
+                words.push(other);
+                index += 1;
+            }
+        }
+    }
+    let id = words
+        .first()
+        .copied()
+        .ok_or_else(|| format!("missing app id\n\n{}", help::APP_ACTION_HELP))?;
+    let action = words
+        .get(1)
+        .copied()
+        .ok_or_else(|| format!("missing action id\n\n{}", help::APP_ACTION_HELP))?;
+    if words.len() > 2 {
+        return Err(format!(
+            "unexpected argument {:?}\n\n{}",
+            words[2],
+            help::APP_ACTION_HELP
+        ));
+    }
+    let call = apps::actions::call(id, action, body)?;
+    let text = call.text();
+    if !call.ok() {
+        return Err(format!(
+            "{} {} -> HTTP {}\n{}",
+            call.action.method.trim().to_ascii_uppercase(),
+            call.action.path,
+            call.status,
+            text.trim_end()
+        ));
+    }
+    if raw {
         out.log(text.trim_end_matches(['\r', '\n']));
         return Ok(());
     }

@@ -325,6 +325,22 @@ needed). Keep this read-only: do not edit app files when the task is only to
 inspect its data, and report the numbers with their timestamps (many apps
 cache or snapshot, so say how fresh the data is).
 
+When an app declares named `actions` in `app.json`, prefer those over raw
+routes when you need to *do* something (refresh, recompute, run a check):
+
+```bash
+future app actions <id>            # list declared actions (id, method, path)
+future app actions <id> --json
+future app action <id> <action>    # run it through the app's local route
+future app action <id> <action> --json-body '{"force":true}'
+```
+
+Actions are one `/api/...` route each with a 15 s timeout; a non-2xx response
+or timeout exits non-zero with the status and body. When you add a backend
+operation an agent will call repeatedly, declare it in `actions` alongside
+implementing the route, and keep the declaration valid (`id` unique and
+kebab-case, path under `/api/`, no `..`).
+
 ## Saving state between runs
 
 The app page lives at `http://127.0.0.1:<ephemeral>/a/<id>/` and the port

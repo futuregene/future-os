@@ -47,7 +47,16 @@ The two per-app files that matter:
   "entry": "index.html",
   "backend": "server.ts",
   "createdAt": "2026-12-14T10:00:00Z",
-  "version": 1
+  "version": 1,
+  "actions": [
+    {
+      "id": "refresh",
+      "title": "Refresh",
+      "description": "Re-read the latest data",
+      "method": "POST",
+      "path": "/api/refresh"
+    }
+  ]
 }
 ```
 
@@ -56,6 +65,14 @@ The two per-app files that matter:
 - `entry` and `backend` are relative paths inside the app; `..` and absolute
   paths are refused, and the file must exist.
 - `backend` is omitted for a page-only app (`nebula` is one).
+- `actions` is optional and lists the actions the agent or CLI can invoke by
+  id (`future app actions <id>` / `future app action <id> <action>`). Each
+  action's `id` is unique per app (1–48 lowercase letters, digits and dashes),
+  `method` defaults to `GET` and must be `GET`, `POST`, `PUT`, `PATCH` or
+  `DELETE`, and `path` must be an app-local backend path starting with `/api/`
+  (no `..` segments, `//`, `#` or whitespace). `title` (≤80) and `description`
+  (≤240) are optional. Actions require a `backend`; any invalid or duplicate
+  declaration fails manifest validation, so `future app check` reports it.
 - `icon` is a name from a fixed list (`host/src/apps/` → `appIcons.ts`);
   unknown names fall back to the generic glyph. An unknown icon must never break
   the list.
@@ -267,6 +284,9 @@ future app check [<id>…] [--json]        manifest → entry HTTP → backend i
 future app open <id> [--theme dark]      start/reuse the service, print a tokenised URL
 future app api <id> [<path>] [--method M] [--data JSON] [--raw]
                                            read an app backend's data (empty path = routes)
+future app actions <id> [--json]         list the actions declared in app.json
+future app action <id> <action> [--json-body JSON] [--raw]
+                                           invoke a declared action through its local route
 future app pin|unpin <id>                top of the desktop list
 future app rm <id> --yes                 remove the directory + data/ and app tasks; keep the shared workspace
 future app serve [--port N]              the runtime in the foreground
@@ -282,6 +302,25 @@ future app skill [--print]               install the future-app agent skill
 `check` is the acceptance step: it is what the skill runs, and what CI could run
 against an example app. It exits non-zero on the first failing step and names
 it.
+
+## App actions
+
+An app may declare named actions in `app.json` so the agent or another
+conversation can call a specific backend operation without knowing its route.
+An action is one method + `/api/...` path on that app's backend, invoked
+through the same loopback service and a freshly minted per-app session — the
+app's auth boundary and path scope are unchanged.
+
+```text
+future app actions system-monitor --json
+future app action system-monitor refresh
+future app action system-monitor refresh --json-body '{"force":true}'
+```
+
+The call has a 15 s timeout (one route, not a background job); a non-2xx
+response, timeout or network error exits non-zero and reports the action and
+status, with the response body when there is one. JSON responses are
+pretty-printed; `--raw` prints the body verbatim.
 
 ## Desktop
 
