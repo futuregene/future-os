@@ -44,6 +44,7 @@ entry point; the [wiki](wiki/en/Home.md) is the user-facing app guide.
 
 | Doc | What it covers |
 |---|---|
+| [FutureOS 10× plan](architecture/experience-10x.md) ([中文](architecture/experience-10x.zh-CN.md)) | Proposed performance, latency, usability, interface, experience and memory targets, experiments and release gates |
 | [Goal Control Plane](architecture/goal-control-plane.md) ([中文](architecture/goal-control-plane.zh-CN.md)) | `future-goal` — goals/todos/gates/monitors, should-run kernel, quota, event sourcing, delivery closure, multi-agent, supervisor/worker messaging, web dashboard |
 | [Long-Run Evidence Ledger](architecture/long-run-evidence-ledger.md) ([中文](architecture/long-run-evidence-ledger.zh-CN.md)) | Accountability record for long-range goal-plane goals — wall clock, spend, validation results, explicit boundaries per closed goal |
 | [Scheduled tasks](architecture/tasks.md) ([中文](architecture/tasks.zh-CN.md)) | `future-tasks` — reusable prompt + trigger (schedule or on demand), full-permission runs, deterministic `next_due` kernel, run ledger and prompt versions |
