@@ -405,7 +405,7 @@ export function useDesktopRuntime({
     recordError: connection.recordError,
   });
 
-  const management = useDesktopManagement(clientRef);
+  const management = useDesktopManagement(clientRef, desktopId);
 
   /**
    * The conversation's queue, which lives on the desktop rather than here.

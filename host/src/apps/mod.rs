@@ -569,6 +569,18 @@ fn valid_remote_resource_hash(hash: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+fn encode_remote_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// One static resource of a remote app, addressed by its content hash.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -681,6 +693,33 @@ pub fn remote_resource(id: &str, hash: &str) -> Result<Vec<u8>, String> {
     Ok(response.body)
 }
 
+/// Fetch the remote page bridge script for one app with the token and theme
+/// baked in. Incremental resource clients assemble the page locally and need
+/// the same bridge the full HTML bundle installs.
+pub fn remote_bridge(id: &str, token: &str, theme: Option<&str>) -> Result<String, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid app id {id:?}"));
+    }
+    let root = manifest::root();
+    manifest::load(&root, id).map_err(|error| format!("{id}: {error}"))?;
+    let base = server::ensure_started(true)?.url;
+    let theme = match theme {
+        Some("dark") => "dark",
+        Some("light") => "light",
+        _ => "",
+    };
+    let url = format!(
+        "{base}/a/{id}/__future_remote_bridge?token={}&theme={theme}",
+        encode_remote_query(token)
+    );
+    let response = server::request("GET", &url, &[], None)?;
+    if !(200..300).contains(&response.status) {
+        return Err(format!("app bridge for {id} returned {}", response.status));
+    }
+    String::from_utf8(response.body)
+        .map_err(|error| format!("app bridge for {id} was not UTF-8: {error}"))
+}
+
 /// One proxied app reply: status, headers and raw body.
 pub type RemoteHttpReply = (u16, Vec<(String, String)>, Vec<u8>);
 
@@ -779,6 +818,15 @@ mod tests {
         assert!(remote_manifest("../x", None, &[])
             .unwrap_err()
             .contains("invalid app id"));
+    }
+
+    #[test]
+    fn remote_bridge_validates_ids_and_encodes_query_values() {
+        assert!(remote_bridge("../x", "t", None)
+            .unwrap_err()
+            .contains("invalid app id"));
+        assert_eq!(encode_remote_query("a b&c"), "a%20b%26c");
+        assert_eq!(encode_remote_query("tok-1_2.3"), "tok-1_2.3");
     }
 
     #[test]

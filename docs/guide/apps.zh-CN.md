@@ -421,8 +421,18 @@ session 不受影响；每个请求有 `--timeout MS` 预算（默认 10000）�
     `GET /__apps/remote-resource-cache` 报告
     `{ entries, bytes, maxEntries, maxBytes, hits, misses, builds, evictions }`。
     单个资源变化只会改变它的 `hash` 与 revision，客户端复用未变化缓存、只下载变化的哈希。
-  - 宿主机辅助函数 `apps::remote_manifest(id, theme, have)` 与
-    `apps::remote_resource(id, hash)` 封装这两条路由并校验 id 与哈希。
+  - `GET /a/<id>/__future_remote_bridge?token=…&theme=…` 返回完整包里注入的远程桥脚本
+    （含 token、主题、fetch/XHR 接管和元素标注选择器），带 `Cache-Control: no-store`，
+    便于增量客户端自行拼装页面而不必下载完整包。
+  - 宿主机辅助函数 `apps::remote_manifest(id, theme, have)`、
+    `apps::remote_resource(id, hash)` 与 `apps::remote_bridge(id, token, theme)`
+    封装这些路由并校验 id 与哈希。
+- 增量客户端命令（对应上面的路由）：
+  - `app_manifest`（`{ appId, appTheme, appRequest: { have } }`）返回校验后的资源清单，
+    含 `missing` 与 `unchanged`。
+  - `app_resource`（`{ appId, appRequest: { hash } }`）返回 `{ appId, hash, size, body }`，
+    `body` 为 base64url，单个资源上限 512 KiB。
+  - `app_bridge`（`{ appId, appToken, appTheme }`）返回 `{ appId, script }` 页面桥脚本。
 - `renew_app_token` 只重新签发应用 session token，不重建整个 HTML 包；客户端收到 401 时
   可原地换 token（旧宿主机回退到 `open_app`）。
 - `app_http` 把页面发来的一次请求代理到宿主机的回环运行时（`{method, path, headers?, body}`，
@@ -445,7 +455,13 @@ session 不受影响；每个请求有 `--timeout MS` 预算（默认 10000）�
 桌面断开时，不默认选中任何桌面，而是显示没有应用的空白页（可继续用下拉菜单选择桌面）。
 没有应用的桌面被选中后会显示空缺状态和「让 Agent 创建应用」
 按钮，点击会在该桌面打开新对话并填入创建应用的提示；已有应用的桌面列表顶部也有一张虚线「创建应用」卡片，作用相同。点开应用后在 WebView 里渲染这个包，桥消息经
-`app_http` 转发，收到 `future-app:unauthorized` 时自动续 token，并跟随手机主题切换；左滑 / 系统返回
+`app_http` 转发，收到 `future-app:unauthorized` 时自动续 token，并跟随手机主题切换；打开远程
+应用时优先走增量清单/资源命令：手机按「桌面 + 应用」在 AsyncStorage 里缓存内容寻址资源
+（`futureos.remote.app-resource.v1:<desktop>:<appId>:meta` 与 `:blob:<hash>`），把已有哈希作为
+`have` 发送，只下载缺失哈希，使用前校验 SHA-256，再通过 `app_bridge` 注入新续的 token 与主题
+拼装成同一份自包含 HTML。增量路径任一步失败都会回退到完整 `open_app` 包（兼容旧宿主机）；
+清单失败会清掉该应用缓存，每次成功打开会清理过期 blob，`list_apps` 会删除已不在桌面目录里的
+应用缓存。左滑 / 系统返回
 会先退出当前应用回到该桌面的应用列表，再返回才离开应用页。
 
 声明了 `apps_manage_v1` 后，手机端每个应用卡片带置顶/取消置顶按钮和拖拽把手，可在置顶或未置顶分组内调整顺序（`set_app_pinned` / `move_app`）。

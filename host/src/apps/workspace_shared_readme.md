@@ -220,13 +220,20 @@ re-downloading the whole inlined HTML page. The app runtime exposes:
 - `GET /a/<id>/__future_remote_asset/<sha256>` — immutable content-addressed
   bytes (`ETag: "<hash>"`, `304` on `If-None-Match`; malformed or unknown
   hashes are `404`).
+- `GET /a/<id>/__future_remote_bridge?token=…&theme=…` — the remote bridge
+  script (token, theme, fetch/XHR override, element picker) with
+  `Cache-Control: no-store`, used by incremental clients that assemble the
+  page themselves.
 
 Clients keep a hash → bytes cache, send cached hashes as `have`, and fetch only
 `missing` hashes; any change to an app or `_shared/` asset changes only its
 hash and the manifest `revision`. The existing full bundle
 (`/a/<id>/__future_remote`) is unchanged for older clients, and
 `GET /__apps/remote-resource-cache` reports the runtime's resource cache
-statistics.
+statistics. Remote commands `app_manifest`, `app_resource` (one resource per
+call, body base64url, capped at 512 KiB) and `app_bridge` expose this protocol
+to paired clients; clients validate hashes, reuse unchanged blobs, expire the
+cache on manifest failure or deletion, and fall back to `open_app` on failure.
 
 ## Wrapping an existing local web page / service
 

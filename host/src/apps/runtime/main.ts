@@ -10,6 +10,7 @@
 //!   ANY  /a/<id>/api/<rest>       the app's backend module
 //!   GET  /a/<id>/__future_remote_manifest      content-addressed remote resource manifest
 //!   GET  /a/<id>/__future_remote_asset/<hash>  one content-addressed remote resource
+//!   GET  /a/<id>/__future_remote_bridge        remote page bridge script for a token/theme
 //!   GET  /__apps/health         supervisor-only status
 //!   POST /__apps/session        supervisor-only app session token
 //!   POST /__apps/unload         supervisor-only drop of one app's code, caches and sessions
@@ -2778,6 +2779,30 @@ async function serveRemoteBundle(
   }
 }
 
+async function serveRemoteBridge(
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+  manifest: AppManifest,
+  url: URL,
+): Promise<void> {
+  const token = url.searchParams.get("token") || "";
+  const themeParam = url.searchParams.get("theme");
+  const theme = themeParam === "light" || themeParam === "dark" ? themeParam : "";
+  try {
+    preloadApp(id, manifest);
+    const script = Buffer.from(remoteBridgeScript(id, token, theme), "utf8");
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+    res.setHeader("Content-Length", script.length);
+    res.setHeader("Cache-Control", "no-store");
+    securityHeaders(res, false);
+    res.end(req.method === "HEAD" ? undefined : script);
+  } catch (error) {
+    json(res, 500, { error: (error as Error).message });
+  }
+}
+
 async function buildRemoteResources(
   id: string,
   manifest: AppManifest,
@@ -3024,6 +3049,11 @@ async function serveApp(req: IncomingMessage, res: ServerResponse, id: string, p
   }
   if (rest.startsWith("/__future_remote_asset/")) {
     await serveRemoteAsset(req, res, id, manifest, rest.slice("/__future_remote_asset/".length));
+    return;
+  }
+  if (rest === "/__future_remote_bridge") {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    await serveRemoteBridge(req, res, id, manifest, url);
     return;
   }
   if (rest === "/__future_app.js") {
