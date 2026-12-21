@@ -30,12 +30,24 @@
 | A08 质量 | 用户验收命令先失败不完成，产物通过后才 Done；证据引用写回；显式 finish 防止普通文本提前结束。通过（本地 shell 真实验收） |
 | A09 兼容 | Fusion 子轮跳过注入；关闭路径 off 仅读取一次空快照，无工具/续跑/定时器；收尾接入原完成边界与队列。通过（静态与模块测试；未跑完整 Fusion/Goal 集成场景） |
 
+## 扩充测试与回归修复
+
+补充真实 `ServerSession` + SQLite 夹具、RPC 契约和策略边界测试，并修复测试暴露的问题：
+
+- `persistent_get` / `persistent_control` 补登记共享命令策略，避免客户端在分发前被拒绝。
+- RPC 控制请求补 camelCase 字段映射，确保 `expectedRevision`、`rootUserEntryId` 真正生效。
+- 重复关闭保持幂等；中文验收证据截断按字符而非字节，避免 UTF-8 边界 panic。
+- 新增 completed turn 续跑、Waiting 转等待、热关闭清理运行、单票据与 generation 绑定、未到期/禁用不唤醒、版本冲突等测试。
+
 ## 已执行命令
 
-- `cargo test -p future-persistent --offline`：9/9 通过。
-- `cargo test -p future-agent --lib --offline persistent:: -- --test-threads=4`：5/5 通过。
-- `cargo clippy -p future-persistent -p future-agent --all-targets --offline -- -D warnings`：通过。
+- `cargo test -p future-persistent --offline`：12/12 通过。
+- `cargo test -p future-agent --lib --offline persistent:: -- --test-threads=1`：13/13 通过。
+- `cargo test -p future-agent --lib --offline -- --test-threads=4`：3462 通过，0 失败，7 忽略。
+- `cargo test -p future-rpc --offline`：297 项及集成测试通过。
+- `cargo clippy -p future-rpc -p future-persistent -p future-agent --all-targets --offline -- -D warnings`：通过。
 - `cargo check -p future-cli -p futureos --offline`：通过。
+- `npm --prefix desktop exec vitest -- run src/features/agent/Composer.tools.test.tsx src/features/agent/Composer.compaction.test.tsx`：31/31 通过。
 - `npm --prefix desktop exec tsc -- --noEmit`：通过。
 
 ## 尚未完成的发布级验收

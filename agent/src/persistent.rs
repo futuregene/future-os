@@ -437,6 +437,7 @@ pub(crate) fn handle_control(
     payload: Value,
 ) -> Result<Value> {
     #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Request {
         action: String,
         #[serde(default)]
@@ -648,7 +649,7 @@ fn finish_invoke(
             if !ok {
                 let evidence = vec![format!(
                     "verify: {command} => {}",
-                    &detail[..detail.len().min(500)]
+                    detail.chars().take(500).collect::<String>()
                 )];
                 record
                     .task
@@ -1044,5 +1045,347 @@ mod tests {
             ]
         );
         assert!(matches!(TaskPhase::Done, TaskPhase::Done));
+    }
+
+    #[tokio::test]
+    async fn wait_update_and_pause_tools_persist_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().to_path_buf();
+        let manager = Arc::new(crate::session::Manager::new(workspace.join("sessions")));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let mut task = Task::new(
+            "w".into(),
+            "wait for job".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r".into());
+        write_record(
+            &manager,
+            "s",
+            &Record {
+                task,
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )
+        .unwrap();
+        let be = Arc::new(crate::rpc::SseBroadcaster::new());
+        let update = with_tool_context(
+            manager.clone(),
+            "s".into(),
+            "r".into(),
+            be.clone(),
+            workspace.clone(),
+            update_invoke(json!({"summary":"checked once","evidenceRefs":["log:1"]})),
+        )
+        .await
+        .unwrap();
+        assert!(update.contains("\"recorded\":true"));
+        let until = now_ms() + 60_000;
+        let wait = with_tool_context(
+            manager.clone(),
+            "s".into(),
+            "r".into(),
+            be.clone(),
+            workspace.clone(),
+            wait_invoke(json!({"untilMs":until,"condition":"CI"})),
+        )
+        .await
+        .unwrap();
+        assert!(wait.contains("\"waiting\":true"));
+        let rec = read_record(&manager, "s").unwrap().unwrap();
+        assert_eq!(rec.task.phase, TaskPhase::Waiting);
+        assert_eq!(rec.task.wake_at_ms, Some(until));
+        assert_eq!(rec.task.progress, "checked once");
+        assert_eq!(rec.task.evidence_refs, ["log:1"]);
+    }
+
+    #[tokio::test]
+    async fn wait_rejects_past_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().to_path_buf();
+        let manager = Arc::new(crate::session::Manager::new(workspace.join("sessions")));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let mut task = Task::new(
+            "w".into(),
+            "goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r".into());
+        write_record(
+            &manager,
+            "s",
+            &Record {
+                task,
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )
+        .unwrap();
+        let result = with_tool_context(
+            manager,
+            "s".into(),
+            "r".into(),
+            Arc::new(crate::rpc::SseBroadcaster::new()),
+            workspace,
+            wait_invoke(json!({"untilMs":1})),
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("future"));
+    }
+
+    #[tokio::test]
+    async fn utf8_verification_failure_is_bounded_and_does_not_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().to_path_buf();
+        let manager = Arc::new(crate::session::Manager::new(workspace.join("sessions")));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let mut task = Task::new(
+            "u".into(),
+            "goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r".into());
+        task.verification = Some("printf '失败失败失败' >&2; exit 3".into());
+        write_record(
+            &manager,
+            "s",
+            &Record {
+                task,
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )
+        .unwrap();
+        let out = with_tool_context(
+            manager.clone(),
+            "s".into(),
+            "r".into(),
+            Arc::new(crate::rpc::SseBroadcaster::new()),
+            workspace,
+            finish_invoke(json!({"summary":"done"})),
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("\"accepted\":false"));
+        let rec = read_record(&manager, "s").unwrap().unwrap();
+        assert_eq!(rec.task.phase, TaskPhase::Active);
+        assert!(rec.task.progress.contains("失败"));
+    }
+
+    struct IdleProvider;
+    #[async_trait::async_trait]
+    impl crate::types::LLMProvider for IdleProvider {
+        async fn stream_model(
+            &self,
+            _request: crate::llm::schema::ModelRequest,
+        ) -> anyhow::Result<
+            tokio_stream::wrappers::ReceiverStream<crate::llm::schema::ModelStreamEvent>,
+        > {
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            drop(tx);
+            Ok(tokio_stream::wrappers::ReceiverStream::new(rx))
+        }
+    }
+    fn session_fixture(
+        task: Task,
+        run_status: &str,
+    ) -> (tempfile::TempDir, crate::rpc::ServerSession) {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("ws");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let manager = Arc::new(crate::session::Manager::new(cwd.join("sessions")));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let store = manager.storage().unwrap();
+        let run_status = run_status.to_owned();
+        store
+            .db
+            .call(move |db| {
+                db.execute(
+                    "INSERT INTO runs(session_id,run_id,status) VALUES ('s','r1',?1)",
+                    [run_status],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        write_record(
+            &manager,
+            "s",
+            &Record {
+                task,
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )
+        .unwrap();
+        let session = crate::rpc::ServerSession::new(
+            "s".into(),
+            Arc::new(tokio::sync::RwLock::new(crate::agent::Loop::new(
+                Arc::new(IdleProvider),
+                "mock",
+            ))),
+            manager,
+            cwd.to_string_lossy().as_ref(),
+            Arc::new(crate::rpc::SseBroadcaster::new()),
+            crate::rpc::ApprovalGate::default(),
+            Arc::new(parking_lot::RwLock::new(crate::models::Registry::new())),
+        );
+        (dir, session)
+    }
+    #[test]
+    fn after_run_completed_turn_issues_one_continuation_without_changing_round() {
+        let mut task = Task::new(
+            "a1".into(),
+            "fix failing tests".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r1".into());
+        let (_dir, mut session) = session_fixture(task, "completed");
+        match after_run(&mut session, "r1").unwrap() {
+            AfterRun::Continue { prompt } => assert!(prompt.contains("fix failing tests")),
+            _ => panic!("expected continuation"),
+        }
+        let rec = read_record(&session.session_manager, "s").unwrap().unwrap();
+        assert!(rec.task.pending_ticket);
+        assert_eq!(rec.task.current_run_id, None);
+        assert_eq!(rec.task.rounds, 0);
+    }
+    #[test]
+    fn after_run_waiting_schedules_without_continuation_and_hot_off_clears_run() {
+        let mut waiting = Task::new(
+            "a2".into(),
+            "wait for CI".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        waiting.phase = TaskPhase::Waiting;
+        waiting.current_run_id = Some("r1".into());
+        waiting.wake_at_ms = Some(now_ms() + 60_000);
+        let (_dir, mut session) = session_fixture(waiting, "completed");
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Wait { .. }
+        ));
+        let mut off = Task::new(
+            "a3".into(),
+            "off".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        off.apply(Control::Off, now_ms()).unwrap();
+        off.current_run_id = Some("r1".into());
+        let (_dir2, mut session2) = session_fixture(off, "completed");
+        assert!(matches!(
+            after_run(&mut session2, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        assert_eq!(
+            read_record(&session2.session_manager, "s")
+                .unwrap()
+                .unwrap()
+                .task
+                .current_run_id,
+            None
+        );
+    }
+
+    #[test]
+    fn claim_wake_is_single_generation_bound_ticket() {
+        let mut task = Task::new(
+            "w".into(),
+            "wake once".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.phase = TaskPhase::Waiting;
+        task.wake_at_ms = Some(now_ms() - 1);
+        let generation = task.generation;
+        let (_dir, mut session) = session_fixture(task, "completed");
+        assert!(claim_wake(&mut session, Some(generation + 1))
+            .unwrap()
+            .is_none());
+        assert!(claim_wake(&mut session, Some(generation))
+            .unwrap()
+            .unwrap()
+            .contains("wake once"));
+        assert!(claim_wake(&mut session, Some(generation))
+            .unwrap()
+            .is_none());
+        let rec = read_record(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(rec.task.phase, TaskPhase::Active);
+        assert!(rec.task.pending_ticket);
+        assert_eq!(rec.task.wake_at_ms, None);
+    }
+
+    #[test]
+    fn claim_wake_does_not_start_early_or_when_disabled() {
+        let mut early = Task::new(
+            "e".into(),
+            "early".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        early.phase = TaskPhase::Waiting;
+        early.wake_at_ms = Some(now_ms() + 60_000);
+        let (_dir, mut session) = session_fixture(early, "completed");
+        assert!(claim_wake(&mut session, None).unwrap().is_none());
+
+        let mut off = Task::new(
+            "o".into(),
+            "off".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        off.phase = TaskPhase::Waiting;
+        off.enabled = false;
+        let (_dir2, mut session2) = session_fixture(off, "completed");
+        assert!(claim_wake(&mut session2, None).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn rpc_get_and_versioned_control_use_camel_case_wire() {
+        let task = Task::new(
+            "rpc".into(),
+            "wire contract".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        let revision = task.revision;
+        let (_dir, session) = session_fixture(task, "completed");
+        let session = Arc::new(parking_lot::RwLock::new(session));
+        let raw = crate::rpc::commands::run_control::handle_persistent_get(&session, "req1");
+        let response: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(response["success"], true);
+        assert_eq!(response["data"]["enabled"], true);
+        assert!(response["data"]["task"]["rootUserEntryId"].is_string());
+
+        let cmd: crate::rpc::RpcCommand = serde_json::from_value(serde_json::json!({"id":"req2","type":"persistent_control","message":serde_json::json!({"action":"off","expectedRevision":revision}).to_string()})).unwrap();
+        let raw =
+            crate::rpc::commands::run_control::handle_persistent_control(&session, &cmd, "req2");
+        let response: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(response["success"], true);
+        assert_eq!(response["data"]["enabled"], false);
+        assert_eq!(response["data"]["task"]["phase"], "paused");
+
+        let stale: crate::rpc::RpcCommand = serde_json::from_value(serde_json::json!({"id":"req3","type":"persistent_control","message":serde_json::json!({"action":"resume","expectedRevision":revision}).to_string()})).unwrap();
+        let raw =
+            crate::rpc::commands::run_control::handle_persistent_control(&session, &stale, "req3");
+        let response: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(response["success"], false);
+        assert_eq!(response["error_code"], "conflict");
     }
 }

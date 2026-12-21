@@ -125,10 +125,9 @@ impl Task {
     pub fn apply(&mut self, c: Control, now_ms: i64) -> Result<(), &'static str> {
         match c {
             Control::Off => {
-                if matches!(
-                    self.phase,
-                    TaskPhase::Active | TaskPhase::Waiting | TaskPhase::Paused
-                ) {
+                if matches!(self.phase, TaskPhase::Active | TaskPhase::Waiting)
+                    || (self.phase == TaskPhase::Paused && self.enabled)
+                {
                     self.enabled = false;
                     self.pending_ticket = false;
                     self.wake_at_ms = None;
@@ -441,5 +440,67 @@ mod tests {
         assert!(s.chars().count() <= 40);
         let raw = serde_json::to_string(&t).unwrap();
         assert_eq!(serde_json::from_str::<Task>(&raw).unwrap(), t);
+    }
+
+    #[test]
+    fn repeated_off_is_idempotent() {
+        let mut t = task();
+        t.apply(Control::Off, 2_000).unwrap();
+        let (rev, gen) = (t.revision, t.generation);
+        t.apply(Control::Off, 3_000).unwrap();
+        assert_eq!((t.revision, t.generation), (rev, gen));
+    }
+
+    #[test]
+    fn pause_time_is_not_charged_and_expired_task_stays_expired() {
+        let mut t = task();
+        t.apply(
+            Control::Pause {
+                reason: "human".into(),
+            },
+            11_000,
+        )
+        .unwrap();
+        t.apply(Control::Resume, 41_000).unwrap();
+        assert_eq!(t.deadline_ms, 1_000 + 1_800_000 + 30_000);
+        assert_eq!(t.human_wait_ms, 30_000);
+        let mut expired = task();
+        expired
+            .apply(
+                Control::Pause {
+                    reason: "human".into(),
+                },
+                2_000_000,
+            )
+            .unwrap();
+        expired.apply(Control::Resume, 2_010_000).unwrap();
+        assert_eq!(expired.can_continue(2_010_000), Err("time_limit"));
+    }
+
+    #[test]
+    fn rebind_replaces_objective_but_keeps_spent_budget() {
+        let mut t = task();
+        t.spent_micros = 77;
+        let old = t.generation;
+        t.apply(
+            Control::Rebind {
+                objective: "new task".into(),
+                root_user_entry_id: "u2".into(),
+            },
+            5_000,
+        )
+        .unwrap();
+        assert_eq!(t.objective, "new task");
+        assert_eq!(t.spent_micros, 77);
+        assert!(t.generation > old);
+        assert!(t.progress.is_empty());
+    }
+
+    #[test]
+    fn json_wire_is_camel_case() {
+        let raw = serde_json::to_value(task()).unwrap();
+        assert!(raw.get("spentMicros").is_some());
+        assert!(raw.get("rootUserEntryId").is_some());
+        assert!(raw.get("limits").unwrap().get("maxDurationMs").is_some());
     }
 }
