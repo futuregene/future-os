@@ -1,6 +1,9 @@
 /** How many app frames stay mounted (hidden) for instant switching. */
 export const KEPT_ALIVE_LIMIT = 3;
 
+/** A hidden frame is released after this long; reopening restores its saved state. */
+export const KEPT_ALIVE_SUSPEND_MS = 60_000;
+
 /**
  * Kept-alive app frames, split into two orders on purpose:
  * `mounted` is the iframe mount order and drives rendering, so a live frame
@@ -31,6 +34,19 @@ export function activateKeptAlive(
   if (!nextMounted.includes(id))
     nextMounted.push(id);
   return { mounted: nextMounted, recent: nextRecent };
+}
+
+/** Release every hidden warm frame, optionally keeping the one on screen. */
+export function suspendKeptAlive(
+  state: KeptAliveFrames,
+  keepId: string | null,
+): KeptAliveFrames {
+  const keep = new Set(keepId ? [keepId] : []);
+  const mounted = state.mounted.filter(id => keep.has(id));
+  const recent = state.recent.filter(id => keep.has(id));
+  if (mounted.length === state.mounted.length && recent.length === state.recent.length)
+    return state;
+  return { mounted, recent };
 }
 
 /** Drop frames whose apps no longer exist, preserving both orders. */

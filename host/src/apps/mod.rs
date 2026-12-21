@@ -1007,6 +1007,57 @@ pub const SAVE_AS_APP_MAX_BYTES: usize = 2 * 1024 * 1024;
 const SAVE_AS_APP_SLUG_MAX: usize = 40;
 const SAVE_AS_APP_TITLE_MAX_CHARS: usize = 80;
 
+/// Pull executable inline scripts into adjacent files. The app runtime's CSP is
+/// `script-src 'self'`, so inline scripts in a saved artifact would otherwise
+/// be blocked; external files keep the artifact interactive without weakening
+/// the shared app security policy.
+fn externalize_inline_scripts(html: &str) -> (String, Vec<(String, String)>) {
+    let lower = html.to_ascii_lowercase();
+    let mut scripts: Vec<(String, String)> = Vec::new();
+    let mut out = String::with_capacity(html.len());
+    let mut pos = 0usize;
+    while let Some(relative) = lower[pos..].find("<script") {
+        let start = pos + relative;
+        let Some(gt_relative) = lower[start..].find('>') else {
+            break;
+        };
+        let attrs_end = start + gt_relative;
+        let body_start = attrs_end + 1;
+        let Some(close_relative) = lower[body_start..].find("</script>") else {
+            break;
+        };
+        let close = body_start + close_relative;
+        let attrs = &html[start + "<script".len()..attrs_end];
+        let body = &html[body_start..close];
+        let attr_lower = attrs.to_ascii_lowercase();
+        let is_module =
+            attr_lower.contains("type=\"module\"") || attr_lower.contains("type='module'");
+        let executable = !attr_lower.contains("src=")
+            && (is_module
+                || !attr_lower.contains("type=")
+                || attr_lower.contains("text/javascript")
+                || attr_lower.contains("application/javascript"));
+        out.push_str(&html[pos..start]);
+        if executable && !body.trim().is_empty() {
+            let name = format!("saved-script-{}.js", scripts.len() + 1);
+            let muted = attrs.trim_end();
+            let defer =
+                if !is_module && !attr_lower.contains("defer") && !attr_lower.contains("async") {
+                    " defer"
+                } else {
+                    ""
+                };
+            out.push_str(&format!("<script{muted} src=\"./{name}\"{defer}></script>"));
+            scripts.push((name, body.to_string()));
+        } else {
+            out.push_str(&html[start..close + "</script>".len()]);
+        }
+        pos = close + "</script>".len();
+    }
+    out.push_str(&html[pos..]);
+    (out, scripts)
+}
+
 /// Save HTML or plain text from a conversation artifact as a page-only local
 /// app (no backend, not a draft) and return its generated app id.
 ///
@@ -1058,7 +1109,12 @@ pub fn save_as_app(title: &str, html: &str) -> Result<String, String> {
             &dir.join("app.json"),
             &serde_json::to_string_pretty(&manifest).expect("manifest serializes"),
         )?;
-        write(&dir.join("index.html"), &render_saved_html(&title, raw))?;
+        let rendered = render_saved_html(&title, raw);
+        let (page, scripts) = externalize_inline_scripts(&rendered);
+        write(&dir.join("index.html"), &page)?;
+        for (name, contents) in scripts {
+            write(&dir.join(name), &contents)?;
+        }
         Ok(())
     })();
     if let Err(error) = written {
@@ -1476,6 +1532,23 @@ mod tests {
         let doc_id = save_as_app("Full Document", document).expect("save document");
         let stored = std::fs::read_to_string(root.join(&doc_id).join("index.html")).unwrap();
         assert_eq!(stored, document);
+
+        // Inline executable scripts become local files so the CSP allows them.
+        let interactive = save_as_app(
+            "Calculator",
+            "<!doctype html><html><body><button id=b>1</button><script>document.getElementById('b').onclick=()=>{};</script></body></html>",
+        )
+        .expect("save interactive document");
+        let saved_html =
+            std::fs::read_to_string(root.join(&interactive).join("index.html")).unwrap();
+        assert!(!saved_html.contains("onclick=()=>{}"), "{saved_html}");
+        assert!(
+            saved_html.contains("src=\"./saved-script-1.js\" defer"),
+            "{saved_html}"
+        );
+        let script =
+            std::fs::read_to_string(root.join(&interactive).join("saved-script-1.js")).unwrap();
+        assert!(script.contains("onclick"));
 
         // Plain text is escaped inside a readable <pre>, never interpreted.
         let text_id = save_as_app("Notes <1>", "a < b & c").expect("save text");

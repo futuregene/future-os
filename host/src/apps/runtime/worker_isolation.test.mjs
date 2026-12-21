@@ -413,6 +413,34 @@ async function testWorkerCrashFallsBackInProcess() {
   }
 }
 
+const CRASH_WRITE_BACKEND = `
+import { appendFileSync } from "node:fs";
+import { isMainThread } from "node:worker_threads";
+export const routes = {
+  "POST /write": (req) => {
+    appendFileSync(req.dataDir + "/writes.log", "write\\n");
+    if (!isMainThread) process.exit(1);
+    return { ok: true, isMainThread };
+  },
+};
+`;
+
+async function testWorkerCrashDoesNotReplayWritesInProcess() {
+  const host = await startHost();
+  try {
+    writeApp(host.home, "iso-write", CRASH_WRITE_BACKEND, { isolate: true });
+    const token = await session(host, "iso-write");
+    const response = await api(host, "iso-write", token, "/write", { method: "POST", body: "{}" });
+    assert.equal(response.status, 503);
+    const body = await response.json();
+    assert.match(body.error, /retry only after checking/);
+    const log = readFileSync(join(host.home, "iso-write", "data", "writes.log"), "utf8");
+    assert.equal(log, "write\n", "the write must not run a second time in the main thread");
+  } finally {
+    await stopHost(host);
+  }
+}
+
 async function testIsolationCanBeDisabledByEnvironment() {
   const host = await startHost({ FUTURE_APP_WORKER: "0" });
   try {
@@ -481,6 +509,7 @@ const tests = [
   testSlowSyncRouteInWorkerDoesNotBlockOtherApps,
   testWorkerIdleExitsAndIsRecycled,
   testWorkerCrashFallsBackInProcess,
+  testWorkerCrashDoesNotReplayWritesInProcess,
   testIsolationCanBeDisabledByEnvironment,
   testBackendReloadAndUnloadRecycleWorker,
 ];

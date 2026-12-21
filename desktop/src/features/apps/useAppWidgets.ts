@@ -16,6 +16,9 @@ import { appWidgetSummaries } from "./appsClient";
  * hosts' summaries for an app id with the same name never mix.
  */
 export const WIDGET_REFRESH_MS = 60_000;
+/** The remote host rejects a summary batch above this size. */
+export const WIDGET_BATCH_SIZE = 32;
+const WIDGET_BATCH_CONCURRENCY = 4;
 
 export interface AppWidgetState {
   summary?: AppWidgetSummary;
@@ -161,7 +164,28 @@ export function useAppWidgets(
       ),
     }));
     try {
-      const entries = (await fetcher(targets)) ?? [];
+      const batches: string[][] = [];
+      for (let index = 0; index < targets.length; index += WIDGET_BATCH_SIZE)
+        batches.push(targets.slice(index, index + WIDGET_BATCH_SIZE));
+      const entries: AppWidgetEntry[] = [];
+      const failures = new Map<string, string>();
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < batches.length) {
+          const batch = batches[cursor++]!;
+          try {
+            const received = (await fetcher(batch)) ?? [];
+            entries.push(...received);
+          }
+          catch (caught) {
+            const message = caught instanceof Error ? caught.message : String(caught);
+            for (const id of batch) failures.set(id, message);
+          }
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(WIDGET_BATCH_CONCURRENCY, batches.length) }, worker),
+      );
       for (const entry of entries) {
         if (entry?.appId && entry.summary)
           rememberSummary(loadScope, entry.appId, entry.summary);
@@ -169,19 +193,16 @@ export function useAppWidgets(
       if (!aliveRef.current || scopeRef.current !== loadScope)
         return;
       setStore((previous) => {
-        const base = previous.scope === loadScope ? previous.map : {};
-        return { scope: loadScope, map: mergeWidgetEntries(base, entries, loadScope) };
-      });
-    }
-    catch (caught) {
-      if (!aliveRef.current || scopeRef.current !== loadScope)
-        return;
-      const message = caught instanceof Error ? caught.message : String(caught);
-      setStore((previous) => {
-        const base = previous.scope === loadScope ? previous.map : {};
+        const base = mergeWidgetEntries(
+          previous.scope === loadScope ? previous.map : {},
+          entries,
+          loadScope,
+        );
+        if (failures.size === 0)
+          return { scope: loadScope, map: base };
         const next: Record<string, AppWidgetState> = { ...base };
-        for (const id of targets) {
-          const cached = widgetCache.get(cacheKey(loadScope, id)) ?? base[id]?.summary;
+        for (const [id, message] of failures) {
+          const cached = next[id]?.summary ?? widgetCache.get(cacheKey(loadScope, id));
           next[id] = {
             ...(cached ? { summary: cached } : {}),
             loading: false,
