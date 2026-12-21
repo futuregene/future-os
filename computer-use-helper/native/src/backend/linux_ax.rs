@@ -39,12 +39,21 @@ pub struct AccessibleProperties {
     pub states: Option<Vec<u32>>,
 }
 
-fn value_as_string(value: &OwnedValue) -> Option<String> {
-    match &**value {
+fn value_ref_as_string(value: &ZValue<'_>) -> Option<String> {
+    match value {
         ZValue::Str(text) => Some(text.as_str().to_string()),
         ZValue::ObjectPath(path) => Some(path.as_str().to_string()),
+        // `Properties.Get` returns a variant; some zbus paths preserve that
+        // wrapper while `GetAll` map entries are already unwrapped. Accept
+        // both so reading Name/Description never depends on which layer is
+        // peeled by the transport.
+        ZValue::Value(inner) => value_ref_as_string(inner),
         _ => None,
     }
+}
+
+fn value_as_string(value: &OwnedValue) -> Option<String> {
+    value_ref_as_string(value)
 }
 
 fn value_as_string_vec(value: &OwnedValue) -> Option<Vec<String>> {
@@ -1244,6 +1253,11 @@ mod tests {
             Some(&["org.a11y.atspi.Action".to_string()][..])
         );
         assert_eq!(parsed.states.as_deref(), Some(&[0u32, 1u32 << 12][..]));
+
+        // A value read through `Properties.Get` may arrive wrapped in an
+        // outer variant; it must decode to the same string as a flat value.
+        let wrapped = OwnedValue::try_from(ZValue::Value(Box::new(ZValue::from("Name")))).unwrap();
+        assert_eq!(value_as_string(&wrapped).as_deref(), Some("Name"));
 
         // A malformed property leaves only that field absent so the caller can
         // fall back per-field without retrying the whole batch.
