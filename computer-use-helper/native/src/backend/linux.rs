@@ -2236,8 +2236,12 @@ fn window_sample_points(gx: i32, gy: i32, gw: u32, gh: u32) -> Vec<(i32, i32)> {
     if gw == 0 || gh == 0 {
         return Vec::new();
     }
-    let last_x = gw.saturating_sub(1) as u64;
-    let last_y = gh.saturating_sub(1) as u64;
+    // Sample points are signed screen coordinates. Clamp the interior
+    // before casting so a u32 window wider than i32::MAX cannot wrap a
+    // positive quarter offset into a negative coordinate.
+    let max_coord = i32::MAX as u64;
+    let last_x = (gw.saturating_sub(1) as u64).min(max_coord);
+    let last_y = (gh.saturating_sub(1) as u64).min(max_coord);
     let w = gw as u64;
     let h = gh as u64;
     let offsets = [
