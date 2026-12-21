@@ -11,7 +11,7 @@
 mod database_maintenance;
 mod observability;
 mod providers;
-mod run_control;
+pub(crate) mod run_control;
 mod session_lifecycle;
 mod session_reset;
 mod session_title;

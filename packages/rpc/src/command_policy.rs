@@ -81,6 +81,8 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "generate_session_title",
     "get_fusion_settings",
     "update_fusion_settings",
+    "persistent_get",
+    "persistent_control",
     "get_fusion_status",
     "get_fusion",
     "get_agent_info",
@@ -186,7 +188,8 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
             RetryPolicy::SameRequestId,
             ExecutionKind::AsyncAck,
         ),
-        "get_fusion_settings"
+        "persistent_get"
+        | "get_fusion_settings"
         | "get_fusion_status"
         | "get_agent_info"
         | "get_agent_readiness"
@@ -205,7 +208,7 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
             RetryPolicy::SafeRead,
             ExecutionKind::Immediate,
         ),
-        "update_fusion_settings" => {
+        "update_fusion_settings" | "persistent_control" => {
             policy(STORAGE_TIMEOUT, RetryPolicy::Never, ExecutionKind::Bounded)
         }
         "prompt" => policy(
