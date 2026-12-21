@@ -2920,7 +2920,7 @@ async fn later_runs_retire_the_journals_of_settled_older_runs() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn prompt_with_project_context_file() {
+async fn prompt_excludes_project_context_and_workspace_memory() {
     let provider = ScriptedProvider::new(vec![
         text_turn("ok"),
         text_turn("updated"),
@@ -2944,14 +2944,14 @@ async fn prompt_with_project_context_file() {
     wait_for_run_end(&session).await;
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
-    assert!(requests[0].system_prompt.contains("first-project-rule"));
-    assert!(requests[1].system_prompt.contains("updated-project-rule"));
-    assert!(!requests[1].system_prompt.contains("first-project-rule"));
-    assert!(!requests[2].system_prompt.contains("updated-project-rule"));
-    assert!(!requests[2].system_prompt.contains("# Project Context"));
     for request in requests.iter() {
+        assert!(!request.system_prompt.contains("# Project Context"));
+        assert!(!request.system_prompt.contains("first-project-rule"));
+        assert!(!request.system_prompt.contains("updated-project-rule"));
         assert!(!request.system_prompt.contains("lower-priority-rule"));
-        assert!(request.system_prompt.contains("# independent-memory"));
+        assert!(!request.system_prompt.contains("# Workspace Memory"));
+        assert!(!request.system_prompt.contains("# independent-memory"));
+        assert!(request.system_prompt.contains("# Environment"));
     }
 }
 
@@ -3346,7 +3346,7 @@ async fn queued_run_prompt_uses_accepted_model_and_thinking() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn queued_run_freezes_context_files_opt_out() {
+async fn queued_run_excludes_project_context_either_way() {
     for disabled_at_admission in [true, false] {
         let provider = ScriptedProvider::new(vec![text_turn("done")]);
         let fixture = run_fixture(provider.clone(), "frozen-context-files");
@@ -3371,10 +3371,9 @@ async fn queued_run_freezes_context_files_opt_out() {
         wait_for_run_end(&session).await;
         let requests = provider.requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
-        assert_eq!(
-            requests[0].system_prompt.contains("queued-project-rule"),
-            !disabled_at_admission
-        );
+        assert!(!requests[0].system_prompt.contains("queued-project-rule"));
+        assert!(!requests[0].system_prompt.contains("# Project Context"));
+        assert!(requests[0].system_prompt.contains("# Environment"));
     }
 }
 

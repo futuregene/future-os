@@ -1177,8 +1177,10 @@ fn reload_and_get_state_report_session_context_names_not_contents() {
         assert_eq!(resp["data"]["contextFiles"], serde_json::json!([name]));
         let agent_loop = session.read().agent_loop.clone();
         let prompt = agent_loop.try_read().unwrap().system_prompt.clone();
-        assert!(prompt.contains(&format!("private-content-{name}")));
-        assert!(prompt.contains("# retained-memory"));
+        assert!(!prompt.contains(&format!("private-content-{name}")));
+        assert!(!prompt.contains("# Project Context"));
+        assert!(!prompt.contains("# retained-memory"));
+        assert!(!prompt.contains("# Workspace Memory"));
     }
     // An empty but readable file still wins and must be named accurately.
     std::fs::write(dir.path().join("AGENTS.md"), "").unwrap();
@@ -1190,7 +1192,7 @@ fn reload_and_get_state_report_session_context_names_not_contents() {
 }
 
 #[test]
-fn context_files_opt_out_survives_reload_and_does_not_disable_memory() {
+fn context_files_opt_out_survives_reload_without_changing_prompt() {
     let state = make_app_state();
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("AGENTS.md"), "unique-project-rule").unwrap();
@@ -1223,8 +1225,11 @@ fn context_files_opt_out_survives_reload_and_does_not_disable_memory() {
         }
         let agent_loop = session.read().agent_loop.clone();
         let prompt = agent_loop.try_read().unwrap().system_prompt.clone();
-        assert_eq!(prompt.contains("unique-project-rule"), enabled);
-        assert!(prompt.contains("# independent-memory"));
+        assert!(!prompt.contains("unique-project-rule"));
+        assert!(!prompt.contains("# Project Context"));
+        assert!(!prompt.contains("# independent-memory"));
+        assert!(!prompt.contains("# Workspace Memory"));
+        assert!(prompt.contains("# Environment"));
         let peer = parse_response(&handle_command_internal(
             &state,
             make_cmd_for("get_state", "peer"),
