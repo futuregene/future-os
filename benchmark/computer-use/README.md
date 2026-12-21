@@ -30,6 +30,8 @@ protocol for a future same-model end-to-end A/B.
   estimated; missing token totals fail the attempt.
 - `e2e_task_fixtures.py` — fixture state contract (`prepare` / `verify` /
   `cleanup`) for the design-matrix task suite, with a dry-run artifact fallback.
+- `benchapp.py` — interactive local BenchApp fixture server for real Computer
+  Use E2E tasks (browser controls backed by an `/api/state` JSON endpoint).
 - `e2e.example.json` — 2-task mock dry-run config; `e2e.suite.example.json` —
   design-matrix suite with cold start, static repeat, 10-field form, 1000-char
   mixed input, scroll, occluded dual windows, canvas small target and
@@ -243,10 +245,19 @@ dry-run sets `CUA_E2E_DRY_RUN_PROMPT="Reply with the single word: ok"` and
 The design-matrix suite (`e2e.suite.example.json`) freezes 8 tasks: cold start,
 static repeat, 10-field form, 1000-char mixed input, scroll, occluded dual
 windows, canvas small target and lost-response recovery. Each task's `prepare`
-resets `fixture_state.json`/`fixture.html` via `e2e_task_fixtures.py`, and
-`verify` checks the final fixture state (or accepts an adapter artifact whose
-`result` equals the task id, which keeps mock dry-runs working). Point the
-task fixture commands at the real test app/UI harness for production runs.
+starts `benchapp.py` in the background on port 8741 with `--reset`, opening
+the task page in the default browser (except cold start, whose prompt asks the
+agent to open the URL); `verify` checks the final `fixture_state.json` written
+by the page's `/api/state` calls (or accepts an adapter artifact whose `result`
+equals the task id, which keeps mock dry-runs working). `cleanup` stops the
+fixture server and removes its state file. The server can also be run
+manually:
+
+```bash
+python3 benchmark/computer-use/benchapp.py serve \
+  --task form_10_fields --workdir /tmp/cua-benchapp --port 8741 --reset --open
+python3 benchmark/computer-use/benchapp.py --self-test
+```
 
 The runner invokes each variant's `adapter` command once per task per pair in
 the current attempt workdir. The adapter receives the task and model metadata
