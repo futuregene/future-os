@@ -4,6 +4,8 @@ import ApplicationServices
 import CoreGraphics
 import Carbon
 import ScreenCaptureKit
+import CoreMedia
+import CoreVideo
 import Darwin
 
 // ─── FutureOS Computer Use Helper ──────────────────────────────────────────
@@ -312,13 +314,580 @@ func runScreencapture(arguments: [String], timeout: TimeInterval = 10.0) throws 
     return original
 }
 
+// ─── Short-burst SCStream latest-frame fast path (macOS 14+) ──────────────
+//
+// `screenshot` with `stream: true` opts into a short-lived SCStream of the
+// main display. While the stream runs only the newest frame is retained (older
+// frames are dropped, queueDepth = 1), a frame is returned only when its
+// timestamp is at or after the request start so a mutating action never gets a
+// pre-action frame, and the stream stops itself after a bounded idle period
+// (~1.5 s) so no long-running capture service persists. Any start/freshness
+// failure falls back to the SCScreenshotManager single capture.
+
+/// A single stream frame kept by `LatestFrameBuffer`.
+struct BufferedStreamFrame {
+    let image: CGImage
+    let timestamp: CMTime
+    let receivedUptime: TimeInterval
+    let sequence: UInt64
+}
+
+/// Requirement a stream frame must satisfy to answer a screenshot request.
+/// `hostTime` is compared against the frame capture timestamp; `uptime` is the
+/// fallback when a frame carries no usable host-domain timestamp.
+struct FrameFreshnessBarrier {
+    let hostTime: CMTime
+    let uptime: TimeInterval
+
+    static func now() -> FrameFreshnessBarrier {
+        FrameFreshnessBarrier(
+            hostTime: CMClockGetTime(CMClockGetHostTimeClock()),
+            uptime: ProcessInfo.processInfo.systemUptime
+        )
+    }
+}
+
+func frameIsFresh(_ frame: BufferedStreamFrame, since barrier: FrameFreshnessBarrier) -> Bool {
+    if frame.timestamp.isNumeric && barrier.hostTime.isNumeric {
+        return CMTimeCompare(frame.timestamp, barrier.hostTime) >= 0
+    }
+    return frame.receivedUptime >= barrier.uptime
+}
+
+/// SCStream sample-buffer presentation timestamps are host-clock times on
+/// macOS. A frame whose timestamp is invalid or far outside the host clock
+/// domain (for example a relative time) uses the delivery host time instead,
+/// so freshness checks never silently accept a stale frame.
+func normalizedFrameTimestamp(presentation: CMTime, hostNow: CMTime) -> CMTime {
+    guard presentation.isNumeric, hostNow.isNumeric else { return hostNow }
+    let delta = abs(CMTimeGetSeconds(presentation) - CMTimeGetSeconds(hostNow))
+    if delta.isFinite && delta <= 5.0 { return presentation }
+    return hostNow
+}
+
+/// Latest-frame store with a single slot: every new frame replaces the slot,
+/// older frames are dropped (never queued), and reads are thread-safe because
+/// frames arrive on the SCStream output queue while requests run on the socket
+/// dispatch queue.
+final class LatestFrameBuffer {
+    private let lock = NSLock()
+    private var latestFrame: BufferedStreamFrame?
+    private var sequenceValue: UInt64 = 0
+    private var storedCountValue = 0
+    private var droppedCountValue = 0
+    private var clearCountValue = 0
+
+    @discardableResult
+    func store(image: CGImage, timestamp: CMTime, receivedUptime: TimeInterval) -> BufferedStreamFrame {
+        lock.lock()
+        defer { lock.unlock() }
+        if latestFrame != nil { droppedCountValue += 1 }
+        sequenceValue &+= 1
+        storedCountValue += 1
+        let frame = BufferedStreamFrame(
+            image: image,
+            timestamp: timestamp,
+            receivedUptime: receivedUptime,
+            sequence: sequenceValue
+        )
+        latestFrame = frame
+        return frame
+    }
+
+    func latest(freshSince barrier: FrameFreshnessBarrier) -> BufferedStreamFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let frame = latestFrame, frameIsFresh(frame, since: barrier) else { return nil }
+        return frame
+    }
+
+    func current() -> BufferedStreamFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+        return latestFrame
+    }
+
+    func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        if latestFrame != nil { clearCountValue += 1 }
+        latestFrame = nil
+    }
+
+    var sequence: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return sequenceValue
+    }
+
+    var storedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedCountValue
+    }
+
+    var droppedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return droppedCountValue
+    }
+
+    var clearCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return clearCountValue
+    }
+}
+
+/// Idle-stop bookkeeping. Every request bumps `generation`; a scheduled idle
+/// check only stops the stream when its generation still matches and no
+/// request is in flight, so a late timer can never stop a stream that was
+/// just reused. Pure value logic, exercised by the self-test.
+struct StreamIdleTracker {
+    let idleInterval: TimeInterval
+    private(set) var lastRequestUptime: TimeInterval = 0
+    private(set) var generation: UInt64 = 0
+
+    init(idleInterval: TimeInterval) {
+        self.idleInterval = max(0.05, idleInterval)
+    }
+
+    @discardableResult
+    mutating func touch(now: TimeInterval) -> UInt64 {
+        lastRequestUptime = now
+        generation &+= 1
+        return generation
+    }
+
+    @discardableResult
+    mutating func invalidate() -> UInt64 {
+        generation &+= 1
+        return generation
+    }
+
+    func shouldStop(generation: UInt64, now: TimeInterval, activeRequests: Int) -> Bool {
+        guard generation == self.generation, activeRequests == 0 else { return false }
+        return now - lastRequestUptime >= idleInterval
+    }
+}
+
+/// Convert an SCStream BGRA/ARGB pixel buffer into a self-contained CGImage
+/// (its own backing storage, so the pixel buffer can be reused immediately).
+func cgImageFromPixelBuffer(_ pixelBuffer: CVPixelBuffer) -> CGImage? {
+    CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+    let width = CVPixelBufferGetWidth(pixelBuffer)
+    let height = CVPixelBufferGetHeight(pixelBuffer)
+    guard width > 0, height > 0, let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+    let sourceStride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+    let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+    let bitmapInfo: UInt32
+    switch pixelFormat {
+    case kCVPixelFormatType_32BGRA:
+        bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    case kCVPixelFormatType_32ARGB:
+        bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    default:
+        bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    }
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+    ), let destination = ctx.data else { return nil }
+    let destinationStride = ctx.bytesPerRow
+    let copyBytes = min(sourceStride, destinationStride)
+    for row in 0..<height {
+        memcpy(destination.advanced(by: row * destinationStride), base.advanced(by: row * sourceStride), copyBytes)
+    }
+    return ctx.makeImage()
+}
+
+@available(macOS 14.0, *)
+final class LatestFrameStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
+    let buffer: LatestFrameBuffer
+    let frameSignal: DispatchSemaphore
+    var onStop: ((SCStream) -> Void)?
+
+    init(buffer: LatestFrameBuffer, frameSignal: DispatchSemaphore) {
+        self.buffer = buffer
+        self.frameSignal = frameSignal
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of outputType: SCStreamOutputType) {
+        guard outputType == .screen, sampleBuffer.isValid else { return }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+           let attachment = attachments.first,
+           let statusNumber = attachment[SCStreamFrameInfo.status] as? NSNumber,
+           let status = SCFrameStatus(rawValue: statusNumber.intValue),
+           status != .complete {
+            return
+        }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let image = cgImageFromPixelBuffer(pixelBuffer) else { return }
+        let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
+        let timestamp = normalizedFrameTimestamp(
+            presentation: CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+            hostNow: hostNow
+        )
+        buffer.store(image: image, timestamp: timestamp, receivedUptime: ProcessInfo.processInfo.systemUptime)
+        frameSignal.signal()
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        onStop?(stream)
+        frameSignal.signal()
+    }
+}
+
+struct StreamFrameMetadata {
+    let sequence: UInt64
+    let ageMs: Double
+}
+
+enum StreamCaptureOutcome {
+    case frame(CGImage, StreamFrameMetadata)
+    case fallback
+    case permissionDenied
+}
+
+final class StreamStartResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var error: NSError?
+
+    func store(error: NSError?) {
+        lock.lock()
+        self.error = error
+        lock.unlock()
+    }
+
+    func read() -> NSError? {
+        lock.lock()
+        defer { lock.unlock() }
+        return error
+    }
+}
+
+@available(macOS 14.0, *)
+final class StreamStopBox: @unchecked Sendable {
+    let stream: SCStream
+    let output: LatestFrameStreamOutput?
+
+    init(stream: SCStream, output: LatestFrameStreamOutput?) {
+        self.stream = stream
+        self.output = output
+    }
+}
+
+/// Stop an SCStream and detach its output without blocking the caller.
+@available(macOS 14.0, *)
+func stopStreamDetached(_ stream: SCStream, output: LatestFrameStreamOutput?, completion: DispatchSemaphore? = nil) {
+    let box = StreamStopBox(stream: stream, output: output)
+    Task.detached {
+        try? await box.stream.stopCapture()
+        if let output = box.output {
+            try? box.stream.removeStreamOutput(output, type: .screen)
+        }
+        completion?.signal()
+    }
+}
+
+@available(macOS 14.0, *)
+final class FullScreenStreamCapture {
+    static let shared = FullScreenStreamCapture()
+    /// Bounded idle period before the stream stops itself (kept in 1–2 s).
+    static let defaultIdleInterval: TimeInterval = 1.5
+    /// Bounded wait for stream start plus the first fresh frame.
+    static let startTimeout: TimeInterval = 1.5
+    /// Bounded wait for a post-barrier frame on an already running stream.
+    static let freshFrameTimeout: TimeInterval = 0.45
+
+    let idleInterval: TimeInterval
+    var idleIntervalMs: Int { Int((idleInterval * 1000.0).rounded()) }
+
+    private let lock = NSLock()
+    private let frameSignal = DispatchSemaphore(value: 0)
+    private let controlQueue = DispatchQueue(label: "com.futureos.computer-use.stream-idle")
+    private let frameBuffer = LatestFrameBuffer()
+    private var idleTracker: StreamIdleTracker
+    private var stream: SCStream?
+    private var streamOutput: LatestFrameStreamOutput?
+    private var activeRequests = 0
+    private var startToken: UInt64 = 0
+    private var lastStartError: NSError?
+    private var idleStopCountValue = 0
+
+    init(idleInterval: TimeInterval = FullScreenStreamCapture.defaultIdleInterval) {
+        self.idleInterval = idleInterval
+        self.idleTracker = StreamIdleTracker(idleInterval: idleInterval)
+    }
+
+    var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stream != nil
+    }
+
+    var idleStopCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return idleStopCountValue
+    }
+
+    /// Return a fresh frame no older than `barrier`, starting the stream on
+    /// demand and scheduling its idle stop. Never blocks the main thread; the
+    /// caller runs on the socket dispatch queue.
+    func capture(
+        maxEdge: CGFloat,
+        barrier: FrameFreshnessBarrier,
+        freshTimeout: TimeInterval = FullScreenStreamCapture.freshFrameTimeout
+    ) -> StreamCaptureOutcome {
+        lock.lock()
+        activeRequests += 1
+        let _ = idleTracker.touch(now: ProcessInfo.processInfo.systemUptime)
+        let wasRunning = stream != nil
+        lock.unlock()
+
+        defer {
+            lock.lock()
+            activeRequests = max(0, activeRequests - 1)
+            let generation = idleTracker.touch(now: ProcessInfo.processInfo.systemUptime)
+            let idle = idleTracker.idleInterval
+            let stillRunning = stream != nil
+            lock.unlock()
+            if stillRunning {
+                scheduleIdleStop(generation: generation, after: idle)
+            }
+        }
+
+        if !wasRunning {
+            let started = startStream()
+            if !started.started {
+                if let error = started.error, isScreenCapturePermissionError(error) {
+                    return .permissionDenied
+                }
+                return .fallback
+            }
+        }
+
+        // Wait up to the bounded freshness timeout for a frame at or after the
+        // request barrier. A frame older than the barrier is stale (captured
+        // before a mutating action) and is ignored.
+        let waitDeadline = Date().addingTimeInterval(freshTimeout)
+        var drainedStaleSignals = false
+        while true {
+            if let frame = frameBuffer.latest(freshSince: barrier) {
+                return scaledOutcome(frame, maxEdge: maxEdge)
+            }
+            if !drainedStaleSignals {
+                // Drain wakeups from frames buffered before this request.
+                drainedStaleSignals = true
+                while frameSignal.wait(timeout: .now()) == .success {}
+                if let frame = frameBuffer.latest(freshSince: barrier) {
+                    return scaledOutcome(frame, maxEdge: maxEdge)
+                }
+            }
+            let remaining = waitDeadline.timeIntervalSinceNow
+            if remaining <= 0 { break }
+            _ = frameSignal.wait(timeout: .now() + min(remaining, 0.05))
+            lock.lock()
+            let running = stream != nil
+            lock.unlock()
+            if !running {
+                if let frame = frameBuffer.latest(freshSince: barrier) {
+                    return scaledOutcome(frame, maxEdge: maxEdge)
+                }
+                break
+            }
+        }
+        return .fallback
+    }
+
+    /// Stop the stream immediately (used by `shutdown`). Bounded wait so the
+    /// helper exits cleanly without hanging the socket queue.
+    func stopNow() {
+        lock.lock()
+        let streamToStop = stream
+        let outputToStop = streamOutput
+        stream = nil
+        streamOutput = nil
+        startToken &+= 1
+        let _ = idleTracker.invalidate()
+        lock.unlock()
+        frameBuffer.clear()
+        guard let streamToStop else { return }
+        let stopped = DispatchSemaphore(value: 0)
+        stopStreamDetached(streamToStop, output: outputToStop, completion: stopped)
+        _ = stopped.wait(timeout: .now() + 0.5)
+    }
+
+    private func scaledOutcome(_ frame: BufferedStreamFrame, maxEdge: CGFloat) -> StreamCaptureOutcome {
+        guard let scaled = scaleImage(frame.image, maxEdge: maxEdge, allowUpscale: false) else {
+            return .fallback
+        }
+        let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
+        let ageMs: Double
+        if frame.timestamp.isNumeric && hostNow.isNumeric {
+            ageMs = max(0, (CMTimeGetSeconds(hostNow) - CMTimeGetSeconds(frame.timestamp)) * 1000.0)
+        } else {
+            ageMs = 0
+        }
+        return .frame(scaled, StreamFrameMetadata(sequence: frame.sequence, ageMs: ageMs))
+    }
+
+    private func scheduleIdleStop(generation: UInt64, after delay: TimeInterval) {
+        controlQueue.asyncAfter(deadline: .now() + delay + 0.02) { [weak self] in
+            self?.stopIfIdle(generation: generation)
+        }
+    }
+
+    private func stopIfIdle(generation: UInt64) {
+        lock.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldStop = stream != nil
+            && idleTracker.shouldStop(generation: generation, now: now, activeRequests: activeRequests)
+        guard shouldStop else {
+            lock.unlock()
+            return
+        }
+        let streamToStop = stream
+        let outputToStop = streamOutput
+        stream = nil
+        streamOutput = nil
+        startToken &+= 1
+        let _ = idleTracker.invalidate()
+        idleStopCountValue += 1
+        lock.unlock()
+        frameBuffer.clear()
+        guard let streamToStop else { return }
+        stopStreamDetached(streamToStop, output: outputToStop)
+    }
+
+    private func streamDidStop(_ stopped: SCStream) {
+        lock.lock()
+        if let current = stream, current === stopped {
+            stream = nil
+            streamOutput = nil
+            startToken &+= 1
+            let _ = idleTracker.invalidate()
+        }
+        lock.unlock()
+        frameBuffer.clear()
+    }
+
+    private func startStream() -> (started: Bool, error: NSError?) {
+        lock.lock()
+        if stream != nil {
+            lock.unlock()
+            return (true, nil)
+        }
+        startToken &+= 1
+        let token = startToken
+        lastStartError = nil
+        lock.unlock()
+
+        let ready = DispatchSemaphore(value: 0)
+        let box = StreamStartResultBox()
+        let buffer = frameBuffer
+        let signal = frameSignal
+        let timeout = FullScreenStreamCapture.startTimeout
+        Task.detached { [weak self] in
+            do {
+                let content = try await SCShareableContent.current
+                let targetDisplayID = CGMainDisplayID()
+                guard let display = content.displays.first(where: { $0.displayID == targetDisplayID }) else {
+                    _ = self?.finishStart(token: token, stream: nil, output: nil, error: nil)
+                    box.store(error: nil)
+                    ready.signal()
+                    return
+                }
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                let configuration = SCStreamConfiguration()
+                configuration.showsCursor = false
+                configuration.capturesAudio = false
+                configuration.scalesToFit = true
+                configuration.pixelFormat = kCVPixelFormatType_32BGRA
+                // Bounded queue and frame rate: frames older than the newest
+                // are dropped in LatestFrameBuffer as well.
+                configuration.queueDepth = 1
+                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 15)
+                let scale = max(1.0, CGFloat(filter.pointPixelScale))
+                configuration.width = max(1, Int((CGFloat(display.width) * scale).rounded()))
+                configuration.height = max(1, Int((CGFloat(display.height) * scale).rounded()))
+                let output = LatestFrameStreamOutput(buffer: buffer, frameSignal: signal)
+                let stream = SCStream(filter: filter, configuration: configuration, delegate: output)
+                output.onStop = { [weak self] stopped in
+                    self?.streamDidStop(stopped)
+                }
+                let frameQueue = DispatchQueue(label: "com.futureos.computer-use.stream-frames", qos: .userInitiated)
+                try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: frameQueue)
+                try await stream.startCapture()
+                let installed = self?.finishStart(token: token, stream: stream, output: output, error: nil) ?? false
+                if !installed {
+                    stopStreamDetached(stream, output: output)
+                }
+                box.store(error: nil)
+            } catch {
+                let nsError = error as NSError
+                _ = self?.finishStart(token: token, stream: nil, output: nil, error: nsError)
+                box.store(error: nsError)
+            }
+            ready.signal()
+        }
+
+        if ready.wait(timeout: .now() + timeout) == .timedOut {
+            lock.lock()
+            if startToken == token {
+                // Invalidate the late starter; it stops its own stream.
+                startToken &+= 1
+            }
+            let alreadyRunning = stream != nil
+            lock.unlock()
+            if alreadyRunning {
+                return (true, nil)
+            }
+            return (false, nil)
+        }
+        let error = box.read()
+        lock.lock()
+        let started = stream != nil && error == nil
+        lock.unlock()
+        return (started, error)
+    }
+
+    /// Install a started stream if its start token is still current. Returns
+    /// false when the start timed out or was cancelled, so the caller stops
+    /// the late stream itself.
+    private func finishStart(token: UInt64, stream newStream: SCStream?, output: LatestFrameStreamOutput?, error: NSError?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard startToken == token else { return false }
+        if let newStream, let output {
+            stream = newStream
+            streamOutput = output
+            lastStartError = nil
+            return true
+        }
+        lastStartError = error
+        return false
+    }
+}
+
 /// Capture the main display and scale the longest edge to at most maxEdge.
 /// Does not mutate currentFrame; callers decide which frame becomes active.
-func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect) {
+/// The returned mode names the path: `screenshot_manager` (SCScreenshotManager)
+/// or `screencapture` (legacy process fallback).
+func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect, String) {
     if !CGPreflightScreenCaptureAccess() {
         throw screenRecordingPermissionError()
     }
     var original: CGImage?
+    var mode = "screenshot_manager"
     if #available(macOS 14.0, *) {
         let (image, error) = screenCaptureKitImage(displayID: CGMainDisplayID(), windowID: nil, timeout: screenCaptureKitTimeout)
         if let image {
@@ -329,6 +898,7 @@ func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect) {
     }
     if original == nil {
         original = try runScreencapture(arguments: ["-x", "-t", "png", "-D", "1"])
+        mode = "screencapture"
     }
     guard let original else {
         throw HelperError(code: "capture_failed", message: "screencapture produced no readable image")
@@ -337,16 +907,16 @@ func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect) {
         throw HelperError(code: "capture_failed", message: "could not resample screenshot")
     }
     let bounds = CGDisplayBounds(CGMainDisplayID())
-    return (scaled, bounds)
+    return (scaled, bounds, mode)
 }
 
-func captureJpeg(maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame) {
-    let (scaled, bounds) = try captureScaledImage(maxEdge: maxEdge)
+func captureJpeg(maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame, String) {
+    let (scaled, bounds, mode) = try captureScaledImage(maxEdge: maxEdge)
     let jpeg = try encodeJpeg(scaled)
     let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: bounds)
     installScreenshotBase(image: scaled, frame: frame, app: nil, windowId: nil, windowTitle: nil)
     if let front = NSWorkspace.shared.frontmostApplication { lastObservedApp = front }
-    return (jpeg, scaled.width, scaled.height, frame)
+    return (jpeg, scaled.width, scaled.height, frame, mode)
 }
 
 /// Crop the region (given as x/y/w/h in the un-zoomed base frame pixels)
@@ -2148,7 +2718,7 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
 /// image/text plus the shared protocol dimension fields (`width`, `height`,
 /// `imageWidth`, `imageHeight`, `pixelWidth`, `pixelHeight`) and window scope
 /// metadata when the active frame belongs to a window.
-func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame, zoom: Bool) -> [String: Any] {
+func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame, zoom: Bool, captureMode: String? = nil, streamInfo: [String: Any]? = nil) -> [String: Any] {
     let text: String
     if zoom {
         text = "Zoomed screenshot attached: \(width)x\(height) pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns a fresh frame; another zoom selects from the un-zoomed screenshot."
@@ -2166,6 +2736,12 @@ func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame,
         ],
     ]
     payload.merge(screenshotDimensionFields(width: width, height: height)) { _, new in new }
+    if let captureMode {
+        payload["captureMode"] = captureMode
+    }
+    if let streamInfo {
+        payload.merge(streamInfo) { _, new in new }
+    }
     if let title = currentFrameWindowTitle {
         payload["windowTitle"] = title
         payload["windowId"] = currentFrameWindowId ?? NSNull()
@@ -2234,7 +2810,12 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 // and pixel coordinates continue to map to that window.
                 return try windowScreenshotPayload(app: app, maxEdge: maxEdge)
             }
-            let (jpeg, w, h, frame): (Data, Int, Int, ScreenFrame)
+            var jpeg = Data()
+            var w = 0
+            var h = 0
+            var frame = ScreenFrame(imageWidth: 0, imageHeight: 0, screenBounds: .zero)
+            var captureMode: String? = nil
+            var streamInfo: [String: Any]? = nil
             if command == "zoom" {
                 guard let base = baseFrame else {
                     throw HelperError(code: "no_screenshot", message: "Action=zoom needs a previous screenshot. Call action=screenshot first.")
@@ -2244,9 +2825,67 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 }
                 (jpeg, w, h, frame) = try captureZoomJpeg(base: base, x: x, y: y, w: ww, h: hh, maxEdge: maxEdge)
             } else {
-                (jpeg, w, h, frame) = try captureJpeg(maxEdge: maxEdge)
+                let wantsStream = (req["stream"] as? Bool) == true
+                let requestBarrier = FrameFreshnessBarrier.now()
+                var usedStream = false
+                if wantsStream {
+                    if !CGPreflightScreenCaptureAccess() {
+                        throw screenRecordingPermissionError()
+                    }
+                    if #available(macOS 14.0, *) {
+                        let streamCapture = FullScreenStreamCapture.shared
+                        switch streamCapture.capture(maxEdge: maxEdge, barrier: requestBarrier) {
+                        case .permissionDenied:
+                            throw screenRecordingPermissionError()
+                        case .frame(let scaledImage, let meta):
+                            let encoded = try encodeJpeg(scaledImage)
+                            let bounds = CGDisplayBounds(CGMainDisplayID())
+                            let capturedFrame = ScreenFrame(
+                                imageWidth: CGFloat(scaledImage.width),
+                                imageHeight: CGFloat(scaledImage.height),
+                                screenBounds: bounds
+                            )
+                            installScreenshotBase(image: scaledImage, frame: capturedFrame, app: nil, windowId: nil, windowTitle: nil)
+                            if let front = NSWorkspace.shared.frontmostApplication { lastObservedApp = front }
+                            (jpeg, w, h, frame) = (encoded, scaledImage.width, scaledImage.height, capturedFrame)
+                            captureMode = "stream"
+                            usedStream = true
+                            streamInfo = [
+                                "streamSequence": Int(meta.sequence),
+                                "streamFrameAgeMs": Int(meta.ageMs.rounded()),
+                                "streamIdleStopMs": streamCapture.idleIntervalMs,
+                                "streamIdleStopCount": streamCapture.idleStopCount,
+                                "streamActive": streamCapture.isRunning,
+                            ]
+                        case .fallback:
+                            break
+                        }
+                    }
+                }
+                if !usedStream {
+                    let (encoded, ew, eh, capturedFrame, mode) = try captureJpeg(maxEdge: maxEdge)
+                    (jpeg, w, h, frame) = (encoded, ew, eh, capturedFrame)
+                    captureMode = mode
+                    if wantsStream {
+                        var fallbackInfo: [String: Any] = ["streamFallback": true]
+                        if #available(macOS 14.0, *) {
+                            let streamCapture = FullScreenStreamCapture.shared
+                            fallbackInfo["streamIdleStopMs"] = streamCapture.idleIntervalMs
+                            fallbackInfo["streamActive"] = streamCapture.isRunning
+                        }
+                        streamInfo = fallbackInfo
+                    }
+                }
             }
-            return screenshotPayload(image: jpeg, width: w, height: h, frame: frame, zoom: command == "zoom")
+            return screenshotPayload(
+                image: jpeg,
+                width: w,
+                height: h,
+                frame: frame,
+                zoom: command == "zoom",
+                captureMode: captureMode,
+                streamInfo: streamInfo
+            )
         case "click", "double_click", "right_click":
             let point = try pointForLatestFrame(req)
             let requestedButton: String? = (string(req, "button") ?? string(req, "mouseButton"))?
@@ -2415,6 +3054,9 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
         case "send_key_event":
             return try sendKeyEventRequest(req)
         case "shutdown":
+            if #available(macOS 14.0, *) {
+                FullScreenStreamCapture.shared.stopNow()
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { exit(0) }
             return ["ok": true, "text": "shutting down"]
         default:
