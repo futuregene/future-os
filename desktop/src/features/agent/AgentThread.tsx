@@ -990,6 +990,7 @@ export function AgentThread({
           : null}
         <Composer
           ref={composerApiRef}
+          persistentSessionId={thread?.agentSessionId ?? thread?.id}
           className="pointer-events-auto mx-auto w-full max-w-3xl"
           disabled={composerDisabled}
           modelId={modelId}

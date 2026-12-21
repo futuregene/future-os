@@ -1,0 +1,14 @@
+[package]
+name = "future-persistent"
+version = "0.1.0"
+edition = "2021"
+description = "FutureOS persistent continuation policy: pure, host-independent state, budget, control and prompt rendering."
+license = "Apache-2.0"
+
+[lib]
+name = "future_persistent"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

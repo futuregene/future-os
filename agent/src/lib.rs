@@ -14,6 +14,7 @@ pub mod http;
 pub mod llm;
 pub mod logfile;
 pub mod models;
+pub mod persistent;
 pub mod prompt;
 pub mod rpc;
 pub mod runtime;

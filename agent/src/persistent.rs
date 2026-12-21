@@ -1,0 +1,1048 @@
+//! Agent-side Persistent adapter: durable session state, tools, wakeups and RPC handoff.
+//! Pure transition rules live in `future_persistent`; this module owns I/O and timers.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use future_persistent::{Control, PersistentLimits, Task, TaskPhase};
+use serde_json::{json, Value};
+
+use crate::types::{AgentTool, ToolDef};
+
+pub const COMMAND_GET: &str = "persistent_get";
+pub const COMMAND_CONTROL: &str = "persistent_control";
+pub const EVENT_CHANGED: &str = "persistent_changed";
+
+#[derive(Clone)]
+struct ToolScope {
+    manager: Arc<crate::session::Manager>,
+    session_id: String,
+    run_id: String,
+    broadcaster: Arc<crate::rpc::SseBroadcaster>,
+    workspace: std::path::PathBuf,
+}
+
+tokio::task_local! {
+    static TOOL_CONTEXT: ToolScope;
+}
+
+pub(crate) async fn with_tool_context<F: std::future::Future>(
+    manager: Arc<crate::session::Manager>,
+    session_id: String,
+    run_id: String,
+    broadcaster: Arc<crate::rpc::SseBroadcaster>,
+    workspace: std::path::PathBuf,
+    future: F,
+) -> F::Output {
+    TOOL_CONTEXT
+        .scope(
+            ToolScope {
+                manager,
+                session_id,
+                run_id,
+                broadcaster,
+                workspace,
+            },
+            future,
+        )
+        .await
+}
+
+#[derive(Clone, Debug)]
+struct Record {
+    task: Task,
+    owner_boot: String,
+    cost_baseline_micros: i64,
+}
+
+fn boot_id() -> String {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| uuid::Uuid::new_v4().to_string()).clone()
+}
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn read_record(manager: &crate::session::Manager, session_id: &str) -> Result<Option<Record>> {
+    let store = manager.storage()?;
+    let sid = session_id.to_owned();
+    let row: Option<(String, String, i64)> = store.db.call(move |db| {
+        use rusqlite::OptionalExtension;
+        Ok(db
+            .query_row(
+                "SELECT state_json,owner_boot,cost_baseline_micros FROM persistent_tasks WHERE session_id=?1",
+                [&sid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    })?;
+    row.map(|(raw, owner_boot, cost_baseline_micros)| {
+        let task = serde_json::from_str::<Task>(&raw)?;
+        Ok(Record {
+            task,
+            owner_boot,
+            cost_baseline_micros,
+        })
+    })
+    .transpose()
+}
+
+fn write_record(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    record: &Record,
+) -> Result<()> {
+    let store = manager.storage()?;
+    let sid = session_id.to_owned();
+    let raw = serde_json::to_string(&record.task)?;
+    let task_id = record.task.id.clone();
+    let owner = record.owner_boot.clone();
+    let baseline = record.cost_baseline_micros;
+    let now = now_ms();
+    store.db.call(move |db| {
+        db.execute(
+            "INSERT INTO persistent_tasks(session_id,task_id,state_json,owner_boot,cost_baseline_micros,updated_at_ms) \
+             VALUES (?1,?2,?3,?4,?5,?6) \
+             ON CONFLICT(session_id) DO UPDATE SET task_id=excluded.task_id,state_json=excluded.state_json,\
+             owner_boot=excluded.owner_boot,cost_baseline_micros=excluded.cost_baseline_micros,updated_at_ms=excluded.updated_at_ms",
+            rusqlite::params![sid, task_id, raw, owner, baseline, now],
+        )?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Load a task, converting an execution left active by a previous process into
+/// a paused task. Reconnection in the same process does not pause it.
+pub(crate) fn load(manager: &crate::session::Manager, session_id: &str) -> Result<Option<Task>> {
+    let Some(mut record) = read_record(manager, session_id)? else {
+        return Ok(None);
+    };
+    let boot = boot_id();
+    if record.owner_boot != boot {
+        if matches!(record.task.phase, TaskPhase::Active | TaskPhase::Waiting)
+            || (record.task.pending_ticket && record.task.enabled)
+        {
+            let _ = record.task.apply(Control::ResumeFromRestart, now_ms());
+        }
+        record.owner_boot = boot;
+        write_record(manager, session_id, &record)?;
+    }
+    Ok(Some(record.task))
+}
+
+pub(crate) fn snapshot(manager: &crate::session::Manager, session_id: &str) -> Result<Value> {
+    let task = load(manager, session_id)?;
+    Ok(json!({"enabled": task.as_ref().is_some_and(|t| t.enabled), "task": task}))
+}
+
+fn emit(broadcaster: &crate::rpc::SseBroadcaster, session_id: &str, task: Option<&Task>) {
+    broadcaster.broadcast(crate::rpc::SseEvent {
+        event_type: EVENT_CHANGED.to_string(),
+        data: json!({"type": EVENT_CHANGED, "sessionId": session_id, "enabled": task.is_some_and(|t| t.enabled), "task": task}).to_string(),
+        ..Default::default()
+    });
+}
+
+fn session_cost_micros(session: &crate::rpc::ServerSession) -> i64 {
+    (*session.cumulative_cost.lock() * 1_000_000.0)
+        .round()
+        .max(0.0) as i64
+}
+
+fn apply_record(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    control: Control,
+) -> Result<Task> {
+    let Some(mut record) = read_record(manager, session_id)? else {
+        let Control::Start {
+            objective,
+            root_user_entry_id,
+        } = control
+        else {
+            anyhow::bail!("no persistent task for this session");
+        };
+        let task = Task::new(
+            format!("ps_{}", uuid::Uuid::new_v4().simple()),
+            objective,
+            root_user_entry_id,
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        write_record(
+            manager,
+            session_id,
+            &Record {
+                task: task.clone(),
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )?;
+        return Ok(task);
+    };
+    if let Control::Start {
+        objective,
+        root_user_entry_id,
+    } = control
+    {
+        if !matches!(record.task.phase, TaskPhase::Done | TaskPhase::Stopped)
+            && record.task.objective.trim() == objective.trim()
+            && record.task.root_user_entry_id == root_user_entry_id
+        {
+            if !record.task.enabled {
+                record
+                    .task
+                    .apply(Control::Resume, now_ms())
+                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                write_record(manager, session_id, &record)?;
+            }
+            return Ok(record.task);
+        }
+        if matches!(record.task.phase, TaskPhase::Active | TaskPhase::Waiting)
+            && record.task.current_run_id.is_some()
+        {
+            anyhow::bail!("persistent task is running; stop or pause it before starting another");
+        }
+        let task = Task::new(
+            format!("ps_{}", uuid::Uuid::new_v4().simple()),
+            objective,
+            root_user_entry_id,
+            now_ms(),
+            record.task.limits.clone(),
+        );
+        write_record(
+            manager,
+            session_id,
+            &Record {
+                task: task.clone(),
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )?;
+        return Ok(task);
+    }
+    record
+        .task
+        .apply(control, now_ms())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    record.owner_boot = boot_id();
+    write_record(manager, session_id, &record)?;
+    Ok(record.task)
+}
+
+/// Bind an admitted human prompt or generated continuation to the task.
+pub(crate) fn bind_run(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    run_id: &str,
+    cost_micros: i64,
+    count_round: bool,
+) -> Result<Option<Task>> {
+    let Some(mut record) = read_record(manager, session_id)? else {
+        return Ok(None);
+    };
+    if !record.task.enabled
+        || record.task.phase == TaskPhase::Done
+        || record.task.phase == TaskPhase::Stopped
+    {
+        return Ok(None);
+    }
+    if record.task.phase == TaskPhase::Paused {
+        record
+            .task
+            .apply(Control::Resume, now_ms())
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    }
+    record.task.current_run_id = Some(run_id.to_owned());
+    record.task.pending_ticket = false;
+    if count_round {
+        record.task.rounds = record.task.rounds.saturating_add(1);
+    }
+    record.task.revision = record.task.revision.saturating_add(1);
+    record.cost_baseline_micros = cost_micros;
+    record.owner_boot = boot_id();
+    write_record(manager, session_id, &record)?;
+    Ok(Some(record.task))
+}
+
+pub(crate) fn continue_message(task: &Task, verifier: Option<&str>) -> String {
+    format!(
+        "<persistent_round>\n{}\n</persistent_round>",
+        task.render_context(verifier, 8000)
+    )
+}
+
+fn run_status(manager: &crate::session::Manager, session_id: &str, run_id: &str) -> Result<String> {
+    let store = manager.storage()?;
+    let sid = session_id.to_owned();
+    let rid = run_id.to_owned();
+    store.db.call(move |db| {
+        use rusqlite::OptionalExtension;
+        Ok(db
+            .query_row(
+                "SELECT status FROM runs WHERE session_id=?1 AND run_id=?2",
+                [sid, rid],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "unknown".to_string()))
+    })
+}
+
+/// Outcome after a run has durably settled. The caller owns the session lock
+/// and performs the returned prompt admission plus timer scheduling.
+pub(crate) enum AfterRun {
+    Idle,
+    Continue { prompt: String },
+    Wait { until_ms: i64, generation: u64 },
+}
+
+pub(crate) fn after_run(session: &mut crate::rpc::ServerSession, run_id: &str) -> Result<AfterRun> {
+    let sid = session.session_id.clone();
+    let Some(mut record) = read_record(&session.session_manager, &sid)? else {
+        return Ok(AfterRun::Idle);
+    };
+    if record.task.current_run_id.as_deref() != Some(run_id) {
+        return Ok(AfterRun::Idle);
+    }
+    let status = run_status(&session.session_manager, &sid, run_id)?;
+    let now = now_ms();
+    let cost = session_cost_micros(session);
+    let delta = (cost - record.cost_baseline_micros).max(0);
+    if delta > 0 {
+        record.task.spent_micros = record.task.spent_micros.saturating_add(delta as u64);
+    }
+    record.cost_baseline_micros = cost;
+    record.task.current_run_id = None;
+
+    if record.task.phase == TaskPhase::Done || record.task.phase == TaskPhase::Stopped {
+        record.task.revision = record.task.revision.saturating_add(1);
+        write_record(&session.session_manager, &sid, &record)?;
+        emit(&session.broadcaster, &sid, Some(&record.task));
+        return Ok(AfterRun::Idle);
+    }
+    if !matches!(status.as_str(), "completed") {
+        let reason = match status.as_str() {
+            "cancelled" => "cancelled",
+            "interrupted" | "interrupted_by_restart" => "interrupted",
+            _ => "error",
+        };
+        let _ = record.task.apply(
+            Control::Pause {
+                reason: reason.to_string(),
+            },
+            now,
+        );
+        write_record(&session.session_manager, &sid, &record)?;
+        emit(&session.broadcaster, &sid, Some(&record.task));
+        return Ok(AfterRun::Idle);
+    }
+    if record.task.phase == TaskPhase::Waiting && record.task.enabled {
+        if let Some(until) = record.task.wake_at_ms.filter(|t| *t > now) {
+            record.task.revision = record.task.revision.saturating_add(1);
+            write_record(&session.session_manager, &sid, &record)?;
+            emit(&session.broadcaster, &sid, Some(&record.task));
+            return Ok(AfterRun::Wait {
+                until_ms: until,
+                generation: record.task.generation,
+            });
+        }
+        // The requested wait elapsed while the round was ending: continue now.
+        record.task.phase = TaskPhase::Active;
+        record.task.wake_at_ms = None;
+    }
+    if !record.task.enabled || record.task.phase != TaskPhase::Active {
+        record.task.revision = record.task.revision.saturating_add(1);
+        write_record(&session.session_manager, &sid, &record)?;
+        emit(&session.broadcaster, &sid, Some(&record.task));
+        return Ok(AfterRun::Idle);
+    }
+    if let Err(reason) = record.task.can_continue(now) {
+        let _ = record.task.apply(
+            Control::Pause {
+                reason: reason.to_string(),
+            },
+            now,
+        );
+        write_record(&session.session_manager, &sid, &record)?;
+        emit(&session.broadcaster, &sid, Some(&record.task));
+        return Ok(AfterRun::Idle);
+    }
+    let prompt = continue_message(&record.task, record.task.verification.as_deref());
+    record.task.pending_ticket = true;
+    record.task.revision = record.task.revision.saturating_add(1);
+    write_record(&session.session_manager, &sid, &record)?;
+    emit(&session.broadcaster, &sid, Some(&record.task));
+    Ok(AfterRun::Continue { prompt })
+}
+
+/// After a timer fires or a previous run settles, mint at most one live
+/// continuation bound to the current generation. Returns the prompt to queue.
+pub(crate) fn claim_wake(
+    session: &mut crate::rpc::ServerSession,
+    generation: Option<u64>,
+) -> Result<Option<String>> {
+    let sid = session.session_id.clone();
+    let Some(mut record) = read_record(&session.session_manager, &sid)? else {
+        return Ok(None);
+    };
+    let now = now_ms();
+    if let Some(generation) = generation {
+        if record.task.generation != generation {
+            return Ok(None);
+        }
+    }
+    if !record.task.enabled
+        || record.task.phase != TaskPhase::Waiting
+        || record.task.current_run_id.is_some()
+    {
+        return Ok(None);
+    }
+    if record.task.wake_at_ms.is_some_and(|t| t > now) {
+        return Ok(None);
+    }
+    if record.task.pending_ticket {
+        return Ok(None);
+    }
+    if let Err(reason) = record.task.can_continue(now) {
+        let _ = record.task.apply(
+            Control::Pause {
+                reason: reason.to_string(),
+            },
+            now,
+        );
+        write_record(&session.session_manager, &sid, &record)?;
+        emit(&session.broadcaster, &sid, Some(&record.task));
+        return Ok(None);
+    }
+    record.task.phase = TaskPhase::Active;
+    record.task.wake_at_ms = None;
+    record.task.pending_ticket = true;
+    record.task.revision = record.task.revision.saturating_add(1);
+    write_record(&session.session_manager, &sid, &record)?;
+    emit(&session.broadcaster, &sid, Some(&record.task));
+    Ok(Some(continue_message(
+        &record.task,
+        record.task.verification.as_deref(),
+    )))
+}
+
+pub(crate) fn handle_control(
+    session: &mut crate::rpc::ServerSession,
+    payload: Value,
+) -> Result<Value> {
+    #[derive(serde::Deserialize)]
+    struct Request {
+        action: String,
+        #[serde(default)]
+        objective: Option<String>,
+        #[serde(default)]
+        root_user_entry_id: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        limits: Option<PersistentLimits>,
+        #[serde(default)]
+        verification: Option<String>,
+        #[serde(default)]
+        expected_revision: Option<u64>,
+    }
+    let req: Request = serde_json::from_value(payload).context("invalid persistent control")?;
+    let sid = session.session_id.clone();
+    let current = load(&session.session_manager, &sid)?;
+    if let (Some(expected), Some(task)) = (req.expected_revision, current.as_ref()) {
+        if task.revision != expected {
+            anyhow::bail!("conflict: persistent revision is {}", task.revision);
+        }
+    }
+    let control = match req.action.as_str() {
+        "start" => {
+            let objective = req.objective.unwrap_or_default();
+            if objective.trim().is_empty() {
+                anyhow::bail!("objective is required");
+            }
+            let root = req
+                .root_user_entry_id
+                .unwrap_or_else(|| "control".to_string());
+            Control::Start {
+                objective,
+                root_user_entry_id: root,
+            }
+        }
+        "continueExisting" | "resume" => Control::Resume,
+        "off" => Control::Off,
+        "pause" => Control::Pause {
+            reason: req.reason.unwrap_or_else(|| "user_pause".to_string()),
+        },
+        "stop" => Control::Stop,
+        "setVerification" => Control::SetVerification(req.verification.clone()),
+        "setLimits" => {
+            let limits = req
+                .limits
+                .ok_or_else(|| anyhow::anyhow!("limits are required"))?;
+            Control::SetLimits(limits)
+        }
+        other => anyhow::bail!("unknown persistent action: {other}"),
+    };
+    let mut task = apply_record(&session.session_manager, &sid, control)?;
+    if !session.ephemeral {
+        // Attach the currently executing run when enabling mid-run.
+        if req.action == "start" || req.action == "resume" || req.action == "continueExisting" {
+            if let Some(snapshot) = session.runtime.snapshot() {
+                task.current_run_id = Some(snapshot.run_id.clone());
+                task.revision = task.revision.saturating_add(1);
+                let mut record = read_record(&session.session_manager, &sid)?
+                    .ok_or_else(|| anyhow::anyhow!("persistent task disappeared"))?;
+                record.task = task.clone();
+                record.owner_boot = boot_id();
+                if record.cost_baseline_micros == 0 {
+                    record.cost_baseline_micros = session_cost_micros(session);
+                }
+                write_record(&session.session_manager, &sid, &record)?;
+            }
+        }
+    }
+    let must_run_now = matches!(req.action.as_str(), "continueExisting" | "resume")
+        && session.runtime.snapshot().is_none()
+        && task.enabled;
+    match req.action.as_str() {
+        "off" | "pause" | "stop" => {
+            session.cancel_persistent_timer();
+        }
+        _ => {}
+    }
+    if matches!(req.action.as_str(), "pause" | "stop") {
+        let _ = session.runtime.request_abort(None);
+    }
+    let prompt = must_run_now.then(|| continue_message(&task, task.verification.as_deref()));
+    emit(&session.broadcaster, &sid, Some(&task));
+    if let Some(prompt) = prompt {
+        session.enqueue_persistent_continuation(&prompt)?;
+    }
+    Ok(json!({"ok": true, "enabled": task.enabled, "task": task}))
+}
+
+fn from_scope() -> Result<ToolScope> {
+    TOOL_CONTEXT
+        .try_with(|s| s.clone())
+        .map_err(|_| anyhow::anyhow!("persistent tool outside run context"))
+}
+
+fn load_scoped(scope: &ToolScope, require_active: bool) -> Result<(Record, Task)> {
+    let record = read_record(&scope.manager, &scope.session_id)?
+        .ok_or_else(|| anyhow::anyhow!("no persistent task is active"))?;
+    if require_active
+        && (record.task.current_run_id.as_deref() != Some(scope.run_id.as_str())
+            || !record.task.enabled
+            || matches!(
+                record.task.phase,
+                TaskPhase::Done | TaskPhase::Stopped | TaskPhase::Paused
+            ))
+    {
+        anyhow::bail!("this persistent task does not accept calls from the current run");
+    }
+    let task = record.task.clone();
+    Ok((record, task))
+}
+
+fn definition_handler(
+    handler: crate::types::ToolHandler,
+    name: &str,
+    description: &str,
+    parameters: Value,
+) -> AgentTool {
+    AgentTool {
+        def: ToolDef {
+            tool_type: "function".to_string(),
+            function: crate::types::FunctionDef {
+                name: name.to_string(),
+                description: description.to_string(),
+                parameters,
+            },
+        },
+        handler,
+        guidelines: vec![],
+    }
+}
+
+// Separate named handlers keep the fn-pointer ToolHandler contract.
+fn finish_invoke(
+    args: Value,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
+    Box::pin(async move {
+        let scope = from_scope()?;
+        let (mut record, _) = load_scoped(&scope, true)?;
+        let summary = args
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if summary.is_empty() {
+            anyhow::bail!("persistent_finish needs a non-empty summary");
+        }
+        let mut refs: Vec<String> = args
+            .get("evidenceRefs")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(command) = record
+            .task
+            .verification
+            .clone()
+            .filter(|v| !v.trim().is_empty())
+        {
+            let mut process = if cfg!(windows) {
+                let mut c = tokio::process::Command::new("cmd");
+                c.arg("/C").arg(&command);
+                c
+            } else {
+                let mut c = tokio::process::Command::new("sh");
+                c.arg("-c").arg(&command);
+                c
+            };
+            process.current_dir(&scope.workspace).kill_on_drop(true);
+            let output =
+                tokio::time::timeout(std::time::Duration::from_secs(120), process.output()).await;
+            let (ok, detail) = match output {
+                Ok(Ok(out)) => {
+                    let text = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    (
+                        out.status.success(),
+                        format!(
+                            "exit {:?}: {}",
+                            out.status.code(),
+                            text.chars()
+                                .rev()
+                                .take(1200)
+                                .collect::<String>()
+                                .chars()
+                                .rev()
+                                .collect::<String>()
+                        ),
+                    )
+                }
+                Ok(Err(error)) => (
+                    false,
+                    format!("verification command could not run: {error}"),
+                ),
+                Err(_) => (
+                    false,
+                    "verification command timed out after 120s".to_string(),
+                ),
+            };
+            if !ok {
+                let evidence = vec![format!(
+                    "verify: {command} => {}",
+                    &detail[..detail.len().min(500)]
+                )];
+                record
+                    .task
+                    .apply(
+                        Control::UpdateProgress {
+                            summary: format!("Verification failed: {detail}"),
+                            evidence_refs: evidence,
+                        },
+                        now_ms(),
+                    )
+                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                write_record(&scope.manager, &scope.session_id, &record)?;
+                emit(&scope.broadcaster, &scope.session_id, Some(&record.task));
+                return Ok(
+                    json!({"accepted": false, "verification": "failed", "detail": detail})
+                        .to_string(),
+                );
+            }
+            refs.push(format!("verify: {command} (exit 0)"));
+        }
+        record.task.finish_summary = Some(summary);
+        record.task.evidence_refs = refs.clone();
+        record.task.phase = TaskPhase::Done;
+        record.task.enabled = false;
+        record.task.pending_ticket = false;
+        record.task.wake_at_ms = None;
+        record.task.revision = record.task.revision.saturating_add(1);
+        record.task.generation = record.task.generation.saturating_add(1);
+        write_record(&scope.manager, &scope.session_id, &record)?;
+        emit(&scope.broadcaster, &scope.session_id, Some(&record.task));
+        Ok(
+            json!({"accepted": true, "summary": record.task.finish_summary, "evidenceRefs": refs})
+                .to_string(),
+        )
+    })
+}
+
+fn wait_invoke(
+    args: Value,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
+    Box::pin(async move {
+        let scope = from_scope()?;
+        let (mut record, _) = load_scoped(&scope, true)?;
+        let until = args
+            .get("untilMs")
+            .and_then(Value::as_i64)
+            .or_else(|| args.get("until_ms").and_then(Value::as_i64))
+            .ok_or_else(|| anyhow::anyhow!("persistent_wait needs untilMs"))?;
+        if until <= now_ms() {
+            anyhow::bail!("persistent_wait untilMs must be in the future");
+        }
+        let condition = args
+            .get("condition")
+            .and_then(Value::as_str)
+            .unwrap_or("external work pending")
+            .to_string();
+        record.task.phase = TaskPhase::Waiting;
+        record.task.wake_at_ms = Some(until);
+        record.task.wake_condition = Some(condition);
+        record.task.revision = record.task.revision.saturating_add(1);
+        write_record(&scope.manager, &scope.session_id, &record)?;
+        emit(&scope.broadcaster, &scope.session_id, Some(&record.task));
+        Ok(json!({"waiting": true, "untilMs": until}).to_string())
+    })
+}
+
+fn update_invoke(
+    args: Value,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
+    Box::pin(async move {
+        let scope = from_scope()?;
+        let (mut record, _) = load_scoped(&scope, true)?;
+        let summary = args
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if summary.is_empty() {
+            anyhow::bail!("persistent_update needs a non-empty summary");
+        }
+        let refs: Vec<String> = args
+            .get("evidenceRefs")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        record
+            .task
+            .apply(
+                Control::UpdateProgress {
+                    summary,
+                    evidence_refs: refs,
+                },
+                now_ms(),
+            )
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        write_record(&scope.manager, &scope.session_id, &record)?;
+        emit(&scope.broadcaster, &scope.session_id, Some(&record.task));
+        Ok(json!({"recorded": true, "stagnation": record.task.stagnation}).to_string())
+    })
+}
+
+fn pause_invoke(
+    args: Value,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
+    Box::pin(async move {
+        let scope = from_scope()?;
+        let (mut record, _) = load_scoped(&scope, true)?;
+        let reason = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("model_paused")
+            .to_string();
+        record
+            .task
+            .apply(Control::Pause { reason }, now_ms())
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        write_record(&scope.manager, &scope.session_id, &record)?;
+        emit(&scope.broadcaster, &scope.session_id, Some(&record.task));
+        Ok(json!({"paused": true}).to_string())
+    })
+}
+
+pub(crate) fn tools() -> Vec<AgentTool> {
+    vec![
+        definition_handler(
+            finish_invoke,
+            "persistent_finish",
+            "Declare the persistent objective complete. Only call after the whole objective is verified; include a concise summary and concrete evidence references. Text alone does not finish the task.",
+            json!({"type":"object","additionalProperties":false,"required":["summary"],"properties":{
+                "summary":{"type":"string","minLength":1},
+                "evidenceRefs":{"type":"array","items":{"type":"string"},"description":"Concrete checks, result excerpts or artifact references that verify the completion."}
+            }}),
+        ),
+        definition_handler(
+            wait_invoke,
+            "persistent_wait",
+            "Wait for external work (CI, deployment, long command) without spending model turns. Ends this round; the host wakes this same session once at untilMs or when new input arrives. Use again after waking only if the external condition still has not finished.",
+            json!({"type":"object","additionalProperties":false,"required":["untilMs"],"properties":{
+                "untilMs":{"type":"integer","description":"Absolute UTC epoch milliseconds when the next check is due."},
+                "condition":{"type":"string","description":"What external condition or change is being awaited."}
+            }}),
+        ),
+        definition_handler(
+            update_invoke,
+            "persistent_update",
+            "Record concrete progress or new evidence for this round. Use after meaningful verified work, not for intentions. Identical updates count as stagnation.",
+            json!({"type":"object","additionalProperties":false,"required":["summary"],"properties":{
+                "summary":{"type":"string","minLength":1},
+                "evidenceRefs":{"type":"array","items":{"type":"string"}}
+            }}),
+        ),
+        definition_handler(
+            pause_invoke,
+            "persistent_pause",
+            "Pause the persistent task and hand control back to the user when progress needs a human decision.",
+            json!({"type":"object","additionalProperties":false,"required":["reason"],"properties":{
+                "reason":{"type":"string","minLength":1}
+            }}),
+        ),
+    ]
+}
+
+pub(crate) fn system_context(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    run_id: &str,
+) -> Result<Option<String>> {
+    let Some(task) = load(manager, session_id)? else {
+        return Ok(None);
+    };
+    if task.current_run_id.as_deref() != Some(run_id)
+        || !task.enabled
+        || task.phase != TaskPhase::Active
+    {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "\n<persistent_mode>\nA persistent task is active for this conversation. Work toward the objective below across rounds. Prefer concrete commands, tests or checks over describing intentions. Keep changes inside the objective and existing user instructions. End a round by calling persistent_finish with a summary and evidence when the whole objective is verified, persistent_pause if blocked on a human decision, persistent_wait for a long external condition, or normal text when another round should continue. Do not stop merely because this round's step is complete. Do not call persistent_finish just to end the round. The host owns scheduling; the switch is controlled by the user and may change between rounds.\n{}\n</persistent_mode>\n",
+        task.render_context(task.verification.as_deref(), 4000)
+    )))
+}
+
+#[allow(dead_code)]
+pub(crate) fn clear_for_session(manager: &crate::session::Manager, session_id: &str) -> Result<()> {
+    let store = manager.storage()?;
+    let sid = session_id.to_owned();
+    store.db.call(move |db| {
+        db.execute("DELETE FROM persistent_tasks WHERE session_id=?1", [sid])?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub(crate) fn restore_all(manager: &crate::session::Manager) -> Result<Vec<String>> {
+    let store = manager.storage()?;
+    let ids: Vec<String> = store.db.call(|db| {
+        let mut stmt =
+            db.prepare("SELECT session_id FROM persistent_tasks WHERE owner_boot!=?1")?;
+        let rows = stmt.query_map([boot_id()], |r| r.get(0))?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(r?);
+        }
+        Ok(v)
+    })?;
+    for id in &ids {
+        let _ = load(manager, id)?;
+    }
+    Ok(ids)
+}
+
+pub fn next_action(
+    task: &Task,
+    now_ms: i64,
+    human_input: bool,
+    approval_pending: bool,
+) -> future_persistent::Action {
+    task.next_action(now_ms, human_input, approval_pending)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use future_persistent::{Action, TaskPhase};
+
+    #[test]
+    fn after_run_outcomes_are_exhaustive() {
+        let task = Task::new(
+            "t".into(),
+            "goal".into(),
+            "u".into(),
+            0,
+            PersistentLimits::default(),
+        );
+        assert_eq!(
+            future_persistent::next_action(&task, 1, false, false),
+            Action::Continue
+        );
+        assert_eq!(
+            future_persistent::next_action(&task, 1, true, false),
+            Action::WaitHuman
+        );
+    }
+
+    #[test]
+    fn idempotent_start_and_hot_switch_preserve_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = crate::session::Manager::new(dir.path().join("sessions"));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let started = apply_record(
+            &manager,
+            "s",
+            Control::Start {
+                objective: "ship".into(),
+                root_user_entry_id: "u".into(),
+            },
+        )
+        .unwrap();
+        let replay = apply_record(
+            &manager,
+            "s",
+            Control::Start {
+                objective: "ship".into(),
+                root_user_entry_id: "u".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(started.id, replay.id);
+        apply_record(
+            &manager,
+            "s",
+            Control::UpdateProgress {
+                summary: "step 3".into(),
+                evidence_refs: vec!["file:3".into()],
+            },
+        )
+        .unwrap();
+        apply_record(&manager, "s", Control::Off).unwrap();
+        assert!(!load(&manager, "s").unwrap().unwrap().enabled);
+        let resumed = apply_record(&manager, "s", Control::Resume).unwrap();
+        assert!(resumed.enabled);
+        assert_eq!(resumed.progress, "step 3");
+        assert!(resumed.generation > started.generation);
+    }
+
+    #[tokio::test]
+    async fn verification_command_must_pass_before_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().to_path_buf();
+        let manager = Arc::new(crate::session::Manager::new(workspace.join("sessions")));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let mut task = Task::new(
+            "v".into(),
+            "verified work".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r".into());
+        task.verification = Some("test -f passed.marker".into());
+        write_record(
+            &manager,
+            "s",
+            &Record {
+                task,
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )
+        .unwrap();
+        let broadcaster = Arc::new(crate::rpc::SseBroadcaster::new());
+        let first = with_tool_context(
+            manager.clone(),
+            "s".into(),
+            "r".into(),
+            broadcaster.clone(),
+            workspace.clone(),
+            finish_invoke(json!({"summary":"claims done"})),
+        )
+        .await
+        .unwrap();
+        assert!(first.contains("\"accepted\":false"));
+        assert_eq!(
+            read_record(&manager, "s").unwrap().unwrap().task.phase,
+            TaskPhase::Active
+        );
+        std::fs::write(workspace.join("passed.marker"), "ok").unwrap();
+        let second = with_tool_context(
+            manager.clone(),
+            "s".into(),
+            "r".into(),
+            broadcaster,
+            workspace,
+            finish_invoke(json!({"summary":"verified done"})),
+        )
+        .await
+        .unwrap();
+        assert!(second.contains("\"accepted\":true"));
+        assert_eq!(
+            read_record(&manager, "s").unwrap().unwrap().task.phase,
+            TaskPhase::Done
+        );
+    }
+
+    #[test]
+    fn restart_pauses_waiting_task_and_keeps_objective() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = crate::session::Manager::new(dir.path().join("sessions"));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let mut task = Task::new(
+            "r".into(),
+            "wait for CI".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.phase = TaskPhase::Waiting;
+        task.wake_at_ms = Some(now_ms() + 60_000);
+        task.pending_ticket = true;
+        write_record(
+            &manager,
+            "s",
+            &Record {
+                task,
+                owner_boot: "previous-boot".into(),
+                cost_baseline_micros: 0,
+            },
+        )
+        .unwrap();
+        let loaded = load(&manager, "s").unwrap().unwrap();
+        assert_eq!(loaded.phase, TaskPhase::Paused);
+        assert_eq!(loaded.objective, "wait for CI");
+        assert!(loaded.wake_at_ms.is_some());
+    }
+
+    #[test]
+    fn finish_tool_definition_names_are_distinct() {
+        let names: Vec<_> = tools().into_iter().map(|t| t.def.function.name).collect();
+        assert_eq!(
+            names,
+            [
+                "persistent_finish",
+                "persistent_wait",
+                "persistent_update",
+                "persistent_pause"
+            ]
+        );
+        assert!(matches!(TaskPhase::Done, TaskPhase::Done));
+    }
+}

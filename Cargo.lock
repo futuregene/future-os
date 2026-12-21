@@ -2119,6 +2119,7 @@ dependencies = [
  "future-fusion",
  "future-http",
  "future-logging",
+ "future-persistent",
  "future-rpc",
  "futures",
  "futures-util",
@@ -2422,6 +2423,14 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "future-persistent"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

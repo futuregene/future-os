@@ -671,6 +671,19 @@ pub async fn get_fusion_settings() -> Result<serde_json::Value, crate::AppError>
 }
 
 #[tauri::command]
+pub async fn persistent_get(session_id: String) -> Result<serde_json::Value, crate::AppError> {
+    future_host::persistent::get(&session_id).await
+}
+
+#[tauri::command]
+pub async fn persistent_control(
+    session_id: String,
+    input: serde_json::Value,
+) -> Result<serde_json::Value, crate::AppError> {
+    future_host::persistent::control(&session_id, input).await
+}
+
+#[tauri::command]
 pub async fn update_fusion_settings(
     input: serde_json::Value,
 ) -> Result<serde_json::Value, crate::AppError> {

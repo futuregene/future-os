@@ -19,6 +19,7 @@ dhat-heap = ["dep:dhat"]
 [dependencies]
 future-logging = { path = "../packages/logging" }
 future-fusion = { path = "../orchestration/fusion" }
+future-persistent = { path = "../orchestration/persistent" }
 future-rpc = { path = "../packages/rpc" }
 future-http = { path = "../packages/http" }
 # The process descriptor budget and the fields a failed store open reports

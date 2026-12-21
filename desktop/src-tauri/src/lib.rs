@@ -1263,6 +1263,8 @@ mod gui {
                 get_fusion,
                 get_fusion_settings,
                 update_fusion_settings,
+                persistent_get,
+                persistent_control,
                 check_app_update,
                 app_maintenance_status,
                 acknowledge_update_repair,

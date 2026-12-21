@@ -55,6 +55,9 @@ async fn scheduler_wake_worker(
             SchedulerWake::CompactionFinished => {
                 session.write().on_compaction_finished();
             }
+            SchedulerWake::PersistentWake(generation) => {
+                session.write().on_persistent_wake(generation);
+            }
         }
         schedule_idle_history_release(std::sync::Arc::downgrade(&session));
     }
@@ -204,6 +207,7 @@ pub struct ServerSession {
     /// Short-lock authoritative lifecycle and task owner. This prevents abort
     /// from making a session reusable before the matching task actually exits.
     pub runtime: Arc<crate::runtime::SessionRuntime>,
+    persistent_timer: parking_lot::Mutex<Option<tokio::task::AbortHandle>>,
     /// One recovery transaction per fault, including concurrent abort readers.
     fault_recovery: parking_lot::Mutex<()>,
     /// Process-local queued-run state. It deliberately resets when the Agent
@@ -505,6 +509,7 @@ impl ServerSession {
             cwd: cwd.to_string(),
             is_streaming,
             runtime,
+            persistent_timer: parking_lot::Mutex::new(None),
             fault_recovery: parking_lot::Mutex::new(()),
             scheduler,
             scheduled_snapshots: HashMap::new(),
@@ -631,10 +636,96 @@ impl ServerSession {
         if self.service_work.is_closed() {
             return;
         }
+        // Persistent continuation is decided from the committed terminal.
+        // Enqueue before the ordinary boundary so a waiting human prompt keeps
+        // priority, while an empty queue can start the continuation immediately.
+        self.advance_persistent_after_run(&finished.run_id);
         // The turn boundary: whatever waited behind the run that just ended is
         // drained here, and its wait was that run's — a long turn does not age
         // out the messages written into it.
         self.start_queued_after_boundary(crate::runtime::QueueBoundary::AfterRun);
+    }
+
+    pub(crate) fn cancel_persistent_timer(&self) {
+        if let Some(handle) = self.persistent_timer.lock().take() {
+            handle.abort();
+        }
+    }
+
+    pub(crate) fn arm_persistent_timer(&self, until_ms: i64, generation: u64) {
+        self.cancel_persistent_timer();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let runtime = self.runtime.clone();
+        let task = handle.spawn(async move {
+            let delay = (until_ms - crate::persistent::now_ms()).max(0) as u64;
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            runtime.notify_persistent_wake(generation);
+        });
+        *self.persistent_timer.lock() = Some(task.abort_handle());
+    }
+
+    fn advance_persistent_after_run(&mut self, run_id: &str) {
+        let outcome = match crate::persistent::after_run(self, run_id) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tracing::warn!(%error, run_id, "persistent continuation decision failed");
+                return;
+            }
+        };
+        match outcome {
+            crate::persistent::AfterRun::Idle => {
+                self.cancel_persistent_timer();
+            }
+            crate::persistent::AfterRun::Wait {
+                until_ms,
+                generation,
+            } => {
+                self.arm_persistent_timer(until_ms, generation);
+            }
+            crate::persistent::AfterRun::Continue { prompt, .. } => {
+                self.cancel_persistent_timer();
+                if let Err(error) = self.enqueue_persistent_continuation(&prompt) {
+                    tracing::warn!(%error, run_id, "persistent continuation could not be enqueued");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn enqueue_persistent_continuation(&mut self, message: &str) -> Result<()> {
+        let request_id = format!("persistent-{}", uuid::Uuid::new_v4().simple());
+        let ack = self.enqueue_prompt_with_model_context(
+            crate::rpc::session_prompt::PromptText::new(message, ""),
+            &[],
+            &[],
+            None,
+            &request_id,
+            crate::runtime::BusyPolicy::EnqueueIfBusy,
+        )?;
+        let cost = (*self.cumulative_cost.lock() * 1_000_000.0)
+            .round()
+            .max(0.0) as i64;
+        let _ = crate::persistent::bind_run(
+            &self.session_manager,
+            &self.session_id,
+            &ack.run_id,
+            cost,
+            true,
+        );
+        Ok(())
+    }
+
+    fn on_persistent_wake(&mut self, generation: u64) {
+        match crate::persistent::claim_wake(self, Some(generation)) {
+            Ok(Some(message)) => {
+                if let Err(error) = self.enqueue_persistent_continuation(&message) {
+                    tracing::warn!(%error, "persistent wake could not start");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "persistent wake claim failed"),
+        }
     }
 
     /// A manual compaction's fence just opened.

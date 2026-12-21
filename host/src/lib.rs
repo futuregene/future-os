@@ -112,3 +112,4 @@ pub mod cli_tool;
 pub mod application;
 
 pub mod fusion;
+pub mod persistent;

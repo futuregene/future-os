@@ -20,6 +20,7 @@ import { useOperationLifetime } from "../../lib/useOperationLifetime";
 import { useCommand } from "../keyboard/commands";
 import { splitFileName } from "./attachments";
 import { answerFromPick, answerOrNull } from "./composer/choiceAnswer";
+import { PersistentControl } from "./composer/PersistentControl";
 import { ComposerControls } from "./composer/ComposerControls";
 import { useComposerAttachments } from "./composer/useComposerAttachments";
 import { clearComposerDraft, loadComposerDraft, saveComposerDraft } from "./composerDraft";
@@ -256,6 +257,7 @@ interface ComposerProps {
    * Absent everywhere else: there, a send during a run is simply not a send, and no
    * message is taken away from the reader.
    */
+  persistentSessionId?: string;
   onQueue?: (payload: ComposerSendPayload) => boolean;
   /**
    * This conversation's send queue — the other answer to "a send while the run is
@@ -314,6 +316,7 @@ function ComposerImpl({
   onEmptySubmit,
   triggers = true,
   controls = "full",
+  persistentSessionId,
   onQueue,
   onEnqueue,
   queueCount = 0,
@@ -1169,6 +1172,8 @@ function ComposerImpl({
       {controls === "none"
         ? null
         : (
+            <>
+            {persistentSessionId && <PersistentControl sessionId={persistentSessionId} disabled={disabled} />}
             <ComposerControls
               disabled={disabled}
               preparing={preparing}
@@ -1203,6 +1208,7 @@ function ComposerImpl({
                   }
                 : undefined}
             />
+            </>
           )}
     </form>
   );
