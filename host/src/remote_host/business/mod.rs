@@ -15,6 +15,7 @@ mod tasks;
 mod terminal;
 mod transfers;
 mod wire_limits;
+pub(crate) use history::read_exchange_page;
 pub(crate) use prompt::*;
 pub(crate) use wire_limits::*;
 

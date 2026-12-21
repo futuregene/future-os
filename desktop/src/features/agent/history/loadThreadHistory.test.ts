@@ -80,6 +80,52 @@ afterEach(() => {
     resetRunProjection(id);
 });
 
+describe("loadThreadHistory folded page", () => {
+  it("keeps the lightweight answer, order and process fold metadata", async () => {
+    const fold = { startOrdinal: 0, endOrdinal: 4, toolCalls: 2, thinking: 1, hasProcess: true };
+    storage.getSessionEntriesPage.mockResolvedValueOnce({
+      entries: [
+        {
+          blocks: [{ kind: "text", text: "question" }],
+          createdAtMs: T0,
+          id: "u1",
+          kind: "user",
+          role: "user",
+        },
+        {
+          blocks: [{ kind: "text", text: "final answer" }],
+          createdAtMs: T0 + 1000,
+          id: "a1",
+          kind: "assistant",
+          metadata: { historyFold: fold },
+          role: "assistant",
+        },
+      ],
+      endOffset: 4,
+      folded: true,
+      hasMore: true,
+      nextOffset: 0,
+      total: 8,
+    });
+
+    const result = await loadThreadHistory(THREAD);
+
+    expect(result.status).toBe("loaded");
+    if (result.status !== "loaded")
+      return;
+    expect(result.messages).toHaveLength(2);
+    expect(result.messages[0]).toMatchObject({ content: "question", role: "user" });
+    expect(result.messages[1]).toMatchObject({
+      content: "final answer",
+      historyFold: fold,
+      role: "assistant",
+      status: "complete",
+    });
+    expect(result.hasMore).toBe(true);
+    expect(result.nextOffset).toBe(0);
+  });
+});
+
 describe("loadThreadHistory early run read", () => {
   it("reads the active run in parallel with the page and overlays its preview", async () => {
     const runId = "R-active";

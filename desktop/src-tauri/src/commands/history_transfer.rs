@@ -98,19 +98,31 @@ pub async fn begin_session_history_transfer<R: tauri::Runtime>(
     before: Option<i64>,
     limit: i64,
     history_source: Option<String>,
+    folded: Option<bool>,
 ) -> Result<HistoryTransfer, crate::AppError> {
     let started = Instant::now();
     let span = tracing::debug_span!("history_transfer_prepare", %thread_id,
-        window = window.label(), ?before, limit);
+        window = window.label(), ?before, limit, ?folded);
     tracing::debug!(parent: &span, event = "history_transfer_requested");
     let lease = admit().await?;
-    let value = future_host::application::threads::get_session_entries_page(
-        thread_id.clone(),
-        before,
-        limit,
-        history_source,
-    )
-    .await.inspect_err(|_error| {
+    let read = if folded.unwrap_or(false) {
+        future_host::application::threads::get_session_entries_folded_page(
+            thread_id.clone(),
+            before,
+            limit,
+            history_source,
+        )
+        .await
+    } else {
+        future_host::application::threads::get_session_entries_page(
+            thread_id.clone(),
+            before,
+            limit,
+            history_source,
+        )
+        .await
+    };
+    let value = read.inspect_err(|_error| {
         // Error strings may contain provider/body data. The diagnostic records
         // the failed stage; the original error still returns to its caller.
         tracing::warn!(parent: &span, event = "history_transfer_prepare_failed", %thread_id, stage = "read",
@@ -136,6 +148,27 @@ pub async fn begin_session_history_transfer<R: tauri::Runtime>(
         read_ms, elapsed_ms = started.elapsed().as_millis() as u64,
         total_bytes = transfer.total_bytes);
     Ok(transfer)
+}
+
+/// Expand one folded history exchange into its display rows, through the same
+/// bounded transfer lane as the page itself.
+#[tauri::command]
+pub async fn get_thread_exchange_entries<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    thread_id: String,
+    start_ordinal: i64,
+    end_ordinal: i64,
+    limit: i64,
+) -> Result<serde_json::Value, crate::AppError> {
+    let lease = admit().await?;
+    let value = future_host::application::threads::get_thread_exchange_entries(
+        thread_id,
+        start_ordinal,
+        end_ordinal,
+        limit,
+    )
+    .await?;
+    remote_reply(window.label().to_owned(), value, lease).await
 }
 
 fn publish(owner: String, bytes: Vec<u8>, lease: Lease) -> HistoryTransfer {
@@ -781,9 +814,10 @@ mod tests {
         .expect("create chat thread");
         let (_app, window) = mock_window("main");
 
-        let transfer = begin_session_history_transfer(window.clone(), thread.id, None, 20, None)
-            .await
-            .expect("a page of history is published");
+        let transfer =
+            begin_session_history_transfer(window.clone(), thread.id, None, 20, None, None)
+                .await
+                .expect("a page of history is published");
         let mut bytes = Vec::new();
         for offset in (0..transfer.total_bytes).step_by(CHUNK_BYTES) {
             bytes.extend(reply_bytes(
@@ -804,7 +838,8 @@ mod tests {
         // not consume one of the two encoding slots.
         let active = ACTIVE.clone().available_permits();
         let refused = refusal(
-            begin_session_history_transfer(window, "missing-thread".into(), None, 20, None).await,
+            begin_session_history_transfer(window, "missing-thread".into(), None, 20, None, None)
+                .await,
         );
         assert!(
             refused.contains("Thread not found"),
@@ -815,5 +850,76 @@ mod tests {
             active,
             "a refused transfer holds no encoding slot"
         );
+    }
+
+    /// The folded first-paint request rides the same transfer lane: the flag
+    /// selects the lightweight page and its folded marker reaches the client.
+    #[tokio::test]
+    async fn folded_history_transfer_requests_the_lightweight_page() {
+        use crate::commands::agent_mock::{mock_agent_lock, script_mock_agent, MockScript};
+
+        let _serial = serial();
+        let _lock = mock_agent_lock();
+        let _home = crate::auth_store::test_support::HomeGuard::new("history-transfer-folded");
+        crate::store::initialize_app_store().expect("init store");
+        let thread = crate::store::create_thread(crate::store::CreateThreadInput {
+            mode: "chat".into(),
+            title: Some("Chat".into()),
+            workspace_id: None,
+            workspace_path: None,
+            workspace_name: None,
+            agent_session_id: Some("sess_folded".into()),
+        })
+        .expect("create chat thread");
+        script_mock_agent(MockScript::default());
+        let agent = crate::commands::agent_mock::ensure_mock_agent();
+        agent.script_for(
+            "get_session_entries_folded",
+            "sess_folded",
+            true,
+            serde_json::json!({
+                "entries": [{
+                    "id": "a1",
+                    "kind": "assistant",
+                    "role": "assistant",
+                    "createdAtMs": 1767225601000_i64,
+                    "blocks": [{"kind": "text", "text": "final answer"}],
+                    "metadata": {"historyFold": {
+                        "startOrdinal": 0,
+                        "endOrdinal": 4,
+                        "toolCalls": 1,
+                        "thinking": 1,
+                        "hasProcess": true
+                    }}
+                }],
+                "hasMore": true,
+                "nextOffset": 0,
+                "endOffset": 4,
+                "total": 8,
+                "folded": true
+            }),
+            "",
+        );
+        let (_app, window) = mock_window("main");
+
+        let transfer =
+            begin_session_history_transfer(window.clone(), thread.id, None, 20, None, Some(true))
+                .await
+                .expect("a folded page of history is published");
+        let mut bytes = Vec::new();
+        for offset in (0..transfer.total_bytes).step_by(CHUNK_BYTES) {
+            bytes.extend(reply_bytes(
+                read_session_history_transfer(window.clone(), transfer.id.clone(), offset)
+                    .await
+                    .expect("each chunk is served in order"),
+            ));
+        }
+        let page: serde_json::Value = serde_json::from_slice(&bytes).expect("the snapshot is JSON");
+        assert_eq!(page["folded"], true);
+        assert_eq!(
+            page["entries"][0]["metadata"]["historyFold"]["hasProcess"],
+            true
+        );
+        script_mock_agent(MockScript::default());
     }
 }

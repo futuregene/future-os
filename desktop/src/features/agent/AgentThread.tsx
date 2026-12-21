@@ -43,6 +43,7 @@ import {
 import { Composer } from "./Composer";
 import { clearComposerDraftIfMatches } from "./composerDraft";
 import { executionPresentation } from "./executionPresentation";
+import { fetchLocalReplyProcess, forgetLocalProcesses } from "./history/localProcess";
 import { MessageList } from "./MessageList";
 import { QuestionNavControl } from "./QuestionNavControl";
 import { replyCopyText } from "./replyBlocks";
@@ -390,6 +391,23 @@ export function AgentThread({
   const handleVirtualList = useCallback((handle: VirtualMessageListHandle | null) => {
     virtualListRef.current = handle;
   }, []);
+  const localProcessSourceKey = historyStatus?.sourceKey ?? null;
+  const onResolveProcess = useCallback(
+    (startOrdinal: number, endOrdinal: number) => {
+      const threadId = thread?.id;
+      return threadId
+        ? fetchLocalReplyProcess({ threadId, startOrdinal, endOrdinal, sourceKey: localProcessSourceKey })
+        : Promise.resolve([]);
+    },
+    [localProcessSourceKey, thread?.id],
+  );
+  useEffect(() => {
+    const threadId = thread?.id;
+    return () => {
+      if (threadId)
+        forgetLocalProcesses(threadId);
+    };
+  }, [thread?.id]);
   const revealVirtualMessage = useCallback(
     (messageId: string) => virtualListRef.current?.ensureMessageMounted(messageId) ?? Promise.resolve(null),
     [],
@@ -1143,6 +1161,7 @@ export function AgentThread({
                       onContinue={handleContinueMessage}
                       onFork={handleFork}
                       onRetry={handleRetryMessage}
+                      onResolveProcess={onResolveProcess}
                     />
                   )}
           {isRead ? null : <div aria-hidden="true" style={{ height: composerHeight }} />}
