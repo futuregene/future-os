@@ -102,7 +102,7 @@ pub fn computer_schema() -> Value {
             "maxElements": { "type": "integer", "description": "For action=tree: maximum accessibility elements to return (default 300, max 1000)." },
             "maxDepth": { "type": "integer", "description": "For action=tree: maximum accessibility tree depth (default 12, max 32)." },
             "includeScreenshot": { "type": "boolean", "description": "For action=tree only: when true, attach that app's window screenshot alongside the accessibility tree in the same call (AX + visual context). Use when you need element ids plus layout/color/image state." },
-            "showDiff": { "type": "boolean", "description": "For action=tree only: when true, return only changes since the previous comparable tree (+ added / - removed lines with current ids) instead of the full tree. The first diff with no prior observation returns the full tree. Use after a mutating action to see what changed without re-reading a large tree; ids in added lines belong to the current tree." },
+            "showDiff": { "type": "boolean", "description": "For action=tree only: when true, return only changes since the previous comparable tree (+ added / - removed lines with current ids) for the same app/window target instead of the full tree. The first diff with no prior observation for that target returns the full tree. Diff responses include treeRevision, changed and previousTreeRevision. Use after a mutating action to see what changed without re-reading a large tree; ids in added lines belong to the current tree." },
             "relative": { "type": "boolean", "description": "For click/double_click/right_click/drag/scroll only: when true, x/y (or x1/y1/x2/y2) are integer thousandths of the latest frame width/height from 0 to 999 instead of screenshot pixels. Useful when coordinates were normalized or the frame was resized." },
             "value": { "description": "For action=set_value: the new value to write to the element (string, number, or boolean)." },
             "axAction": { "type": "string", "description": "For action=perform_action: the accessibility action name to run (e.g. AXShowMenu), ideally obtained from action=list_actions on that element id." },
@@ -123,7 +123,9 @@ pub fn computer_schema() -> Value {
             "dy": { "type": "integer", "description": "Vertical scroll amount for action=scroll (positive scrolls up, negative scrolls down)." },
             "dx": { "type": "integer", "description": "Horizontal scroll amount for action=scroll." },
             "ms": { "type": "integer", "description": "Milliseconds for action=wait (max 10000)." },
-            "maxWidth": { "type": "integer", "description": "Longest screenshot edge in pixels for screenshot/zoom (default 2048, max 3840). Window captures default to native resolution up to the cap." }
+            "maxWidth": { "type": "integer", "description": "Longest screenshot edge in pixels for screenshot/zoom (default 2048, max 3840). Window captures default to native resolution up to the cap." },
+            "expectedFrameId": { "type": "integer", "description": "Optional optimistic guard: screenshot responses include a monotonic frameId; when expectedFrameId differs from the current frame (or zoom base frame), the helper returns error code stale_target instead of acting on a stale observation. Omit to keep the previous behavior; JS facade actions attach the latest observed version automatically." },
+            "expectedTreeRevision": { "type": "integer", "description": "Optional optimistic guard: tree responses include a monotonic treeRevision for that target; when expectedTreeRevision differs from the latest tree revision, the helper returns error code stale_target instead of acting on stale ids. Omit to keep the previous behavior; JS facade element actions attach the latest observed revision automatically." }
         },
         "required": ["action"]
     })
@@ -135,7 +137,7 @@ pub fn computer_run_code_schema() -> Value {
         "properties": {
             "code": {
                 "type": "string",
-                "description": "JavaScript body executed inside an async function (top-level `await` and `return` are allowed) in a persistent per-session JS context. Top-level const/let/var/function/class bindings, app/window objects and functions survive across calls; an idle context is recycled after 30 minutes without a call; helper element ids still belong to the latest tree, so re-observe before reusing ids. Use the global `cua` facade: tree/screenshot/zoom/click/doubleClick/rightClick/drag/scroll/type/key/wait/invoke/select/setValue/performAction/selectText/listActions/batch/frontmost/call/lastReceipt plus DSH-style getCapabilities/getState/listApps/findApps/getApp/listWindows/getWindow/activate/launchApp/show/paste/mouseMove/toggleMouse/sendKeyEvent/getActionSchema. App and window handles carry methods such as getWindows/getAccessibilityTree/getScreenshot/invoke/setValue/click/typeText/pressKey/activate/show. pressKey accepts (key, modifiers, options). cua.lastReceipt() returns the raw response of the most recent helper call (route, foregroundChanged, heldInput, axUnavailable, path). `inspect(...)` emits text and attaches screenshot objects (max 4 images per call). Timers (setTimeout/setInterval/queueMicrotask), console.*, process.platform/arch/pid/cwd and require(\"fs\"|\"path\"|\"os\") are available; timers may not let one call exceed 30s. No browser DOM. When `code` needs literal backslashes or newlines inside strings (Windows paths, `\\n`), write the script with the file tool and pass it as `codeFile` instead of inlining escaped text."
+                "description": "JavaScript body executed inside an async function (top-level `await` and `return` are allowed) in a persistent per-session JS context. Top-level const/let/var/function/class bindings, app/window objects and functions survive across calls; an idle context is recycled after 30 minutes without a call; helper element ids still belong to the latest tree, so re-observe before reusing ids. Use the global `cua` facade: tree/screenshot/zoom/click/doubleClick/rightClick/drag/scroll/type/key/wait/waitUntil/expect/invoke/select/setValue/performAction/selectText/listActions/batch/frontmost/call/lastReceipt plus DSH-style getCapabilities/getState/listApps/findApps/getApp/listWindows/getWindow/activate/launchApp/show/paste/mouseMove/toggleMouse/sendKeyEvent/getActionSchema. `await cua.waitUntil({treeContains, treeNotContains, valueEquals: {id, value}, frontmost, windowTitle}, {app?, windowId?, maxElements?, maxDepth?, timeoutMs?, intervalMs?})` polls tree/frontmost with bounded timeout (default 3000ms, max 10000ms) and returns {ok, matched, attempts, waitedMs, observation} without throwing on timeout; `await cua.expect(condition, options?)` waits the same way and throws when not matched. Screenshot responses carry a monotonic frameId and tree responses a treeRevision; the facade automatically attaches expectedFrameId/expectedTreeRevision to pointer/element actions so a stale observation fails with stale_target instead of acting on the wrong target. App and window handles carry methods such as getWindows/getAccessibilityTree/getScreenshot/invoke/setValue/click/typeText/pressKey/activate/show. pressKey accepts (key, modifiers, options). cua.lastReceipt() returns the raw response of the most recent helper call (route, foregroundChanged, heldInput, axUnavailable, path, frameId, treeRevision). `inspect(...)` emits text and attaches screenshot objects (max 4 images per call, bounded total base64 bytes per call; oldest are evicted with an explicit omitted marker). Timers (setTimeout/setInterval/queueMicrotask), console.*, process.platform/arch/pid/cwd and require(\"fs\"|\"path\"|\"os\") are available; timers may not let one call exceed 30s. No browser DOM. When `code` needs literal backslashes or newlines inside strings (Windows paths, `\\n`), write the script with the file tool and pass it as `codeFile` instead of inlining escaped text."
             },
             "codeFile": {
                 "type": "string",
@@ -212,15 +214,15 @@ fn computer_run_code_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<
 pub fn computer_run_code_tool() -> AgentTool {
     make_tool(
         computer_use::RUN_CODE_TOOL_NAME,
-        "Run a JavaScript program in a persistent per-session context that controls desktop apps through the `cua` facade. Use it for loops, conditionals, repeated actions, multi-observation scripts, or app/window handle workflows that would otherwise take several model turns (a single action or deterministic chain is usually simpler with `computer`). Top-level await/return are allowed and top-level bindings, app/window objects and functions persist across calls in the same session; an idle worker is recycled after 30 minutes without a call. `cua` exposes tree/screenshot/zoom/click/doubleClick/rightClick/drag/scroll/type/key/wait/invoke/select/setValue/performAction/selectText/listActions/batch/frontmost/call/lastReceipt plus getCapabilities/getState/listApps/findApps/getApp/listWindows/getWindow/activate/launchApp/show/paste/mouseMove/toggleMouse/sendKeyEvent/getActionSchema; app/window handles carry getWindows/getAccessibilityTree/getScreenshot/invoke/setValue/click/typeText/pressKey/activate/show. pressKey accepts (key, modifiers, options); cua.lastReceipt() returns the raw response of the most recent helper call. Timers, console.*, process info and require(fs/path/os) are available. `inspect(...)` writes text into the tool result and attaches screenshot objects as images (max 4 per call); a returned screenshot object attaches too. Helper element ids belong to the latest tree and do not survive a refreshed UI — re-observe before reusing them. Actions report dispatch, not verified completion: inspect the returned tree or screenshot before deciding the next step.",
+        "Run a JavaScript program in a persistent per-session context that controls desktop apps through the `cua` facade. Use it for loops, conditionals, repeated actions, multi-observation scripts, or app/window handle workflows that would otherwise take several model turns (a single action or deterministic chain is usually simpler with `computer`). Top-level await/return are allowed and top-level bindings, app/window objects and functions persist across calls in the same session; an idle worker is recycled after 30 minutes without a call. `cua` exposes tree/screenshot/zoom/click/doubleClick/rightClick/drag/scroll/type/key/wait/waitUntil/expect/invoke/select/setValue/performAction/selectText/listActions/batch/frontmost/call/lastReceipt plus getCapabilities/getState/listApps/findApps/getApp/listWindows/getWindow/activate/launchApp/show/paste/mouseMove/toggleMouse/sendKeyEvent/getActionSchema; app/window handles carry getWindows/getAccessibilityTree/getScreenshot/invoke/setValue/click/typeText/pressKey/activate/show. pressKey accepts (key, modifiers, options); cua.lastReceipt() returns the raw response of the most recent helper call. `cua.waitUntil(condition, options?)` polls declaratively ({treeContains, treeNotContains, valueEquals: {id, value}, frontmost, windowTitle}; timeoutMs default 3000 max 10000) and returns {ok, matched, attempts, waitedMs, observation}; `cua.expect` waits and throws on failure. Screenshot/tree responses carry frameId/treeRevision and the facade attaches expectedFrameId/expectedTreeRevision automatically. Timers, console.*, process info and require(fs/path/os) are available. `inspect(...)` writes text into the tool result and attaches screenshot objects as images (max 4 per call and a bounded total base64 byte budget; oldest are evicted with an explicit omitted marker); a returned screenshot object attaches too. Helper element ids belong to the latest tree and do not survive a refreshed UI — re-observe before reusing them. Actions report dispatch, not verified completion: inspect the returned tree or screenshot before deciding the next step.",
         computer_run_code_schema(),
         computer_run_code_handler,
         vec![
             "Use `computer_run_code` when the next steps depend on each other in a loop or condition, or when you need several observations in one turn. Use the ordinary `computer` tool for a single action or a deterministic no-observation chain via action=\"batch\".",
             "The JS context is persistent per session: top-level bindings, functions and app/window objects (`const calc = await cua.getApp(\"Calculator\")`) stay available in later calls. An idle worker is recycled after 30 minutes without a call, so the next call starts with a fresh JS context; write important state to a file if you may resume much later. Element ids belong to the latest helper tree; observe again (`cua.tree`) after the UI changes before reusing an id.",
-            "Prefer accessibility text inside scripts: `const tree = await cua.tree({ app: \"...\" });` and inspect filtered lines. Use app/window handles (`getApp`, `getWindows`, `getWindow`) to keep a target and call `getAccessibilityTree`/`invoke`/`setValue`/`typeText` on it; `cua.listWindows`/`getWindow(id)` can capture/act on a specific window. Call `await cua.screenshot()` or `cua.zoom(...)` only when layout/pixels matter, then `inspect(shot)` so the screenshot attaches to the next request (at most 4 images per call). Use `cua.batch([...], { observe: \"auto\"|\"ax\"|\"screenshot\" })` for deterministic sub-chains; action items use the same names as `computer` batch actions.",
+            "Prefer accessibility text inside scripts: `const tree = await cua.tree({ app: \"...\" });` and inspect filtered lines. Use app/window handles (`getApp`, `getWindows`, `getWindow`) to keep a target and call `getAccessibilityTree`/`invoke`/`setValue`/`typeText` on it; `cua.listWindows`/`getWindow(id)` can capture/act on a specific window. Call `await cua.screenshot()` or `cua.zoom(...)` only when layout/pixels matter, then `inspect(shot)` so the screenshot attaches to the next request (at most 4 images per call, with a bounded total base64 byte budget; oldest are evicted with an explicit omitted marker). Use `cua.batch([...], { observe: \"auto\"|\"ax\"|\"screenshot\" })` for deterministic sub-chains; action items use the same names as `computer` batch actions. For waiting on UI state use declarative polling instead of sleep loops: `await cua.waitUntil({ treeContains: \"Saved\" }, { timeoutMs: 5000 })` or `await cua.expect({ valueEquals: { id: \"4\", value: \"Ada\" } })`; conditions support treeContains, treeNotContains, valueEquals: {id, value}, frontmost and windowTitle, and only poll tree/frontmost.",
             "Runtime amenities: `setTimeout`/`setInterval`/`clearTimeout`/`clearInterval`/`queueMicrotask`/`setImmediate` + top-level await, `console.log/info/warn/error/debug`, `process.platform/arch/pid/version/cwd()`, and `require(\"fs\"|\"path\"|\"os\")` (readFileSync/writeFileSync/existsSync/readdirSync/mkdirSync; join/basename/dirname/extname/sep; homedir/tmpdir/platform). `process.cwd()` and relative `fs` paths resolve against the session working directory. Timers may not let a call exceed 30s; there is no browser DOM (`window`/`self`/`global` alias globalThis). Use `cua.getCapabilities()`/`cua.getState()` for capability and lock state and `cua.getActionSchema()` for the facade API.",
-            "Helper errors throw JavaScript Errors (for example `[stale_element]`); catch them to retry or inspect the message, and after an uncaught error re-observe before acting. Verify outcomes from the returned tree/screenshot instead of assuming a successful dispatch completed the change.",
+            "Helper errors throw JavaScript Errors (for example `[stale_element]`); catch them to retry or inspect the message, and after an uncaught error re-observe before acting. Screenshot responses include a monotonic `frameId` and tree responses a `treeRevision`; the facade automatically sends the latest observed `expectedFrameId`/`expectedTreeRevision` with pointer and element actions, so acting on a stale observation fails with `stale_target` — re-observe and retry rather than replaying. Verify outcomes from the returned tree/screenshot instead of assuming a successful dispatch completed the change.",
             "Escaping: when a script needs literal backslashes or newline characters inside strings (Windows paths, `\\n`), either build them with `String.fromCharCode(10)` / `JSON.stringify` or write the JS with the file tool and pass `codeFile` (relative paths resolve against the session cwd) instead of inlining tightly escaped text.",
             "The same permission, disruption-order and app-consent rules apply as the `computer` tool: prefer background accessibility actions, keep the target app frontmost for per-app consent, and stop for passwords, payments, 2FA and system dialogs.",
         ],
@@ -568,6 +570,13 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
             copy_target_options(args, &mut request)?;
         }
         other => return Err(anyhow!("unknown computer action: {other}")),
+    }
+    for key in ["expectedFrameId", "expectedTreeRevision"] {
+        if let Some(value) = args.get(key) {
+            if !value.is_null() {
+                request.insert(key.into(), value.clone());
+            }
+        }
     }
     Ok((action, Value::Object(request)))
 }
@@ -1351,6 +1360,41 @@ mod tests {
         assert_eq!(action, "list_actions");
         assert_eq!(request["command"], "list_actions");
         assert_eq!(request["id"], "4");
+    }
+
+    #[test]
+    fn expected_version_guards_parse_into_helper_requests() {
+        let schema = computer_schema();
+        assert!(schema["properties"].get("expectedFrameId").is_some());
+        assert!(schema["properties"].get("expectedTreeRevision").is_some());
+
+        let (_, request) = parse_action(&json!({
+            "action": "click",
+            "x": 10,
+            "y": 20,
+            "expectedFrameId": 7,
+            "expectedTreeRevision": 3
+        }))
+        .unwrap();
+        assert_eq!(request["expectedFrameId"], 7);
+        assert_eq!(request["expectedTreeRevision"], 3);
+
+        let (_, request) = parse_action(&json!({
+            "action": "invoke",
+            "id": "4",
+            "expectedTreeRevision": 12
+        }))
+        .unwrap();
+        assert_eq!(request["expectedTreeRevision"], 12);
+        assert!(request.get("expectedFrameId").is_none());
+
+        let (_, request) = parse_action(&json!({
+            "action": "batch",
+            "expectedFrameId": 9,
+            "actions": [{"action": "click", "x": 1, "y": 2}]
+        }))
+        .unwrap();
+        assert_eq!(request["expectedFrameId"], 9);
     }
 
     #[test]

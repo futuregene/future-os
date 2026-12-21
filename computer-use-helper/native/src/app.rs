@@ -12,10 +12,15 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const JPEG_QUALITY: u8 = 85;
 const MAX_SCREENSHOT_CACHE_ENTRIES: usize = 4;
+/// Bounded recent-receipt cache: a mutating request with a `requestId` can be
+/// resolved through `command: "receipt"` after a lost response without
+/// replaying the action.
+const MAX_RECEIPT_ENTRIES: usize = 32;
+const RECEIPT_TTL: Duration = Duration::from_secs(60);
 const MAX_WAIT_FOR_NEW_FRAME_MS: u32 = 1_000;
 /// Upper bound on the actions in one `batch` request. Each action is a full
 /// helper command; keeping the list short bounds the wall time of the single
@@ -48,11 +53,18 @@ struct CachedScreenshot {
     /// Base64 string again on every persisted screenshot.
     jpeg: Vec<u8>,
     frame: Frame,
+    frame_id: u64,
 }
 
 struct TreeSnapshot {
-    key: String,
     lines: Vec<String>,
+    revision: u64,
+}
+
+struct ReceiptEntry {
+    request_id: String,
+    response: Value,
+    created: Instant,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -89,7 +101,25 @@ pub struct App<B: Backend> {
     ax_window: Option<String>,
     ax_max_elements: usize,
     ax_max_depth: usize,
-    last_tree: Option<TreeSnapshot>,
+    /// Per-target tree snapshots (`app`/`windowId` key + comparison config)
+    /// so `showDiff` diffs against the same target instead of one global tree.
+    last_trees: HashMap<String, TreeSnapshot>,
+    /// Monotonic revision counter for accessibility tree observations.
+    tree_revision: u64,
+    /// Latest tree revision per target key for `expectedTreeRevision` checks.
+    tree_revisions: HashMap<String, u64>,
+    /// Monotonic screenshot frame id counter.
+    frame_seq: u64,
+    /// Frame id of the latest frame (global coordinate frame).
+    current_frame_id: Option<u64>,
+    /// Frame id of the latest un-zoomed base frame (global).
+    base_frame_id: Option<u64>,
+    /// Frame ids for window/app-scoped frames keyed like `scoped_frames`.
+    scoped_frame_ids: HashMap<String, u64>,
+    /// Base frame ids for window/app-scoped frames.
+    scoped_base_frame_ids: HashMap<String, u64>,
+    /// Bounded recent response cache for requestId/receipt resolution.
+    receipts: Vec<ReceiptEntry>,
     pub exit_requested: bool,
 }
 
@@ -111,7 +141,15 @@ impl<B: Backend> App<B> {
             ax_window: None,
             ax_max_elements: 300,
             ax_max_depth: 12,
-            last_tree: None,
+            last_trees: HashMap::new(),
+            tree_revision: 0,
+            tree_revisions: HashMap::new(),
+            frame_seq: 0,
+            current_frame_id: None,
+            base_frame_id: None,
+            scoped_frame_ids: HashMap::new(),
+            scoped_base_frame_ids: HashMap::new(),
+            receipts: Vec::new(),
             exit_requested: false,
         }
     }
@@ -129,14 +167,190 @@ impl<B: Backend> App<B> {
     }
 
     pub fn handle_request(&mut self, req: &Value) -> Value {
-        match self.dispatch(req) {
-            Ok(value) => value,
+        let command = string_value(req, "command")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let request_id = req
+            .get("requestId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        if command == "receipt" {
+            let Some(request_id) = request_id.as_deref() else {
+                return json!({
+                    "ok": false,
+                    "code": "bad_request",
+                    "error": "command receipt requires a requestId",
+                });
+            };
+            return match self.receipt_lookup(request_id) {
+                Some(response) => response,
+                None => json!({
+                    "ok": false,
+                    "code": "not_found",
+                    "requestId": request_id,
+                    "error": format!("No recent receipt for requestId {request_id}"),
+                }),
+            };
+        }
+        if let Some(request_id) = request_id.as_deref() {
+            if let Some(cached) = self.receipt_lookup(request_id) {
+                return cached;
+            }
+        }
+        let mut response = match self.validate_expected_versions(req, &command) {
+            Ok(()) => match self.dispatch(req) {
+                Ok(value) => value,
+                Err(error) => json!({
+                    "ok": false,
+                    "code": error.code,
+                    "error": error.message,
+                }),
+            },
             Err(error) => json!({
                 "ok": false,
                 "code": error.code,
                 "error": error.message,
             }),
+        };
+        if let Some(request_id) = request_id.as_deref() {
+            if let Some(object) = response.as_object_mut() {
+                object.insert("requestId".into(), json!(request_id));
+            }
+            self.record_receipt(request_id, &response);
         }
+        response
+    }
+
+    fn receipt_lookup(&mut self, request_id: &str) -> Option<Value> {
+        self.prune_receipts();
+        self.receipts
+            .iter()
+            .find(|entry| entry.request_id == request_id)
+            .map(|entry| entry.response.clone())
+    }
+
+    fn record_receipt(&mut self, request_id: &str, response: &Value) {
+        self.prune_receipts();
+        self.receipts.retain(|entry| entry.request_id != request_id);
+        self.receipts.push(ReceiptEntry {
+            request_id: request_id.to_string(),
+            response: response.clone(),
+            created: Instant::now(),
+        });
+        while self.receipts.len() > MAX_RECEIPT_ENTRIES {
+            self.receipts.remove(0);
+        }
+    }
+
+    fn prune_receipts(&mut self) {
+        let now = Instant::now();
+        self.receipts
+            .retain(|entry| now.duration_since(entry.created) <= RECEIPT_TTL);
+    }
+
+    fn validate_expected_versions(&self, req: &Value, command: &str) -> Result<(), HelperError> {
+        if let Some(expected) = expected_version(req, "expectedFrameId")? {
+            let base = command == "zoom";
+            let current = self.current_frame_id_for_request(req, base);
+            if current != Some(expected) {
+                return Err(HelperError::new(
+                    "stale_target",
+                    format!(
+                        "expectedFrameId {expected} does not match the current frame ({})",
+                        current
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "none".to_string())
+                    ),
+                ));
+            }
+        }
+        if let Some(expected) = expected_version(req, "expectedTreeRevision")? {
+            let target = if command == "tree" {
+                tree_target_key(
+                    string_value(req, "app").as_deref(),
+                    request_window_id(req).as_deref(),
+                )
+            } else {
+                self.effective_tree_target(
+                    string_value(req, "app").as_deref(),
+                    request_window_id(req).as_deref(),
+                )
+            };
+            let current = self.tree_revisions.get(&target).copied();
+            if current != Some(expected) {
+                return Err(HelperError::new(
+                    "stale_target",
+                    format!(
+                        "expectedTreeRevision {expected} does not match the current tree revision for {target} ({})",
+                        current
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "none".to_string())
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn current_frame_id_for_request(&self, req: &Value, base: bool) -> Option<u64> {
+        let explicit_window = request_window_id(req);
+        let explicit_app = string_value(req, "app")
+            .map(|app| app.trim().to_string())
+            .filter(|app| !app.is_empty());
+        if let Some(window_id) = explicit_window.as_deref() {
+            let key = frame_scope_key(None, Some(window_id));
+            if base {
+                return self
+                    .scoped_base_frame_ids
+                    .get(&key)
+                    .or_else(|| self.scoped_frame_ids.get(&key))
+                    .copied();
+            }
+            return self.scoped_frame_ids.get(&key).copied();
+        }
+        if let Some(app) = explicit_app.as_deref() {
+            let key = frame_scope_key(Some(app), None);
+            if base {
+                return self
+                    .scoped_base_frame_ids
+                    .get(&key)
+                    .or_else(|| self.scoped_frame_ids.get(&key))
+                    .copied();
+            }
+            return self.scoped_frame_ids.get(&key).copied();
+        }
+        if base {
+            self.base_frame_id.or(self.current_frame_id)
+        } else {
+            self.current_frame_id
+        }
+    }
+
+    fn effective_tree_target(&self, app: Option<&str>, window_id: Option<&str>) -> String {
+        if window_id
+            .and_then(|value| {
+                let trimmed = value.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            })
+            .is_some()
+            || app.map(|value| !value.trim().is_empty()).unwrap_or(false)
+        {
+            return tree_target_key(app, window_id);
+        }
+        if let Some(window) = self.ax_window.as_deref() {
+            return tree_target_key(None, Some(window));
+        }
+        if let Some(app) = self.ax_app.as_deref() {
+            return tree_target_key(Some(app), None);
+        }
+        "default".to_string()
+    }
+
+    fn next_frame_id(&mut self) -> u64 {
+        self.frame_seq = self.frame_seq.saturating_add(1);
+        self.frame_seq
     }
 
     fn dispatch(&mut self, req: &Value) -> Result<Value, HelperError> {
@@ -560,10 +774,13 @@ impl<B: Backend> App<B> {
                 max_depth,
             ) {
                 Ok(tree) => {
+                    let target_key =
+                        self.effective_tree_target(app.as_deref(), window_id.as_deref());
                     response = self.ax_tree_response(
                         &tree,
                         Some(&format!("ok ({} actions).", actions.len())),
                         false,
+                        &target_key,
                     );
                     response["actionsRun"] = json!(actions.len());
                 }
@@ -597,6 +814,7 @@ impl<B: Backend> App<B> {
             max_elements,
             max_depth,
         )?;
+        let target_key = tree_target_key(app.as_deref(), window_id.as_deref());
         self.ax_app = app;
         self.ax_window = window_id;
         self.ax_max_elements = max_elements;
@@ -605,7 +823,7 @@ impl<B: Backend> App<B> {
             .get("showDiff")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        Ok(self.ax_tree_response(&tree, None, show_diff))
+        Ok(self.ax_tree_response(&tree, None, show_diff, &target_key))
     }
 
     fn ax_action_command(&mut self, req: &Value, select: bool) -> Result<Value, HelperError> {
@@ -746,7 +964,10 @@ impl<B: Backend> App<B> {
             max_elements,
             max_depth,
         ) {
-            Ok(tree) => Ok(self.ax_tree_response(&tree, Some(&prefix), false)),
+            Ok(tree) => {
+                let target_key = self.effective_tree_target(app.as_deref(), window_id.as_deref());
+                Ok(self.ax_tree_response(&tree, Some(&prefix), false, &target_key))
+            }
             Err(error) => Ok(json!({
                 "ok": true,
                 "dispatched": true,
@@ -903,7 +1124,9 @@ impl<B: Backend> App<B> {
                 if req_window.is_some() {
                     self.ax_window = req_window;
                 }
-                let mut payload = self.ax_tree_response(&tree, Some(&action_text), false);
+                let target_key = self.effective_tree_target(app.as_deref(), window_id.as_deref());
+                let mut payload =
+                    self.ax_tree_response(&tree, Some(&action_text), false, &target_key);
                 self.decorate_input_payload(&mut payload, route);
                 Ok(payload)
             }
@@ -919,7 +1142,13 @@ impl<B: Backend> App<B> {
         }
     }
 
-    fn ax_tree_response(&mut self, tree: &AxTree, prefix: Option<&str>, show_diff: bool) -> Value {
+    fn ax_tree_response(
+        &mut self,
+        tree: &AxTree,
+        prefix: Option<&str>,
+        show_diff: bool,
+        target_key: &str,
+    ) -> Value {
         let mut text = String::new();
         if let Some(prefix) = prefix {
             text.push_str(prefix);
@@ -931,20 +1160,25 @@ impl<B: Backend> App<B> {
             tree.element_count,
             tree.truncated,
         ));
-        let key = tree_comparison_key(tree, self.ax_max_elements, self.ax_max_depth);
+        let key = format!(
+            "{}|{}",
+            target_key,
+            tree_comparison_key(tree, self.ax_max_elements, self.ax_max_depth)
+        );
+        self.tree_revision = self.tree_revision.saturating_add(1);
+        let revision = self.tree_revision;
+        self.tree_revisions.insert(target_key.to_string(), revision);
         let mut changed = true;
+        let mut previous_revision = None;
         let body = if show_diff {
-            match self
-                .last_tree
-                .as_ref()
-                .filter(|snapshot| snapshot.key == key)
-            {
+            match self.last_trees.get(&key) {
                 Some(previous) => {
+                    previous_revision = Some(previous.revision);
                     let diff = diff_ax_lines(&previous.lines, &tree.lines);
                     changed = !diff.is_empty();
                     if changed {
                         format!(
-                            "Changes since the previous accessibility tree (+ added, - removed):\n{}",
+                            "Changes since the previous accessibility tree for this target (+ added, - removed):\n{}",
                             diff.join("\n")
                         )
                     } else {
@@ -960,14 +1194,18 @@ impl<B: Backend> App<B> {
         } else {
             tree.render()
         };
-        self.last_tree = Some(TreeSnapshot {
+        self.last_trees.insert(
             key,
-            lines: tree.lines.clone(),
-        });
+            TreeSnapshot {
+                lines: tree.lines.clone(),
+                revision,
+            },
+        );
         if !body.is_empty() {
             text.push('\n');
             text.push_str(&body);
         }
+        text.push_str(&format!("\ntreeRevision: {revision}"));
         let mut payload = json!({
             "ok": true,
             "text": text,
@@ -976,10 +1214,14 @@ impl<B: Backend> App<B> {
             "elementCount": tree.element_count,
             "actionableCount": tree.actionable_count,
             "truncated": tree.truncated,
+            "treeRevision": revision,
         });
         if show_diff {
             payload["diff"] = json!(true);
             payload["changed"] = json!(changed);
+            if let Some(previous) = previous_revision {
+                payload["previousTreeRevision"] = json!(previous);
+            }
         }
         payload
     }
@@ -1229,7 +1471,10 @@ impl<B: Backend> App<B> {
             }
             let jpeg = encode_jpeg(&zoomed)?;
             let image_b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
-            return Ok(self.capture_response(true, frame, &jpeg, image_b64, scope_key, persist));
+            let frame_id = self.next_frame_id();
+            return Ok(
+                self.capture_response(true, frame, &jpeg, image_b64, scope_key, persist, frame_id)
+            );
         }
 
         let wait_ms = number_value(req, "waitForNewFrameMs")
@@ -1264,7 +1509,10 @@ impl<B: Backend> App<B> {
             if requested_window.is_some() {
                 self.ax_window = requested_window;
             }
-            return Ok(self.capture_response(false, frame, &jpeg, image_b64, scope_key, persist));
+            let frame_id = self.next_frame_id();
+            return Ok(
+                self.capture_response(false, frame, &jpeg, image_b64, scope_key, persist, frame_id)
+            );
         }
 
         if let Some(generation) = self.backend.frame_generation() {
@@ -1273,10 +1521,13 @@ impl<B: Backend> App<B> {
                     let frame = entry.frame;
                     let image_b64 = entry.image_b64.clone();
                     let jpeg = entry.jpeg.clone();
+                    let frame_id = entry.frame_id;
                     self.frame_app = None;
                     self.frame_window = None;
                     self.frame_window_title = None;
-                    return Ok(self.capture_response(false, frame, &jpeg, image_b64, None, persist));
+                    return Ok(self.capture_response(
+                        false, frame, &jpeg, image_b64, None, persist, frame_id,
+                    ));
                 }
             }
         }
@@ -1299,6 +1550,7 @@ impl<B: Backend> App<B> {
         };
         let jpeg = encode_jpeg(&scaled.image)?;
         let image_b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+        let frame_id = self.next_frame_id();
         if let Some(generation) = self.backend.frame_generation() {
             self.screenshot_cache
                 .retain(|_, entry| entry.generation == generation);
@@ -1316,13 +1568,14 @@ impl<B: Backend> App<B> {
                     image_b64: image_b64.clone(),
                     jpeg: jpeg.clone(),
                     frame,
+                    frame_id,
                 },
             );
         }
         self.frame_app = None;
         self.frame_window = None;
         self.frame_window_title = None;
-        Ok(self.capture_response(false, frame, &jpeg, image_b64, None, persist))
+        Ok(self.capture_response(false, frame, &jpeg, image_b64, None, persist, frame_id))
     }
 
     fn wants_directed_input(&self, req: &Value) -> bool {
@@ -1621,15 +1874,20 @@ impl<B: Backend> App<B> {
         image_b64: String,
         scope_key: Option<String>,
         persist: bool,
+        frame_id: u64,
     ) -> Value {
         self.frame = Some(frame);
+        self.current_frame_id = Some(frame_id);
         if let Some(key) = scope_key.as_deref() {
             self.scoped_frames.insert(key.to_string(), frame);
+            self.scoped_frame_ids.insert(key.to_string(), frame_id);
             if !zoom {
                 self.scoped_base_frames.insert(key.to_string(), frame);
+                self.scoped_base_frame_ids.insert(key.to_string(), frame_id);
             }
         } else if !zoom {
             self.base_frame = Some(frame);
+            self.base_frame_id = Some(frame_id);
         }
         let width = frame.image_width as u32;
         let height = frame.image_height as u32;
@@ -1650,6 +1908,7 @@ impl<B: Backend> App<B> {
         if let Some(path) = saved_path.as_deref() {
             text.push_str(&format!("\nSaved image: {path}"));
         }
+        text.push_str(&format!("\nframeId: {frame_id}"));
         let mut payload = json!({
             "ok": true,
             "text": text,
@@ -1660,6 +1919,7 @@ impl<B: Backend> App<B> {
             "height": height,
             "pixelWidth": width,
             "pixelHeight": height,
+            "frameId": frame_id,
             "frontmost": self.backend.frontmost().unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0})),
             "screenPoints": {
                 "width": frame.bounds.width.round() as i64,
@@ -1862,6 +2122,38 @@ fn save_screenshot_file(jpeg: &[u8]) -> Option<String> {
     std::fs::write(&path, jpeg).ok()?;
     prune_screenshot_dir(&dir);
     Some(path.to_string_lossy().to_string())
+}
+
+fn expected_version(req: &Value, key: &str) -> Result<Option<u64>, HelperError> {
+    let Some(value) = req.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    if let Some(number) = value.as_u64() {
+        return Ok(Some(number));
+    }
+    if let Some(number) = value
+        .as_str()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+    {
+        return Ok(Some(number));
+    }
+    Err(HelperError::new(
+        "bad_request",
+        format!("`{key}` must be a non-negative integer version"),
+    ))
+}
+
+fn tree_target_key(app: Option<&str>, window_id: Option<&str>) -> String {
+    if let Some(window_id) = window_id.map(str::trim).filter(|value| !value.is_empty()) {
+        format!("w:{window_id}")
+    } else if let Some(app) = app.map(str::trim).filter(|value| !value.is_empty()) {
+        format!("a:{app}")
+    } else {
+        "default".to_string()
+    }
 }
 
 fn number_value(req: &Value, key: &str) -> Option<f64> {
@@ -2257,13 +2549,14 @@ mod tests {
 
         fn ax_tree(
             &mut self,
-            _app: Option<&str>,
+            app: Option<&str>,
             _max_elements: usize,
             _max_depth: usize,
         ) -> Result<AxTree, HelperError> {
+            let name = app.unwrap_or("Fake");
             Ok(AxTree {
-                app: json!({"app": "Fake", "bundleId": "fake", "pid": 7}),
-                window_title: "Fake Window".into(),
+                app: json!({"app": name, "bundleId": name.to_ascii_lowercase(), "pid": 7}),
+                window_title: format!("{name} Window"),
                 lines: self.ax_lines.clone(),
                 element_count: self.ax_lines.len(),
                 actionable_count: 1,
@@ -3636,5 +3929,171 @@ mod tests {
             .contains("Held input still DOWN"));
         assert_eq!(app.backend.mouse_toggles.len(), 2);
         assert_eq!(app.backend.key_events.len(), 2);
+    }
+
+    #[test]
+    fn request_ids_cache_receipts_and_do_not_replay_actions() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let request = json!({
+            "command": "click", "x": 100, "y": 50, "requestId": "req-1"
+        });
+        let first = app.handle_request(&request);
+        assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(first["requestId"], "req-1");
+        assert_eq!(app.backend.clicks.len(), 1);
+
+        // Re-sending the same requestId returns the cached receipt instead of
+        // executing the click a second time.
+        let replay = app.handle_request(&request);
+        assert_eq!(replay["dispatched"], true, "{replay}");
+        assert_eq!(replay["requestId"], "req-1");
+        assert_eq!(app.backend.clicks.len(), 1);
+
+        let receipt = app.handle_request(&json!({
+            "command": "receipt", "requestId": "req-1"
+        }));
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        assert_eq!(receipt["requestId"], "req-1");
+        assert_eq!(receipt["dispatched"], true);
+        assert_eq!(app.backend.clicks.len(), 1);
+
+        let missing = app.handle_request(&json!({
+            "command": "receipt", "requestId": "unknown"
+        }));
+        assert_eq!(missing["ok"], false, "{missing}");
+        assert_eq!(missing["code"], "not_found");
+
+        // Errors are echoed and cached under their requestId too.
+        let error = app.handle_request(&json!({
+            "command": "click", "x": 999, "y": 10, "requestId": "req-err"
+        }));
+        assert_eq!(error["ok"], false, "{error}");
+        assert_eq!(error["code"], "coords_out_of_bounds");
+        assert_eq!(error["requestId"], "req-err");
+        let error_receipt = app.handle_request(&json!({
+            "command": "receipt", "requestId": "req-err"
+        }));
+        assert_eq!(error_receipt["code"], "coords_out_of_bounds");
+        assert_eq!(error_receipt["requestId"], "req-err");
+        assert_eq!(app.backend.clicks.len(), 1);
+
+        // The receipt cache is bounded: the oldest of 40 entries is evicted.
+        for index in 0..40 {
+            let response = app.handle_request(&json!({
+                "command": "status", "requestId": format!("status-{index}")
+            }));
+            assert_eq!(response["ok"], true, "{response}");
+        }
+        let evicted = app.handle_request(&json!({
+            "command": "receipt", "requestId": "status-0"
+        }));
+        assert_eq!(evicted["code"], "not_found");
+        let kept = app.handle_request(&json!({
+            "command": "receipt", "requestId": "status-39"
+        }));
+        assert_eq!(kept["ok"], true, "{kept}");
+    }
+
+    #[test]
+    fn screenshot_frame_ids_are_monotonic_and_guarded_actions_reject_stale_frames() {
+        let mut app = App::new(FakeBackend::new());
+        let first = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        assert_eq!(first["ok"], true, "{first}");
+        let first_id = first["frameId"].as_u64().expect("frameId");
+        assert!(first_id >= 1, "{first}");
+        assert!(first["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("frameId: {first_id}")));
+
+        // Same cached desktop frame keeps the same id.
+        let cached = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        assert_eq!(cached["frameId"].as_u64(), Some(first_id));
+
+        app.backend.generation += 1;
+        let second = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let second_id = second["frameId"].as_u64().expect("frameId");
+        assert!(second_id > first_id, "{first_id} -> {second_id}");
+
+        let stale = app.handle_request(&json!({
+            "command": "click", "x": 100, "y": 50, "expectedFrameId": first_id
+        }));
+        assert_eq!(stale["ok"], false, "{stale}");
+        assert_eq!(stale["code"], "stale_target");
+        assert!(app.backend.clicks.is_empty());
+
+        let fresh = app.handle_request(&json!({
+            "command": "click", "x": 100, "y": 50, "expectedFrameId": second_id
+        }));
+        assert_eq!(fresh["ok"], true, "{fresh}");
+        assert_eq!(app.backend.clicks.len(), 1);
+        let unguarded = app.handle_request(&json!({"command": "click", "x": 100, "y": 50}));
+        assert_eq!(unguarded["ok"], true, "{unguarded}");
+        assert_eq!(app.backend.clicks.len(), 2);
+    }
+
+    #[test]
+    fn tree_revisions_guard_actions_and_diffs_are_per_target() {
+        let mut app = App::new(FakeBackend::new());
+        let alpha = app.handle_request(&json!({
+            "command": "tree", "app": "Alpha", "showDiff": true
+        }));
+        assert_eq!(alpha["ok"], true, "{alpha}");
+        let alpha_rev = alpha["treeRevision"].as_u64().expect("treeRevision");
+        assert!(alpha["text"]
+            .as_str()
+            .unwrap()
+            .contains("No comparable previous tree"));
+        assert!(alpha["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("treeRevision: {alpha_rev}")));
+
+        let beta = app.handle_request(&json!({
+            "command": "tree", "app": "Beta", "showDiff": true
+        }));
+        assert_eq!(beta["ok"], true, "{beta}");
+        let beta_rev = beta["treeRevision"].as_u64().expect("treeRevision");
+        assert!(beta_rev > alpha_rev, "{alpha_rev} -> {beta_rev}");
+        assert!(beta["text"]
+            .as_str()
+            .unwrap()
+            .contains("No comparable previous tree"));
+
+        // Returning to Alpha diffs against Alpha's snapshot, not Beta's.
+        let alpha_again = app.handle_request(&json!({
+            "command": "tree", "app": "Alpha", "showDiff": true
+        }));
+        assert_eq!(alpha_again["ok"], true, "{alpha_again}");
+        assert_eq!(alpha_again["changed"], false, "{alpha_again}");
+        assert_eq!(
+            alpha_again["previousTreeRevision"].as_u64(),
+            Some(alpha_rev)
+        );
+        let alpha_rev_3 = alpha_again["treeRevision"].as_u64().expect("treeRevision");
+        assert!(alpha_rev_3 > beta_rev);
+
+        let stale = app.handle_request(&json!({
+            "command": "invoke", "id": "0", "app": "Alpha", "expectedTreeRevision": alpha_rev
+        }));
+        assert_eq!(stale["ok"], false, "{stale}");
+        assert_eq!(stale["code"], "stale_target");
+        assert!(app.backend.ax_invoked.is_empty());
+
+        let fresh = app.handle_request(&json!({
+            "command": "invoke", "id": "0", "app": "Alpha", "expectedTreeRevision": alpha_rev_3
+        }));
+        assert_eq!(fresh["ok"], true, "{fresh}");
+        assert_eq!(app.backend.ax_invoked, vec!["0"]);
+        let refreshed_rev = fresh["treeRevision"].as_u64().expect("treeRevision");
+        assert!(refreshed_rev > alpha_rev_3);
+
+        let stale_again = app.handle_request(&json!({
+            "command": "invoke", "id": "0", "app": "Alpha", "expectedTreeRevision": alpha_rev_3
+        }));
+        assert_eq!(stale_again["code"], "stale_target");
+        let unguarded = app.handle_request(&json!({"command": "invoke", "id": "0"}));
+        assert_eq!(unguarded["ok"], true, "{unguarded}");
     }
 }
