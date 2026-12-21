@@ -208,9 +208,11 @@ disables) is reclaimed automatically — including an isolated app's worker:
 manifest and route/HTML/remote bundle/remote resource caches are dropped — sessions
 stay valid, so the next request transparently re-imports `server.ts`. An app with an in-flight request or
 module/route/remote-bundle/remote-resource flight is never reclaimed. `GET /__apps/health`
-reports `idle: { thresholdMs, unloaded, dbsClosed, loadedApps }` alongside the
-existing fields; the sweeper timer is unref'd and cleared on shutdown, so it
-never keeps the host alive.
+reports `idle: { thresholdMs, unloaded, dbsClosed, loadedApps }` and
+`caches.budgets` (`routeEntries`, `routeAppBytes`, `routeTotalBytes`,
+`htmlEntries`, `htmlBytes`, `remoteResourceEntries`, `remoteResourceBytes`)
+alongside the existing fields; the sweeper timer is unref'd and cleared on
+shutdown, so it never keeps the host alive.
 
 **Caching slow reads.** A route entry may be an object instead of a function:
 `{ handler, cacheMs, staleMs, cacheKey }`. For `cacheMs` the runtime serves the
@@ -311,6 +313,7 @@ The four starter apps ship with the features other apps are expected to copy:
 
 ```text
 future app list [--json]                 every app, state, whether the service runs
+future app status [<id>...] [--json]    live status: health, caches, idle/worker, data size
 future app new <id> --title "…"          scaffold (app.json + page + server.ts stub)
 future app check [<id>…] [--json]        manifest → entry HTTP → backend import → health, with ms latencies
 future app open <id> [--theme dark]      start/reuse the service, print a tokenised URL
@@ -336,6 +339,22 @@ future app skill [--print]               install the future-app agent skill
 `check` is the acceptance step: it is what the skill runs, and what CI could run
 against an example app. It exits non-zero on the first failing step and names
 it.
+
+`status [<id>...]` only reads the service that is already running; it never
+starts one. With no ids it reports every app. Each app row carries its
+manifest/health state, whether its backend is loaded, whether it is isolated
+and whether a worker is currently running, plus the byte and file count of its
+`data/` directory. The snapshot also includes the service pid/port/start time,
+cache entries and bytes against their budgets (route: 64 entries / 4 MiB per
+app / 32 MiB total; HTML: 32 entries / 8 MiB; remote resource: 16 entries /
+16 MiB), idle reclamation counters and worker-isolation counters. With no live
+service it exits non-zero with `app service is not running`; an unknown id
+fails with `app <id> does not exist`, and invalid options are refused. `--json`
+prints one stable camelCase object `{server, caches, idle, isolation, apps}`:
+`caches` has `route`, `html` and `remoteResource` buckets (`entries`, `bytes`,
+`budgetEntries`, `budgetBytes`; `route` also `budgetAppBytes` and
+`budgetTotalBytes`), and each app has `{id, title, status, draft, hasBackend,
+ok, error, isolated, loaded, workerRunning, data: {path, bytes, files}}`.
 
 ## App actions
 

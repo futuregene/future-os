@@ -341,6 +341,14 @@ operation an agent will call repeatedly, declare it in `actions` alongside
 implementing the route, and keep the declaration valid (`id` unique and
 kebab-case, path under `/api/`, no `..`).
 
+To inspect the live runtime state of one or more apps (with no id, every
+app), run `future app status [<id>...] [--json]`: it reports service pid/port,
+each app's health and state, whether its backend is loaded, whether it is
+isolated or has a running worker, cache entries/bytes against their budgets,
+idle reclamation counters and the size of `data/`. It never starts the
+service — with none running it exits non-zero saying `app service is not
+running`.
+
 ## Saving state between runs
 
 The app page lives at `http://127.0.0.1:<ephemeral>/a/<id>/` and the port
@@ -464,10 +472,13 @@ repository, so several apps can reuse it without duplicating files:
    the id.
 2. `future app check <id>` — which step fails: entry, backend import, health?
 3. `future app logs --lines 50` — the backend's exception and its stack.
-4. `future app doctor` — no Node/Bun found is the one failure that stops every
+4. `future app status <id>` — is the service running and the app loaded? Is an
+   isolated app's worker live, how much cache is in use, how big is `data/`?
+   It only reads a running service and also takes `--json`.
+5. `future app doctor` — no Node/Bun found is the one failure that stops every
    backend; the app page shows the same message. Tell the user to install
    Node.js 22.6+ or Bun (asking first) or to enable apps in Settings.
-5. Still stuck after a backend change: `future app open <id>` starts a fresh
+6. Still stuck after a backend change: `future app open <id>` starts a fresh
    service and prints a URL to try in a browser.
 
 ## Hard rules
