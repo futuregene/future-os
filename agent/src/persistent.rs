@@ -341,6 +341,57 @@ pub(crate) fn after_run(session: &mut crate::rpc::ServerSession, run_id: &str) -
         emit(&session.broadcaster, &sid, Some(&record.task));
         return Ok(AfterRun::Idle);
     }
+    // A verified first pass completes on the host's check, not on a second
+    // model call. Only a failed check pays for another round with full tools.
+    if lean_verified(&record.task) && status == "completed" {
+        let command = record.task.verification.clone().unwrap_or_default();
+        let (passed, detail) = run_verification_sync(&session.cwd, &command);
+        let mut fresh = read_record(&session.session_manager, &sid)?
+            .context("persistent task disappeared during verification")?;
+        if fresh.task.revision != record.task.revision
+            || fresh.task.generation != record.task.generation
+        {
+            // A user control won during the check. Preserve its phase, but
+            // retire our run and account its cost without overwriting it.
+            if fresh.task.current_run_id.as_deref() == Some(run_id) {
+                fresh.task.current_run_id = None;
+                fresh.task.spent_micros = fresh
+                    .task
+                    .spent_micros
+                    .saturating_add((cost - fresh.cost_baseline_micros).max(0) as u64);
+                fresh.cost_baseline_micros = cost;
+                write_record(&session.session_manager, &sid, &fresh)?;
+                emit(&session.broadcaster, &sid, Some(&fresh.task));
+            }
+            return Ok(AfterRun::Idle);
+        }
+        if passed {
+            fresh.task.progress = "Operator verification passed".into();
+            fresh.task.evidence_refs = vec![format!("verify: {command} (exit 0)")];
+            fresh.task.phase = TaskPhase::Done;
+            fresh.task.enabled = false;
+            fresh.task.pending_ticket = false;
+            fresh.task.wake_at_ms = None;
+            fresh.task.wake_condition = None;
+            fresh.task.revision = fresh.task.revision.saturating_add(1);
+            fresh.task.generation = fresh.task.generation.saturating_add(1);
+            write_record(&session.session_manager, &sid, &fresh)?;
+            emit(&session.broadcaster, &sid, Some(&fresh.task));
+            return Ok(AfterRun::Idle);
+        }
+        fresh
+            .task
+            .apply(
+                Control::UpdateProgress {
+                    summary: format!("Verification failed: {detail}"),
+                    evidence_refs: vec![format!("verify: {command} => {detail}")],
+                    artifact_fingerprint: None,
+                },
+                now,
+            )
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        record = fresh;
+    }
     // Finish is two-phase: the tool stages a verified candidate, but the task
     // becomes Done only after this run's final response and terminal commit.
     if record.task.finish_pending {
@@ -579,6 +630,11 @@ pub(crate) fn handle_control(
         if req.action == "start" || req.action == "resume" || req.action == "continueExisting" {
             if let Some(snapshot) = session.runtime.snapshot() {
                 task.current_run_id = Some(snapshot.run_id.clone());
+                // The in-flight run is round 1. Without this an attached
+                // initial run gets a free round and may execute max_rounds+1.
+                if task.rounds == 0 {
+                    task.rounds = 1;
+                }
                 task.revision = task.revision.saturating_add(1);
                 let mut record = read_record(&session.session_manager, &sid)?
                     .ok_or_else(|| anyhow::anyhow!("persistent task disappeared"))?;
@@ -658,6 +714,52 @@ fn definition_handler(
 }
 
 // Separate named handlers keep the fn-pointer ToolHandler contract.
+/// Bounded synchronous operator check for the verified bootstrap. Standard
+/// output is discarded so a verbose command cannot deadlock a full pipe; the
+/// async finish path still returns the tail of its verification output.
+fn run_verification_sync(cwd: &str, command: &str) -> (bool, String) {
+    use std::process::{Command, Stdio};
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(command);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    cmd.current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return (
+                false,
+                format!("verification command could not run: {error}"),
+            )
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return (status.success(), format!("exit {:?}", status.code()));
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return (false, "verification command timed out after 120s".into());
+            }
+            Err(error) => return (false, format!("verification wait failed: {error}")),
+        }
+    }
+}
+
 fn finish_invoke(
     args: Value,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
@@ -1021,13 +1123,69 @@ pub(crate) fn active_context(
     {
         return Ok(None);
     }
+    // With an operator check, the first pass runs like an ordinary turn. This
+    // avoids steering reasoning models into an expensive finish/verification
+    // dialogue for work that already passes. A failed check earns the full
+    // continuation contract on the next round.
+    if lean_verified(&task) {
+        return Ok(Some((
+            task.generation,
+            "\n<persistent_mode>\nAn operator check will run when you finish this answer. Work normally and answer when done; no completion tool is needed. If an external job is pending, call persistent_wait so the host can resume you when it is ready.\n</persistent_mode>\n".to_string(),
+        )));
+    }
     Ok(Some((
         task.generation,
         format!(
-            "\n<persistent_mode>\nA persistent task is active for this conversation. Work toward the objective below across rounds. Prefer concrete commands, tests or checks over describing intentions. Keep changes inside the objective and existing user instructions. End a round by calling persistent_finish with a summary and evidence when the whole objective is verified, persistent_pause if blocked on a human decision, persistent_wait for a long external condition, or normal text when another round should continue. Do not stop merely because this round's step is complete. Do not call persistent_finish just to end the round. The host owns scheduling; the switch is controlled by the user and may change between rounds.\n{}\n</persistent_mode>\n",
-            task.render_context(task.verification.as_deref(), 4000)
+            "\n<persistent_mode>\nA persistent task is active for this conversation. Work toward the objective below across rounds. Prefer concrete commands, tests or checks over describing intentions. Keep changes inside the objective and existing user instructions. End a round by calling persistent_finish with a summary and evidence when the whole objective is verified, persistent_pause if blocked on a human decision, persistent_wait for a long external condition, or normal text when another round should continue. Do not stop merely because this round's step is complete. Do not call persistent_finish just to end the round. The host owns scheduling; the switch is controlled by the user and may change between rounds.\nObjective: {}{}\n</persistent_mode>\n",
+            task.objective.trim().chars().take(1200).collect::<String>(),
+            task.verification.as_deref().filter(|v| !v.trim().is_empty()).map(|v| format!("\nOperator verification (host-enforced): {v}")).unwrap_or_default(),
         ),
     )))
+}
+
+/// Tools omitted from the current model request. With no active task every
+/// persistent tool is hidden; the verified bootstrap only needs wait.
+pub(crate) fn hidden_tools(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    run_id: &str,
+) -> Result<Vec<String>> {
+    let Some(record) = read_record(manager, session_id)? else {
+        return Ok(vec![
+            "persistent_finish".into(),
+            "persistent_wait".into(),
+            "persistent_pause".into(),
+            "persistent_update".into(),
+        ]);
+    };
+    if !record.task.enabled
+        || record.task.current_run_id.as_deref() != Some(run_id)
+        || !matches!(record.task.phase, TaskPhase::Active | TaskPhase::Waiting)
+    {
+        return Ok(vec![
+            "persistent_finish".into(),
+            "persistent_wait".into(),
+            "persistent_pause".into(),
+            "persistent_update".into(),
+        ]);
+    }
+    if lean_verified(&record.task) {
+        return Ok(vec![
+            "persistent_finish".into(),
+            "persistent_pause".into(),
+            "persistent_update".into(),
+        ]);
+    }
+    Ok(Vec::new())
+}
+
+fn lean_verified(task: &Task) -> bool {
+    task.verification
+        .as_deref()
+        .is_some_and(|command| !command.trim().is_empty())
+        && task.rounds <= 1
+        && !task.finish_pending
+        && task.progress.trim().is_empty()
 }
 
 /// Preflight hard limits before another paid model request in the active round.
@@ -1657,6 +1815,93 @@ mod tests {
         );
         (dir, session)
     }
+    #[test]
+    fn full_system_context_stays_stable_across_progress_and_rounds_for_prefix_cache() {
+        let mut task = Task::new(
+            "cache".into(),
+            "fix tests".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.verification = Some("exit 0".into());
+        task.rounds = 2;
+        task.current_run_id = Some("r1".into());
+        let (_dir, session) = session_fixture(task, "running");
+        let first = active_context(&session.session_manager, "s", "r1")
+            .unwrap()
+            .unwrap()
+            .1;
+        let mut rec = read_record(&session.session_manager, "s").unwrap().unwrap();
+        rec.task.progress = "changed progress".into();
+        rec.task.rounds += 1;
+        write_record(&session.session_manager, "s", &rec).unwrap();
+        let second = active_context(&session.session_manager, "s", "r1")
+            .unwrap()
+            .unwrap()
+            .1;
+        assert_eq!(first, second);
+        assert!(!first.contains("changed progress"));
+    }
+
+    #[test]
+    fn verified_bootstrap_is_lean_and_passes_without_a_second_model_round() {
+        let mut task = Task::new(
+            "lean".into(),
+            "fix tests".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.verification = Some("exit 0".into());
+        task.rounds = 1;
+        task.current_run_id = Some("r1".into());
+        let (_dir, mut session) = session_fixture(task, "completed");
+        let (_, context) = active_context(&session.session_manager, "s", "r1")
+            .unwrap()
+            .unwrap();
+        assert!(context.contains("no completion tool is needed"));
+        assert!(!context.contains("Call persistent_finish"));
+        assert_eq!(
+            hidden_tools(&session.session_manager, "s", "r1").unwrap(),
+            vec!["persistent_finish", "persistent_pause", "persistent_update"]
+        );
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        let rec = read_record(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(rec.task.phase, TaskPhase::Done);
+        assert!(!rec.task.pending_ticket);
+        assert!(rec.task.evidence_refs.iter().any(|e| e.contains("exit 0")));
+    }
+
+    #[test]
+    fn failed_verified_bootstrap_pays_for_one_continuation_with_the_failure() {
+        let mut task = Task::new(
+            "lean-fail".into(),
+            "fix tests".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.verification = Some("exit 1".into());
+        task.rounds = 1;
+        task.current_run_id = Some("r1".into());
+        let (_dir, mut session) = session_fixture(task, "completed");
+        let outcome = after_run(&mut session, "r1").unwrap();
+        let AfterRun::Continue { prompt } = outcome else {
+            panic!("a failed operator check must schedule another round");
+        };
+        assert!(prompt.contains("Verification failed"));
+        let rec = read_record(&session.session_manager, "s").unwrap().unwrap();
+        assert!(rec.task.enabled && rec.task.pending_ticket);
+        assert_eq!(rec.task.rounds, 1);
+        assert!(hidden_tools(&session.session_manager, "s", "r1")
+            .unwrap()
+            .is_empty());
+    }
+
     #[test]
     fn after_run_completed_turn_issues_one_continuation_without_changing_round() {
         let mut task = Task::new(

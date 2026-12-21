@@ -13,7 +13,9 @@ impl Default for PersistentLimits {
         Self {
             max_rounds: 12,
             max_duration_ms: 1_800_000,
-            max_credits_micros: None,
+            // A first activation must not be able to run an unbounded bill unattended.
+            // Callers may override this with SetLimits before starting paid work.
+            max_credits_micros: Some(5_000_000),
         }
     }
 }
@@ -400,6 +402,14 @@ mod tests {
         .unwrap();
         assert_eq!(t.stagnation, 0);
         assert_eq!(t.can_continue(10), Ok(()));
+    }
+    #[test]
+    fn default_budget_is_bounded() {
+        let limits = PersistentLimits::default();
+        assert_eq!(limits.max_credits_micros, Some(5_000_000));
+        let mut t = task();
+        t.spent_micros = 5_000_000;
+        assert_eq!(t.can_continue(2), Err("credit_limit"));
     }
     #[test]
     fn budgets_are_hard() {

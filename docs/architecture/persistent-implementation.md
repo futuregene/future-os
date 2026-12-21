@@ -18,7 +18,7 @@ Design: [Persistent Mode technical design](persistent.md). Date: 2026-12-21.
 | Mobile | `mobile/src/features/chat/composer/PersistentComposerControl.tsx`, `ComposerToolbar.tsx`, `mobile/src/remote/RemoteContext.tsx` | Capability-gated `∞` and status sheet; objective input, budget/progress/pause reason, pause/resume/off/stop; refresh when the app becomes active |
 | Documentation | this file | Implementation and acceptance evidence; real-model cost/quality comparison and device acceptance remain release gates |
 
-Off by default; 12 rounds, 30 minutes, no Credits cap unless configured. Off only cancels future automatic continuation; pause/stop interrupt the current run. Completing the objective exits persistent mode. Agent restart converts Active/Waiting to Paused while retaining objective and progress; an explicit resume is required, and a normal human message does not revive a paused task.
+Off by default; 12 rounds, 30 minutes, 5 Credits cap (overrideable). Off only cancels future automatic continuation; pause/stop interrupt the current run. Completing the objective exits persistent mode. Agent restart converts Active/Waiting to Paused while retaining objective and progress; an explicit resume is required, and a normal human message does not revive a paused task.
 
 ## Correctness Boundaries Completed in This Pass
 
@@ -43,6 +43,15 @@ Off by default; 12 rounds, 30 minutes, no Credits cap unless configured. Off onl
 | A07 budgets | 13th round rejected, wall-clock timeout, Credits limit rejected, 3 identical progress checks stagnate, pause time is not charged, re-enable does not reset spent budget; bound run records the cost baseline; pause reason is persisted. Pass (pre-request check; one in-flight model request can overshoot slightly; no per-token reservation) |
 | A08 quality | User verification command fails first and then passes before Done; evidence references written back; explicit finish prevents plain text from ending the task. Pass (real local shell verification) |
 | A09 compatibility | Fusion child rounds skip injection; Off reads one empty snapshot with no tools/continuation/timer; finalization attaches to the existing completion boundary and queue. Pass (module tests; no full Fusion/Goal integration scenario) |
+
+## Cost and Prefix-Cache Follow-up (2026-12-22)
+
+- **Verified bootstrap avoids a finish dialogue.** When an operator verification command is configured, the first round gets a small normal-work instruction, exposes only `persistent_wait`, and ends as an ordinary answer. The host runs the fixed check on that committed round: exit 0 marks Done and evidence without another model request; failure records the error and schedules the first full continuation with the completion tools. A control winning during the check is preserved while the run's cost and ownership are retired. Untested for real-model savings yet; offline tests cover pass, fail and context/tool selection.
+- **Stable system prefix within a round.** The system context now contains only fixed rules, objective and verification command. Progress and round number stay at the end of each continuation message, so calling `persistent_update` or moving to the next round does not rewrite the cached system prefix. Regression test proves byte-identical system context across both mutations.
+- **Bounded by default and explicit in pilots.** `PersistentLimits::default()` has `max_credits_micros = 5_000_000` (5 displayed Credits), still overridable by control limits. CLI adds `future persistent on … --max-credits N`, and the pilot passes `--max-credits` (default 5.0). One request already in flight remains able to overshoot; this is an admission cap, not a reservation.
+- **Rounds include an attached initial run.** Enabling during an in-flight run now records it as round 1; previously `rounds` stayed 0 until continuation and could permit one free extra round. `hidden_tools` reads state once per request, avoiding the previous second snapshot read on the Off path.
+
+Follow-up verification: `future-persistent` 15/15, agent `persistent::` 25/25, `future-cli` persistent-filtered lib check (no direct tests matched), offline all-target clippy with warnings denied for `future-persistent`, `future-agent`, `future-cli`, and `persistent_pilot.py` syntax check passed. The 2026-12-21 pilot table below predates these optimizations.
 
 ## Real-Model Pilot (2026-12-21)
 

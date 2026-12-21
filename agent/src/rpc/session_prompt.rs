@@ -1637,24 +1637,12 @@ impl ServerSession {
             });
         let tool_filter: Option<crate::agent::ToolFilterCallback> = (!fusion_inner).then(|| {
             Arc::new(move || {
-                if crate::persistent::active_context(
+                crate::persistent::hidden_tools(
                     &persistent_tools_manager,
                     &persistent_tools_session,
                     &persistent_tools_run,
                 )
-                .ok()
-                .flatten()
-                .is_some()
-                {
-                    Vec::new()
-                } else {
-                    vec![
-                        "persistent_finish".into(),
-                        "persistent_wait".into(),
-                        "persistent_pause".into(),
-                        "persistent_update".into(),
-                    ]
-                }
+                .unwrap_or_default()
             }) as crate::agent::ToolFilterCallback
         });
         let before_model_request: Option<crate::agent::ModelPreflightCallback> = (!fusion_inner)
