@@ -317,6 +317,8 @@
       "autoChecking": "正在检查登录状态…"
     },
     "attachImageUnsupportedHint": "当前模型不支持图片，可能无法正确理解图片内容",
+    "attachAudioUnsupportedHint": "当前模型不支持音频输入，可能无法正确理解声音内容",
+    "attachVideoUnsupportedHint": "当前模型不支持视频输入，可能无法正确理解视频内容",
     "attachDialogFilterNoImage": "支持的文件（PDF、文本）",
     "dropReject": "不支持此文件类型"
   },

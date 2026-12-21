@@ -199,7 +199,7 @@ pub(crate) fn handle_get_messages(
             let supports_images = current
                 .model_registry
                 .read()
-                .request_model_accepts_images(&current.model);
+                .request_model_input_modalities(&current.model);
             (
                 current.session_manager.clone(),
                 current.session_id.clone(),

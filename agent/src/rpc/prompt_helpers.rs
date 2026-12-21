@@ -358,12 +358,12 @@ fn insert_some<T: serde::Serialize>(
 ///
 /// Content blocks: the exact user-authored prompt, optional client-supplied
 /// model-only context, then legacy `images` (always image_url, back-compat for
-/// TUI/channels), then structured `attachments`. An image
-/// attachment becomes an image_url block when `model_supports_images` and it
-/// carries base64; every other file — and any image the model can't take —
-/// degrades to an absolute path listed in one trailing text block. We only list
-/// the paths and let the model decide how to read each one (its tools are
-/// already described elsewhere in the system prompt, and the right approach is
+/// TUI/channels), then structured `attachments`. An image/audio/video
+/// attachment becomes its media content block when the model accepts that
+/// modality; every other file — and any media the model can't take — degrades
+/// to an absolute path listed in one trailing text block. We only list the
+/// paths and let the model decide how to read each one (its tools are already
+/// described elsewhere in the system prompt, and the right approach is
 /// platform-dependent). The attachment list is also recorded on the message
 /// `metadata` (original paths, not copies) so it survives reload and is
 /// available to the UI/transcript without re-parsing the model-visible text.
@@ -388,14 +388,17 @@ pub(super) fn build_user_message(
 /// Build a user message whose first text block is the exact user-authored
 /// text and whose optional second block is model-only client context. Display
 /// projections deliberately expose only the first text block.
+/// `supports` accepts either a `bool` (image-only, older callers) or the full
+/// [`crate::types::InputModalities`] set.
 pub(super) fn build_user_message_with_model_context(
     msg: &str,
     model_context: &str,
     images: &[crate::types::ImageContent],
     attachments: &[crate::types::Attachment],
-    model_supports_images: bool,
+    supports: impl Into<crate::types::InputModalities>,
     load_image: &dyn Fn(&str) -> Option<String>,
 ) -> crate::types::AgentMessage {
+    let supports = supports.into();
     let mut content: Vec<serde_json::Value> = Vec::new();
     content.push(serde_json::json!({"type": "text", "text": msg}));
     if !model_context.is_empty() {
@@ -417,18 +420,39 @@ pub(super) fn build_user_message_with_model_context(
 
     let mut path_entries: Vec<serde_json::Value> = Vec::new();
     for att in attachments {
-        let is_image = att.kind == "image";
-        if is_image && model_supports_images {
-            // Read + encode the image from its local path. If it can't be read,
-            // decoded, or shrunk to fit, skip it — a path reference is useless
-            // (the model can't view a binary image through its text tools).
-            if let Some(url) = load_image(&att.path) {
-                content.push(serde_json::json!({
-                    "type": "image_url",
-                    "image_url": {"url": url}
-                }));
+        let kind = crate::utils::attachment_media_kind(&att.kind, &att.path);
+        match kind {
+            "image" if supports.image => {
+                // Read + encode the image from its local path. If it can't be read,
+                // decoded, or shrunk to fit, skip it — a path reference is useless
+                // (the model can't view a binary image through its text tools).
+                if let Some(url) = load_image(&att.path) {
+                    content.push(serde_json::json!({
+                        "type": "image_url",
+                        "image_url": {"url": url}
+                    }));
+                }
+                continue;
             }
-            continue;
+            "audio" if supports.audio => {
+                if let Some(url) = crate::utils::audio_data_url_for_model(&att.path) {
+                    content.push(serde_json::json!({
+                        "type": "audio_url",
+                        "audio_url": {"url": url}
+                    }));
+                }
+                continue;
+            }
+            "video" if supports.video => {
+                if let Some(url) = crate::utils::video_data_url_for_model(&att.path) {
+                    content.push(serde_json::json!({
+                        "type": "video_url",
+                        "video_url": {"url": url}
+                    }));
+                }
+                continue;
+            }
+            _ => {}
         }
         let name = if att.name.is_empty() {
             att.path.as_str()
@@ -440,7 +464,10 @@ pub(super) fn build_user_message_with_model_context(
         // characters inside string values, so they cannot break the manifest or
         // inject sibling attachment lines into the model-visible prompt.
         path_entries.push(serde_json::json!({
-            "kind": if is_image { "image" } else { "file" },
+            "kind": match kind {
+                "image" | "audio" | "video" => kind,
+                _ => "file",
+            },
             "name": name,
             "path": att.path,
         }));
@@ -768,6 +795,67 @@ mod tests {
         let atts = meta["attachments"].as_array().unwrap();
         assert_eq!(atts.len(), 1);
         assert_eq!(atts[0]["path"], "/tmp/report.pdf");
+    }
+
+    #[test]
+    fn build_user_message_audio_and_video_attachments_when_supported() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("clip.mp3");
+        std::fs::write(&audio, b"ID3audio").unwrap();
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&video, b"mp4video").unwrap();
+        let attachments = vec![
+            Attachment {
+                path: audio.to_string_lossy().into_owned(),
+                kind: "audio".to_string(),
+                name: "clip.mp3".to_string(),
+                thumbnail: None,
+            },
+            Attachment {
+                path: video.to_string_lossy().into_owned(),
+                kind: "video".to_string(),
+                name: "clip.mp4".to_string(),
+                thumbnail: None,
+            },
+        ];
+        let supports = crate::types::InputModalities {
+            image: false,
+            audio: true,
+            video: true,
+        };
+        let msg = build_user_message_with_model_context(
+            "listen and watch",
+            "",
+            &[],
+            &attachments,
+            supports,
+            &|_| None,
+        );
+        assert_eq!(msg.content.len(), 3, "text + audio + video");
+        assert!(matches!(
+            &msg.content[1],
+            crate::types::ContentBlock::Audio { .. }
+        ));
+        assert!(matches!(
+            &msg.content[2],
+            crate::types::ContentBlock::Video { .. }
+        ));
+
+        // Without audio/video support both degrade to the path manifest.
+        let msg = build_user_message_with_model_context(
+            "listen and watch",
+            "",
+            &[],
+            &attachments,
+            false,
+            &|_| None,
+        );
+        assert_eq!(msg.content.len(), 2, "text + manifest");
+        let manifest = msg.text();
+        assert!(manifest.contains("clip.mp3"));
+        assert!(manifest.contains("clip.mp4"));
+        assert!(manifest.contains("\"kind\":\"audio\""));
+        assert!(manifest.contains("\"kind\":\"video\""));
     }
 
     #[test]

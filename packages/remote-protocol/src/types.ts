@@ -295,6 +295,8 @@ export interface RemoteProviderModel {
   id: string;
   name?: string;
   supportsImages?: boolean;
+  supportsAudio?: boolean;
+  supportsVideo?: boolean;
   /**
    * Kept for the wire (an older desktop still reads it) but it no longer gates
    * anything: the levels below decide whether the model has thinking controls.
@@ -425,6 +427,9 @@ export interface RemoteModel {
   isDefault?: boolean;
   /** Whether the model's input modality accepts images (agent catalogue). */
   supportsImages?: boolean;
+  /** Whether the model accepts audio/video input (agent catalogue). */
+  supportsAudio?: boolean;
+  supportsVideo?: boolean;
   /**
    * The platform recommends this model, so the picker lists it without the user
    * turning it on. Absent on an older host, which read as "not recommended" —

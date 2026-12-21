@@ -587,6 +587,12 @@ fn fetch_future_models(api_key: &str, base_url: &str) -> Option<FutureCatalog> {
 /// catalogue declares image input itself.
 const FUTURE_IMAGE_INPUT_MODELS: &[&str] = &["deepseek-flash"];
 
+/// Future-platform models that accept audio and video input upstream even
+/// before the catalogue's `architecture.modality` catches up. GPT 6.3 Astra
+/// shipped with `text+image->text` in the platform payload and native audio /
+/// video input on the model; drop this once `/v1/models` declares them.
+const FUTURE_AV_INPUT_MODELS: &[&str] = &["gpt-6.3-astra"];
+
 fn apply_known_input_modalities(id: &str, input: &mut Vec<String>) {
     if FUTURE_IMAGE_INPUT_MODELS
         .iter()
@@ -594,6 +600,16 @@ fn apply_known_input_modalities(id: &str, input: &mut Vec<String>) {
         && !input.iter().any(|kind| kind == "image")
     {
         input.push("image".to_string());
+    }
+    if FUTURE_AV_INPUT_MODELS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(id))
+    {
+        for kind in ["image", "audio", "video"] {
+            if !input.iter().any(|existing| existing == kind) {
+                input.push(kind.to_string());
+            }
+        }
     }
 }
 
@@ -1528,6 +1544,23 @@ mod tests {
         assert!(!model.reasoning);
         assert_eq!(model.name, "plain-model"); // falls back to id
         assert_eq!(model.max_tokens, 65536);
+    }
+
+    #[test]
+    fn convert_model_gpt63_astra_declares_audio_and_video_input() {
+        let entry: FutureModelEntry = serde_json::from_value(serde_json::json!({
+            "id": "gpt-6.3-astra",
+            "architecture": {"modality": "text+image->text"},
+        }))
+        .unwrap();
+        let model = convert_future_model(entry, "https://api.example.com/v1");
+        for kind in ["text", "image", "audio", "video"] {
+            assert!(
+                model.input.iter().any(|value| value == kind),
+                "missing {kind} in {:?}",
+                model.input
+            );
+        }
     }
 
     #[test]

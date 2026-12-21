@@ -22,6 +22,9 @@ export interface CustomProviderModel {
   name: string;
   /** Whether the model accepts image input. Text input is always implied. */
   supportsImages: boolean;
+  /** Whether the model accepts audio/video input. */
+  supportsAudio?: boolean;
+  supportsVideo?: boolean;
   /**
    * Legacy capability flag, round-tripped unchanged. Nothing branches on it:
    * `thinkingLevels` is what says whether the model has thinking controls.

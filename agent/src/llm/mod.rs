@@ -463,6 +463,250 @@ impl Client {
     }
 }
 
+/// Project attachment-backed media (image/audio/video) into the request for the
+/// target model's declared input modalities:
+/// - supported: re-hydrate blocks from attachment paths when the message does
+///   not already carry one (durable history strips base64 to keep the journal
+///   small);
+/// - unsupported: strip any block of that modality so a model switch never
+///   sends media the upstream rejects.
+fn project_media_inputs(request: &mut schema::ModelRequest, caps: &schema::ModelCapabilities) {
+    use crate::types::ContentBlock;
+    for message in &mut request.messages {
+        let attachments: Vec<(String, String)> = message
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("attachments"))
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|attachment| {
+                let path = attachment.get("path").and_then(serde_json::Value::as_str)?;
+                let kind = attachment
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("file");
+                let kind = crate::utils::attachment_media_kind(kind, path);
+                Some((kind.to_string(), path.to_string()))
+            })
+            .collect();
+
+        if caps.supports_image_input {
+            if !message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Image { .. }))
+            {
+                for (kind, path) in &attachments {
+                    if kind != "image" {
+                        continue;
+                    }
+                    if let Some(url) = crate::utils::image_data_url_for_model(path) {
+                        message.content.push(ContentBlock::image(url));
+                    }
+                }
+            }
+        } else {
+            message
+                .content
+                .retain(|block| !matches!(block, ContentBlock::Image { .. }));
+        }
+
+        if caps.supports_audio_input {
+            if !message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Audio { .. }))
+            {
+                for (kind, path) in &attachments {
+                    if kind != "audio" {
+                        continue;
+                    }
+                    if let Some(url) = crate::utils::audio_data_url_for_model(path) {
+                        message.content.push(ContentBlock::audio(url));
+                    }
+                }
+            }
+        } else {
+            message
+                .content
+                .retain(|block| !matches!(block, ContentBlock::Audio { .. }));
+        }
+
+        if caps.supports_video_input {
+            if !message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Video { .. }))
+            {
+                for (kind, path) in &attachments {
+                    if kind != "video" {
+                        continue;
+                    }
+                    if let Some(url) = crate::utils::video_data_url_for_model(path) {
+                        message.content.push(ContentBlock::video(url));
+                    }
+                }
+            }
+        } else {
+            message
+                .content
+                .retain(|block| !matches!(block, ContentBlock::Video { .. }));
+        }
+    }
+}
+
+/// Bounded in-memory cache of uploaded video file ids, keyed by a hash of
+/// base URL + model + inline data URL. History reloads re-encode the same
+/// attachment, so without this every follow-up turn would re-upload the video.
+const VIDEO_UPLOAD_CACHE_ENTRIES: usize = 16;
+static VIDEO_UPLOAD_CACHE: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::VecDeque<(String, String)>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::VecDeque::new()));
+
+fn video_upload_cache_key(base_url: &str, model: &str, data_url: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    base_url.hash(&mut hasher);
+    model.hash(&mut hasher);
+    data_url.hash(&mut hasher);
+    format!("{:x}", hasher.finish())
+}
+
+fn cached_video_file_id(key: &str) -> Option<String> {
+    let mut cache = VIDEO_UPLOAD_CACHE.lock();
+    let index = cache.iter().position(|(candidate, _)| candidate == key)?;
+    let entry = cache.remove(index)?;
+    let id = entry.1.clone();
+    cache.push_back(entry);
+    Some(id)
+}
+
+fn remember_video_file_id(key: String, file_id: &str) {
+    let mut cache = VIDEO_UPLOAD_CACHE.lock();
+    if let Some(index) = cache.iter().position(|(candidate, _)| candidate == &key) {
+        cache.remove(index);
+    }
+    while cache.len() >= VIDEO_UPLOAD_CACHE_ENTRIES {
+        cache.pop_front();
+    }
+    cache.push_back((key, file_id.to_string()));
+}
+
+/// Future's `gpt-6.3-astra` takes video through a Files API `file_id`
+/// (`input_video_reference`), not an inline data URL. Upload inline video
+/// blocks to the Future `/files` proxy once and swap them for their `file_id`;
+/// if the upload fails the block keeps its inline URL so bridges that accept a
+/// data URL still get a chance instead of the whole turn failing.
+async fn upload_inline_videos(
+    http: &reqwest::Client,
+    target: &schema::ResolvedModelTarget,
+    request: &mut schema::ModelRequest,
+) {
+    use base64::Engine as _;
+    if target.route.provider_id != "future" || !target.capabilities.supports_video_input {
+        return;
+    }
+    let mut uploads: Vec<(usize, usize, String, String, String)> = Vec::new();
+    for (message_index, message) in request.messages.iter().enumerate() {
+        for (block_index, block) in message.content.iter().enumerate() {
+            if let crate::types::ContentBlock::Video { video_url } = block {
+                if video_url.file_id.is_none() {
+                    if let Some(url) = video_url.url.as_deref() {
+                        if let Some((mime, data)) = crate::utils::split_base64_data_url(url) {
+                            uploads.push((message_index, block_index, url.to_string(), mime, data));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if uploads.is_empty() {
+        return;
+    }
+    let files_url = format!("{}/files", target.route.base_url.trim_end_matches('/'));
+    for (message_index, block_index, data_url, mime, data) in uploads {
+        let cache_key = video_upload_cache_key(&target.route.base_url, &target.model_id, &data_url);
+        if let Some(file_id) = cached_video_file_id(&cache_key) {
+            if let crate::types::ContentBlock::Video { video_url } =
+                &mut request.messages[message_index].content[block_index]
+            {
+                video_url.url = None;
+                video_url.file_id = Some(file_id);
+            }
+            continue;
+        }
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+            continue;
+        };
+        let extension = match mime.as_str() {
+            "video/mp4" => "mp4",
+            "video/quicktime" => "mov",
+            "video/webm" => "webm",
+            "video/x-matroska" => "mkv",
+            "video/x-msvideo" => "avi",
+            "video/mpeg" => "mpeg",
+            "video/3gpp" => "3gp",
+            _ => "mp4",
+        };
+        let part = match reqwest::multipart::Part::bytes(bytes)
+            .file_name(format!("video.{extension}"))
+            .mime_str(&mime)
+        {
+            Ok(part) => part,
+            Err(error) => {
+                tracing::warn!(%error, "failed to build video upload part");
+                continue;
+            }
+        };
+        let form = reqwest::multipart::Form::new()
+            .text("purpose", "user_data")
+            .part("file", part);
+        let response = match http
+            .post(&files_url)
+            .query(&[("model", target.model_id.as_str())])
+            .header("Authorization", format!("Bearer {}", target.route.api_key))
+            .header(
+                "User-Agent",
+                concat!("future-agent/", env!("FUTURE_VERSION")),
+            )
+            .multipart(form)
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(%error, url = %files_url, "video upload failed; keeping inline video");
+                continue;
+            }
+        };
+        let status = response.status();
+        let body = response
+            .json::<serde_json::Value>()
+            .await
+            .unwrap_or(serde_json::Value::Null);
+        let Some(file_id) = body
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+        else {
+            tracing::warn!(%status, url = %files_url, "video upload returned no file id");
+            continue;
+        };
+        if !status.is_success() {
+            tracing::warn!(%status, url = %files_url, "video upload failed; keeping inline video");
+            continue;
+        }
+        remember_video_file_id(cache_key, &file_id);
+        if let crate::types::ContentBlock::Video { video_url } =
+            &mut request.messages[message_index].content[block_index]
+        {
+            video_url.url = None;
+            video_url.file_id = Some(file_id);
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl LLMProvider for Client {
     async fn stream_model(
@@ -474,55 +718,35 @@ impl LLMProvider for Client {
         // upstream request always uses the latest resolved provider model id.
         request.model = target.model_id.clone();
         // Modality changes are also request-time provider state. Never mutate
-        // the durable conversation when a model temporarily loses image input;
+        // the durable conversation when a model temporarily loses media input;
         // adapt only this outbound projection.
-        if target.capabilities.supports_image_input {
+        let media_caps = target.capabilities.clone();
+        if media_caps.supports_image_input
+            || media_caps.supports_audio_input
+            || media_caps.supports_video_input
+        {
             let child_work = crate::service::work::process_child_work();
             request = tokio::task::spawn_blocking(move || {
                 let _child_work = child_work;
-                for message in &mut request.messages {
-                    let already_has_image = message
-                        .content
-                        .iter()
-                        .any(|block| matches!(block, crate::types::ContentBlock::Image { .. }));
-                    if already_has_image {
-                        continue;
-                    }
-                    let image_paths = message
-                        .metadata
-                        .as_ref()
-                        .and_then(|metadata| metadata.get("attachments"))
-                        .and_then(serde_json::Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter(|attachment| {
-                            attachment.get("kind").and_then(serde_json::Value::as_str)
-                                == Some("image")
-                        })
-                        .filter_map(|attachment| {
-                            attachment
-                                .get("path")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_owned)
-                        })
-                        .collect::<Vec<_>>();
-                    for path in image_paths {
-                        if let Some(url) = crate::utils::image_data_url_for_model(&path) {
-                            message.content.push(crate::types::ContentBlock::image(url));
-                        }
-                    }
-                }
+                project_media_inputs(&mut request, &media_caps);
                 request
             })
             .await
-            .map_err(|error| anyhow::anyhow!("image preparation worker failed: {error}"))?;
+            .map_err(|error| anyhow::anyhow!("media preparation worker failed: {error}"))?;
         } else {
             for message in &mut request.messages {
-                message
-                    .content
-                    .retain(|block| !matches!(block, crate::types::ContentBlock::Image { .. }));
+                message.content.retain(|block| {
+                    !matches!(
+                        block,
+                        crate::types::ContentBlock::Image { .. }
+                            | crate::types::ContentBlock::Audio { .. }
+                            | crate::types::ContentBlock::Video { .. }
+                    )
+                });
             }
         }
+        let http_client = self.http.select(target.route.skip_tls_verify);
+        upload_inline_videos(http_client, &target, &mut request).await;
         let adapter = self.adapters.get(target.protocol.protocol())?;
         let body = adapter.build_body(&target, &request)?;
         // Start before awaiting headers: a server that never starts its body
@@ -3816,5 +4040,66 @@ mod tests {
             .collect()
             .await;
         assert_eq!(server.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn upload_inline_videos_posts_multipart_to_future_files_and_caches_file_id() {
+        let server = mock_server(|_| (200, "application/json", r#"{"id":"file-uploaded"}"#.into()));
+        let mut target = chat_target(&server.base_url, "future-key", None, None);
+        target.model_id = "gpt-6.3-astra".into();
+        target.route.provider_id = "future".into();
+        target.capabilities.supports_video_input = true;
+        let video_url = "data:video/mp4;base64,AAA=";
+        let mut request = canonical_request();
+        request.messages.push(crate::types::AgentMessage {
+            role: "user".into(),
+            content: vec![crate::types::ContentBlock::video(video_url)],
+            ..Default::default()
+        });
+
+        upload_inline_videos(&crate::http::client(), &target, &mut request).await;
+        match &request.messages[1].content[0] {
+            crate::types::ContentBlock::Video { video_url } => {
+                assert_eq!(video_url.file_id.as_deref(), Some("file-uploaded"));
+                assert!(video_url.url.is_none());
+            }
+            other => panic!("unexpected block {other:?}"),
+        }
+        {
+            let raw = server.raw_requests.lock().unwrap();
+            assert_eq!(raw.len(), 1);
+            let raw = &raw[0];
+            let head = raw.to_ascii_lowercase();
+            assert!(
+                head.starts_with("post /files?model=gpt-6.3-astra "),
+                "{raw}"
+            );
+            assert!(head.contains("authorization: bearer future-key"), "{raw}");
+            assert!(head.contains("multipart/form-data"), "{raw}");
+            assert!(raw.contains("name=\"purpose\""));
+            assert!(raw.contains("user_data"));
+            assert!(raw.contains("name=\"file\""));
+            assert!(raw.contains("filename=\"video.mp4\""));
+            assert!(raw.to_ascii_lowercase().contains("content-type: video/mp4"));
+        }
+
+        // A second turn with the same attachment reuses the uploaded file id.
+        upload_inline_videos(
+            &crate::http::client(),
+            &target,
+            &mut canonical_request_with_video(video_url),
+        )
+        .await;
+        assert_eq!(server.raw_requests.lock().unwrap().len(), 1);
+    }
+
+    fn canonical_request_with_video(video_url: &str) -> schema::ModelRequest {
+        let mut request = canonical_request();
+        request.messages.push(crate::types::AgentMessage {
+            role: "user".into(),
+            content: vec![crate::types::ContentBlock::video(video_url)],
+            ..Default::default()
+        });
+        request
     }
 }

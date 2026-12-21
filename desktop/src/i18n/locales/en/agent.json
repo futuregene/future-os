@@ -318,6 +318,8 @@
       "autoChecking": "Checking sign-in…"
     },
     "attachImageUnsupportedHint": "The current model doesn't support images and may not read this image correctly",
+    "attachAudioUnsupportedHint": "The current model doesn't support audio input and may not hear this audio correctly",
+    "attachVideoUnsupportedHint": "The current model doesn't support video input and may not watch this video correctly",
     "attachDialogFilterNoImage": "Supported (PDF, text)",
     "dropReject": "Unsupported file type"
   },
