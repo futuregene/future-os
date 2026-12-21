@@ -1004,6 +1004,87 @@ describe("opening a app", () => {
   });
 });
 
+describe("app history and rollback", () => {
+  const COMMITS = [
+    {
+      sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      shortSha: "bbbbbbb",
+      time: "2026-12-20T10:30:00Z",
+      author: "FutureOS",
+      subject: "app(system-monitor): v2",
+      body: "",
+    },
+    {
+      sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      shortSha: "aaaaaaa",
+      time: "2026-12-19T09:15:00Z",
+      author: "FutureOS",
+      subject: "Create app",
+      body: "",
+    },
+  ];
+
+  it("opens the history dialog from the toolbar, confirms rollback and reloads the iframe with a fresh session", async () => {
+    let opens = 0;
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "apps_open") {
+        opens += 1;
+        return opens === 1
+          ? SESSION_URL
+          : "http://127.0.0.1:4321/a/system-monitor/#__token=fresh&__theme=dark";
+      }
+      if (command === "apps_history")
+        return COMMITS;
+      if (command === "apps_rollback") {
+        return {
+          appId: "system-monitor",
+          target: COMMITS[1]!.sha,
+          targetShort: COMMITS[1]!.shortSha,
+          targetSubject: COMMITS[1]!.subject,
+          targetTime: COMMITS[1]!.time,
+          current: COMMITS[0]!.sha,
+          commit: "dddddddddddddddddddddddddddddddddddddddd",
+          files: [{ path: "system-monitor/index.html", status: "modified" }],
+          applied: true,
+        };
+      }
+      return undefined;
+    });
+    view(snapshot(APPS));
+    await click(openButton("System monitor"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(appFrame().getAttribute("src")).toBe(SESSION_URL);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-button']")!);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(invokeCommand).toHaveBeenCalledWith("apps_history", { id: "system-monitor", limit: undefined });
+    expect(container.querySelectorAll("[data-testid='app-history-commit']")).toHaveLength(2);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-previous']")!);
+    expect(container.querySelector("[data-testid='app-history-confirm']")?.textContent).toContain("aaaaaaa");
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "system-monitor",
+      commit: COMMITS[1]!.sha,
+      apply: true,
+    });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_history")).toHaveLength(2);
+    expect(appFrame().getAttribute("src")).toContain("__token=fresh");
+    expect(container.querySelector("[data-testid='app-history-success']")?.textContent).toContain("aaaaaaa");
+  });
+});
+
 async function press(key: string) {
   await act(async () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));

@@ -2,6 +2,7 @@ import type { AppSummary } from "./appsClient";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   appDoctor,
+  appHistory,
   applyAppsEnabled,
   appsSetupStatus,
   appThreadContext,
@@ -13,6 +14,7 @@ import {
   orderApps,
   removeApp,
   restartApps,
+  rollbackApp,
   setAppPinned,
   updateAppMeta,
   warmApps,
@@ -169,5 +171,35 @@ describe("supervisor commands", () => {
 
     invokeCommand.mockRejectedValueOnce(new Error("no runtime"));
     await expect(warmApps()).resolves.toBeUndefined();
+  });
+});
+
+describe("app history and rollback", () => {
+  beforeEach(() => invokeCommand.mockReset());
+
+  it("asks the host for an app's history, using its default page size when no limit is given", async () => {
+    invokeCommand.mockResolvedValue([]);
+    await appHistory("demo");
+    expect(invokeCommand).toHaveBeenCalledWith("apps_history", { id: "demo", limit: undefined });
+
+    await appHistory("demo", 5);
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_history", { id: "demo", limit: 5 });
+  });
+
+  it("applies a rollback through the host command", async () => {
+    invokeCommand.mockResolvedValue({ applied: true, files: [] });
+    await rollbackApp("demo", "abc1234");
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "demo",
+      commit: "abc1234",
+      apply: true,
+    });
+
+    await rollbackApp("demo", "abc1234", false);
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_rollback", {
+      id: "demo",
+      commit: "abc1234",
+      apply: false,
+    });
   });
 });

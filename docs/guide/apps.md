@@ -365,6 +365,15 @@ check exit non-zero; a failing route still prints the report and exits 1.
   deletes tasks, commits the removal to the shared apps repository, deletes
   the directory, and forgets its pin/order state). The shared apps workspace
   and its conversations stay.
+- Version history and rollback: the app toolbar's history button opens the
+  app's commit list (summary, short SHA, author time), loaded from the shared
+  apps repository. "Roll back to previous version" or any older row's button
+  asks for confirmation, restores that app's tracked files through the host's
+  forward-commit rollback, reports success or the host's error (uncommitted
+  changes block it), and reloads the iframe with a fresh session. Empty
+  history, load failures and rollback failures are shown in the dialog. The
+  dialog takes a history adapter, so a paired desktop's app frame can supply
+  the same operations over the remote lane once the host exposes them.
 - First-run guides: the first visit to the app list shows a five-step tour
   (add an app, pin, rename and describe, delete, reorder); the first time a
   app is opened a four-step tour shows clicking Modify, picking an element,

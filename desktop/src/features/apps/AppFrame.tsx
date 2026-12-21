@@ -11,6 +11,7 @@ import { cn } from "../../lib/cn";
 import { useResolvedTheme, useThemePalette } from "../../lib/theme";
 import { imageExtensionFromMime, MAX_IMAGES_PER_TURN, READ_SOURCE_MAX_BYTES } from "../agent/attachments";
 import { useCommand } from "../keyboard/commands";
+import { AppHistoryButton, AppHistoryDialog } from "./AppHistoryDialog";
 import { openApp } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APP_MODIFY_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
@@ -131,6 +132,7 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const rootRef = useRef<HTMLElement | null>(null);
   const [appGuideOpen, setAppGuideOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const modifyOpenRef = useRef(false);
   const guideOpenedModifyRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -449,6 +451,7 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   // survives the switch; the modify box belongs to the app that was open.
   useEffect(() => {
     setModifyOpen(false);
+    setHistoryOpen(false);
     setAnnotations([]);
     setDraft("");
     setAttachError(null);
@@ -540,8 +543,10 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   // Leaving the app closes its modify composer (the app's page state stays
   // exactly as it was in the kept-alive iframe).
   useEffect(() => {
-    if (!active)
+    if (!active) {
       closeModify();
+      setHistoryOpen(false);
+    }
   }, [active, closeModify]);
 
   function commitDraft() {
@@ -721,6 +726,7 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
                       >
                         {t("modify")}
                       </Button>
+                      <AppHistoryButton onClick={() => setHistoryOpen(true)} />
                       <Button
                         aria-label={t("reload")}
                         size="xs"
@@ -930,6 +936,12 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
             />
           )
         : null}
+      <AppHistoryDialog
+        app={app}
+        open={active && historyOpen && !building}
+        onClose={() => setHistoryOpen(false)}
+        onRolledBack={() => setNonce(value => value + 1)}
+      />
     </section>
   );
 }
