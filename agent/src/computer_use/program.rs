@@ -1554,7 +1554,7 @@ fn set_last_receipt(context: &mut Context, response: Value) {
 }
 
 fn call_raw(context: &mut Context, request: &Value) -> JsResult<Value> {
-    let response = invoke_helper(context, request).map_err(|error| js_error(error))?;
+    let response = invoke_helper(context, request).map_err(js_error)?;
     set_last_receipt(context, response.clone());
     Ok(response)
 }

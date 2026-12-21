@@ -3,6 +3,7 @@
   "placeholder": "Type a command or a conversation",
   "noMatches": "Nothing matches “{{query}}”",
   "sections": {
+    "apps": "Apps",
     "commands": "Commands",
     "conversations": "Conversations",
     "workspaces": "Workspaces"

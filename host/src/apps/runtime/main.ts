@@ -36,6 +36,19 @@ const MAX_ROUTE_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_ROUTE_CACHE_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_HTML_CACHE_ENTRIES = 32;
 const MAX_HTML_CACHE_BYTES = 8 * 1024 * 1024;
+const DEFAULT_IDLE_UNLOAD_MS = 15 * 60 * 1000;
+
+function idleUnloadThreshold(): number {
+  const raw = process.env.FUTURE_APP_IDLE_UNLOAD_MS;
+  if (typeof raw !== "string" || !raw.trim()) return DEFAULT_IDLE_UNLOAD_MS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return DEFAULT_IDLE_UNLOAD_MS;
+  return value === 0 ? 0 : Math.floor(value);
+}
+
+// How long an app backend may sit without requests before its module, DBs and
+// caches are reclaimed. 0 disables idle reclamation.
+const IDLE_UNLOAD_MS = idleUnloadThreshold();
 
 function positiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -334,6 +347,14 @@ const remoteBundleCache = new Map<string, RemoteBundleCacheEntry>();
 const remoteBundleFlights = new Map<string, Promise<RemoteBundleCacheEntry>>();
 let remoteBundleCacheBytes = 0;
 const remoteBundleCacheStats = { hits: 0, misses: 0, builds: 0, evictions: 0 };
+// Last app activity (any page, API, remote bundle or preload request), plus the
+// number of requests/preloads currently in flight for that app. The idle
+// sweeper only reclaims an app whose activity is older than IDLE_UNLOAD_MS and
+// has no in-flight work, so an open request never loses its module under it.
+const appActivity = new Map<string, number>();
+const appActiveRequests = new Map<string, number>();
+const idleStats = { unloaded: 0, dbsClosed: 0 };
+let idleSweepTimer: ReturnType<typeof setInterval> | null = null;
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -580,14 +601,17 @@ async function loadApp(id: string, manifest: AppManifest): Promise<Record<string
   const existing = moduleFlights.get(flightKey);
   if (existing) return existing;
   const flight = (async () => {
-    // The mtime query busts the module cache on edit, which is how a app picks
-    // up a changed backend without restarting the whole service. A reload also
-    // drops that app's response cache, so a new route never answers with the
-    // old module's rendered bytes.
-    appEpochs.set(id, (appEpochs.get(id) ?? 0) + 1);
+    // The mtime + epoch query busts the module cache on edit and after an idle
+    // reclaim (where the mtime is unchanged), which is how an app picks up a
+    // fresh module without restarting the whole service. A reload also drops
+    // that app's response cache, so a new route never answers with the old
+    // module's rendered bytes.
+    const epoch = (appEpochs.get(id) ?? 0) + 1;
+    appEpochs.set(id, epoch);
     routeCache.deleteApp(id);
-    const module = (await import(`${pathToFileURL(file).href}?v=${info.mtimeMs}`)) as Record<string, unknown>;
+    const module = (await import(`${pathToFileURL(file).href}?v=${info.mtimeMs}&e=${epoch}`)) as Record<string, unknown>;
     modules.set(id, { mtimeMs: info.mtimeMs, module });
+    touchAppActivity(id);
     return module;
   })().finally(() => {
     moduleFlights.delete(flightKey);
@@ -606,9 +630,38 @@ async function loadApp(id: string, manifest: AppManifest): Promise<Record<string
  */
 function preloadApp(id: string, manifest: AppManifest): void {
   if (!manifest.backend) return;
-  void loadApp(id, manifest).catch((error: Error) => {
-    process.stderr.write(`[app:${id}] preload failed: ${error.stack ?? error.message}\n`);
-  });
+  // A preload is open work too: the sweeper must not reclaim the module while
+  // its first import is still running.
+  appActiveRequests.set(id, (appActiveRequests.get(id) ?? 0) + 1);
+  touchAppActivity(id);
+  void loadApp(id, manifest)
+    .catch((error: Error) => {
+      process.stderr.write(`[app:${id}] preload failed: ${error.stack ?? error.message}\n`);
+    })
+    .finally(() => {
+      releaseAppRequest(id);
+    });
+}
+
+function touchAppActivity(id: string): void {
+  appActivity.set(id, Date.now());
+}
+
+function releaseAppRequest(id: string): void {
+  const remaining = (appActiveRequests.get(id) ?? 1) - 1;
+  if (remaining <= 0) appActiveRequests.delete(id);
+  else appActiveRequests.set(id, remaining);
+  touchAppActivity(id);
+}
+
+async function withAppRequest<T>(id: string, work: () => Promise<T>): Promise<T> {
+  touchAppActivity(id);
+  appActiveRequests.set(id, (appActiveRequests.get(id) ?? 0) + 1);
+  try {
+    return await work();
+  } finally {
+    releaseAppRequest(id);
+  }
 }
 
 /**
@@ -636,14 +689,16 @@ function disposeModule(id: string, module: Record<string, unknown>): void {
   }
 }
 
-function unloadApp(id: string): void {
+function dropAppRuntime(id: string, dropSessions: boolean): number {
   const loaded = modules.get(id);
   if (loaded) disposeModule(id, loaded.module);
+  let closedDbs = 0;
   const dbs = openDbs.get(id);
   if (dbs) {
     for (const db of Array.from(dbs)) {
       try {
         db.close();
+        closedDbs += 1;
       } catch (error) {
         const err = error as Error;
         process.stderr.write(`[app:${id}] closing db failed: ${err.stack ?? err.message}\n`);
@@ -671,10 +726,72 @@ function unloadApp(id: string): void {
   } catch {
     // The directory is already gone; the non-canonical prefix above covers it.
   }
-  for (const [token, session] of sessions) {
-    if (session.app === id) sessions.delete(token);
+  if (dropSessions) {
+    for (const [token, session] of sessions) {
+      if (session.app === id) sessions.delete(token);
+    }
   }
+  // Bump the epoch so the next import busts the ESM cache even when the file's
+  // mtime is unchanged (idle reclaim).
   appEpochs.set(id, (appEpochs.get(id) ?? 0) + 1);
+  return closedDbs;
+}
+
+function unloadApp(id: string): void {
+  dropAppRuntime(id, true);
+  appActivity.delete(id);
+}
+
+function hasInflightAppWork(id: string): boolean {
+  if ((appActiveRequests.get(id) ?? 0) > 0) return true;
+  const routePrefix = `${id}\0`;
+  for (const key of routeFlights.keys()) {
+    if (key.startsWith(routePrefix)) return true;
+  }
+  for (const key of moduleFlights.keys()) {
+    if (key.startsWith(`${id}:`)) return true;
+  }
+  for (const key of remoteBundleFlights.keys()) {
+    if (key.startsWith(routePrefix)) return true;
+  }
+  return false;
+}
+
+function reclaimIdleApp(id: string, now: number): boolean {
+  if (IDLE_UNLOAD_MS <= 0) return false;
+  const last = appActivity.get(id);
+  if (last === undefined) {
+    appActivity.set(id, now);
+    return false;
+  }
+  if (now - last < IDLE_UNLOAD_MS) return false;
+  if (!modules.has(id) && !openDbs.has(id)) return false;
+  if (hasInflightAppWork(id)) return false;
+  // The check and the drop happen in the same tick, so an incoming request
+  // cannot observe a half-dropped app; it either sees the old module or
+  // imports a fresh one after the epoch bump inside dropAppRuntime.
+  const closedDbs = dropAppRuntime(id, false);
+  appActivity.delete(id);
+  idleStats.unloaded += 1;
+  idleStats.dbsClosed += closedDbs;
+  process.stderr.write(`[app:${id}] idle unloaded after ${now - last}ms\n`);
+  return true;
+}
+
+function sweepIdleApps(): void {
+  if (IDLE_UNLOAD_MS <= 0) return;
+  const now = Date.now();
+  for (const id of Array.from(modules.keys())) {
+    reclaimIdleApp(id, now);
+  }
+}
+
+function startIdleSweeper(): void {
+  if (!(IDLE_UNLOAD_MS > 0) || idleSweepTimer) return;
+  const interval = Math.max(10, Math.min(Math.floor(IDLE_UNLOAD_MS / 4), 30_000));
+  idleSweepTimer = setInterval(sweepIdleApps, interval);
+  const timer = idleSweepTimer as unknown as { unref?: () => void };
+  if (typeof timer.unref === "function") timer.unref();
 }
 
 function isRouteDefinition(entry: unknown): entry is RouteDefinition {
@@ -2427,6 +2544,12 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
         htmlEntries: htmlCache.entryCount(),
         htmlBytes: htmlCache.byteCount(),
       },
+      idle: {
+        thresholdMs: IDLE_UNLOAD_MS,
+        unloaded: idleStats.unloaded,
+        dbsClosed: idleStats.dbsClosed,
+        loadedApps: Array.from(modules.keys()).sort(),
+      },
     });
     return true;
   }
@@ -2442,6 +2565,7 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
       const token = randomBytes(24).toString("hex");
       const expires = Date.now() + SESSION_TTL_MS;
       sessions.set(token, { app: id, expires });
+      touchAppActivity(id);
       json(res, 200, { token, expiresAt: expires });
       const manifest = await readManifest(id);
       if (manifest) preloadApp(id, manifest);
@@ -2489,7 +2613,7 @@ const server = createServer((req, res) => {
       text(res, 404, "not found");
       return;
     }
-    await serveApp(req, res, id, pathname);
+    await withAppRequest(id, () => serveApp(req, res, id, pathname));
   };
   run().catch((error: Error) => {
     process.stderr.write(`[app-host] ${error.stack ?? error.message}\n`);
@@ -2509,6 +2633,10 @@ server.listen(PORT, "127.0.0.1", () => {
   process.stdout.write(`${JSON.stringify({ event: "ready", port, pid: process.pid })}\n`);
 });
 
+// Reclaim idle app backends. The timer is unref'd and cleared on shutdown so
+// it never keeps the host alive when the supervisor closes stdin.
+startIdleSweeper();
+
 // The supervisor reads the ready line from stdout and drains everything after
 // it. A client that goes away — the CLI that printed a URL, or an app that
 // crashed — closes that pipe, and an unhandled EPIPE on the next log line would
@@ -2519,6 +2647,10 @@ process.stderr.on("error", () => {});
 
 function shutdown(): void {
   forgetStateFile();
+  if (idleSweepTimer) {
+    clearInterval(idleSweepTimer);
+    idleSweepTimer = null;
+  }
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();
 }

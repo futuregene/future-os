@@ -101,6 +101,77 @@ poller.start();
 
 `appId` defaults to `window.futureApp.id`, so persisted keys stay scoped per app.
 
+## `app-query.js` — cached queries, stale refresh and persistence
+
+Data-backed apps (dashboards, monitors, lists) read the same endpoint from a
+poller, from range switches and from an explicit refresh button. This
+dependency-free ES module wraps that fetch in one cache layer:
+
+- `createQuery(fetcher, { key, ttlMs, staleMs, persist, appId, onData, onLoading, onError })`
+  returns `{ load, force, peek, invalidate, getState, dispose, key, data,
+  loading, error, updatedAt }`.
+- `fetcher` receives `{ key, force, signal }` and returns the data (or a
+  promise). The request is passed the `AbortSignal`, so `fetch(url, { signal })`
+  participates in cancellation.
+- **TTL + stale window.** A cached result younger than `ttlMs` (default 30 s)
+  is returned without a request. For `staleMs` past that, `load()` resolves the
+  cached result immediately and starts one background refresh (single-flight);
+  older results wait for the fresh fetch.
+- **Single-flight and force.** Concurrent `load()` calls for the same key share
+  one request. `force()` / `load({ force: true })` bypasses the cache and
+  supersedes an in-flight request; a per-key generation counter drops late
+  responses from older requests so they never overwrite newer data.
+- **Cancellation.** `load({ signal })` rejects with an `AbortError` when the
+  signal aborts; when that caller was the only waiter the underlying request
+  signal is aborted too. An already-aborted signal starts no request.
+- **Callbacks and state.** `onData(data, { key, fromCache, stale, updatedAt })`,
+  `onLoading(loading, { key })` and `onError(error, { key })` fire alongside
+  the returned object's `data` / `loading` / `error` / `updatedAt` getters.
+  `peek(key)` reads cached data, `invalidate(key)` clears memory and storage
+  (and ignores in-flight responses), and `dispose()` aborts requests and
+  silences callbacks.
+- **Optional persistence.** `persist: true` or
+  `persist: { key, appId, storage, maxBytes }` stores the latest small JSON
+  result (`maxBytes` default 64 KiB) in `localStorage` under
+  `futureapp:query:<appId>:<key>` (with `persist.key` inserted before `<key>`).
+  Malformed JSON, circular data, quota errors and disabled storage are caught;
+  `persist: false` (the default) turns persistence off.
+- **Visibility-aware polling.** Pair `load` with `createPoller` from
+  `app-lifecycle.js` instead of writing another timer.
+
+```js
+// app.js (loaded as an ES module)
+import { createLifecycle, createPoller } from "./_shared/app-lifecycle.js";
+import { createQuery } from "./_shared/app-query.js";
+
+let range = "7d";
+const query = createQuery(async ({ key, force, signal }) => {
+  const params = new URLSearchParams({ range: key, tz: String(-new Date().getTimezoneOffset()) });
+  if (force) params.set("refresh", "1");
+  const response = await fetch(`./api/overview?${params.toString()}`, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}, {
+  key: () => range,
+  ttlMs: 30_000,
+  staleMs: 10 * 60_000,
+  persist: { maxBytes: 128 * 1024 },
+  onData: (data) => render(data),
+  onError: (error) => showError(error),
+});
+
+const poller = createPoller(() => query.load(), { intervalMs: 60_000 });
+poller.start();
+
+refreshButton.addEventListener("click", () => query.force());
+```
+
+Import paths:
+
+- Unbundled app: `./_shared/app-query.js` from the app root, or
+  `../_shared/app-query.js` from `src/`.
+- Bundled app (esbuild): `../shared/app-query.js`.
+
 ## `chunked-response.ts` + `chunked-fetch.js` — large responses over remote
 
 The remote bridge carries one app HTTP response in a single message and caps it

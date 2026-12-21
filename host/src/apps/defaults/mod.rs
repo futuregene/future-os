@@ -210,6 +210,22 @@ mod tests {
                 "{id} loads app.js as a module"
             );
         }
+        // token-usage routes its overview fetch through the shared query cache.
+        let token_usage = DEFAULT_APPS
+            .iter()
+            .find(|app| app.id == "token-usage")
+            .unwrap();
+        let token_usage_js = token_usage
+            .files
+            .iter()
+            .find(|(file, _)| *file == "app.js")
+            .unwrap()
+            .1;
+        assert!(
+            token_usage_js.contains("./_shared/app-query.js")
+                && token_usage_js.contains("createQuery("),
+            "token-usage uses the shared query cache"
+        );
         // A second pass writes nothing: a starter app a user altered stays theirs.
         let edited = manifest::app_dir(&root, DEFAULT_APPS[0].id).join("index.html");
         std::fs::write(&edited, "edited").unwrap();

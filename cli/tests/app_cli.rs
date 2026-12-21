@@ -277,3 +277,167 @@ fn check_reports_every_id_it_was_given() {
         "check reported fewer than two failures:\n{stdout}{stderr}"
     );
 }
+
+/// Run Git inside the isolated apps workspace repository with the same
+/// identity the host uses, so these fixtures never depend on the user's
+/// global Git configuration.
+fn workspace_git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-C", &root.to_string_lossy()])
+        .args([
+            "-c",
+            "user.name=FutureOS",
+            "-c",
+            "user.email=futureos@local",
+        ])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .expect("run git in apps workspace");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn app_history_and_rollback_round_trip() {
+    let home = Home::new("history-rollback");
+    let (code, _, stderr) = future(home.path(), &["app", "new", "demo", "--title", "Demo"]);
+    assert_eq!(code, Some(0), "app new demo failed: {stderr}");
+    let (code, _, stderr) = future(home.path(), &["app", "new", "other", "--title", "Other"]);
+    assert_eq!(code, Some(0), "app new other failed: {stderr}");
+
+    let root = home.path().join(".future").join("apps");
+    let v1 = workspace_git(&root, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+    let v1_short = &v1[..7];
+    let initial_demo =
+        std::fs::read_to_string(root.join("demo/index.html")).expect("read initial demo index");
+
+    // A second demo commit touching one modified and one added file.
+    std::fs::write(root.join("demo/index.html"), "<h1>v2</h1>").expect("edit demo");
+    std::fs::write(root.join("demo/extra.js"), "extra").expect("add demo file");
+    workspace_git(&root, &["add", "-A", "demo"]);
+    workspace_git(&root, &["commit", "-m", "app(demo): v2"]);
+    let v2 = workspace_git(&root, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+
+    // An uncommitted edit in another app must survive and stay out of the
+    // rollback commit.
+    std::fs::write(root.join("other/index.html"), "other edit").expect("edit other");
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "history", "demo", "--json"]);
+    assert_eq!(code, Some(0), "history --json failed: {stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("history json");
+    let entries = parsed.as_array().expect("history is a JSON array");
+    assert_eq!(entries.len(), 2, "{stdout}");
+    assert_eq!(entries[0]["sha"], v2);
+    assert_eq!(entries[0]["shortSha"], v2[..7]);
+    assert_eq!(entries[0]["subject"], "app(demo): v2");
+    assert_eq!(entries[0]["author"], "FutureOS");
+    assert!(entries[0]["time"].as_str().is_some_and(|t| !t.is_empty()));
+    assert_eq!(entries[1]["subject"], "Create app");
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "history", "demo", "--lines", "1"]);
+    assert_eq!(code, Some(0), "history --lines 1 failed: {stderr}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(stdout.contains(&v2[..7]) && stdout.contains("app(demo): v2"));
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "history", "demo"]);
+    assert_eq!(code, Some(0), "history failed: {stderr}");
+    assert!(stdout.contains(&v2[..7]) && stdout.contains("Create app"));
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "history", "ghost"]);
+    assert_ne!(code, Some(0), "history of a missing app must fail");
+    assert!(format!("{stdout}{stderr}").contains("does not exist"));
+
+    // Dry run validates and summarises without touching any file.
+    let (code, stdout, stderr) = future(home.path(), &["app", "rollback", "demo", &v1]);
+    assert_eq!(code, Some(0), "dry run failed: {stderr}");
+    assert!(stdout.contains("Dry run"), "{stdout}");
+    assert!(stdout.contains("demo/index.html"), "{stdout}");
+    assert!(stdout.contains("demo/extra.js"), "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("demo/index.html")).unwrap(),
+        "<h1>v2</h1>"
+    );
+    assert!(root.join("demo/extra.js").is_file());
+
+    // --yes restores the files and records a new forward commit.
+    let (code, stdout, stderr) = future(home.path(), &["app", "rollback", "demo", &v1, "--yes"]);
+    assert_eq!(code, Some(0), "rollback --yes failed: {stderr}");
+    assert!(stdout.contains("Rolled back"), "{stdout}");
+    assert!(stdout.contains("Recorded as commit"), "{stdout}");
+    let restored = std::fs::read_to_string(root.join("demo/index.html")).unwrap();
+    assert_eq!(
+        restored, initial_demo,
+        "rollback restored the v1 entry page"
+    );
+    assert!(!root.join("demo/extra.js").exists());
+
+    let new_head = workspace_git(&root, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+    assert_ne!(new_head, v2);
+    let parent = workspace_git(&root, &["rev-parse", &format!("{new_head}^")]);
+    assert_eq!(parent.trim(), v2);
+    let subject = workspace_git(&root, &["log", "-1", "--format=%s"]);
+    assert_eq!(subject.trim(), format!("app(demo): rollback to {v1_short}"));
+    let changed = workspace_git(&root, &["diff", "--name-only", &v2, &new_head]);
+    for path in changed.lines() {
+        assert!(path.starts_with("demo/"), "rollback commit touched {path}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("other/index.html")).unwrap(),
+        "other edit",
+        "another app's edit must survive the rollback"
+    );
+    let status = workspace_git(&root, &["status", "--porcelain"]);
+    assert!(status.contains("M other/index.html"), "{status}");
+    assert!(!status.contains("demo/"), "{status}");
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "rollback", "demo", "nope", "--yes"]);
+    assert_ne!(code, Some(0), "invalid commit must fail");
+    assert!(
+        format!("{stdout}{stderr}").contains("not a valid commit"),
+        "{stdout}{stderr}"
+    );
+}
+
+#[test]
+fn app_history_and_rollback_help_and_dispatch() {
+    let home = Home::new("history-help");
+
+    let (code, stdout, _) = future(home.path(), &["app", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("history <id>"), "{stdout}");
+    assert!(stdout.contains("rollback <id> <commit>"), "{stdout}");
+
+    let (code, stdout, _) = future(home.path(), &["app", "history", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("future app history"), "{stdout}");
+    assert!(stdout.contains("--json"), "{stdout}");
+
+    let (code, stdout, _) = future(home.path(), &["app", "rollback", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("future app rollback"), "{stdout}");
+    assert!(stdout.contains("--yes"), "{stdout}");
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "history"]);
+    assert_ne!(code, Some(0));
+    assert!(format!("{stdout}{stderr}").contains("missing app id"));
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "rollback", "demo"]);
+    assert_ne!(code, Some(0));
+    assert!(format!("{stdout}{stderr}").contains("missing commit"));
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "history", "demo", "--lines", "0"]);
+    assert_ne!(code, Some(0));
+    assert!(format!("{stdout}{stderr}").contains("--lines"));
+}

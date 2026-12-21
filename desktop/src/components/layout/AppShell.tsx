@@ -360,6 +360,13 @@ function ReadyAppShell({
    */
   const [modelSetupOpen, setModelSetupOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  /**
+   * The local app the command palette asked the apps view to open. A nonce
+   * makes choosing the same app again a new request; the object only changes
+   * when the palette chooses an app, so `memo(AppsView)` keeps its identity
+   * across the shell's streaming re-renders.
+   */
+  const [appOpenRequest, setAppOpenRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
 
@@ -380,7 +387,9 @@ function ReadyAppShell({
   // off the shell does not poll the directory at all. The poll also pauses
   // while the apps view is not on screen: nothing visible can change.
   const appsActive = section === "apps" && centerMode !== "new-chat";
-  const apps = useApps(appSettings.appsEnabled, appsActive);
+  // The palette lists apps too, so loading the list while it is open is what
+  // lets "open an app" work from any section, not only after a prior visit.
+  const apps = useApps(appSettings.appsEnabled, appsActive || paletteOpen);
 
   useEffect(() => {
     if (section === "apps")
@@ -1152,6 +1161,14 @@ function ReadyAppShell({
       });
     },
   );
+
+  /** Open a local app from the command palette, from any section. */
+  const handleOpenAppFromPalette = useCallback((appId: string) => {
+    setSection("apps");
+    setCenterMode("thread");
+    setNewChatWorkspaceId(null);
+    setAppOpenRequest(current => ({ id: appId, nonce: (current?.nonce ?? 0) + 1 }));
+  }, []);
 
   function handleSectionChange(nextSection: ActivitySection) {
     if (nextSection === "settings") {
@@ -2191,13 +2208,27 @@ function ReadyAppShell({
         subtitle: workspace.path,
         title: workspace.name,
       }));
-    return [...local, ...remote, ...workspaceTargets];
+    const appTargets: PaletteTarget[] = appSettings.appsEnabled
+      ? (apps.snapshot?.apps ?? []).map(app => ({
+          aliases: app.description ? [app.description] : undefined,
+          icon: app.icon ?? undefined,
+          key: `app:${app.id}`,
+          kind: "app",
+          run: () => handleOpenAppFromPalette(app.id),
+          subtitle: app.description ?? undefined,
+          title: app.title,
+        }))
+      : [];
+    return [...local, ...remote, ...workspaceTargets, ...appTargets];
     // The handlers are stable in what they do (they read current state through
     // setters and refs), and listing them would rebuild this list — and with it
     // every row's identity — on every render of a shell that re-renders on every
     // poll tick and every streaming push.
     // eslint-disable-next-line react/exhaustive-deps
   }, [
+    appSettings.appsEnabled,
+    apps.snapshot,
+    handleOpenAppFromPalette,
     remoteCatalogs,
     remotePeers,
     threads,
@@ -2793,6 +2824,7 @@ function ReadyAppShell({
                                   onSendModify={handleSendAppModifyAction}
                                   onReload={apps.reload}
                                   onToggleLeftPanel={handleToggleLeftPanelAction}
+                                  openRequest={appOpenRequest}
                                   remotePeers={remotePeers}
                                   snapshot={apps.snapshot}
                                 />
