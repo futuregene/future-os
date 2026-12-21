@@ -42,7 +42,6 @@ const {
   listRemoteGitCommits,
   listRemoteInstalledSkills,
   listRemoteModels,
-  listRemoteApps,
   listRemoteWidgetSummaries,
   getRemotePromptReceipt,
   listRemotePeers,
