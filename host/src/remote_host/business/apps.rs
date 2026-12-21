@@ -786,10 +786,12 @@ mod tests {
         assert_eq!(demo["title"], json!("Demo app"));
         assert_eq!(demo["loaded"], json!(true));
         assert_eq!(demo["ok"], json!(true));
-        assert!(demo["data"]["path"]
-            .as_str()
-            .unwrap_or_default()
-            .ends_with("demo-app/data"));
+        let demo_data_path = demo["data"]["path"].as_str().unwrap_or_default();
+        assert!(
+            std::path::Path::new(demo_data_path)
+                .ends_with(std::path::Path::new("demo-app").join("data")),
+            "{demo_data_path}"
+        );
 
         let mut selected = command("app_status");
         selected.app_request = json!({"ids": ["other-app"]});
