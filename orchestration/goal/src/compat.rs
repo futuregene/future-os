@@ -1031,15 +1031,20 @@ mod tests {
                 }
             })
         };
-        let live_wait = Duration::from_millis(60);
+        let live_wait = Duration::from_millis(250);
         let acquire = {
             let dir = dir.path().to_path_buf();
             std::thread::spawn(move || {
                 acquire_active_state_lock_with_waits(&dir, Duration::ZERO, live_wait)
             })
         };
-        // Hand over for far longer than one holder's budget, then release.
-        std::thread::sleep(Duration::from_millis(220));
+        // Hand over for several budgets on one holder, then release. The
+        // budget is deliberately well above a loaded macOS runner's scheduling
+        // jitter: 60 ms flaked under the full library matrix when the toggler
+        // was descheduled past the waiter's live-holder budget. This still
+        // exceeds a single budget by 4x, so the old fixed `live_deadline`
+        // implementation would bail while the lock changes hands.
+        std::thread::sleep(Duration::from_millis(1_000));
         stop.store(true, Ordering::Relaxed);
         toggler.join().unwrap();
         std::fs::remove_file(&lock).unwrap();
