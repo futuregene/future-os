@@ -25,6 +25,7 @@
 
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Worker } from "node:worker_threads";
 import { createReadStream, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
@@ -60,6 +61,25 @@ function positiveIntEnv(name: string, fallback: number): number {
   return Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
 }
 
+function nonNegativeEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (typeof raw !== "string" || !raw.trim()) return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return fallback;
+  return Math.floor(value);
+}
+
+// Heavy-query isolation (`app.json` `"isolate": true`): the backend runs in a
+// per-app worker_threads worker so synchronous work cannot stall other apps.
+// `FUTURE_APP_WORKER=0` turns isolation off globally; workers retire on their
+// own after `FUTURE_APP_WORKER_IDLE_MS` of no requests (default 60 s, `0`
+// disables the idle exit and leaves the worker to app unload/idle reclaim).
+const WORKER_ISOLATION_ENABLED = !["0", "false", "off", "no"].includes(
+  (process.env.FUTURE_APP_WORKER ?? "").trim().toLowerCase(),
+);
+const WORKER_IDLE_MS = nonNegativeEnv("FUTURE_APP_WORKER_IDLE_MS", 60_000);
+const WORKER_COOLDOWN_MS = positiveIntEnv("FUTURE_APP_WORKER_COOLDOWN_MS", 10_000);
+
 const MAX_REMOTE_BUNDLE_CACHE_ENTRIES = positiveIntEnv("FUTURE_APP_REMOTE_CACHE_ENTRIES", 16);
 const MAX_REMOTE_BUNDLE_CACHE_BYTES = positiveIntEnv("FUTURE_APP_REMOTE_CACHE_BYTES", 8 * 1024 * 1024);
 const REMOTE_BUNDLE_TOKEN_PLACEHOLDER = "__FUTURE_REMOTE_BUNDLE_TOKEN__";
@@ -75,6 +95,8 @@ interface AppManifest {
   entry?: string;
   backend?: string;
   createdAt?: string;
+  /** Run this app's backend in its own worker thread (heavy-query isolation). */
+  isolate?: boolean;
 }
 
 interface Session {
@@ -169,6 +191,61 @@ interface RenderedResponse {
   status: number;
   headers: Array<[string, string]>;
   body: Buffer | null;
+}
+
+/** A response already rendered in a worker; skips the host-side render step. */
+class RenderedResult {
+  rendered: RenderedResponse;
+  constructor(rendered: RenderedResponse) {
+    this.rendered = rendered;
+  }
+}
+
+interface WorkerDescription {
+  hasRoutes: boolean;
+  routes: Array<{ key: string; cacheMs: number; staleMs: number; hasCacheKey: boolean }>;
+  hasDefault: boolean;
+}
+
+interface WorkerPending {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+}
+
+interface WorkerEntry {
+  id: string;
+  worker: Worker;
+  mtimeMs: number;
+  seq: number;
+  pending: Map<number, WorkerPending>;
+  inflight: number;
+  lastUsed: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  retiring: boolean;
+  description?: WorkerDescription;
+  disposeTimer?: ReturnType<typeof setTimeout>;
+}
+
+interface WireRequest {
+  method: string;
+  path: string;
+  query: string;
+  headers: IncomingMessage["headers"];
+  body: Uint8Array;
+}
+
+/** The worker could not be spawned or stopped before answering: fall back in-process. */
+class WorkerUnavailableError extends Error {}
+
+/** The worker ran the app and the app (or its import) threw. */
+class WorkerAppError extends Error {
+  status: number;
+  constructor(reply: { message?: string; stack?: string | null; status?: number }) {
+    super(reply.message ?? "app worker error");
+    this.name = "WorkerAppError";
+    this.status = reply.status && reply.status >= 400 ? reply.status : 500;
+    if (reply.stack) this.stack = reply.stack;
+  }
 }
 
 interface CacheEntry {
@@ -386,6 +463,12 @@ const appActivity = new Map<string, number>();
 const appActiveRequests = new Map<string, number>();
 const idleStats = { unloaded: 0, dbsClosed: 0 };
 let idleSweepTimer: ReturnType<typeof setInterval> | null = null;
+
+// Per-app worker threads for `"isolate": true` apps, plus the short cooldown
+// that keeps a crashing worker from being respawned on every request.
+const workers = new Map<string, WorkerEntry>();
+const workerCooldowns = new Map<string, number>();
+const workerStats = { spawns: 0, requests: 0, crashes: 0, idleExits: 0, fallbacks: 0 };
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -608,6 +691,323 @@ async function openAppDb(dataDir: string, name: string): Promise<AppDatabase> {
   return db;
 }
 
+let workerThreadsPromise: Promise<typeof import("node:worker_threads")> | null = null;
+
+function loadWorkerThreads(): Promise<typeof import("node:worker_threads")> {
+  if (!workerThreadsPromise) {
+    workerThreadsPromise = (async () => {
+      try {
+        return await import("node:worker_threads");
+      } catch (error) {
+        workerThreadsPromise = null;
+        throw new WorkerUnavailableError(`node:worker_threads unavailable: ${(error as Error).message}`);
+      }
+    })();
+  }
+  return workerThreadsPromise;
+}
+
+function setWorkerCooldown(id: string): void {
+  workerCooldowns.set(id, Date.now() + WORKER_COOLDOWN_MS);
+}
+
+function shouldUseWorker(id: string, manifest: AppManifest): boolean {
+  if (!WORKER_ISOLATION_ENABLED || manifest.isolate !== true) return false;
+  const until = workerCooldowns.get(id);
+  if (until === undefined) return true;
+  if (until > Date.now()) return false;
+  workerCooldowns.delete(id);
+  return true;
+}
+
+function clearWorkerIdle(entry: WorkerEntry): void {
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+}
+
+function scheduleWorkerIdle(entry: WorkerEntry): void {
+  clearWorkerIdle(entry);
+  if (WORKER_IDLE_MS <= 0 || entry.retiring) return;
+  if (entry.inflight > 0 || workers.get(entry.id) !== entry) return;
+  const delay = Math.max(1, WORKER_IDLE_MS - (Date.now() - entry.lastUsed));
+  entry.idleTimer = setTimeout(() => {
+    entry.idleTimer = null;
+    if (entry.retiring || workers.get(entry.id) !== entry) return;
+    if (entry.inflight > 0 || Date.now() - entry.lastUsed < WORKER_IDLE_MS) {
+      scheduleWorkerIdle(entry);
+      return;
+    }
+    retireWorker(entry.id, "idle");
+  }, delay);
+  const timer = entry.idleTimer as unknown as { unref?: () => void };
+  if (typeof timer.unref === "function") timer.unref();
+}
+
+async function spawnWorker(id: string, backend: string, mtimeMs: number): Promise<WorkerEntry> {
+  const threads = await loadWorkerThreads();
+  // A fresh worker is a fresh module import, so bump the epoch and drop the
+  // rendered route cache exactly like an in-process re-import does.
+  const epoch = (appEpochs.get(id) ?? 0) + 1;
+  appEpochs.set(id, epoch);
+  routeCache.deleteApp(id);
+  const dataDir = join(HOME, id, "data");
+  let worker: Worker;
+  try {
+    worker = new threads.Worker(new URL("./worker.ts", import.meta.url), {
+      workerData: { home: HOME, id, backend, mtimeMs, epoch, dataDir },
+    });
+  } catch (error) {
+    setWorkerCooldown(id);
+    throw new WorkerUnavailableError(`worker spawn failed: ${(error as Error).message}`);
+  }
+  const entry: WorkerEntry = {
+    id,
+    worker,
+    mtimeMs,
+    seq: 0,
+    pending: new Map(),
+    inflight: 0,
+    lastUsed: Date.now(),
+    idleTimer: null,
+    retiring: false,
+  };
+  workers.set(id, entry);
+  workerStats.spawns += 1;
+  worker.on("message", (message: unknown) => {
+    const reply = message as {
+      seq?: number;
+      ok?: boolean;
+      value?: unknown;
+      error?: { message?: string; stack?: string | null; status?: number };
+    };
+    if (typeof reply?.seq !== "number") return;
+    const pending = entry.pending.get(reply.seq);
+    if (!pending) return;
+    entry.pending.delete(reply.seq);
+    if (reply.ok) pending.resolve(reply.value);
+    else pending.reject(new WorkerAppError(reply.error ?? {}));
+  });
+  worker.on("error", (error: Error) => {
+    process.stderr.write(`[app:${id}] worker error: ${error.stack ?? error.message}\n`);
+  });
+  worker.on("exit", (code: number) => {
+    clearWorkerIdle(entry);
+    const current = workers.get(entry.id) === entry;
+    if (current) workers.delete(entry.id);
+    if (current && !entry.retiring) {
+      workerStats.crashes += 1;
+      setWorkerCooldown(entry.id);
+    }
+    const reason = entry.retiring ? "worker stopped" : `worker exited with code ${code}`;
+    for (const [, pending] of entry.pending) pending.reject(new WorkerUnavailableError(reason));
+    entry.pending.clear();
+  });
+  scheduleWorkerIdle(entry);
+  return entry;
+}
+
+async function ensureWorker(id: string, manifest: AppManifest): Promise<WorkerEntry> {
+  const backend = manifest.backend ?? "server.ts";
+  const file = resolve(join(HOME, id), backend);
+  const info = await stat(file);
+  let entry = workers.get(id);
+  if (entry && entry.mtimeMs !== info.mtimeMs) {
+    retireWorker(id, "reload");
+    entry = undefined;
+  }
+  if (entry) return entry;
+  return spawnWorker(id, backend, info.mtimeMs);
+}
+
+function workerCall(entry: WorkerEntry, op: string, payload: Record<string, unknown> = {}): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const seq = ++entry.seq;
+    entry.pending.set(seq, { resolve, reject });
+    entry.inflight += 1;
+    entry.lastUsed = Date.now();
+    workerStats.requests += 1;
+    clearWorkerIdle(entry);
+    try {
+      entry.worker.postMessage({ op, seq, ...payload });
+    } catch (error) {
+      entry.pending.delete(seq);
+      setWorkerCooldown(entry.id);
+      reject(new WorkerUnavailableError(`worker postMessage failed: ${(error as Error).message}`));
+    }
+  }).finally(() => {
+    entry.inflight = Math.max(0, entry.inflight - 1);
+    entry.lastUsed = Date.now();
+    scheduleWorkerIdle(entry);
+  });
+}
+
+function retireWorker(id: string, reason: "idle" | "reload" | "unload" | "shutdown"): void {
+  const entry = workers.get(id);
+  if (!entry) return;
+  workers.delete(id);
+  entry.retiring = true;
+  clearWorkerIdle(entry);
+  if (reason === "idle") workerStats.idleExits += 1;
+  if (reason === "reload") clearRemoteBundleCacheForApp(id);
+  if (reason === "shutdown") {
+    for (const [, pending] of entry.pending) pending.reject(new WorkerUnavailableError("worker stopped"));
+    entry.pending.clear();
+    try {
+      void entry.worker.terminate();
+    } catch {
+      // Already gone.
+    }
+    return;
+  }
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (entry.disposeTimer) {
+      clearTimeout(entry.disposeTimer);
+      entry.disposeTimer = null;
+    }
+    try {
+      void entry.worker.terminate();
+    } catch {
+      // Already gone.
+    }
+  };
+  for (const [, pending] of entry.pending) pending.reject(new WorkerUnavailableError("worker stopped"));
+  entry.pending.clear();
+  const seq = ++entry.seq;
+  entry.pending.set(seq, { resolve: finish, reject: finish });
+  entry.disposeTimer = setTimeout(finish, 400);
+  const timer = entry.disposeTimer as unknown as { unref?: () => void };
+  if (typeof timer.unref === "function") timer.unref();
+  try {
+    entry.worker.postMessage({ op: "dispose", seq });
+  } catch {
+    finish();
+  }
+}
+
+function terminateAllWorkers(): void {
+  for (const id of Array.from(workers.keys())) retireWorker(id, "shutdown");
+}
+
+function toWireRequest(request: AppRequest): WireRequest {
+  return {
+    method: request.method,
+    path: request.path,
+    query: request.query.toString(),
+    headers: request.headers,
+    body: Uint8Array.from(request.body),
+  };
+}
+
+function normalizeWorkerRendered(value: unknown): RenderedResponse {
+  const rendered = value as { status?: number; headers?: unknown; body?: unknown } | null;
+  if (!rendered || typeof rendered.status !== "number" || !Array.isArray(rendered.headers)) {
+    throw new WorkerAppError({ message: "worker returned an invalid response" });
+  }
+  const headers: Array<[string, string]> = [];
+  for (const pair of rendered.headers) {
+    if (Array.isArray(pair) && pair.length >= 2) headers.push([String(pair[0]), String(pair[1])]);
+  }
+  let body: Buffer | null = null;
+  if (rendered.body !== null && rendered.body !== undefined) {
+    body = Buffer.isBuffer(rendered.body) ? rendered.body : Buffer.from(rendered.body as Uint8Array);
+  }
+  return { status: rendered.status, headers, body };
+}
+
+async function getWorkerDescription(entry: WorkerEntry): Promise<WorkerDescription> {
+  if (entry.description) return entry.description;
+  const value = (await workerCall(entry, "describe")) as WorkerDescription | null;
+  if (!value || !Array.isArray(value.routes)) {
+    throw new WorkerAppError({ message: "worker returned an invalid description" });
+  }
+  entry.description = value;
+  return value;
+}
+
+async function invokeInWorker(entry: WorkerEntry, request: AppRequest): Promise<RenderedResponse> {
+  const value = await workerCall(entry, "invoke", { request: toWireRequest(request) });
+  return normalizeWorkerRendered(value);
+}
+
+async function handleIsolatedApi(
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+  manifest: AppManifest,
+  appRequest: AppRequest,
+): Promise<void> {
+  const entry = await ensureWorker(id, manifest);
+  if (appRequest.path === "/__health") {
+    const value = (await workerCall(entry, "health")) as { health?: unknown; routes?: unknown } | null;
+    json(res, 200, {
+      ok: true,
+      app: id,
+      routes: Array.isArray(value?.routes) ? value.routes : [],
+      health: value?.health ?? null,
+    });
+    return;
+  }
+  const description = await getWorkerDescription(entry);
+  if (description.hasRoutes) {
+    const key = `${appRequest.method} ${appRequest.path}`;
+    const byKey = new Map(description.routes.map((route) => [route.key, route]));
+    const matched = byKey.get(key) ?? byKey.get(appRequest.path);
+    if (!matched) {
+      json(res, 404, { error: `no route for ${key}` });
+      return;
+    }
+    if (matched.cacheMs > 0) {
+      let cacheKey: string;
+      if (matched.hasCacheKey) {
+        const value = await workerCall(entry, "cacheKey", {
+          routeKey: matched.key,
+          request: toWireRequest(appRequest),
+        });
+        if (typeof value !== "string") {
+          throw Object.assign(new Error("route cacheKey must return a string"), { status: 500 });
+        }
+        cacheKey = value;
+      } else {
+        cacheKey = defaultCacheKey(appRequest);
+      }
+      const forceRefresh = req.headers["x-app-refresh"] === "1";
+      await serveCached(res, id, cacheKey, matched.cacheMs, matched.staleMs, forceRefresh, async () =>
+        new RenderedResult(await invokeInWorker(entry, appRequest)),
+      );
+      return;
+    }
+    const rendered = await invokeInWorker(entry, appRequest);
+    writeRendered(res, rendered);
+    return;
+  }
+  if (description.hasDefault) {
+    const rendered = await invokeInWorker(entry, appRequest);
+    writeRendered(res, rendered);
+    return;
+  }
+  json(res, 404, { error: `app ${id} has no backend routes` });
+}
+
+async function preloadIsolatedApp(id: string, manifest: AppManifest): Promise<void> {
+  try {
+    const entry = await ensureWorker(id, manifest);
+    await getWorkerDescription(entry);
+  } catch (error) {
+    if (error instanceof WorkerUnavailableError) {
+      setWorkerCooldown(id);
+      process.stderr.write(`[app:${id}] worker unavailable, falling back: ${error.message}\n`);
+      await loadApp(id, manifest);
+      return;
+    }
+    throw error;
+  }
+}
+
 const moduleFlights = new Map<string, Promise<Record<string, unknown>>>();
 // Databases opened through `req.openDb`, per app: closed on unload so a removed
 // app's files are not held open (on Windows an open SQLite file makes the
@@ -666,7 +1066,10 @@ function preloadApp(id: string, manifest: AppManifest): void {
   // its first import is still running.
   appActiveRequests.set(id, (appActiveRequests.get(id) ?? 0) + 1);
   touchAppActivity(id);
-  void loadApp(id, manifest)
+  const work = shouldUseWorker(id, manifest)
+    ? preloadIsolatedApp(id, manifest)
+    : loadApp(id, manifest);
+  void work
     .catch((error: Error) => {
       process.stderr.write(`[app:${id}] preload failed: ${error.stack ?? error.message}\n`);
     })
@@ -722,6 +1125,7 @@ function disposeModule(id: string, module: Record<string, unknown>): void {
 }
 
 function dropAppRuntime(id: string, dropSessions: boolean): number {
+  retireWorker(id, "unload");
   const loaded = modules.get(id);
   if (loaded) disposeModule(id, loaded.module);
   let closedDbs = 0;
@@ -777,6 +1181,8 @@ function unloadApp(id: string): void {
 
 function hasInflightAppWork(id: string): boolean {
   if ((appActiveRequests.get(id) ?? 0) > 0) return true;
+  const worker = workers.get(id);
+  if (worker && (worker.inflight > 0 || worker.pending.size > 0)) return true;
   const routePrefix = `${id}\0`;
   for (const key of routeFlights.keys()) {
     if (key.startsWith(routePrefix)) return true;
@@ -799,7 +1205,7 @@ function reclaimIdleApp(id: string, now: number): boolean {
     return false;
   }
   if (now - last < IDLE_UNLOAD_MS) return false;
-  if (!modules.has(id) && !openDbs.has(id)) return false;
+  if (!modules.has(id) && !openDbs.has(id) && !workers.has(id)) return false;
   if (hasInflightAppWork(id)) return false;
   // The check and the drop happen in the same tick, so an incoming request
   // cannot observe a half-dropped app; it either sees the old module or
@@ -815,7 +1221,7 @@ function reclaimIdleApp(id: string, now: number): boolean {
 function sweepIdleApps(): void {
   if (IDLE_UNLOAD_MS <= 0) return;
   const now = Date.now();
-  for (const id of Array.from(modules.keys())) {
+  for (const id of new Set([...modules.keys(), ...workers.keys()])) {
     reclaimIdleApp(id, now);
   }
 }
@@ -902,7 +1308,8 @@ async function refreshRoute(
   const existing = routeFlights.get(flightKey);
   if (existing) return existing;
   const flight = (async () => {
-    const rendered = await renderResult(await compute());
+    const result = await compute();
+    const rendered = result instanceof RenderedResult ? result.rendered : await renderResult(result);
     if ((appEpochs.get(id) ?? 0) === epoch) {
       routeCache.set(id, key, {
         value: rendered,
@@ -2722,6 +3129,24 @@ async function handleApiInner(
       await mkdir(dataDir, { recursive: true });
       ensuredDataDirs.add(id);
     }
+    if (manifest.isolate && WORKER_ISOLATION_ENABLED) {
+      if (shouldUseWorker(id, manifest)) {
+        try {
+          await handleIsolatedApi(req, res, id, manifest, appRequest);
+          return;
+        } catch (error) {
+          if (error instanceof WorkerUnavailableError) {
+            workerStats.fallbacks += 1;
+            setWorkerCooldown(id);
+            process.stderr.write(`[app:${id}] worker fallback: ${error.message}\n`);
+          } else {
+            throw error;
+          }
+        }
+      } else {
+        workerStats.fallbacks += 1;
+      }
+    }
     const module = await loadApp(id, manifest);
     if (appRequest.path === "/__health") {
       const health = typeof module.health === "function" ? await (module.health as () => unknown)() : null;
@@ -2910,7 +3335,17 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
         thresholdMs: IDLE_UNLOAD_MS,
         unloaded: idleStats.unloaded,
         dbsClosed: idleStats.dbsClosed,
-        loadedApps: Array.from(modules.keys()).sort(),
+        loadedApps: Array.from(new Set([...modules.keys(), ...workers.keys()])).sort(),
+      },
+      isolation: {
+        enabled: WORKER_ISOLATION_ENABLED,
+        idleMs: WORKER_IDLE_MS,
+        workers: Array.from(workers.keys()).sort(),
+        spawns: workerStats.spawns,
+        requests: workerStats.requests,
+        crashes: workerStats.crashes,
+        idleExits: workerStats.idleExits,
+        fallbacks: workerStats.fallbacks,
       },
     });
     return true;
@@ -3017,6 +3452,7 @@ function shutdown(): void {
     clearInterval(idleSweepTimer);
     idleSweepTimer = null;
   }
+  terminateAllWorkers();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();
 }

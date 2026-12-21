@@ -1425,6 +1425,124 @@ mod tests {
     }
 
     #[test]
+    fn worker_isolation_contract() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let script = manifest_dir.join("src/apps/runtime/worker_isolation.test.mjs");
+        let main = manifest_dir.join("src/apps/runtime/main.ts");
+        let interpreter = discover().expect("app runtime interpreter");
+        let args = serde_json::to_string(&interpreter.extra_args).expect("runtime args serialize");
+        let output = std::process::Command::new(&interpreter.program)
+            .args(&interpreter.extra_args)
+            .arg(&script)
+            .arg(&main)
+            .env("FUTURE_WORKER_TEST_RUNTIME_ARGS", args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run worker isolation test");
+        assert!(
+            output.status.success(),
+            "worker isolation test failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn isolated_slow_sync_route_does_not_block_other_apps() {
+        let host = IsolatedHost::start("worker-slow");
+        host.write_app_isolated(
+            "slowapp",
+            r#"
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isMainThread } from "node:worker_threads";
+export const routes = {
+  "GET /slow": (req) => {
+    writeFileSync(join(req.dataDir, "started"), "1");
+    const end = Date.now() + 900;
+    while (Date.now() < end) {}
+    return { ok: true, isMainThread };
+  },
+};
+"#,
+        );
+        host.write_app(
+            "fastapp",
+            r#"
+import { isMainThread } from "node:worker_threads";
+export const routes = {
+  "GET /fast": () => ({ ok: true, isMainThread }),
+};
+"#,
+        );
+        let slow_token = host.session("slowapp");
+        let fast_token = host.session("fastapp");
+        let base = host.base();
+        let auth = format!("Bearer {slow_token}");
+        let slow_thread = std::thread::spawn(move || {
+            let url = format!("{base}/a/slowapp/api/slow");
+            request("GET", &url, &[("authorization", &auth)], None).expect("slow request")
+        });
+        let marker = host.root.join("slowapp").join("data").join("started");
+        let started = std::time::Instant::now();
+        while !marker.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "slow handler did not start"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let fast_started = std::time::Instant::now();
+        let fast = host.api("fastapp", &fast_token, "/fast");
+        let fast_elapsed = fast_started.elapsed();
+        assert_eq!(fast.status, 200);
+        assert_eq!(fast.json().unwrap()["isMainThread"], true);
+        assert!(
+            fast_elapsed < Duration::from_millis(500),
+            "fast route took {fast_elapsed:?} while the isolated worker was blocked"
+        );
+        let slow = slow_thread.join().unwrap();
+        assert_eq!(slow.status, 200);
+        let slow_body = slow.json().unwrap();
+        assert_eq!(slow_body["ok"], true);
+        assert_eq!(slow_body["isMainThread"], false);
+        let health = host.health();
+        assert_eq!(health["isolation"]["enabled"], true);
+        let workers = health["isolation"]["workers"].as_array().unwrap();
+        assert!(workers.iter().any(|id| id == "slowapp"), "{health}");
+        assert!(health["isolation"]["spawns"].as_u64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn isolated_worker_crash_falls_back_to_in_process() {
+        let host = IsolatedHost::start("worker-fallback");
+        host.write_app_isolated(
+            "crashapp",
+            r#"
+import { isMainThread } from "node:worker_threads";
+if (!isMainThread) process.exit(1);
+export const routes = {
+  "GET /ping": () => ({ ok: true, isMainThread }),
+};
+"#,
+        );
+        let token = host.session("crashapp");
+        let response = host.api("crashapp", &token, "/ping");
+        assert_eq!(response.status, 200);
+        let body = response.json().unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["isMainThread"], true);
+        let health = host.health();
+        let isolation = &health["isolation"];
+        assert!(isolation["fallbacks"].as_u64().unwrap() >= 1, "{health}");
+        assert!(isolation["crashes"].as_u64().unwrap() >= 1, "{health}");
+        let workers = isolation["workers"].as_array().unwrap();
+        assert!(!workers.iter().any(|id| id == "crashapp"), "{health}");
+        let second = host.api("crashapp", &token, "/ping");
+        assert_eq!(second.status, 200);
+    }
+
+    #[test]
     fn versions_compare_like_versions() {
         assert_eq!(parse_version("v26.3.0"), Some((26, 3, 0)));
         assert_eq!(parse_version("22.6.0"), Some((22, 6, 0)));
@@ -1532,6 +1650,21 @@ mod tests {
             std::fs::write(dir.join("server.ts"), backend).unwrap();
         }
 
+        fn write_app_isolated(&self, id: &str, backend: &str) {
+            let dir = self.root.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let manifest = serde_json::to_vec(&json!({
+                "id": id,
+                "title": id,
+                "backend": "server.ts",
+                "isolate": true,
+            }))
+            .unwrap();
+            std::fs::write(dir.join("app.json"), manifest).unwrap();
+            std::fs::write(dir.join("server.ts"), backend).unwrap();
+        }
+
+        fn write_file(&self, id: &str, name: &str, bytes: &[u8]) {
         fn write_file(&self, id: &str, name: &str, bytes: &[u8]) {
             std::fs::write(self.root.join(id).join(name), bytes).unwrap();
         }

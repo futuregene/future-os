@@ -102,6 +102,10 @@ pub struct AppManifest {
     /// own `/api/...` routes through the local app service.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<AppAction>,
+    /// Run this app's backend in its own worker thread (`worker_threads`) so
+    /// synchronous work in its routes cannot stall other apps' requests.
+    #[serde(default)]
+    pub isolate: bool,
 }
 
 fn default_entry() -> String {

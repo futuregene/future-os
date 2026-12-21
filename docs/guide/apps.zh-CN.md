@@ -55,6 +55,8 @@ http://127.0.0.1:<临时端口>/__apps/*         应用监督器控制面
   `DELETE`，`path` 必须是以 `/api/` 开头的应用内后端路径（不能含 `..` 段、`//`、`#`
   或空白）。`title`（≤80）与 `description`（≤240）可选。声明动作必须有 `backend`；
   任何非法或重复声明都会让清单校验失败，`future app check` 会报出来。
+- `isolate`（可选，默认 `false`）让该应用的 `server.ts` 跑在独立 worker 线程里而
+  不是共享的宿主事件循环——见下方「Worker 隔离」。
 - `icon` 取自固定名单（`host/src/apps/` 下的 `appIcons.ts`），未知名字回退到
   通用图标。一个拼错的图标不能把列表弄坏。
 - 根目录的 `AGENTS.md` 告诉 Agent 每个应用有自己的子目录，修改请求会指明应用 id，
@@ -159,9 +161,9 @@ export function health() {
 应用重新换取 session 再把新 token 通过 `future-app:token` 交给同一个页面。
 
 **空闲回收。** 已加载的后端在超过 `FUTURE_APP_IDLE_UNLOAD_MS`（默认 15 分钟，`0`
-表示关闭）没有 API、页面或远程 bundle/资源清单/资源请求后会被自动回收：调用 `dispose()`、关闭
-通过 `openDb` 打开的数据库、清掉模块/清单/路由/HTML/远程包/远程资源缓存，但会话保持有效——
-下一次请求会透明地重新导入 `server.ts`。有在途请求或模块/路由/远程包/远程资源请求的应用不会
+表示关闭）没有 API、页面或远程 bundle/资源清单/资源请求后会被自动回收（隔离应用的 worker
+也一样）：调用 `dispose()`、关闭通过 `openDb` 打开的数据库、清掉模块/清单/路由/HTML/远程包/
+远程资源缓存，但会话保持有效——下一次请求会透明地重新导入 `server.ts`。有在途请求或模块/路由/远程包/远程资源请求的应用不会
 被回收。`GET /__apps/health` 在原有字段之外新增
 `idle: { thresholdMs, unloaded, dbsClosed, loadedApps }`；回收定时器已 unref 并在
 关闭时清理，不会阻止进程退出。
