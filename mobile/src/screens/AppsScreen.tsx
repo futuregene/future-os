@@ -685,7 +685,7 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
           <ArrowLeft size={20} color={colors.ink} />
         </Pressable>
         <Text accessibilityRole="header" numberOfLines={1} style={styles.appTitle}>{openApp.title || openApp.id}</Text>
-        {canEdit && !openApp.lite && bundle && !openError
+        {canEdit && !openError && (openApp.lite ? !building : bundle !== null)
           ? <Pressable
               accessibilityLabel={t("apps.modify")}
               accessibilityRole="button"
@@ -770,7 +770,7 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
               style={styles.webview}
             />
           : null}
-        {modifyOpen && !openApp.lite && bundle && !openError
+        {modifyOpen && !openError && (openApp.lite ? !building : bundle !== null)
           ? <View
               testID="apps-modify-panel"
               onLayout={(event) => {
@@ -784,7 +784,9 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
                 <View style={styles.modifyDragHandle} />
               </View>
               <View style={styles.modifyHead}>
-                <Text style={styles.modifyHint}>{t("apps.annotateHint")}</Text>
+                <Text style={styles.modifyHint}>
+                  {t(openApp.lite ? "apps.liteModifyHint" : "apps.annotateHint")}
+                </Text>
                 <Pressable
                   accessibilityLabel={t("apps.annotateClose")}
                   accessibilityRole="button"
@@ -795,7 +797,7 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
                   <X size={16} color={colors.inkMuted} />
                 </Pressable>
               </View>
-              {annotations.length > 0
+              {!openApp.lite && annotations.length > 0
                 ? <ScrollView style={styles.annotationList} nestedScrollEnabled>
                     {annotations.map((item, index) => (
                       <View key={`${item.selector}-${index}`} style={styles.annotationRow}>
@@ -843,11 +845,11 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
                 ? <Text accessibilityRole="alert" style={styles.modifyError}>{modifyError}</Text>
                 : null}
               <TextInput
-                accessibilityLabel={t("apps.annotatePlaceholderGeneral")}
+                accessibilityLabel={t(openApp.lite ? "apps.liteModifyPlaceholder" : "apps.annotatePlaceholderGeneral")}
                 editable={!modifySending}
                 multiline
                 onChangeText={setModifyDraft}
-                placeholder={t("apps.annotatePlaceholderGeneral")}
+                placeholder={t(openApp.lite ? "apps.liteModifyPlaceholder" : "apps.annotatePlaceholderGeneral")}
                 placeholderTextColor={colors.inkMuted}
                 style={styles.modifyInput}
                 value={modifyDraft}
@@ -863,13 +865,15 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
                 >
                   <ImagePlus size={20} color={colors.inkSoft} />
                 </Pressable>
-                <Button
-                  compact
-                  disabled={!modifyDraft.trim() || modifySending}
-                  label={t("apps.annotateAdd")}
-                  onPress={commitModifyDraft}
-                  variant="secondary"
-                />
+                {!openApp.lite
+                  ? <Button
+                      compact
+                      disabled={!modifyDraft.trim() || modifySending}
+                      label={t("apps.annotateAdd")}
+                      onPress={commitModifyDraft}
+                      variant="secondary"
+                    />
+                  : null}
                 <View style={styles.modifySend}>
                   <Button
                     compact
