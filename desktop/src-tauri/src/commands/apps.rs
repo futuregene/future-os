@@ -21,6 +21,33 @@ pub async fn apps_open(id: String, theme: Option<String>) -> Result<String, AppE
         .map_err(AppError::from)
 }
 
+/// Commits touching one app's subdirectory in the shared apps repository,
+/// newest first. `limit` defaults to the host's history page size.
+#[tauri::command]
+pub async fn apps_history(
+    id: String,
+    limit: Option<usize>,
+) -> Result<Vec<future_host::apps::AppCommit>, AppError> {
+    let limit = limit.unwrap_or(future_host::apps::DEFAULT_HISTORY_LIMIT);
+    blocking(move || future_host::apps::history(&id, limit))
+        .await?
+        .map_err(AppError::from)
+}
+
+/// Roll one app's tracked files back to an earlier commit. `apply = false` is
+/// a dry run; `apply = true` restores the files and records a new forward
+/// commit without rewriting history.
+#[tauri::command]
+pub async fn apps_rollback(
+    id: String,
+    commit: String,
+    apply: bool,
+) -> Result<future_host::apps::RollbackReport, AppError> {
+    blocking(move || future_host::apps::rollback(&id, &commit, apply))
+        .await?
+        .map_err(AppError::from)
+}
+
 #[tauri::command]
 pub async fn apps_set_pinned(id: String, pinned: bool) -> Result<(), AppError> {
     blocking(move || future_host::apps::set_pinned(&id, pinned))
@@ -137,4 +164,78 @@ where
     tauri::async_runtime::spawn_blocking(operation)
         .await
         .map_err(|error| AppError::from(format!("app operation failed: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(path: &std::path::Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        std::fs::write(path, contents).expect("write fixture file");
+    }
+
+    /// The desktop's history and rollback commands round-trip through the
+    /// shared host repository: history lists the app's commits, rollback
+    /// restores the earlier file as a new forward commit, and a bad request
+    /// surfaces the host's error text to the UI.
+    #[tokio::test]
+    async fn history_and_rollback_commands_use_the_shared_apps_repository() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("cmd-apps-history");
+        let _author = future_host::test_support::EnvGuard::set(
+            "GIT_AUTHOR_NAME",
+            std::ffi::OsStr::new("FutureOS"),
+        );
+        let _author_email = future_host::test_support::EnvGuard::set(
+            "GIT_AUTHOR_EMAIL",
+            std::ffi::OsStr::new("fixture@example.com"),
+        );
+        let _committer = future_host::test_support::EnvGuard::set(
+            "GIT_COMMITTER_NAME",
+            std::ffi::OsStr::new("FutureOS"),
+        );
+        let _committer_email = future_host::test_support::EnvGuard::set(
+            "GIT_COMMITTER_EMAIL",
+            std::ffi::OsStr::new("fixture@example.com"),
+        );
+        let root = future_host::apps::manifest::root();
+        write(
+            &root.join("demo/app.json"),
+            r#"{"id":"demo","title":"Demo"}"#,
+        );
+        write(&root.join("demo/index.html"), "<h1>v1</h1>");
+        future_host::apps::workspace::prepare_root(&root).expect("prepare apps repo");
+        let commits = apps_history("demo".into(), None)
+            .await
+            .expect("default history");
+        assert_eq!(commits.len(), 1, "{commits:?}");
+        let v1 = commits[0].sha.clone();
+        assert_eq!(commits[0].subject, "Create app");
+
+        write(&root.join("demo/index.html"), "<h1>v2</h1>");
+        future_host::apps::git::commit_paths(&root, &["demo"], "app(demo): v2").expect("commit v2");
+        let commits = apps_history("demo".into(), Some(5)).await.expect("history");
+        assert_eq!(commits.len(), 2, "{commits:?}");
+        assert_eq!(commits[0].subject, "app(demo): v2");
+
+        let report = apps_rollback("demo".into(), v1.clone(), true)
+            .await
+            .expect("rollback");
+        assert!(report.applied);
+        assert_eq!(report.target_short, v1[..7]);
+        let restored = std::fs::read_to_string(root.join("demo/index.html")).expect("read index");
+        assert_eq!(restored, "<h1>v1</h1>");
+        assert!(report.commit.is_some());
+
+        let missing = apps_history("ghost".into(), Some(5))
+            .await
+            .expect_err("missing app");
+        assert!(missing.to_string().contains("does not exist"), "{missing}");
+        let bad = apps_rollback("demo".into(), "not-a-commit".into(), true)
+            .await
+            .expect_err("bad commit");
+        assert!(bad.to_string().contains("not a valid commit"), "{bad}");
+    }
 }

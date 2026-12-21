@@ -51,6 +51,49 @@ export function openApp(id: string, theme: "dark" | "light"): Promise<string> {
   return invokeCommand<string>("apps_open", { id, theme });
 }
 
+/** One commit touching an app's subdirectory in the shared apps repository. */
+export interface AppCommit {
+  sha: string;
+  shortSha: string;
+  /** Author date in ISO 8601 form. */
+  time: string;
+  author: string;
+  subject: string;
+  body: string;
+}
+
+export interface RollbackChange {
+  path: string;
+  /** `added`, `modified`, `deleted` or `changed`. */
+  status: string;
+}
+
+export interface RollbackReport {
+  appId: string;
+  target: string;
+  targetShort: string;
+  targetSubject: string;
+  targetTime: string;
+  current: string;
+  /** The new forward commit created by an applied rollback. */
+  commit?: string | null;
+  files: RollbackChange[];
+  applied: boolean;
+}
+
+/** Commits touching one app, newest first; the host's default page when omitted. */
+export function appHistory(id: string, limit?: number): Promise<AppCommit[]> {
+  return invokeCommand<AppCommit[]>("apps_history", { id, limit });
+}
+
+/**
+ * Restore an app's tracked files to an earlier commit. `apply = true` records
+ * one new forward commit; `false` is a dry run.
+ */
+export function rollbackApp(id: string, commit: string, apply = true): Promise<RollbackReport> {
+  return invokeCommand<RollbackReport>("apps_rollback", { id, commit, apply });
+}
+
 export function setAppPinned(id: string, pinned: boolean): Promise<void> {
   return invokeCommand<void>("apps_set_pinned", { id, pinned });
 }

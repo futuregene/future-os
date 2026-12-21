@@ -1426,6 +1426,8 @@ mod gui {
                 apply_task_revision,
                 apps_list,
                 apps_open,
+                apps_history,
+                apps_rollback,
                 apps_set_pinned,
                 apps_move,
                 apps_update_meta,

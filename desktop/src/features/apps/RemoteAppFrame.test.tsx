@@ -102,6 +102,79 @@ describe("remote app frame draft state", () => {
   });
 });
 
+describe("remote app frame history seam", () => {
+  it("uses an injected history adapter to roll back and reload the remote bundle", async () => {
+    const commits = [
+      {
+        sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        shortSha: "bbbbbbb",
+        time: "2026-12-20T10:30:00Z",
+        author: "FutureOS",
+        subject: "app(token-usage): v2",
+        body: "",
+      },
+      {
+        sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        shortSha: "aaaaaaa",
+        time: "2026-12-19T09:15:00Z",
+        author: "FutureOS",
+        subject: "Create app",
+        body: "",
+      },
+    ];
+    const adapter = {
+      load: vi.fn(async () => commits),
+      rollback: vi.fn(async () => ({
+        appId: APP.id,
+        target: commits[1]!.sha,
+        targetShort: commits[1]!.shortSha,
+        targetSubject: commits[1]!.subject,
+        targetTime: commits[1]!.time,
+        current: commits[0]!.sha,
+        commit: "dddddddddddddddddddddddddddddddddddddddd",
+        files: [],
+        applied: true,
+      })),
+    };
+    act(() => root.render(
+      <RemoteAppFrame
+        desktopId="desktop_studio"
+        app={APP}
+        active
+        fullscreen={false}
+        historyAdapter={adapter}
+        onFullscreenChange={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    ));
+    await flush();
+    expect(container.querySelector("[data-testid='remote-app-frame']")).not.toBeNull();
+
+    const button = container.querySelector<HTMLButtonElement>("[data-testid='app-history-button']")!;
+    expect(button).not.toBeNull();
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(adapter.load).toHaveBeenCalledWith(APP.id);
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-testid='app-history-previous']")!.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(adapter.rollback).toHaveBeenCalledWith(APP.id, commits[1]!.sha, true);
+    expect(openRemoteApp).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("remote app frame token renewal", () => {
   it("renews only the token and keeps the loaded iframe mounted", async () => {
     const frame = await renderFrame();
