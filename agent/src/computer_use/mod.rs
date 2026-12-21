@@ -598,6 +598,58 @@ pub fn observation_from_response(seq: u64, response: &Value) -> Option<CuaObserv
     })
 }
 
+/// Merge a post-action screenshot observation into the original action
+/// response while keeping its dispatch receipt fields (`dispatched`, `route`,
+/// `foregroundChanged`, `heldInput`, `actionsRun`, ...). Screenshot fields
+/// provide the image, dimensions, path and window metadata; the original
+/// action text stays ahead of the screenshot caption.
+pub fn merge_action_observation(action_response: &Value, screenshot: &Value) -> Value {
+    let mut merged = screenshot.clone();
+    let Some(target) = merged.as_object_mut() else {
+        return screenshot.clone();
+    };
+    if let Some(source) = action_response.as_object() {
+        for (key, value) in source {
+            if key == "text" {
+                continue;
+            }
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    let action_text = action_response
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let shot_text = screenshot.get("text").and_then(Value::as_str).unwrap_or("");
+    let text = match (action_text.is_empty(), shot_text.is_empty()) {
+        (true, _) => shot_text.to_string(),
+        (false, true) => action_text.to_string(),
+        (false, false) => format!("{action_text}\n{shot_text}"),
+    };
+    target.insert("text".into(), json!(text));
+    merged
+}
+
+/// Keep an action receipt when the automatic follow-up screenshot failed, so
+/// callers can distinguish a dispatched action from an observation failure
+/// instead of replaying input blindly.
+pub fn action_receipt_with_observation_error(action_response: &Value, error: &str) -> Value {
+    let mut merged = action_response.clone();
+    let action_text = action_response
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("ok");
+    let text = format!(
+        "{action_text}\nAction was dispatched, but the follow-up screenshot failed: {error}. The action may already have taken effect; inspect before retrying and do not replay input blindly."
+    );
+    if let Some(object) = merged.as_object_mut() {
+        object.insert("observationFailed".into(), json!(true));
+        object.insert("observationError".into(), json!(error));
+        object.insert("text".into(), json!(text));
+    }
+    merged
+}
+
 /// Build the status JSON shared by RPC and tests.
 pub fn status_json() -> Value {
     serde_json::to_value(status(true)).unwrap_or_else(|_| json!({"ok": false}))

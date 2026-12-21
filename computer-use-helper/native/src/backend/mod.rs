@@ -369,6 +369,16 @@ pub trait Backend {
         None
     }
 
+    /// Route label reported in action receipts when a directed input call
+    /// returns `Ok(true)`. Backends whose directed implementation still uses
+    /// the foreground/system input route (for example a platform without
+    /// background window targeting) override this to `"system"` so the shared
+    /// layer reports the real route instead of duplicating the input through
+    /// the fallback path.
+    fn directed_input_route(&self) -> &'static str {
+        "background"
+    }
+
     /// Best-effort window-directed input. Return `Ok(true)` when the event was
     /// delivered to the resolved window without moving the system pointer or
     /// requiring foreground focus; `Ok(false)` asks the shared layer to fall

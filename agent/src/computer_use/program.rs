@@ -1540,12 +1540,22 @@ fn response_text(response: &Value) -> String {
         .to_string()
 }
 
-fn call_raw(context: &mut Context, request: &Value) -> JsResult<Value> {
+fn invoke_helper(context: &mut Context, request: &Value) -> Result<Value, String> {
     let env = context
         .get_data::<ProgramEnv>()
-        .ok_or_else(|| js_error("internal error: program runtime missing"))?;
-    let response = (env.call)(request).map_err(|error| js_error(error.to_string()))?;
-    *env.last_receipt.borrow_mut() = response.clone();
+        .ok_or_else(|| "internal error: program runtime missing".to_string())?;
+    (env.call)(request).map_err(|error| error.to_string())
+}
+
+fn set_last_receipt(context: &mut Context, response: Value) {
+    if let Some(env) = context.get_data::<ProgramEnv>() {
+        *env.last_receipt.borrow_mut() = response;
+    }
+}
+
+fn call_raw(context: &mut Context, request: &Value) -> JsResult<Value> {
+    let response = invoke_helper(context, request).map_err(|error| js_error(error))?;
+    set_last_receipt(context, response.clone());
     Ok(response)
 }
 
@@ -1930,15 +1940,22 @@ fn js_batch(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
     if refresh_tree {
         call_text(context, &Value::Object(request))
     } else {
-        call_raw(context, &Value::Object(request))?;
-        call_json(
-            context,
-            &json!({
-                "command": "screenshot",
-                "waitForNewFrameMs": 50,
-                "followApp": true
-            }),
-        )
+        let receipt = call_raw(context, &Value::Object(request))?;
+        // Internal post-batch refresh: do not persist the JPEG to disk.
+        let shot_request = json!({
+            "command": "screenshot",
+            "waitForNewFrameMs": 50,
+            "followApp": true,
+            "persist": false
+        });
+        let merged = match invoke_helper(context, &shot_request) {
+            Ok(shot) => crate::computer_use::merge_action_observation(&receipt, &shot),
+            Err(error) => {
+                crate::computer_use::action_receipt_with_observation_error(&receipt, &error)
+            }
+        };
+        set_last_receipt(context, merged.clone());
+        JsValue::from_json(&merged, context)
     }
 }
 
@@ -4039,7 +4056,9 @@ mod tests {
             .all(|image| image.starts_with("data:image/jpeg;base64,")));
         assert_eq!(requests[0]["command"], "screenshot");
         assert_eq!(requests[0]["app"], "Calculator");
+        assert!(requests[0].get("persist").is_none(), "{:?}", requests[0]);
         assert_eq!(requests[1]["command"], "zoom");
+        assert!(requests[1].get("persist").is_none(), "{:?}", requests[1]);
         assert_eq!(requests[1]["w"], 10);
     }
 
@@ -4127,12 +4146,62 @@ mod tests {
         assert_eq!(pixel_batch["actions"][1]["command"], "type");
         assert_eq!(requests[17]["command"], "screenshot");
         assert_eq!(requests[17]["followApp"], true);
+        assert_eq!(requests[17]["persist"], false);
         assert_eq!(requests[19]["command"], "tree");
         assert_eq!(requests[19]["app"], "Notes");
         assert_eq!(requests[20]["command"], "frontmost");
         let ax_batch = &requests[18];
         assert_eq!(ax_batch["refreshTree"], true);
         assert_eq!(ax_batch["observe"], "ax");
+    }
+
+    #[test]
+    fn pixel_batch_preserves_receipt_and_reports_screenshot_failure() {
+        let shots = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shots_for_handler = shots.clone();
+        let (result, requests) = run_mock(
+            r#"
+            const first = await cua.batch([{ action: "click", x: 1, y: 2 }]);
+            inspect("first", first.actionsRun, first.dispatched, first.route, first.imageWidth);
+            const afterFirst = cua.lastReceipt();
+            inspect("receipt", afterFirst.actionsRun, afterFirst.dispatched, afterFirst.imageWidth);
+            const second = await cua.batch([{ action: "click", x: 3, y: 4 }]);
+            inspect("second", second.actionsRun, second.dispatched, second.observationFailed);
+            const afterSecond = cua.lastReceipt();
+            inspect("last", afterSecond.actionsRun, afterSecond.dispatched, afterSecond.observationFailed);
+            "#,
+            move |request| match request["command"].as_str() {
+                Some("batch") => Ok(json!({
+                    "ok": true, "text": "ok", "actionsRun": 1,
+                    "dispatched": true, "route": "background"
+                })),
+                Some("screenshot") => {
+                    let n = shots_for_handler.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        Ok(json!({
+                            "ok": true, "text": "Screenshot 4x4",
+                            "image": "aGVsbG8=", "imageWidth": 4, "imageHeight": 4
+                        }))
+                    } else {
+                        Err(anyhow!("[capture_failed] display lost"))
+                    }
+                }
+                _ => ok_text(request),
+            },
+        );
+        let result = result.unwrap();
+        let text = result.text;
+        assert!(text.contains("first 1 true background 4"), "{text}");
+        assert!(text.contains("receipt 1 true 4"), "{text}");
+        assert!(text.contains("second 1 true true"), "{text}");
+        assert!(text.contains("last 1 true true"), "{text}");
+        assert_eq!(requests[0]["command"], "batch");
+        assert_eq!(requests[1]["command"], "screenshot");
+        assert_eq!(requests[1]["persist"], false);
+        assert_eq!(requests[1]["followApp"], true);
+        assert_eq!(requests[2]["command"], "batch");
+        assert_eq!(requests[3]["command"], "screenshot");
+        assert_eq!(requests[3]["persist"], false);
     }
 
     #[test]
