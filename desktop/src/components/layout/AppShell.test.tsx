@@ -440,6 +440,16 @@ vi.mock("../../features/apps/useApps", () => ({
     snapshot: enabled ? ((mocks.store.appsSnapshot as unknown) ?? null) : null,
   }),
 }));
+vi.mock("../../features/apps/useRemoteApps", () => ({
+  // Mirrors the real hook's gate: enabled + open palette. The shell's rows are
+  // what this suite measures; host reads have their own test file.
+  useRemoteApps: (_peers: unknown[], enabled: boolean, active: boolean) => ({
+    errors: {},
+    loading: false,
+    reload: vi.fn(),
+    snapshots: enabled && active ? ((mocks.store.remoteAppsSnapshots as unknown) ?? {}) : {},
+  }),
+}));
 vi.mock("./hooks/useThreadStore", () => ({ useThreadStore: () => mocks.store.threadStore }));
 vi.mock("./hooks/useUnreadThreads", () => ({ useUnreadThreads: () => (mocks.store.unreadThreadIds as Set<string>) ?? new Set() }));
 vi.mock("./hooks/useThreadDialogs", () => ({ useThreadDialogs: () => mocks.store.threadDialogs }));
@@ -4251,6 +4261,109 @@ describe("app shell keyboard commands", () => {
       id: "system-monitor",
     });
     view.unmount();
+  });
+
+  it("lists remote apps in the palette with their source and opens one on its desktop", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.store.remoteAppsSnapshots = {
+      desktop_studio: {
+        apps: [
+          { description: "Live CPU, GPU and memory", hasBackend: true, icon: "gauge", id: "system-monitor", pinned: true, status: "ok", title: "System monitor" },
+          { description: "Quotes, macro and a watchlist", hasBackend: true, icon: "chart-line", id: "trade-os", pinned: false, status: "ok", title: "Trade OS" },
+        ],
+        serverRunning: true,
+      },
+    };
+    mocks.remotePeers = {
+      catalogs: [],
+      peers: [{
+        agentAvailable: true,
+        bridgeInstanceId: "bridge_1",
+        connected: true,
+        desktopId: "desktop_studio",
+        error: null,
+        features: ["apps_v1", "apps_edit_v1"],
+        icon: "laptop",
+        name: "Studio iMac",
+        pairId: "pair_1",
+        stopped: false,
+      }],
+    };
+    const view = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    const targets = (children.commandPalette as {
+      targets: Array<{ aliases?: string[]; icon?: string; key: string; kind: string; run: () => void; subtitle?: string; title: string }>;
+    }).targets;
+    const rows = targets.filter(target => target.kind === "app");
+    expect(rows.map(row => row.key)).toEqual([
+      "remote-app:desktop_studio:system-monitor",
+      "remote-app:desktop_studio:trade-os",
+    ]);
+    expect(rows[1]).toMatchObject({
+      icon: "chart-line",
+      kind: "app",
+      subtitle: "On Studio iMac · Quotes, macro and a watchlist",
+      title: "Trade OS",
+    });
+    expect(rows[1]!.aliases).toContain("Quotes, macro and a watchlist");
+    expect(rows[1]!.aliases).toContain("Studio iMac");
+
+    await act(async () => {
+      rows[1]!.run();
+      await Promise.resolve();
+    });
+    expect(rail().active).toBe("apps");
+    await vi.waitFor(() => expect(children.appsView).toBeTruthy());
+    expect((children.appsView as { openRequest: { desktopId?: string; id: string } }).openRequest).toMatchObject({
+      desktopId: "desktop_studio",
+      id: "trade-os",
+    });
+    view.unmount();
+  });
+
+  it("leaves out remote apps from offline, unsupported or empty hosts, and when apps are off", () => {
+    const app = { description: "Remote only", hasBackend: false, id: "remote-one", pinned: false, status: "ok", title: "Remote one" };
+    mocks.store.remoteAppsSnapshots = {
+      desktop_empty: { apps: [], serverRunning: true },
+      desktop_off: { apps: [app], serverRunning: true },
+      desktop_old: { apps: [app], serverRunning: true },
+    };
+    mocks.remotePeers = {
+      catalogs: [],
+      peers: [
+        { connected: false, desktopId: "desktop_off", features: ["apps_v1"], name: "Offline PC" },
+        { connected: true, desktopId: "desktop_old", features: ["apps_edit_v1"], name: "Old PC" },
+        { connected: true, desktopId: "desktop_empty", features: ["apps_v1"], name: "Empty PC" },
+      ],
+    };
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    const view = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    const appTargets = () => (children.commandPalette as { targets: Array<{ kind: string }> }).targets.filter(target => target.kind === "app");
+    expect(appTargets()).toEqual([]);
+    view.unmount();
+
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: false,
+    };
+    mocks.remotePeers = {
+      catalogs: [],
+      peers: [{ connected: true, desktopId: "desktop_empty", features: ["apps_v1"], name: "Empty PC" }],
+    };
+    mocks.store.remoteAppsSnapshots = {
+      desktop_empty: { apps: [app], serverRunning: true },
+    };
+    const disabled = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    expect(appTargets()).toEqual([]);
+    disabled.unmount();
   });
 
   it("opens the cheat sheet on mod+/, and closes it again", () => {

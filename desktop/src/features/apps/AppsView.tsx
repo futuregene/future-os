@@ -16,7 +16,6 @@ import { useCommand } from "../keyboard/commands";
 import { useShortcutScope } from "../keyboard/scopes";
 import {
   deleteRemoteApp,
-  listRemoteApps,
   moveRemoteApp,
   setRemoteAppPinned,
   takeoverRemotePeer,
@@ -29,6 +28,7 @@ import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 import { activateKeptAlive, forgetKeptAlive } from "./keptAlive";
 import { RemoteAppFrame } from "./RemoteAppFrame";
+import { fetchRemoteApps } from "./remoteAppsCache";
 
 /** Absent snapshot: the same empty list every render. */
 const NO_APPS: AppSummary[] = [];
@@ -131,11 +131,13 @@ interface AppsViewProps {
   onReload: () => void;
   onToggleLeftPanel: () => void;
   /**
-   * A local app the shell asks this view to open (the command palette's app
-   * rows). `nonce` makes the same app requestable again without remounting the
-   * view, and the object is stable in the shell so `memo(AppsView)` still holds.
+   * An app the shell asks this view to open (the command palette's app rows).
+   * `desktopId` names the paired desktop holding it; absent or `"local"` means
+   * this computer. `nonce` makes the same app requestable again without
+   * remounting the view, and the object is stable in the shell so
+   * `memo(AppsView)` still holds.
    */
-  openRequest?: { id: string; nonce: number } | null;
+  openRequest?: { desktopId?: string; id: string; nonce: number } | null;
   /** Paired desktops; hosts advertising `apps_v1` are offered in the switcher. */
   remotePeers: RemotePeer[];
 }
@@ -195,6 +197,8 @@ function AppsViewInner({
   // desktop, so take control before asking it for its list.
   const remoteStandby = remotePeer?.control === "standby";
   const [remoteSnapshot, setRemoteSnapshot] = useState<AppsSnapshot | null>(null);
+  /** The desktop `remoteSnapshot` belongs to, so a switch cannot read a stale list. */
+  const [remoteSnapshotFor, setRemoteSnapshotFor] = useState<string | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [remoteOpenId, setRemoteOpenId] = useState<string | null>(null);
@@ -323,11 +327,13 @@ function AppsViewInner({
   useEffect(() => {
     setRemoteOpenId(null);
     setRemoteSnapshot(null);
+    setRemoteSnapshotFor(null);
     setSelectedRemoteId(null);
     setRemoteError(null);
+    setRemoteNonce(0);
   }, [remoteTarget]);
 
-  const loadRemote = useCallback(async () => {
+  const loadRemote = useCallback(async (force = false) => {
     if (!remoteTarget)
       return;
     setRemoteLoading(true);
@@ -335,11 +341,15 @@ function AppsViewInner({
     try {
       if (remoteStandby)
         await takeoverRemotePeer(remoteTarget);
-      const next = await listRemoteApps(remoteTarget);
+      // The palette and this page share the list cache: opening an app the
+      // palette just listed reuses that read instead of asking the host again.
+      const next = await fetchRemoteApps(remoteTarget, force);
       setRemoteSnapshot(next);
+      setRemoteSnapshotFor(remoteTarget);
       setRemoteError(next.error ?? null);
     }
     catch (caught) {
+      setRemoteSnapshotFor(remoteTarget);
       setRemoteError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
@@ -350,7 +360,7 @@ function AppsViewInner({
   useEffect(() => {
     if (!active || !remoteTarget)
       return;
-    void loadRemote();
+    void loadRemote(remoteNonce > 0);
   }, [active, remoteTarget, remoteNonce, loadRemote]);
 
   // A draft app on the remote desktop flips its flag in the list snapshot once
@@ -358,7 +368,7 @@ function AppsViewInner({
   useEffect(() => {
     if (!active || !remoteTarget || remoteOpen?.draft !== true)
       return;
-    const timer = window.setInterval(() => void loadRemote(), 5000);
+    const timer = window.setInterval(() => void loadRemote(true), 5000);
     return () => window.clearInterval(timer);
   }, [active, remoteTarget, remoteOpen?.draft, loadRemote]);
 
@@ -391,23 +401,55 @@ function AppsViewInner({
     }
   }, [snapshot, openId, changeFullscreen]);
 
-  // React to any shell request to open a local app without re-rendering the
+  // React to any shell request to open an app without re-rendering the
   // memoised view on unrelated shell state. Wait for the snapshot before acting
   // so a request made while the list was still loading is not dropped, and mark
   // the nonce as handled only once the app is known to exist.
   const lastOpenRequestRef = useRef<number | null>(null);
+  const remoteRequestRefreshRef = useRef<number | null>(null);
   useEffect(() => {
     if (!openRequest || lastOpenRequestRef.current === openRequest.nonce)
       return;
-    if (!snapshot?.apps.some(app => app.id === openRequest.id))
+    const requestDesktop = openRequest.desktopId ?? "local";
+    if (requestDesktop === "local") {
+      if (!snapshot?.apps.some(app => app.id === openRequest.id))
+        return;
+      lastOpenRequestRef.current = openRequest.nonce;
+      setDesktopId("local");
+      setSelectedId(openRequest.id);
+      setOpenId(openRequest.id);
+      writeStoredOpenId(openRequest.id);
+      setKept(prev => activateKeptAlive(prev, openRequest.id));
       return;
+    }
+    // A remote request first switches the view to the host that owns the app;
+    // that change starts `loadRemote`, and the snapshot's arrival opens the
+    // frame. The local kept-alive frames and their LRU order are untouched.
+    if (!capablePeers.some(peer => peer.desktopId === requestDesktop))
+      return;
+    if (desktopId !== requestDesktop) {
+      // The switch itself fetches (or reuses) the target's list; remember that
+      // this request already gets a fresh read so a missing app does not cause
+      // a second immediate refresh.
+      remoteRequestRefreshRef.current = openRequest.nonce;
+      setDesktopId(requestDesktop);
+      return;
+    }
+    if (remoteSnapshotFor !== requestDesktop)
+      return;
+    if (!remoteSnapshot?.apps.some(app => app.id === openRequest.id)) {
+      // The page's list may be older than the palette's; one forced refresh
+      // gives the requested app a chance to appear without looping on errors.
+      if (remoteRequestRefreshRef.current !== openRequest.nonce) {
+        remoteRequestRefreshRef.current = openRequest.nonce;
+        void loadRemote(true);
+      }
+      return;
+    }
     lastOpenRequestRef.current = openRequest.nonce;
-    setDesktopId("local");
-    setSelectedId(openRequest.id);
-    setOpenId(openRequest.id);
-    writeStoredOpenId(openRequest.id);
-    setKept(prev => activateKeptAlive(prev, openRequest.id));
-  }, [openRequest, snapshot]);
+    setSelectedRemoteId(openRequest.id);
+    setRemoteOpenId(openRequest.id);
+  }, [openRequest, snapshot, capablePeers, desktopId, remoteSnapshot, remoteSnapshotFor, loadRemote]);
 
   // Frames of removed apps go away with their cards.
   useEffect(() => {
@@ -499,6 +541,7 @@ function AppsViewInner({
     setDesktopId(next);
     setRemoteOpenId(null);
     setRemoteSnapshot(null);
+    setRemoteSnapshotFor(null);
     setRemoteError(null);
     setEdit(null);
     setDeleteTarget(null);
@@ -568,7 +611,7 @@ function AppsViewInner({
       else
         await setAppPinned(app.id, !app.pinned);
       if (remoteTarget)
-        await loadRemote();
+        await loadRemote(true);
       else
         onReload();
     }
@@ -616,7 +659,7 @@ function AppsViewInner({
         await updateAppMeta(id, title, description || null);
       setEdit(current => (current && current.id === id ? null : current));
       if (remoteTarget)
-        await loadRemote();
+        await loadRemote(true);
       else
         onReload();
     }
@@ -640,7 +683,7 @@ function AppsViewInner({
         if (selectedRemoteId === deleteTarget.id)
           setSelectedRemoteId(null);
         setDeleteTarget(null);
-        await loadRemote();
+        await loadRemote(true);
       }
       else {
         await removeApp(deleteTarget.id);
@@ -671,7 +714,7 @@ function AppsViewInner({
       else
         await moveApp(id, pinnedTarget, index);
       if (remoteTarget)
-        await loadRemote();
+        await loadRemote(true);
       else
         onReload();
     }

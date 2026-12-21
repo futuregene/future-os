@@ -8,6 +8,7 @@ import i18n from "../../i18n";
 import { ShortcutHost } from "../keyboard/ShortcutHost";
 import { APP_MODIFY_GUIDE_KEY, APPS_LIST_GUIDE_KEY } from "./appsGuideState";
 import { AppsView } from "./AppsView";
+import { clearRemoteAppsCache, fetchRemoteApps } from "./remoteAppsCache";
 
 /**
  * The app list and the frame it opens.
@@ -61,6 +62,7 @@ beforeEach(async () => {
   deleteTempAttachment.mockClear();
   readNativeClipboardImage.mockReset().mockResolvedValue(null);
   window.localStorage.clear();
+  clearRemoteAppsCache();
   // The first-run tours have their own describe block; every other test starts
   // with them already seen so they do not appear over the UI under test.
   window.localStorage.setItem(APPS_LIST_GUIDE_KEY, "1");
@@ -116,6 +118,30 @@ const APPS: AppsSnapshot["apps"] = [
 
 function snapshot(apps: AppsSnapshot["apps"]): AppsSnapshot {
   return { apps, serverRunning: true, runtime: { kind: "node", program: "node", version: "26.3.0" } };
+}
+
+function remotePeer() {
+  return {
+    desktopId: "desktop_studio",
+    pairId: "pair_studio",
+    name: "Studio iMac",
+    icon: "laptop",
+    connected: true,
+    stopped: false,
+    error: null,
+    bridgeInstanceId: "bridge_studio",
+    features: ["apps_v1", "apps_edit_v1", "apps_manage_v1"],
+    agentAvailable: true,
+  };
+}
+
+async function flushRemote() {
+  for (let i = 0; i < 6; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
 }
 
 function view(data: AppsSnapshot | null, over: Partial<Parameters<typeof AppsView>[0]> = {}) {
@@ -644,6 +670,135 @@ describe("opening a app", () => {
     });
     expect(appFrame()).toBe(first);
     expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(2);
+  });
+
+  it("switches to a remote app requested by the shell and opens its frame", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { appId?: string; type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot(APPS);
+        if (payload.command.type === "open_app")
+          return { appId: payload.command.appId, html: "<!doctype html><html><body>trade</body></html>", title: "Trade OS", token: "tok-1" };
+      }
+      return undefined;
+    });
+    view(snapshot([]), {
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 1 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+    expect(container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!.value).toBe("desktop_studio");
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+    expect(invokeCommand).toHaveBeenCalledWith("remote_peer_request", {
+      command: { appId: "trade-os", appTheme: "dark", type: "open_app" },
+      desktopId: "desktop_studio",
+      lane: "list",
+    });
+  });
+
+  it("reuses the remote list the palette fetched instead of asking the host twice", async () => {
+    let listCalls = 0;
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { appId?: string; type: string } };
+        if (payload.command.type === "list_apps") {
+          listCalls += 1;
+          return snapshot(APPS);
+        }
+        if (payload.command.type === "open_app")
+          return { appId: payload.command.appId, html: "<!doctype html><html><body>trade</body></html>", title: "Trade OS", token: "tok-1" };
+      }
+      return undefined;
+    });
+    // The palette reads the list before the row is chosen.
+    await act(async () => {
+      await fetchRemoteApps("desktop_studio");
+    });
+    expect(listCalls).toBe(1);
+    view(snapshot([]), {
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 1 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+    expect(listCalls).toBe(1);
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+  });
+
+  it("keeps kept-alive local frames intact when a remote app opens from the palette", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_open")
+        return SESSION_URL;
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { appId?: string; type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot(APPS);
+        if (payload.command.type === "open_app")
+          return { appId: payload.command.appId, html: "<!doctype html><html><body>trade</body></html>", title: "Trade OS", token: "tok-1" };
+      }
+      return undefined;
+    });
+    const peers = [remotePeer()];
+    view(snapshot(APPS), { remotePeers: peers });
+    await click(openButton("System monitor"));
+    await flushRemote();
+    const localFrame = appFrame();
+    expect(localFrame).toBeTruthy();
+
+    view(snapshot(APPS), {
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 1 },
+      remotePeers: peers,
+    });
+    await flushRemote();
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+    expect(container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!.value).toBe("desktop_studio");
+    // The local kept-alive document remains mounted (hidden) behind the remote one.
+    expect(container.contains(localFrame)).toBe(true);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(1);
+
+    view(snapshot(APPS), {
+      openRequest: { desktopId: "local", id: "trade-os", nonce: 2 },
+      remotePeers: peers,
+    });
+    await flushRemote();
+    expect(container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!.value).toBe("local");
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(2);
+    const frames = [...container.querySelectorAll<HTMLIFrameElement>("iframe[data-testid='app-frame']")];
+    expect(frames).toHaveLength(2);
+    // The earlier local frame was reactivated, not remounted.
+    expect(frames[0]).toBe(localFrame);
+  });
+
+  it("shows a remote error or empty list without crashing when the requested app is missing", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return { apps: [], error: "host list failed", serverRunning: false };
+      }
+      return undefined;
+    });
+    view(snapshot(APPS), {
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 1 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+    expect(container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!.value).toBe("desktop_studio");
+    expect(container.textContent).toContain("host list failed");
+    expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
+
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "remote_peer_request")
+        throw new Error("desktop is offline");
+      return undefined;
+    });
+    view(snapshot(APPS), {
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 2 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+    expect(container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!.value).toBe("desktop_studio");
+    expect(container.textContent).toContain("desktop is offline");
   });
 
   it("restores the same document when coming back to a app from the list", async () => {
