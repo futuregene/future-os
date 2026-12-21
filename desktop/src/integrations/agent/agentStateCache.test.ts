@@ -430,6 +430,27 @@ describe("agentStateCache event listener", () => {
     expect(getCachedAgentState("t-run-end")?.usage?.costCny).toBe(0.42);
   });
 
+  it("forwards the per-session Computer Use switch event to open surfaces", () => {
+    const handler = vi.fn();
+    window.addEventListener("future:agent-event", handler);
+    emit({
+      _eventType: "session_computer_use_changed",
+      sessionId: "s-cua",
+      threadId: "t-cua",
+      enabled: true,
+      globalEnabled: true,
+      effective: true,
+    });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect((handler.mock.calls[0]?.[0] as CustomEvent).detail).toMatchObject({
+      threadId: "t-cua",
+      sessionId: "s-cua",
+      eventType: "session_computer_use_changed",
+      payload: { enabled: true, globalEnabled: true, effective: true },
+    });
+    window.removeEventListener("future:agent-event", handler);
+  });
+
   it("forwards content events as window CustomEvents", () => {
     const received: CustomEvent[] = [];
     window.addEventListener("future:agent-event", e =>

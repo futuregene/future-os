@@ -392,6 +392,43 @@ def compare_report_sets(baseline_reports, candidate_reports, seed, resamples=100
     }
 
 
+# Frozen baselines predate protocol metadata added later. Their binaries can
+# still measure every timing scenario correctly while failing only the new
+# metadata assertions; those failures must not invalidate a paired A/B. The
+# candidate is always checked strictly.
+LEGACY_METADATA_ONLY_CHECKS = frozenset({
+    "ax_tree_identical_output",
+    "screenshot_identical_output",
+})
+
+
+def legacy_metadata_only_failures(report):
+    """Failed check names when they are *only* newer metadata assertions.
+
+    Returns the sorted names for a legacy-compatible baseline report, or None
+    when the report has any real failure. Requires every timing scenario to
+    pass, no timeout, and a benchmark JSON result was produced (exit code 1 is
+    expected from an older binary whose aggregate `ok` includes metadata).
+    """
+    process = report.get("process") or {}
+    if process.get("timed_out"):
+        return None
+    if process.get("exit_code") not in (0, 1):
+        return None
+    scenarios = report.get("scenarios") or []
+    if not scenarios or not all(item.get("ok") for item in scenarios):
+        return None
+    checks = report.get("checks") or []
+    failed = sorted(
+        check.get("name") for check in checks if check.get("ok") is not True
+    )
+    if not failed or any(not name for name in failed):
+        return None
+    if not set(failed).issubset(LEGACY_METADATA_ONLY_CHECKS):
+        return None
+    return failed
+
+
 def _scenario_success_rate(reports):
     total = 0
     ok = 0
@@ -568,6 +605,17 @@ def render_compare_markdown(comparison, title="Computer Use candidate vs baselin
         f"- Overall invocation success rate: baseline {comparison.get('baseline_success_rate', 0) * 100:.1f}%, "
         f"candidate {comparison.get('candidate_success_rate', 0) * 100:.1f}%"
     )
+    legacy_checks = comparison.get("baseline_legacy_metadata_only_checks") or []
+    accepted = sorted({
+        name
+        for run_checks in legacy_checks
+        for name in (run_checks or [])
+    })
+    if accepted:
+        lines.append(
+            "- Legacy baseline accepted metadata-only pending checks: "
+            + ", ".join(f"`{name}`" for name in accepted)
+        )
     lines.append(
         f"- Scenario success rate: baseline {comparison.get('baseline_scenario_success_rate', 0) * 100:.1f}%, "
         f"candidate {comparison.get('candidate_scenario_success_rate', 0) * 100:.1f}%"
@@ -1196,6 +1244,12 @@ def cmd_compare(args):
         seed=args.seed,
         resamples=args.bootstrap,
     )
+    baseline_legacy = legacy_metadata_only_failures(baseline)
+    computed["baseline_raw_success_rate"] = computed["baseline_success_rate"]
+    computed["baseline_success_rate"] = sum(
+        1 for report in baseline_reports
+        if report.get("ok") or legacy_metadata_only_failures(report) is not None
+    ) / len(baseline_reports)
     comparison = {
         "schema": SCHEMA_COMPARE,
         "paired": False,
@@ -1205,7 +1259,9 @@ def cmd_compare(args):
         "warmup": warmup,
         "baseline_source": baseline.get("source") or {},
         "candidate_source": candidate_source,
-        "baseline_ok": bool(baseline.get("ok")),
+        "baseline_ok": bool(baseline.get("ok"))
+        or baseline_legacy is not None,
+        "baseline_legacy_metadata_only_checks": baseline_legacy or [],
         "candidate_ok": bool(candidate.get("ok")),
         **computed,
     }
@@ -1316,6 +1372,21 @@ def run_ab(args, baseline, iterations, warmup):
     )
     for row in computed["scenarios"]:
         row["paired_pairs"] = len(baseline_reports)
+    baseline_legacy = [
+        legacy_metadata_only_failures(report) for report in baseline_reports
+    ]
+    baseline_ok = all(
+        report.get("ok") or legacy is not None
+        for report, legacy in zip(baseline_reports, baseline_legacy)
+    )
+    # A frozen baseline's raw process exits 1 only because its binary predates
+    # metadata assertions. Once those are accepted above, count that invocation
+    # as successful so the summary does not contradict baseline_ok=True.
+    computed["baseline_raw_success_rate"] = computed["baseline_success_rate"]
+    computed["baseline_success_rate"] = sum(
+        1 for report, legacy in zip(baseline_reports, baseline_legacy)
+        if report.get("ok") or legacy is not None
+    ) / len(baseline_reports)
     comparison = {
         "schema": SCHEMA_AB,
         "paired": True,
@@ -1327,7 +1398,10 @@ def run_ab(args, baseline, iterations, warmup):
         "warmup": warmup,
         "baseline_source": source_info(baseline_source),
         "candidate_source": source_info(candidate_source),
-        "baseline_ok": all(report.get("ok") for report in baseline_reports),
+        "baseline_ok": baseline_ok,
+        "baseline_legacy_metadata_only_checks": [
+            names or [] for names in baseline_legacy
+        ],
         "candidate_ok": all(report.get("ok") for report in candidate_reports),
         **computed,
         "runs": [
@@ -1641,6 +1715,35 @@ def run_self_test():
     failed_comparison.update(failed_computed)
     failed_md = render_compare_markdown(failed_comparison)
     check("compare_markdown_failures", "forced failure" in failed_md)
+
+    # Legacy baseline compatibility: only newer metadata assertions may fail on
+    # the baseline; any timing scenario or other check failure stays fatal.
+    legacy = _fixture_report({"alpha": [10_000_000 + i for i in range(10)]})
+    legacy["checks"] = [
+        {"name": "ax_diff_initial_full_tree", "ok": True, "detail": "ok"},
+        {"name": "ax_tree_identical_output", "ok": False, "detail": "missing helperEpoch"},
+        {"name": "screenshot_identical_output", "ok": False, "detail": "missing imageId"},
+    ]
+    legacy["checks_ok"] = False
+    legacy["ok"] = False
+    legacy["process"]["exit_code"] = 1
+    check(
+        "legacy_metadata_only_compatible",
+        legacy_metadata_only_failures(legacy)
+        == ["ax_tree_identical_output", "screenshot_identical_output"],
+        str(legacy_metadata_only_failures(legacy)),
+    )
+    other_failure = json.loads(json.dumps(legacy))
+    other_failure["checks"].append({"name": "failure_bad_json_line", "ok": False, "detail": "broken"})
+    check("legacy_real_failure_still_fails", legacy_metadata_only_failures(other_failure) is None)
+    failed_scenario = json.loads(json.dumps(legacy))
+    failed_scenario["scenarios"][0]["ok"] = False
+    check("legacy_timing_failure_still_fails", legacy_metadata_only_failures(failed_scenario) is None)
+    timed_out = json.loads(json.dumps(legacy))
+    timed_out["process"]["timed_out"] = True
+    check("legacy_timeout_still_fails", legacy_metadata_only_failures(timed_out) is None)
+    clean = _fixture_report({"alpha": [10_000_000 + i for i in range(10)]})
+    check("legacy_clean_report_not_flagged", legacy_metadata_only_failures(clean) is None)
 
     # Paired multi-run aggregation and paired ratio summary.
     base_runs = [

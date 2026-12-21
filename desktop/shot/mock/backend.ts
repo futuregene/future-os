@@ -883,6 +883,39 @@ function peerList(): typeof remotePeers {
 /** Mutable copy so a capture can show a task being toggled or deleted. */
 const taskList = tasks.map(task => ({ ...task }));
 
+// Harness-only composer controls. The query flag seeds the first render; the
+// setter mutates it so a click shows the authoritative next snapshot.
+let sessionComputerUseEnabled = new URLSearchParams(window.location.search).get("cua") === "on";
+let persistentActive = new URLSearchParams(window.location.search).get("persistent") === "active";
+
+function sessionComputerUseState() {
+  const globalEnabled = true;
+  return {
+    enabled: sessionComputerUseEnabled,
+    globalEnabled,
+    effective: sessionComputerUseEnabled && globalEnabled,
+  };
+}
+
+function persistentSnapshot() {
+  if (!persistentActive)
+    return { enabled: false, task: null };
+  return {
+    enabled: true,
+    task: {
+      id: "shot_persistent",
+      revision: 1,
+      generation: 1,
+      phase: "active",
+      enabled: true,
+      objective: "持续跟进这个任务",
+      rounds: 2,
+      spentMicros: 120000,
+      limits: { maxRounds: 20, maxDurationMs: 3_600_000 },
+    },
+  };
+}
+
 const handlers: Record<string, (args: any) => unknown> = {
   get_fusion_settings: () => fusionSettings,
   update_fusion_settings: args => saveFusionSettings(args.input as FusionSettingsPatch),
@@ -917,6 +950,21 @@ const handlers: Record<string, (args: any) => unknown> = {
   app_build_info: () => buildInfo,
   get_app_settings: () => settings,
   update_app_settings: args => patchSettings(args?.input ?? {}),
+  // Session-level Computer Use paired with the composer's Persistent Mode row.
+  // `?cua=on` starts this conversation opted in; toggling keeps mock state so
+  // the capture exercises the real button and re-render.
+  get_session_computer_use: () => sessionComputerUseState(),
+  set_session_computer_use: (args) => {
+    sessionComputerUseEnabled = Boolean(args?.enabled);
+    return sessionComputerUseState();
+  },
+  // Captures opt into an active task with `?persistent=active`; otherwise this
+  // reports the idle snapshot the real agent returns.
+  persistent_get: () => persistentSnapshot(),
+  persistent_control: () => {
+    persistentActive = false;
+    return { task: persistentSnapshot().task };
+  },
   get_future_environment: () => ({ environment: "production", platformUrl: "https://api.future-os.cn" }),
   set_future_environment: () => ({ environment: "production", platformUrl: "https://api.future-os.cn" }),
   probe_sandbox: () => ({ available: true, tier: "sandbox", platform: "macos" }),

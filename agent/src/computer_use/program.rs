@@ -221,6 +221,10 @@ pub struct ProgramSession {
     /// carries it so helper frames/trees/receipts/images stay partitioned.
     session_id: String,
     image_stats: Mutex<SessionImageStats>,
+    /// Per-session Computer Use opt-in. Global settings and this flag must
+    /// both be enabled; the server flips it live when the user toggles the
+    /// session switch, so a tool call already in flight can be fenced off.
+    enabled: std::sync::atomic::AtomicBool,
 }
 
 struct SessionState {
@@ -280,12 +284,27 @@ impl ProgramSession {
                 last_budget_bytes: MAX_PROGRAM_IMAGE_BYTES,
                 ..SessionImageStats::default()
             }),
+            // Standalone/test runtimes have no ServerSession gate; the owning
+            // session sets this explicitly when it is created or restored.
+            enabled: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
     /// Stable helper session id for this JS program session.
     pub fn session_id(&self) -> &str {
         &self.session_id
+    }
+
+    /// Whether this session has opted into Computer Use. Callers combine this
+    /// with the global setting; it is live so a mid-run toggle takes effect
+    /// before the next tool call.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled
+            .store(enabled, std::sync::atomic::Ordering::Release);
     }
 
     /// Cumulative image count/byte/omission statistics for this session.

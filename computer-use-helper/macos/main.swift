@@ -16,8 +16,19 @@ import Darwin
 // newline-delimited JSON. It deliberately does not depend on AppleScript /
 // Automation permissions: screenshot + AX + CGEvent cover the contract.
 
-let helperVersion = "1.5.0"
+let helperVersion = "1.5.1"
 let protocolVersion = 1
+
+// Screenshot edge contract shared with the Agent tool schema and the native
+// Rust helper: default 2048 px, capped at 3840 px.
+let screenshotDefaultMaxEdge: CGFloat = 2048
+let screenshotMaxMaxEdge: CGFloat = 3840
+let screenshotMinMaxEdge: CGFloat = 320
+
+func screenshotMaxEdge(_ req: [String: Any]) -> CGFloat {
+    let requested = number(req, "maxWidth") ?? Double(screenshotDefaultMaxEdge)
+    return CGFloat(max(Double(screenshotMinMaxEdge), min(Double(screenshotMaxMaxEdge), requested)))
+}
 
 struct HelperError: Error {
     let code: String
@@ -1759,7 +1770,7 @@ func pasteText(_ text: String, req: [String: Any]) throws -> [String: Any] {
         postKeyCode(9, flags: .maskCommand)
     }
     usleep(80_000)
-    return keyboardTreeReply(prefix: "Pasted \(text.count) characters.", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
+    return keyboardTreeReply(prefix: "Pasted \(text.count) characters.", app: target, refresh: refreshTree, targetKey: axRefreshTargetKey(for: req), windowID: axRefreshWindowID(for: req))
 }
 
 func mouseMovePoint(_ req: [String: Any]) throws -> [String: Any] {
@@ -1853,7 +1864,7 @@ func sendKeyEventRequest(_ req: [String: Any]) throws -> [String: Any] {
     }
     usleep(30_000)
     let refreshTree = (req["refreshTree"] as? Bool) ?? false
-    return keyboardTreeReply(prefix: "Key \(key) \(down ? "down" : "up").", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
+    return keyboardTreeReply(prefix: "Key \(key) \(down ? "down" : "up").", app: target, refresh: refreshTree, targetKey: axRefreshTargetKey(for: req), windowID: axRefreshWindowID(for: req))
 }
 
 
@@ -2029,10 +2040,46 @@ struct AXBuildResult {
     let count: Int
     let truncated: Bool
     let windowTitle: String
+    let windowId: UInt32?
     let elements: [String: AXUIElement]
 }
 
-func buildAXTree(appElement: AXUIElement, maxElements: Int, maxDepth: Int) -> AXBuildResult {
+@_silgen_name("_AXUIElementGetWindow")
+func cuaAXElementWindowID(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
+
+/// CGWindow id backing an AX window element. Some AppKit versions expose the
+/// numeric id only through this long-standing AX SPI; nil falls back to title
+/// matching for apps whose id cannot be read.
+func axElementWindowID(_ element: AXUIElement) -> UInt32? {
+    var windowID: CGWindowID = 0
+    guard cuaAXElementWindowID(element, &windowID) == .success, windowID > 0 else { return nil }
+    return UInt32(windowID)
+}
+
+func axWindowElements(_ appElement: AXUIElement) -> [AXUIElement] {
+    (axAttribute(appElement, kAXWindowsAttribute) as? [AnyObject])?
+        .compactMap { asAXElement($0) } ?? []
+}
+
+/// Resolve an explicit CGWindow id to its AX window. Never falls back to the
+/// focused window: observing a different document than the requested one is
+/// worse than reporting that the target is gone.
+func resolveAXTargetWindow(appElement: AXUIElement, windowID: UInt32, expectedTitle: String) -> AXUIElement? {
+    let windows = axWindowElements(appElement)
+    let numbered = windows.compactMap { element -> (AXUIElement, UInt32)? in
+        guard let id = axElementWindowID(element) else { return nil }
+        return (element, id)
+    }
+    if !numbered.isEmpty {
+        return numbered.first { $0.1 == windowID }?.0
+    }
+    // No ids exposed by this app: only an unambiguous title match is safe.
+    guard !expectedTitle.isEmpty else { return nil }
+    let matches = windows.filter { axString($0, kAXTitleAttribute) == expectedTitle }
+    return matches.count == 1 ? matches.first : nil
+}
+
+func buildAXTree(appElement: AXUIElement, maxElements: Int, maxDepth: Int, targetWindow: AXUIElement? = nil) -> AXBuildResult {
     var lines: [String] = []
     var elements: [String: AXUIElement] = [:]
     var nextId = 0
@@ -2040,17 +2087,22 @@ func buildAXTree(appElement: AXUIElement, maxElements: Int, maxDepth: Int) -> AX
     var truncated = false
     var visited = Set<CFHashCode>()
 
-    let windows = (axAttribute(appElement, kAXWindowsAttribute) as? [AnyObject])?
-        .compactMap { asAXElement($0) } ?? []
+    let windows = axWindowElements(appElement)
     let nonMenuChild = axChildren(appElement).first { child in
         axRoleName(axString(child, kAXRoleAttribute)) != "menubar"
     }
-    let root = asAXElement(axAttribute(appElement, kAXFocusedWindowAttribute))
-        ?? asAXElement(axAttribute(appElement, kAXMainWindowAttribute))
-        ?? windows.first
-        ?? nonMenuChild
-        ?? appElement
+    let root: AXUIElement
+    if let targetWindow {
+        root = targetWindow
+    } else {
+        root = asAXElement(axAttribute(appElement, kAXFocusedWindowAttribute))
+            ?? asAXElement(axAttribute(appElement, kAXMainWindowAttribute))
+            ?? windows.first
+            ?? nonMenuChild
+            ?? appElement
+    }
     let windowTitle = axString(root, kAXTitleAttribute)
+    let resolvedWindowId = axElementWindowID(root)
 
     func visit(_ element: AXUIElement, depth: Int) {
         if visitedCount >= maxElements {
@@ -2138,6 +2190,7 @@ func buildAXTree(appElement: AXUIElement, maxElements: Int, maxDepth: Int) -> AX
         count: visitedCount,
         truncated: truncated,
         windowTitle: windowTitle,
+        windowId: resolvedWindowId,
         elements: elements
     )
 }
@@ -2145,6 +2198,28 @@ func buildAXTree(appElement: AXUIElement, maxElements: Int, maxDepth: Int) -> AX
 var axElements: [String: AXUIElement] = [:]
 var axTargetPid: pid_t = 0
 var axTargetInfo: [String: Any] = [:]
+/// Window whose accessibility tree is current. When `axTargetWindowExplicit`
+/// is true, post-action refreshes stay on this window even if focus moved.
+var axTargetWindowId: UInt32? = nil
+var axTargetWindowExplicit = false
+
+/// Window scope for a post-action refresh. An explicit request target wins;
+/// otherwise a tree observed on a window stays on that window, while a plain
+/// app/default action returns to the app's focused window behavior.
+func axRefreshWindowID(for req: [String: Any]) -> UInt32? {
+    if let raw = string(req, "windowId")?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+        return UInt32(raw)
+    }
+    if let app = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty { return nil }
+    if protocolTreeTargetKey(req) == "default", axTargetWindowExplicit, let id = axTargetWindowId { return id }
+    return nil
+}
+
+func axRefreshTargetKey(for req: [String: Any]) -> String {
+    let key = protocolTreeTargetKey(req)
+    if key == "default", let id = axRefreshWindowID(for: req) { return "w:\(id)" }
+    return key
+}
 var axLastMaxElements = 300
 var axLastMaxDepth = 12
 var axLastTreeKey: String?
@@ -2409,6 +2484,7 @@ struct AXTreeObservation {
     let fullText: String
     let lines: [String]
     let windowTitle: String
+    let windowId: UInt32?
     let elementCount: Int
     let actionableCount: Int
     let truncated: Bool
@@ -2519,17 +2595,19 @@ func diffAXLines(previous: [String], current: [String]) -> [String] {
     return out
 }
 
-func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, showDiff: Bool = false, targetKey: String = "default", force: Bool = false, sessionKey: String? = nil, now: TimeInterval = Date().timeIntervalSince1970) -> [String: Any] {
+func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, showDiff: Bool = false, targetKey: String = "default", force: Bool = false, windowID: UInt32? = nil, sessionKey: String? = nil, now: TimeInterval = Date().timeIntervalSince1970) -> [String: Any] {
     let session = sessionKey ?? activeSessionKey
     let observerBox = ensureAXObserver(sessionKey: session, pid: app.processIdentifier)
     let events = observerBox.eventSnapshot()
     let observerAvailable = events.installed && events.healthy && !events.acceptedNotifications.isEmpty
-    let requestKey = "\(targetKey)|\(app.processIdentifier)|\(app.bundleIdentifier ?? "")|\(app.localizedName ?? "")|\(maxElements)|\(maxDepth)"
+    let windowKeyPart = windowID.map(String.init) ?? "-"
+    let requestKey = "\(targetKey)|\(app.processIdentifier)|\(app.bundleIdentifier ?? "")|\(app.localizedName ?? "")|\(windowKeyPart)|\(maxElements)|\(maxDepth)"
     var missReason = "no_snapshot"
     if let snapshot = axTreeSnapshot {
         let targetAlive = !app.isTerminated
             && app.processIdentifier == snapshot.pid
             && NSRunningApplication(processIdentifier: snapshot.pid) != nil
+            && (snapshot.windowId.map { (windowDetailsForID($0)?.pid ?? -1) == snapshot.pid } ?? true)
         let evaluation = AXTreeCacheEvaluation(
             hasSnapshot: true,
             requestKeyMatches: snapshot.requestKey == requestKey && snapshot.pid == app.processIdentifier,
@@ -2553,6 +2631,8 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
             axElements = snapshot.elements
             axTargetPid = snapshot.pid
             axTargetInfo = snapshot.appInfo
+            axTargetWindowId = snapshot.windowId
+            axTargetWindowExplicit = windowID != nil
             lastObservedApp = app
             axLastMaxElements = maxElements
             axLastMaxDepth = maxDepth
@@ -2588,6 +2668,7 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
                 payload["changed"] = changed
                 payload["previousTreeRevision"] = Int(snapshot.revision)
             }
+            if let shownWindowId = snapshot.windowId { payload["windowId"] = String(shownWindowId) }
             return payload
         }
     }
@@ -2603,15 +2684,30 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
     if AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue as CFTypeRef) == .attributeUnsupported {
         _ = AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue as CFTypeRef)
     }
-    let built = buildAXTree(appElement: appElement, maxElements: maxElements, maxDepth: maxDepth)
+    let targetWindow: AXUIElement?
+    if let windowID {
+        guard let details = windowDetailsForID(windowID), details.pid == app.processIdentifier else {
+            return ["ok": false, "code": "no_window", "error": "No visible window with id \(windowID) belongs to \(app.localizedName ?? "the target app"). Call action=list_windows to refresh window ids."]
+        }
+        guard let resolved = resolveAXTargetWindow(appElement: appElement, windowID: windowID, expectedTitle: details.title) else {
+            return ["ok": false, "code": "no_window", "error": "Window \(windowID) no longer exposes an accessibility window; refresh with action=list_windows and action=tree."]
+        }
+        targetWindow = resolved
+    } else {
+        targetWindow = nil
+    }
+    let built = buildAXTree(appElement: appElement, maxElements: maxElements, maxDepth: maxDepth, targetWindow: targetWindow)
+    let resolvedTreeWindowId = windowID ?? built.windowId
     axElements = built.elements
     axTargetPid = app.processIdentifier
     axTargetInfo = appInfo(app)
+    axTargetWindowId = resolvedTreeWindowId
+    axTargetWindowExplicit = windowID != nil
     lastObservedApp = app
     axLastMaxElements = maxElements
     axLastMaxDepth = maxDepth
     let lines = built.text.isEmpty ? [] : built.text.components(separatedBy: "\n")
-    let key = "\(app.processIdentifier)|\(app.bundleIdentifier ?? "")|\(app.localizedName ?? "")|\(built.windowTitle)|\(maxElements)|\(maxDepth)"
+    let key = "\(targetKey)|\(app.processIdentifier)|\(app.bundleIdentifier ?? "")|\(app.localizedName ?? "")|\(resolvedTreeWindowId.map(String.init) ?? built.windowTitle)|\(maxElements)|\(maxDepth)"
     let previousRevision = (showDiff && axLastTreeKey == key) ? axLastTreeRevision : nil
     let body: String
     var changed = true
@@ -2650,6 +2746,7 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
         fullText: built.text,
         lines: lines,
         windowTitle: built.windowTitle,
+        windowId: resolvedTreeWindowId,
         elementCount: built.count,
         actionableCount: built.elements.count,
         truncated: built.truncated,
@@ -2676,6 +2773,7 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
         "observerEventCount": events.eventCount,
     ]
     payload["rebuildReason"] = force ? "forced" : missReason
+    if let shownWindowId = resolvedTreeWindowId { payload["windowId"] = String(shownWindowId) }
     if showDiff {
         payload["diff"] = true
         payload["changed"] = changed
@@ -2691,12 +2789,26 @@ func buildAXTreePayload(req: [String: Any]) throws -> [String: Any] {
         throw HelperError(code: "permission_accessibility", message: "Accessibility permission is not granted to FutureOS Computer Use. Enable it in System Settings → Privacy & Security → Accessibility and retry.")
     }
     let selector = string(req, "app")
-    let app = try resolveRunningApp(selector)
+    var app = try resolveRunningApp(selector)
+    var windowID: UInt32? = nil
+    if let widString = string(req, "windowId")?.trimmingCharacters(in: .whitespacesAndNewlines), !widString.isEmpty {
+        guard let wid = UInt32(widString) else {
+            throw HelperError(code: "bad_request", message: "windowId must be a numeric CGWindow id")
+        }
+        guard let details = windowDetailsForID(wid) else {
+            throw HelperError(code: "no_window", message: "No visible window with id \(wid). Call action=list_windows to refresh window ids.")
+        }
+        guard let owner = NSRunningApplication(processIdentifier: pid_t(details.pid)) else {
+            throw HelperError(code: "no_window", message: "Window \(wid) has no running owner application.")
+        }
+        app = owner
+        windowID = wid
+    }
     let maxElements = Int(max(20.0, min(1000.0, number(req, "maxElements") ?? 300.0)))
     let maxDepth = Int(max(1.0, min(32.0, number(req, "maxDepth") ?? 12.0)))
     let showDiff = (req["showDiff"] as? Bool) ?? false
     let force = (req["force"] as? Bool) ?? (req["fresh"] as? Bool) ?? (req["full"] as? Bool) ?? false
-    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth, showDiff: showDiff, targetKey: protocolTreeTargetKey(req), force: force)
+    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth, showDiff: showDiff, targetKey: protocolTreeTargetKey(req), force: force, windowID: windowID)
 }
 
 func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
@@ -2733,7 +2845,7 @@ func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "dispatched": true, "elementId": id, "text": text]
     let shouldRefresh = (req["refresh"] as? Bool) ?? true
     if shouldRefresh, axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid) {
-        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req), force: true)
+        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: axRefreshTargetKey(for: req), force: true, windowID: axRefreshWindowID(for: req))
         if let freshText = fresh["text"] as? String {
             text += "\n" + freshText
             payload["text"] = text
@@ -2781,7 +2893,7 @@ func selectElement(_ req: [String: Any]) throws -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "dispatched": true, "elementId": id, "text": text]
     let shouldRefresh = (req["refresh"] as? Bool) ?? true
     if shouldRefresh, axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid) {
-        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req), force: true)
+        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: axRefreshTargetKey(for: req), force: true, windowID: axRefreshWindowID(for: req))
         if let freshText = fresh["text"] as? String {
             text += "\n" + freshText
             payload["text"] = text
@@ -2831,7 +2943,10 @@ func refreshAXAfterAction(_ req: [String: Any], prefix: String) -> [String: Any]
             ?? (axTargetPid > 0 ? NSRunningApplication(processIdentifier: axTargetPid) : nil)
             ?? NSWorkspace.shared.frontmostApplication
         if let app = target, !app.isTerminated {
-            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req), force: true)
+            let batchKey = protocolBatchTreeTargetKey(req)
+            let batchWindowID: UInt32? = batchKey.hasPrefix("w:") ? UInt32(batchKey.dropFirst(2)) : axRefreshWindowID(for: req)
+            let refreshKey = batchKey == "default" ? axRefreshTargetKey(for: req) : batchKey
+            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: refreshKey, force: true, windowID: batchWindowID)
             if let freshText = fresh["text"] as? String {
                 payload["text"] = prefix + "\n" + freshText
             }
@@ -3529,10 +3644,10 @@ func postDirectedText(_ text: String, pid: pid_t) -> Bool {
 
 /// Capture a refreshed AX tree for the app that received keyboard input so the
 /// tool can return text confirmation instead of an expensive full screenshot.
-func keyboardTreeReply(prefix: String, app: NSRunningApplication?, refresh: Bool, targetKey: String = "default") -> [String: Any] {
+func keyboardTreeReply(prefix: String, app: NSRunningApplication?, refresh: Bool, targetKey: String = "default", windowID: UInt32? = nil) -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "text": prefix]
     guard refresh, let app, !app.isTerminated, !isBlockedControlApp(app) else { return payload }
-    let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: targetKey, force: true)
+    let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: targetKey, force: true, windowID: windowID)
     if let freshText = fresh["text"] as? String {
         payload["text"] = prefix + "\n" + freshText
         payload["mode"] = "ax"
@@ -3669,6 +3784,8 @@ struct ProtocolSessionState {
     var axElements: [String: AXUIElement] = [:]
     var axTargetPid: pid_t = 0
     var axTargetInfo: [String: Any] = [:]
+    var axTargetWindowId: UInt32? = nil
+    var axTargetWindowExplicit = false
     var axLastMaxElements = 300
     var axLastMaxDepth = 12
     var axLastTreeKey: String? = nil
@@ -3699,6 +3816,8 @@ func saveActiveSessionState() {
     state.axElements = axElements
     state.axTargetPid = axTargetPid
     state.axTargetInfo = axTargetInfo
+    state.axTargetWindowId = axTargetWindowId
+    state.axTargetWindowExplicit = axTargetWindowExplicit
     state.axLastMaxElements = axLastMaxElements
     state.axLastMaxDepth = axLastMaxDepth
     state.axLastTreeKey = axLastTreeKey
@@ -3728,6 +3847,8 @@ func loadSessionState(_ key: String) {
     axElements = state.axElements
     axTargetPid = state.axTargetPid
     axTargetInfo = state.axTargetInfo
+    axTargetWindowId = state.axTargetWindowId
+    axTargetWindowExplicit = state.axTargetWindowExplicit
     axLastMaxElements = state.axLastMaxElements
     axLastMaxDepth = state.axLastMaxDepth
     axLastTreeKey = state.axLastTreeKey
@@ -3854,7 +3975,7 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
             ?? (axTargetPid > 0 ? NSRunningApplication(processIdentifier: axTargetPid) : nil)
             ?? NSWorkspace.shared.frontmostApplication
         if let app = target, !app.isTerminated, !isBlockedControlApp(app) {
-            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolBatchTreeTargetKey(req), force: true)
+            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: axRefreshTargetKey(for: req), force: true, windowID: axRefreshWindowID(for: req))
             if let freshText = fresh["text"] as? String {
                 payload["text"] = "ok (\(rawActions.count) actions)\n" + freshText
                 payload["mode"] = "ax"
@@ -4111,7 +4232,7 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
         case "batch":
             return try handleBatch(req)
         case "screenshot", "zoom":
-            let maxEdge = CGFloat(max(320.0, min(1920.0, number(req, "maxWidth") ?? 1280.0)))
+            let maxEdge = screenshotMaxEdge(req)
             let includeImage = (req["includeImage"] as? Bool) ?? true
             let appSelector = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if command == "screenshot", let widString = string(req, "windowId")?.trimmingCharacters(in: .whitespacesAndNewlines), !widString.isEmpty {
@@ -4319,7 +4440,7 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
                 }
                 postText(text)
             }
-            return keyboardTreeReply(prefix: "Typed \(text.count) characters.", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
+            return keyboardTreeReply(prefix: "Typed \(text.count) characters.", app: target, refresh: refreshTree, targetKey: axRefreshTargetKey(for: req), windowID: axRefreshWindowID(for: req))
         case "key":
             let combo = string(req, "key") ?? ""
             guard let (code, flags) = parseCombo(combo) else {
@@ -4340,7 +4461,7 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
                 }
                 postKeyCode(code, flags: flags)
             }
-            return keyboardTreeReply(prefix: "Pressed \(combo).", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
+            return keyboardTreeReply(prefix: "Pressed \(combo).", app: target, refresh: refreshTree, targetKey: axRefreshTargetKey(for: req), windowID: axRefreshWindowID(for: req))
         case "scroll":
             let dy = Int32(max(-20000.0, min(20000.0, number(req, "dy") ?? 0)))
             let dx = Int32(max(-20000.0, min(20000.0, number(req, "dx") ?? 0)))
