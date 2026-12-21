@@ -3996,17 +3996,20 @@ fn js_list_windows(_this: &JsValue, args: &[JsValue], context: &mut Context) -> 
 
 fn js_get_window(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let window_id = arg_string(args, 0, "getWindow", "windowId", context)?;
-    let app = if let Some(options) = arg_object(args, 1, "getWindow", context)? {
-        options
-            .get("app")
+    let undefined = JsValue::undefined();
+    let second = args.get(1).unwrap_or(&undefined);
+    let app = if second.as_object().is_some() {
+        let options = second.to_json(context)?;
+        match options
+            .as_ref()
+            .and_then(|value| value.get("app"))
             .and_then(Value::as_str)
-            .map(str::to_string)
+        {
+            Some(app) => Some(app.to_string()),
+            None => app_selector_from_value(second, "getWindow", context)?,
+        }
     } else {
-        app_selector_from_value(
-            args.get(1).unwrap_or(&JsValue::undefined()),
-            "getWindow",
-            context,
-        )?
+        app_selector_from_value(second, "getWindow", context)?
     };
     let mut request = json!({"command": "list_windows"});
     if let Some(app) = &app {
@@ -5715,6 +5718,10 @@ mod tests {
             inspect(wins.length);
             const win = await calc.getWindow("15604");
             inspect(win.windowId, win.title);
+            const winByApp = await cua.getWindow("15604", "com.apple.calculator");
+            inspect("win-by-app", winByApp.windowId, winByApp.title);
+            const winByOptions = await cua.getWindow("15604", { app: "com.apple.calculator" });
+            inspect("win-by-options", winByOptions.windowId);
             inspect(await calc.getAccessibilityTree({ details: true }));
             inspect(await win.getScreenshot());
             await win.invoke("3");
@@ -5758,6 +5765,16 @@ mod tests {
         assert!(result.text.contains("macos 3"), "{}", result.text);
         assert!(result.text.contains("1 Calculator"), "{}", result.text);
         assert!(result.text.contains("15604"), "{}", result.text);
+        assert!(
+            result.text.contains("win-by-app 15604 Calculator"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("win-by-options 15604"),
+            "{}",
+            result.text
+        );
         assert!(result.text.contains("Screenshot 10x10"), "{}", result.text);
         assert!(
             result.text.contains("com.apple.calculator"),
