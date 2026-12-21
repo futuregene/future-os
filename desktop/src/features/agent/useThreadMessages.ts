@@ -21,6 +21,7 @@ import { loadThreadHistory } from "./history/loadThreadHistory";
 import { reconcileThreadHistory } from "./reconcileThreadHistory";
 import { useSessionMessageEvents } from "./runtime/useSessionMessageEvents";
 import {
+  deleteThreadMessageSnapshot,
   getThreadHistoryCursor,
   getThreadMessageSnapshot,
   setThreadMessageSnapshot,
@@ -154,12 +155,14 @@ export function useThreadMessages({
     setHistoryTruncated(false);
     setHistoryError(null);
     if (replacing) {
+      if (threadId)
+        deleteThreadMessageSnapshot(threadId);
       setSessionChanged(true);
       setBlockingLoad(true);
       setRecentRunState(null);
       activeRunRef.current = { runId: null, startedAt: null };
     }
-  }, [source]);
+  }, [source, threadId]);
   useLayoutEffect(
     () => {
       aliveRef.current = true;
