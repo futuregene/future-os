@@ -141,11 +141,98 @@ seconds on the reference macOS host, well under one minute.
   differences between same-code runs reflect normal host noise (pin a quiet
   machine, compare with CI and enough iterations/pairs).
 
+## Same-model end-to-end A/B runner
+
+`e2e.py` implements the protocol below as a model-agnostic paired runner
+(Python 3 stdlib only). It freezes the task list and config digests, balances
+and randomizes variant order per pair, resets fixtures per attempt, enforces
+fixed model id/version, records verifier outcomes and exact token counts, and
+reports wall-clock-per-correct-success and tokens-per-correct-success ratios
+with paired bootstrap confidence intervals.
+
+```bash
+# Complete mock/dry-run of the protocol (no model or desktop required)
+python3 benchmark/computer-use/e2e.py self-test
+
+# Real run from a suite config
+python3 benchmark/computer-use/e2e.py run \
+  --config benchmark/computer-use/e2e.example.json \
+  --out benchmark/computer-use/results/e2e-latest
+```
+
+The runner invokes each variant's `adapter` command once per task per pair in
+the current attempt workdir. The adapter receives the task and model metadata
+through environment variables:
+
+- `CUA_E2E_TASK_ID`, `CUA_E2E_PROMPT`, `CUA_E2E_TASK_FILE` — frozen task identity
+  and full task JSON;
+- `CUA_E2E_VARIANT`, `CUA_E2E_PAIR`, `CUA_E2E_MODEL_ID`,
+  `CUA_E2E_MODEL_VERSION` — paired run context;
+- `CUA_E2E_ARTIFACT` — path where the adapter **must** write a UTF-8 JSON
+  object (also available as `CUA_E2E_ARTIFACT_DIR` for screenshots/files);
+- `CUA_E2E_WORKDIR`, `CUA_E2E_RUN_DIR` — isolated working/run directories.
+
+Required adapter artifact fields:
+
+```json
+{
+  "model_id": "future/deepseek-flash",
+  "model_version": "the-version-under-test",
+  "tokens": {"input": 1234, "output": 56, "reasoning": 0, "cached": 0},
+  "tool_calls": 7,
+  "helper_calls": 5
+}
+```
+
+`model_id`/`model_version` must match the config (and therefore both variants);
+`tokens.input`/`tokens.output` and `tool_calls` must be non-negative integers.
+Tokens are taken only from the artifact, never estimated. The runner then runs
+`verify`; exit 0 is a verified success. Failure classes are `timeout`,
+`agent_error`, `adapter_contract_error`, `verifier_timeout`, `wrong_result`,
+`harness_error` and `cleanup_error`. Prepare commands run before the task
+clock starts; adapter + verifier wall time is the primary endpoint. Outputs are
+`report.json` (raw per-attempt rows + summaries + comparison) and `report.md`.
+
+Example config shape (`e2e.example.json` is a runnable dry-run using
+`e2e_mock_adapter.py`; point each adapter command at a wrapper that runs
+`future`/the agent under that variant's helper and writes the artifact JSON
+and screenshots for real runs):
+
+```json
+{
+  "suite": "cua-e2e-v1",
+  "seed": 17,
+  "pairs": 5,
+  "timeout_s": 180,
+  "model": {"id": "future/deepseek-flash", "version": "fixed-version"},
+  "tasks": [
+    {
+      "id": "fill-form",
+      "prompt": "Fill the form with ... and submit it.",
+      "prepare": [["sh", "-c", "fixture reset ..."]],
+      "verify": ["sh", "-c", "fixture verify ..."],
+      "cleanup": [["sh", "-c", "fixture cleanup ..."]],
+      "verify_timeout_s": 60
+    }
+  ],
+  "variants": {
+    "baseline": {
+      "adapter": ["python3", "path/to/adapter.py"],
+      "env": {"FUTURE_COMPUTER_USE_HELPER": "/path/to/baseline-helper"}
+    },
+    "candidate": {
+      "adapter": ["python3", "path/to/adapter.py"],
+      "env": {"FUTURE_COMPUTER_USE_HELPER": "/path/to/candidate-helper"}
+    }
+  }
+}
+```
+
 ## Future same-model end-to-end A/B protocol
 
 The component suite covers helper hot paths; it does not replace an end-to-end
 agent evaluation. When the follow-up has a model-driven benchmark, use this
-fixed protocol:
+fixed protocol (implemented by `e2e.py`):
 
 1. **Freeze tasks and verifiers.** Commit a task suite (task prompt, initial
    app/fixture state, deterministic success predicate or verifier script,

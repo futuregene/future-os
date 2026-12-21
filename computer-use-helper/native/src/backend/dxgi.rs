@@ -113,6 +113,9 @@ impl MoveRect {
 
 /// Validate and clamp one move rectangle to the desktop. Returns `None` when
 /// the destination is degenerate or the implied source rectangle overflows.
+/// The source size comes from the unclamped destination rectangle (DXGI moves
+/// a destination-sized block), then both regions are clipped to the desktop
+/// so an edge-clipped destination does not under-report the exposed source.
 pub(crate) fn normalize_move_rect(
     source_x: i32,
     source_y: i32,
@@ -120,15 +123,18 @@ pub(crate) fn normalize_move_rect(
     width: u32,
     height: u32,
 ) -> Option<MoveRect> {
-    let destination = destination.clamp_to(width, height)?;
     let dest_width = destination.width();
     let dest_height = destination.height();
+    if dest_width <= 0 || dest_height <= 0 {
+        return None;
+    }
     let source_raw = RectI {
         left: source_x,
         top: source_y,
         right: source_x.checked_add(dest_width)?,
         bottom: source_y.checked_add(dest_height)?,
     };
+    let destination = destination.clamp_to(width, height)?;
     // Keep the move when only the source is clipped off-screen: the
     // destination still changed. An empty clamped source is represented as
     // an empty rectangle whose union is ignored by `bounds`.
@@ -914,11 +920,13 @@ mod tests {
         assert_eq!(mv.destination, rect(50, 60, 60, 65));
         assert_eq!(mv.bounds(), rect(2, 3, 60, 65));
 
-        // Destination partially off-screen: both regions are clamped, and
-        // the source rect is sized from the clamped destination dimensions.
+        // Destination partially off-screen: both regions are clamped, while
+        // the source keeps the original destination size so the exposed
+        // source area is not under-reported.
         let clipped = normalize_move_rect(90, 90, rect(95, 95, 110, 105), 100, 100).unwrap();
         assert_eq!(clipped.destination, rect(95, 95, 100, 100));
-        assert_eq!(clipped.source, rect(90, 90, 95, 95));
+        assert_eq!(clipped.source, rect(90, 90, 100, 100));
+        assert_eq!(clipped.bounds(), rect(90, 90, 100, 100));
 
         // Source off-screen to the left: destination still contributes.
         let off = normalize_move_rect(-50, 10, rect(10, 10, 20, 15), 100, 100).unwrap();

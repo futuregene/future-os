@@ -1,4 +1,4 @@
-# FutureOS CUA Android companion service (prototype)
+# FutureOS CUA Android companion service
 
 An optional, user-enabled Android `AccessibilityService` companion for
 `future-computer-use-helper`. It lets the helper read the active window's
@@ -6,8 +6,10 @@ accessibility tree and invoke native accessibility actions without
 `uiautomator dump` / foreground `input` shell commands.
 
 The helper keeps its existing shell/uiautomator path as the default and falls
-back to it on any error. No APK is built on the development host yet; this
-directory is a self-contained Kotlin prototype.
+back to it on any error. The debug APK builds with Gradle + Android SDK 34 once
+the SDK is available (`gradle :app:assembleDebug`), and has been exercised on an
+Android emulator (tree, frontmost pid, invoke/setValue and screenshot through
+the helper's native-service route).
 
 ## Layout
 
@@ -108,20 +110,27 @@ Example session:
 
 ## Build and dispatch notes
 
-Build skeleton (requires Android SDK 34 + JDK 17; not built on the macOS
-development host):
+Build (requires Android SDK 34 + JDK 17; `ANDROID_HOME`/`ANDROID_SDK_ROOT`
+must point at the SDK; Gradle 8+):
 
 ```bash
 cd computer-use-helper/android-service
-gradle wrapper                       # if no wrapper exists
-./gradlew :app:assembleDebug
+gradle :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.futureos.cua/.MainActivity
 # Enable "FutureOS CUA Service" in Settings → Accessibility, then:
 adb forward tcp:17331 tcp:17331
 ```
 
-Runtime limits of the prototype:
+The debug `MainActivity` includes a `CUA test input` EditText for verifying
+`ACTION_SET_TEXT` on an emulator/device. The service requires the `INTERNET`
+permission only for its loopback TCP listener; no network access is used.
+
+The helper selects the native route only when `FUTURE_CUA_ANDROID_SERVICE` is
+set and its bounded `ping` succeeds; any service error resets the probe and
+falls back to the shell/uiautomator path.
+
+Runtime limits / notes:
 
 - Tree/action calls are marshalled onto the main looper with a 1.2 s bounded
   wait; a blocked UI thread returns `ok:false` and the helper falls back to
@@ -132,3 +141,6 @@ Runtime limits of the prototype:
   quirks); it does not emulate keystrokes.
 - Only the active window root is serialized (interactive-window roots are a
   fallback when `rootInActiveWindow` is null).
+- `frontmost` resolves the foreground package's pid through the shell helper
+  when Android's `ActivityManager` reports pid 0, so tree metadata matches
+  `frontmost()`.

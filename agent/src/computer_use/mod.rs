@@ -484,9 +484,18 @@ fn resolve_uncertain_receipt(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let code = response.get("code").and_then(Value::as_str).unwrap_or("");
-            if !ok && code == "not_found" {
+            let returned_id = response.get("requestId").and_then(Value::as_str);
+            if !ok && (code == "not_found" || returned_id != Some(request_id)) {
+                // A missing receipt, or a receipt-query failure that does not
+                // carry this request's id, cannot prove what happened; the
+                // action error cached by the helper always keeps requestId.
                 return Err(anyhow!(
-                    "Computer Use helper connection was lost after sending mutating request {request_id}; dispatched may be unknown; re-observe before retrying (helper had no receipt; {original_error})"
+                    "Computer Use helper connection was lost after sending mutating request {request_id}; dispatched may be unknown; re-observe before retrying (helper had no matching receipt{code_note}; {original_error})",
+                    code_note = if code.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {code}")
+                    }
                 ));
             }
             Ok(response)
@@ -1037,6 +1046,79 @@ mod tests {
         );
         assert_eq!(*executions.lock().unwrap(), 1);
         assert_eq!(sent.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mutating_lost_response_receipt_query_error_without_request_id_is_unknown() {
+        let mut send = |request: &Value| match request_command(request).as_str() {
+            "click" => Err(SendFailure {
+                connected: true,
+                message: "read response: timed out".into(),
+            }),
+            "receipt" => Ok(json!({
+                "ok": false,
+                "code": "unknown_command",
+                "error": "unknown command: receipt"
+            })),
+            other => panic!("unexpected command {other}"),
+        };
+        let mut launch = || Ok(());
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let error = request_with_launch_via(
+            &json!({"command": "click", "x": 1, "y": 2}),
+            true,
+            &mut runtime,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("dispatched may be unknown; re-observe before retrying")
+                && error.contains("unknown_command"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn mutating_lost_response_cached_action_error_with_request_id_is_returned() {
+        let mut send = |request: &Value| match request_command(request).as_str() {
+            "click" => Err(SendFailure {
+                connected: true,
+                message: "read response: timed out".into(),
+            }),
+            "receipt" => {
+                let id = request["requestId"].as_str().unwrap().to_string();
+                Ok(json!({
+                    "ok": false,
+                    "code": "coords_out_of_bounds",
+                    "error": "outside",
+                    "requestId": id
+                }))
+            }
+            other => panic!("unexpected command {other}"),
+        };
+        let mut launch = || Ok(());
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let response = request_with_launch_via(
+            &json!({"command": "click", "x": 1, "y": 2}),
+            true,
+            &mut runtime,
+        )
+        .expect("cached action error receipt");
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["code"], "coords_out_of_bounds");
+        assert!(response["requestId"].is_string());
     }
 
     #[test]

@@ -15,9 +15,12 @@ android {
         versionName = "0.1.0"
     }
 
-    sourceSets["main"].manifest.srcFile("AndroidManifest.xml")
-    sourceSets["main"].java.srcDirs("src")
-    sourceSets["main"].res.srcDirs("res")
+    // Sources live at the android-service root so the module stays a thin
+    // Gradle wrapper; point the app source set at that shared layout.
+    sourceSets["main"].manifest.srcFile("../AndroidManifest.xml")
+    sourceSets["main"].java.srcDirs("../src")
+    sourceSets["main"].kotlin.srcDirs("../src")
+    sourceSets["main"].res.srcDirs("../res")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

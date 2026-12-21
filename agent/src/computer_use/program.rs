@@ -1617,15 +1617,9 @@ fn request_target_key(request: &Value) -> String {
     }
 }
 
-fn prepare_guarded_request(env: &ProgramEnv, request: &Value) -> Value {
-    let command = request
-        .get("command")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let inject_frame = matches!(
-        command.as_str(),
+fn is_frame_action(command: &str) -> bool {
+    matches!(
+        command,
         "click"
             | "double_click"
             | "right_click"
@@ -1633,41 +1627,162 @@ fn prepare_guarded_request(env: &ProgramEnv, request: &Value) -> Value {
             | "scroll"
             | "mouse_move"
             | "toggle_mouse"
-    );
-    let inject_tree = matches!(
-        command.as_str(),
+    )
+}
+
+fn is_tree_action(command: &str) -> bool {
+    matches!(
+        command,
         "invoke" | "select" | "set_value" | "perform_action" | "select_text"
-    );
-    if !inject_frame && !inject_tree {
-        return request.clone();
+    )
+}
+
+fn observed_frame_for_target(versions: &VersionState, target: &str) -> Option<u64> {
+    versions.frame_ids.get(target).copied().or_else(|| {
+        if target == "default" {
+            versions.last_frame_id
+        } else {
+            None
+        }
+    })
+}
+
+fn observed_tree_for_target(versions: &VersionState, target: &str) -> Option<u64> {
+    versions.tree_revisions.get(target).copied().or_else(|| {
+        if target == "default" {
+            versions.last_tree_revision
+        } else {
+            None
+        }
+    })
+}
+
+/// Effective target key for a batch item, accounting for helper batch
+/// inheritance: a missing item windowId/app inherits the request-level one,
+/// and windowId takes precedence over app.
+fn batch_item_target_key(item: &Value, parent: &Value) -> String {
+    if let Some(window_id) = item
+        .get("windowId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return format!("w:{window_id}");
     }
+    if let Some(window_id) = parent
+        .get("windowId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return format!("w:{window_id}");
+    }
+    if let Some(app) = item
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return format!("a:{app}");
+    }
+    request_target_key(parent)
+}
+
+/// Conservative single guard shared by all items of a batch: every matching
+/// item must resolve to the same version (explicit item guard or the latest
+/// observed version for that item's target), otherwise the batch is left
+/// unguarded rather than guarding against the wrong target.
+fn batch_shared_version(
+    actions: &[Value],
+    parent: &Value,
+    versions: &VersionState,
+    frame: bool,
+) -> Option<u64> {
+    let mut shared: Option<u64> = None;
+    for item in actions {
+        let command = item
+            .get("command")
+            .or_else(|| item.get("action"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let relevant = if frame {
+            is_frame_action(&command)
+        } else {
+            is_tree_action(&command)
+        };
+        if !relevant {
+            continue;
+        }
+        let key = if frame {
+            "expectedFrameId"
+        } else {
+            "expectedTreeRevision"
+        };
+        let explicit = item
+            .get(key)
+            .and_then(Value::as_u64)
+            .or_else(|| parent.get(key).and_then(Value::as_u64));
+        let target = batch_item_target_key(item, parent);
+        let candidate = explicit.or_else(|| {
+            if frame {
+                observed_frame_for_target(versions, &target)
+            } else {
+                observed_tree_for_target(versions, &target)
+            }
+        })?;
+        match shared {
+            Some(value) if value != candidate => return None,
+            None => shared = Some(candidate),
+            _ => {}
+        }
+    }
+    shared
+}
+
+fn prepare_guarded_request(env: &ProgramEnv, request: &Value) -> Value {
+    let command = request
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     let Some(map) = request.as_object() else {
         return request.clone();
     };
     let versions = env.versions.borrow();
+    if command == "batch" {
+        let Some(actions) = map.get("actions").and_then(Value::as_array) else {
+            return request.clone();
+        };
+        let mut guarded = map.clone();
+        if !guarded.contains_key("expectedFrameId") {
+            if let Some(frame_id) = batch_shared_version(actions, request, &versions, true) {
+                guarded.insert("expectedFrameId".into(), json!(frame_id));
+            }
+        }
+        if !guarded.contains_key("expectedTreeRevision") {
+            if let Some(revision) = batch_shared_version(actions, request, &versions, false) {
+                guarded.insert("expectedTreeRevision".into(), json!(revision));
+            }
+        }
+        return Value::Object(guarded);
+    }
+    let inject_frame = is_frame_action(&command);
+    let inject_tree = is_tree_action(&command);
+    if !inject_frame && !inject_tree {
+        return request.clone();
+    }
     let target = request_target_key(request);
     let mut guarded = map.clone();
     if inject_frame && !guarded.contains_key("expectedFrameId") {
-        let frame = versions.frame_ids.get(&target).copied().or_else(|| {
-            if target == "default" {
-                versions.last_frame_id
-            } else {
-                None
-            }
-        });
-        if let Some(frame_id) = frame {
+        if let Some(frame_id) = observed_frame_for_target(&versions, &target) {
             guarded.insert("expectedFrameId".into(), json!(frame_id));
         }
     }
     if inject_tree && !guarded.contains_key("expectedTreeRevision") {
-        let revision = versions.tree_revisions.get(&target).copied().or_else(|| {
-            if target == "default" {
-                versions.last_tree_revision
-            } else {
-                None
-            }
-        });
-        if let Some(revision) = revision {
+        if let Some(revision) = observed_tree_for_target(&versions, &target) {
             guarded.insert("expectedTreeRevision".into(), json!(revision));
         }
     }
@@ -3492,7 +3607,7 @@ fn action_schema() -> Value {
         "toggleMouse": {"args": ["button, direction, options?", "down, options?", "object"]},
         "sendKeyEvent": {"args": ["key, \"down\"|\"up\", options?", "key, boolean"]},
         "tree": {"args": ["app? or options"], "options": ["app", "windowId", "maxElements", "maxDepth", "includeScreenshot", "showDiff", "expectedTreeRevision"], "fields": ["treeRevision", "automationId", "class", "patterns", "valueWritable"], "note": "showDiff diffs against the previous tree of the same app/window target only"},
-        "screenshot": {"args": ["app? or options"], "options": ["app", "windowId", "maxWidth (default 2048)"], "returns": "text, image, path, width, height, frameId; app/window getScreenshot covers that target"},
+        "screenshot": {"args": ["app? or options"], "options": ["app", "windowId", "maxWidth (default 2048)", "stream (macOS short-burst SCStream, falls back)"], "returns": "text, image, path, width, height, frameId, captureMode; app/window getScreenshot covers that target"},
         "zoom": {"args": ["x, y, w, h, options?"]},
         "batch": {"args": ["actions", "options?"], "options": ["observe: auto|ax|screenshot", "expectedFrameId", "expectedTreeRevision"]},
         "wait": {"args": ["ms"]},
@@ -5358,6 +5473,63 @@ mod tests {
             .find(|request| request["command"] == "screenshot")
             .expect("screenshot request");
         assert!(screenshot_request.get("expectedFrameId").is_none());
+    }
+
+    #[test]
+    fn facade_attaches_batch_version_guards_conservatively() {
+        let (result, requests) = run_mock(
+            r#"
+            const tree = await cua.tree({ app: "Demo" });
+            const shot = await cua.screenshot({ app: "Demo" });
+            await cua.batch([
+              { action: "click", x: 1, y: 2, app: "Demo" },
+              { action: "invoke", id: "0", app: "Demo" },
+              { action: "wait", ms: 1 }
+            ]);
+            await cua.batch([
+              { action: "invoke", id: "0", expectedTreeRevision: 6 },
+              { action: "invoke", id: "1" }
+            ], { observe: "ax" });
+            await cua.batch([
+              { action: "invoke", id: "0", expectedTreeRevision: 6 },
+              { action: "invoke", id: "1", expectedTreeRevision: 6 }
+            ], { observe: "ax" });
+            inspect("batches");
+            "#,
+            |request| match request["command"].as_str() {
+                Some("tree") => Ok(json!({
+                    "ok": true, "text": "tree text\ntreeRevision: 5", "treeRevision": 5
+                })),
+                Some("screenshot") => Ok(json!({
+                    "ok": true, "text": "Screenshot", "image": "aGVsbG8=",
+                    "imageWidth": 10, "imageHeight": 10, "frameId": 9
+                })),
+                Some("batch") => Ok(json!({"ok": true, "text": "Batch done."})),
+                other => panic!("unexpected command {other:?}"),
+            },
+        );
+        assert!(result.unwrap().text.contains("batches"));
+        let batches: Vec<&Value> = requests
+            .iter()
+            .filter(|request| request["command"] == "batch")
+            .collect();
+        assert_eq!(batches.len(), 3, "{requests:?}");
+        assert_eq!(batches[0]["expectedFrameId"], 9, "{:?}", batches[0]);
+        assert_eq!(batches[0]["expectedTreeRevision"], 5, "{:?}", batches[0]);
+        // Conflicting explicit per-item tree guards cannot be represented as
+        // one top-level guard; the batch is left unguarded for that version.
+        assert!(
+            batches[1].get("expectedFrameId").is_none(),
+            "{:?}",
+            batches[1]
+        );
+        assert!(
+            batches[1].get("expectedTreeRevision").is_none(),
+            "{:?}",
+            batches[1]
+        );
+        // Agreeing explicit item guards become the shared top-level guard.
+        assert_eq!(batches[2]["expectedTreeRevision"], 6, "{:?}", batches[2]);
     }
 
     #[test]

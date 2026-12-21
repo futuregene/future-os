@@ -116,6 +116,148 @@ var lastObservedApp: NSRunningApplication?
 /// another window covers it.
 var currentImage: CGImage?
 
+// P2 observation versions and request receipts (same contract as the shared
+// Rust helper): every fresh screenshot/zoom gets a monotonic frameId, every
+// accessibility tree gets a monotonic treeRevision per target, and a request
+// carrying requestId can be resolved through command:"receipt" without replay.
+var protocolFrameSequence: UInt64 = 0
+var protocolCurrentFrameId: UInt64?
+var protocolBaseFrameId: UInt64?
+var protocolTreeSequence: UInt64 = 0
+var protocolTreeRevisions: [String: UInt64] = [:]
+struct ProtocolReceipt {
+    let requestId: String
+    let response: [String: Any]
+    let createdAt: TimeInterval
+}
+var protocolReceipts: [ProtocolReceipt] = []
+let protocolMaxReceipts = 32
+let protocolReceiptTtl: TimeInterval = 60
+
+func nextProtocolFrameId() -> UInt64 {
+    protocolFrameSequence &+= 1
+    return protocolFrameSequence
+}
+
+func protocolFrameIdForRequest(base: Bool) -> UInt64? {
+    if base { return protocolBaseFrameId ?? protocolCurrentFrameId }
+    return protocolCurrentFrameId
+}
+
+func protocolTreeTargetKey(_ req: [String: Any]) -> String {
+    if let wid = string(req, "windowId")?.trimmingCharacters(in: .whitespacesAndNewlines), !wid.isEmpty {
+        return "w:\(wid)"
+    }
+    if let app = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty {
+        return "a:\(app)"
+    }
+    return "default"
+}
+
+/// A batch carries only one top-level expectedTreeRevision; when its items all
+/// address the same explicit app/window, validate at that target rather than
+/// the request-level "default".
+func protocolBatchTreeTargetKey(_ req: [String: Any]) -> String {
+    let parent = protocolTreeTargetKey(req)
+    if parent != "default" { return parent }
+    guard let actions = req["actions"] as? [[String: Any]] else { return parent }
+    var common: String?
+    for action in actions {
+        let key = protocolTreeTargetKey(action)
+        if key == "default" { continue }
+        if let existing = common, existing != key { return parent }
+        common = key
+    }
+    return common ?? parent
+}
+
+func protocolExpectedUInt(_ req: [String: Any], _ key: String) throws -> UInt64? {
+    guard let raw = req[key], !(raw is NSNull) else { return nil }
+    if let number = raw as? NSNumber {
+        if CFGetTypeID(number) == CFBooleanGetTypeID() {
+            throw HelperError(code: "bad_request", message: "\(key) must be a non-negative integer")
+        }
+        let value = number.doubleValue
+        guard value >= 0, value.rounded() == value else {
+            throw HelperError(code: "bad_request", message: "\(key) must be a non-negative integer")
+        }
+        return number.uint64Value
+    }
+    if let text = raw as? String, let value = UInt64(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        return value
+    }
+    throw HelperError(code: "bad_request", message: "\(key) must be a non-negative integer")
+}
+
+func validateProtocolGuards(_ req: [String: Any], command: String) throws {
+    if let expected = try protocolExpectedUInt(req, "expectedFrameId") {
+        let current = protocolFrameIdForRequest(base: command == "zoom")
+        if current != expected {
+            let actual = current.map(String.init) ?? "none"
+            throw HelperError(code: "stale_target", message: "expectedFrameId \(expected) does not match the current frame (\(actual))")
+        }
+    }
+    if let expected = try protocolExpectedUInt(req, "expectedTreeRevision") {
+        let target = command == "batch" ? protocolBatchTreeTargetKey(req) : protocolTreeTargetKey(req)
+        let current = protocolTreeRevisions[target]
+        if current != expected {
+            let actual = current.map(String.init) ?? "none"
+            throw HelperError(code: "stale_target", message: "expectedTreeRevision \(expected) does not match the current tree revision for \(target) (\(actual))")
+        }
+    }
+}
+
+func pruneProtocolReceipts(now: TimeInterval = Date().timeIntervalSince1970) {
+    protocolReceipts.removeAll { now - $0.createdAt > protocolReceiptTtl }
+}
+
+func lookupProtocolReceipt(_ requestId: String) -> [String: Any]? {
+    pruneProtocolReceipts()
+    return protocolReceipts.first(where: { $0.requestId == requestId })?.response
+}
+
+func recordProtocolReceipt(_ requestId: String, response: [String: Any]) {
+    pruneProtocolReceipts()
+    protocolReceipts.removeAll { $0.requestId == requestId }
+    protocolReceipts.append(ProtocolReceipt(requestId: requestId, response: response, createdAt: Date().timeIntervalSince1970))
+    while protocolReceipts.count > protocolMaxReceipts {
+        protocolReceipts.removeFirst()
+    }
+}
+
+func screenshotDirectory() -> String {
+    if let home = ProcessInfo.processInfo.environment["FUTURE_HOME"], !home.isEmpty {
+        return (home as NSString).appendingPathComponent("cua-screenshots")
+    }
+    return (NSTemporaryDirectory() as NSString).appendingPathComponent("futureos-cua-screenshots")
+}
+
+func saveScreenshotFile(_ jpeg: Data) -> String? {
+    let dir = screenshotDirectory()
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+    let token = UUID().uuidString.prefix(8)
+    let path = (dir as NSString).appendingPathComponent("screenshot-\(stamp)-\(token).jpg")
+    do {
+        try jpeg.write(to: URL(fileURLWithPath: path), options: .atomic)
+    } catch {
+        return nil
+    }
+    if let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) {
+        let files = entries.filter { $0.hasSuffix(".jpg") || $0.hasSuffix(".jpeg") }
+            .map { (dir as NSString).appendingPathComponent($0) }
+            .sorted { left, right in
+                let l = (try? FileManager.default.attributesOfItem(atPath: left)[.modificationDate] as? Date) ?? .distantPast
+                let r = (try? FileManager.default.attributesOfItem(atPath: right)[.modificationDate] as? Date) ?? .distantPast
+                return l > r
+            }
+        for old in files.dropFirst(64) {
+            try? FileManager.default.removeItem(atPath: old)
+        }
+    }
+    return path
+}
+
 /// Install a fresh un-zoomed screenshot as both the base and the active view.
 func installScreenshotBase(image: CGImage, frame: ScreenFrame, app: NSRunningApplication?, windowId: String?, windowTitle: String?) {
     baseFrame = frame
@@ -125,6 +267,9 @@ func installScreenshotBase(image: CGImage, frame: ScreenFrame, app: NSRunningApp
     currentFrameApp = app
     currentFrameWindowId = windowId
     currentFrameWindowTitle = windowTitle
+    let frameId = nextProtocolFrameId()
+    protocolCurrentFrameId = frameId
+    protocolBaseFrameId = frameId
 }
 
 func frontmostInfo() -> [String: Any] {
@@ -597,6 +742,14 @@ func stopStreamDetached(_ stream: SCStream, output: LatestFrameStreamOutput?, co
     }
 }
 
+/// Identity check used by stream stop callbacks so a late stop from an older
+/// stream cannot clear the shared buffer or reset state belonging to a newer
+/// stream.
+func isCurrentStream<T: AnyObject>(_ current: T?, stopped: T) -> Bool {
+    guard let current else { return false }
+    return current === stopped
+}
+
 @available(macOS 14.0, *)
 final class FullScreenStreamCapture {
     static let shared = FullScreenStreamCapture()
@@ -718,8 +871,8 @@ final class FullScreenStreamCapture {
         streamOutput = nil
         startToken &+= 1
         let _ = idleTracker.invalidate()
-        lock.unlock()
         frameBuffer.clear()
+        lock.unlock()
         guard let streamToStop else { return }
         let stopped = DispatchSemaphore(value: 0)
         stopStreamDetached(streamToStop, output: outputToStop, completion: stopped)
@@ -762,22 +915,22 @@ final class FullScreenStreamCapture {
         startToken &+= 1
         let _ = idleTracker.invalidate()
         idleStopCountValue += 1
-        lock.unlock()
         frameBuffer.clear()
+        lock.unlock()
         guard let streamToStop else { return }
         stopStreamDetached(streamToStop, output: outputToStop)
     }
 
     private func streamDidStop(_ stopped: SCStream) {
         lock.lock()
-        if let current = stream, current === stopped {
+        if isCurrentStream(stream, stopped: stopped) {
             stream = nil
             streamOutput = nil
             startToken &+= 1
             let _ = idleTracker.invalidate()
+            frameBuffer.clear()
         }
         lock.unlock()
-        frameBuffer.clear()
     }
 
     private func startStream() -> (started: Bool, error: NSError?) {
@@ -953,6 +1106,7 @@ func captureZoomJpeg(base: ScreenFrame, x: Double, y: Double, w: Double, h: Doub
     let frame = ScreenFrame(imageWidth: CGFloat(zoomed.width), imageHeight: CGFloat(zoomed.height), screenBounds: screenBounds)
     currentFrame = frame
     currentImage = zoomed
+    protocolCurrentFrameId = nextProtocolFrameId()
     return (jpeg, zoomed.width, zoomed.height, frame)
 }
 
@@ -1320,7 +1474,7 @@ func pasteText(_ text: String, req: [String: Any]) throws -> [String: Any] {
         postKeyCode(9, flags: .maskCommand)
     }
     usleep(80_000)
-    return keyboardTreeReply(prefix: "Pasted \(text.count) characters.", app: target, refresh: refreshTree)
+    return keyboardTreeReply(prefix: "Pasted \(text.count) characters.", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
 }
 
 func mouseMovePoint(_ req: [String: Any]) throws -> [String: Any] {
@@ -1414,7 +1568,7 @@ func sendKeyEventRequest(_ req: [String: Any]) throws -> [String: Any] {
     }
     usleep(30_000)
     let refreshTree = (req["refreshTree"] as? Bool) ?? false
-    return keyboardTreeReply(prefix: "Key \(key) \(down ? "down" : "up").", app: target, refresh: refreshTree)
+    return keyboardTreeReply(prefix: "Key \(key) \(down ? "down" : "up").", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
 }
 
 
@@ -1710,6 +1864,7 @@ var axLastMaxElements = 300
 var axLastMaxDepth = 12
 var axLastTreeKey: String?
 var axLastTreeLines: [String] = []
+var axLastTreeRevision: UInt64?
 
 func axNormalizedLineForDiff(_ line: String) -> String {
     let trimmed = line.drop(while: { $0 == " " })
@@ -1771,7 +1926,7 @@ func diffAXLines(previous: [String], current: [String]) -> [String] {
     return out
 }
 
-func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, showDiff: Bool = false) -> [String: Any] {
+func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, showDiff: Bool = false, targetKey: String = "default") -> [String: Any] {
     let appElement = AXUIElementCreateApplication(app.processIdentifier)
     _ = AXUIElementSetMessagingTimeout(appElement, 1.5)
     // Ask AppKit/Electron apps to expose their accessibility tree even when
@@ -1788,6 +1943,7 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
     axLastMaxDepth = maxDepth
     let lines = built.text.isEmpty ? [] : built.text.components(separatedBy: "\n")
     let key = "\(app.processIdentifier)|\(app.bundleIdentifier ?? "")|\(app.localizedName ?? "")|\(built.windowTitle)|\(maxElements)|\(maxDepth)"
+    let previousRevision = (showDiff && axLastTreeKey == key) ? axLastTreeRevision : nil
     let body: String
     var changed = true
     if showDiff {
@@ -1803,15 +1959,20 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
     } else {
         body = built.text
     }
+    protocolTreeSequence &+= 1
+    let revision = protocolTreeSequence
+    protocolTreeRevisions[targetKey] = revision
     axLastTreeKey = key
     axLastTreeLines = lines
+    axLastTreeRevision = revision
     let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
     let windowPart = built.windowTitle.isEmpty ? "" : ", window \"\(axEscape(built.windowTitle, limit: 120))\""
     let countPart = built.truncated
         ? "\(built.count) elements, truncated (raise maxElements/maxDepth for more)"
         : "\(built.count) elements"
     let header = "Accessibility tree for \(name) (\(app.bundleIdentifier ?? "unknown")) pid \(app.processIdentifier)\(windowPart) — \(countPart):"
-    let text = body.isEmpty ? header : header + "\n" + body
+    var text = body.isEmpty ? header : header + "\n" + body
+    text += "\ntreeRevision: \(revision)"
     var payload: [String: Any] = [
         "ok": true,
         "text": text,
@@ -1820,10 +1981,14 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
         "elementCount": built.count,
         "actionableCount": built.elements.count,
         "truncated": built.truncated,
+        "treeRevision": Int(revision),
     ]
     if showDiff {
         payload["diff"] = true
         payload["changed"] = changed
+        if let previousRevision {
+            payload["previousTreeRevision"] = Int(previousRevision)
+        }
     }
     return payload
 }
@@ -1837,7 +2002,7 @@ func buildAXTreePayload(req: [String: Any]) throws -> [String: Any] {
     let maxElements = Int(max(20.0, min(1000.0, number(req, "maxElements") ?? 300.0)))
     let maxDepth = Int(max(1.0, min(32.0, number(req, "maxDepth") ?? 12.0)))
     let showDiff = (req["showDiff"] as? Bool) ?? false
-    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth, showDiff: showDiff)
+    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth, showDiff: showDiff, targetKey: protocolTreeTargetKey(req))
 }
 
 func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
@@ -1874,7 +2039,7 @@ func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "dispatched": true, "elementId": id, "text": text]
     let shouldRefresh = (req["refresh"] as? Bool) ?? true
     if shouldRefresh, axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid) {
-        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req))
         if let freshText = fresh["text"] as? String {
             text += "\n" + freshText
             payload["text"] = text
@@ -1882,6 +2047,7 @@ func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
         payload["elementCount"] = fresh["elementCount"]
         payload["truncated"] = fresh["truncated"]
         payload["app"] = axTargetInfo
+        payload["treeRevision"] = fresh["treeRevision"]
     }
     payload["frontmost"] = frontmostInfo()
     return payload
@@ -1921,7 +2087,7 @@ func selectElement(_ req: [String: Any]) throws -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "dispatched": true, "elementId": id, "text": text]
     let shouldRefresh = (req["refresh"] as? Bool) ?? true
     if shouldRefresh, axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid) {
-        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req))
         if let freshText = fresh["text"] as? String {
             text += "\n" + freshText
             payload["text"] = text
@@ -1930,6 +2096,7 @@ func selectElement(_ req: [String: Any]) throws -> [String: Any] {
         payload["actionableCount"] = fresh["actionableCount"]
         payload["truncated"] = fresh["truncated"]
         payload["app"] = axTargetInfo
+        payload["treeRevision"] = fresh["treeRevision"]
     }
     payload["frontmost"] = frontmostInfo()
     return payload
@@ -1970,11 +2137,11 @@ func refreshAXAfterAction(_ req: [String: Any], prefix: String) -> [String: Any]
             ?? (axTargetPid > 0 ? NSRunningApplication(processIdentifier: axTargetPid) : nil)
             ?? NSWorkspace.shared.frontmostApplication
         if let app = target, !app.isTerminated {
-            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req))
             if let freshText = fresh["text"] as? String {
                 payload["text"] = prefix + "\n" + freshText
             }
-            for key in ["elementCount", "actionableCount", "truncated", "app", "windowTitle"] {
+            for key in ["elementCount", "actionableCount", "truncated", "app", "windowTitle", "treeRevision"] {
                 if let value = fresh[key] { payload[key] = value }
             }
         }
@@ -2168,13 +2335,17 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID:
     return (jpeg, scaled.width, scaled.height, frame, info.title)
 }
 
-func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, windowID: UInt32? = nil) throws -> [String: Any] {
+func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, windowID: UInt32? = nil, persist: Bool = true) throws -> [String: Any] {
     let (jpeg, w, h, frame, title) = try captureAppWindowJpeg(app: app, maxEdge: maxEdge, windowID: windowID)
     let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
     let windowLabel = title.isEmpty ? "" : "window \"\(title)\" owned by "
+    let savedPath = persist ? saveScreenshotFile(jpeg) : nil
+    var text = "Screenshot attached: \(w)x\(h) pixels of \(windowLabel)\(name). Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left."
+    if let savedPath { text += "\nSaved image: \(savedPath)" }
+    if let frameId = protocolCurrentFrameId { text += "\nframeId: \(frameId)" }
     var payload: [String: Any] = [
         "ok": true,
-        "text": "Screenshot attached: \(w)x\(h) pixels of \(windowLabel)\(name). Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left.",
+        "text": text,
         "image": jpeg.base64EncodedString(),
         "frontmost": frontmostInfo(),
         "app": appInfo(app),
@@ -2186,6 +2357,8 @@ func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, window
         ],
     ]
     payload.merge(screenshotDimensionFields(width: w, height: h)) { _, new in new }
+    if let savedPath { payload["path"] = savedPath }
+    if let frameId = protocolCurrentFrameId { payload["frameId"] = Int(frameId) }
     return payload
 }
 
@@ -2518,10 +2691,10 @@ func postDirectedText(_ text: String, pid: pid_t) -> Bool {
 
 /// Capture a refreshed AX tree for the app that received keyboard input so the
 /// tool can return text confirmation instead of an expensive full screenshot.
-func keyboardTreeReply(prefix: String, app: NSRunningApplication?, refresh: Bool) -> [String: Any] {
+func keyboardTreeReply(prefix: String, app: NSRunningApplication?, refresh: Bool, targetKey: String = "default") -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "text": prefix]
     guard refresh, let app, !app.isTerminated, !isBlockedControlApp(app) else { return payload }
-    let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+    let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: targetKey)
     if let freshText = fresh["text"] as? String {
         payload["text"] = prefix + "\n" + freshText
         payload["mode"] = "ax"
@@ -2530,6 +2703,7 @@ func keyboardTreeReply(prefix: String, app: NSRunningApplication?, refresh: Bool
         payload["truncated"] = fresh["truncated"]
         payload["app"] = fresh["app"]
         payload["windowTitle"] = fresh["windowTitle"]
+        payload["treeRevision"] = fresh["treeRevision"]
     }
     return payload
 }
@@ -2699,7 +2873,7 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
             ?? (axTargetPid > 0 ? NSRunningApplication(processIdentifier: axTargetPid) : nil)
             ?? NSWorkspace.shared.frontmostApplication
         if let app = target, !app.isTerminated, !isBlockedControlApp(app) {
-            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolBatchTreeTargetKey(req))
             if let freshText = fresh["text"] as? String {
                 payload["text"] = "ok (\(rawActions.count) actions)\n" + freshText
                 payload["mode"] = "ax"
@@ -2708,6 +2882,7 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
                 payload["truncated"] = fresh["truncated"]
                 payload["app"] = fresh["app"]
                 payload["windowTitle"] = fresh["windowTitle"]
+                payload["treeRevision"] = fresh["treeRevision"]
             }
         }
     }
@@ -2718,13 +2893,16 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
 /// image/text plus the shared protocol dimension fields (`width`, `height`,
 /// `imageWidth`, `imageHeight`, `pixelWidth`, `pixelHeight`) and window scope
 /// metadata when the active frame belongs to a window.
-func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame, zoom: Bool, captureMode: String? = nil, streamInfo: [String: Any]? = nil) -> [String: Any] {
-    let text: String
+func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame, zoom: Bool, captureMode: String? = nil, streamInfo: [String: Any]? = nil, persist: Bool = false) -> [String: Any] {
+    let savedPath = persist ? saveScreenshotFile(image) : nil
+    var text: String
     if zoom {
         text = "Zoomed screenshot attached: \(width)x\(height) pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns a fresh frame; another zoom selects from the un-zoomed screenshot."
     } else {
         text = "Screenshot attached: \(width)x\(height) pixels. Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left."
     }
+    if let savedPath { text += "\nSaved image: \(savedPath)" }
+    if let frameId = protocolCurrentFrameId { text += "\nframeId: \(frameId)" }
     var payload: [String: Any] = [
         "ok": true,
         "text": text,
@@ -2736,6 +2914,8 @@ func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame,
         ],
     ]
     payload.merge(screenshotDimensionFields(width: width, height: height)) { _, new in new }
+    if let savedPath { payload["path"] = savedPath }
+    if let frameId = protocolCurrentFrameId { payload["frameId"] = Int(frameId) }
     if let captureMode {
         payload["captureMode"] = captureMode
     }
@@ -2754,6 +2934,42 @@ func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame,
 
 func handleRequest(_ req: [String: Any]) -> [String: Any] {
     let command = (req["command"] as? String ?? "").lowercased()
+    let requestId = string(req, "requestId")?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectiveRequestId = (requestId?.isEmpty ?? true) ? nil : requestId
+    if command == "receipt" {
+        guard let requestId = effectiveRequestId else {
+            return ["ok": false, "code": "bad_request", "error": "command receipt requires a requestId"]
+        }
+        if let cached = lookupProtocolReceipt(requestId) {
+            return cached
+        }
+        return [
+            "ok": false,
+            "code": "not_found",
+            "requestId": requestId,
+            "error": "No recent receipt for requestId \(requestId)",
+        ]
+    }
+    if let requestId = effectiveRequestId, let cached = lookupProtocolReceipt(requestId) {
+        return cached
+    }
+    var response: [String: Any]
+    do {
+        try validateProtocolGuards(req, command: command)
+        response = dispatchRequest(req, command: command)
+    } catch let error as HelperError {
+        response = ["ok": false, "code": error.code, "error": error.message]
+    } catch {
+        response = ["ok": false, "code": "internal_error", "error": error.localizedDescription]
+    }
+    if let requestId = effectiveRequestId {
+        response["requestId"] = requestId
+        recordProtocolReceipt(requestId, response: response)
+    }
+    return response
+}
+
+func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
     do {
         switch command {
         case "status":
@@ -2797,18 +3013,18 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 guard let app = NSRunningApplication(processIdentifier: pid_t(details.pid)) else {
                     throw HelperError(code: "no_window", message: "Window \(wid) has no running owner application.")
                 }
-                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, windowID: wid)
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, windowID: wid, persist: (req["persist"] as? Bool) ?? true)
             }
             if command == "screenshot", !appSelector.isEmpty {
                 let app = try resolveRunningApp(appSelector)
-                return try windowScreenshotPayload(app: app, maxEdge: maxEdge)
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, persist: (req["persist"] as? Bool) ?? true)
             }
             if command == "screenshot", (req["followApp"] as? Bool) == true,
                let app = currentFrameApp, !app.isTerminated, mainWindowInfo(for: app) != nil {
                 // Keep a post-action refresh on the same window frame the model
                 // is working with, so a covered background window stays scoped
                 // and pixel coordinates continue to map to that window.
-                return try windowScreenshotPayload(app: app, maxEdge: maxEdge)
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, persist: (req["persist"] as? Bool) ?? true)
             }
             var jpeg = Data()
             var w = 0
@@ -2884,7 +3100,8 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 frame: frame,
                 zoom: command == "zoom",
                 captureMode: captureMode,
-                streamInfo: streamInfo
+                streamInfo: streamInfo,
+                persist: (req["persist"] as? Bool) ?? true
             )
         case "click", "double_click", "right_click":
             let point = try pointForLatestFrame(req)
@@ -2972,7 +3189,7 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 }
                 postText(text)
             }
-            return keyboardTreeReply(prefix: "Typed \(text.count) characters.", app: target, refresh: refreshTree)
+            return keyboardTreeReply(prefix: "Typed \(text.count) characters.", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
         case "key":
             let combo = string(req, "key") ?? ""
             guard let (code, flags) = parseCombo(combo) else {
@@ -2993,7 +3210,7 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 }
                 postKeyCode(code, flags: flags)
             }
-            return keyboardTreeReply(prefix: "Pressed \(combo).", app: target, refresh: refreshTree)
+            return keyboardTreeReply(prefix: "Pressed \(combo).", app: target, refresh: refreshTree, targetKey: protocolTreeTargetKey(req))
         case "scroll":
             let dy = Int32(max(-20000.0, min(20000.0, number(req, "dy") ?? 0)))
             let dx = Int32(max(-20000.0, min(20000.0, number(req, "dx") ?? 0)))
