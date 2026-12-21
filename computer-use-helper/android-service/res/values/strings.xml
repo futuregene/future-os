@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_description">FutureOS Computer Use companion service: exposes the active window's accessibility tree and performs click/select/set-text actions for the future-computer-use-helper over localhost.</string>
+</resources>
