@@ -3111,6 +3111,17 @@ async function handleApi(
   apiPath: string,
 ): Promise<void> {
   const started = Date.now();
+  // The desktop renders lite apps natively and reads their read-only routes
+  // directly from the app host origin, so API responses allow the app window
+  // origin (and the preflight for the Authorization header). The session token
+  // is still required for every route.
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Authorization, Content-Type, X-App-Refresh, If-None-Match",
+  );
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Private-Network", "true");
   try {
     await handleApiInner(req, res, id, manifest, apiPath);
   } finally {
@@ -3129,6 +3140,11 @@ async function handleApiInner(
   manifest: AppManifest,
   apiPath: string,
 ): Promise<void> {
+  if ((req.method ?? "").toUpperCase() === "OPTIONS") {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
   if (!authorized(req, id)) {
     json(res, 401, { error: "missing or invalid app session; reopen this app from the list" });
     return;

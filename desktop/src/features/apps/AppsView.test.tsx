@@ -2183,3 +2183,137 @@ it("keeps a self-paired desktop in the switcher and takes over before listing it
   expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
   expect(container.querySelectorAll("[data-testid='app-card']").length).toBe(APPS.length);
 });
+
+describe("lite apps", () => {
+  const liteApp: AppsSnapshot["apps"][number] = {
+    id: "quick-reference",
+    title: "Quick reference",
+    description: "Handy numbers",
+    icon: "book",
+    hasBackend: false,
+    pinned: false,
+    status: "ok",
+    lastOpened: null,
+    lite: {
+      title: "Around here",
+      components: [
+        { type: "metric", label: "Tokens", value: 1200, unit: "today" },
+        { type: "text", title: "Cheat sheet", text: "First step" },
+      ],
+    },
+  };
+
+  const sourcedLite: AppsSnapshot["apps"][number] = {
+    id: "quick-reference",
+    title: "Quick reference",
+    description: "Live numbers",
+    icon: "book",
+    hasBackend: true,
+    pinned: false,
+    status: "ok",
+    lastOpened: null,
+    lite: {
+      components: [
+        { type: "metric", label: "Today", source: { api: "/api/stats", path: "summary.today" } },
+      ],
+    },
+  };
+
+  it("opens natively without apps_open or an iframe, and returns to the list", async () => {
+    view(snapshot([...APPS, liteApp]));
+    await click(openButton("Quick reference"));
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect(container.querySelector("iframe[data-testid='app-frame']")).toBeNull();
+    expect(container.querySelector<HTMLElement>("[data-testid='app-list']")!.hidden).toBe(true);
+    expect(invokeCommand).not.toHaveBeenCalledWith("apps_open", expect.anything());
+    expect(container.textContent).toContain("Around here");
+    expect(container.textContent).toContain("Cheat sheet");
+    expect(container.textContent).toContain("1200");
+
+    const back = container.querySelector<HTMLButtonElement>("[data-testid='lite-app-frame'] button[aria-label='Back to the list']")!;
+    await click(back);
+    expect(container.querySelector("[data-testid='lite-app-frame']")).toBeNull();
+    expect(container.querySelector<HTMLElement>("[data-testid='app-list']")!.hidden).toBe(false);
+  });
+
+  it("opens a shell-requested lite app natively", async () => {
+    view(snapshot([...APPS, liteApp]), { openRequest: { id: "quick-reference", nonce: 1 } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+
+  it("does not occupy a kept-alive iframe slot", async () => {
+    const extraA: AppsSnapshot["apps"][number] = { ...APPS[1]!, id: "alpha", title: "Alpha", pinned: false };
+    const extraB: AppsSnapshot["apps"][number] = { ...APPS[1]!, id: "beta", title: "Beta", pinned: false };
+    const apps = [...APPS, liteApp, extraA, extraB];
+    view(snapshot(apps));
+    await click(openButton("Quick reference"));
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+
+    await click(openButton("System monitor"));
+    const first = appFrame();
+    await click(openButton("Trade OS"));
+    await click(openButton("Alpha"));
+    expect([...container.querySelectorAll("iframe[data-testid='app-frame']")]).toHaveLength(3);
+    expect(container.querySelector("[data-testid='lite-app-frame']")).toBeNull();
+
+    // The three iframe apps are all still mounted and reactivation reuses the
+    // original document; re-opening the lite app does not evict any of them.
+    await click(openButton("Quick reference"));
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect([...container.querySelectorAll("iframe[data-testid='app-frame']")]).toHaveLength(3);
+    await click(openButton("System monitor"));
+    expect(appFrame()).toBe(first);
+  });
+
+  it("adds no kept-alive slot when opened from the shell palette either", async () => {
+    const extraA: AppsSnapshot["apps"][number] = { ...APPS[1]!, id: "alpha", title: "Alpha", pinned: false };
+    const extraB: AppsSnapshot["apps"][number] = { ...APPS[1]!, id: "beta", title: "Beta", pinned: false };
+    const apps = [...APPS, liteApp, extraA, extraB];
+    view(snapshot(apps), { openRequest: { id: "quick-reference", nonce: 1 } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+
+    await click(openButton("System monitor"));
+    await click(openButton("Trade OS"));
+    await click(openButton("Alpha"));
+    expect([...container.querySelectorAll("iframe[data-testid='app-frame']")]).toHaveLength(3);
+  });
+
+  it("fetches a sourced component through the app session and renders it natively", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ summary: { today: 7 } }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      view(snapshot([...APPS, sourcedLite]));
+      await click(openButton("Quick reference"));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(invokeCommand).toHaveBeenCalledWith("apps_open", { id: "quick-reference", theme: "dark" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe("http://127.0.0.1:4321/a/quick-reference/api/stats");
+      expect((init.headers as Record<string, string>).Authorization).toBe("Bearer abc");
+      expect(container.querySelector("iframe")).toBeNull();
+      expect(container.querySelector("[data-testid='lite-component-metric']")!.textContent).toContain("7");
+    }
+    finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

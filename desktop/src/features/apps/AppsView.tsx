@@ -29,6 +29,7 @@ import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 import { AppWidgetCard } from "./AppWidgetCard";
 import { activateKeptAlive, forgetKeptAlive } from "./keptAlive";
+import { LiteAppFrame } from "./LiteAppFrame";
 import { RemoteAppFrame } from "./RemoteAppFrame";
 import { fetchRemoteApps } from "./remoteAppsCache";
 import { useAppWidgets } from "./useAppWidgets";
@@ -434,7 +435,10 @@ function AppsViewInner({
       setSelectedId(openRequest.id);
       setOpenId(openRequest.id);
       writeStoredOpenId(openRequest.id);
-      setKept(prev => activateKeptAlive(prev, openRequest.id));
+      const requested = snapshot?.apps.find(app => app.id === openRequest.id);
+      // A lite app is rendered natively and never takes a kept-alive slot.
+      if (!requested?.lite)
+        setKept(prev => activateKeptAlive(prev, openRequest.id));
       return;
     }
     // A remote request first switches the view to the host that owns the app;
@@ -466,11 +470,12 @@ function AppsViewInner({
     setRemoteOpenId(openRequest.id);
   }, [openRequest, snapshot, capablePeers, desktopId, remoteSnapshot, remoteSnapshotFor, loadRemote]);
 
-  // Frames of removed apps go away with their cards.
+  // Frames of removed apps (and lite apps, which have no iframe) go away
+  // with their cards.
   useEffect(() => {
     if (!snapshot)
       return;
-    const ids = new Set(snapshot.apps.map(app => app.id));
+    const ids = new Set(snapshot.apps.filter(app => !app.lite).map(app => app.id));
     setKept(prev => forgetKeptAlive(prev, ids));
   }, [snapshot]);
 
@@ -917,7 +922,10 @@ function AppsViewInner({
     writeStoredOpenId(id);
     // Refresh LRU recency; a fourth distinct app evicts the least recently
     // activated frame, its state going with it. A mounted app is never
-    // remounted on reactivation.
+    // remounted on reactivation. Lite apps render natively and never occupy a
+    // kept-alive iframe slot.
+    if (apps.find(app => app.id === id)?.lite)
+      return;
     setKept(prev => activateKeptAlive(prev, id));
   }
 
@@ -1219,6 +1227,22 @@ function AppsViewInner({
             </div>
           )
         : null}
+      {!remoteTarget && open?.lite
+        ? (
+            <LiteAppFrame
+              active={active}
+              app={open}
+              fullscreen={fullscreen}
+              onBack={() => {
+                setOpenId(null);
+                writeStoredOpenId(null);
+                changeFullscreen(false);
+                onReload();
+              }}
+              onFullscreenChange={changeFullscreen}
+            />
+          )
+        : null}
       {listGuideOpen && !activeOpen && active
         ? (
             <AppsGuide
@@ -1266,7 +1290,7 @@ function AppsViewInner({
       </Dialog>
       {kept.mounted.map((id) => {
         const app = apps.find(item => item.id === id);
-        if (!app)
+        if (!app || app.lite)
           return null;
         const isActive = !remoteTarget && open?.id === id;
         return (

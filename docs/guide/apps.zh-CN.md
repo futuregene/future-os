@@ -5,8 +5,8 @@
 的入口后面，点开时占用主区域；Agent 用 `future app` 创建与验收。没有构建步骤，
 不需要打包，也不用注册。
 
-**应用默认开启**：全新安装即有入口，并装上 `future-app` 技能与四个默认应用
-（系统资源、Token 消耗、扫雷、常用小工具）；在 设置 → 应用 里关掉后入口消失、服务停止、技能从
+**应用默认开启**：全新安装即有入口，并装上 `future-app` 技能与五个默认应用
+（系统资源、Token 消耗、扫雷、常用小工具、快捷参考）；在 设置 → 应用 里关掉后入口消失、服务停止、技能从
 Agent 的技能目录移除。
 
 定下其余一切的那个决定是：**所有应用共用一个服务**，跑在一个回环端口上，一个应用
@@ -65,6 +65,55 @@ http://127.0.0.1:<临时端口>/__apps/*         应用监督器控制面
 `~/.future/apps/apps.json` 只存界面状态：置顶的 id 及其顺序、每个应用最近一次的
 打开时间。有哪些应用始终以目录扫描为准，所以写一个目录就等于加一个应用。
 
+### Lite 应用（声明式原生渲染）
+
+应用可以在 `app.json` 里声明自己是 **lite** 应用，不必提供页面：FutureOS 用原生
+组件直接渲染声明的组件（没有 iframe、不需要 `index.html`，也不跑前端 JS）。该字段
+可选，普通 HTML/JS 应用完全不受影响：
+
+```json
+{
+  "id": "quick-reference",
+  "title": "快捷参考",
+  "icon": "book",
+  "version": 1,
+  "lite": {
+    "title": "速览",
+    "refreshSeconds": 30,
+    "components": [
+      { "type": "metric", "label": "待办", "unit": "项", "source": { "api": "/api/summary", "path": "issues.open" } },
+      { "type": "text", "title": "说明", "text": "读取本应用自己的后端。" },
+      { "type": "list", "title": "下一步", "items": ["查看今天的日志"] },
+      { "type": "table", "title": "明细", "columns": ["键", "值"], "rows": [["a", 1]] },
+      { "type": "bar", "title": "统计", "items": [{ "label": "A", "value": 3 }] },
+      { "type": "line", "title": "趋势", "points": [1, 2, 3] }
+    ]
+  }
+}
+```
+
+- 支持的组件类型只有只读的 `metric`、`text`、`list`、`table`、`bar`、`line`，
+  未知字段或未知类型都会被校验拒绝；`lite.components` 需 1–32 个组件，
+  `lite.title` 可选（≤80 字符），`lite.refreshSeconds` 可选（5–3600，不写表示只手动
+  刷新）。
+- 每个组件必须有 **内联数据** 或 **恰好一个 `source`**，不能同时有或都没有。
+  `source.api` 必须以 `/api/` 开头、是应用内只读路由（不能含 `..`、`//`、`#` 或
+  空白），并且要求应用声明 `backend`。`source.path` 可选，用点号从 JSON 响应里取
+  值（`summary.today.tokens`、`rows.0.value`；每段只允许 `[A-Za-z0-9_-]`，总长 ≤160）。
+  桌面用正常的应用会话发 `GET` 读取；lite 页面不能写数据。
+- 内联限制：metric 的 `label` 1–60、`unit` ≤16、`hint` ≤160、`value` 为字符串/
+  数字/布尔且 ≤80；text 1–2000（允许换行和制表符）；list ≤50 项、每项 ≤200 字符；
+  table 1–8 列（列名 ≤40）、≤100 行、每行格数必须等于列数、每格 ≤200；bar ≤50 项、
+  标签 ≤60、值为有限数字；line ≤200 个有限数值点。所有单行字段都不允许控制字符。
+- lite 应用不请求 `entry`，所以不要求也不检查 `index.html` 是否存在；声明了
+  `backend` 时仍按普通应用校验。
+- `future app check` 对 lite 应用的规则：静态 lite 应用（无后端）只校验清单，不启动
+  服务；带后端的 lite 应用还会检查后端 health、要求每个不同的 `source.api` 都是后
+  端声明的 `GET` 路由，并逐个请求，必须是 2xx 且返回 JSON。
+- 桌面用 `LiteAppFrame` 原生渲染：跟随浅/深色语义主题 token、移动端优先的 1/2/3 列
+  响应式网格、加载/空/错误状态、手动刷新和仅在应用激活时运行的自动刷新。lite 应用
+  不走 iframe，也不占用 kept-alive 槽位。
+
 ## 服务
 
 `host/src/apps/runtime/main.ts` 是一个无依赖的 TypeScript 文件。它被编译进二进制，
@@ -118,6 +167,11 @@ open` 打印一个 URL 就返回，那个 URL 要等人在浏览器里打开，�
    `server.ts` 与点文件不可直接取，路径穿越与符号链接逃逸会被拒绝。
 5. API 要求 token 绑定的应用等于路径中的应用，因此 A 的 token 调不到 B。`Host` 必须
    是 `127.0.0.1:<port>`，对端必须是回环，这是防 DNS rebinding 的那一层。
+
+lite 应用完全跳过页面：桌面仍通过 `apps_open` 签发同一个按应用绑定的会话，然后从
+原生 frame 直接带 `Authorization: Bearer <session>` 请求每个 `source.api` 的 `GET`
+路由。API 响应因此带 CORS 头（`Access-Control-Allow-Origin: *`，`OPTIONS` 预检返回
+204），让原生回环 fetch 合法；token 绑定与路径范围保持不变。
 
 页面带着一份让模型保持简单、离线可用的 CSP：`script-src 'self'`、
 `connect-src 'self'`、`frame-ancestors` 只允许本 App 的来源。没有 CDN、没有内联
@@ -191,7 +245,7 @@ hit|stale|miss|refresh`，请求头 `x-app-refresh: 1` 强制刷新。`token-usa
 API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview 346ms (miss)`，
 之后 `0ms (hit)`），在 `future app logs` 里能看到；`future app check` 会打印入口
 与首次后端的耗时（毫秒），`future app bench <id>` 则在不打扰运行中服务的前提下，为
-列表、打开和每个 GET 路由记录可重复的冷/热基线。四个默认应用就是范例：`system-monitor` 从 `ioreg` 读 GPU
+列表、打开和每个 GET 路由记录可重复的冷/热基线。五个默认应用就是范例：`system-monitor` 从 `ioreg` 读 GPU
 动态数据（约 20 ms），慢的 `system_profiler` 放后台刷新；`token-usage` 在导入时做一次
 30 天 SQLite 扫描（单飞，第一次 `/overview` 共用）并从它派生各时间范围，路由层和
 `localStorage` 各缓存一层。
@@ -204,7 +258,7 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
 1. 安装 `future-app` 技能到 `~/.future/skills/future-app/SKILL.md`（内容相同就不
    重写；升级改了技能正文会替换旧的），并刷新 Agent 的技能缓存，所以技能页与模型
    立刻看得到；
-2. 写入四个默认应用（`system-monitor`、`token-usage`、`minesweeper`、`daily-toolkit`），只写目录不存在的那些——
+2. 写入五个默认应用（`system-monitor`、`token-usage`、`minesweeper`、`daily-toolkit`、`quick-reference`），只写目录不存在的那些——
    用户或 Agent 改过的默认应用不会被覆盖；它们随二进制内嵌，离线也能装；
 3. 探测 TypeScript 运行时。找到了就完成；没找到时设置页显示缺失，并新建一个对话，
    由 Agent 安装 Node ≥ 22.6 或 Bun、再跑 `future app doctor` 与
@@ -217,7 +271,10 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
 
 ### 内嵌默认应用
 
-四个默认应用展示了其他应用应接入的能力：
+五个默认应用展示了其他应用应接入的能力：
+
+- `quick-reference` 是只带 `app.json` 的静态 lite 应用：演示全部只读组件类型
+  （`text`、`metric`、`list`、`table`、`bar`、`line`），不需要 `index.html`、脚本或后端。
 
 - `token-usage` 设置 `"isolate": true`，重型的 30 天 SQLite 扫描跑在独立 worker
   线程里，不会拖住其他应用；`/overview` 继续使用共享路由缓存
@@ -238,7 +295,7 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
   `widget`（`cpu`、`memory`、`gpu`、`disk` 与 `at` 时间），列表卡片不打开应用
   也能显示实时占用。
 - 内嵌版本号已提升（`system-monitor` 5、`token-usage` 5、`minesweeper` 3、
-  `daily-toolkit` 2），已有安装会在原位刷新内嵌文件，同时保留 `data/` 与用户新增
+  `daily-toolkit` 2、`quick-reference` 1），已有安装会在原位刷新内嵌文件，同时保留 `data/` 与用户新增
   文件。
 
 开关只跟随设置：入口显示与否看开关，不看在盘的应用数量——开启后即使一个应用都没有，
@@ -253,7 +310,7 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
 future app list [--json]                全部应用、状态、服务是否在跑
 future app status [<id>...] [--json]    实时状态：健康、缓存、空闲/worker、数据大小
 future app new <id> --title "…"         生成骨架（app.json + 页面 + server.ts 存根）
-future app check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health，并显示毫秒耗时
+future app check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health（lite 跳过入口），并显示毫秒耗时
 future app open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
 future app api <id> [<path>] [--method M] [--data JSON] [--raw]
                                            读取应用后端的数据（空路径 = 路由列表）
@@ -275,7 +332,9 @@ future app skill [--print]              安装 future-app 技能
 ```
 
 `check` 是验收步骤：技能跑的就是它，CI 也可以拿它跑一个示例应用。它在第一个失败的
-步骤上以非零退出，并说明是哪一步。
+步骤上以非零退出，并说明是哪一步。对 lite 应用会跳过入口 HTTP 检查；静态 lite 应用
+只凭清单校验即通过，不启动运行时；带后端的 lite 应用必须把每个 `source.api` 暴露为
+返回 JSON 的 `GET` 路由。
 
 `status [<id>...]` 只读取正在运行的服务，不会启动它。不带 id 时列出全部应用；每个
 应用给出清单/健康状态、后端是否已加载、是否开启隔离以及 worker 是否在运行，以及
@@ -390,6 +449,12 @@ iframe、不开页面会话、也不进入常驻帧。宿主用应用正常的�
   在列表里移动选中卡片，或打开应用时切换到上一个/下一个应用；`↩` 打开选中的卡片；
   `f` 切换全屏；`Esc` 逐层后退——退出全屏、收起修改框、返回列表。焦点在应用 iframe
   里时，注入的运行时会把这些键转发给应用；焦点在输入框或按钮上时键留给控件本身。
+- **Lite 应用原生渲染。** `app.json` 里有 `lite` 块时，桌面打开 `LiteAppFrame` 而不是
+  iframe：组件使用当前语义主题 token 和移动端优先网格（窄屏 1 列、`sm` 起 2 列、
+  `lg` 起 3 列），显示加载、空数据、数据形状不对和单个数据源错误等状态，支持手动
+  刷新、仅在激活时自动刷新、返回和全屏。lite 应用不进入 kept-alive iframe 池，既不
+  占用也不淘汰三个 iframe 槽位；从列表或命令面板打开时，没有后端 `source` 就不签发
+  `apps_open` 会话。草稿状态的 lite 应用同样显示「制作中」。
 - 打开后主区域整块换成应用，顶部一条细工具栏（修改、关闭、标题、重载、全屏、在
   浏览器中打开）。应用页面铺满这一整列。列表在背后保留查询与滚动位置。
 - **状态保留。** 打开过的应用页面不会被卸载：返回列表、切到别的应用、或暂时切到别的
@@ -568,7 +633,8 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
 ## 排障
 
 1. `future app list` —— 清单无效？原因打印在 id 下面。
-2. `future app check <id>` —— 是哪一步失败：入口、导入，还是 health。
+2. `future app check <id>` —— 是哪一步失败：入口、导入，还是 health（lite 应用跳过
+   入口检查，并额外校验和请求每个后端 source）。
 3. `future app logs --follow` —— 后端的异常与调用栈。
 4. `future app doctor` —— 找不到解释器是会让所有后端失效的那个问题。
 5. `future app open <id>` —— 拿一个带 token 的 URL 在真浏览器里试，那里有 devtools。
@@ -577,10 +643,14 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
 
 - `host/src/apps/runtime/main.ts` 由 `future app check` 对着真实服务端到端跑；
   冒烟路径是 `FUTURE_HOME=/tmp/x future app new demo && future app check demo`。
-- Rust：清单校验与扫描（`host/src/apps/manifest.rs`）、界面状态排序
-  （`state.rs`）、技能是否随包（`skill.rs`）。
+- Rust：清单校验与扫描（`host/src/apps/manifest.rs`，含 lite schema/限制与
+  `AppSummary.lite`）、界面状态排序（`state.rs`）、技能是否随包（`skill.rs`），以及
+  `mod.rs` 里 lite `future app check` 的行为（静态 lite 不启服务直接通过，非法声明失败）。
 - 桌面：`desktop/src/features/apps/*.test.tsx` 覆盖排序/搜索、入口的显隐规则
-  （跟随设置开关）、置顶、以及 frame 的 sandbox 属性。
+  （跟随设置开关）、置顶、以及 frame 的 sandbox 属性。Lite 应用新增
+  `liteData.test.ts`（source 收集、会话/路径解析、请求与错误隔离）、
+  `LiteAppFrame.test.tsx`（全部组件、主题 token、网格、加载/空/非法/错误、刷新、
+  自动刷新、草稿）和 AppsView 覆盖（lite 不走 `apps_open`/iframe，也不占 kept-alive 槽位）。
 - 设置：`host/src/apps/setup.rs` 与 `defaults/mod.rs` 覆盖开启时装技能与默认应用、
   不覆盖已有目录、关闭时卸载技能但保留应用。
 - 卡片摘要：`host/src/apps/widget.rs` 覆盖声明字段提取、值截断、时间戳解析、TTL
@@ -589,9 +659,10 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
   widget 用例覆盖批量缓存、慢轮询、隐藏窗口暂停、失败回退与不创建 iframe 的渲染。
 - 默认应用：`host/src/apps/defaults/mod.rs` 与
   `host/src/apps/defaults_contract.test.mjs` 覆盖内嵌版本、清单动作与后端路由的
-  对应、`daily-toolkit` 与 `minesweeper` 对生命周期与渲染预算的接入，以及用
+  对应、`daily-toolkit` 与 `minesweeper` 对生命周期与渲染预算的接入、静态 lite
+  默认应用 `quick-reference`，以及用
   SQLite 夹具在隔离 worker 中实际运行 `token-usage`（健康检查、路由缓存命中/
   未命中、绕过缓存的 `POST /api/refresh`）。`workspace_app_query.test.mjs` 覆盖
   `createLifecycle` 的状态恢复、隐藏与 pagehide 持久化和 `createPoller`。
 - 截图：`scripts/screenshots/scenarios.d/apps.json` 对着真实应用服务拍入口、列表
-  与四个默认应用。
+  与五个默认应用。
