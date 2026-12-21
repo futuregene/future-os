@@ -680,6 +680,474 @@
           "shot": "apps-guide-app.png"
         }
       ]
+    },
+    "apps-widget-list": {
+      "note": "真实组件 · 桌面 · 深色。应用列表的原生 Widget 卡片：声明了 widget 的「系统资源」卡片直接画出 CPU/内存/GPU/磁盘 摘要与更新时间，不发 iframe、不占应用会话；未声明 widget 的卡片保持普通样式；Lite 应用「快捷参考」带「轻量」徽标。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const cards=[...document.querySelectorAll('[data-testid=\"app-card\"]')]; if(cards.length < 5) throw new Error('expected at least 5 app cards, got '+cards.length); const widgets=[...document.querySelectorAll('[data-testid=\"app-widget\"]')]; if(widgets.length !== 1) throw new Error('expected exactly one native widget card, got '+widgets.length); if(document.querySelector('[data-testid=\"app-widget-loading\"]')) throw new Error('a widget is still loading'); const card=cards.find(c=>c.getAttribute('data-app-card-id')==='system-monitor'); if(!card) throw new Error('the system-monitor card is missing'); const widget=card.querySelector('[data-testid=\"app-widget\"]'); if(!widget) throw new Error('system-monitor card has no native widget summary'); const text=widget.innerText; for(const needle of ['CPU','12%','内存','48%','GPU','23%','磁盘','61%','更新于']) if(!text.includes(needle)) throw new Error('the widget summary is missing '+needle+': '+text); const cr=card.getBoundingClientRect(), wr=widget.getBoundingClientRect(); if(wr.left < cr.left - 1 || wr.right > cr.right + 1 || wr.bottom > cr.bottom + 1) throw new Error('widget overflows its card: widget '+JSON.stringify({l:Math.round(wr.left),r:Math.round(wr.right),b:Math.round(wr.bottom)})+' card '+JSON.stringify({l:Math.round(cr.left),r:Math.round(cr.right),b:Math.round(cr.bottom)})); const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the quick-reference lite card is missing'); if(lite.querySelector('[data-testid=\"app-widget\"]')) throw new Error('an undeclared widget rendered on quick-reference'); if(!lite.querySelector('[data-testid=\"lite-badge\"]')) throw new Error('the lite badge is missing on quick-reference'); if(document.documentElement.scrollWidth > window.innerWidth + 1) throw new Error('the list overflows horizontally'); return JSON.stringify({cards:cards.length, widgets:widgets.length, widgetHeight:Math.round(wr.height), systemWidgetText:text.replace(/\\s+/g,' ').trim()}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-widget-list.png"
+        }
+      ]
+    },
+    "apps-widget-list-light": {
+      "note": "真实组件 · 桌面 · 浅色。应用列表的原生 Widget 卡片：声明了 widget 的「系统资源」卡片直接画出 CPU/内存/GPU/磁盘 摘要与更新时间，不发 iframe、不占应用会话；未声明 widget 的卡片保持普通样式；Lite 应用「快捷参考」带「轻量」徽标。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&apps=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const cards=[...document.querySelectorAll('[data-testid=\"app-card\"]')]; if(cards.length < 5) throw new Error('expected at least 5 app cards, got '+cards.length); const widgets=[...document.querySelectorAll('[data-testid=\"app-widget\"]')]; if(widgets.length !== 1) throw new Error('expected exactly one native widget card, got '+widgets.length); if(document.querySelector('[data-testid=\"app-widget-loading\"]')) throw new Error('a widget is still loading'); const card=cards.find(c=>c.getAttribute('data-app-card-id')==='system-monitor'); if(!card) throw new Error('the system-monitor card is missing'); const widget=card.querySelector('[data-testid=\"app-widget\"]'); if(!widget) throw new Error('system-monitor card has no native widget summary'); const text=widget.innerText; for(const needle of ['CPU','12%','内存','48%','GPU','23%','磁盘','61%','更新于']) if(!text.includes(needle)) throw new Error('the widget summary is missing '+needle+': '+text); const cr=card.getBoundingClientRect(), wr=widget.getBoundingClientRect(); if(wr.left < cr.left - 1 || wr.right > cr.right + 1 || wr.bottom > cr.bottom + 1) throw new Error('widget overflows its card: widget '+JSON.stringify({l:Math.round(wr.left),r:Math.round(wr.right),b:Math.round(wr.bottom)})+' card '+JSON.stringify({l:Math.round(cr.left),r:Math.round(cr.right),b:Math.round(cr.bottom)})); const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the quick-reference lite card is missing'); if(lite.querySelector('[data-testid=\"app-widget\"]')) throw new Error('an undeclared widget rendered on quick-reference'); if(!lite.querySelector('[data-testid=\"lite-badge\"]')) throw new Error('the lite badge is missing on quick-reference'); if(document.documentElement.scrollWidth > window.innerWidth + 1) throw new Error('the list overflows horizontally'); return JSON.stringify({cards:cards.length, widgets:widgets.length, widgetHeight:Math.round(wr.height), systemWidgetText:text.replace(/\\s+/g,' ').trim()}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-widget-list-light.png"
+        }
+      ]
+    },
+    "apps-lite": {
+      "note": "真实组件 · 桌面 · 深色。Lite 应用「快捷参考」：列表卡片带「轻量」徽标；打开后由 FutureOS 原生组件直接渲染 text/metric/list/table/bar/line 全部声明组件，不创建 iframe，也不占用应用会话；浅色/深色语义 token 跟随主题。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1",
+      "width": 1440,
+      "height": 1100,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const cards=[...document.querySelectorAll('[data-testid=\"app-card\"]')]; const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the quick-reference lite card is missing'); if((lite.textContent||'').indexOf('快捷参考')<0) throw new Error('the lite card title is missing'); const badge=lite.querySelector('[data-testid=\"lite-badge\"]'); if(!badge) throw new Error('the lite badge is missing on the card'); if((badge.textContent||'').trim()!=='轻量') throw new Error('unexpected lite badge text: '+badge.textContent); const badges=document.querySelectorAll('[data-testid=\"lite-badge\"]'); if(badges.length!==1) throw new Error('expected one lite badge, got '+badges.length); return JSON.stringify({cards:cards.length, badge:(badge.textContent||'').trim()}); })()"
+        },
+        {
+          "eval": "(() => { const card=document.querySelector('[data-app-card-id=\"quick-reference\"]'); if(!card) throw new Error('the quick-reference card is missing'); const open=card.querySelector('button[type=\"button\"]'); if(!open) throw new Error('the quick-reference open button is missing'); open.click(); return 'opened quick-reference'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('[data-testid=\"lite-app-frame\"]'); if(!frame) throw new Error('the lite app frame did not render natively'); if(document.querySelector('iframe')) throw new Error('a lite app rendered an iframe'); if(document.querySelector('[data-testid=\"lite-error\"]')) throw new Error('the lite app reports an error'); if(document.querySelector('[data-testid=\"lite-building\"]')) throw new Error('the lite app shows the building state'); if(document.querySelector('[data-testid=\"lite-loading\"]')) throw new Error('the lite app is stuck loading'); const grid=document.querySelector('[data-testid=\"lite-grid\"]'); if(!grid) throw new Error('the lite component grid is missing'); const counts={}; for(const el of grid.querySelectorAll('[data-testid^=\"lite-component-\"]')) { const k=el.getAttribute('data-testid'); counts[k]=(counts[k]||0)+1; } for(const k of ['lite-component-text','lite-component-metric','lite-component-list','lite-component-table','lite-component-bar','lite-component-line']) if(!counts[k]) throw new Error('missing lite component '+k+': '+JSON.stringify(counts)); if(counts['lite-component-metric']!==3) throw new Error('expected 3 metric cards, got '+counts['lite-component-metric']); const text=frame.innerText; for(const needle of ['FutureOS 应用速查','渲染方式','原生组件','前端脚本','默认应用','常用操作','默认应用一览','打开方式示意（毫秒）','一周使用趋势（示例）','系统资源','快捷参考']) if(!text.includes(needle)) throw new Error('lite view is missing '+needle); const body=document.querySelector('[data-testid=\"lite-app-body\"]'); const br=body.getBoundingClientRect(), gr=grid.getBoundingClientRect(); if(gr.left < br.left - 1 || gr.right > br.right + 1) throw new Error('lite grid overflows the body horizontally'); if(frame.scrollWidth > frame.clientWidth + 1) throw new Error('lite frame overflows horizontally: '+frame.scrollWidth+' > '+frame.clientWidth); if(!frame.querySelector('[data-testid=\"lite-modify-button\"]')) throw new Error('the lite modify button is missing'); return JSON.stringify({components:counts, gridWidth:Math.round(gr.width), bodyWidth:Math.round(br.width)}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-lite.png"
+        }
+      ]
+    },
+    "apps-lite-light": {
+      "note": "真实组件 · 桌面 · 浅色。Lite 应用「快捷参考」：列表卡片带「轻量」徽标；打开后由 FutureOS 原生组件直接渲染 text/metric/list/table/bar/line 全部声明组件，不创建 iframe，也不占用应用会话；浅色/深色语义 token 跟随主题。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&apps=1",
+      "width": 1440,
+      "height": 1100,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const cards=[...document.querySelectorAll('[data-testid=\"app-card\"]')]; const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the quick-reference lite card is missing'); if((lite.textContent||'').indexOf('快捷参考')<0) throw new Error('the lite card title is missing'); const badge=lite.querySelector('[data-testid=\"lite-badge\"]'); if(!badge) throw new Error('the lite badge is missing on the card'); if((badge.textContent||'').trim()!=='轻量') throw new Error('unexpected lite badge text: '+badge.textContent); const badges=document.querySelectorAll('[data-testid=\"lite-badge\"]'); if(badges.length!==1) throw new Error('expected one lite badge, got '+badges.length); return JSON.stringify({cards:cards.length, badge:(badge.textContent||'').trim()}); })()"
+        },
+        {
+          "eval": "(() => { const card=document.querySelector('[data-app-card-id=\"quick-reference\"]'); if(!card) throw new Error('the quick-reference card is missing'); const open=card.querySelector('button[type=\"button\"]'); if(!open) throw new Error('the quick-reference open button is missing'); open.click(); return 'opened quick-reference'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('[data-testid=\"lite-app-frame\"]'); if(!frame) throw new Error('the lite app frame did not render natively'); if(document.querySelector('iframe')) throw new Error('a lite app rendered an iframe'); if(document.querySelector('[data-testid=\"lite-error\"]')) throw new Error('the lite app reports an error'); if(document.querySelector('[data-testid=\"lite-building\"]')) throw new Error('the lite app shows the building state'); if(document.querySelector('[data-testid=\"lite-loading\"]')) throw new Error('the lite app is stuck loading'); const grid=document.querySelector('[data-testid=\"lite-grid\"]'); if(!grid) throw new Error('the lite component grid is missing'); const counts={}; for(const el of grid.querySelectorAll('[data-testid^=\"lite-component-\"]')) { const k=el.getAttribute('data-testid'); counts[k]=(counts[k]||0)+1; } for(const k of ['lite-component-text','lite-component-metric','lite-component-list','lite-component-table','lite-component-bar','lite-component-line']) if(!counts[k]) throw new Error('missing lite component '+k+': '+JSON.stringify(counts)); if(counts['lite-component-metric']!==3) throw new Error('expected 3 metric cards, got '+counts['lite-component-metric']); const text=frame.innerText; for(const needle of ['FutureOS 应用速查','渲染方式','原生组件','前端脚本','默认应用','常用操作','默认应用一览','打开方式示意（毫秒）','一周使用趋势（示例）','系统资源','快捷参考']) if(!text.includes(needle)) throw new Error('lite view is missing '+needle); const body=document.querySelector('[data-testid=\"lite-app-body\"]'); const br=body.getBoundingClientRect(), gr=grid.getBoundingClientRect(); if(gr.left < br.left - 1 || gr.right > br.right + 1) throw new Error('lite grid overflows the body horizontally'); if(frame.scrollWidth > frame.clientWidth + 1) throw new Error('lite frame overflows horizontally: '+frame.scrollWidth+' > '+frame.clientWidth); if(!frame.querySelector('[data-testid=\"lite-modify-button\"]')) throw new Error('the lite modify button is missing'); return JSON.stringify({components:counts, gridWidth:Math.round(gr.width), bodyWidth:Math.round(br.width)}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-lite-light.png"
+        }
+      ]
+    },
+    "apps-diagnostics": {
+      "note": "真实组件 · 桌面 · 深色。应用诊断面板（AppDiagnosticsDialog）：从应用列表顶栏的诊断按钮打开，显示应用服务运行状态/PID/端口/启动时间、三类缓存用量、空闲卸载、工作进程隔离计数，以及每个应用的健康状态、worker 和数据占用。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1",
+      "width": 1440,
+      "height": 1400,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const btn=document.querySelector('[data-testid=\"apps-diagnostics-open\"]'); if(!btn) throw new Error('the diagnostics button is missing'); btn.click(); return 'opened diagnostics'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); if(!dlg) throw new Error('the diagnostics dialog did not open'); if(dlg.querySelector('[data-testid=\"app-diagnostics-loading\"]')) throw new Error('diagnostics still loading'); if(dlg.querySelector('[data-testid=\"app-diagnostics-error\"]')) throw new Error('diagnostics error: '+dlg.querySelector('[data-testid=\"app-diagnostics-error\"]').innerText); if(dlg.querySelector('[data-testid=\"app-diagnostics-service-down\"]')) throw new Error('diagnostics says the service is down'); const content=dlg.querySelector('[data-testid=\"app-diagnostics-content\"]'); if(!content) throw new Error('diagnostics content missing'); const service=dlg.querySelector('[data-testid=\"app-diagnostics-service\"]'); if(!service) throw new Error('service section missing'); const st=service.innerText; for(const needle of ['运行中','24,680','4,321']) if(!st.includes(needle)) throw new Error('service section missing '+needle+': '+st); for(const id of ['app-diagnostics-cache-route','app-diagnostics-cache-html','app-diagnostics-cache-remoteResource','app-diagnostics-idle','app-diagnostics-isolation']) if(!dlg.querySelector('[data-testid=\"'+id+'\"]')) throw new Error('diagnostics missing '+id); if(!dlg.querySelector('[data-testid=\"app-diagnostics-idle\"]').innerText.includes('system-monitor')) throw new Error('loaded apps list lacks system-monitor'); if(!dlg.querySelector('[data-testid=\"app-diagnostics-isolation\"]').innerText.includes('system-monitor')) throw new Error('worker list lacks system-monitor'); const rows=[...dlg.querySelectorAll('[data-testid=\"app-diagnostics-app\"]')]; if(rows.length!==5) throw new Error('expected 5 app rows, got '+rows.length); const ids=rows.map(r=>r.getAttribute('data-app-id')); for(const id of ['system-monitor','token-usage','trade-os','nebula','quick-reference']) if(!ids.includes(id)) throw new Error('diagnostics missing app '+id); if(!rows.find(r=>r.getAttribute('data-app-id')==='system-monitor').innerText.includes('运行中')) throw new Error('the system-monitor worker is not reported as running'); const r=dlg.getBoundingClientRect(); if(r.left < -1 || r.right > window.innerWidth+1 || r.top < -1 || r.bottom > window.innerHeight+1) throw new Error('diagnostics dialog overflows the viewport'); if(dlg.scrollWidth > dlg.clientWidth + 1) throw new Error('diagnostics dialog overflows horizontally'); return JSON.stringify({apps:rows.length, ids, dialog:[Math.round(r.width),Math.round(r.height)]}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-diagnostics.png"
+        },
+        {
+          "eval": "(() => { const content=document.querySelector('[data-testid=\"app-diagnostics-content\"]'); if(!content) throw new Error('diagnostics content missing'); const apps=content.querySelector('[data-testid=\"app-diagnostics-apps\"]'); if(!apps) throw new Error('diagnostics apps section missing'); const box=content.parentElement; if(!box) throw new Error('diagnostics scroll box missing'); box.scrollTop=box.scrollTop + (apps.getBoundingClientRect().top - box.getBoundingClientRect().top) - 8; const rows=apps.querySelectorAll('[data-testid=\"app-diagnostics-app\"]'); const last=rows[rows.length-1]; const lr=last.getBoundingClientRect(); const br=box.getBoundingClientRect(); if(rows.length!==5) throw new Error('expected 5 app rows, got '+rows.length); if(lr.bottom > br.bottom + 1) throw new Error('last app row is clipped: '+lr.bottom+' > '+br.bottom); return JSON.stringify({apps:rows.length, scrollHeight:box.scrollHeight, clientHeight:box.clientHeight, scrollTop:Math.round(box.scrollTop), lastBottom:Math.round(lr.bottom), boxBottom:Math.round(br.bottom)}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-diagnostics-apps.png"
+        }
+      ]
+    },
+    "apps-diagnostics-light": {
+      "note": "真实组件 · 桌面 · 浅色。应用诊断面板（AppDiagnosticsDialog）：从应用列表顶栏的诊断按钮打开，显示应用服务运行状态/PID/端口/启动时间、三类缓存用量、空闲卸载、工作进程隔离计数，以及每个应用的健康状态、worker 和数据占用。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&apps=1",
+      "width": 1440,
+      "height": 1400,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const btn=document.querySelector('[data-testid=\"apps-diagnostics-open\"]'); if(!btn) throw new Error('the diagnostics button is missing'); btn.click(); return 'opened diagnostics'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); if(!dlg) throw new Error('the diagnostics dialog did not open'); if(dlg.querySelector('[data-testid=\"app-diagnostics-loading\"]')) throw new Error('diagnostics still loading'); if(dlg.querySelector('[data-testid=\"app-diagnostics-error\"]')) throw new Error('diagnostics error: '+dlg.querySelector('[data-testid=\"app-diagnostics-error\"]').innerText); if(dlg.querySelector('[data-testid=\"app-diagnostics-service-down\"]')) throw new Error('diagnostics says the service is down'); const content=dlg.querySelector('[data-testid=\"app-diagnostics-content\"]'); if(!content) throw new Error('diagnostics content missing'); const service=dlg.querySelector('[data-testid=\"app-diagnostics-service\"]'); if(!service) throw new Error('service section missing'); const st=service.innerText; for(const needle of ['运行中','24,680','4,321']) if(!st.includes(needle)) throw new Error('service section missing '+needle+': '+st); for(const id of ['app-diagnostics-cache-route','app-diagnostics-cache-html','app-diagnostics-cache-remoteResource','app-diagnostics-idle','app-diagnostics-isolation']) if(!dlg.querySelector('[data-testid=\"'+id+'\"]')) throw new Error('diagnostics missing '+id); if(!dlg.querySelector('[data-testid=\"app-diagnostics-idle\"]').innerText.includes('system-monitor')) throw new Error('loaded apps list lacks system-monitor'); if(!dlg.querySelector('[data-testid=\"app-diagnostics-isolation\"]').innerText.includes('system-monitor')) throw new Error('worker list lacks system-monitor'); const rows=[...dlg.querySelectorAll('[data-testid=\"app-diagnostics-app\"]')]; if(rows.length!==5) throw new Error('expected 5 app rows, got '+rows.length); const ids=rows.map(r=>r.getAttribute('data-app-id')); for(const id of ['system-monitor','token-usage','trade-os','nebula','quick-reference']) if(!ids.includes(id)) throw new Error('diagnostics missing app '+id); if(!rows.find(r=>r.getAttribute('data-app-id')==='system-monitor').innerText.includes('运行中')) throw new Error('the system-monitor worker is not reported as running'); const r=dlg.getBoundingClientRect(); if(r.left < -1 || r.right > window.innerWidth+1 || r.top < -1 || r.bottom > window.innerHeight+1) throw new Error('diagnostics dialog overflows the viewport'); if(dlg.scrollWidth > dlg.clientWidth + 1) throw new Error('diagnostics dialog overflows horizontally'); return JSON.stringify({apps:rows.length, ids, dialog:[Math.round(r.width),Math.round(r.height)]}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-diagnostics-light.png"
+        },
+        {
+          "eval": "(() => { const content=document.querySelector('[data-testid=\"app-diagnostics-content\"]'); if(!content) throw new Error('diagnostics content missing'); const apps=content.querySelector('[data-testid=\"app-diagnostics-apps\"]'); if(!apps) throw new Error('diagnostics apps section missing'); const box=content.parentElement; if(!box) throw new Error('diagnostics scroll box missing'); box.scrollTop=box.scrollTop + (apps.getBoundingClientRect().top - box.getBoundingClientRect().top) - 8; const rows=apps.querySelectorAll('[data-testid=\"app-diagnostics-app\"]'); const last=rows[rows.length-1]; const lr=last.getBoundingClientRect(); const br=box.getBoundingClientRect(); if(rows.length!==5) throw new Error('expected 5 app rows, got '+rows.length); if(lr.bottom > br.bottom + 1) throw new Error('last app row is clipped: '+lr.bottom+' > '+br.bottom); return JSON.stringify({apps:rows.length, scrollHeight:box.scrollHeight, clientHeight:box.clientHeight, scrollTop:Math.round(box.scrollTop), lastBottom:Math.round(lr.bottom), boxBottom:Math.round(br.bottom)}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-diagnostics-apps-light.png"
+        }
+      ]
+    },
+    "apps-lite-modify": {
+      "note": "真实组件 · 桌面 · 深色。Lite 应用的修改输入框：在「快捷参考」页顶栏点「修改」打开纯文本修改框（无元素点选），输入修改说明后发送按钮由禁用变为可用；框内提示、占位符与附件入口布局正常。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1",
+      "width": 1440,
+      "height": 1100,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const cards=[...document.querySelectorAll('[data-testid=\"app-card\"]')]; const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the quick-reference lite card is missing'); if((lite.textContent||'').indexOf('快捷参考')<0) throw new Error('the lite card title is missing'); const badge=lite.querySelector('[data-testid=\"lite-badge\"]'); if(!badge) throw new Error('the lite badge is missing on the card'); if((badge.textContent||'').trim()!=='轻量') throw new Error('unexpected lite badge text: '+badge.textContent); const badges=document.querySelectorAll('[data-testid=\"lite-badge\"]'); if(badges.length!==1) throw new Error('expected one lite badge, got '+badges.length); return JSON.stringify({cards:cards.length, badge:(badge.textContent||'').trim()}); })()"
+        },
+        {
+          "eval": "(() => { const card=document.querySelector('[data-app-card-id=\"quick-reference\"]'); if(!card) throw new Error('the quick-reference card is missing'); const open=card.querySelector('button[type=\"button\"]'); if(!open) throw new Error('the quick-reference open button is missing'); open.click(); return 'opened quick-reference'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('[data-testid=\"lite-app-frame\"]'); if(!frame) throw new Error('the lite app frame did not render natively'); if(document.querySelector('iframe')) throw new Error('a lite app rendered an iframe'); if(document.querySelector('[data-testid=\"lite-error\"]')) throw new Error('the lite app reports an error'); if(document.querySelector('[data-testid=\"lite-building\"]')) throw new Error('the lite app shows the building state'); if(document.querySelector('[data-testid=\"lite-loading\"]')) throw new Error('the lite app is stuck loading'); const grid=document.querySelector('[data-testid=\"lite-grid\"]'); if(!grid) throw new Error('the lite component grid is missing'); const counts={}; for(const el of grid.querySelectorAll('[data-testid^=\"lite-component-\"]')) { const k=el.getAttribute('data-testid'); counts[k]=(counts[k]||0)+1; } for(const k of ['lite-component-text','lite-component-metric','lite-component-list','lite-component-table','lite-component-bar','lite-component-line']) if(!counts[k]) throw new Error('missing lite component '+k+': '+JSON.stringify(counts)); if(counts['lite-component-metric']!==3) throw new Error('expected 3 metric cards, got '+counts['lite-component-metric']); const text=frame.innerText; for(const needle of ['FutureOS 应用速查','渲染方式','原生组件','前端脚本','默认应用','常用操作','默认应用一览','打开方式示意（毫秒）','一周使用趋势（示例）','系统资源','快捷参考']) if(!text.includes(needle)) throw new Error('lite view is missing '+needle); const body=document.querySelector('[data-testid=\"lite-app-body\"]'); const br=body.getBoundingClientRect(), gr=grid.getBoundingClientRect(); if(gr.left < br.left - 1 || gr.right > br.right + 1) throw new Error('lite grid overflows the body horizontally'); if(frame.scrollWidth > frame.clientWidth + 1) throw new Error('lite frame overflows horizontally: '+frame.scrollWidth+' > '+frame.clientWidth); if(!frame.querySelector('[data-testid=\"lite-modify-button\"]')) throw new Error('the lite modify button is missing'); return JSON.stringify({components:counts, gridWidth:Math.round(gr.width), bodyWidth:Math.round(br.width)}); })()"
+        },
+        {
+          "eval": "(() => { const btn=document.querySelector('[data-testid=\"lite-modify-button\"]'); if(!btn) throw new Error('the lite modify button is missing'); btn.click(); return 'opened lite modify'; })()"
+        },
+        {
+          "wait": 350
+        },
+        {
+          "eval": "(() => { const box=document.querySelector('[data-testid=\"lite-modify-app\"]'); if(!box) throw new Error('the lite modify box did not open'); const input=document.querySelector('[data-testid=\"lite-modify-input\"]'); if(!input) throw new Error('the lite modify input is missing'); const send=document.querySelector('[data-testid=\"lite-modify-send\"]'); if(!send) throw new Error('the lite modify send button is missing'); if(!send.disabled) throw new Error('send is enabled before any text is typed'); const r=box.getBoundingClientRect(); if(r.left<0||r.right>window.innerWidth+1||r.bottom>window.innerHeight+1) throw new Error('the lite modify box overflows the viewport'); if(!box.innerText.includes('Agent 会更新这个 lite 应用')) throw new Error('the lite modify hint is missing: '+box.innerText); input.focus(); return JSON.stringify({placeholder:input.getAttribute('placeholder'), box:[Math.round(r.width),Math.round(r.height)]}); })()"
+        },
+        {
+          "type": "把默认应用数量改成 6，并在表格里补一列图标说明"
+        },
+        {
+          "wait": 200
+        },
+        {
+          "eval": "(() => { const input=document.querySelector('[data-testid=\"lite-modify-input\"]'); if(!input) throw new Error('the lite modify input is gone'); if(!input.value.includes('默认应用')) throw new Error('the typed text was lost: '+input.value); const send=document.querySelector('[data-testid=\"lite-modify-send\"]'); if(!send) throw new Error('the send button is gone'); if(send.disabled) throw new Error('send stayed disabled after typing'); return JSON.stringify({value:input.value, sendDisabled:send.disabled, focused:document.activeElement===input}); })()"
+        },
+        {
+          "wait": 150
+        },
+        {
+          "shot": "apps-lite-modify.png"
+        }
+      ]
+    },
+    "apps-lite-modify-light": {
+      "note": "真实组件 · 桌面 · 浅色。Lite 应用的修改输入框：在「快捷参考」页顶栏点「修改」打开纯文本修改框（无元素点选），输入修改说明后发送按钮由禁用变为可用；框内提示、占位符与附件入口布局正常。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&apps=1",
+      "width": 1440,
+      "height": 1100,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const cards=[...document.querySelectorAll('[data-testid=\"app-card\"]')]; const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the quick-reference lite card is missing'); if((lite.textContent||'').indexOf('快捷参考')<0) throw new Error('the lite card title is missing'); const badge=lite.querySelector('[data-testid=\"lite-badge\"]'); if(!badge) throw new Error('the lite badge is missing on the card'); if((badge.textContent||'').trim()!=='轻量') throw new Error('unexpected lite badge text: '+badge.textContent); const badges=document.querySelectorAll('[data-testid=\"lite-badge\"]'); if(badges.length!==1) throw new Error('expected one lite badge, got '+badges.length); return JSON.stringify({cards:cards.length, badge:(badge.textContent||'').trim()}); })()"
+        },
+        {
+          "eval": "(() => { const card=document.querySelector('[data-app-card-id=\"quick-reference\"]'); if(!card) throw new Error('the quick-reference card is missing'); const open=card.querySelector('button[type=\"button\"]'); if(!open) throw new Error('the quick-reference open button is missing'); open.click(); return 'opened quick-reference'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('[data-testid=\"lite-app-frame\"]'); if(!frame) throw new Error('the lite app frame did not render natively'); if(document.querySelector('iframe')) throw new Error('a lite app rendered an iframe'); if(document.querySelector('[data-testid=\"lite-error\"]')) throw new Error('the lite app reports an error'); if(document.querySelector('[data-testid=\"lite-building\"]')) throw new Error('the lite app shows the building state'); if(document.querySelector('[data-testid=\"lite-loading\"]')) throw new Error('the lite app is stuck loading'); const grid=document.querySelector('[data-testid=\"lite-grid\"]'); if(!grid) throw new Error('the lite component grid is missing'); const counts={}; for(const el of grid.querySelectorAll('[data-testid^=\"lite-component-\"]')) { const k=el.getAttribute('data-testid'); counts[k]=(counts[k]||0)+1; } for(const k of ['lite-component-text','lite-component-metric','lite-component-list','lite-component-table','lite-component-bar','lite-component-line']) if(!counts[k]) throw new Error('missing lite component '+k+': '+JSON.stringify(counts)); if(counts['lite-component-metric']!==3) throw new Error('expected 3 metric cards, got '+counts['lite-component-metric']); const text=frame.innerText; for(const needle of ['FutureOS 应用速查','渲染方式','原生组件','前端脚本','默认应用','常用操作','默认应用一览','打开方式示意（毫秒）','一周使用趋势（示例）','系统资源','快捷参考']) if(!text.includes(needle)) throw new Error('lite view is missing '+needle); const body=document.querySelector('[data-testid=\"lite-app-body\"]'); const br=body.getBoundingClientRect(), gr=grid.getBoundingClientRect(); if(gr.left < br.left - 1 || gr.right > br.right + 1) throw new Error('lite grid overflows the body horizontally'); if(frame.scrollWidth > frame.clientWidth + 1) throw new Error('lite frame overflows horizontally: '+frame.scrollWidth+' > '+frame.clientWidth); if(!frame.querySelector('[data-testid=\"lite-modify-button\"]')) throw new Error('the lite modify button is missing'); return JSON.stringify({components:counts, gridWidth:Math.round(gr.width), bodyWidth:Math.round(br.width)}); })()"
+        },
+        {
+          "eval": "(() => { const btn=document.querySelector('[data-testid=\"lite-modify-button\"]'); if(!btn) throw new Error('the lite modify button is missing'); btn.click(); return 'opened lite modify'; })()"
+        },
+        {
+          "wait": 350
+        },
+        {
+          "eval": "(() => { const box=document.querySelector('[data-testid=\"lite-modify-app\"]'); if(!box) throw new Error('the lite modify box did not open'); const input=document.querySelector('[data-testid=\"lite-modify-input\"]'); if(!input) throw new Error('the lite modify input is missing'); const send=document.querySelector('[data-testid=\"lite-modify-send\"]'); if(!send) throw new Error('the lite modify send button is missing'); if(!send.disabled) throw new Error('send is enabled before any text is typed'); const r=box.getBoundingClientRect(); if(r.left<0||r.right>window.innerWidth+1||r.bottom>window.innerHeight+1) throw new Error('the lite modify box overflows the viewport'); if(!box.innerText.includes('Agent 会更新这个 lite 应用')) throw new Error('the lite modify hint is missing: '+box.innerText); input.focus(); return JSON.stringify({placeholder:input.getAttribute('placeholder'), box:[Math.round(r.width),Math.round(r.height)]}); })()"
+        },
+        {
+          "type": "把默认应用数量改成 6，并在表格里补一列图标说明"
+        },
+        {
+          "wait": 200
+        },
+        {
+          "eval": "(() => { const input=document.querySelector('[data-testid=\"lite-modify-input\"]'); if(!input) throw new Error('the lite modify input is gone'); if(!input.value.includes('默认应用')) throw new Error('the typed text was lost: '+input.value); const send=document.querySelector('[data-testid=\"lite-modify-send\"]'); if(!send) throw new Error('the send button is gone'); if(send.disabled) throw new Error('send stayed disabled after typing'); return JSON.stringify({value:input.value, sendDisabled:send.disabled, focused:document.activeElement===input}); })()"
+        },
+        {
+          "wait": 150
+        },
+        {
+          "shot": "apps-lite-modify-light.png"
+        }
+      ]
+    },
+    "apps-remote-widget": {
+      "note": "真实组件 · 桌面 · 浅色。远程桌面（工作室 iMac）的应用列表：切到远程后卡片仍带原生 Widget 摘要（经 app_widget_summaries 远程 lane），Lite 应用「快捷参考」仍带「轻量」徽标；置顶分组和「创建应用」卡片与本地列表同一套样式，点击创建会在该远程桌面新建。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1&remoteApps=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const sel=document.querySelector(\"[data-testid='apps-desktop-switcher']\"); if(!sel) throw new Error('desktop switcher missing'); const opts=[...sel.options].map(o=>o.value+':'+o.textContent.trim()); if(!opts.some(o=>o.startsWith('desktop_studio:'))) throw new Error('remote option missing: '+opts.join('|')); const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set; setter.call(sel,'desktop_studio'); sel.dispatchEvent(new Event('change',{bubbles:true})); return opts.join('|'); })()"
+        },
+        {
+          "wait": 1600
+        },
+        {
+          "eval": "(() => { const list=document.querySelector('[data-testid=\"remote-app-list\"]'); if(!list) throw new Error('remote app list did not render'); const cards=[...list.querySelectorAll('[data-testid=\"app-card\"]')]; if(cards.length!==5) throw new Error('expected 5 remote app cards, got '+cards.length); const widgets=[...list.querySelectorAll('[data-testid=\"app-widget\"]')]; if(widgets.length!==1) throw new Error('expected one remote widget card, got '+widgets.length); const card=cards.find(c=>c.getAttribute('data-app-card-id')==='system-monitor'); if(!card) throw new Error('the remote system-monitor card is missing'); const widget=card.querySelector('[data-testid=\"app-widget\"]'); if(!widget) throw new Error('remote system-monitor card has no native widget summary'); const text=widget.innerText; for(const needle of ['CPU','12%','内存','48%','GPU','23%','磁盘','61%','更新于']) if(!text.includes(needle)) throw new Error('the remote widget summary is missing '+needle+': '+text); const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the remote quick-reference card is missing'); if(!lite.querySelector('[data-testid=\"lite-badge\"]')) throw new Error('the lite badge is missing on the remote quick-reference card'); if(!list.querySelector('[data-testid=\"app-create\"]')) throw new Error('the remote list lost its create-app card'); const cr=card.getBoundingClientRect(), wr=widget.getBoundingClientRect(); if(wr.left < cr.left - 1 || wr.right > cr.right + 1 || wr.bottom > cr.bottom + 1) throw new Error('remote widget overflows its card'); return JSON.stringify({cards:cards.length, widgets:widgets.length, desktop:document.querySelector(\"[data-testid='apps-desktop-switcher']\").value, widgetHeight:Math.round(wr.height)}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-remote-widget.png"
+        }
+      ]
+    },
+    "apps-remote-widget-light": {
+      "note": "真实组件 · 桌面 · 深色。远程桌面（工作室 iMac）的应用列表：切到远程后卡片仍带原生 Widget 摘要（经 app_widget_summaries 远程 lane），Lite 应用「快捷参考」仍带「轻量」徽标；置顶分组和「创建应用」卡片与本地列表同一套样式，点击创建会在该远程桌面新建。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&apps=1&remoteApps=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const sel=document.querySelector(\"[data-testid='apps-desktop-switcher']\"); if(!sel) throw new Error('desktop switcher missing'); const opts=[...sel.options].map(o=>o.value+':'+o.textContent.trim()); if(!opts.some(o=>o.startsWith('desktop_studio:'))) throw new Error('remote option missing: '+opts.join('|')); const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set; setter.call(sel,'desktop_studio'); sel.dispatchEvent(new Event('change',{bubbles:true})); return opts.join('|'); })()"
+        },
+        {
+          "wait": 1600
+        },
+        {
+          "eval": "(() => { const list=document.querySelector('[data-testid=\"remote-app-list\"]'); if(!list) throw new Error('remote app list did not render'); const cards=[...list.querySelectorAll('[data-testid=\"app-card\"]')]; if(cards.length!==5) throw new Error('expected 5 remote app cards, got '+cards.length); const widgets=[...list.querySelectorAll('[data-testid=\"app-widget\"]')]; if(widgets.length!==1) throw new Error('expected one remote widget card, got '+widgets.length); const card=cards.find(c=>c.getAttribute('data-app-card-id')==='system-monitor'); if(!card) throw new Error('the remote system-monitor card is missing'); const widget=card.querySelector('[data-testid=\"app-widget\"]'); if(!widget) throw new Error('remote system-monitor card has no native widget summary'); const text=widget.innerText; for(const needle of ['CPU','12%','内存','48%','GPU','23%','磁盘','61%','更新于']) if(!text.includes(needle)) throw new Error('the remote widget summary is missing '+needle+': '+text); const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the remote quick-reference card is missing'); if(!lite.querySelector('[data-testid=\"lite-badge\"]')) throw new Error('the lite badge is missing on the remote quick-reference card'); if(!list.querySelector('[data-testid=\"app-create\"]')) throw new Error('the remote list lost its create-app card'); const cr=card.getBoundingClientRect(), wr=widget.getBoundingClientRect(); if(wr.left < cr.left - 1 || wr.right > cr.right + 1 || wr.bottom > cr.bottom + 1) throw new Error('remote widget overflows its card'); return JSON.stringify({cards:cards.length, widgets:widgets.length, desktop:document.querySelector(\"[data-testid='apps-desktop-switcher']\").value, widgetHeight:Math.round(wr.height)}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-remote-widget-light.png"
+        }
+      ]
+    },
+    "apps-remote-diagnostics": {
+      "note": "真实组件 · 桌面 · 深色。远程桌面（工作室 iMac）的应用诊断面板：诊断按钮走远程 app_status lane，展示服务状态、缓存、隔离计数和远程应用列表（含 Lite 应用），不落到本机 apps_status。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1&remoteApps=1",
+      "width": 1440,
+      "height": 1400,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const sel=document.querySelector(\"[data-testid='apps-desktop-switcher']\"); if(!sel) throw new Error('desktop switcher missing'); const opts=[...sel.options].map(o=>o.value+':'+o.textContent.trim()); if(!opts.some(o=>o.startsWith('desktop_studio:'))) throw new Error('remote option missing: '+opts.join('|')); const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set; setter.call(sel,'desktop_studio'); sel.dispatchEvent(new Event('change',{bubbles:true})); return opts.join('|'); })()"
+        },
+        {
+          "wait": 1600
+        },
+        {
+          "eval": "(() => { const btn=document.querySelector('[data-testid=\"apps-diagnostics-open\"]'); if(!btn) throw new Error('the diagnostics button is missing'); btn.click(); return 'opened remote diagnostics'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); if(!dlg) throw new Error('the diagnostics dialog did not open'); if(dlg.querySelector('[data-testid=\"app-diagnostics-loading\"]')) throw new Error('diagnostics still loading'); if(dlg.querySelector('[data-testid=\"app-diagnostics-error\"]')) throw new Error('diagnostics error: '+dlg.querySelector('[data-testid=\"app-diagnostics-error\"]').innerText); if(dlg.querySelector('[data-testid=\"app-diagnostics-service-down\"]')) throw new Error('diagnostics says the service is down'); const content=dlg.querySelector('[data-testid=\"app-diagnostics-content\"]'); if(!content) throw new Error('diagnostics content missing'); const service=dlg.querySelector('[data-testid=\"app-diagnostics-service\"]'); if(!service) throw new Error('service section missing'); const st=service.innerText; for(const needle of ['运行中','24,680','4,321']) if(!st.includes(needle)) throw new Error('service section missing '+needle+': '+st); for(const id of ['app-diagnostics-cache-route','app-diagnostics-cache-html','app-diagnostics-cache-remoteResource','app-diagnostics-idle','app-diagnostics-isolation']) if(!dlg.querySelector('[data-testid=\"'+id+'\"]')) throw new Error('diagnostics missing '+id); if(!dlg.querySelector('[data-testid=\"app-diagnostics-idle\"]').innerText.includes('system-monitor')) throw new Error('loaded apps list lacks system-monitor'); if(!dlg.querySelector('[data-testid=\"app-diagnostics-isolation\"]').innerText.includes('system-monitor')) throw new Error('worker list lacks system-monitor'); const rows=[...dlg.querySelectorAll('[data-testid=\"app-diagnostics-app\"]')]; if(rows.length!==5) throw new Error('expected 5 app rows, got '+rows.length); const ids=rows.map(r=>r.getAttribute('data-app-id')); for(const id of ['system-monitor','token-usage','trade-os','nebula','quick-reference']) if(!ids.includes(id)) throw new Error('diagnostics missing app '+id); if(!rows.find(r=>r.getAttribute('data-app-id')==='system-monitor').innerText.includes('运行中')) throw new Error('the system-monitor worker is not reported as running'); const r=dlg.getBoundingClientRect(); if(r.left < -1 || r.right > window.innerWidth+1 || r.top < -1 || r.bottom > window.innerHeight+1) throw new Error('diagnostics dialog overflows the viewport'); if(dlg.scrollWidth > dlg.clientWidth + 1) throw new Error('diagnostics dialog overflows horizontally'); return JSON.stringify({apps:rows.length, ids, dialog:[Math.round(r.width),Math.round(r.height)]}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-remote-diagnostics.png"
+        },
+        {
+          "eval": "(() => { const content=document.querySelector('[data-testid=\"app-diagnostics-content\"]'); if(!content) throw new Error('diagnostics content missing'); const apps=content.querySelector('[data-testid=\"app-diagnostics-apps\"]'); if(!apps) throw new Error('diagnostics apps section missing'); const box=content.parentElement; if(!box) throw new Error('diagnostics scroll box missing'); box.scrollTop=box.scrollTop + (apps.getBoundingClientRect().top - box.getBoundingClientRect().top) - 8; const rows=apps.querySelectorAll('[data-testid=\"app-diagnostics-app\"]'); const last=rows[rows.length-1]; const lr=last.getBoundingClientRect(); const br=box.getBoundingClientRect(); if(rows.length!==5) throw new Error('expected 5 app rows, got '+rows.length); if(lr.bottom > br.bottom + 1) throw new Error('last app row is clipped: '+lr.bottom+' > '+br.bottom); return JSON.stringify({apps:rows.length, scrollHeight:box.scrollHeight, clientHeight:box.clientHeight, scrollTop:Math.round(box.scrollTop), lastBottom:Math.round(lr.bottom), boxBottom:Math.round(br.bottom)}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-remote-diagnostics-apps.png"
+        }
+      ]
+    },
+    "apps-remote-diagnostics-light": {
+      "note": "真实组件 · 桌面 · 浅色。远程桌面（工作室 iMac）的应用诊断面板：诊断按钮走远程 app_status lane，展示服务状态、缓存、隔离计数和远程应用列表（含 Lite 应用），不落到本机 apps_status。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&apps=1&remoteApps=1",
+      "width": 1440,
+      "height": 1400,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(() => { const sel=document.querySelector(\"[data-testid='apps-desktop-switcher']\"); if(!sel) throw new Error('desktop switcher missing'); const opts=[...sel.options].map(o=>o.value+':'+o.textContent.trim()); if(!opts.some(o=>o.startsWith('desktop_studio:'))) throw new Error('remote option missing: '+opts.join('|')); const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set; setter.call(sel,'desktop_studio'); sel.dispatchEvent(new Event('change',{bubbles:true})); return opts.join('|'); })()"
+        },
+        {
+          "wait": 1600
+        },
+        {
+          "eval": "(() => { const btn=document.querySelector('[data-testid=\"apps-diagnostics-open\"]'); if(!btn) throw new Error('the diagnostics button is missing'); btn.click(); return 'opened remote diagnostics'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); if(!dlg) throw new Error('the diagnostics dialog did not open'); if(dlg.querySelector('[data-testid=\"app-diagnostics-loading\"]')) throw new Error('diagnostics still loading'); if(dlg.querySelector('[data-testid=\"app-diagnostics-error\"]')) throw new Error('diagnostics error: '+dlg.querySelector('[data-testid=\"app-diagnostics-error\"]').innerText); if(dlg.querySelector('[data-testid=\"app-diagnostics-service-down\"]')) throw new Error('diagnostics says the service is down'); const content=dlg.querySelector('[data-testid=\"app-diagnostics-content\"]'); if(!content) throw new Error('diagnostics content missing'); const service=dlg.querySelector('[data-testid=\"app-diagnostics-service\"]'); if(!service) throw new Error('service section missing'); const st=service.innerText; for(const needle of ['运行中','24,680','4,321']) if(!st.includes(needle)) throw new Error('service section missing '+needle+': '+st); for(const id of ['app-diagnostics-cache-route','app-diagnostics-cache-html','app-diagnostics-cache-remoteResource','app-diagnostics-idle','app-diagnostics-isolation']) if(!dlg.querySelector('[data-testid=\"'+id+'\"]')) throw new Error('diagnostics missing '+id); if(!dlg.querySelector('[data-testid=\"app-diagnostics-idle\"]').innerText.includes('system-monitor')) throw new Error('loaded apps list lacks system-monitor'); if(!dlg.querySelector('[data-testid=\"app-diagnostics-isolation\"]').innerText.includes('system-monitor')) throw new Error('worker list lacks system-monitor'); const rows=[...dlg.querySelectorAll('[data-testid=\"app-diagnostics-app\"]')]; if(rows.length!==5) throw new Error('expected 5 app rows, got '+rows.length); const ids=rows.map(r=>r.getAttribute('data-app-id')); for(const id of ['system-monitor','token-usage','trade-os','nebula','quick-reference']) if(!ids.includes(id)) throw new Error('diagnostics missing app '+id); if(!rows.find(r=>r.getAttribute('data-app-id')==='system-monitor').innerText.includes('运行中')) throw new Error('the system-monitor worker is not reported as running'); const r=dlg.getBoundingClientRect(); if(r.left < -1 || r.right > window.innerWidth+1 || r.top < -1 || r.bottom > window.innerHeight+1) throw new Error('diagnostics dialog overflows the viewport'); if(dlg.scrollWidth > dlg.clientWidth + 1) throw new Error('diagnostics dialog overflows horizontally'); return JSON.stringify({apps:rows.length, ids, dialog:[Math.round(r.width),Math.round(r.height)]}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-remote-diagnostics-light.png"
+        },
+        {
+          "eval": "(() => { const content=document.querySelector('[data-testid=\"app-diagnostics-content\"]'); if(!content) throw new Error('diagnostics content missing'); const apps=content.querySelector('[data-testid=\"app-diagnostics-apps\"]'); if(!apps) throw new Error('diagnostics apps section missing'); const box=content.parentElement; if(!box) throw new Error('diagnostics scroll box missing'); box.scrollTop=box.scrollTop + (apps.getBoundingClientRect().top - box.getBoundingClientRect().top) - 8; const rows=apps.querySelectorAll('[data-testid=\"app-diagnostics-app\"]'); const last=rows[rows.length-1]; const lr=last.getBoundingClientRect(); const br=box.getBoundingClientRect(); if(rows.length!==5) throw new Error('expected 5 app rows, got '+rows.length); if(lr.bottom > br.bottom + 1) throw new Error('last app row is clipped: '+lr.bottom+' > '+br.bottom); return JSON.stringify({apps:rows.length, scrollHeight:box.scrollHeight, clientHeight:box.clientHeight, scrollTop:Math.round(box.scrollTop), lastBottom:Math.round(lr.bottom), boxBottom:Math.round(br.bottom)}); })()"
+        },
+        {
+          "wait": 250
+        },
+        {
+          "shot": "apps-remote-diagnostics-apps-light.png"
+        }
+      ]
     }
   }
 }
