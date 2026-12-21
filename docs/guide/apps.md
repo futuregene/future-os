@@ -191,19 +191,20 @@ when the app is unloaded (deleted), or when an idle backend is reclaimed.
 Limits: 32 MiB request body, standard library only, one process.
 
 **Unloading.** `POST /__apps/unload {app}` (control plane) drops one
-app's imported module, route caches, manifest caches and sessions without
+app's imported module, route caches, manifest caches, remote bundle/resource
+caches and sessions without
 stopping the service — deleting an app uses it so the pages of other open
 apps keep working. A `401` from an app API makes the injected runtime post
 `future-app:unauthorized` to the app, which mints a fresh session and sends
 `future-app:token` back to the page.
 
 **Idle reclamation.** A loaded backend whose app has seen no API, page or
-remote-bundle request for `FUTURE_APP_IDLE_UNLOAD_MS` (default 15 minutes; `0`
+remote-bundle/manifest/asset request for `FUTURE_APP_IDLE_UNLOAD_MS` (default 15 minutes; `0`
 disables) is reclaimed automatically: `dispose()` runs, databases opened
 through `openDb` are closed, and the module, manifest and route/HTML/remote
-bundle caches are dropped — sessions stay valid, so the next request
+bundle/remote resource caches are dropped — sessions stay valid, so the next request
 transparently re-imports `server.ts`. An app with an in-flight request or
-module/route/remote-bundle flight is never reclaimed. `GET /__apps/health`
+module/route/remote-bundle/remote-resource flight is never reclaimed. `GET /__apps/health`
 reports `idle: { thresholdMs, unloaded, dbsClosed, loadedApps }` alongside the
 existing fields; the sweeper timer is unref'd and cleared on shutdown, so it
 never keeps the host alive.
@@ -473,7 +474,40 @@ Apps can be used from a remote client of a paired desktop (capability
   and assets are inlined, and a small remote bridge overrides the page's
   `fetch`/`XMLHttpRequest` and announces the app surface. The bridge also
   carries the element-annotation picker, so an in-app modification works from
-  a touch screen.
+  a touch screen. This full-HTML route (`/a/<id>/__future_remote`) stays
+  compatible for older clients.
+- Incremental remote resource sync is available without changing that bundle:
+  - `GET /a/<id>/__future_remote_manifest?token=…&theme=…&have=<hash,...>`
+    returns `{ appId, title, theme, revision, entry, resources, missing,
+    unchanged }`. Each resource is `{ path, hash, size, mime, url }`, where
+    `hash` is the resource's SHA-256 hex, `path` is its app-relative logical
+    path (`_shared/...` for shared files), and `url` is
+    `/a/<id>/__future_remote_asset/<hash>`. `have` lists hashes the client
+    already cached; only hashes outside it appear in `missing` (invalid or
+    unknown entries are ignored). The response carries
+    `ETag: W/"<revision>"`, so an unchanged app answers `If-None-Match` with
+    `304` and an empty body.
+  - `GET /a/<id>/__future_remote_asset/<sha256>` serves one resource's exact
+    bytes with `ETag: "<hash>"` and `Cache-Control: public, max-age=31536000,
+    immutable`; `If-None-Match` returns `304`. Only 64 lowercase hex characters
+    are accepted, and lookups use the app's content-addressed resource map —
+    paths such as `../app.json`, `server.ts`, `data/` or dotfiles can never be
+    addressed, and an unknown hash is `404`.
+  - The manifest covers the same referenced static files as the bundle: entry
+    HTML, linked stylesheets and scripts, images, CSS `url()` assets and
+    `_shared/...` files; unreferenced files are excluded. Resource cache entries
+    are content-fingerprinted (mtime/size + manifest) and invalidated when one
+    file changes, on backend reload, app unload or idle reclamation; in-flight
+    manifest builds are protected like bundle flights. Cache limits are
+    `FUTURE_APP_REMOTE_RESOURCE_CACHE_ENTRIES` (default 16) and
+    `FUTURE_APP_REMOTE_RESOURCE_CACHE_BYTES` (default 16 MiB), and
+    `GET /__apps/remote-resource-cache` reports
+    `{ entries, bytes, maxEntries, maxBytes, hits, misses, builds, evictions }`.
+    Changing one resource changes only its `hash` and revision, so a client
+    reuses unchanged cached resources and downloads only the changed hash.
+  - Host helpers `apps::remote_manifest(id, theme, have)` and
+    `apps::remote_resource(id, hash)` wrap these two routes and validate ids
+    and hashes.
 - `renew_app_token` mints a fresh app session token without rebuilding the
   HTML bundle; a client that receives a 401 swaps the token in place (older
   hosts fall back to `open_app`).

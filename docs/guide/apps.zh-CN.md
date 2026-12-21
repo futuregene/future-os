@@ -154,14 +154,14 @@ export function health() {
 限制：请求体 32 MiB、只用标准库、一个进程。
 
 **卸载。** 控制面 `POST /__apps/unload {app}` 会丢掉一个应用的已导入模块、路由
-缓存、清单缓存与会话，而不停掉整个服务——删除应用就用它，所以其他已打开应用的页面
+缓存、清单缓存、远程包/资源缓存与会话，而不停掉整个服务——删除应用就用它，所以其他已打开应用的页面
 继续可用。应用 API 返回 401 时，注入的运行时会向应用发 `future-app:unauthorized`，
 应用重新换取 session 再把新 token 通过 `future-app:token` 交给同一个页面。
 
 **空闲回收。** 已加载的后端在超过 `FUTURE_APP_IDLE_UNLOAD_MS`（默认 15 分钟，`0`
-表示关闭）没有 API、页面或远程 bundle 请求后会被自动回收：调用 `dispose()`、关闭
-通过 `openDb` 打开的数据库、清掉模块/清单/路由/HTML/远程包缓存，但会话保持有效——
-下一次请求会透明地重新导入 `server.ts`。有在途请求或模块/路由/远程包请求的应用不会
+表示关闭）没有 API、页面或远程 bundle/资源清单/资源请求后会被自动回收：调用 `dispose()`、关闭
+通过 `openDb` 打开的数据库、清掉模块/清单/路由/HTML/远程包/远程资源缓存，但会话保持有效——
+下一次请求会透明地重新导入 `server.ts`。有在途请求或模块/路由/远程包/远程资源请求的应用不会
 被回收。`GET /__apps/health` 在原有字段之外新增
 `idle: { thresholdMs, unloaded, dbsClosed, loadedApps }`；回收定时器已 unref 并在
 关闭时清理，不会阻止进程退出。
@@ -355,7 +355,31 @@ future app action system-monitor refresh --json-body '{"force":true}'
 - `list_apps` 返回宿主机的应用目录（`apps::list()`）。
 - `open_app` 返回单个应用的自包含 HTML 包：本地 CSS、JS 与资源都内联进去，并装上一小段
   远程桥，接管页面的 `fetch`/`XMLHttpRequest` 并暴露应用接口；桥里也带上元素标注选择器，
-  触摸屏上同样可以点选元素写修改意见。
+  触摸屏上同样可以点选元素写修改意见。这个完整 HTML 路由（`/a/<id>/__future_remote`）
+  继续兼容旧客户端。
+- 远程增量资源同步在不改动完整包的前提下提供：
+  - `GET /a/<id>/__future_remote_manifest?token=…&theme=…&have=<hash,...>` 返回
+    `{ appId, title, theme, revision, entry, resources, missing, unchanged }`。每个资源为
+    `{ path, hash, size, mime, url }`：`hash` 是资源内容的 SHA-256 十六进制，`path` 是相对
+    应用的逻辑路径（共享文件为 `_shared/...`），`url` 为
+    `/a/<id>/__future_remote_asset/<hash>`。`have` 列出客户端已缓存的哈希，响应里只有不在
+    `have` 中的哈希出现在 `missing`（无效或未知项会被忽略）。响应带
+    `ETag: W/"<revision>"`，应用未变化时带 `If-None-Match` 的请求得到 `304` 和空响应体。
+  - `GET /a/<id>/__future_remote_asset/<sha256>` 返回单个资源的原始字节，带
+    `ETag: "<hash>"` 与 `Cache-Control: public, max-age=31536000, immutable`，
+    `If-None-Match` 返回 `304`。只接受 64 位小写十六进制哈希，并通过应用的内容寻址资源表
+    查找，因此 `../app.json`、`server.ts`、`data/`、点文件都无法被寻址，未知哈希返回 `404`。
+  - 资源清单覆盖与完整包相同的被引用静态文件：入口 HTML、链接的样式与脚本、图片、CSS
+    `url()` 资源以及 `_shared/...` 文件；未被引用的文件不会列出。资源缓存条目按内容指纹
+    （mtime/size + 清单）失效：单个文件变化、后端重载、应用卸载或空闲回收都会清除它，在途
+    清单构建像完整包构建一样受保护。容量上限由
+    `FUTURE_APP_REMOTE_RESOURCE_CACHE_ENTRIES`（默认 16）与
+    `FUTURE_APP_REMOTE_RESOURCE_CACHE_BYTES`（默认 16 MiB）控制，
+    `GET /__apps/remote-resource-cache` 报告
+    `{ entries, bytes, maxEntries, maxBytes, hits, misses, builds, evictions }`。
+    单个资源变化只会改变它的 `hash` 与 revision，客户端复用未变化缓存、只下载变化的哈希。
+  - 宿主机辅助函数 `apps::remote_manifest(id, theme, have)` 与
+    `apps::remote_resource(id, hash)` 封装这两条路由并校验 id 与哈希。
 - `renew_app_token` 只重新签发应用 session token，不重建整个 HTML 包；客户端收到 401 时
   可原地换 token（旧宿主机回退到 `open_app`）。
 - `app_http` 把页面发来的一次请求代理到宿主机的回环运行时（`{method, path, headers?, body}`，
