@@ -369,12 +369,12 @@ pub trait Backend {
         None
     }
 
-    /// Route label reported in action receipts when a directed input call
-    /// returns `Ok(true)`. Backends whose directed implementation still uses
-    /// the foreground/system input route (for example a platform without
-    /// background window targeting) override this to `"system"` so the shared
-    /// layer reports the real route instead of duplicating the input through
-    /// the fallback path.
+    /// Route label reported on action receipts for directed input
+    /// (`click_directed` and the other `*_directed*` methods). Backends whose
+    /// directed path actually delivers input through the foreground/system
+    /// route (for example Android, which taps with `input`) override this to
+    /// `"system"` so the shared layer reports the real route instead of
+    /// duplicating the input through the fallback path.
     fn directed_input_route(&self) -> &'static str {
         "background"
     }
