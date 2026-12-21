@@ -21,7 +21,7 @@
 
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createReadStream, readFileSync, unlinkSync } from "node:fs";
+import { createReadStream, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, extname, join, resolve, sep } from "node:path";
@@ -31,7 +31,10 @@ const MAX_BODY = 32 * 1024 * 1024;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_SESSIONS = 256;
 const MAX_ROUTE_CACHE_ENTRIES = 64;
+const MAX_ROUTE_CACHE_BYTES = 4 * 1024 * 1024;
+const MAX_ROUTE_CACHE_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_HTML_CACHE_ENTRIES = 32;
+const MAX_HTML_CACHE_BYTES = 8 * 1024 * 1024;
 
 interface AppManifest {
   id: string;
@@ -104,6 +107,173 @@ interface CacheEntry {
   value: RenderedResponse;
   at: number;
   epoch: number;
+  bytes: number;
+}
+
+interface HtmlCacheEntry {
+  etag: string;
+  body: Buffer;
+  bytes: number;
+}
+
+function renderedBytes(value: RenderedResponse): number {
+  return value.body ? value.body.length : 0;
+}
+
+/**
+ * Route response cache bounded by entries and rendered bytes, per app and
+ * across all apps. Order is least-recently-used first: a hit moves the entry
+ * to the newest end, and a write evicts from the oldest end until the app
+ * budget, the global budget and the entry cap all hold. A response larger
+ * than the per-app budget is not kept, so one huge response cannot push every
+ * other route of its app out of the cache.
+ */
+class RouteCache {
+  private routes = new Map<string, Map<string, CacheEntry>>();
+  private order = new Map<string, { app: string; key: string }>();
+  private appBytes = new Map<string, number>();
+  private total = 0;
+
+  private static id(app: string, key: string): string {
+    return `${app}\0${key}`;
+  }
+
+  get(app: string, key: string, epoch: number): CacheEntry | undefined {
+    const entry = this.routes.get(app)?.get(key);
+    if (!entry || entry.epoch !== epoch) return undefined;
+    this.touch(app, key);
+    return entry;
+  }
+
+  set(app: string, key: string, entry: CacheEntry): void {
+    this.remove(app, key);
+    if (entry.bytes > MAX_ROUTE_CACHE_BYTES || entry.bytes > MAX_ROUTE_CACHE_TOTAL_BYTES) return;
+    let routes = this.routes.get(app);
+    if (!routes) {
+      routes = new Map();
+      this.routes.set(app, routes);
+    }
+    routes.set(key, entry);
+    this.order.set(RouteCache.id(app, key), { app, key });
+    this.appBytes.set(app, (this.appBytes.get(app) ?? 0) + entry.bytes);
+    this.total += entry.bytes;
+    this.evict(app);
+  }
+
+  deleteApp(app: string): void {
+    const routes = this.routes.get(app);
+    if (!routes) return;
+    for (const [key, entry] of routes) {
+      this.order.delete(RouteCache.id(app, key));
+      this.total -= entry.bytes;
+    }
+    this.routes.delete(app);
+    this.appBytes.delete(app);
+  }
+
+  entryCount(): number {
+    return this.order.size;
+  }
+
+  byteCount(): number {
+    return this.total;
+  }
+
+  private touch(app: string, key: string): void {
+    const id = RouteCache.id(app, key);
+    const slot = this.order.get(id);
+    if (!slot) return;
+    this.order.delete(id);
+    this.order.set(id, slot);
+  }
+
+  private remove(app: string, key: string): void {
+    const routes = this.routes.get(app);
+    const entry = routes?.get(key);
+    if (!routes || !entry) return;
+    routes.delete(key);
+    this.order.delete(RouteCache.id(app, key));
+    this.appBytes.set(app, (this.appBytes.get(app) ?? 0) - entry.bytes);
+    this.total -= entry.bytes;
+    if (routes.size === 0) {
+      this.routes.delete(app);
+      this.appBytes.delete(app);
+    }
+  }
+
+  private evict(app: string): void {
+    while (true) {
+      const routes = this.routes.get(app);
+      if (!routes) break;
+      if (
+        routes.size <= MAX_ROUTE_CACHE_ENTRIES &&
+        (this.appBytes.get(app) ?? 0) <= MAX_ROUTE_CACHE_BYTES
+      ) {
+        break;
+      }
+      let oldest: string | null = null;
+      for (const slot of this.order.values()) {
+        if (slot.app === app) {
+          oldest = slot.key;
+          break;
+        }
+      }
+      if (oldest === null) break;
+      this.remove(app, oldest);
+    }
+    while (this.total > MAX_ROUTE_CACHE_TOTAL_BYTES) {
+      const first = this.order.entries().next().value as [string, { app: string; key: string }] | undefined;
+      if (!first) break;
+      this.remove(first[1].app, first[1].key);
+    }
+  }
+}
+
+/** HTML entry cache with entry and byte limits, likewise LRU-ordered. */
+class HtmlCache {
+  private entries = new Map<string, HtmlCacheEntry>();
+  private total = 0;
+
+  get(key: string, etag: string): HtmlCacheEntry | undefined {
+    const entry = this.entries.get(key);
+    if (!entry || entry.etag !== etag) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry;
+  }
+
+  set(key: string, entry: HtmlCacheEntry): void {
+    this.delete(key);
+    if (entry.bytes > MAX_HTML_CACHE_BYTES) return;
+    this.entries.set(key, entry);
+    this.total += entry.bytes;
+    while (this.entries.size > MAX_HTML_CACHE_ENTRIES || this.total > MAX_HTML_CACHE_BYTES) {
+      const oldest = this.entries.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.delete(oldest);
+    }
+  }
+
+  delete(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.entries.delete(key);
+    this.total -= entry.bytes;
+  }
+
+  deleteUnder(dir: string, prefix: string): void {
+    for (const key of Array.from(this.entries.keys())) {
+      if (key === dir || key.startsWith(prefix)) this.delete(key);
+    }
+  }
+
+  entryCount(): number {
+    return this.entries.size;
+  }
+
+  byteCount(): number {
+    return this.total;
+  }
 }
 
 function flag(name: string): string | undefined {
@@ -127,9 +297,9 @@ const sessions = new Map<string, Session>();
 const modules = new Map<string, LoadedApp>();
 const manifests = new Map<string, { mtimeMs: number; manifest: AppManifest }>();
 const appRoots = new Map<string, string>();
-const htmlCache = new Map<string, { etag: string; body: Buffer }>();
+const htmlCache = new HtmlCache();
 const ensuredDataDirs = new Set<string>();
-const routeCaches = new Map<string, Map<string, CacheEntry>>();
+const routeCache = new RouteCache();
 const routeFlights = new Map<string, Promise<RenderedResponse>>();
 const appEpochs = new Map<string, number>();
 
@@ -380,7 +550,7 @@ async function loadApp(id: string, manifest: AppManifest): Promise<Record<string
     // drops that app's response cache, so a new route never answers with the
     // old module's rendered bytes.
     appEpochs.set(id, (appEpochs.get(id) ?? 0) + 1);
-    routeCaches.delete(id);
+    routeCache.deleteApp(id);
     const module = (await import(`${pathToFileURL(file).href}?v=${info.mtimeMs}`)) as Record<string, unknown>;
     modules.set(id, { mtimeMs: info.mtimeMs, module });
     return module;
@@ -450,7 +620,7 @@ function unloadApp(id: string): void {
   manifests.delete(id);
   appRoots.delete(id);
   ensuredDataDirs.delete(id);
-  routeCaches.delete(id);
+  routeCache.deleteApp(id);
   for (const key of Array.from(routeFlights.keys())) {
     if (key.startsWith(`${id}\0`)) routeFlights.delete(key);
   }
@@ -458,9 +628,12 @@ function unloadApp(id: string): void {
     if (key.startsWith(`${id}:`)) moduleFlights.delete(key);
   }
   const dir = join(HOME, id);
-  const prefix = dir + sep;
-  for (const key of Array.from(htmlCache.keys())) {
-    if (key === dir || key.startsWith(prefix)) htmlCache.delete(key);
+  htmlCache.deleteUnder(dir, dir + sep);
+  try {
+    const canonical = realpathSync(dir);
+    if (canonical !== dir) htmlCache.deleteUnder(canonical, canonical + sep);
+  } catch {
+    // The directory is already gone; the non-canonical prefix above covers it.
   }
   for (const [token, session] of sessions) {
     if (session.app === id) sessions.delete(token);
@@ -534,7 +707,6 @@ function defaultCacheKey(request: AppRequest): string {
 
 async function refreshRoute(
   id: string,
-  cache: Map<string, CacheEntry>,
   key: string,
   epoch: number,
   compute: () => unknown,
@@ -545,19 +717,12 @@ async function refreshRoute(
   const flight = (async () => {
     const rendered = await renderResult(await compute());
     if ((appEpochs.get(id) ?? 0) === epoch) {
-      cache.set(key, { value: rendered, at: Date.now(), epoch });
-      while (cache.size > MAX_ROUTE_CACHE_ENTRIES) {
-        let oldestKey: string | null = null;
-        let oldestAt = Infinity;
-        for (const [entryKey, entry] of cache) {
-          if (entry.at < oldestAt) {
-            oldestAt = entry.at;
-            oldestKey = entryKey;
-          }
-        }
-        if (oldestKey === null) break;
-        cache.delete(oldestKey);
-      }
+      routeCache.set(id, key, {
+        value: rendered,
+        at: Date.now(),
+        epoch,
+        bytes: renderedBytes(rendered),
+      });
     }
     return rendered;
   })();
@@ -587,32 +752,27 @@ async function serveCached(
   compute: () => unknown,
 ): Promise<void> {
   const epoch = appEpochs.get(id) ?? 0;
-  let cache = routeCaches.get(id);
-  if (!cache) {
-    cache = new Map();
-    routeCaches.set(id, cache);
-  }
   if (forceRefresh) {
-    const fresh = await refreshRoute(id, cache, key, epoch, compute);
+    const fresh = await refreshRoute(id, key, epoch, compute);
     writeRendered(res, fresh, "refresh");
     return;
   }
-  const entry = cache.get(key);
-  if (entry && entry.epoch === epoch) {
+  const entry = routeCache.get(id, key, epoch);
+  if (entry) {
     const age = Date.now() - entry.at;
     if (age < cacheMs) {
       writeRendered(res, entry.value, "hit");
       return;
     }
     if (staleMs > 0 && age < cacheMs + staleMs) {
-      void refreshRoute(id, cache, key, epoch, compute).catch((error: Error) => {
+      void refreshRoute(id, key, epoch, compute).catch((error: Error) => {
         process.stderr.write(`[app:${id}] stale refresh failed: ${error.stack ?? error.message}\n`);
       });
       writeRendered(res, entry.value, "stale");
       return;
     }
   }
-  const fresh = await refreshRoute(id, cache, key, epoch, compute);
+  const fresh = await refreshRoute(id, key, epoch, compute);
   writeRendered(res, fresh, "miss");
 }
 
@@ -2012,19 +2172,14 @@ async function serveStatic(
   res.setHeader("ETag", etag);
   securityHeaders(res, true);
   if (type.startsWith("text/html")) {
-    const cached = htmlCache.get(real);
+    const cached = htmlCache.get(real, etag);
     let body: Buffer;
-    if (cached && cached.etag === etag) {
+    if (cached) {
       body = cached.body;
     } else {
       const html = await readFile(real, "utf8");
       body = Buffer.from(injectRuntime(html, id));
-      htmlCache.set(real, { etag, body });
-      while (htmlCache.size > MAX_HTML_CACHE_ENTRIES) {
-        const oldest = htmlCache.keys().next().value as string | undefined;
-        if (!oldest) break;
-        htmlCache.delete(oldest);
-      }
+      htmlCache.set(real, { etag, body, bytes: body.length });
     }
     res.setHeader("Content-Length", body.length);
     res.end(req.method === "HEAD" ? undefined : body);
@@ -2069,7 +2224,19 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
       }
       apps.push({ id: entry.name, title: manifest.title, backend, ok: !error, error });
     }
-    json(res, 200, { ok: true, pid: process.pid, port: PORT, startedAt: STARTED_AT, apps });
+    json(res, 200, {
+      ok: true,
+      pid: process.pid,
+      port: PORT,
+      startedAt: STARTED_AT,
+      apps,
+      caches: {
+        routeEntries: routeCache.entryCount(),
+        routeBytes: routeCache.byteCount(),
+        htmlEntries: htmlCache.entryCount(),
+        htmlBytes: htmlCache.byteCount(),
+      },
+    });
     return true;
   }
   if (pathname === "/__apps/session" && req.method === "POST") {

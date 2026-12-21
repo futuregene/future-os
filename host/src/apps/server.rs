@@ -422,6 +422,10 @@ pub(crate) struct LoopbackResponse {
     pub status: u16,
     /// Response headers in the order the runtime sent them, names lowercased.
     pub headers: Vec<(String, String)>,
+    /// The declared Content-Length, kept out of `headers` because it frames
+    /// this loopback leg rather than the response the app page sees.
+    #[cfg(test)]
+    pub content_length: Option<usize>,
     pub body: Vec<u8>,
 }
 
@@ -541,6 +545,8 @@ fn decode_response(raw: &[u8]) -> Result<LoopbackResponse, String> {
     Ok(LoopbackResponse {
         status,
         headers,
+        #[cfg(test)]
+        content_length: length,
         body,
     })
 }
@@ -1177,5 +1183,361 @@ mod tests {
         assert_eq!(parse_version("22.5.1"), Some((22, 5, 1)));
         assert_eq!(parse_version("1.3.11"), Some((1, 3, 11)));
         assert!(parse_version("22.6.0") >= Some((22, 6, 0)));
+    }
+
+    const MIB: usize = 1024 * 1024;
+
+    fn header<'a>(response: &'a LoopbackResponse, name: &str) -> Option<&'a str> {
+        response
+            .headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn cache_state(response: &LoopbackResponse) -> &str {
+        header(response, "x-app-cache").expect("X-App-Cache header")
+    }
+
+    /// A private app-host process with its own home and port, so cache tests
+    /// never share state with each other or with the user's running service.
+    struct IsolatedHost {
+        child: Child,
+        root: PathBuf,
+        port: u16,
+        token: String,
+    }
+
+    impl IsolatedHost {
+        fn start(name: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("futureos-app-cache-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let main = runtime::ensure_runtime(&root).unwrap();
+            let interpreter = discover().expect("app runtime interpreter");
+            let token = format!("cache-test-token-{name}");
+            let mut command = Command::new(&interpreter.program);
+            command
+                .args(&interpreter.extra_args)
+                .arg(&main)
+                .arg("--port")
+                .arg("0")
+                .arg("--home")
+                .arg(&root)
+                .arg("--token")
+                .arg(&token)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .stdin(Stdio::null())
+                .no_window();
+            let mut child = command.spawn().expect("start app host");
+            let stdout = child.stdout.take().expect("piped stdout");
+            let mut line = String::new();
+            BufReader::new(stdout)
+                .read_line(&mut line)
+                .expect("ready line");
+            let port = serde_json::from_str::<Value>(line.trim())
+                .ok()
+                .and_then(|value| value.get("port").and_then(Value::as_u64))
+                .expect("ready port") as u16;
+            Self {
+                child,
+                root,
+                port,
+                token,
+            }
+        }
+
+        fn base(&self) -> String {
+            format!("http://127.0.0.1:{}", self.port)
+        }
+
+        fn write_app(&self, id: &str, backend: &str) {
+            let dir = self.root.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let manifest = serde_json::to_vec(&json!({
+                "id": id,
+                "title": id,
+                "backend": "server.ts",
+            }))
+            .unwrap();
+            std::fs::write(dir.join("app.json"), manifest).unwrap();
+            std::fs::write(dir.join("server.ts"), backend).unwrap();
+        }
+
+        fn write_file(&self, id: &str, name: &str, bytes: &[u8]) {
+            std::fs::write(self.root.join(id).join(name), bytes).unwrap();
+        }
+
+        fn health(&self) -> Value {
+            health_with(&self.base(), &self.token).expect("app host health")
+        }
+
+        fn cache_stats(&self) -> (u64, u64, u64, u64) {
+            let value = self.health();
+            let caches = value.get("caches").expect("cache stats in health");
+            (
+                caches["routeEntries"].as_u64().unwrap(),
+                caches["routeBytes"].as_u64().unwrap(),
+                caches["htmlEntries"].as_u64().unwrap(),
+                caches["htmlBytes"].as_u64().unwrap(),
+            )
+        }
+
+        fn session(&self, id: &str) -> String {
+            mint_with(&self.base(), &self.token, id).expect("app session")
+        }
+
+        fn api(&self, id: &str, token: &str, path: &str) -> LoopbackResponse {
+            let url = format!("{}/a/{id}/api{path}", self.base());
+            let auth = format!("Bearer {token}");
+            request("GET", &url, &[("authorization", &auth)], None).expect("api request")
+        }
+
+        fn get(&self, path: &str) -> LoopbackResponse {
+            self.get_with(path, &[])
+        }
+
+        fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> LoopbackResponse {
+            request("GET", &format!("{}{path}", self.base()), headers, None).expect("get")
+        }
+
+        fn post(&self, path: &str, body: &Value) -> LoopbackResponse {
+            let bytes = serde_json::to_vec(body).unwrap();
+            request(
+                "POST",
+                &format!("{}{path}", self.base()),
+                &[
+                    ("x-app-host-token", &self.token),
+                    ("content-type", "application/json"),
+                ],
+                Some(&bytes),
+            )
+            .expect("post")
+        }
+
+        fn unload(&self, id: &str) {
+            let response = self.post("/__apps/unload", &json!({ "app": id }));
+            assert_eq!(response.status, 200, "unload {id}");
+        }
+    }
+
+    impl Drop for IsolatedHost {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    const BLOB_BACKEND: &str = r#"
+const routes = {
+  "GET /blob": {
+    cacheMs: 600000,
+    handler: (req) => Buffer.alloc(Number(req.query.get("bytes") ?? 1024), 97),
+  },
+  "GET /tiny": { cacheMs: 600000, handler: () => "ok" },
+};
+export { routes };
+"#;
+
+    #[test]
+    fn route_cache_respects_byte_budgets_lru_and_oversize() {
+        let host = IsolatedHost::start("route-budget");
+        host.write_app("cacheapp", BLOB_BACKEND);
+        let token = host.session("cacheapp");
+        let blob = |key: &str, bytes: usize| {
+            let response = host.api(
+                "cacheapp",
+                &token,
+                &format!("/blob?key={key}&bytes={bytes}"),
+            );
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body.len(), bytes);
+            cache_state(&response).to_string()
+        };
+        // Four 1 MiB responses fill the per-app 4 MiB budget.
+        for key in ["a", "b", "c", "d"] {
+            assert_eq!(blob(key, MIB), "miss");
+        }
+        assert_eq!(host.cache_stats(), (4, 4 * MIB as u64, 0, 0));
+        // A hit moves "a" to newest, so adding "e" evicts "b".
+        assert_eq!(blob("a", MIB), "hit");
+        assert_eq!(blob("e", MIB), "miss");
+        assert_eq!(host.cache_stats(), (4, 4 * MIB as u64, 0, 0));
+        assert_eq!(blob("b", MIB), "miss");
+        assert_eq!(blob("a", MIB), "hit");
+        // Larger than the per-app budget: not kept, and leaves current entries alone.
+        let oversize = 4 * MIB + 1;
+        assert_eq!(blob("huge", oversize), "miss");
+        assert_eq!(blob("huge", oversize), "miss");
+        assert_eq!(blob("a", MIB), "hit");
+        // Exactly the per-app budget fits, evicting the other entries of the app.
+        assert_eq!(blob("exact", 4 * MIB), "miss");
+        assert_eq!(blob("exact", 4 * MIB), "hit");
+        assert_eq!(host.cache_stats(), (1, 4 * MIB as u64, 0, 0));
+    }
+
+    #[test]
+    fn route_cache_keeps_the_entry_cap_as_a_fallback() {
+        let host = IsolatedHost::start("route-entry-cap");
+        host.write_app("tinyapp", BLOB_BACKEND);
+        let token = host.session("tinyapp");
+        let tiny = |key: usize| {
+            let response = host.api("tinyapp", &token, &format!("/tiny?key={key}"));
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body, b"ok");
+            cache_state(&response).to_string()
+        };
+        for key in 0..64 {
+            assert_eq!(tiny(key), "miss");
+        }
+        assert_eq!(host.cache_stats(), (64, 128, 0, 0));
+        assert_eq!(tiny(64), "miss");
+        assert_eq!(host.cache_stats(), (64, 128, 0, 0));
+        assert_eq!(tiny(0), "miss");
+        assert_eq!(tiny(64), "hit");
+    }
+
+    const FOUR_MIB_BACKEND: &str = r#"
+const payload = Buffer.alloc(4 * 1024 * 1024, 97);
+export const routes = {
+  "GET /blob": { cacheMs: 600000, handler: () => payload },
+};
+"#;
+
+    #[test]
+    fn route_cache_respects_the_global_byte_budget() {
+        let host = IsolatedHost::start("route-global");
+        let tokens: Vec<String> = (0..9)
+            .map(|index| {
+                let id = format!("app{index}");
+                host.write_app(&id, FOUR_MIB_BACKEND);
+                host.session(&id)
+            })
+            .collect();
+        let fetch = |index: usize| {
+            let id = format!("app{index}");
+            let response = host.api(&id, &tokens[index], "/blob");
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body.len(), 4 * MIB);
+            cache_state(&response).to_string()
+        };
+        for index in 0..8 {
+            assert_eq!(fetch(index), "miss");
+        }
+        assert_eq!(host.cache_stats(), (8, 32 * MIB as u64, 0, 0));
+        // The ninth app pushes the cache past 32 MiB; the oldest app is evicted.
+        assert_eq!(fetch(8), "miss");
+        assert_eq!(host.cache_stats(), (8, 32 * MIB as u64, 0, 0));
+        assert_eq!(fetch(2), "hit");
+        assert_eq!(fetch(0), "miss");
+        assert_eq!(fetch(1), "miss");
+        assert_eq!(host.cache_stats(), (8, 32 * MIB as u64, 0, 0));
+    }
+
+    #[test]
+    fn unloading_an_app_clears_its_route_cache() {
+        let host = IsolatedHost::start("route-unload");
+        host.write_app("unloadapp", BLOB_BACKEND);
+        let token = host.session("unloadapp");
+        let path = "/blob?key=x&bytes=1024";
+        assert_eq!(cache_state(&host.api("unloadapp", &token, path)), "miss");
+        assert_eq!(cache_state(&host.api("unloadapp", &token, path)), "hit");
+        host.unload("unloadapp");
+        assert_eq!(host.cache_stats(), (0, 0, 0, 0));
+        let fresh_token = host.session("unloadapp");
+        assert_eq!(
+            cache_state(&host.api("unloadapp", &fresh_token, path)),
+            "miss"
+        );
+    }
+
+    #[test]
+    fn reloading_a_backend_drops_the_app_route_cache() {
+        let host = IsolatedHost::start("route-reload");
+        host.write_app("reloadapp", BLOB_BACKEND);
+        let token = host.session("reloadapp");
+        let path = "/blob?key=x&bytes=1024";
+        assert_eq!(cache_state(&host.api("reloadapp", &token, path)), "miss");
+        assert_eq!(cache_state(&host.api("reloadapp", &token, path)), "hit");
+        host.write_file(
+            "reloadapp",
+            "server.ts",
+            br#"
+const routes = {
+  "GET /blob": { cacheMs: 600000, handler: () => Buffer.alloc(2048, 98) },
+};
+export { routes };
+"#,
+        );
+        let server = host.root.join("reloadapp").join("server.ts");
+        let modified = std::fs::metadata(&server).unwrap().modified().unwrap()
+            + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&server)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let after = host.api("reloadapp", &token, path);
+        assert_eq!(after.status, 200);
+        assert_eq!(after.body.len(), 2048);
+        assert_eq!(cache_state(&after), "miss");
+        assert_eq!(host.cache_stats(), (1, 2048, 0, 0));
+    }
+
+    fn html_document(size: usize) -> Vec<u8> {
+        let head = "<head></head>";
+        let mut html = String::with_capacity(size);
+        html.push_str(head);
+        html.push_str(&"x".repeat(size - head.len()));
+        html.into_bytes()
+    }
+
+    #[test]
+    fn html_cache_enforces_byte_budget_lru_and_etag() {
+        let host = IsolatedHost::start("html-budget");
+        host.write_app("htmlapp", "export const routes = {};\n");
+        let sizes: Vec<usize> = (0..9)
+            .map(|index| if index == 1 { 700_000 } else { 1_000_000 })
+            .collect();
+        for (index, size) in sizes.iter().enumerate() {
+            let name = format!("page-{index}.html");
+            host.write_file("htmlapp", &name, &html_document(*size));
+        }
+        let fetch = |index: usize| {
+            let response = host.get(&format!("/a/htmlapp/page-{index}.html"));
+            assert_eq!(response.status, 200);
+            assert_eq!(response.content_length, Some(response.body.len()));
+            assert!(header(&response, "etag").is_some());
+            response
+        };
+        let mut rendered = Vec::new();
+        for index in 0..8 {
+            rendered.push(fetch(index).body.len());
+        }
+        let initial: u64 = rendered.iter().map(|size| *size as u64).sum();
+        assert_eq!(host.cache_stats(), (0, 0, 8, initial));
+        // Touch page 0, then add a ninth page: memory budget evicts page 1.
+        assert_eq!(fetch(0).body.len(), rendered[0]);
+        let ninth = fetch(8).body.len();
+        let expected: u64 = rendered[0] as u64
+            + rendered[2..].iter().map(|size| *size as u64).sum::<u64>()
+            + ninth as u64;
+        assert_eq!(host.cache_stats(), (0, 0, 8, expected));
+        let first = fetch(0);
+        let etag = header(&first, "etag").unwrap().to_string();
+        let not_modified = host.get_with("/a/htmlapp/page-0.html", &[("if-none-match", &etag)]);
+        assert_eq!(not_modified.status, 304);
+        assert!(not_modified.body.is_empty());
+        // The evicted page still serves with matching Content-Length and ETag.
+        assert_eq!(fetch(1).body.len(), rendered[1]);
+        // Unload clears this app's HTML cache entries.
+        host.unload("htmlapp");
+        assert_eq!(host.cache_stats(), (0, 0, 0, 0));
+        assert_eq!(fetch(0).body.len(), rendered[0]);
+        assert_eq!(host.cache_stats(), (0, 0, 1, rendered[0] as u64));
     }
 }
