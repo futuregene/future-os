@@ -73,6 +73,9 @@ The two per-app files that matter:
   (no `..` segments, `//`, `#` or whitespace). `title` (≤80) and `description`
   (≤240) are optional. Actions require a `backend`; any invalid or duplicate
   declaration fails manifest validation, so `future app check` reports it.
+- `isolate` (optional, default `false`) runs this app's `server.ts` in its own
+  worker thread instead of the shared host event loop — see "Worker isolation"
+  under the service below.
 - `icon` is a name from a fixed list (`host/src/apps/` → `appIcons.ts`);
   unknown names fall back to the generic glyph. An unknown icon must never break
   the list.
@@ -200,10 +203,10 @@ apps keep working. A `401` from an app API makes the injected runtime post
 
 **Idle reclamation.** A loaded backend whose app has seen no API, page or
 remote-bundle/manifest/asset request for `FUTURE_APP_IDLE_UNLOAD_MS` (default 15 minutes; `0`
-disables) is reclaimed automatically: `dispose()` runs, databases opened
-through `openDb` are closed, and the module, manifest and route/HTML/remote
-bundle/remote resource caches are dropped — sessions stay valid, so the next request
-transparently re-imports `server.ts`. An app with an in-flight request or
+disables) is reclaimed automatically — including an isolated app's worker:
+`dispose()` runs, databases opened through `openDb` are closed, and the module,
+manifest and route/HTML/remote bundle/remote resource caches are dropped — sessions
+stay valid, so the next request transparently re-imports `server.ts`. An app with an in-flight request or
 module/route/remote-bundle/remote-resource flight is never reclaimed. `GET /__apps/health`
 reports `idle: { thresholdMs, unloaded, dbsClosed, loadedApps }` alongside the
 existing fields; the sweeper timer is unref'd and cleared on shutdown, so it
