@@ -5,7 +5,7 @@ import type { AppsSnapshot, AppSummary } from "./appsClient";
 import type { KeptAliveFrames } from "./keptAlive";
 import type { AppWidgetMap, AppWidgetOptions } from "./useAppWidgets";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
+import { Activity, ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -23,6 +23,7 @@ import {
   takeoverRemotePeer,
   updateRemoteAppMeta,
 } from "../remote-peer/remotePeerClient";
+import { AppDiagnosticsDialog } from "./AppDiagnosticsDialog";
 import { AppFrame } from "./AppFrame";
 import { APP_ICONS, appIconKey } from "./appIcons";
 import { appWidgetSummaries, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
@@ -229,6 +230,7 @@ function AppsViewInner({
   const [dragId, setDragId] = useState<string | null>(null);
   const viewRef = useRef<HTMLElement | null>(null);
   const [listGuideOpen, setListGuideOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   // Pointer position at the moment the card was picked up; the floating card
   // is positioned imperatively after that so moves do not re-render.
   const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(null);
@@ -1107,6 +1109,20 @@ function AppsViewInner({
       >
         <CircleHelp className="size-3.5" />
       </Button>
+      {!remoteTarget
+        ? (
+            <Button
+              aria-label={t("diagnostics.open")}
+              data-testid="apps-diagnostics-open"
+              size="xs"
+              title={t("diagnostics.open")}
+              variant="ghost"
+              onClick={() => setDiagnosticsOpen(true)}
+            >
+              <Activity className="size-3.5" />
+            </Button>
+          )
+        : null}
       <Button
         aria-label={t("refresh")}
         size="xs"
@@ -1265,6 +1281,11 @@ function AppsViewInner({
             />
           )
         : null}
+      <AppDiagnosticsDialog
+        onClose={() => setDiagnosticsOpen(false)}
+        open={diagnosticsOpen}
+        runtimeAvailable={snapshot ? snapshot.runtime != null : undefined}
+      />
       <Dialog
         description={deleteTarget ? t("delete.body", { title: deleteTarget.title }) : undefined}
         footer={(

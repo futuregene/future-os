@@ -5,6 +5,7 @@ import {
   appHistory,
   applyAppsEnabled,
   appsSetupStatus,
+  appStatus,
   appThreadContext,
   appWidgetSummaries,
   ensureAppWorkspace,
@@ -151,6 +152,15 @@ describe("supervisor commands", () => {
     invokeCommand.mockResolvedValueOnce({ root: "/r", runtimePath: "/t", interpreter: null, server: null, log: "" });
     await appDoctor();
     expect(invokeCommand).toHaveBeenLastCalledWith("apps_doctor", undefined);
+
+    const status = { server: { running: true, pid: 1, port: 2, startedAt: 3 }, apps: [] };
+    invokeCommand.mockResolvedValueOnce(status);
+    await expect(appStatus()).resolves.toBe(status);
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_status", { ids: null });
+
+    invokeCommand.mockResolvedValueOnce(status);
+    await appStatus(["demo"]);
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_status", { ids: ["demo"] });
 
     invokeCommand.mockResolvedValueOnce({ enabled: true, skillInstalled: true, apps: 2, defaultsInstalled: [] });
     await appsSetupStatus(true);

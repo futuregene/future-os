@@ -1902,6 +1902,58 @@ it("keeps the header and desktop switcher visible on a remote desktop's app list
   expect(remoteSwitcher.value).toBe("desktop_studio");
   expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
   expect(container.querySelectorAll("[data-testid='app-card']").length).toBe(APPS.length);
+  expect(container.querySelector("[data-testid='apps-diagnostics-open']")).toBeNull();
+});
+
+it("opens the app diagnostics panel from the local list header", async () => {
+  const runtimeStatus = {
+    server: { running: true, pid: 4242, port: 5555, startedAt: 1_700_000_000_000 },
+    caches: {
+      route: { entries: 1, bytes: 1024, budgetEntries: 100, budgetAppBytes: 1024, budgetTotalBytes: 4096 },
+      html: { entries: 0, bytes: 0, budgetEntries: 10, budgetBytes: 1024 },
+      remoteResource: { entries: 0, bytes: 0, budgetEntries: 10, budgetBytes: 1024 },
+    },
+    idle: { thresholdMs: 300000, unloaded: 1, dbsClosed: 1, loadedApps: ["system-monitor"] },
+    isolation: { enabled: true, idleMs: 60000, workers: ["system-monitor"], spawns: 2, requests: 5, crashes: 0, idleExits: 1, fallbacks: 0 },
+    apps: [
+      {
+        id: "system-monitor",
+        title: "System monitor",
+        status: "ok" as const,
+        draft: false,
+        hasBackend: true,
+        ok: true,
+        error: null,
+        isolated: true,
+        loaded: true,
+        workerRunning: true,
+        data: { path: "/home/.future/apps/system-monitor/data", bytes: 2048, files: 2 },
+      },
+    ],
+  };
+  invokeCommand.mockImplementation(async (command, args) => {
+    if (command === "apps_status") {
+      expect(args).toEqual({ ids: null });
+      return runtimeStatus;
+    }
+    if (command === "apps_widget_summaries")
+      return [];
+    if (command === "apps_open")
+      return SESSION_URL;
+    return undefined;
+  });
+  view(snapshot(APPS));
+
+  await click(container.querySelector<HTMLElement>("[data-testid='apps-diagnostics-open']")!);
+  await flushRemote();
+
+  expect(invokeCommand).toHaveBeenCalledWith("apps_status", { ids: null });
+  expect(container.querySelector("[data-testid='app-diagnostics-service']")?.textContent).toContain("Running");
+  expect(container.querySelector("[data-testid='app-diagnostics-app']")?.textContent).toContain("System monitor");
+  expect(container.querySelector("[data-testid='app-diagnostics-app']")?.textContent).toContain("2.0 KiB in 2 file(s)");
+
+  await click(container.querySelector<HTMLElement>("[data-testid='app-diagnostics-close']")!);
+  expect(container.querySelector("[data-testid='app-diagnostics-service']")).toBeNull();
 });
 
 describe("app widget cards", () => {

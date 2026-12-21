@@ -187,6 +187,82 @@ export interface AppsDoctor {
   log: string;
 }
 
+/** Live identity of the shared app service (from `GET /__apps/health`). */
+export interface AppServerStatus {
+  running: boolean;
+  pid?: number | null;
+  port?: number | null;
+  startedAt?: number | null;
+}
+
+export interface AppRouteCacheStatus {
+  entries: number;
+  bytes: number;
+  budgetEntries: number;
+  budgetAppBytes: number;
+  budgetTotalBytes: number;
+}
+
+export interface AppCacheBucketStatus {
+  entries: number;
+  bytes: number;
+  budgetEntries: number;
+  budgetBytes: number;
+}
+
+export interface AppCacheStatus {
+  route: AppRouteCacheStatus;
+  html: AppCacheBucketStatus;
+  remoteResource: AppCacheBucketStatus;
+}
+
+export interface AppIdleStatus {
+  thresholdMs: number;
+  unloaded: number;
+  dbsClosed: number;
+  loadedApps: string[];
+}
+
+export interface AppIsolationStatus {
+  enabled: boolean;
+  idleMs: number;
+  workers: string[];
+  spawns: number;
+  requests: number;
+  crashes: number;
+  idleExits: number;
+  fallbacks: number;
+}
+
+export interface AppDataUsage {
+  path: string;
+  bytes: number;
+  files: number;
+}
+
+export interface AppRuntimeStatus {
+  id: string;
+  title: string;
+  status: AppState;
+  draft: boolean;
+  hasBackend: boolean;
+  ok: boolean;
+  error?: string | null;
+  isolated: boolean;
+  loaded: boolean;
+  workerRunning: boolean;
+  data: AppDataUsage;
+}
+
+/** Snapshot returned by the host's `apps::status` diagnostics. */
+export interface AppsRuntimeStatus {
+  server: AppServerStatus;
+  caches: AppCacheStatus;
+  idle: AppIdleStatus;
+  isolation: AppIsolationStatus;
+  apps: AppRuntimeStatus[];
+}
+
 export function listApps(): Promise<AppsSnapshot> {
   return invokeCommand<AppsSnapshot>("apps_list");
 }
@@ -285,6 +361,14 @@ export function warmApps(): Promise<void> {
 
 export function appDoctor(): Promise<AppsDoctor> {
   return invokeCommand<AppsDoctor>("apps_doctor");
+}
+
+/**
+ * Live runtime status of the local app service. `ids` narrows the report to
+ * those apps; omitted asks for every app. Never starts the service.
+ */
+export function appStatus(ids?: string[]): Promise<AppsRuntimeStatus> {
+  return invokeCommand<AppsRuntimeStatus>("apps_status", { ids: ids ?? null });
 }
 
 /**

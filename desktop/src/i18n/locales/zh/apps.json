@@ -138,6 +138,83 @@
   "runtime": {
     "setupPrompt": "帮我安装应用运行所需的 TypeScript 运行时（Node.js 22.6 或更高版本，或者 Bun），并完成应用功能的准备工作。\n\n步骤：\n1. 先运行 `future app doctor`，确认当前状态。\n2. 如果没有可用的 Node.js 22.6+ / Bun，帮我安装一个（macOS 可以用 Homebrew，其他系统用官方安装包或对应的包管理器）；安装前先告诉我你准备执行什么命令。\n3. 再运行 `future app doctor`，确认已经识别到运行时。\n4. 运行 `future app list`，确认默认应用（系统资源、Token 消耗、扫雷、常用小工具、快捷参考）已经装上且状态正常。\n5. 完成后简短告诉我结果。\n\n不要新建或修改任何应用，只做运行时的安装和检查。"
   },
+  "diagnostics": {
+    "open": "应用诊断",
+    "title": "应用诊断",
+    "description": "本机应用服务的实时状态、缓存与工作进程情况，以及每个应用的健康状态和数据占用。",
+    "refresh": "刷新",
+    "close": "关闭",
+    "retry": "重试",
+    "loading": "正在读取应用服务状态…",
+    "loadFailed": "读取应用状态失败：{{error}}",
+    "none": "无",
+    "serviceNotRunning": {
+      "title": "应用服务未运行",
+      "body": "打开一个应用或运行 `future app open <id>` 启动共享应用服务，然后刷新。"
+    },
+    "noRuntime": {
+      "title": "没有可用的应用后端",
+      "body": "这台桌面还没有安装应用运行时，应用服务暂时无法运行。"
+    },
+    "empty": {
+      "title": "还没有可诊断的应用",
+      "body": "创建应用后会出现在这里。"
+    },
+    "service": {
+      "title": "服务",
+      "state": "状态",
+      "running": "运行中",
+      "stopped": "已停止",
+      "pid": "PID",
+      "port": "端口",
+      "startedAt": "启动时间"
+    },
+    "caches": {
+      "title": "缓存",
+      "route": "路由缓存",
+      "html": "HTML 缓存",
+      "remoteResource": "远程资源缓存",
+      "usage": "{{entries}} / {{entryBudget}} 条 · {{bytes}} / {{byteBudget}}",
+      "appBudget": "单应用预算 {{budget}}"
+    },
+    "idle": {
+      "title": "空闲卸载",
+      "threshold": "阈值",
+      "unloaded": "已卸载",
+      "dbsClosed": "已关闭数据库",
+      "loadedApps": "已加载应用"
+    },
+    "isolation": {
+      "title": "工作进程隔离",
+      "enabled": "已启用",
+      "yes": "是",
+      "no": "否",
+      "idle": "进程空闲",
+      "workers": "运行中的进程",
+      "spawns": "启动次数",
+      "requests": "请求数",
+      "crashes": "崩溃次数",
+      "idleExits": "空闲退出",
+      "fallbacks": "回退次数"
+    },
+    "apps": {
+      "title": "应用",
+      "health": "健康状态",
+      "healthy": "健康",
+      "unhealthy": "异常",
+      "backend": "后端",
+      "isolated": "隔离",
+      "loaded": "已加载",
+      "worker": "工作进程",
+      "running": "运行中",
+      "stopped": "未运行",
+      "data": "数据",
+      "dataSummary": "{{bytes}}，{{files}} 个文件",
+      "path": "路径",
+      "draft": "草稿",
+      "error": "错误"
+    }
+  },
   "guide": {
     "open": "查看使用引导",
     "step": "{{current}} / {{total}}",
