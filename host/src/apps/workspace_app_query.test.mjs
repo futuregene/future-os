@@ -528,6 +528,73 @@ test("query.load pairs with createPoller for visibility paused polling", async (
   query.dispose();
 });
 
+test("createLifecycle persists for a host flush and reports storage failures", () => {
+  const vis = fakeVisibility();
+  const storage = memoryStorage();
+  let hook = null;
+  let unregistered = 0;
+  vis.win.futureApp.registerLifecycle = (registered) => {
+    hook = registered;
+    return () => {
+      hook = null;
+      unregistered += 1;
+    };
+  };
+  let draft = { range: "7d", note: "unsaved" };
+  let broken = false;
+  let silent = false;
+  const flaky = {
+    getItem: (key) => storage.getItem(key),
+    setItem: (key, value) => {
+      if (broken) throw new Error("quota");
+      if (!silent) storage.setItem(key, value);
+    },
+    removeItem: (key) => storage.removeItem(key),
+  };
+  const lifecycle = createLifecycle({
+    storageKey: "draft",
+    appId: "life-demo",
+    storage: flaky,
+    window: vis.win,
+    document: vis.doc,
+    saveState: () => draft,
+  });
+  assert.equal(typeof hook.save, "function");
+  assert.equal(hook.save(), true);
+  assert.deepEqual(JSON.parse(storage.getItem("futureapp:lifecycle:life-demo:draft")), draft);
+  draft = { range: "30d", note: "later" };
+  assert.equal(hook.save(), true);
+  assert.deepEqual(JSON.parse(storage.getItem("futureapp:lifecycle:life-demo:draft")), draft);
+  broken = true;
+  assert.equal(hook.save(), false, "a storage exception is not safe to discard");
+  broken = false;
+  silent = true;
+  draft = { range: "30d", note: "changed but dropped" };
+  assert.equal(hook.save(), false, "a write that does not stick is not safe to discard");
+  silent = false;
+  lifecycle.dispose();
+  lifecycle.dispose();
+  assert.equal(unregistered, 1);
+  assert.equal(hook, null);
+});
+
+test("createLifecycle with nothing to persist acknowledges a host flush", () => {
+  const vis = fakeVisibility();
+  let hook = null;
+  vis.win.futureApp.registerLifecycle = (registered) => {
+    hook = registered;
+    return () => {};
+  };
+  const lifecycle = createLifecycle({
+    appId: "no-state",
+    storage: null,
+    window: vis.win,
+    document: vis.doc,
+  });
+  assert.equal(hook.save(), true, "no saveState means there is no draft to lose");
+  lifecycle.dispose();
+});
+
 test("createLifecycle restores state, saves on hide and pagehide, and cleans listeners", () => {
   const vis = fakeVisibility();
   const storage = memoryStorage();

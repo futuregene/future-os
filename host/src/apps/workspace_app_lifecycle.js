@@ -81,6 +81,26 @@ export function createLifecycle(options = {}) {
   let disposed = false;
   const storage = () => resolveStorage(options);
 
+  /** Persist a snapshot and report whether it is safe to discard the page. */
+  function persist() {
+    if (disposed) return false;
+    try {
+      const value = typeof options.saveState === "function" ? options.saveState() : undefined;
+      if (value === undefined) return true;
+      const raw = JSON.stringify(value);
+      if (raw === undefined) return true;
+      const store = storage();
+      if (!store) return false;
+      store.setItem(key, raw);
+      // A Storage implementation may accept a write that did not stick (for
+      // example a full quota it swallows). Verify before the host unmounts.
+      return store.getItem(key) === raw;
+    } catch {
+      // serialization (circular data) or storage (quota/disabled) errors
+      return false;
+    }
+  }
+
   function save() {
     if (disposed) return null;
     try {
@@ -140,6 +160,15 @@ export function createLifecycle(options = {}) {
   // A reload or navigation can happen while the app is still visible, so
   // persist on pagehide/beforeunload as well as on hide.
   const onPageHide = () => save();
+  // The injected runtime owns the iframe. Before releasing it, the desktop asks
+  // for a flushed snapshot and only unmounts on an explicit `ok`. An app with
+  // no lifecycle helper never acknowledges, so the desktop keeps it warm rather
+  // than discarding unsaved form contents. The remote bridge has no register
+  // hook and keeps using the visibility/pagehide path above.
+  const runtime = win && win.futureApp;
+  const unregister = runtime && typeof runtime.registerLifecycle === "function"
+    ? runtime.registerLifecycle({ save: persist })
+    : null;
   if (doc && doc.addEventListener) doc.addEventListener("visibilitychange", onDocumentVisibility);
   if (win && win.addEventListener) {
     win.addEventListener("futureapp:visibilitychange", onHostVisibility);
@@ -153,6 +182,7 @@ export function createLifecycle(options = {}) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    if (typeof unregister === "function") unregister();
     if (doc && doc.removeEventListener) doc.removeEventListener("visibilitychange", onDocumentVisibility);
     if (win && win.removeEventListener) {
       win.removeEventListener("futureapp:visibilitychange", onHostVisibility);

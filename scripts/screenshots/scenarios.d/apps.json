@@ -1148,6 +1148,26 @@
           "shot": "apps-remote-diagnostics-apps-light.png"
         }
       ]
+    },
+    "apps-open-perf": {
+      "note": "真实组件 + 真实 app host（不是 mock iframe）· 桌面 · 开发构建。用页面内计时测本地应用打开：冷开从点击到注入运行时确认首屏已绘制，热开测切回常驻页面的下一次绘制，再切到另一个带后端应用触发 20 秒休眠，确认旧 iframe 释放后重新打开并完成首屏绘制。运行前启动 `python3 scripts/screenshots/capture.py serve-desktop` 和 `node host/src/apps/runtime/main.ts --port 4321 --home <临时目录，其内直接包含 shared/ 和 token-usage、system-monitor 等应用目录> --token hosttok --dev-token dev`；token-usage 必须带新版 `shared/app-lifecycle.js`（否则未确认保存的页面按设计保持常驻），不存在的应用目录可先从 `host/src/apps/defaults` 复制。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try { localStorage.removeItem('future.apps.openId'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1'); } catch (e) {} const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
+        },
+        {
+          "wait": 1000
+        },
+        {
+          "eval": "(async () => {\n  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));\n  const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));\n  const waitPainted = (timeout = 15000) => new Promise((resolve, reject) => {\n    const on = event => {\n      const data = event.data;\n      if (!data || data.type !== \"future-app:painted\" || data.id !== \"token-usage\") return;\n      clearTimeout(timer);\n      window.removeEventListener(\"message\", on);\n      resolve(data);\n    };\n    const timer = setTimeout(() => {\n      window.removeEventListener(\"message\", on);\n      reject(new Error(\"token-usage did not announce paint within \" + timeout + \"ms\"));\n    }, timeout);\n    window.addEventListener(\"message\", on);\n  });\n  const card = () => {\n    const button = document.querySelector('[data-app-card-id=\"token-usage\"] button');\n    if (!button) throw new Error(\"token-usage card is missing\");\n    return button;\n  };\n  const openTitle = () => document.querySelector('[data-app-frame-active=\"true\"] section')?.getAttribute(\"aria-label\") ?? null;\n  const back = () => {\n    const button = document.querySelector('[data-app-frame-active=\"true\"] header button');\n    if (!button) throw new Error(\"active app back button is missing\");\n    button.click();\n  };\n  const key = name => window.dispatchEvent(new KeyboardEvent(\"keydown\", { key: name, bubbles: true }));\n\n  // Cold: the click mounts a new iframe; wait for the injected runtime to\n  // acknowledge two painted frames after load.\n  const coldStart = performance.now();\n  const coldPaint = waitPainted();\n  card().click();\n  const cold = await coldPaint;\n  const coldMs = Math.round((performance.now() - coldStart) * 10) / 10;\n  await sleep(600);\n  back();\n  await sleep(500);\n\n  // Warm: the kept-alive page is shown again. Two frames cover React's\n  // commit and the next paint; no new iframe is created.\n  const warmStart = performance.now();\n  card().click();\n  await frames();\n  const warmMs = Math.round((performance.now() - warmStart) * 10) / 10;\n  const warmTitle = openTitle();\n  await sleep(500);\n\n  // Hide token-usage behind system-monitor (another backend app), so its\n  // hidden grace period is 20 s. It must acknowledge a state flush before its\n  // iframe is released. Switching back then mounts and paints a fresh page.\n  key(\"ArrowLeft\");\n  await sleep(500);\n  const switchedTitle = openTitle();\n  if (switchedTitle !== \"系统资源\") throw new Error(\"ArrowLeft did not switch to system-monitor: \" + switchedTitle);\n  await sleep(21500);\n  const mountsBeforeResume = document.querySelectorAll('iframe[data-testid=\"app-frame\"]').length;\n  const resumeStart = performance.now();\n  const resumePaint = waitPainted();\n  key(\"ArrowRight\");\n  const resume = await resumePaint;\n  const resumeMs = Math.round((performance.now() - resumeStart) * 10) / 10;\n  const mountsAfterResume = document.querySelectorAll('iframe[data-testid=\"app-frame\"]').length;\n  return JSON.stringify({\n    build: [...document.querySelectorAll('script[type=\"module\"]')].some(script => /\\/shot\\//.test(script.src)) ? \"dev\" : \"production\",\n    coldMs,\n    warmMs,\n    resumeMs,\n    warmTitle,\n    switchedTitle,\n    mountsBeforeResume,\n    mountsAfterResume,\n    coldPageTiming: cold,\n    resumePageTiming: resume,\n  });\n})()"
+        }
+      ]
     }
   }
 }

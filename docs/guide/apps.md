@@ -361,7 +361,11 @@ running service. The starters show the pattern: `system-monitor`
 answers in ~20 ms by reading GPU details from `ioreg` and letting the slow
 `system_profiler` refresh in the background; `token-usage` runs one 30-day
 SQLite scan at import (single-flight, shared with the first `/overview`) and
-derives every range from it, cached in the route and in `localStorage`.
+derives every range from it, cached in the route and in `localStorage`. Later
+refreshes compare a content summary of the already-covered history and scan
+only appended runs; an edited/deleted old run, a late-settling run behind the
+cursor, or a moved window falls back to a full rebuild so speed never leaves
+stale totals behind.
 
 **Page state does not survive a restart.** The app page's origin is
 `http://127.0.0.1:<port>` and the port is ephemeral, so `localStorage` is a
@@ -436,7 +440,7 @@ The five starter apps ship with the features other apps are expected to copy:
 - `system-monitor` also declares a card `widget` over its existing read-only
   `GET /api/summary` route (`cpu`, `memory`, `gpu`, `disk` and the `at`
   timestamp), so its list card shows live usage without opening the app.
-- Their bundled versions are bumped (`system-monitor` 5, `token-usage` 5,
+- Their bundled versions are bumped (`system-monitor` 6, `token-usage` 7,
   `minesweeper` 3, `daily-toolkit` 2, `quick-reference` 1), so existing
   installs refresh the bundled
   files in place while keeping `data/` and user-added files.
@@ -756,17 +760,24 @@ backend session, extracts only the listed fields, and caches the result:
 - Opening fills the main column with the app and a thin toolbar (Modify,
   close, title, reload, fullscreen, open in browser). The app page fills that
   column edge to edge. The list keeps its query and scroll position behind it.
-- **State is kept.** An app page that has been opened is never unmounted: going
-  back to the list, switching to another app, or leaving the section and
-  returning only hides its iframe, so scroll position, typed input, chart state
-  and running scripts are still there when it is shown again — no reload and no
-  new session. The three most recently activated apps stay alive (opening or
-  switching to an app makes it most recent, and reactivating a mounted app
-  keeps its iframe); the least recently activated one is evicted when a fourth
-  opens and reloads the next time it is opened. After a minute hidden iframes
-  are released (leaving the app section releases the open page too) to reclaim
-  DOM/JS memory; reopening mounts it again, and apps using `createLifecycle`
-  restore saved state within the same service process. A hidden app does not answer
+- **State is kept.** An app page that has been opened is never unmounted while
+  warm: going back to the list, switching to another app, or leaving the section
+  and returning only hides its iframe, so scroll position, typed input, chart
+  state and running scripts are still there when it is shown again — no reload
+  and no new session. The three most recently activated apps form the warm pool
+  (opening or switching to an app makes it most recent, and reactivating a
+  mounted app keeps its iframe); low-memory or memory-pressured machines keep a
+  smaller pool. Past the limit, or after the hidden grace period (60 s for
+  plain apps, 20 s with a backend, 10 s under memory pressure), the host sends
+  the hidden page `future-app:flush-state` and unmounts it only after an
+  explicit successful acknowledgement. Pages that fail, time out, or never
+  acknowledge stay mounted, so the pool can temporarily exceed its limit while
+  a flush is pending. Leaving the app section can release every acknowledged
+  page, including the open one. Reopening mounts it again, and apps using the
+  updated `createLifecycle` restore saved state within the same service process;
+  legacy or unintegrated pages stay warm until they can confirm. An unedited copy
+  of the previous shared SDK is upgraded automatically; user edits are kept.
+  A hidden app does not answer
   shortcuts, closes its modify box, and is told it is off screen: the runtime
   sets `window.futureApp.active = false` and fires
   `futureapp:visibilitychange`, so polling pauses until it is shown again.

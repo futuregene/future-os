@@ -78,8 +78,17 @@ handles both that event and `document`'s `visibilitychange`:
   restores persisted state at startup, saves `JSON.stringify(saveState())` to
   `localStorage` under `futureapp:lifecycle:<appId>:<storageKey>` when the app
   hides, and calls `onSuspend` / `onResume` on visibility changes. Storage and
-  serialization errors are caught. Returns `{ key, active, isActive, save, load,
-  clear, dispose }`.
+  serialization errors are caught. When `window.futureApp.registerLifecycle` is
+  available it registers a flusher with the runtime. The desktop sends
+  `future-app:flush-state` before releasing a hidden iframe; the helper writes
+  its snapshot immediately and verifies it with a read-back, and the runtime
+  replies `future-app:state` with `{ requestId, registered, ok }` to the parent.
+  Only an explicit `registered: true, ok: true` lets the desktop discard the
+  page. A missing/flaky storage write, serialization error, or a page without
+  this registration stays mounted instead of losing unsaved input. The
+  acknowledgement covers in-process suspension only: `localStorage` is still
+  cleared when the app service restarts. Returns `{ key, active, isActive, save,
+  load, clear, dispose }`.
 - `createPoller(fn, { intervalMs, immediate, onError })` runs `fn` on an
   interval, pauses while hidden, refreshes once immediately on show, and never
   runs two calls concurrently (a trigger during a call is coalesced into one

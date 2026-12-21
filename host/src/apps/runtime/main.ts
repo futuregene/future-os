@@ -1511,6 +1511,35 @@ const RUNTIME_JS = String.raw`(function () {
     active: true,
     api: function (path, init) { return original(base + path, withAuth(init)); }
   };
+  // State savers registered by the lifecycle SDK. The desktop flushes them
+  // before releasing a hidden iframe, and only discards the page on an
+  // explicit acknowledgement. No registered saver means the page is not safe
+  // to discard (it may hold unsaved form contents), not "nothing to save".
+  var lifecycleHooks = [];
+  appApi.registerLifecycle = function (hook) {
+    if (!hook || typeof hook.save !== "function") return function () {};
+    lifecycleHooks.push(hook);
+    var registered = true;
+    return function () {
+      if (!registered) return;
+      registered = false;
+      var at = lifecycleHooks.indexOf(hook);
+      if (at >= 0) lifecycleHooks.splice(at, 1);
+    };
+  };
+  function flushLifecycle() {
+    if (!lifecycleHooks.length) return { registered: false, ok: false };
+    var ok = true;
+    var hooks = lifecycleHooks.slice();
+    for (var i = 0; i < hooks.length; i++) {
+      try {
+        if (hooks[i].save() !== true) ok = false;
+      } catch (error) {
+        ok = false;
+      }
+    }
+    return { registered: true, ok: ok };
+  }
   window.futureApp = appApi;
   // Legacy alias for apps written before panels were renamed to apps.
   window.futurePanel = appApi;
@@ -1911,6 +1940,16 @@ const RUNTIME_JS = String.raw`(function () {
       if (window.futureApp) window.futureApp.active = active;
       try { window.dispatchEvent(new CustomEvent("futureapp:visibilitychange", { detail: { active: active } })); } catch (error) {}
       try { window.dispatchEvent(new CustomEvent("futurepanel:visibilitychange", { detail: { active: active } })); } catch (error) {}
+    } else if (data.type === "future-app:flush-state") {
+      var flushed = flushLifecycle();
+      try {
+        window.parent.postMessage({
+          type: "future-app:state",
+          requestId: typeof data.requestId === "number" ? data.requestId : null,
+          registered: flushed.registered,
+          ok: flushed.ok
+        }, "*");
+      } catch (error) {}
     } else if (data.type === "future-app:token") {
       if (typeof data.token === "string" && data.token) {
         token = data.token;
@@ -1920,6 +1959,48 @@ const RUNTIME_JS = String.raw`(function () {
     }
   });
   if (!token) document.documentElement.setAttribute("data-app-auth", "missing");
+  // End-to-end timing for the desktop and performance tooling: announce after
+  // two animation frames once the load event has fired. The browser's own
+  // navigation and paint timings travel with it so "clicked to painted" is not
+  // confused with the backend HTTP benchmark.
+  function announcePainted() {
+    var frames = window.requestAnimationFrame
+      ? function (fn) { return window.requestAnimationFrame(fn); }
+      : function (fn) { return setTimeout(fn, 16); };
+    frames(function () {
+      frames(function () {
+        setTimeout(function () {
+          var nav = null;
+          var fcp = null;
+          try {
+            if (typeof performance !== "undefined" && performance.getEntriesByType) {
+              nav = (performance.getEntriesByType("navigation") || [])[0] || null;
+              var paints = performance.getEntriesByType("paint") || [];
+              for (var i = 0; i < paints.length; i++) {
+                if (paints[i].name === "first-contentful-paint") fcp = paints[i].startTime;
+              }
+            }
+          } catch (error) {}
+          var round = function (value) { return typeof value === "number" && isFinite(value) ? Math.round(value * 10) / 10 : null; };
+          var now = typeof performance !== "undefined" && performance.now ? performance.now() : 0;
+          try {
+            window.parent.postMessage({
+              type: "future-app:painted",
+              id: id,
+              at: round(now),
+              responseStart: nav ? round(nav.responseStart) : null,
+              domInteractive: nav ? round(nav.domInteractive) : null,
+              domContentLoaded: nav ? round(nav.domContentLoadedEventEnd) : null,
+              loadEventEnd: nav ? round(nav.loadEventEnd) : null,
+              firstContentfulPaint: round(fcp)
+            }, "*");
+          } catch (error) {}
+        }, 0);
+      });
+    });
+  }
+  if (document.readyState === "complete") announcePainted();
+  else window.addEventListener("load", announcePainted);
 })();`;
 
 const RUNTIME_JS_BUFFER = Buffer.from(RUNTIME_JS);

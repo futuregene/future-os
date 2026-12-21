@@ -1,9 +1,9 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
-import type { ClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { ClipboardEvent, PointerEvent as ReactPointerEvent, Ref } from "react";
 import type { AppSummary } from "./appsClient";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { CircleHelp, ExternalLink, Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { deleteTempAttachment, openExternalUrl, readNativeClipboardImage, savePastedImage } from "../../integrations/storage/files";
@@ -16,8 +16,17 @@ import { openApp } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APP_MODIFY_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 
+const STATE_FLUSH_TIMEOUT_MS = 1_000;
+
+/** Lets the app list release a hidden page only after its state is safe. */
+export interface AppFrameHandle {
+  flushState: () => Promise<boolean>;
+}
+
 interface AppFrameProps {
   app: AppSummary;
+  /** Lets the app list flush page state before it releases a hidden iframe. */
+  ref?: Ref<AppFrameHandle>;
   /** Whether this frame is the one on screen (kept-alive frames stay mounted hidden). */
   active: boolean;
   /** Full screen is one state for the whole app page, so the view owns it. */
@@ -114,7 +123,9 @@ function sessionTokenFromUrl(url: string): string {
   }
 }
 
-export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, onSendModify }: AppFrameProps) {
+export function AppFrame(
+  { app, active, fullscreen, onFullscreenChange, onBack, onSendModify, ref }: AppFrameProps,
+) {
   const { t } = useTranslation("apps");
   const theme = useResolvedTheme();
   const palette = useThemePalette();
@@ -147,6 +158,8 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   themeRef.current = theme;
   const renewingRef = useRef(false);
   const lastRenewRef = useRef(0);
+  const flushSeqRef = useRef(0);
+  const pendingFlushRef = useRef(new Map<number, { resolve: (ok: boolean) => void; timer: number }>());
   // A app whose manifest still says `draft: true` is being built right now:
   // the scaffold `future app new` writes is not what the reader should see.
   // Once the agent clears the flag, the list snapshot flips `app.draft` and
@@ -276,6 +289,51 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
     }
     return true;
   }, [url]);
+
+  /** Ask the page to persist its state; an unanswered request is not safe to discard. */
+  const flushState = useCallback(() => {
+    if (!loaded || !url || building || !iframeRef.current?.contentWindow)
+      return Promise.resolve(false);
+    const requestId = ++flushSeqRef.current;
+    return new Promise<boolean>((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingFlushRef.current.delete(requestId);
+        resolve(false);
+      }, STATE_FLUSH_TIMEOUT_MS);
+      pendingFlushRef.current.set(requestId, { resolve, timer });
+      postToFrame({ type: "future-app:flush-state", requestId });
+    });
+  }, [building, loaded, postToFrame, url]);
+
+  useImperativeHandle(ref, () => ({ flushState }), [flushState]);
+
+  // Settle pending flushes when this frame reloads or goes away. A missing
+  // acknowledgement leaves the app warm rather than guessing it is safe.
+  useEffect(() => () => {
+    for (const pending of pendingFlushRef.current.values()) {
+      window.clearTimeout(pending.timer);
+      pending.resolve(false);
+    }
+    pendingFlushRef.current.clear();
+  }, [url, nonce]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!isAppMessage(event))
+        return;
+      const data = event.data as { type?: unknown; requestId?: unknown; registered?: unknown; ok?: unknown } | null;
+      if (data?.type !== "future-app:state" || typeof data.requestId !== "number")
+        return;
+      const pending = pendingFlushRef.current.get(data.requestId);
+      if (!pending)
+        return;
+      pendingFlushRef.current.delete(data.requestId);
+      window.clearTimeout(pending.timer);
+      pending.resolve(data.registered === true && data.ok === true);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [isAppMessage]);
 
   // Keys pressed while the app's frame has focus never reach this window
   // (separate origin). Its injected runtime forwards them, and the ones the
