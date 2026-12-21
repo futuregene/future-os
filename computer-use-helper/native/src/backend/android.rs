@@ -1,5 +1,6 @@
 use crate::backend::android_service::{
     select_android_route, AndroidRoute, AndroidServiceClient, AndroidServiceEndpoint,
+    ANDROID_SERVICE_DEFAULT_PORT,
 };
 use crate::backend::{
     ax_line, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo,
@@ -11,7 +12,7 @@ use quick_xml::Reader;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 /// Android helper backend. It runs on the device (Termux, adb shell, or a
@@ -82,7 +83,15 @@ impl AndroidBackend {
             pointer: None,
             dumpsys_cache: HashMap::new(),
             pid_cache: HashMap::new(),
-            service: AndroidServiceEndpoint::from_env().map(AndroidServiceClient::new),
+            // On-device helpers can reach the optional accessibility companion
+            // on loopback without any environment setup. When it is not
+            // running the bounded ping fails once and we stay on the shell
+            // (screencap/uiautomator/input) route.
+            service: Some(AndroidServiceClient::new(
+                AndroidServiceEndpoint::from_env().unwrap_or_else(|| {
+                    AndroidServiceEndpoint::new("127.0.0.1", ANDROID_SERVICE_DEFAULT_PORT)
+                }),
+            )),
             service_reachable: None,
             service_rotation: None,
             request_session_id: String::new(),
@@ -116,7 +125,9 @@ impl AndroidBackend {
                 let reachable = ping.is_ok();
                 let route = select_android_route(Some(&endpoint), reachable);
                 let active = route == AndroidRoute::NativeService;
-                self.service_reachable = active.then_some(true);
+                // Cache both outcomes so a missing companion does not add a
+                // connect timeout to every shell observation.
+                self.service_reachable = Some(active);
                 active.then(|| {
                     client.with_context(
                         &self.request_session_id,
@@ -763,71 +774,139 @@ impl Backend for AndroidBackend {
         max_elements: usize,
         max_depth: usize,
     ) -> Result<AxTree, HelperError> {
-        if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
-            self.ensure_android_app(selector)?;
-        }
+        let target_package = if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            let package = self.resolve_android_package(selector)?;
+            self.ensure_android_app(&package)?;
+            Some(package)
+        } else {
+            None
+        };
         if let Some(client) = self.service_client() {
-            match client.tree(max_elements, max_depth) {
-                Ok(parsed) => {
-                    let mut targets = HashMap::new();
-                    for (id, target) in parsed.targets {
-                        targets.insert(
-                            id,
-                            AndroidAxTarget {
-                                center_x: target.center_x,
-                                center_y: target.center_y,
-                                role: target.role,
-                                service_id: Some(target.service_id),
-                            },
-                        );
+            let mut retried_target = false;
+            loop {
+                match client.tree(max_elements, max_depth) {
+                    Ok(parsed) => {
+                        let package = parsed
+                            .tree
+                            .app
+                            .get("app")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let mismatched = target_package.as_deref().is_some_and(|target| {
+                            !package.is_empty() && !app_matches_selector(&package, target)
+                        });
+                        if mismatched && !retried_target {
+                            retried_target = true;
+                            if let Some(target) = target_package.as_deref() {
+                                let _ = self.ensure_android_app(target);
+                            }
+                            std::thread::sleep(Duration::from_millis(120));
+                            continue;
+                        }
+                        let mut targets = HashMap::new();
+                        for (id, target) in parsed.targets {
+                            targets.insert(
+                                id,
+                                AndroidAxTarget {
+                                    center_x: target.center_x,
+                                    center_y: target.center_y,
+                                    role: target.role,
+                                    service_id: Some(target.service_id),
+                                },
+                            );
+                        }
+                        self.ax_elements = targets;
+                        let mut tree = parsed.tree;
+                        // The service's ActivityManager only reliably reports its
+                        // own process on recent Android releases; resolve the
+                        // foreground package's pid with the shell helper when the
+                        // service returned 0 so tree metadata matches frontmost().
+                        let package = tree
+                            .app
+                            .get("app")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let pid = tree.app.get("pid").and_then(Value::as_i64).unwrap_or(0);
+                        if pid <= 0 && !package.is_empty() {
+                            let resolved = self.pid_for_package(&package);
+                            tree.app["pid"] = json!(resolved);
+                        }
+                        return Ok(tree);
                     }
-                    self.ax_elements = targets;
-                    let mut tree = parsed.tree;
-                    // The service's ActivityManager only reliably reports its
-                    // own process on recent Android releases; resolve the
-                    // foreground package's pid with the shell helper when the
-                    // service returned 0 so tree metadata matches frontmost().
-                    let package = tree
-                        .app
-                        .get("app")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let pid = tree.app.get("pid").and_then(Value::as_i64).unwrap_or(0);
-                    if pid <= 0 && !package.is_empty() {
-                        let resolved = self.pid_for_package(&package);
-                        tree.app["pid"] = json!(resolved);
+                    Err(_) => {
+                        self.invalidate_after_service_error();
+                        break;
                     }
-                    return Ok(tree);
                 }
-                Err(_) => self.invalidate_after_service_error(),
             }
         }
         // Dump first: uiautomator waits for the UI to settle after input/navigation, so
         // asking for the foreground app afterwards avoids empty transition metadata.
-        let xml = self.dump_ui_xml()?;
-        let front_info = self
-            .frontmost()
-            .unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0}));
-        let front_package = front_info
-            .get("app")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let xml_package = package_from_ui_xml(&xml);
-        let tree_package = if xml_package.is_empty() {
-            front_package.clone()
-        } else {
-            xml_package
-        };
-        let (app_info, tree_window_title) = if tree_package == front_package {
-            (front_info, self.window_title.clone())
-        } else {
-            let pid = self.pid_for_package(&tree_package);
-            (
-                json!({"app": tree_package, "bundleId": tree_package, "pid": pid}),
-                String::new(),
-            )
+        // Keep one retry when the requested app was not actually in front (the
+        // phone can briefly return to launcher/FutureOS under concurrent use), and
+        // never surface a stale/other-package hierarchy as the requested app.
+        let mut dump_error: Option<HelperError> = None;
+        let mut dump_retried = false;
+        let (xml, app_info, tree_window_title) = loop {
+            let xml = match self.dump_ui_xml() {
+                Ok(xml) => xml,
+                Err(error) => {
+                    if !dump_retried {
+                        dump_retried = true;
+                        dump_error = Some(error);
+                        if let Some(target) = target_package.as_deref() {
+                            let _ = self.ensure_android_app(target);
+                        }
+                        std::thread::sleep(Duration::from_millis(150));
+                        continue;
+                    }
+                    return Err(dump_error.take().unwrap_or(error));
+                }
+            };
+            let front_info = self
+                .frontmost()
+                .unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0}));
+            let front_package = front_info
+                .get("app")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let xml_package = package_from_ui_xml(&xml);
+            let tree_package = if xml_package.is_empty() {
+                front_package.clone()
+            } else {
+                xml_package
+            };
+            let mismatched = target_package.as_deref().is_some_and(|target| {
+                !tree_package.is_empty() && !app_matches_selector(&tree_package, target)
+            });
+            if mismatched && !dump_retried {
+                dump_retried = true;
+                dump_error = Some(HelperError::new(
+                    "ax_unavailable",
+                    format!(
+                        "uiautomator hierarchy package {tree_package} did not match requested app {}",
+                        target_package.as_deref().unwrap_or("")
+                    ),
+                ));
+                if let Some(target) = target_package.as_deref() {
+                    let _ = self.ensure_android_app(target);
+                }
+                std::thread::sleep(Duration::from_millis(150));
+                continue;
+            }
+            let (app_info, tree_window_title) = if tree_package == front_package {
+                (front_info, self.window_title.clone())
+            } else {
+                let pid = self.pid_for_package(&tree_package);
+                (
+                    json!({"app": tree_package, "bundleId": tree_package, "pid": pid}),
+                    String::new(),
+                )
+            };
+            break (xml, app_info, tree_window_title);
         };
         let mut nodes = Vec::new();
         let mut targets = HashMap::new();
@@ -1769,112 +1848,71 @@ impl AndroidBackend {
 
     fn dump_ui_xml(&self) -> Result<String, HelperError> {
         let path = format!("/data/local/tmp/futureos_ui_{}.xml", std::process::id());
-        let mut last_error = String::new();
-        // One shell per attempt: remove any stale file, dump, and print the
-        // hierarchy (redirecting uiautomator's banner so stdout is pure XML).
-        let path_script = format!(
-            "rm -f {p} && uiautomator dump {p} >/dev/null 2>&1 && cat {p}",
-            p = shell_quote(&path)
-        );
-        let mut shell_spawn_error = false;
-        for attempt in 0..3 {
-            match run_android_command("sh", &["-c", &path_script]) {
-                Ok(out) => {
-                    let xml = String::from_utf8_lossy(&out.stdout).to_string();
-                    if xml.contains("<hierarchy") {
-                        return Ok(xml);
-                    }
-                    last_error = "empty hierarchy (combined dump)".to_string();
-                }
-                Err(error) => {
-                    last_error = error.message;
-                    if attempt == 0 && last_error.contains("could not run sh") {
-                        shell_spawn_error = true;
-                        break;
-                    }
-                }
-            }
-            if attempt < 2 {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-        }
-        let fallback = "/sdcard/window_dump.xml";
-        let fallback_script = format!(
-            "rm -f {f} && uiautomator dump >/dev/null 2>&1 && cat {f}",
-            f = shell_quote(fallback)
-        );
-        if !shell_spawn_error {
-            for _ in 0..2 {
-                match run_android_command("sh", &["-c", &fallback_script]) {
-                    Ok(out) => {
-                        let xml = String::from_utf8_lossy(&out.stdout).to_string();
-                        if xml.contains("<hierarchy") {
-                            return Ok(xml);
-                        }
-                        last_error = "fallback hierarchy empty (combined dump)".to_string();
-                    }
-                    Err(error) => last_error = error.message,
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-        }
-        // Legacy per-command path as a safety net for shells/devices where the
-        // combined `sh -c` invocation cannot spawn or cannot run uiautomator.
-        for attempt in 0..3 {
+        let mut errors: Vec<String> = Vec::new();
+        for (attempt, compressed) in [(1, false), (2, true)] {
             let _ = run_android_command("rm", &["-f", &path]);
-            match run_android_command("uiautomator", &["dump", &path]) {
+            let mut args = vec!["dump"];
+            if compressed {
+                args.push("--compressed");
+            }
+            args.push(&path);
+            match run_android_command_timeout("uiautomator", &args, Duration::from_millis(4000)) {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     let stderr = String::from_utf8_lossy(&out.stderr);
-                    match run_android_command("cat", &[&path]) {
-                        Ok(cat) => {
-                            let xml = String::from_utf8_lossy(&cat.stdout).to_string();
-                            if xml.contains("<hierarchy") {
-                                return Ok(xml);
-                            }
-                            last_error = format!(
-                                "empty hierarchy (stdout: {}, stderr: {})",
-                                stdout.trim(),
-                                stderr.trim()
-                            );
-                        }
-                        Err(error) => {
-                            last_error = format!(
-                                "could not read {path}: {} (stdout: {}, stderr: {})",
-                                error.message,
-                                stdout.trim(),
-                                stderr.trim()
-                            );
-                        }
-                    }
-                }
-                Err(error) => last_error = error.message,
-            }
-            if attempt < 2 {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-        }
-        for _ in 0..2 {
-            let _ = run_android_command("rm", &["-f", fallback]);
-            if let Ok(out) = run_android_command("uiautomator", &["dump"]) {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                if let Ok(cat) = run_android_command("cat", &[fallback]) {
-                    let xml = String::from_utf8_lossy(&cat.stdout).to_string();
+                    let xml = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+                        run_android_command("cat", &[&path])
+                            .map(|cat| String::from_utf8_lossy(&cat.stdout).into_owned())
+                            .unwrap_or_default()
+                    });
                     if xml.contains("<hierarchy") {
                         return Ok(xml);
                     }
-                    last_error = format!("fallback hierarchy empty ({})", stdout.trim());
+                    errors.push(format!(
+                        "attempt {attempt} compressed={compressed}: empty hierarchy (stdout: {}, stderr: {})",
+                        stdout.trim(),
+                        stderr.trim()
+                    ));
                 }
+                Err(error) => errors.push(format!(
+                    "attempt {attempt} compressed={compressed}: {}",
+                    error.message
+                )),
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        let fallback = "/sdcard/window_dump.xml";
+        let _ = run_android_command("rm", &["-f", fallback]);
+        match run_android_command_timeout(
+            "uiautomator",
+            &["dump", fallback],
+            Duration::from_millis(4000),
+        ) {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let xml = std::fs::read_to_string(fallback).unwrap_or_else(|_| {
+                    run_android_command("cat", &[fallback])
+                        .map(|cat| String::from_utf8_lossy(&cat.stdout).into_owned())
+                        .unwrap_or_default()
+                });
+                if xml.contains("<hierarchy") {
+                    return Ok(xml);
+                }
+                errors.push(format!(
+                    "fallback: empty hierarchy (stdout: {}, stderr: {})",
+                    stdout.trim(),
+                    stderr.trim()
+                ));
+            }
+            Err(error) => errors.push(format!("fallback: {}", error.message)),
         }
         Err(HelperError::new(
             "ax_unavailable",
-            if last_error.is_empty() {
-                "uiautomator dump returned no hierarchy XML".to_string()
-            } else {
-                format!("uiautomator dump returned no fresh hierarchy XML: {last_error}")
-            },
+            format!(
+                "uiautomator dump returned no fresh hierarchy XML: {}",
+                errors.join("; ")
+            ),
         ))
     }
 }
@@ -2164,6 +2202,113 @@ fn run_android_command(program: &str, args: &[&str]) -> Result<Output, HelperErr
             if out.status.success() {
                 return Ok(out);
             }
+        }
+    }
+    Err(HelperError::new("command_failed", direct_error))
+}
+
+/// Run a command whose child is bounded by `timeout`. Both pipes are drained
+/// on background threads so a chatty child cannot block on a full pipe buffer
+/// before `try_wait` observes its exit (important for `uiautomator dump`,
+/// which can otherwise hang waiting for an idle animation).
+fn run_command_with_timeout(
+    mut command: Command,
+    label: &str,
+    timeout: Duration,
+) -> Result<Output, HelperError> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            HelperError::new("command_failed", format!("could not run {label}: {error}"))
+        })?;
+    let stdout_reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buffer = Vec::new();
+            let _ = pipe.read_to_end(&mut buffer);
+            buffer
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buffer = Vec::new();
+            let _ = pipe.read_to_end(&mut buffer);
+            buffer
+        })
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(HelperError::new(
+                        "command_timeout",
+                        format!("{label} timed out after {}ms", timeout.as_millis()),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(HelperError::new(
+                    "command_failed",
+                    format!("could not wait for {label}: {error}"),
+                ));
+            }
+        }
+    };
+    let stdout = stdout_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn run_android_command_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, HelperError> {
+    let program_path = android_program(program);
+    let mut direct = Command::new(&program_path);
+    direct.args(args);
+    let direct_error = match run_command_with_timeout(direct, program, timeout) {
+        Ok(out) if out.status.success() => return Ok(out),
+        Ok(out) => format!(
+            "{} exited with {}: {}",
+            program,
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(error) if error.code == "command_timeout" => return Err(error),
+        Err(error) => format!("could not run {program}: {}", error.message),
+    };
+
+    let command_line = std::iter::once(shell_quote(&program_path))
+        .chain(args.iter().map(|a| shell_quote(a)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for su in ["su", "/system/xbin/su", "/system/bin/su"] {
+        let mut command = Command::new(su);
+        command.args(["-c", &command_line]);
+        match run_command_with_timeout(command, su, timeout) {
+            Ok(out) if out.status.success() => return Ok(out),
+            Err(error) if error.code == "command_timeout" => return Err(error),
+            _ => {}
         }
     }
     Err(HelperError::new("command_failed", direct_error))
