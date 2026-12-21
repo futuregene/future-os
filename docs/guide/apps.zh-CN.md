@@ -212,6 +212,29 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
 `~/.future/apps/.state/runtime-setup.json` 记下标记，避免每次重启都重复开会话；检测到
 运行时后标记自动清除。
 
+### 内嵌默认应用
+
+四个默认应用展示了其他应用应接入的能力：
+
+- `token-usage` 设置 `"isolate": true`，重型的 30 天 SQLite 扫描跑在独立 worker
+  线程里，不会拖住其他应用；`/overview` 继续使用共享路由缓存
+  （`cacheMs`/`staleMs`），`/__health` 返回数据库路径。
+- `daily-toolkit` 与 `minesweeper` 以 ES module 加载 `app.js`，接入共享
+  `_shared/app-lifecycle.js`（`createLifecycle`：隐藏/重载时保存与恢复状态、离屏
+  暂停）和 `_shared/render-budget.js`：`minesweeper` 用渲染预算限制庆祝彩屑画布的
+  DPR/帧率并走感知可见性的渲染循环，`daily-toolkit` 根据探测到的档位在触屏设备上
+  放大计算器按键与按钮的触控目标。两者都保留 `<meta name="viewport">`、窄屏媒体
+  查询和 `prefers-reduced-motion` 适配。
+- 每个默认应用都在 `app.json` 声明安全动作——`system-monitor`（`refresh` POST
+  `/api/refresh`、`summary` GET `/api/summary`）、`token-usage`（`refresh` POST
+  `/api/refresh`、`summary` GET `/api/summary`）、`daily-toolkit`（`stats`、
+  `notes`）与 `minesweeper`（`scores`）。`refresh` 只重新采样或读取、不修改应用
+  数据；`token-usage` 的 `refresh` 绕过两层缓存并返回指定 `range`（默认
+  `today`）。
+- 内嵌版本号已提升（`system-monitor` 4、`token-usage` 5、`minesweeper` 3、
+  `daily-toolkit` 2），已有安装会在原位刷新内嵌文件，同时保留 `data/` 与用户新增
+  文件。
+
 开关只跟随设置：入口显示与否看开关，不看在盘的应用数量——开启后即使一个应用都没有，
 入口也在，列表页有自己的空态与引导。关掉开关会停止应用服务并卸载技能（目录空了就
 一起删掉），应用目录本身保留，重新打开开关就回来。启动 App 时也会按开关对一遍磁盘
@@ -251,7 +274,9 @@ future app skill [--print]              安装 future-app 技能
 
 应用可以在 `app.json` 里声明具名动作，让 Agent 或其他对话不必知道路由就能调用某个
 后端操作。一个动作就是该应用后端上的一个请求方法与 `/api/...` 路径，通过同一个回环
-服务和为该应用新签发的会话调用，不改变应用的鉴权边界和路径范围。
+服务和为该应用新签发的会话调用，不改变应用的鉴权边界和路径范围。内嵌默认应用已声明
+只读或刷新类安全动作（`refresh`、`summary`、`stats`、`notes`、`scores`），新应用可
+照此只暴露非破坏性、不依赖后台长任务的动作。
 
 ```text
 future app actions system-monitor --json
@@ -478,5 +503,11 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
   （跟随设置开关）、置顶、以及 frame 的 sandbox 属性。
 - 设置：`host/src/apps/setup.rs` 与 `defaults/mod.rs` 覆盖开启时装技能与默认应用、
   不覆盖已有目录、关闭时卸载技能但保留应用。
+- 默认应用：`host/src/apps/defaults/mod.rs` 与
+  `host/src/apps/defaults_contract.test.mjs` 覆盖内嵌版本、清单动作与后端路由的
+  对应、`daily-toolkit` 与 `minesweeper` 对生命周期与渲染预算的接入，以及用
+  SQLite 夹具在隔离 worker 中实际运行 `token-usage`（健康检查、路由缓存命中/
+  未命中、绕过缓存的 `POST /api/refresh`）。`workspace_app_query.test.mjs` 覆盖
+  `createLifecycle` 的状态恢复、隐藏与 pagehide 持久化和 `createPoller`。
 - 截图：`scripts/screenshots/scenarios.d/apps.json` 对着真实应用服务拍入口、列表
   与四个默认应用。

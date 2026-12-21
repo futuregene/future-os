@@ -580,3 +580,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+/* Coarse-pointer devices get larger touch targets from the shared render
+   budget tier, while narrow screens keep the single-column layout above. */
+html[data-render-tier="coarse"] .key { min-height: 48px; }
+html[data-render-tier="coarse"] .btn,
+html[data-render-tier="coarse"] .mode { min-height: 44px; }

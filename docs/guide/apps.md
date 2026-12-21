@@ -281,6 +281,32 @@ every launch (both directions are idempotent and write nothing when already
 right): while apps are off the skill is not in the agent's skill directory,
 so the agent never offers an app the user cannot open.
 
+### Bundled starter apps
+
+The four starter apps ship with the features other apps are expected to copy:
+
+- `token-usage` sets `"isolate": true`, so its heavy 30-day SQLite scan runs in
+  a per-app worker thread without stalling other apps; its `/overview` route
+  keeps the shared route cache (`cacheMs`/`staleMs`), and `/__health` reports
+  the database path.
+- `daily-toolkit` and `minesweeper` load `app.js` as an ES module and use the
+  shared `_shared/app-lifecycle.js` (`createLifecycle`: state save/restore across
+  hide and reload, pause while off screen) and `_shared/render-budget.js`:
+  `minesweeper` caps its confetti canvas DPR/FPS and uses the visibility-aware
+  render loop, while `daily-toolkit` raises calculator and button touch targets
+  on coarse-pointer (touch) devices from the detected budget tier. Both keep
+  their `<meta name="viewport">`, narrow-screen media queries and
+  `prefers-reduced-motion` handling.
+- Every starter declares safe actions in `app.json` — `system-monitor`
+  (`refresh` POST `/api/refresh`, `summary` GET `/api/summary`), `token-usage`
+  (`refresh` POST `/api/refresh`, `summary` GET `/api/summary`),
+  `daily-toolkit` (`stats`, `notes`) and `minesweeper` (`scores`). `refresh`
+  re-samples or re-reads without mutating app data; `token-usage`'s `refresh`
+  bypasses both caches and returns the requested `range` (default `today`).
+- Their bundled versions are bumped (`system-monitor` 4, `token-usage` 5,
+  `minesweeper` 3, `daily-toolkit` 2), so existing installs refresh the bundled
+  files in place while keeping `data/` and user-added files.
+
 ## CLI
 
 ```text
@@ -317,7 +343,10 @@ An app may declare named actions in `app.json` so the agent or another
 conversation can call a specific backend operation without knowing its route.
 An action is one method + `/api/...` path on that app's backend, invoked
 through the same loopback service and a freshly minted per-app session — the
-app's auth boundary and path scope are unchanged.
+app's auth boundary and path scope are unchanged. The bundled starters declare
+read-mostly actions (`refresh`, `summary`, `stats`, `notes`, `scores`), which
+are the safe template for new apps: keep action routes non-destructive and
+avoid actions that hang on background work.
 
 ```text
 future app actions system-monitor --json
@@ -654,5 +683,12 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   their bundled version is newer while keeping edits at the current version
   and `data/`/extra files during an update, and removing the skill while
   keeping apps on disable.
+- Starter apps: `host/src/apps/defaults/mod.rs` and
+  `host/src/apps/defaults_contract.test.mjs` cover bundled versions, manifest
+  actions against backend routes, the lifecycle/render-budget adoption of
+  `daily-toolkit` and `minesweeper`, and a live `token-usage` run in its
+  isolated worker with a SQLite fixture (health, route cache hit/miss and a
+  cache-bypassing `POST /api/refresh`). `workspace_app_query.test.mjs` covers
+  `createLifecycle` state restore, hide/pagehide persistence and `createPoller`.
 - Screenshots: `scripts/screenshots/scenarios.d/apps.json` captures the entry,
   the list and all three example apps against the real app service.
