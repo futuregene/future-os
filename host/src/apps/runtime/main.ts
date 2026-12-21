@@ -11,6 +11,7 @@
 //!   GET  /__apps/health         supervisor-only status
 //!   POST /__apps/session        supervisor-only app session token
 //!   POST /__apps/unload         supervisor-only drop of one app's code, caches and sessions
+//!   GET  /__apps/remote-bundle-cache  supervisor-only remote bundle cache stats
 //!
 //! Backends are TypeScript modules loaded with the runtime's own type stripping
 //! (Node >= 22.6, or Bun). `export const routes = { "GET /path": handler }` and
@@ -35,6 +36,17 @@ const MAX_ROUTE_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_ROUTE_CACHE_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_HTML_CACHE_ENTRIES = 32;
 const MAX_HTML_CACHE_BYTES = 8 * 1024 * 1024;
+
+function positiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (typeof raw !== "string" || !raw.trim()) return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
+}
+
+const MAX_REMOTE_BUNDLE_CACHE_ENTRIES = positiveIntEnv("FUTURE_APP_REMOTE_CACHE_ENTRIES", 16);
+const MAX_REMOTE_BUNDLE_CACHE_BYTES = positiveIntEnv("FUTURE_APP_REMOTE_CACHE_BYTES", 8 * 1024 * 1024);
+const REMOTE_BUNDLE_TOKEN_PLACEHOLDER = "__FUTURE_REMOTE_BUNDLE_TOKEN__";
 
 interface AppManifest {
   id: string;
@@ -77,6 +89,22 @@ interface AppRequest {
 interface LoadedApp {
   mtimeMs: number;
   module: Record<string, unknown>;
+}
+
+interface RemoteBundleDependency {
+  path: string;
+  /** -1 when the referenced file did not exist at build time. */
+  mtimeMs: number;
+  size: number;
+}
+
+interface RemoteBundleCacheEntry {
+  /** HTML with the bridge token replaced by REMOTE_BUNDLE_TOKEN_PLACEHOLDER. */
+  html: string;
+  bytes: number;
+  fingerprint: string;
+  manifestSignature: string;
+  dependencies: RemoteBundleDependency[];
 }
 
 type RouteHandler = (request: AppRequest) => unknown;
@@ -302,6 +330,10 @@ const ensuredDataDirs = new Set<string>();
 const routeCache = new RouteCache();
 const routeFlights = new Map<string, Promise<RenderedResponse>>();
 const appEpochs = new Map<string, number>();
+const remoteBundleCache = new Map<string, RemoteBundleCacheEntry>();
+const remoteBundleFlights = new Map<string, Promise<RemoteBundleCacheEntry>>();
+let remoteBundleCacheBytes = 0;
+const remoteBundleCacheStats = { hits: 0, misses: 0, builds: 0, evictions: 0 };
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -537,7 +569,10 @@ async function loadApp(id: string, manifest: AppManifest): Promise<Record<string
   const cached = modules.get(id);
   if (cached && cached.mtimeMs === info.mtimeMs) return cached.module;
   // A rewritten backend replaces the old module: let it release its timers.
-  if (cached) disposeModule(id, cached.module);
+  if (cached) {
+    disposeModule(id, cached.module);
+    clearRemoteBundleCacheForApp(id);
+  }
   // One import per (app, mtime), shared by the preload and by the first
   // request that arrives while it is still loading. Without this, opening a
   // app would import the backend twice and run its warm-up twice.
@@ -621,6 +656,7 @@ function unloadApp(id: string): void {
   appRoots.delete(id);
   ensuredDataDirs.delete(id);
   routeCache.deleteApp(id);
+  clearRemoteBundleCacheForApp(id);
   for (const key of Array.from(routeFlights.keys())) {
     if (key.startsWith(`${id}\0`)) routeFlights.delete(key);
   }
@@ -1318,10 +1354,23 @@ function assetFile(appDir: string, raw: string, baseDir?: string, sharedDir?: st
   return abs;
 }
 
-async function assetDataUrl(file: string): Promise<string | null> {
+async function readRemoteBundleStat(
+  file: string,
+  deps?: RemoteBundleDependency[],
+): Promise<{ mtimeMs: number; size: number } | null> {
+  const info = await stat(file).catch(() => null);
+  if (!info || !info.isFile()) {
+    if (deps) deps.push({ path: file, mtimeMs: -1, size: -1 });
+    return null;
+  }
+  if (deps) deps.push({ path: file, mtimeMs: info.mtimeMs, size: info.size });
+  return { mtimeMs: info.mtimeMs, size: info.size };
+}
+
+async function assetDataUrl(file: string, deps?: RemoteBundleDependency[]): Promise<string | null> {
+  const info = await readRemoteBundleStat(file, deps);
+  if (!info || info.size > 8 * 1024 * 1024) return null;
   try {
-    const info = await stat(file);
-    if (!info.isFile() || info.size > 8 * 1024 * 1024) return null;
     const bytes = await readFile(file);
     const type = MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
     return `data:${type};base64,${bytes.toString("base64")}`;
@@ -1330,13 +1379,109 @@ async function assetDataUrl(file: string): Promise<string | null> {
   }
 }
 
-async function inlineCss(css: string, cssDir: string, appDir: string, sharedDir?: string): Promise<string> {
+async function inlineCss(
+  css: string,
+  cssDir: string,
+  appDir: string,
+  sharedDir: string | undefined,
+  deps: RemoteBundleDependency[],
+): Promise<string> {
   return replaceAsync(css, /url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, async (_full, _quote, raw) => {
     const file = assetFile(appDir, raw, cssDir, sharedDir);
     if (!file) return `url(${raw})`;
-    const data = await assetDataUrl(file);
+    const data = await assetDataUrl(file, deps);
     return data ? `url("${data}")` : `url(${raw})`;
   });
+}
+
+function remoteBundleCacheKey(id: string, theme: string): string {
+  return `${id}\0${theme}`;
+}
+
+function uniqueRemoteBundleDependencies(dependencies: RemoteBundleDependency[]): RemoteBundleDependency[] {
+  const unique = new Map<string, RemoteBundleDependency>();
+  for (const dep of dependencies) unique.set(dep.path, dep);
+  return Array.from(unique.values());
+}
+
+function remoteBundleDependencyFingerprint(
+  manifest: AppManifest,
+  dependencies: RemoteBundleDependency[],
+): string {
+  const sorted = dependencies.slice().sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const parts = [`manifest:${JSON.stringify(manifest)}`];
+  for (const dep of sorted) parts.push(`${dep.path}\0${dep.mtimeMs}\0${dep.size}`);
+  return createHash("sha1").update(parts.join("\n")).digest("hex");
+}
+
+async function remoteBundleCacheEntryFresh(entry: RemoteBundleCacheEntry, manifest: AppManifest): Promise<boolean> {
+  if (JSON.stringify(manifest) !== entry.manifestSignature) return false;
+  const infos = await Promise.all(entry.dependencies.map((dep) => stat(dep.path).catch(() => null)));
+  const fresh: RemoteBundleDependency[] = [];
+  for (let index = 0; index < entry.dependencies.length; index += 1) {
+    const dep = entry.dependencies[index];
+    const info = infos[index];
+    if (!info || !info.isFile()) {
+      if (dep.mtimeMs !== -1 || dep.size !== -1) return false;
+      fresh.push({ path: dep.path, mtimeMs: -1, size: -1 });
+    } else {
+      if (dep.mtimeMs === -1 || dep.size === -1) return false;
+      if (info.mtimeMs !== dep.mtimeMs || info.size !== dep.size) return false;
+      fresh.push({ path: dep.path, mtimeMs: info.mtimeMs, size: info.size });
+    }
+  }
+  return remoteBundleDependencyFingerprint(manifest, fresh) === entry.fingerprint;
+}
+
+function removeRemoteBundleCacheEntry(key: string): void {
+  const entry = remoteBundleCache.get(key);
+  if (!entry) return;
+  remoteBundleCache.delete(key);
+  remoteBundleCacheBytes = Math.max(0, remoteBundleCacheBytes - entry.bytes);
+}
+
+function clearRemoteBundleCacheForApp(id: string): void {
+  const prefix = `${id}\0`;
+  for (const key of Array.from(remoteBundleCache.keys())) {
+    if (key.startsWith(prefix)) removeRemoteBundleCacheEntry(key);
+  }
+  for (const key of Array.from(remoteBundleFlights.keys())) {
+    if (key.startsWith(prefix)) remoteBundleFlights.delete(key);
+  }
+}
+
+function storeRemoteBundleCacheEntry(key: string, entry: RemoteBundleCacheEntry): void {
+  removeRemoteBundleCacheEntry(key);
+  if (entry.bytes > MAX_REMOTE_BUNDLE_CACHE_BYTES) return;
+  remoteBundleCache.set(key, entry);
+  remoteBundleCacheBytes += entry.bytes;
+  while (
+    remoteBundleCache.size > MAX_REMOTE_BUNDLE_CACHE_ENTRIES ||
+    remoteBundleCacheBytes > MAX_REMOTE_BUNDLE_CACHE_BYTES
+  ) {
+    const oldest = remoteBundleCache.keys().next().value as string | undefined;
+    if (!oldest) break;
+    removeRemoteBundleCacheEntry(oldest);
+    remoteBundleCacheStats.evictions += 1;
+  }
+}
+
+function injectRemoteBundleToken(template: string, token: string): string {
+  const escaped = JSON.stringify(token).slice(1, -1).replace(/</g, "\\u003c");
+  return template.replace(REMOTE_BUNDLE_TOKEN_PLACEHOLDER, () => escaped);
+}
+
+function remoteBundleCacheSnapshot(): Record<string, number> {
+  return {
+    entries: remoteBundleCache.size,
+    bytes: remoteBundleCacheBytes,
+    maxEntries: MAX_REMOTE_BUNDLE_CACHE_ENTRIES,
+    maxBytes: MAX_REMOTE_BUNDLE_CACHE_BYTES,
+    hits: remoteBundleCacheStats.hits,
+    misses: remoteBundleCacheStats.misses,
+    builds: remoteBundleCacheStats.builds,
+    evictions: remoteBundleCacheStats.evictions,
+  };
 }
 
 function remoteBridgeScript(appId: string, token: string, theme: string): string {
@@ -1876,11 +2021,21 @@ function remoteBridgeScript(appId: string, token: string, theme: string): string
 })();`;
 }
 
-async function buildRemoteBundle(id: string, manifest: AppManifest, token: string, theme: string): Promise<string> {
+async function buildRemoteBundle(
+  id: string,
+  manifest: AppManifest,
+  theme: string,
+): Promise<{ html: string; dependencies: RemoteBundleDependency[] }> {
   const appDir = resolve(join(HOME, id));
   const sharedDir = resolve(join(HOME, "shared"));
+  const rawDeps: RemoteBundleDependency[] = [];
+  await readRemoteBundleStat(resolve(join(HOME, id, "app.json")), rawDeps);
+  if (manifest.backend) {
+    await readRemoteBundleStat(resolve(join(HOME, id), manifest.backend), rawDeps);
+  }
   const entryFile = assetFile(appDir, manifest.entry ?? "index.html", undefined, sharedDir);
   if (!entryFile) throw new Error("app entry not found");
+  await readRemoteBundleStat(entryFile, rawDeps);
   let html = await readFile(entryFile, "utf8");
   html = await replaceAsync(html, /<link\b[^>]*>/gi, async (tag) => {
     const hrefMatch = /\bhref\s*=\s*["']([^"']+)["']/i.exec(tag);
@@ -1888,14 +2043,16 @@ async function buildRemoteBundle(id: string, manifest: AppManifest, token: strin
     if (!hrefMatch || (relMatch && !/stylesheet/i.test(relMatch[1]))) return tag;
     const file = assetFile(appDir, hrefMatch[1], dirname(entryFile), sharedDir);
     if (!file) return tag;
+    await readRemoteBundleStat(file, rawDeps);
     const css = await readFile(file, "utf8").catch(() => null);
     if (css === null) return tag;
-    return "<style>\n" + await inlineCss(css, dirname(file), appDir, sharedDir) + "\n</style>";
+    return "<style>\n" + await inlineCss(css, dirname(file), appDir, sharedDir, rawDeps) + "\n</style>";
   });
   html = await replaceAsync(html, /<script\b([^>]*)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, async (_tag, before, src, after) => {
     const attrs = (before + " " + after).replace(/\s+/g, " ").trim();
     const file = assetFile(appDir, src, dirname(entryFile), sharedDir);
     if (!file) return _tag;
+    await readRemoteBundleStat(file, rawDeps);
     const js = await readFile(file, "utf8").catch(() => null);
     if (js === null) return _tag;
     const safe = js.replace(/<\/script/gi, "<\\/script");
@@ -1904,14 +2061,48 @@ async function buildRemoteBundle(id: string, manifest: AppManifest, token: strin
   html = await replaceAsync(html, /(<img\b[^>]*?\bsrc\s*=\s*["'])([^"']+)(["'])/gi, async (full, before, src, quote) => {
     const file = assetFile(appDir, src, dirname(entryFile), sharedDir);
     if (!file) return full;
-    const data = await assetDataUrl(file);
+    const data = await assetDataUrl(file, rawDeps);
     return data ? before + data + quote : full;
   });
-  const script = remoteBridgeScript(id, token, theme).replace(/<\/script/gi, "<\\/script");
+  const script = remoteBridgeScript(id, REMOTE_BUNDLE_TOKEN_PLACEHOLDER, theme).replace(/<\/script/gi, "<\\/script");
   const tag = "<script>" + script + "</script>";
   if (/<\/head\s*>/i.test(html)) html = html.replace(/<\/head\s*>/i, tag + "</head>");
   else html = tag + html;
-  return html;
+  return { html, dependencies: uniqueRemoteBundleDependencies(rawDeps) };
+}
+
+async function remoteBundleFor(id: string, manifest: AppManifest, token: string, theme: string): Promise<string> {
+  const key = remoteBundleCacheKey(id, theme);
+  const cached = remoteBundleCache.get(key);
+  if (cached && await remoteBundleCacheEntryFresh(cached, manifest)) {
+    remoteBundleCacheStats.hits += 1;
+    remoteBundleCache.delete(key);
+    remoteBundleCache.set(key, cached);
+    return injectRemoteBundleToken(cached.html, token);
+  }
+  const inFlight = remoteBundleFlights.get(key);
+  if (inFlight) return injectRemoteBundleToken((await inFlight).html, token);
+  remoteBundleCacheStats.misses += 1;
+  let flight!: Promise<RemoteBundleCacheEntry>;
+  flight = (async () => {
+    const built = await buildRemoteBundle(id, manifest, theme);
+    remoteBundleCacheStats.builds += 1;
+    const entry: RemoteBundleCacheEntry = {
+      html: built.html,
+      bytes: Buffer.byteLength(built.html, "utf8"),
+      fingerprint: remoteBundleDependencyFingerprint(manifest, built.dependencies),
+      manifestSignature: JSON.stringify(manifest),
+      dependencies: built.dependencies,
+    };
+    if (remoteBundleFlights.get(key) === flight) storeRemoteBundleCacheEntry(key, entry);
+    return entry;
+  })();
+  remoteBundleFlights.set(key, flight);
+  try {
+    return injectRemoteBundleToken((await flight).html, token);
+  } finally {
+    if (remoteBundleFlights.get(key) === flight) remoteBundleFlights.delete(key);
+  }
 }
 
 async function serveRemoteBundle(
@@ -1926,7 +2117,7 @@ async function serveRemoteBundle(
   const theme = themeParam === "light" || themeParam === "dark" ? themeParam : "";
   try {
     preloadApp(id, manifest);
-    const html = await buildRemoteBundle(id, manifest, token, theme);
+    const html = await remoteBundleFor(id, manifest, token, theme);
     json(res, 200, { html, title: manifest.title });
   } catch (error) {
     json(res, 500, { error: (error as Error).message });
@@ -2257,6 +2448,10 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
     } catch (error) {
       json(res, 400, { error: (error as Error).message });
     }
+    return true;
+  }
+  if (pathname === "/__apps/remote-bundle-cache" && req.method === "GET") {
+    json(res, 200, remoteBundleCacheSnapshot());
     return true;
   }
   if (pathname === "/__apps/unload" && req.method === "POST") {
