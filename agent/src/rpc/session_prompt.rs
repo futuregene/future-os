@@ -2579,25 +2579,35 @@ impl PromptIdentity {
         // keeps the skills cache correct regardless of which session refreshes it.
         let skills = crate::skills::discover_skills_cached(&crate::skills::global_skill_dirs());
 
-        // Project instructions (AGENTS.md / CLAUDE.md / GEMINI.md) are still
-        // discovered so the UI can report which file exists, but their contents
-        // are not injected into the prompt.
         let context = crate::prompt::load_project_context(cwd, !no_context_files);
         let context_files = context.file_names();
+
+        // Load workspace memory (FUTURE.md) — a separate layer from project
+        // context, read fresh each run (cwd only; workspace-scoped). The index
+        // is linted and capped at load so bloat, malformed lines, and dead
+        // links surface to the model as a repairable warning.
+        let memory_path = std::path::Path::new(cwd).join("FUTURE.md");
+        let memory_content = crate::prompt::lint_memory_index(
+            &std::fs::read_to_string(&memory_path).unwrap_or_default(),
+            std::path::Path::new(cwd),
+        );
 
         let prompt = crate::prompt::build_prompt(&crate::prompt::PromptOptions {
             working_directory: cwd.replace('\\', "/"),
             date: today,
             tools,
             skills,
+            agent_content: context.content,
+            memory_content,
             session_id: self.session_id.clone(),
             model: model.to_owned(),
             thinking_level: thinking_level.to_owned(),
             // The session's persistent append segment. `build_prompt` places it
-            // late so it can override earlier rules, and it is re-read from the
-            // session here on every run — which is exactly what the old
-            // in-memory-only append (into `agent_loop.system_prompt`, overwritten
-            // at each run boundary) failed to survive.
+            // after the project context and workspace memory so it can override
+            // earlier rules, and it is re-read from the session here on every
+            // run — which is exactly what the old in-memory-only append (into
+            // `agent_loop.system_prompt`, overwritten at each run boundary)
+            // failed to survive.
             append_prompt: self.append_prompt.clone(),
             custom_prompt: self.custom_prompt.clone(),
             // A session with a parent already sits in a lineage, and the agent
