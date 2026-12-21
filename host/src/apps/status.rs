@@ -512,7 +512,11 @@ mod tests {
         assert!(!demo.worker_running);
         assert_eq!(demo.data.bytes, 150);
         assert_eq!(demo.data.files, 2);
-        assert!(demo.data.path.ends_with("demo/data"), "{}", demo.data.path);
+        assert!(
+            Path::new(&demo.data.path).ends_with(Path::new("demo").join("data")),
+            "{}",
+            demo.data.path
+        );
 
         let heavy = &status.apps[2];
         assert_eq!(heavy.id, "heavy");

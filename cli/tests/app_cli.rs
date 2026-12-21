@@ -1124,12 +1124,10 @@ fn status_reports_live_host_state_json_and_human() {
         "{stdout}"
     );
     assert!(demo["data"]["files"].as_u64().unwrap_or(0) >= 1, "{stdout}");
+    let demo_data_path = demo["data"]["path"].as_str().unwrap_or("");
     assert!(
-        demo["data"]["path"]
-            .as_str()
-            .unwrap_or("")
-            .ends_with("demo/data"),
-        "{stdout}"
+        Path::new(demo_data_path).ends_with(Path::new("demo").join("data")),
+        "path {demo_data_path}: {stdout}"
     );
     let heavy = apps
         .iter()
