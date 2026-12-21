@@ -142,6 +142,7 @@ pub fn initialize_app_store() -> Result<(), crate::Error> {
     #[cfg(any(test, feature = "test-support"))]
     timing.mark("open_store");
     migrations::initialize(&conn)?;
+    app_settings::migrate_community_edition(&conn)?;
     drop(conn);
     #[cfg(any(test, feature = "test-support"))]
     {

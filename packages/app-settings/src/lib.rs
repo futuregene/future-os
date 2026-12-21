@@ -77,9 +77,10 @@ pub struct AppSettings {
     pub auto_title_first_turn: bool,
     /// UI language mirrored for title generation when the webview is suspended.
     pub title_language: String,
-    /// Effective UI mode. The stored value is tri-state: absent/null means
-    /// unknown (displayed as community), true is explicit community, and false
-    /// is commercial. Use `read_community_edition` for startup authorization.
+    /// Whether the community-edition UI is active. Commercial by default: a
+    /// fresh store and legacy rows written before the commercial-by-default
+    /// edition model read as false; true only when explicitly chosen in the
+    /// current model (for example a test build's switch).
     pub community_edition: bool,
     /// Recommend at most one uninstalled skill when the user sends a message
     /// (PRD v1.6 §3). **Off by default**, per the integration plan's rule 1; the
@@ -155,8 +156,13 @@ pub const KEY_BELL_ON_COMPLETE: &str = "bell_on_complete";
 // This preference now generates titles only; it never requests compaction.
 pub const KEY_AUTO_TITLE_FIRST_TURN: &str = "auto_compact_first_turn";
 pub const KEY_TITLE_LANGUAGE: &str = "title_language";
-/// Absent/JSON null = unknown, true = explicit community, false = commercial.
+/// Stored edition flag; only honored together with
+/// `community_edition_explicit`.
 pub const KEY_COMMUNITY_EDITION: &str = "community_edition";
+/// Marks that `community_edition` was chosen in the commercial-by-default
+/// edition model. Legacy rows from older releases lack it and read as
+/// commercial.
+pub const KEY_COMMUNITY_EDITION_EXPLICIT: &str = "community_edition_explicit";
 pub const KEY_SKILL_RECOMMEND: &str = "skill_recommend";
 pub const KEY_CHOICE_CARDS: &str = "choice_cards";
 /// Reserved, read-only: the agent has no auto-resume implementation behind it
@@ -532,16 +538,34 @@ pub fn read_value(conn: &Connection, key: &str) -> Result<Option<String>, Error>
     .map_err(Error::from)
 }
 
-/// Preserve the distinction between an undecided installation and an explicit
-/// choice. Missing, empty, JSON null, and invalid rows remain undecided.
-pub fn read_community_edition(conn: &Connection) -> Result<Option<bool>, Error> {
-    Ok(
-        read_value(conn, KEY_COMMUNITY_EDITION)?.and_then(|value| match value.trim() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        }),
-    )
+fn community_edition_is_explicit(conn: &Connection) -> Result<bool, Error> {
+    Ok(read_value(conn, KEY_COMMUNITY_EDITION_EXPLICIT)?.as_deref() == Some("true"))
+}
+
+/// The effective community-edition choice: commercial (`false`) unless the
+/// current edition model explicitly recorded community. Legacy `true` rows from
+/// older releases (no explicit-choice marker) read as commercial.
+pub fn read_community_edition(conn: &Connection) -> Result<bool, Error> {
+    if !community_edition_is_explicit(conn)? {
+        return Ok(false);
+    }
+    Ok(read_value(conn, KEY_COMMUNITY_EDITION)?
+        .map(|value| value.trim() == "true")
+        .unwrap_or(false))
+}
+
+/// One-time convergence to the commercial-by-default edition model. A store
+/// without the explicit-choice marker still holds a legacy value (community by
+/// default in older releases), so it is reset to commercial and marked. Once
+/// marked, later explicit choices (for example a test build's switch) survive.
+/// Returns whether the store was converged.
+pub fn migrate_community_edition(conn: &Connection, now: i64) -> Result<bool, Error> {
+    if community_edition_is_explicit(conn)? {
+        return Ok(false);
+    }
+    write_value(conn, KEY_COMMUNITY_EDITION, "false", now)?;
+    write_value(conn, KEY_COMMUNITY_EDITION_EXPLICIT, "true", now)?;
+    Ok(true)
 }
 
 /// Upsert one settings row. `now` is a Unix-millis timestamp supplied by the
@@ -591,7 +615,7 @@ pub fn defaults() -> AppSettings {
         bell_on_complete: true,
         auto_title_first_turn: true,
         title_language: "en".to_string(),
-        community_edition: true,
+        community_edition: false,
         skill_recommend: false,
         choice_cards: true,
         auto_resume_interrupted: true,
@@ -673,7 +697,7 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
     let title_language = read_value(conn, KEY_TITLE_LANGUAGE)?
         .filter(|value| matches!(value.as_str(), "en" | "zh"))
         .unwrap_or_else(|| "en".to_string());
-    let community_edition = read_community_edition(conn)?.unwrap_or(true);
+    let community_edition = read_community_edition(conn)?;
     let skill_recommend = read_value(conn, KEY_SKILL_RECOMMEND)?
         .map(|value| value == "true")
         .unwrap_or(false); // Off by default (PRD v1.6 §3, integration plan rule 1); the Settings toggle opts in.
@@ -822,6 +846,7 @@ pub fn apply(
             bool_str(community_edition),
             now,
         )?;
+        write_value(conn, KEY_COMMUNITY_EDITION_EXPLICIT, "true", now)?;
     }
     if let Some(skill_recommend) = input.skill_recommend {
         write_value(conn, KEY_SKILL_RECOMMEND, bool_str(skill_recommend), now)?;
@@ -891,27 +916,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn edition_preserves_unknown_separately_from_manual_choices() {
+    fn legacy_edition_rows_read_as_commercial_until_explicitly_chosen() {
         let conn = conn();
-        assert_eq!(read_community_edition(&conn).unwrap(), None);
-        assert!(read(&conn).unwrap().community_edition);
-        assert!(defaults().community_edition);
-        for (value, expected) in [
-            ("null", None),
-            ("", None),
-            ("invalid", None),
-            ("true", Some(true)),
-            ("false", Some(false)),
-        ] {
+        assert!(!read_community_edition(&conn).unwrap());
+        assert!(!read(&conn).unwrap().community_edition);
+        assert!(!defaults().community_edition);
+        for value in ["null", "", "invalid", "true", "false"] {
             write_value(&conn, KEY_COMMUNITY_EDITION, value, 1).unwrap();
             let settings = apply(&conn, &UpdateAppSettingsInput::default(), 2).unwrap();
-            assert_eq!(read_community_edition(&conn).unwrap(), expected);
-            assert_eq!(settings.community_edition, expected.unwrap_or(true));
-            assert_eq!(
-                read_value(&conn, KEY_COMMUNITY_EDITION).unwrap().as_deref(),
-                Some(value)
-            );
+            assert!(!read_community_edition(&conn).unwrap(), "{value:?}");
+            assert!(!settings.community_edition, "{value:?}");
         }
+        // An explicit choice in the current model is honored.
+        let chosen = apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                community_edition: Some(true),
+                ..Default::default()
+            },
+            3,
+        )
+        .unwrap();
+        assert!(chosen.community_edition);
+        assert!(read_community_edition(&conn).unwrap());
+        let back = apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                community_edition: Some(false),
+                ..Default::default()
+            },
+            4,
+        )
+        .unwrap();
+        assert!(!back.community_edition);
+        assert!(!read_community_edition(&conn).unwrap());
+    }
+
+    #[test]
+    fn migration_resets_legacy_community_choice_once() {
+        let conn = conn();
+        write_value(&conn, KEY_COMMUNITY_EDITION, "true", 1).unwrap();
+        assert!(!read_community_edition(&conn).unwrap());
+        assert!(migrate_community_edition(&conn, 2).unwrap());
+        assert_eq!(
+            read_value(&conn, KEY_COMMUNITY_EDITION).unwrap().as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            read_value(&conn, KEY_COMMUNITY_EDITION_EXPLICIT)
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+        // Idempotent, and an explicit community choice after migration survives.
+        assert!(!migrate_community_edition(&conn, 3).unwrap());
+        apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                community_edition: Some(true),
+                ..Default::default()
+            },
+            4,
+        )
+        .unwrap();
+        assert!(!migrate_community_edition(&conn, 5).unwrap());
+        assert!(read_community_edition(&conn).unwrap());
     }
 
     fn conn() -> Connection {
@@ -1357,7 +1426,7 @@ mod tests {
         assert!(!settings.auto_upgrade_skills);
         assert!(settings.auto_connect_remote);
         assert!(!settings.bell_on_complete);
-        assert!(settings.community_edition);
+        assert!(!settings.community_edition);
         assert_eq!(settings.title_language, "en");
     }
 

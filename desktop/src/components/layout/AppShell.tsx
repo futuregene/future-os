@@ -414,9 +414,9 @@ function ReadyAppShell({
     if (!appSettings.appsEnabled && section === "apps")
       setSection("chat");
   }, [appSettings.appsEnabled, section]);
-  // Startup defaults must never briefly expose commercial entries before the
-  // persisted community preference has arrived.
-  const communityEdition = !appSettingsReady || appSettings.communityEdition;
+  // Commercial is the default edition; only an explicit community choice
+  // (test builds) turns the community presentation on.
+  const communityEdition = appSettingsReady && appSettings.communityEdition;
   // Whether the account holds a live token-plan subscription: `null` while it
   // is unknown (signed out, platform unreachable), and unknown must not lock
   // anything. The composer greys out catalogue models the platform reserves for
