@@ -715,9 +715,14 @@ fn correctness_checks() -> Vec<Value> {
         let changed = app.handle_request(&req);
         let text = changed["text"].as_str().unwrap_or("");
         let diff_body = text
-            .split("Changes since the previous accessibility tree (+ added, - removed):\n")
+            .split("Changes since the previous accessibility tree")
             .nth(1)
+            .and_then(|rest| rest.split_once(":\n").map(|(_, body)| body))
             .unwrap_or("");
+        let diff_body = diff_body
+            .split("\ntreeRevision:")
+            .next()
+            .unwrap_or(diff_body);
         let lines: Vec<&str> = diff_body.lines().filter(|l| !l.is_empty()).collect();
         let removed_ok = lines
             .iter()
