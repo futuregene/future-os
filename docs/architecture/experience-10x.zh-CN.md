@@ -1,6 +1,6 @@
 # FutureOS 10× 计划：从打开会话到拿到结果
 
-[English](experience-10x.md) · 2026-12-21 · 规划稿，参考版本 `2ca4fa21d`。只定义后续工作，不包含实现或新跑分。
+[English](experience-10x.md) · [具体技术方案与实施拆分](tenx-design.zh-CN.md) · 2026-12-21 · 规划稿，参考版本 `2ca4fa21d`。只定义后续工作，不包含实现或新跑分。
 
 ## 先做哪一件事
 
