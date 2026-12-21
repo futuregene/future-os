@@ -2763,7 +2763,9 @@ impl<B: Backend> App<B> {
         }
         let width = frame.image_width as u32;
         let height = frame.image_height as u32;
-        let image_id = self.images.insert(Arc::clone(&jpeg), width, height, frame_id);
+        let image_id = self
+            .images
+            .insert(Arc::clone(&jpeg), width, height, frame_id);
         let saved_path = if persist {
             save_screenshot_file(&jpeg)
         } else {
@@ -5594,7 +5596,8 @@ mod tests {
         let now = Instant::now();
         let mut store = ImageStore::default();
         for index in 0..4 {
-            let old = store.insert_with_limits(vec![index as u8; 10].into(), 10, 10, index, now, 3, 100);
+            let old =
+                store.insert_with_limits(vec![index as u8; 10].into(), 10, 10, index, now, 3, 100);
             if index > 0 {
                 assert!(store.lookup(&old).is_some(), "recent handle {old} is live");
             }
@@ -5616,7 +5619,8 @@ mod tests {
         );
         assert_eq!(byte_store.total_bytes, 45);
 
-        let expired_id = byte_store.insert_with_limits(vec![0u8; 10].into(), 10, 10, 3, now, 8, 100);
+        let expired_id =
+            byte_store.insert_with_limits(vec![0u8; 10].into(), 10, 10, 3, now, 8, 100);
         assert!(byte_store.lookup(&expired_id).is_some());
         byte_store.prune_with(now + IMAGE_HANDLE_TTL + Duration::from_millis(1));
         assert!(byte_store.entries.is_empty(), "TTL expiry clears handles");
