@@ -28,6 +28,28 @@ export interface RemoteAppBundle {
   html: string;
 }
 
+export interface RemoteAppResource {
+  /** App-relative logical path (`_shared/...` for shared files). */
+  path: string;
+  /** SHA-256 hex of the resource bytes. */
+  hash: string;
+  size: number;
+  mime: string;
+  url: string;
+}
+
+export interface RemoteAppManifest {
+  appId: string;
+  title: string;
+  theme: string;
+  revision: string;
+  entry: string;
+  resources: RemoteAppResource[];
+  /** Content hashes not covered by the client's `have` set. */
+  missing: string[];
+  unchanged: number;
+}
+
 export interface RemoteAppHttpRequest {
   method: string;
   path: string;

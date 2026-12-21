@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import type { RemoteClient } from "../client";
@@ -160,6 +161,91 @@ test("task commands address the desktop, with the phone never keeping a copy", a
     expect(h.requestRetry).toHaveBeenCalledWith({ type: "list_task_runs", taskId: "tsk_1", limit: 20 }, "settings");
     await h.api.listTaskRuns("tsk_1", 5);
     expect(h.requestRetry).toHaveBeenCalledWith({ type: "list_task_runs", taskId: "tsk_1", limit: 5 }, "settings");
+  } finally { act(() => h.tree.unmount()); }
+});
+
+/**
+ * Remote apps: the incremental manifest/asset protocol runs first, injects the
+ * renewed token through the bridge command, and falls back to the full
+ * `open_app` bundle when a host does not support the new commands.
+ */
+test("both remote app resource commands run and an older host falls back", async () => {
+  const h = mount();
+  try {
+    const html = "<html><head></head><body>hello</body></html>";
+    const bytes = new TextEncoder().encode(html);
+    const hash = createHash("sha256").update(Buffer.from(bytes)).digest("hex");
+    h.requestRetry.mockImplementation(async (command: { type: string }) => {
+      if (command.type === "app_manifest") {
+        return {
+          data: {
+            appId: "demo",
+            title: "Demo",
+            theme: "dark",
+            revision: hash,
+            entry: "index.html",
+            resources: [{ path: "index.html", hash, size: bytes.length, mime: "text/html", url: "" }],
+            missing: [hash],
+            unchanged: 0,
+          },
+        };
+      }
+      if (command.type === "app_resource") {
+        return { data: { appId: "demo", hash, size: bytes.length, body: Buffer.from(bytes).toString("base64url") } };
+      }
+      if (command.type === "renew_app_token") return { data: { token: "tok-1" } };
+      if (command.type === "app_bridge") {
+        return { data: { appId: "demo", script: "window.__bridge={token:\"tok-1\"};" } };
+      }
+      if (command.type === "open_app") {
+        return { data: { appId: "demo", title: "Demo", token: "legacy", html: "<html>legacy</html>" } };
+      }
+      return { data: {} };
+    });
+
+    const bundle = await h.api.openApp("demo", "dark");
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      { type: "app_manifest", appId: "demo", appTheme: "dark", appRequest: { have: [] } },
+      "settings",
+    );
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      { type: "app_resource", appId: "demo", appRequest: { hash } },
+      "settings",
+    );
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      { type: "app_bridge", appId: "demo", appToken: "tok-1", appTheme: "dark" },
+      "settings",
+    );
+    expect(bundle.token).toBe("tok-1");
+    expect(bundle.html).toContain("hello");
+    expect(bundle.html).toContain("window.__bridge");
+
+    // Second open sends the cached hash and downloads nothing.
+    h.requestRetry.mockClear();
+    await h.api.openApp("demo", "dark");
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      { type: "app_manifest", appId: "demo", appTheme: "dark", appRequest: { have: [hash] } },
+      "settings",
+    );
+    expect(h.requestRetry).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "app_resource" }),
+      "settings",
+    );
+
+    // An older desktop with no `app_manifest` command falls back to `open_app`.
+    h.requestRetry.mockImplementation(async (command: { type: string }) => {
+      if (command.type === "app_manifest") throw new Error("unsupported command");
+      if (command.type === "open_app") {
+        return { data: { appId: "legacy-demo", title: "Legacy", token: "old", html: "<html>legacy</html>" } };
+      }
+      return { data: {} };
+    });
+    const legacy = await h.api.openApp("legacy-demo", "light");
+    expect(legacy.html).toBe("<html>legacy</html>");
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      { type: "open_app", appId: "legacy-demo", appTheme: "light" },
+      "settings",
+    );
   } finally { act(() => h.tree.unmount()); }
 });
 

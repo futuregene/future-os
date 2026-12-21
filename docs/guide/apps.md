@@ -566,9 +566,22 @@ Apps can be used from a remote client of a paired desktop (capability
     `{ entries, bytes, maxEntries, maxBytes, hits, misses, builds, evictions }`.
     Changing one resource changes only its `hash` and revision, so a client
     reuses unchanged cached resources and downloads only the changed hash.
-  - Host helpers `apps::remote_manifest(id, theme, have)` and
-    `apps::remote_resource(id, hash)` wrap these two routes and validate ids
-    and hashes.
+  - `GET /a/<id>/__future_remote_bridge?token=…&theme=…` serves the remote
+    bridge script the full bundle injects (with the token, theme, fetch/XHR
+    override and element-annotation picker) as `Cache-Control: no-store`, so
+    an incremental client can assemble the page itself without fetching the
+    full bundle.
+  - Host helpers `apps::remote_manifest(id, theme, have)`,
+    `apps::remote_resource(id, hash)` and `apps::remote_bridge(id, token, theme)`
+    wrap these routes and validate ids and hashes.
+- Incremental client commands (backed by the routes above):
+  - `app_manifest` (`{ appId, appTheme, appRequest: { have } }`) returns the
+    validated manifest including `missing` and `unchanged`.
+  - `app_resource` (`{ appId, appRequest: { hash } }`) returns
+    `{ appId, hash, size, body }` with `body` base64url; a single resource is
+    capped at 512 KiB.
+  - `app_bridge` (`{ appId, appToken, appTheme }`) returns
+    `{ appId, script }` for the page bridge.
 - `renew_app_token` mints a fresh app session token without rebuilding the
   HTML bundle; a client that receives a 401 swaps the token in place (older
   hosts fall back to `open_app`).
@@ -607,7 +620,16 @@ desktop with the create-app prompt; a non-empty desktop's app list starts with
 a dashed **Create app** card that does the same. Tapping an app opens
 the bundle in a WebView whose bridge messages go through `app_http`, with the
 token renewed on `future-app:unauthorized` and the theme kept in step with the
-phone. Swipe/back first leaves the open app for that desktop's app list, and
+phone. Opening a remote app first tries the incremental manifest/asset
+commands: the phone keeps a content-addressed per-desktop/app cache in
+AsyncStorage (`futureos.remote.app-resource.v1:<desktop>:<appId>:meta` and
+`:blob:<hash>`), sends its cached hashes as `have`, downloads only missing
+hashes, verifies each SHA-256 before use, and assembles the same self-contained
+HTML with the freshly renewed token and theme through `app_bridge`. Any
+failure in the incremental path falls back to the full `open_app` bundle, so
+older hosts still open apps; a failed manifest clears that app's cache, stale
+blobs are pruned on each successful open, and `list_apps` drops caches for apps
+no longer in the desktop's catalogue. Swipe/back first leaves the open app for that desktop's app list, and
 only the next back leaves the Apps screen. With `apps_manage_v1`, each app card
 has a pin/unpin button and a drag handle that reorders it within its pinned or
 unpinned group (`set_app_pinned` / `move_app`).

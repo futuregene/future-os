@@ -1498,6 +1498,12 @@ mod tests {
         assert_eq!(changed_asset.body, b"console.log(\"delta-v2-longer\");");
 
         // Path traversal and unknown/uppercase hashes are rejected.
+        let bridge = host.get("/a/deltaapp/__future_remote_bridge?token=abc&theme=dark");
+        assert_eq!(bridge.status, 200);
+        let bridge_body = String::from_utf8_lossy(&bridge.body);
+        assert!(bridge_body.contains("\"token\":\"abc\""), "{bridge_body}");
+        assert!(bridge_body.contains("\"theme\":\"dark\""), "{bridge_body}");
+        assert_eq!(host.get("/a/deltaapp/__future_remote_bridge").status, 200);
         for bad in [
             "/a/deltaapp/__future_remote_asset/../app.json",
             "/a/deltaapp/__future_remote_asset/%2e%2e%2fapp.json",

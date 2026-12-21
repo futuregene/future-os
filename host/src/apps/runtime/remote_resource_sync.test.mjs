@@ -244,6 +244,20 @@ async function testManifestAssetsAndCacheHit() {
     assert.equal(assetNotModified.status, 304);
     assert.equal((await assetNotModified.arrayBuffer()).byteLength, 0);
 
+    // The bridge script exposes only the page bridge for a token/theme, so an
+    // incremental client can assemble the page locally without the full bundle.
+    const bridgeResponse = await fetch(
+      `${host.url}/a/sync-demo/__future_remote_bridge?token=bridge-tok&theme=dark`,
+    );
+    assert.equal(bridgeResponse.status, 200);
+    assert.ok(bridgeResponse.headers.get("content-type").includes("javascript"));
+    assert.equal(bridgeResponse.headers.get("cache-control"), "no-store");
+    const bridgeScript = await bridgeResponse.text();
+    assert.ok(bridgeScript.includes('"appId":"sync-demo"'));
+    assert.ok(bridgeScript.includes('"token":"bridge-tok"'));
+    assert.ok(bridgeScript.includes('"theme":"dark"'));
+    assert.ok(bridgeScript.includes("__futureRemoteApp"));
+
     // Existing full HTML bundle remains compatible and keeps its own cache.
     const bundleResponse = await fetch(`${host.url}/a/sync-demo/__future_remote?token=legacy-token`);
     const bundle = await bundleResponse.json();
