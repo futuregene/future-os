@@ -80,6 +80,36 @@ impl ActionCall {
     pub fn ok(&self) -> bool {
         (200..300).contains(&self.status)
     }
+
+    pub fn result(&self) -> ActionCallResult {
+        ActionCallResult {
+            app: self.app.clone(),
+            action: self.action.clone(),
+            status: self.status,
+            ok: self.ok(),
+            body: self.text(),
+        }
+    }
+}
+
+/// Serializable action outcome for the desktop palette and other UI callers.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionCallResult {
+    pub app: String,
+    pub action: AppAction,
+    pub status: u16,
+    pub ok: bool,
+    pub body: String,
+}
+
+/// Invoke one declared action and return its JSON-friendly result.
+pub fn call_result(
+    id: &str,
+    action_id: &str,
+    body: Option<&str>,
+) -> Result<ActionCallResult, String> {
+    call(id, action_id, body).map(|outcome| outcome.result())
 }
 
 /// Invoke one declared action through the app's local route.

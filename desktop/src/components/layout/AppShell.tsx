@@ -1,6 +1,7 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ChoiceAnswer, ChoiceCardQuestion } from "../../features/agent/composer/choiceAnswer";
 import type { ApprovalChipTier } from "../../features/agent/composer/ComposerControls";
+import type { AppActionCallResult } from "../../features/apps/appsClient";
 import type { PaletteCommand, PaletteTarget } from "../../features/palette/paletteItems";
 import type { DeviceFilter, MergedConversation, RemoteWorkspaceTarget } from "../../features/remote-peer/mergeConversations";
 import type { RemoteComposerHandle } from "../../features/remote-peer/RemoteComposer";
@@ -21,7 +22,8 @@ import { saveComposerDraft } from "../../features/agent/composerDraft";
 import { NewConversation } from "../../features/agent/NewConversation";
 import { sessionMentionOptions } from "../../features/agent/sessionMention";
 import { useSkillRecommendation } from "../../features/agent/useSkillRecommendation";
-import { appThreadContext, ensureAppWorkspace, warmApps } from "../../features/apps/appsClient";
+import { AppActionResultDialog } from "../../features/apps/AppActionResultDialog";
+import { appThreadContext, callAppAction, ensureAppWorkspace, warmApps } from "../../features/apps/appsClient";
 import { useApps } from "../../features/apps/useApps";
 import { useAppsSetup } from "../../features/apps/useAppsSetup";
 import { useRemoteApps } from "../../features/apps/useRemoteApps";
@@ -368,6 +370,8 @@ function ReadyAppShell({
    * across the shell's streaming re-renders.
    */
   const [appOpenRequest, setAppOpenRequest] = useState<{ desktopId: string; id: string; nonce: number } | null>(null);
+  /** Result of an app action run from the palette, shown in a dialog. */
+  const [appActionResult, setAppActionResult] = useState<AppActionCallResult | null>(null);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
 
@@ -1179,6 +1183,13 @@ function ReadyAppShell({
       id: appId,
       nonce: (current?.nonce ?? 0) + 1,
     }));
+  }, []);
+
+  /** Run a local app action from the palette and show its response. */
+  const handleRunAppAction = useCallback((appId: string, actionId: string) => {
+    void callAppAction(appId, actionId)
+      .then(result => setAppActionResult(result))
+      .catch(error => emitFutureEvent("toast", { message: errorMessage(error), tone: "error" }));
   }, []);
 
   function handleSectionChange(nextSection: ActivitySection) {
@@ -2221,15 +2232,31 @@ function ReadyAppShell({
       }));
     const appTargets: PaletteTarget[] = appSettings.appsEnabled
       ? [
-          ...(apps.snapshot?.apps ?? []).map((app): PaletteTarget => ({
-            aliases: app.description ? [app.description] : undefined,
-            icon: app.icon ?? undefined,
-            key: `app:${app.id}`,
-            kind: "app",
-            run: () => handleOpenAppFromPalette(app.id),
-            subtitle: app.description ?? undefined,
-            title: app.title,
-          })),
+          ...(apps.snapshot?.apps ?? []).flatMap((app): PaletteTarget[] => {
+            const open: PaletteTarget = {
+              aliases: app.description ? [app.description] : undefined,
+              icon: app.icon ?? undefined,
+              key: `app:${app.id}`,
+              kind: "app",
+              run: () => handleOpenAppFromPalette(app.id),
+              subtitle: app.description ?? undefined,
+              title: app.title,
+            };
+            if (app.status !== "ok" || app.draft || !app.actions?.length)
+              return [open];
+            const actions = app.actions.map((action): PaletteTarget => ({
+              aliases: [action.description, action.id, app.title].filter((value): value is string => Boolean(value)),
+              icon: app.icon ?? undefined,
+              key: `app-action:${app.id}:${action.id}`,
+              kind: "app",
+              run: () => handleRunAppAction(app.id, action.id),
+              subtitle: [tPalette("sources.action", { app: app.title }), action.description]
+                .filter((value): value is string => Boolean(value))
+                .join(" · "),
+              title: action.title || action.id,
+            }));
+            return [open, ...actions];
+          }),
           ...remotePeers.flatMap((peer): PaletteTarget[] => {
             // A disconnected host or one without `apps_v1` has nothing the
             // palette can open; an empty/error list simply contributes no rows.
@@ -2262,6 +2289,7 @@ function ReadyAppShell({
     appSettings.appsEnabled,
     apps.snapshot,
     handleOpenAppFromPalette,
+    handleRunAppAction,
     remoteApps.snapshots,
     remoteCatalogs,
     remotePeers,
@@ -3072,6 +3100,10 @@ function ReadyAppShell({
           onClose={() => setPaletteOpen(false)}
           open={paletteOpen}
           targets={paletteTargets}
+        />
+        <AppActionResultDialog
+          onClose={() => setAppActionResult(null)}
+          result={appActionResult}
         />
         <ShortcutCheatSheet
           onClose={() => setCheatSheetOpen(false)}

@@ -85,6 +85,18 @@ pub async fn apps_widget_summaries(
     blocking(move || future_host::apps::widget::summaries(&ids)).await
 }
 
+/// Invoke one action declared in an app's manifest and return its HTTP result.
+#[tauri::command]
+pub async fn apps_call_action(
+    id: String,
+    action_id: String,
+    body: Option<String>,
+) -> Result<future_host::apps::actions::ActionCallResult, AppError> {
+    blocking(move || future_host::apps::actions::call_result(&id, &action_id, body.as_deref()))
+        .await?
+        .map_err(AppError::from)
+}
+
 /// Edit a app's display name and description in its `app.json`.
 #[tauri::command]
 pub async fn apps_update_meta(

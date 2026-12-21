@@ -4263,6 +4263,62 @@ describe("app shell keyboard commands", () => {
     view.unmount();
   });
 
+  it("runs a local app action from the palette and shows its response", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.store.appsSnapshot = {
+      apps: [
+        {
+          actions: [
+            { description: "Read the current summary", id: "summary", method: "GET", path: "/api/summary", title: "Read summary" },
+          ],
+          description: "Live CPU, GPU and memory",
+          hasBackend: true,
+          icon: "gauge",
+          id: "system-monitor",
+          pinned: true,
+          status: "ok",
+          title: "System monitor",
+        },
+      ],
+      serverRunning: true,
+    };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "apps_call_action") {
+        return {
+          action: { id: "summary", method: "GET", path: "/api/summary", title: "Read summary" },
+          app: "system-monitor",
+          body: "{\"cpu\":12}",
+          ok: true,
+          status: 200,
+        };
+      }
+      return undefined;
+    });
+    const view = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    const targets = (children.commandPalette as {
+      targets: Array<{ key: string; run: () => void }>;
+    }).targets;
+    const actionRow = targets.find(target => target.key === "app-action:system-monitor:summary");
+    expect(actionRow).toBeDefined();
+    await act(async () => {
+      actionRow!.run();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("apps_call_action", {
+        actionId: "summary",
+        body: undefined,
+        id: "system-monitor",
+      });
+      expect(document.body.textContent).toContain("\"cpu\": 12");
+    });
+    view.unmount();
+  });
+
   it("lists remote apps in the palette with their source and opens one on its desktop", async () => {
     mocks.store.appSettings = {
       ...(mocks.store.appSettings as Record<string, unknown>),

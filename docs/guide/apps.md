@@ -178,9 +178,10 @@ button is offered for text/code/markdown/HTML artifacts (file-backed or inline
   writes a new app directory with `app.json`
   (`id`, `title`, `entry: "index.html"`, `version: 1`, `draft: false`, no
   `backend`) and `index.html` (executable inline `<script>` blocks become
-  adjacent `saved-script-N.js` files so the app CSP `script-src 'self'` allows
-  them; inline `on*=` attributes are still subject to the CSP), commits it to the shared apps workspace (best
-  effort) and returns the new app id.
+  adjacent `saved-script-N.js` files and inline `on*=` attributes become
+  `data-future-saved-handler` bindings in `saved-handlers.js`, so the app CSP
+  `script-src 'self'` allows both), commits it to the shared apps workspace
+  (best effort) and returns the new app id.
 - **Id and conflicts:** the id is a lowercase kebab slug of the title
   (max 40 chars, non-ASCII-only titles fall back to `app`); if the directory
   already exists a `-2`, `-3`, … suffix is appended and the id stays within the
@@ -521,6 +522,12 @@ response, timeout or network error exits non-zero and reports the action and
 status, with the response body when there is one. JSON responses are
 pretty-printed; `--raw` prints the body verbatim.
 
+The desktop command palette also lists actions declared by healthy, non-draft
+local apps next to the open-app rows; choosing one calls `apps_call_action`
+and shows the action, `app · HTTP status` and the formatted response in a
+dialog with copy support. Actions should stay non-destructive: a non-GET
+action runs immediately on the app backend without a confirmation step.
+
 `bench <id>` measures the real cost of the paths the desktop pays: the app list
 snapshot (`list`), opening the app — session mint plus entry request (`open`) —
 and the backend's `__health` plus every `GET` route it advertises (`api`). Cold
@@ -641,6 +648,9 @@ backend session, extracts only the listed fields, and caches the result:
   that rolled back; the other mounted documents stay untouched. The dialog
   takes a history adapter, so a paired desktop's app frame can supply the same
   operations over the remote lane once the host exposes them.
+- Command palette: searches and opens local and paired-desktop apps; actions
+  declared by healthy, non-draft local apps also appear (their subtitle names
+  the source app) and run results open in a dialog.
 - App diagnostics: the activity button in the app list header opens a
   read-only diagnostics dialog backed by the desktop's `apps_status` command
   on this computer, or the host's remote `app_status` command when a paired

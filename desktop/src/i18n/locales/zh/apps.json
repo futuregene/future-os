@@ -265,5 +265,13 @@
         "body": "收集好意见后点「发送给 Agent」，它会在应用的对话里按你的意见修改应用。"
       }
     }
+  },
+  "actions": {
+    "resultTitle": "{{title}}",
+    "resultTitleFallback": "动作结果",
+    "empty": "（空响应）",
+    "copy": "复制",
+    "copied": "已复制",
+    "close": "关闭"
   }
 }

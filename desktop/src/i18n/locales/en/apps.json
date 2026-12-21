@@ -265,5 +265,13 @@
         "body": "When your notes are ready, click Send to agent: it changes the app in the app's conversation following your notes."
       }
     }
+  },
+  "actions": {
+    "resultTitle": "{{title}}",
+    "resultTitleFallback": "Action result",
+    "empty": "(empty response)",
+    "copy": "Copy",
+    "copied": "Copied",
+    "close": "Close"
   }
 }

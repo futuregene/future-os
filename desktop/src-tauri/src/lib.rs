@@ -1437,6 +1437,7 @@ mod gui {
                 apps_update_meta,
                 apps_save_as_app,
                 apps_widget_summaries,
+                apps_call_action,
                 apps_remove,
                 apps_restart,
                 apps_doctor,

@@ -9,7 +9,8 @@
     "workspaces": "Workspaces"
   },
   "sources": {
-    "remote": "On {{desktop}}"
+    "remote": "On {{desktop}}",
+    "action": "Action · {{app}}"
   },
   "footer": {
     "move": "↑↓ move",
