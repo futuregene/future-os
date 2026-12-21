@@ -162,7 +162,10 @@ export function health() {
   (single-flight — concurrent requests share one refresh); `cacheKey` defaults
   to method + path + query. A handler reload drops that app's cache. The
   response says `X-App-Cache: hit|stale|miss|refresh`, and
-  `x-app-refresh: 1` on the request forces a refresh.
+  `x-app-refresh: 1` on the request forces a refresh. The cache is bounded by
+  rendered bytes (4 MiB per app, 32 MiB across all apps, plus a 64-entry cap
+  per app) and evicts least-recently-used entries; a response larger than
+  4 MiB is served without staying cached.
 
   ```ts
   export const routes = {

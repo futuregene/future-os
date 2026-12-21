@@ -187,7 +187,11 @@ immediately with the stale bytes and refreshes in the background (one refresh
 shared by concurrent callers). `cacheKey` defaults to method + path + query; a
 backend reload drops that app's cache; responses carry `X-App-Cache:
 hit|stale|miss|refresh`, and `x-app-refresh: 1` forces a refresh. Starters
-such as `token-usage` use it for their SQLite reads.
+such as `token-usage` use it for their SQLite reads. Rendered responses are
+bounded by bytes as well as entries: 4 MiB per app, 32 MiB across all apps
+(with the 64-entry per-app cap as a fallback), evicting least-recently-used
+entries; a response over 4 MiB is served but not retained. Cached HTML pages
+have their own 8 MiB LRU cache (32-entry cap).
 
 **Opening speed is a product metric.** The runtime preloads an app's
 `server.ts` as soon as the app is opened (session minted or entry page
