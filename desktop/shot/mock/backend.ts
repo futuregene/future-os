@@ -13,7 +13,7 @@ import { fusionProgressFixture } from "../../../scripts/screenshots/fixtures/fus
  */
 import { applyFusionSettings, fusionSettingsModels, initialFusionSettings } from "../../../scripts/screenshots/fixtures/fusion-settings";
 import fusionFixture from "../../../scripts/screenshots/fixtures/fusion.json";
-import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot } from "./apps";
+import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot, appsStatus } from "./apps";
 import {
   appSettings,
   availableSkills,
@@ -1944,6 +1944,7 @@ const handlers: Record<string, (args: any) => unknown> = {
 
   // ── Apps (only with ?apps=1; see ./apps.ts) ──────────────────────
   apps_list: () => appsSnapshot(),
+  apps_status: args => appsStatus(args),
   apps_open: args => appsOpenUrl(args),
   apps_set_pinned: () => null,
   apps_move: () => null,

@@ -62,6 +62,19 @@ pub async fn apps_move(id: String, pinned: bool, index: usize) -> Result<(), App
         .map_err(AppError::from)
 }
 
+/// Live runtime status for the local app service: service identity, caches,
+/// idle reclamation, worker isolation, and every app's health and data use.
+/// `ids` selects specific apps; absent or empty reports all of them. Never
+/// starts the service — with no live host the host's clear error is returned.
+#[tauri::command]
+pub async fn apps_status(
+    ids: Option<Vec<String>>,
+) -> Result<future_host::apps::status::AppsStatus, AppError> {
+    blocking(move || future_host::apps::status::status(&ids.unwrap_or_default()))
+        .await?
+        .map_err(AppError::from)
+}
+
 /// Read-only widget summaries for a batch of local apps, served from the
 /// host's TTL cache and the apps' normal backend sessions. No iframe or page
 /// session is created.
@@ -185,6 +198,44 @@ mod tests {
             std::fs::create_dir_all(parent).expect("create parent");
         }
         std::fs::write(path, contents).expect("write fixture file");
+    }
+
+    /// The status command validates ids before touching the service (bad and
+    /// unknown ids report their own errors) and surfaces the host's clear
+    /// no-service error instead of starting the backend.
+    #[tokio::test]
+    async fn status_command_validates_ids_and_reports_missing_service() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("cmd-apps-status");
+        let root = future_host::apps::manifest::root();
+        write(
+            &root.join("demo/app.json"),
+            r#"{"id":"demo","title":"Demo"}"#,
+        );
+        write(&root.join("demo/index.html"), "<h1>demo</h1>");
+
+        let invalid = apps_status(Some(vec!["../bad".into()]))
+            .await
+            .expect_err("invalid id");
+        assert!(invalid.to_string().contains("invalid app id"), "{invalid}");
+
+        let unknown = apps_status(Some(vec!["ghost".into()]))
+            .await
+            .expect_err("unknown app");
+        assert!(unknown.to_string().contains("does not exist"), "{unknown}");
+
+        let one = apps_status(Some(vec!["demo".into()]))
+            .await
+            .expect_err("no service");
+        assert!(
+            one.to_string().contains("app service is not running"),
+            "{one}"
+        );
+
+        let all = apps_status(None).await.expect_err("no service");
+        assert!(
+            all.to_string().contains("app service is not running"),
+            "{all}"
+        );
     }
 
     /// The batch widget command returns a per-entry error for an invalid id

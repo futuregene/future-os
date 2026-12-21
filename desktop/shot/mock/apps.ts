@@ -104,6 +104,65 @@ export function appsSetupStatus(enabled: boolean) {
   };
 }
 
+/**
+ * Live diagnostics for the screenshot harness: mirrors `future app status`
+ * with fixture numbers so the panel can be captured without a running host.
+ */
+export function appsStatus(args: { ids?: string[] | null } | null | undefined) {
+  const apps = appsSnapshot().apps;
+  const requested = Array.isArray(args?.ids) && args!.ids!.length > 0 ? args!.ids! : null;
+  const selected = requested ? apps.filter(app => requested.includes(app.id)) : apps;
+  const loaded = selected.filter(app => app.status === "ok").map(app => app.id);
+  const running = appsEnabled();
+  return {
+    server: {
+      running,
+      pid: running ? 24680 : null,
+      port: running ? 4321 : null,
+      startedAt: running ? Date.now() - 1000 * 60 * 42 : null,
+    },
+    caches: {
+      route: {
+        entries: 12,
+        bytes: 184320,
+        budgetEntries: 256,
+        budgetAppBytes: 4 * 1024 * 1024,
+        budgetTotalBytes: 32 * 1024 * 1024,
+      },
+      html: { entries: 6, bytes: 65536, budgetEntries: 64, budgetBytes: 16 * 1024 * 1024 },
+      remoteResource: { entries: 3, bytes: 40960, budgetEntries: 32, budgetBytes: 8 * 1024 * 1024 },
+    },
+    idle: { thresholdMs: 300000, unloaded: 5, dbsClosed: 3, loadedApps: loaded },
+    isolation: {
+      enabled: true,
+      idleMs: 60000,
+      workers: loaded.slice(0, 1),
+      spawns: 4,
+      requests: 27,
+      crashes: 0,
+      idleExits: 2,
+      fallbacks: 0,
+    },
+    apps: selected.map((app, index) => ({
+      id: app.id,
+      title: app.title,
+      status: app.status,
+      draft: app.draft === true,
+      hasBackend: app.hasBackend,
+      ok: app.status === "ok",
+      error: app.error,
+      isolated: index === 0,
+      loaded: loaded.includes(app.id),
+      workerRunning: index === 0 && loaded.includes(app.id),
+      data: {
+        path: `~/.future/apps/${app.id}/data`,
+        bytes: 1024 * (index + 1) * 3,
+        files: index + 2,
+      },
+    })),
+  };
+}
+
 export function appsOpenUrl(args: { id?: string; theme?: string } | null | undefined): string {
   const id = String(args?.id ?? "");
   const theme = args?.theme === "light" ? "light" : "dark";

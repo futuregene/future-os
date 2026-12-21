@@ -561,6 +561,18 @@ backend session, extracts only the listed fields, and caches the result:
   that rolled back; the other mounted documents stay untouched. The dialog
   takes a history adapter, so a paired desktop's app frame can supply the same
   operations over the remote lane once the host exposes them.
+- App diagnostics: the activity button in the local app list header opens a
+  read-only diagnostics dialog backed by the desktop's `apps_status` command
+  (the same host data as `future app status`). It shows the app service's
+  state, pid, port and start time; route, HTML and remote-resource cache entries
+  and bytes against their budgets; idle-unload counters; worker-isolation
+  counters and the loaded/worker app ids; and for every app its status, health,
+  backend/isolated/loaded/worker flags, error and `data/` bytes, files and path.
+  Refresh reloads the snapshot and Close dismisses the dialog. Opening it never
+  starts the service; a stopped app service, a desktop without an app runtime
+  and an empty app list each get their own clear empty state. The button is
+  local-only and leaves opening, editing, rollback and remote desktops
+  unchanged.
 - First-run guides: the first visit to the app list shows a five-step tour
   (add an app, pin, rename and describe, delete, reorder); the first time a
   app is opened a four-step tour shows clicking Modify, picking an element,

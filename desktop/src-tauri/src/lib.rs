@@ -1425,6 +1425,7 @@ mod gui {
                 list_task_revisions,
                 apply_task_revision,
                 apps_list,
+                apps_status,
                 apps_open,
                 apps_history,
                 apps_rollback,
