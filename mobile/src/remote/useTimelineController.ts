@@ -10,7 +10,7 @@ import type { RecoveryReason, RemoteClient } from "./client";
 import { fetchEventsSince, hydrateRemoteEvent } from "@future-os/remote-client/replay";
 
 import type { RunCursor } from "@future-os/thread-projection";
-import { SyncEngine, type ReconcileReason, type TimelineSyncStatus } from "@future-os/remote-client/syncEngine";
+import { SyncEngine, type ReconcileReason, type TimelineSyncState, type TimelineSyncStatus } from "@future-os/remote-client/syncEngine";
 import { emptyTimeline, markApprovalDecision, mergeHistoryAttachments, timelineFromEntries, type TimelineState } from "@future-os/remote-client/timeline";
 import type { HistoryEntry, RemoteSessionState, StreamEvent } from "./types";
 export { compactionTerminalOf, COMPACTION_TERMINAL_TIMEOUT_MS } from "./timeline/useCompactionOutcomes";
@@ -64,6 +64,8 @@ interface TimelineControllerOptions {
   refreshSessions(): Promise<void>;
   setTitleOverrides: Dispatch<SetStateAction<Record<string, string>>>;
   onSessionState?(sessionId: string, state: RemoteSessionState): void;
+  /** Host/account isolation key; changing it fences old in-flight replies. */
+  scopeKey?: string;
   /**
    * The runtime's own connection recovery. `client.recoverNow` is a no-op for a
    * terminal client, so a retry that only calls it can never heal a fatal one:
@@ -71,6 +73,19 @@ interface TimelineControllerOptions {
    */
   recoverConnection?(reason: RecoveryReason): Promise<void>;
 }
+
+const EMPTY_SYNC_STATE: TimelineSyncState = {
+  readable: false,
+  syncing: false,
+  caughtUp: false,
+  preview: false,
+  phase: "unreadable",
+  status: "idle",
+  pendingReconciles: 0,
+  backlogBytes: 0,
+  backpressured: false,
+  caughtUpHighWater: -1,
+};
 
 export function useTimelineController({
   clientRef,
@@ -81,6 +96,7 @@ export function useTimelineController({
   refreshSessions,
   setTitleOverrides,
   onSessionState,
+  scopeKey,
   recoverConnection,
 }: TimelineControllerOptions) {
   const onSessionStateRef = useRef(onSessionState);
@@ -94,6 +110,11 @@ export function useTimelineController({
   const [syncStatuses, setSyncStatuses] = useState<
     Record<string, TimelineSyncStatus>
   >({});
+  const [syncStates, setSyncStates] = useState<
+    Record<string, TimelineSyncState>
+  >({});
+  const syncStateRef = useRef<Record<string, TimelineSyncState>>({});
+  const scopeKeyRef = useRef(scopeKey ?? "");
   const timelinesRef = useRef<Record<string, TimelineState>>({});
   const syncEngineRef = useRef<SyncEngine | null>(null);
   const cursorsRef = useRef<Record<string, RunCursor>>({});
@@ -683,6 +704,14 @@ export function useTimelineController({
             : { ...previous, [sessionId]: status },
         );
       },
+      onSyncState: (sessionId, state) => {
+        syncStateRef.current[sessionId] = state;
+        setSyncStates((previous) =>
+          previous[sessionId] === state
+            ? previous
+            : { ...previous, [sessionId]: state },
+        );
+      },
       onTiming: (timing) => {
         // Keep successful fast live-gap checks quiet in release builds. Slow
         // opens/retries still leave enough phase data for device diagnosis,
@@ -741,6 +770,7 @@ export function useTimelineController({
       streamingRef.current[commit.sessionId] = commit.timeline.streaming;
       compactingRef.current[commit.sessionId] = commit.timeline.compacting === true;
     });
+    engine.setScope(scopeKeyRef.current);
     syncEngineRef.current = engine;
     return () => {
       unsubscribe();
@@ -748,6 +778,8 @@ export function useTimelineController({
       // Lanes die with the engine, and with them every reason to report them.
       syncFailureRef.current = {};
       syncStatusRef.current = {};
+      syncStateRef.current = {};
+      setSyncStates({});
       engine.clear();
     };
   }, [clientRef, compactionWaitersRef, loadHistory, selectedRef]);
@@ -830,6 +862,8 @@ export function useTimelineController({
     setTimelines({});
     setTimelineErrors({});
     setSyncStatuses({});
+    setSyncStates({});
+    syncStateRef.current = {};
     cursorsRef.current = {};
     streamingRef.current = {};
     compactingRef.current = {};
@@ -843,6 +877,38 @@ export function useTimelineController({
     syncStatusRef.current = {};
     parkOlderPage(null);
   }, [cancelCompactionWaiters, parkOlderPage]);
+
+  useEffect(() => {
+    const next = scopeKey ?? "";
+    if (scopeKeyRef.current === next) return;
+    scopeKeyRef.current = next;
+    const engine = syncEngineRef.current;
+    engine?.setScope(next);
+    historyEpochRef.current += 1;
+    olderRequestRef.current?.controller.abort();
+    // A host/account switch drops every real session's cached lanes and UI,
+    // while the local draft stays with its original target.
+    const draftTimeline = timelinesRef.current[""];
+    const nextTimelines: Record<string, TimelineState> = draftTimeline ? { "": draftTimeline } : {};
+    timelinesRef.current = nextTimelines;
+    setTimelines(nextTimelines);
+    setTimelineErrors({});
+    setSyncStatuses({});
+    setSyncStates({});
+    syncStateRef.current = {};
+    cursorsRef.current = {};
+    streamingRef.current = {};
+    compactingRef.current = {};
+    syncFailureRef.current = {};
+    syncStatusRef.current = {};
+    historyPagingRef.current = {};
+    committedHistoryRef.current = {};
+    setHistoryPaging({});
+    olderFailureRef.current = {};
+    setOlderFailure({});
+    cancelCompactionWaiters();
+    parkOlderPage(null);
+  }, [cancelCompactionWaiters, parkOlderPage, scopeKey]);
 
   const ensureDraftTimeline = useCallback(() => {
     setTimelines((previous) =>
@@ -868,6 +934,12 @@ export function useTimelineController({
     selectedSessionId && !draft
       ? (syncStatuses[selectedSessionId] ?? "idle")
       : "idle";
+  const timelineSyncState: TimelineSyncState =
+    selectedSessionId && !draft
+      ? (syncStates[selectedSessionId] ?? EMPTY_SYNC_STATE)
+      : EMPTY_SYNC_STATE;
+  const timelineCaughtUp = timelineSyncState.caughtUp;
+  const timelineReadable = timelineSyncState.readable;
   const selectedHistoryPaging = selectedSessionId
     ? historyPaging[selectedSessionId]
     : undefined;
@@ -991,6 +1063,9 @@ export function useTimelineController({
     timelinePending,
     timelineError,
     timelineSyncStatus,
+    timelineSyncState,
+    timelineCaughtUp,
+    timelineReadable,
     canLoadOlderTimeline: selectedHistoryPaging?.hasMore ?? false,
     loadingOlderTimeline: selectedHistoryPaging?.loading ?? false,
     olderHistoryFailed: selectedSessionId
