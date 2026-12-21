@@ -401,6 +401,14 @@ export const resources = {
         editSave: "Save",
         editCancel: "Cancel",
         editTitleRequired: "Name cannot be empty",
+        lite: {
+          loading: "Loading app data…",
+          loadingShort: "Loading…",
+          empty: "No data yet",
+          invalidData: "The app returned data in an unexpected shape",
+          sourceError: "Could not read data: {{error}}",
+          lineLabel: "Line chart",
+        },
       },
       sessions: {
         title: "Sessions",
@@ -1846,6 +1854,14 @@ export const resources = {
         editSave: "保存",
         editCancel: "取消",
         editTitleRequired: "名称不能为空",
+        lite: {
+          loading: "正在加载应用数据…",
+          loadingShort: "加载中…",
+          empty: "暂无数据",
+          invalidData: "应用返回的数据格式不符合组件声明",
+          sourceError: "读取数据失败：{{error}}",
+          lineLabel: "折线图",
+        },
       },
       sessions: {
         title: "会话",

@@ -256,6 +256,65 @@ test("both remote app resource commands run and an older host falls back", async
  * it only answers a question: the desktop waits for the provider's first stream
  * frame, which outlives the ordinary command budget.
  */
+test("list_apps keeps a desktop's declarative lite manifest and drops malformed ones", async () => {
+  const h = mount();
+  try {
+    h.requestRetry.mockResolvedValueOnce({
+      data: {
+        serverRunning: true,
+        apps: [
+          {
+            id: "quick-reference",
+            title: "Quick reference",
+            description: null,
+            icon: "book",
+            hasBackend: false,
+            pinned: false,
+            status: "ok",
+            error: null,
+            lastOpened: null,
+            draft: false,
+            lite: {
+              title: "At a glance",
+              refreshSeconds: 30,
+              components: [
+                { type: "metric", label: "Open", value: 3 },
+                { type: "text", text: "Hi" },
+              ],
+            },
+          },
+          {
+            id: "html-app",
+            title: "HTML app",
+            hasBackend: false,
+            pinned: false,
+            status: "ok",
+          },
+          {
+            id: "broken-lite",
+            title: "Broken lite",
+            hasBackend: true,
+            pinned: false,
+            status: "ok",
+            lite: { components: [{ type: "mystery" }] },
+          },
+        ],
+      },
+    });
+    const snapshot = await h.api.listApps();
+    expect(snapshot.apps[0]!.lite).toEqual({
+      title: "At a glance",
+      refreshSeconds: 30,
+      components: [
+        { type: "metric", label: "Open", unit: null, hint: null, value: 3 },
+        { type: "text", title: null, text: "Hi" },
+      ],
+    });
+    expect(snapshot.apps[1]!.lite).toBeNull();
+    expect(snapshot.apps[2]!.lite).toBeNull();
+  } finally { act(() => h.tree.unmount()); }
+});
+
 test("the fusion editor reads and writes on the settings lane", async () => {
   const h = mount();
   try {
