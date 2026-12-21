@@ -517,8 +517,16 @@ backend session, extracts only the listed fields, and caches the result:
   (plus focus/visibility and the list refresh button), paused while the window
   is hidden, the view is off screen or an app is open over the list, and no
   request is made when no listed app declares a widget.
-- Remote app lists keep the same `hasWidget` flag as an extension point; the
-  desktop only fetches local widgets today.
+- Remote app lists use the same summaries: `list_apps` carries `hasWidget`,
+  and the desktop requests the visible widget apps in one
+  `app_widget_summaries` batch (`{ ids: [...] }` with at most 32 non-empty
+  string ids) on the paired host. The command belongs to `apps_v1`; the host
+  answers one `{ appId, summary?, error? }` entry per id, reuses the same TTL
+  cache (a cache hit starts no backend), and keeps per-app failures in their
+  own entry. The desktop keeps a separate last-good cache per desktop, renders
+  the same card, and falls back to the compact unavailable note when an older
+  host rejects the command; remote polling pauses while the list is hidden, an
+  app is open over it, or another desktop is selected.
 
 ## Desktop
 
@@ -774,7 +782,9 @@ host open/token command at all (the host runtime is not started), while a lite
 app with `source` routes mints an app session through `renew_app_token`
 (falling back to `open_app` on older hosts) and reads each distinct route
 through `app_http`, with loading, empty, invalid-data and per-source error
-states.
+states. Remote cards whose app declares `hasWidget` also show the widget
+summary block, fetched from that host with `app_widget_summaries` without
+opening its bundle or starting a page session.
 
 On the **mobile**, the conversation list's **More** menu (`⋯`) has an **Apps**
 destination, shown when at least one paired desktop advertises `apps_v1` —
@@ -888,10 +898,13 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   keeping apps on disable.
 - Card widgets: `host/src/apps/widget.rs` covers declared-field extraction,
   value caps, timestamp parsing, TTL cache reuse and per-entry batch errors;
-  `manifest.rs` covers the `widget` schema checks. Desktop
+  `manifest.rs` covers the `widget` schema checks; the remote command's id
+  validation, per-entry errors and cache-hit-without-backend path are covered
+  in `host/src/remote_host/business/apps.rs`. Desktop
   `useAppWidgets.test.tsx`, `AppWidgetCard.test.tsx` and the widget cases in
   `AppsView.test.tsx` cover batch caching, slow polling, hidden-window pause,
-  failure fallback and no-iframe rendering.
+  failure fallback, no-iframe rendering and remote-desktop widget batches
+  (per-scope cache, pausing while an app is open, unavailable fallback).
 - Starter apps: `host/src/apps/defaults/mod.rs` and
   `host/src/apps/defaults_contract.test.mjs` cover bundled versions, manifest
   actions against backend routes, the `system-monitor` widget declaration, the lifecycle/render-budget adoption of

@@ -148,6 +148,17 @@ async function flushRemote() {
   }
 }
 
+async function selectDesktop(desktopId: string) {
+  const switcher = container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(switcher, desktopId);
+    switcher.dispatchEvent(new Event("change", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await flushRemote();
+}
+
 function view(data: AppsSnapshot | null, over: Partial<Parameters<typeof AppsView>[0]> = {}) {
   act(() => root.render(
     <>
@@ -1977,6 +1988,188 @@ describe("app widget cards", () => {
     view(snapshot([widgetApp]));
     await flushRemote();
     expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_widget_summaries")).toHaveLength(0);
+  });
+
+  it("renders remote widget summaries on the paired desktop's cards without opening an app", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot([widgetApp, plainApp]);
+        if (payload.command.type === "app_widget_summaries") {
+          return [{
+            appId: "system-monitor",
+            summary: {
+              appId: "system-monitor",
+              metrics: [{ label: "CPU", value: "37%" }],
+              text: "Remote host ready",
+              updatedAt: 1_700_000_000_000,
+              fetchedAt: 1_700_000_000_000,
+            },
+            error: null,
+          }];
+        }
+        if (payload.command.type === "open_app")
+          throw new Error("widget cards must not open an app");
+      }
+      if (command === "apps_widget_summaries")
+        throw new Error("a remote list must not call the local widget command");
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+
+    expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
+    const widget = card("System monitor").querySelector<HTMLElement>("[data-testid='app-widget']")!;
+    expect(widget.textContent).toContain("CPU");
+    expect(widget.textContent).toContain("37%");
+    expect(widget.textContent).toContain("Remote host ready");
+    expect(card("Trade OS").querySelector("[data-testid='app-widget']")).toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    const widgetCall = invokeCommand.mock.calls.find(([command, args]) =>
+      command === "remote_peer_request"
+      && (args as { command: { type: string } }).command.type === "app_widget_summaries");
+    expect(widgetCall?.[1]).toEqual({
+      desktopId: "desktop_studio",
+      command: { type: "app_widget_summaries", appRequest: { ids: ["system-monitor"] } },
+      lane: "list",
+    });
+  });
+
+  it("keeps remote cards usable when the widget batch fails", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot([widgetApp, plainApp]);
+        if (payload.command.type === "app_widget_summaries")
+          throw new Error("desktop refused widget summaries");
+      }
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+
+    const target = card("System monitor");
+    expect(target.textContent).toContain("Live CPU, GPU and memory");
+    expect(openButton("System monitor")).toBeTruthy();
+    const error = target.querySelector<HTMLElement>("[data-testid='app-widget-error']")!;
+    expect(error.textContent).toContain("Summary unavailable");
+    expect(error.getAttribute("title")).toBe("desktop refused widget summaries");
+    expect(card("Trade OS")).toBeTruthy();
+  });
+
+  it("does not request remote widgets when no listed remote app declares one", async () => {
+    const requests: string[] = [];
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        requests.push(payload.command.type);
+        if (payload.command.type === "list_apps")
+          return snapshot([plainApp]);
+      }
+      if (command === "apps_widget_summaries")
+        requests.push("local_widgets");
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+
+    expect(requests).toContain("list_apps");
+    expect(requests).not.toContain("app_widget_summaries");
+    expect(requests).not.toContain("local_widgets");
+  });
+
+  it("pauses remote widget polling while one of its apps is open", async () => {
+    let widgetCalls = 0;
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot([widgetApp]);
+        if (payload.command.type === "app_widget_summaries") {
+          widgetCalls += 1;
+          return [{
+            appId: "system-monitor",
+            summary: {
+              appId: "system-monitor",
+              metrics: [{ label: "CPU", value: "21%" }],
+              updatedAt: 1_700_000_000_000,
+              fetchedAt: 1_700_000_000_000,
+            },
+            error: null,
+          }];
+        }
+        if (payload.command.type === "open_app") {
+          return {
+            appId: "system-monitor",
+            html: "<!doctype html><html><body>remote</body></html>",
+            title: "System monitor",
+            token: "tok-1",
+          };
+        }
+      }
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+    expect(widgetCalls).toBe(1);
+    expect(card("System monitor").querySelector("[data-testid='app-widget']")?.textContent).toContain("21%");
+
+    await click(openButton("System monitor"));
+    await flushRemote();
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+    const before = widgetCalls;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+    });
+    await flushRemote();
+    expect(widgetCalls).toBe(before);
+  });
+
+  it("keeps each desktop's widget summary in its own scope when switching back", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_widget_summaries") {
+        return [{
+          appId: "system-monitor",
+          summary: {
+            appId: "system-monitor",
+            metrics: [{ label: "CPU", value: "12%" }],
+            updatedAt: 1_700_000_000_000,
+            fetchedAt: 1_700_000_000_000,
+          },
+          error: null,
+        }];
+      }
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot([widgetApp]);
+        if (payload.command.type === "app_widget_summaries") {
+          return [{
+            appId: "system-monitor",
+            summary: {
+              appId: "system-monitor",
+              metrics: [{ label: "CPU", value: "37%" }],
+              updatedAt: 1_700_000_000_000,
+              fetchedAt: 1_700_000_000_000,
+            },
+            error: null,
+          }];
+        }
+      }
+      return undefined;
+    });
+    view(snapshot([widgetApp]), { remotePeers: [remotePeer()] });
+    await flushRemote();
+    expect(card("System monitor").querySelector("[data-testid='app-widget']")?.textContent).toContain("12%");
+
+    await selectDesktop("desktop_studio");
+    expect(card("System monitor").querySelector("[data-testid='app-widget']")?.textContent).toContain("37%");
+
+    await selectDesktop("local");
+    expect(card("System monitor").querySelector("[data-testid='app-widget']")?.textContent).toContain("12%");
   });
 });
 

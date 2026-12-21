@@ -124,8 +124,9 @@ pub const REASONING_FETCH_FEATURE: &str = "reasoning_fetch_v1";
 /// flag gates only the desktop's ability to answer at all.
 pub const GIT_GRAPH_FEATURE: &str = "git_graph_v1";
 
-/// Capability a host advertises when it can list its apps and serve one to a
-/// remote client (`list_apps` / `open_app` / `renew_app_token` / `app_http`).
+/// Capability a host advertises when it can list its apps, serve one to a
+/// remote client and answer its card summaries (`list_apps` / `open_app` /
+/// `renew_app_token` / `app_http` / `app_widget_summaries`).
 pub const APPS_FEATURE: &str = "apps_v1";
 
 /// Capability a host advertises when it can also edit an app over the remote

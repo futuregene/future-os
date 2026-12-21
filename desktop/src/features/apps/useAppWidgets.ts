@@ -10,6 +10,10 @@ import { appWidgetSummaries } from "./appsClient";
  * a failed refresh shows the old summary (or the plain card when there never
  * was one), never an empty card. Polling is slow and pauses while the window
  * is hidden or the view is off screen — widgets are an extra, not a feed.
+ *
+ * The same hook serves local apps and a paired desktop's apps: `options.fetch`
+ * replaces the local Tauri call and `options.scope` namespaces the cache so two
+ * hosts' summaries for an app id with the same name never mix.
  */
 export const WIDGET_REFRESH_MS = 60_000;
 
@@ -21,29 +25,51 @@ export interface AppWidgetState {
 
 export type AppWidgetMap = Readonly<Record<string, AppWidgetState>>;
 
-/** Last good summary per app id, kept across view remounts (like the host cache). */
+export type AppWidgetFetcher = (
+  ids: string[],
+) => Promise<AppWidgetEntry[] | null | undefined>;
+
+export interface AppWidgetOptions {
+  /** Cache namespace (the paired desktop id, or absent for local apps). */
+  scope?: string;
+  /** Batch reader; defaults to this machine's `apps_widget_summaries`. */
+  fetch?: AppWidgetFetcher;
+}
+
+/** Last good summary per scope and app id, kept across view remounts (like the host cache). */
 const widgetCache = new Map<string, AppWidgetSummary>();
+
+const LOCAL_SCOPE = "local";
+
+function cacheKey(scope: string, appId: string): string {
+  return `${scope}\0${appId}`;
+}
 
 /** Test helper: forget summaries cached by the hook. */
 export function clearAppWidgetCache() {
   widgetCache.clear();
 }
 
+function rememberSummary(scope: string, appId: string, summary: AppWidgetSummary) {
+  widgetCache.set(cacheKey(scope, appId), summary);
+}
+
 /** Merge a batch response into the current map, preserving stale summaries on error. */
 export function mergeWidgetEntries(
   previous: AppWidgetMap,
   entries: readonly AppWidgetEntry[],
+  scope = LOCAL_SCOPE,
 ): AppWidgetMap {
   const next: Record<string, AppWidgetState> = { ...previous };
   for (const entry of entries) {
     if (!entry?.appId)
       continue;
     if (entry.summary) {
-      widgetCache.set(entry.appId, entry.summary);
+      rememberSummary(scope, entry.appId, entry.summary);
       next[entry.appId] = { summary: entry.summary, loading: false, error: null };
       continue;
     }
-    const cached = widgetCache.get(entry.appId) ?? previous[entry.appId]?.summary;
+    const cached = widgetCache.get(cacheKey(scope, entry.appId)) ?? previous[entry.appId]?.summary;
     next[entry.appId] = {
       ...(cached ? { summary: cached } : {}),
       loading: false,
@@ -54,11 +80,15 @@ export function mergeWidgetEntries(
 }
 
 /** Keep only the ids currently listed, seeding newly listed apps from the cache. */
-function syncWidgetStates(previous: AppWidgetMap, ids: readonly string[]): AppWidgetMap {
+function syncWidgetStates(
+  previous: AppWidgetMap,
+  ids: readonly string[],
+  scope: string,
+): AppWidgetMap {
   const next: Record<string, AppWidgetState> = {};
   for (const id of ids) {
     const existing = previous[id];
-    const cached = existing?.summary ?? widgetCache.get(id);
+    const cached = existing?.summary ?? widgetCache.get(cacheKey(scope, id));
     if (cached) {
       next[id] = existing?.summary === cached
         ? existing
@@ -71,6 +101,11 @@ function syncWidgetStates(previous: AppWidgetMap, ids: readonly string[]): AppWi
   return next;
 }
 
+interface ScopedWidgetMap {
+  scope: string;
+  map: AppWidgetMap;
+}
+
 export interface AppWidgetsResult {
   widgets: AppWidgetMap;
   /** Force a batch refresh now (used by the list's refresh button). */
@@ -81,58 +116,85 @@ export function useAppWidgets(
   enabled: boolean,
   active: boolean,
   ids: readonly string[],
+  options?: AppWidgetOptions,
 ): AppWidgetsResult {
+  const scope = options?.scope ?? LOCAL_SCOPE;
+  const fetcher = options?.fetch ?? appWidgetSummaries;
   const key = useMemo(() => {
     const unique = Array.from(new Set(ids));
     unique.sort();
     return unique.join("\0");
   }, [ids]);
   const unique = useMemo(() => (key ? key.split("\0") : []), [key]);
-  const [widgets, setWidgets] = useState<AppWidgetMap>({});
+  const [store, setStore] = useState<ScopedWidgetMap>(() => ({
+    scope,
+    map: syncWidgetStates({}, unique, scope),
+  }));
   const aliveRef = useRef(true);
-  const inFlightRef = useRef(false);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const inFlightRef = useRef(new Set<string>());
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
   const idsRef = useRef<string[]>(unique);
   idsRef.current = unique;
+  const idsKeyRef = useRef(key);
+  idsKeyRef.current = key;
 
   const load = useCallback(async (force = false) => {
     const targets = idsRef.current;
+    const loadScope = scope;
     if (!enabledRef.current || targets.length === 0)
       return;
     if (!force && typeof document !== "undefined" && document.visibilityState === "hidden")
       return;
-    if (inFlightRef.current)
+    const flightId = `${loadScope}\0${idsKeyRef.current}`;
+    if (inFlightRef.current.has(flightId))
       return;
-    inFlightRef.current = true;
-    setWidgets(previous => syncWidgetStates(previous, targets));
+    inFlightRef.current.add(flightId);
+    setStore(previous => ({
+      scope: loadScope,
+      map: syncWidgetStates(
+        previous.scope === loadScope ? previous.map : {},
+        targets,
+        loadScope,
+      ),
+    }));
     try {
-      const entries = (await appWidgetSummaries(targets)) ?? [];
-      if (!aliveRef.current)
+      const entries = (await fetcher(targets)) ?? [];
+      for (const entry of entries) {
+        if (entry?.appId && entry.summary)
+          rememberSummary(loadScope, entry.appId, entry.summary);
+      }
+      if (!aliveRef.current || scopeRef.current !== loadScope)
         return;
-      setWidgets(previous => mergeWidgetEntries(previous, entries));
+      setStore((previous) => {
+        const base = previous.scope === loadScope ? previous.map : {};
+        return { scope: loadScope, map: mergeWidgetEntries(base, entries, loadScope) };
+      });
     }
     catch (caught) {
-      if (!aliveRef.current)
+      if (!aliveRef.current || scopeRef.current !== loadScope)
         return;
       const message = caught instanceof Error ? caught.message : String(caught);
-      setWidgets((previous) => {
-        const next: Record<string, AppWidgetState> = { ...previous };
+      setStore((previous) => {
+        const base = previous.scope === loadScope ? previous.map : {};
+        const next: Record<string, AppWidgetState> = { ...base };
         for (const id of targets) {
-          const cached = widgetCache.get(id) ?? previous[id]?.summary;
+          const cached = widgetCache.get(cacheKey(loadScope, id)) ?? base[id]?.summary;
           next[id] = {
             ...(cached ? { summary: cached } : {}),
             loading: false,
             error: message,
           };
         }
-        return next;
+        return { scope: loadScope, map: next };
       });
     }
     finally {
-      inFlightRef.current = false;
+      inFlightRef.current.delete(flightId);
     }
-  }, []);
+  }, [fetcher, scope]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -141,7 +203,14 @@ export function useAppWidgets(
         aliveRef.current = false;
       };
     }
-    setWidgets(previous => syncWidgetStates(previous, unique));
+    setStore(previous => ({
+      scope,
+      map: syncWidgetStates(
+        previous.scope === scope ? previous.map : {},
+        unique,
+        scope,
+      ),
+    }));
     if (unique.length === 0) {
       return () => {
         aliveRef.current = false;
@@ -162,7 +231,12 @@ export function useAppWidgets(
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [enabled, active, key, unique, load]);
+  }, [enabled, active, key, unique, scope, load]);
+
+  // A scope change must not show the previous desktop's summary for one render.
+  const widgets = store.scope === scope
+    ? store.map
+    : syncWidgetStates({}, unique, scope);
 
   const refresh = useCallback(() => void load(true), [load]);
 
