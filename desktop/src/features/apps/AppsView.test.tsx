@@ -669,6 +669,70 @@ describe("opening a app", () => {
     expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(2);
   });
 
+  it("keeps frames by LRU activation rather than mount order", async () => {
+    const fourth: AppsSnapshot["apps"][number] = {
+      id: "notes",
+      title: "Notes",
+      description: "Scratch notes",
+      icon: "notebook",
+      hasBackend: false,
+      pinned: false,
+      status: "ok",
+      lastOpened: null,
+    };
+    view(snapshot([...APPS, fourth]));
+
+    async function openFromList(title: string) {
+      await click(openButton(title));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      return appFrame();
+    }
+    async function loadedFrame(frame: HTMLIFrameElement) {
+      const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      return post;
+    }
+
+    // Open A, B, C in turn (each leaving the previous one hidden).
+    const frameA = await openFromList("System monitor");
+    const postA = await loadedFrame(frameA);
+    await click(backButton());
+    expect(postA.mock.calls.map(call => call[0])).toContainEqual({ type: "future-app:visibility", active: false });
+
+    const frameB = await openFromList("Trade OS");
+    await loadedFrame(frameB);
+    await click(backButton());
+
+    const frameC = await openFromList("Nebula");
+    await loadedFrame(frameC);
+    await click(backButton());
+
+    // Reactivate A: it is already mounted, so it is shown again in place and
+    // becomes the most recently used frame.
+    postA.mockClear();
+    const openedAgain = await openFromList("System monitor");
+    expect(openedAgain).toBe(frameA);
+    expect(postA.mock.calls.map(call => call[0])).toContainEqual({ type: "future-app:visibility", active: true });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(3);
+    await click(backButton());
+
+    // Opening D evicts B (least recently used), not A (oldest mounted):
+    // activation order was A, B, C, then A -> LRU is B.
+    const frameD = await openFromList("Notes");
+    expect(frameD).not.toBe(frameA);
+    expect(container.contains(frameB)).toBe(false);
+    expect(container.contains(frameA)).toBe(true);
+    expect(container.contains(frameC)).toBe(true);
+    expect(container.contains(frameD)).toBe(true);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(4);
+  });
+
   it("drops a removed app's kept-alive frame so its slot is free again", async () => {
     view(snapshot(APPS));
     await click(openButton("System monitor"));

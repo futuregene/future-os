@@ -2,6 +2,7 @@ import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
 import type { AppsSnapshot, AppSummary } from "./appsClient";
+import type { KeptAliveFrames } from "./keptAlive";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +27,7 @@ import { APP_ICONS, appIconKey } from "./appIcons";
 import { matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
+import { activateKeptAlive, forgetKeptAlive } from "./keptAlive";
 import { RemoteAppFrame } from "./RemoteAppFrame";
 
 /** Absent snapshot: the same empty list every render. */
@@ -192,10 +194,10 @@ function AppsViewInner({
   const [remoteNonce, setRemoteNonce] = useState(0);
   const [selectedRemoteId, setSelectedRemoteId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(() => readStoredOpenId());
-  /** App ids whose frame is kept alive, in mount order (cap 3, oldest evicted). */
-  const [visited, setVisited] = useState<string[]>(() => {
+  /** App frames kept alive (cap 3): mount order for rendering, LRU order for eviction. */
+  const [kept, setKept] = useState<KeptAliveFrames>(() => {
     const stored = readStoredOpenId();
-    return stored ? [stored] : [];
+    return stored ? { mounted: [stored], recent: [stored] } : { mounted: [], recent: [] };
   });
   const [fullscreen, setFullscreen] = useState(false);
   /** Whether we put the window into native fullscreen (so leaving only undoes ours). */
@@ -387,7 +389,7 @@ function AppsViewInner({
     if (!snapshot)
       return;
     const ids = new Set(snapshot.apps.map(app => app.id));
-    setVisited(prev => (prev.every(id => ids.has(id)) ? prev : prev.filter(id => ids.has(id))));
+    setKept(prev => forgetKeptAlive(prev, ids));
   }, [snapshot]);
 
   // The bare keys (arrows, Enter, Esc, f) are the app page's while this
@@ -830,9 +832,10 @@ function AppsViewInner({
     setSelectedId(id);
     setOpenId(id);
     writeStoredOpenId(id);
-    // Append to the kept-alive frames; a fourth distinct app evicts the
-    // oldest document, its state going with it.
-    setVisited(prev => (prev.includes(id) ? prev : [...prev, id].slice(-3)));
+    // Refresh LRU recency; a fourth distinct app evicts the least recently
+    // activated frame, its state going with it. A mounted app is never
+    // remounted on reactivation.
+    setKept(prev => activateKeptAlive(prev, id));
   }
 
   // While dragging, keep both groups visible as drop zones: an empty pinned
@@ -1173,7 +1176,7 @@ function AppsViewInner({
           ? <p className="mt-3 text-xs text-danger">{deleteError}</p>
           : null}
       </Dialog>
-      {visited.map((id) => {
+      {kept.mounted.map((id) => {
         const app = apps.find(item => item.id === id);
         if (!app)
           return null;
