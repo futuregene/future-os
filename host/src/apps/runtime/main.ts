@@ -375,12 +375,26 @@ class RouteCache {
   }
 }
 
+/** Normalize a path for HTML cache keys and prefix matching. Windows paths can
+ *  arrive in short-name, forward-slash or `\\?\` form, and are
+ *  case-insensitive; fold all of those so a write and its later unload agree. */
+function htmlCachePathKey(path: string): string {
+  let normalized = path.replace(/[\\/]+$/, "");
+  if (process.platform === "win32") {
+    normalized = normalized.replace(/\//g, "\\");
+    if (normalized.startsWith("\\\\?\\")) normalized = normalized.slice(4);
+    normalized = normalized.toLowerCase();
+  }
+  return normalized;
+}
+
 /** HTML entry cache with entry and byte limits, likewise LRU-ordered. */
 class HtmlCache {
   private entries = new Map<string, HtmlCacheEntry>();
   private total = 0;
 
   get(key: string, etag: string): HtmlCacheEntry | undefined {
+    key = htmlCachePathKey(key);
     const entry = this.entries.get(key);
     if (!entry || entry.etag !== etag) return undefined;
     this.entries.delete(key);
@@ -389,6 +403,7 @@ class HtmlCache {
   }
 
   set(key: string, entry: HtmlCacheEntry): void {
+    key = htmlCachePathKey(key);
     this.delete(key);
     if (entry.bytes > MAX_HTML_CACHE_BYTES) return;
     this.entries.set(key, entry);
@@ -401,6 +416,7 @@ class HtmlCache {
   }
 
   delete(key: string): void {
+    key = htmlCachePathKey(key);
     const entry = this.entries.get(key);
     if (!entry) return;
     this.entries.delete(key);
@@ -408,8 +424,10 @@ class HtmlCache {
   }
 
   deleteUnder(dir: string, prefix: string): void {
+    const target = htmlCachePathKey(dir);
+    const under = htmlCachePathKey(prefix) + sep;
     for (const key of Array.from(this.entries.keys())) {
-      if (key === dir || key.startsWith(prefix)) this.delete(key);
+      if (key === target || key.startsWith(under)) this.delete(key);
     }
   }
 
@@ -1159,7 +1177,9 @@ function dropAppRuntime(id: string, dropSessions: boolean): number {
   const dir = join(HOME, id);
   htmlCache.deleteUnder(dir, dir + sep);
   try {
-    const canonical = realpathSync(dir);
+    // `.native` matches the async realpath used for cache keys: on Windows the
+    // JS variant leaves short names and casing untouched.
+    const canonical = realpathSync.native(dir);
     if (canonical !== dir) htmlCache.deleteUnder(canonical, canonical + sep);
   } catch {
     // The directory is already gone; the non-canonical prefix above covers it.

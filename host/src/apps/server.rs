@@ -2202,8 +2202,11 @@ export const routes = {
 
     #[test]
     fn page_and_remote_bundle_requests_refresh_activity_and_unload_interoperates() {
+        // A wide idle window leaves enough slack for CI scheduler jitter: the
+        // reads still span past the threshold, but one late wake-up cannot
+        // reclaim the app between two reads.
         let host =
-            IsolatedHost::start_with_env("idle-touch", &[("FUTURE_APP_IDLE_UNLOAD_MS", "180")]);
+            IsolatedHost::start_with_env("idle-touch", &[("FUTURE_APP_IDLE_UNLOAD_MS", "600")]);
         let log = host.root.join("events.log");
         host.write_app("touchapp", &logged_backend(&log));
         host.write_file(
@@ -2212,11 +2215,11 @@ export const routes = {
             b"<!doctype html><html><head></head><body>hi</body></html>",
         );
         host.session("touchapp");
-        // Static page reads every 70 ms stretch past the 180 ms idle window.
-        for _ in 0..4 {
+        // Static page reads every 100 ms stretch past the 600 ms idle window.
+        for _ in 0..7 {
             let page = host.get("/a/touchapp/");
             assert_eq!(page.status, 200);
-            std::thread::sleep(Duration::from_millis(70));
+            std::thread::sleep(Duration::from_millis(100));
         }
         let idle = host.idle();
         assert_eq!(
