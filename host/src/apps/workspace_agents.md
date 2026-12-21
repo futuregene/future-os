@@ -9,7 +9,11 @@ app id (for example `system-monitor/`).
   unless the request explicitly also asks for a shared component.
 - Each app directory has `app.json`, `index.html`, its assets and an optional
   `server.ts`. Keep each app's persistent user data in its own `data/`
-  directory (ignored by Git).
+  directory (ignored by Git). A **lite app** declares `lite.components` in
+  `app.json` (types `metric`, `text`, `list`, `table`, `bar`, `line`) and is
+  rendered natively by FutureOS; it needs no `index.html`, frontend script or
+  CSS, and a component either has inline data or one backend `/api/...`
+  `source` read with GET. Validate it with `future app check <id>` too.
 - Reusable code shared by several apps lives in `shared/`. App pages can
   reference it as `_shared/<path>` (the runtime maps that prefix to this
   directory's `shared/`); `server.ts` can import it with `../shared/<path>`.

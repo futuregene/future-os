@@ -7,8 +7,8 @@ opens an app in the main column; the agent creates and validates them with
 `future app`. There is no build step, no packaging and no registration.
 
 **Apps are on by default.** A fresh install shows the entry and installs the
-`future-app` skill plus four starter apps (System resources, Token usage,
-Minesweeper, Daily toolkit); turning them off in Settings → Apps hides the
+`future-app` skill plus five starter apps (System resources, Token usage,
+Minesweeper, Daily toolkit, Quick reference); turning them off in Settings → Apps hides the
 entry, stops the service and removes the skill from the agent's skill
 directory.
 
@@ -88,6 +88,62 @@ The two per-app files that matter:
 each app's last-open time. Which apps exist is always the directory scan, so
 writing a directory is all it takes to add one.
 
+### Lite apps
+
+An app may declare itself **lite** instead of shipping a page: FutureOS paints
+the declared components natively (no iframe, no `index.html`, no frontend
+JavaScript). The field is optional, so ordinary HTML/JS apps are unchanged:
+
+```json
+{
+  "id": "quick-reference",
+  "title": "Quick reference",
+  "icon": "book",
+  "version": 1,
+  "lite": {
+    "title": "At a glance",
+    "refreshSeconds": 30,
+    "components": [
+      { "type": "metric", "label": "Open issues", "unit": "items", "source": { "api": "/api/summary", "path": "issues.open" } },
+      { "type": "text", "title": "Note", "text": "Reads this app's own backend." },
+      { "type": "list", "title": "Next steps", "items": ["Check today's logs"] },
+      { "type": "table", "title": "Rows", "columns": ["Key", "Value"], "rows": [["a", 1]] },
+      { "type": "bar", "title": "Counts", "items": [{ "label": "A", "value": 3 }] },
+      { "type": "line", "title": "Trend", "points": [1, 2, 3] }
+    ]
+  }
+}
+```
+
+- Supported component types are `metric`, `text`, `list`, `table`, `bar` and
+  `line` (all read-only). Unknown fields or component types fail validation.
+  A lite app lists 1–32 components; `lite.title` is optional (≤80 chars) and
+  `lite.refreshSeconds` is optional (5–3600, absent means manual refresh).
+- Every component carries **either** inline data **or** exactly one `source`,
+  never both or neither. `source.api` is an app-local read-only route starting
+  with `/api/` (no `..`, `//`, `#` or whitespace) and requires `backend`.
+  `source.path` is an optional dot-separated selection into the JSON answer
+  (`summary.today.tokens`, `rows.0.value`; segments `[A-Za-z0-9_-]+`, ≤160
+  chars). The runtime GETs it with the app's normal per-app session; writes are
+  not possible from a lite frame.
+- Inline limits: metric `label` 1–60, `unit` ≤16, `hint` ≤160, `value` a
+  string/number/bool ≤80; text 1–2000 (newlines and tabs allowed); list ≤50
+  items of ≤200 chars each; table 1–8 columns (≤40 chars) and ≤100 rows where
+  every row has exactly the declared column count, cells ≤200; bar ≤50 items
+  with a ≤60-char label and a finite value; line ≤200 finite points. All
+  single-line fields reject control characters.
+- `entry` is not requested for a lite app, so `index.html` need not exist and
+  is not checked; `backend` is still validated normally when present.
+- `future app check` treats a lite app as follows: manifest validation is the
+  whole check for a static lite app (no service started), while a lite app
+  with a backend also checks backend health, requires every distinct
+  `source.api` to be an advertised `GET` route, and fetches each one expecting
+  a 2xx JSON response.
+- The desktop renders lite apps in `LiteAppFrame`: semantic light/dark theme
+  tokens, a responsive 1/2/3-column grid, loading/empty/error states, a refresh
+  button and optional active-only auto-refresh. Lite apps never use the iframe
+  path or a kept-alive slot.
+
 ## The service
 
 `host/src/apps/runtime/main.ts` is a single dependency-free TypeScript file.
@@ -151,6 +207,13 @@ drop.
 5. API requests require a token whose bound app equals the path, so app A's
    token cannot call app B. `Host` must be `127.0.0.1:<port>` and the peer must
    be loopback, which is what defeats DNS rebinding.
+
+Lite apps skip the page entirely: the desktop mints the same per-app session
+through `apps_open` and fetches each `source.api` GET route with
+`Authorization: Bearer <session>` from the native frame. API responses carry
+CORS headers (`Access-Control-Allow-Origin: *`, `OPTIONS` preflight answers
+204) so that native loopback fetch is legal; the token binding and path scope
+are unchanged.
 
 The page is served with a CSP that keeps the model simple and offline-safe:
 `script-src 'self'`, `connect-src 'self'`, `frame-ancestors` limited to the app's
@@ -257,7 +320,7 @@ runs this setup; turning the switch on in Settings → Apps after it was off:
    differ, so an upgrade replacing the skill text replaces the old copy) and
    refreshes the agent's skill cache, so the Skills page and the model see it
    immediately;
-2. writes the four starter apps (`system-monitor`, `token-usage`, `minesweeper`, `daily-toolkit`) — only the
+2. writes the five starter apps (`system-monitor`, `token-usage`, `minesweeper`, `daily-toolkit`, `quick-reference`) — only the
    directories that do not exist yet, so a starter app the user or agent
    edited is kept; a starter app whose installed `app.json` version is older
    than the bundled version has its bundled files refreshed in place (keeping
@@ -285,7 +348,11 @@ so the agent never offers an app the user cannot open.
 
 ### Bundled starter apps
 
-The four starter apps ship with the features other apps are expected to copy:
+The five starter apps ship with the features other apps are expected to copy:
+
+- `quick-reference` is a static lite app with only `app.json`: it exercises
+  every read-only component type (`text`, `metric`, `list`, `table`, `bar`,
+  `line`) and needs no `index.html`, script or backend.
 
 - `token-usage` sets `"isolate": true`, so its heavy 30-day SQLite scan runs in
   a per-app worker thread without stalling other apps; its `/overview` route
@@ -309,7 +376,8 @@ The four starter apps ship with the features other apps are expected to copy:
   `GET /api/summary` route (`cpu`, `memory`, `gpu`, `disk` and the `at`
   timestamp), so its list card shows live usage without opening the app.
 - Their bundled versions are bumped (`system-monitor` 5, `token-usage` 5,
-  `minesweeper` 3, `daily-toolkit` 2), so existing installs refresh the bundled
+  `minesweeper` 3, `daily-toolkit` 2, `quick-reference` 1), so existing
+  installs refresh the bundled
   files in place while keeping `data/` and user-added files.
 
 ## CLI
@@ -318,7 +386,7 @@ The four starter apps ship with the features other apps are expected to copy:
 future app list [--json]                 every app, state, whether the service runs
 future app status [<id>...] [--json]    live status: health, caches, idle/worker, data size
 future app new <id> --title "…"          scaffold (app.json + page + server.ts stub)
-future app check [<id>…] [--json]        manifest → entry HTTP → backend import → health, with ms latencies
+future app check [<id>…] [--json]        manifest → entry HTTP → backend import → health (lite skips entry), with ms latencies
 future app open <id> [--theme dark]      start/reuse the service, print a tokenised URL
 future app api <id> [<path>] [--method M] [--data JSON] [--raw]
                                            read an app backend's data (empty path = routes)
@@ -341,7 +409,9 @@ future app skill [--print]               install the future-app agent skill
 
 `check` is the acceptance step: it is what the skill runs, and what CI could run
 against an example app. It exits non-zero on the first failing step and names
-it.
+it. For a lite app the entry HTTP step is skipped; a static lite app passes on
+manifest validation alone without starting the runtime, and a lite app with a
+backend must expose every `source.api` as a `GET` route returning JSON.
 
 `status [<id>...]` only reads the service that is already running; it never
 starts one. With no ids it reports every app. Each app row carries its
@@ -519,6 +589,16 @@ backend session, extracts only the listed fields, and caches the result:
   (localStorage): switching to another section and clicking Apps returns to
   the last-opened app; Back to list makes the list the remembered state; a
   app removed from disk falls back to the list.
+- **Lite apps are rendered natively.** When `app.json` has a `lite` block the
+  desktop opens `LiteAppFrame` instead of an iframe: components use the app's
+  semantic theme tokens and a mobile-first grid (1 column, 2 from `sm`, 3 from
+  `lg`), show loading, empty, invalid-data and per-source error states, refresh
+  on demand and auto-refresh only while the frame is active, and support back
+  and fullscreen. A lite app is not put in the kept-alive iframe pool, so it
+  neither occupies nor evicts one of the three iframe slots, and opening it in
+  the list or from the shell palette never mints an `apps_open` session unless
+  it has a backend `source` to read. A draft lite app shows the same Building
+  state as any draft.
 - Opening fills the main column with the app and a thin toolbar (Modify,
   close, title, reload, fullscreen, open in browser). The app page fills that
   column edge to edge. The list keeps its query and scroll position behind it.
@@ -763,7 +843,8 @@ agent the numbers, not a reason to edit the app. Apps without a backend
 ## Debugging
 
 1. `future app list` — manifest invalid? The reason is printed under the id.
-2. `future app check <id>` — which step failed: entry, import, or health.
+2. `future app check <id>` — which step failed: entry, import, or health (lite
+   apps skip the entry check and also validate/fetch each backend source).
 3. `future app logs --follow` — the backend exception and stack.
 4. `future app doctor` — interpreter missing is the failure that stops all
    backends.
@@ -775,11 +856,19 @@ agent the numbers, not a reason to edit the app. Apps without a backend
 - `host/src/apps/runtime/main.ts` is exercised end to end by `future app
   check` against a live service; the smoke path is
   `FUTURE_HOME=/tmp/x future app new demo && future app check demo`.
-- Rust: manifest validation and scanning (`host/src/apps/manifest.rs`), state
-  ordering (`state.rs`), and the skill's presence (`skill.rs`).
+- Rust: manifest validation and scanning (`host/src/apps/manifest.rs`,
+  including lite schema/limits and `AppSummary.lite`), state ordering
+  (`state.rs`), the skill's presence (`skill.rs`), and lite `future app check`
+  behavior in `mod.rs` (static lite passes without a service, invalid lite
+  declarations fail).
 - Desktop: `desktop/src/features/apps/*.test.tsx` covers ordering/search, the
   entry's visibility rule (follows the settings switch), pinning, and the
-  frame's sandbox attributes.
+  frame's sandbox attributes. Lite apps add `liteData.test.ts`
+  (source collection, session/path resolution, fetch/error isolation),
+  `LiteAppFrame.test.tsx` (all component types, theme tokens, grid, loading,
+  empty/invalid/error, refresh, auto-refresh, draft), and AppsView coverage
+  that lite apps open natively without `apps_open`/iframe and never take a
+  kept-alive slot.
 - Settings: `host/src/apps/setup.rs` and `defaults/mod.rs` cover installing
   the skill and starter apps on enable, refreshing outdated starter apps when
   their bundled version is newer while keeping edits at the current version
@@ -794,7 +883,8 @@ agent the numbers, not a reason to edit the app. Apps without a backend
 - Starter apps: `host/src/apps/defaults/mod.rs` and
   `host/src/apps/defaults_contract.test.mjs` cover bundled versions, manifest
   actions against backend routes, the `system-monitor` widget declaration, the lifecycle/render-budget adoption of
-  `daily-toolkit` and `minesweeper`, and a live `token-usage` run in its
+  `daily-toolkit` and `minesweeper`, the static lite `quick-reference`
+  declaration, and a live `token-usage` run in its
   isolated worker with a SQLite fixture (health, route cache hit/miss and a
   cache-bypassing `POST /api/refresh`). `workspace_app_query.test.mjs` covers
   `createLifecycle` state restore, hide/pagehide persistence and `createPoller`.

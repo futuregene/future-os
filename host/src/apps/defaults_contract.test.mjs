@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,6 +88,21 @@ test("starter manifests carry bumped versions, safe actions and matching routes"
     monitorServer.includes(`"GET ${widget.path.slice("/api".length)}"`),
     "system-monitor: widget route exists in server.ts",
   );
+});
+
+test("quick-reference is a lite starter without entry, backend or frontend JS", () => {
+  const data = manifest("quick-reference");
+  assert.equal(data.id, "quick-reference");
+  assert.ok(Number.isInteger(data.version) && data.version >= 1, `quick-reference: ${data.version}`);
+  assert.equal(data.backend, undefined, "lite app needs no backend");
+  assert.equal(data.entry, undefined, "lite app needs no entry page");
+  assert.ok(data.lite && Array.isArray(data.lite.components), "lite components are declared");
+  const types = new Set(data.lite.components.map((component) => component.type));
+  for (const type of ["metric", "text", "list", "table", "bar", "line"]) {
+    assert.ok(types.has(type), `quick-reference shows a ${type} component`);
+  }
+  // Only app.json ships: the desktop renders the components natively.
+  assert.deepEqual(readdirSync(join(defaultsDir, "quick-reference")), ["app.json"]);
 });
 
 test("daily-toolkit and minesweeper adopt shared lifecycle and render-budget contracts", () => {

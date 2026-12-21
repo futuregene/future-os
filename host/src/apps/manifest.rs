@@ -131,6 +131,113 @@ pub fn valid_widget_key(key: &str) -> bool {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
     })
 }
+/// A display scalar in a lite component: a string for labels/values or a
+/// JSON number/bool for static data. Kept typed so number formatting survives
+/// serialization to the desktop (`12` stays `12`, not `12.0`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LiteValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiteSource {
+    /// App-local read-only route, starting with `/api/`.
+    pub api: String,
+    /// Optional dot-separated selection inside the JSON response
+    /// (`summary.today.tokens`, `rows.0.value`). Absent uses the whole body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiteBarItem {
+    pub label: String,
+    pub value: f64,
+}
+
+/// One read-only component in a declarative lite app. Every variant carries
+/// either inline data, or exactly one `source` (an app backend read-only GET
+/// route) — validation enforces the choice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum LiteComponent {
+    Metric {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<LiteValue>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<LiteSource>,
+    },
+    Text {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<LiteSource>,
+    },
+    List {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        items: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<LiteSource>,
+    },
+    Table {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        columns: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<Vec<Vec<LiteValue>>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<LiteSource>,
+    },
+    Bar {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        items: Option<Vec<LiteBarItem>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<LiteSource>,
+    },
+    Line {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<Vec<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<LiteSource>,
+    },
+}
+
+/// A declarative, native-rendered lite app. The desktop renders `components`
+/// with its own theme and components instead of hosting an iframe; data is
+/// either inline or read from the app's own read-only backend route.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiteApp {
+    /// Optional heading shown above the component grid; the manifest `title`
+    /// stays the card/app name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Auto-refresh interval in seconds (5–3600). Absent means manual refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_seconds: Option<u32>,
+    pub components: Vec<LiteComponent>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +273,11 @@ pub struct AppManifest {
     /// Optional read-only summary for the app's card on the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widget: Option<AppWidget>,
+    /// Declarative lite app: FutureOS renders the listed components natively,
+    /// so the app needs no iframe, page entry or frontend JavaScript. Backward
+    /// compatible: absent for ordinary HTML/JS apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lite: Option<LiteApp>,
 }
 
 fn default_entry() -> String {
@@ -195,6 +307,9 @@ pub struct AppSummary {
     pub draft: bool,
     /// The manifest declares a `widget` summary card.
     pub has_widget: bool,
+    /// Present for a lite app so the desktop knows to render it natively.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lite: Option<LiteApp>,
 }
 
 /// The apps root under a FutureOS home, migrating the legacy `panels/`
@@ -255,6 +370,274 @@ pub fn load(root: &Path, id: &str) -> Result<AppManifest, String> {
     Ok(manifest)
 }
 
+/// A lite component's one-line display string: 1–`max` characters, no
+/// control characters. (`text` may contain newlines and tabs.)
+fn lite_line(index: usize, field: &str, value: &str, max: usize) -> Result<(), String> {
+    let length = value.chars().count();
+    if value.trim().is_empty() || length > max || value.chars().any(|ch| ch.is_control()) {
+        return Err(format!(
+            "lite component {index}: {field} must be 1–{max} single-line characters"
+        ));
+    }
+    Ok(())
+}
+
+fn lite_optional_line(
+    index: usize,
+    field: &str,
+    value: Option<&str>,
+    max: usize,
+) -> Result<(), String> {
+    match value {
+        Some(text) => lite_line(index, field, text, max),
+        None => Ok(()),
+    }
+}
+
+fn lite_text_value(index: usize, field: &str, value: &LiteValue, max: usize) -> Result<(), String> {
+    match value {
+        LiteValue::String(text) => {
+            if text.trim().is_empty() || text.chars().count() > max {
+                return Err(format!(
+                    "lite component {index}: {field} string must be 1–{max} characters"
+                ));
+            }
+            if text.chars().any(|ch| ch.is_control()) {
+                return Err(format!(
+                    "lite component {index}: {field} string must be a single line"
+                ));
+            }
+        }
+        LiteValue::Int(_) => {}
+        LiteValue::Float(number) if !number.is_finite() => {
+            return Err(format!(
+                "lite component {index}: {field} must be a finite number"
+            ));
+        }
+        LiteValue::Float(_) | LiteValue::Bool(_) => {}
+    }
+    Ok(())
+}
+
+fn lite_source_valid(index: usize, source: &LiteSource, has_backend: bool) -> Result<(), String> {
+    if !has_backend {
+        return Err(format!(
+            "lite component {index}: source requires a backend (add \"backend\" to app.json)"
+        ));
+    }
+    if !valid_action_path(&source.api) {
+        return Err(format!(
+            "lite component {index}: source api {:?} must be an app-local read-only path starting with /api/ (no .., //, # or whitespace)",
+            source.api
+        ));
+    }
+    if let Some(path) = &source.path {
+        if path.trim().is_empty()
+            || path.len() > 160
+            || path.split('.').any(|segment| {
+                segment.is_empty()
+                    || !segment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            })
+        {
+            return Err(format!(
+                "lite component {index}: source path {:?} must be dot-separated keys or indexes (letters, digits, _ and -)",
+                source.path.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn lite_data_choice<T>(
+    index: usize,
+    field: &str,
+    inline: Option<&T>,
+    source: Option<&LiteSource>,
+    has_backend: bool,
+) -> Result<(), String> {
+    match (inline, source) {
+        (Some(_), Some(_)) => Err(format!(
+            "lite component {index}: {field} needs either inline data or \"source\", not both"
+        )),
+        (None, None) => Err(format!(
+            "lite component {index}: {field} needs inline data or \"source\""
+        )),
+        (_, Some(source)) => lite_source_valid(index, source, has_backend),
+        _ => Ok(()),
+    }
+}
+
+fn validate_lite(manifest: &AppManifest, lite: &LiteApp) -> Result<(), String> {
+    if let Some(title) = &lite.title {
+        if title.trim().is_empty()
+            || title.chars().count() > 80
+            || title.chars().any(|ch| ch.is_control())
+        {
+            return Err("lite.title must be 1–80 single-line characters".to_string());
+        }
+    }
+    if let Some(seconds) = lite.refresh_seconds {
+        if !(5..=3600).contains(&seconds) {
+            return Err("lite.refreshSeconds must be between 5 and 3600".to_string());
+        }
+    }
+    if lite.components.is_empty() {
+        return Err("lite.components must list at least one component".to_string());
+    }
+    if lite.components.len() > 32 {
+        return Err("lite.components may list at most 32 components".to_string());
+    }
+    let has_backend = manifest.backend.is_some();
+    for (index, component) in lite.components.iter().enumerate() {
+        match component {
+            LiteComponent::Metric {
+                label,
+                unit,
+                hint,
+                value,
+                source,
+            } => {
+                let label = label
+                    .as_deref()
+                    .ok_or_else(|| format!("lite component {index}: metric label is required"))?;
+                lite_line(index, "metric label", label, 60)?;
+                lite_optional_line(index, "metric unit", unit.as_deref(), 16)?;
+                lite_optional_line(index, "metric hint", hint.as_deref(), 160)?;
+                lite_data_choice(index, "value", value.as_ref(), source.as_ref(), has_backend)?;
+                if let Some(value) = value {
+                    lite_text_value(index, "metric value", value, 80)?;
+                }
+            }
+            LiteComponent::Text {
+                title,
+                text,
+                source,
+            } => {
+                lite_optional_line(index, "title", title.as_deref(), 80)?;
+                lite_data_choice(index, "text", text.as_ref(), source.as_ref(), has_backend)?;
+                if let Some(text) = text {
+                    let length = text.chars().count();
+                    if text.trim().is_empty()
+                        || length > 2000
+                        || text
+                            .chars()
+                            .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+                    {
+                        return Err(format!(
+                            "lite component {index}: text must be 1–2000 characters"
+                        ));
+                    }
+                }
+            }
+            LiteComponent::List {
+                title,
+                items,
+                source,
+            } => {
+                lite_optional_line(index, "title", title.as_deref(), 80)?;
+                lite_data_choice(index, "items", items.as_ref(), source.as_ref(), has_backend)?;
+                if let Some(items) = items {
+                    if items.len() > 50 {
+                        return Err(format!(
+                            "lite component {index}: list may hold at most 50 items"
+                        ));
+                    }
+                    for item in items {
+                        lite_line(index, "list item", item, 200)?;
+                    }
+                }
+            }
+            LiteComponent::Table {
+                title,
+                columns,
+                rows,
+                source,
+            } => {
+                lite_optional_line(index, "title", title.as_deref(), 80)?;
+                if columns.is_empty() || columns.len() > 8 {
+                    return Err(format!(
+                        "lite component {index}: table columns must hold 1–8 column names"
+                    ));
+                }
+                for column in columns {
+                    lite_line(index, "table column", column, 40)?;
+                }
+                lite_data_choice(index, "rows", rows.as_ref(), source.as_ref(), has_backend)?;
+                if let Some(rows) = rows {
+                    if rows.len() > 100 {
+                        return Err(format!(
+                            "lite component {index}: table may hold at most 100 rows"
+                        ));
+                    }
+                    for row in rows {
+                        if row.len() != columns.len() {
+                            return Err(format!(
+                                "lite component {index}: every table row must have {} cells",
+                                columns.len()
+                            ));
+                        }
+                        for cell in row {
+                            lite_text_value(index, "table cell", cell, 200)?;
+                        }
+                    }
+                }
+            }
+            LiteComponent::Bar {
+                title,
+                items,
+                source,
+            } => {
+                lite_optional_line(index, "title", title.as_deref(), 80)?;
+                lite_data_choice(index, "items", items.as_ref(), source.as_ref(), has_backend)?;
+                if let Some(items) = items {
+                    if items.len() > 50 {
+                        return Err(format!(
+                            "lite component {index}: bar chart may hold at most 50 items"
+                        ));
+                    }
+                    for item in items {
+                        lite_line(index, "bar label", &item.label, 60)?;
+                        if !item.value.is_finite() {
+                            return Err(format!(
+                                "lite component {index}: bar value must be a finite number"
+                            ));
+                        }
+                    }
+                }
+            }
+            LiteComponent::Line {
+                title,
+                points,
+                source,
+            } => {
+                lite_optional_line(index, "title", title.as_deref(), 80)?;
+                lite_data_choice(
+                    index,
+                    "points",
+                    points.as_ref(),
+                    source.as_ref(),
+                    has_backend,
+                )?;
+                if let Some(points) = points {
+                    if points.len() > 200 {
+                        return Err(format!(
+                            "lite component {index}: line chart may hold at most 200 points"
+                        ));
+                    }
+                    if points.iter().any(|point| !point.is_finite()) {
+                        return Err(format!(
+                            "lite component {index}: line points must be finite numbers"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate(root: &Path, id: &str, manifest: &AppManifest) -> Result<(), String> {
     if manifest.id != id {
         return Err(format!(
@@ -276,6 +659,11 @@ fn validate(root: &Path, id: &str, manifest: &AppManifest) -> Result<(), String>
         ("backend", manifest.backend.as_ref()),
     ] {
         let Some(value) = value else { continue };
+        // A lite app is rendered natively; its `entry` (default index.html) is
+        // never requested, so it does not have to exist.
+        if label == "entry" && manifest.lite.is_some() {
+            continue;
+        }
         let relative = Path::new(value);
         if relative.components().any(|part| {
             matches!(
@@ -338,6 +726,9 @@ fn validate(root: &Path, id: &str, manifest: &AppManifest) -> Result<(), String>
                 action.id, action.path
             ));
         }
+    }
+    if let Some(lite) = &manifest.lite {
+        validate_lite(manifest, lite)?;
     }
     Ok(())
 }
@@ -447,6 +838,7 @@ pub fn scan(root: &Path) -> Result<Vec<AppSummary>, Error> {
                 created_at: manifest.created_at,
                 draft: manifest.draft,
                 has_widget: manifest.widget.is_some(),
+                lite: manifest.lite,
             }),
             Err(error) => apps.push(AppSummary {
                 id: id.clone(),
@@ -460,6 +852,7 @@ pub fn scan(root: &Path) -> Result<Vec<AppSummary>, Error> {
                 created_at: None,
                 draft: false,
                 has_widget: false,
+                lite: None,
             }),
         }
     }
@@ -908,5 +1301,123 @@ mod tests {
         let manifest = load(&root, "demo").unwrap();
         assert_eq!(manifest.title, "Demo");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn lite_manifests_validate_strictly_without_entry_or_backend() {
+        let root = std::env::temp_dir().join(format!("futureos-app-lite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |manifest: serde_json::Value| {
+            std::fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
+        };
+
+        // Every read-only component type validates with inline data; no
+        // index.html exists and no service is needed.
+        write(serde_json::json!({
+            "id": "demo",
+            "title": "Demo",
+            "lite": {
+                "title": "Overview",
+                "refreshSeconds": 30,
+                "components": [
+                    {"type": "metric", "label": "CPU", "value": 12.5, "unit": "%", "hint": "now"},
+                    {"type": "text", "title": "Note", "text": "Line one\nLine two"},
+                    {"type": "list", "title": "Items", "items": ["a", "b"]},
+                    {"type": "table", "title": "Rows", "columns": ["Name", "Value"], "rows": [["a", 1], ["b", true]]},
+                    {"type": "bar", "title": "Bars", "items": [{"label": "a", "value": 3}]},
+                    {"type": "line", "title": "Trend", "points": [1, 2.5, 3]}
+                ]
+            }
+        }));
+        let manifest = load(&root, "demo").expect("lite manifest loads without index.html");
+        let lite = manifest.lite.expect("lite config");
+        assert_eq!(lite.components.len(), 6);
+        let apps = scan(&root).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert!(apps[0].lite.is_some(), "summary carries the lite config");
+
+        // One read-only backend source path may feed a component.
+        std::fs::write(dir.join("server.ts"), "export const routes = {};").unwrap();
+        write(serde_json::json!({
+            "id": "demo",
+            "title": "Demo",
+            "backend": "server.ts",
+            "lite": {
+                "components": [
+                    {"type": "metric", "label": "Tokens", "source": {"api": "/api/summary", "path": "today.tokens"}},
+                    {"type": "table", "columns": ["A"], "source": {"api": "/api/summary", "path": "rows"}}
+                ]
+            }
+        }));
+        assert!(load(&root, "demo").is_ok());
+
+        let invalid = |manifest: serde_json::Value, expected: &str| {
+            write(manifest);
+            let error = load(&root, "demo").unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        };
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": []}}),
+            "at least one",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "metric", "label": "X", "value": 1}], "extra": true}}),
+            "unknown field",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "pie", "label": "X", "value": 1}]}}),
+            "unknown variant",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "metric", "label": "X", "value": 1, "extra": 1}]}}),
+            "unknown field",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "metric", "value": 1}]}}),
+            "label is required",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "metric", "label": "X"}]}}),
+            "needs inline data or \"source\"",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "backend": "server.ts", "lite": {"components": [{"type": "metric", "label": "X", "value": 1, "source": {"api": "/api/x"}}]}}),
+            "not both",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "metric", "label": "X", "source": {"api": "/api/x"}}]}}),
+            "requires a backend",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "backend": "server.ts", "lite": {"components": [{"type": "metric", "label": "X", "source": {"api": "../escape"}}]}}),
+            "/api/",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "backend": "server.ts", "lite": {"components": [{"type": "metric", "label": "X", "source": {"api": "/api/x", "path": "a[0]"}}]}}),
+            "source path",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"refreshSeconds": 1, "components": [{"type": "metric", "label": "X", "value": 1}]}}),
+            "refreshSeconds",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "table", "columns": [], "rows": []}]}}),
+            "columns",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "table", "columns": ["A"], "rows": [["a", "b"]]}]}}),
+            "cells",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "text", "text": ""}]}}),
+            "text",
+        );
+        invalid(
+            serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "bar", "items": [{"label": "X", "value": "high"}]}]}}),
+            "invalid",
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

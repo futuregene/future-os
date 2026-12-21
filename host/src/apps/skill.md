@@ -8,7 +8,8 @@ description: >
   Apps are off until enabled in Settings. Use when the user says "创建一个 xxx 的应用",
   "做个应用/看板/小工具", "把它做成应用", "把这个数据做成应用", "create an app for …",
   or asks to fix an app that will not open. Also covers changing an existing app's
-  layout or backend. All apps live in one Git-backed workspace at `~/.future/apps`,
+  layout or backend, and declarative lite apps rendered natively from app.json.
+  All apps live in one Git-backed workspace at `~/.future/apps`,
   each in its own subdirectory; commit changes in that shared repository.
 category: tools
 allowed-tools: Bash(future:*), Bash(git:*)
@@ -18,7 +19,9 @@ allowed-tools: Bash(future:*), Bash(git:*)
 
 All apps live in one FutureOS workspace and Git repository at `~/.future/apps`:
 each app is a subdirectory named by its app id (`~/.future/apps/<id>/`) with an
-`app.json`, an `index.html`, its assets, and an optional `server.ts`. The
+`app.json`, an `index.html`, its assets, and an optional `server.ts`. A
+**lite** app instead declares `lite.components` in `app.json` and is rendered
+natively by the desktop without an `index.html` or frontend script. The
 workspace has a shared `AGENTS.md` and a `shared/` directory for common
 components. The desktop lists each app subdirectory and opens it inside the
 app; the CLI validates it. Nothing else is involved — no build step, no
@@ -86,6 +89,8 @@ for a browser.
 4. **Write the app.** `app.json` (set `icon`), `index.html`, `app.js`,
    `style.css`, and `server.ts` when there is data to fetch. Set `"backend"` to
    `"server.ts"` only when that file exists; a pure visual app omits the key.
+   For a small read-only dashboard, prefer a **lite app** (see below) with
+   only `app.json` — no page, CSS or frontend script is needed.
    `future app new` marks the app `"draft": true`: until you clear it the
    desktop shows “应用正在制作中” instead of the page, and `future app check`
    refuses it. Once the app really is ready, set `"draft": false` in
@@ -95,7 +100,10 @@ for a browser.
    future app check <id>
    ```
    It checks the manifest, fetches the entry page, imports the backend and calls
-   its `GET /api/__health`. Non-zero exit means it is not done — including a
+   its `GET /api/__health`. For a lite app the entry fetch is skipped; a static
+   lite app passes on manifest validation alone, while a backend-backed lite app
+   must expose every `source.api` as a JSON `GET` route (check verifies and
+   fetches each one). Non-zero exit means it is not done — including a
    app still marked `"draft": true`; read the error, fix it, run it again. The entry and backend lines also print their latency in
    ms — hold them to the budget in **Open speed** below before you call the
    app done.
@@ -123,6 +131,52 @@ for the commits touching its subdirectory and `future app rollback <id> <commit>
 (preview) or with `--yes` to restore its tracked files as one new forward commit
 that leaves other apps and `data/` alone. Do not reset, rebase or amend the
 shared repository's history.
+
+## Declarative lite apps
+
+A lite app has no `index.html`, `app.js` or `style.css`: the desktop paints its
+`app.json` `lite` block with FutureOS's own components, following light/dark
+theme and phone layout. It is still a normal subdirectory in the workspace and
+goes through `future app check` and Git like any app.
+
+```json
+{
+  "id": "quick-reference",
+  "title": "快捷参考",
+  "icon": "book",
+  "version": 1,
+  "lite": {
+    "title": "速览",
+    "refreshSeconds": 30,
+    "components": [
+      { "type": "metric", "label": "Tokens", "unit": "today", "source": { "api": "/api/summary", "path": "today" } },
+      { "type": "text", "title": "Note", "text": "Static text." },
+      { "type": "list", "title": "Steps", "items": ["First"] },
+      { "type": "table", "title": "Rows", "columns": ["Key", "Value"], "rows": [["a", 1]] },
+      { "type": "bar", "title": "Counts", "items": [{ "label": "A", "value": 3 }] },
+      { "type": "line", "title": "Trend", "points": [1, 2, 3] }
+    ]
+  }
+}
+```
+
+- Component types: `metric`, `text`, `list`, `table`, `bar`, `line` (read-only).
+  Unknown keys/types fail validation. 1–32 components; optional `lite.title`
+  (≤80), optional `refreshSeconds` (5–3600).
+- Each component has **exactly one** of inline data or `source`. `source.api` is
+  an app-local `/api/...` GET route (no `..`, `//`, `#`, whitespace) and requires
+  `"backend": "server.ts"`; optional `source.path` is dot-separated keys/indexes
+  (`summary.today`, `rows.0.value`) into the JSON response. Keep inline limits:
+  metric label ≤60, unit ≤16, hint ≤160; text ≤2000 (newlines allowed); list ≤50
+  items of ≤200; table 1–8 columns (≤40) and ≤100 rows with exact cell count
+  (cells ≤200); bar ≤50 items (label ≤60, finite value); line ≤200 finite points.
+- `future app check` skips the entry page for lite apps; with a backend it also
+  verifies each `source.api` is a declared GET route returning JSON. A backend
+  route backing a lite component should be read-only and cheap — cache slow
+  reads like any other API route.
+- The desktop renders lite apps in place of an iframe, so they need no
+  responsive page CSS, lifecycle helper, theme CSS or `localStorage` handling.
+  For charts/controls/browsing a lite app cannot express, build an HTML app.
 
 ## Backend contract (`server.ts`)
 
@@ -426,12 +480,14 @@ The bar is "a small tool I would leave on a second monitor", not "a demo":
 - No emoji, no gradients for their own sake, no fake data presented as real. If
   a value is unavailable, say so.
 
-Four starter apps are installed when the user enables apps, and are worth
+Five starter apps are installed when the user enables apps, and are worth
 copying from: `system-monitor` (polling backend, per-core bars, CPU/memory/GPU
 disk/network cards), `token-usage` (reads a local SQLite file through
 `node:sqlite`, cached for 45 s, daily stacked bars and leaderboards),
-`minesweeper` (a game whose backend persists scores under `data/`) and
-`daily-toolkit` (calculator, notes and a pomodoro timer in one app).
+`minesweeper` (a game whose backend persists scores under `data/`),
+`daily-toolkit` (calculator, notes and a pomodoro timer in one app) and
+`quick-reference` (a static lite app showing every declarative component type
+from `app.json` alone).
 
 ## Shared components
 
@@ -470,7 +526,8 @@ repository, so several apps can reuse it without duplicating files:
 
 1. `future app list` — is the manifest `invalid`? The error is printed under
    the id.
-2. `future app check <id>` — which step fails: entry, backend import, health?
+2. `future app check <id>` — which step fails: entry, backend import, health,
+   or a lite `source` route (lite apps have no entry check).
 3. `future app logs --lines 50` — the backend's exception and its stack.
 4. `future app status <id>` — is the service running and the app loaded? Is an
    isolated app's worker live, how much cache is in use, how big is `data/`?

@@ -393,6 +393,7 @@ mod tests {
             icon: None,
             has_backend: true,
             has_widget: false,
+            lite: None,
             pinned: false,
             status,
             error: (status == AppStatus::Invalid).then(|| "invalid app.json".to_string()),

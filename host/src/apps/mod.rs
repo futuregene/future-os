@@ -31,7 +31,7 @@ pub use actions::ActionCall;
 pub use git::{AppCommit, RollbackChange, RollbackReport, DEFAULT_HISTORY_LIMIT};
 pub use manifest::{
     valid_action_id, valid_id, AppAction, AppManifest, AppStatus, AppSummary, AppWidget,
-    AppWidgetField,
+    AppWidgetField, LiteApp, LiteBarItem, LiteComponent, LiteSource, LiteValue,
 };
 pub use remove::{remove, RemoveReport};
 pub use widget::{AppWidgetEntry, AppWidgetSummary, WidgetMetric};
@@ -419,6 +419,13 @@ pub fn check(id: &str) -> CheckReport {
         }
     };
     report.draft = manifest.draft;
+    let lite = manifest.lite.as_ref();
+    // A static lite app has no page or backend to check: the manifest
+    // validation above is the whole verification, and no service is started.
+    if lite.is_some() && manifest.backend.is_none() {
+        report.ok = true;
+        return finish_check(report);
+    }
     let started = match server::ensure_started_tracked(false) {
         Ok((info, started)) => (info, started),
         Err(error) => {
@@ -429,12 +436,15 @@ pub fn check(id: &str) -> CheckReport {
     let (_, started_here) = started;
     let result = (|| -> Result<(), String> {
         let (base, session) = server::session(id)?;
-        let entry_started = std::time::Instant::now();
-        let entry = server::request("GET", &format!("{base}/a/{id}/"), &[], None)?;
-        report.entry_ms = Some(entry_started.elapsed().as_millis() as u64);
-        report.entry_status = Some(entry.status);
-        if !(200..300).contains(&entry.status) {
-            return Err(format!("entry returned {}", entry.status));
+        // Lite apps render natively: their entry page is never requested.
+        if lite.is_none() {
+            let entry_started = std::time::Instant::now();
+            let entry = server::request("GET", &format!("{base}/a/{id}/"), &[], None)?;
+            report.entry_ms = Some(entry_started.elapsed().as_millis() as u64);
+            report.entry_status = Some(entry.status);
+            if !(200..300).contains(&entry.status) {
+                return Err(format!("entry returned {}", entry.status));
+            }
         }
         if manifest.backend.is_some() {
             let backend_started = std::time::Instant::now();
@@ -463,6 +473,41 @@ pub fn check(id: &str) -> CheckReport {
                     .unwrap_or("backend health failed")
                     .to_string());
             }
+            if let Some(lite) = lite {
+                let mut checked: Vec<String> = Vec::new();
+                for source in lite_sources(lite) {
+                    if checked.iter().any(|seen| seen == &source) {
+                        continue;
+                    }
+                    let path_only = source.split('?').next().unwrap_or(&source);
+                    let route = path_only.strip_prefix("/api").unwrap_or(path_only);
+                    let has_route = report.routes.iter().any(|advertised| {
+                        advertised == &format!("GET {route}")
+                            || advertised == &format!("GET {path_only}")
+                            || advertised == route
+                            || advertised == path_only
+                    });
+                    if !has_route {
+                        return Err(format!(
+                            "lite source {source} has no GET route in the backend"
+                        ));
+                    }
+                    let after_api = source.strip_prefix("/api").unwrap_or(&source);
+                    let data = server::request(
+                        "GET",
+                        &format!("{base}/a/{id}/api{after_api}"),
+                        &[("authorization", &format!("Bearer {session}"))],
+                        None,
+                    )?;
+                    if !(200..300).contains(&data.status) {
+                        return Err(format!("lite source {source} returned {}", data.status));
+                    }
+                    data.json().map_err(|error| {
+                        format!("lite source {source} did not return JSON: {error}")
+                    })?;
+                    checked.push(source);
+                }
+            }
         }
         Ok(())
     })();
@@ -473,6 +518,37 @@ pub fn check(id: &str) -> CheckReport {
         Ok(()) => report.ok = true,
         Err(error) => report.error = Some(error),
     }
+    finish_check(report)
+}
+
+/// Every backend route a lite app reads through `source.api`.
+fn lite_sources(lite: &LiteApp) -> Vec<String> {
+    let mut sources = Vec::new();
+    let mut push = |source: &LiteSource| {
+        if !sources.iter().any(|seen: &String| seen == &source.api) {
+            sources.push(source.api.clone());
+        }
+    };
+    for component in &lite.components {
+        match component {
+            LiteComponent::Metric { source, .. }
+            | LiteComponent::Text { source, .. }
+            | LiteComponent::List { source, .. }
+            | LiteComponent::Table { source, .. }
+            | LiteComponent::Bar { source, .. }
+            | LiteComponent::Line { source, .. } => {
+                if let Some(source) = source {
+                    push(source);
+                }
+            }
+        }
+    }
+    sources
+}
+
+/// A draft never passes; make the draft reason visible when nothing else has
+/// already failed so the asset cannot be reported as ready.
+fn finish_check(mut report: CheckReport) -> CheckReport {
     if report.draft {
         report.ok = false;
         if report.error.is_none() {
@@ -845,5 +921,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(manifest::app_dir(&root, id));
         let error = api(id, "GET", "", None).unwrap_err();
         assert!(error.contains(id), "{error}");
+    }
+
+    #[test]
+    fn lite_apps_check_as_static_without_starting_the_service() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("apps-lite-check");
+        let root = manifest::root();
+        let dir = manifest::app_dir(&root, "quick");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |lite: Value| {
+            let manifest = serde_json::json!({"id": "quick", "title": "Quick", "lite": lite});
+            std::fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
+        };
+        write(serde_json::json!({
+            "components": [
+                {"type": "metric", "label": "Count", "value": 3},
+                {"type": "list", "items": ["a"]}
+            ]
+        }));
+        let report = check("quick");
+        assert!(report.ok, "{report:?}");
+        assert!(report.entry_status.is_none());
+        assert!(report.backend_status.is_none());
+
+        // An invalid lite declaration is rejected by check with the schema error.
+        write(serde_json::json!({"components": [{"type": "metric", "label": "X"}]}));
+        let report = check("quick");
+        assert!(!report.ok);
+        assert!(report
+            .error
+            .unwrap_or_default()
+            .contains("needs inline data or \"source\""));
+
+        // Draft still fails, naming the draft step.
+        std::fs::write(
+            dir.join("app.json"),
+            serde_json::json!({
+                "id": "quick", "title": "Quick", "draft": true,
+                "lite": {"components": [{"type": "metric", "label": "X", "value": 1}]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let report = check("quick");
+        assert!(!report.ok);
+        assert!(report.draft);
+        assert!(report.error.unwrap_or_default().contains("draft"));
     }
 }
