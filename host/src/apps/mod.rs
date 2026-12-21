@@ -1058,6 +1058,213 @@ fn externalize_inline_scripts(html: &str) -> (String, Vec<(String, String)>) {
     (out, scripts)
 }
 
+fn decode_html_entities(value: &str) -> String {
+    value
+        .replace("&quot;", "\"")
+        .replace("&#34;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn find_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    let mut index = start + 1;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None if byte == b'\'' || byte == b'"' => quote = Some(byte),
+            None if byte == b'>' => return Some(index),
+            None => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Inline `onclick`-style attributes are also blocked by `script-src 'self'`.
+/// Move them into one external handler file: each element gets a data attribute
+/// and an equivalent `addEventListener` binding (`return false` still cancels
+/// the default action). Returns the rewritten page and the optional handler JS.
+fn externalize_inline_handlers(html: &str) -> (String, Option<String>) {
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0usize;
+    let mut handlers: Vec<(usize, String, String)> = Vec::new();
+    let mut next_handler = 0usize;
+    while cursor < html.len() {
+        let Some(relative) = html[cursor..].find('<') else {
+            out.push_str(&html[cursor..]);
+            break;
+        };
+        let start = cursor + relative;
+        if html[start..].starts_with("<!--") {
+            let Some(close) = html[start + 4..].find("-->") else {
+                out.push_str(&html[cursor..]);
+                break;
+            };
+            let end = start + 4 + close + 3;
+            out.push_str(&html[cursor..end]);
+            cursor = end;
+            continue;
+        }
+        let Some(next) = bytes.get(start + 1).copied() else {
+            out.push_str(&html[cursor..]);
+            break;
+        };
+        if !next.is_ascii_alphabetic() {
+            out.push_str(&html[cursor..=start]);
+            cursor = start + 1;
+            continue;
+        }
+        let Some(end) = find_tag_end(bytes, start) else {
+            out.push_str(&html[cursor..]);
+            break;
+        };
+        out.push_str(&html[cursor..start]);
+        let tag = &html[start..=end];
+        let mut tag_end = 1usize;
+        while tag_end < tag.len()
+            && !tag.as_bytes()[tag_end].is_ascii_whitespace()
+            && tag.as_bytes()[tag_end] != b'>'
+            && tag.as_bytes()[tag_end] != b'/'
+        {
+            tag_end += 1;
+        }
+        let name = tag[1..tag_end].to_ascii_lowercase();
+        let mut rewrites: Vec<(usize, usize)> = Vec::new();
+        let mut tag_handlers: Vec<(String, String)> = Vec::new();
+        let mut attr = tag_end;
+        while attr < tag.len().saturating_sub(1) {
+            let ws_start = attr;
+            while attr < tag.len() && tag.as_bytes()[attr].is_ascii_whitespace() {
+                attr += 1;
+            }
+            if attr >= tag.len() - 1 || tag.as_bytes()[attr] == b'/' {
+                break;
+            }
+            let attr_start = attr;
+            while attr < tag.len()
+                && !tag.as_bytes()[attr].is_ascii_whitespace()
+                && tag.as_bytes()[attr] != b'='
+                && tag.as_bytes()[attr] != b'>'
+                && tag.as_bytes()[attr] != b'/'
+            {
+                attr += 1;
+            }
+            let attr_name = tag[attr_start..attr].to_ascii_lowercase();
+            while attr < tag.len() && tag.as_bytes()[attr].is_ascii_whitespace() {
+                attr += 1;
+            }
+            let mut value = String::new();
+            if attr < tag.len() && tag.as_bytes()[attr] == b'=' {
+                attr += 1;
+                while attr < tag.len() && tag.as_bytes()[attr].is_ascii_whitespace() {
+                    attr += 1;
+                }
+                if attr < tag.len()
+                    && (tag.as_bytes()[attr] == b'\'' || tag.as_bytes()[attr] == b'"')
+                {
+                    let quote = tag.as_bytes()[attr];
+                    attr += 1;
+                    let value_start = attr;
+                    while attr < tag.len() && tag.as_bytes()[attr] != quote {
+                        attr += 1;
+                    }
+                    value = tag[value_start..attr].to_string();
+                    if attr < tag.len() {
+                        attr += 1;
+                    }
+                } else {
+                    let value_start = attr;
+                    while attr < tag.len()
+                        && !tag.as_bytes()[attr].is_ascii_whitespace()
+                        && tag.as_bytes()[attr] != b'>'
+                    {
+                        attr += 1;
+                    }
+                    value = tag[value_start..attr].to_string();
+                }
+            }
+            if let Some(event) = attr_name.strip_prefix("on") {
+                if !event.is_empty()
+                    && event.bytes().all(|byte| byte.is_ascii_alphabetic())
+                    && !value.trim().is_empty()
+                {
+                    rewrites.push((ws_start, attr));
+                    tag_handlers.push((event.to_string(), decode_html_entities(&value)));
+                }
+            }
+        }
+        let mut rewritten = tag.to_string();
+        if !tag_handlers.is_empty() {
+            for (start, end) in rewrites.into_iter().rev() {
+                rewritten.replace_range(start..end, "");
+            }
+            let insert_at = if rewritten.ends_with("/>") {
+                rewritten.len() - 2
+            } else {
+                rewritten.len() - 1
+            };
+            let marker = next_handler;
+            next_handler += 1;
+            rewritten.insert_str(
+                insert_at,
+                &format!(" data-future-saved-handler=\"{marker}\""),
+            );
+            for (event, code) in tag_handlers {
+                handlers.push((marker, event, code));
+            }
+        }
+        out.push_str(&rewritten);
+        let body_end = if name == "script" || name == "style" {
+            let lower = html[end + 1..].to_ascii_lowercase();
+            let close_tag = format!("</{name}");
+            match lower.find(&close_tag) {
+                Some(relative) => {
+                    let close_start = end + 1 + relative;
+                    match html[close_start..].find('>') {
+                        Some(gt) => close_start + gt + 1,
+                        None => html.len(),
+                    }
+                }
+                None => html.len(),
+            }
+        } else {
+            end + 1
+        };
+        out.push_str(&html[end + 1..body_end]);
+        cursor = body_end;
+    }
+    if handlers.is_empty() {
+        return (out, None);
+    }
+    let mut script = String::from("(function(){\n");
+    for (marker, event, code) in handlers {
+        let selector = serde_json::to_string(&format!("[data-future-saved-handler=\"{marker}\"]"))
+            .expect("selector serializes");
+        let event_name = serde_json::to_string(&event).expect("event serializes");
+        script.push_str(&format!(
+            "  {{\n    const el = document.querySelector({selector});\n    if (el) {{\n      el.addEventListener({event_name}, function(event) {{\n        const result = (function(event) {{\n{code}\n        }}).call(this, event);\n        if (result === false) event.preventDefault();\n      }});\n    }}\n  }}\n"
+        ));
+    }
+    script.push_str("})();\n");
+    let tag = "<script src=\"./saved-handlers.js\" defer></script>";
+    let lower = out.to_ascii_lowercase();
+    let injected = if let Some(close) = lower.rfind("</body>") {
+        format!("{}{}{}", &out[..close], tag, &out[close..])
+    } else if let Some(close) = lower.rfind("</html>") {
+        format!("{}{}{}", &out[..close], tag, &out[close..])
+    } else {
+        format!("{out}{tag}")
+    };
+    (injected, Some(script))
+}
+
 /// Save HTML or plain text from a conversation artifact as a page-only local
 /// app (no backend, not a draft) and return its generated app id.
 ///
@@ -1110,7 +1317,11 @@ pub fn save_as_app(title: &str, html: &str) -> Result<String, String> {
             &serde_json::to_string_pretty(&manifest).expect("manifest serializes"),
         )?;
         let rendered = render_saved_html(&title, raw);
-        let (page, scripts) = externalize_inline_scripts(&rendered);
+        let (page, mut scripts) = externalize_inline_scripts(&rendered);
+        let (page, handler_script) = externalize_inline_handlers(&page);
+        if let Some(script) = handler_script {
+            scripts.push(("saved-handlers.js".to_string(), script));
+        }
         write(&dir.join("index.html"), &page)?;
         for (name, contents) in scripts {
             write(&dir.join(name), &contents)?;
@@ -1536,7 +1747,7 @@ mod tests {
         // Inline executable scripts become local files so the CSP allows them.
         let interactive = save_as_app(
             "Calculator",
-            "<!doctype html><html><body><button id=b>1</button><script>document.getElementById('b').onclick=()=>{};</script></body></html>",
+            "<!doctype html><html><body><button id=b onclick=\"this.dataset.clicked='yes'; return false\">1</button><script>document.getElementById('b').onclick=()=>{}</script></body></html>",
         )
         .expect("save interactive document");
         let saved_html =
@@ -1549,6 +1760,28 @@ mod tests {
         let script =
             std::fs::read_to_string(root.join(&interactive).join("saved-script-1.js")).unwrap();
         assert!(script.contains("onclick"));
+        assert!(
+            saved_html.contains("data-future-saved-handler=\"0\""),
+            "{saved_html}"
+        );
+        assert!(
+            !saved_html.contains("onclick=\"this.dataset"),
+            "{saved_html}"
+        );
+        assert!(
+            saved_html.contains("src=\"./saved-handlers.js\" defer"),
+            "{saved_html}"
+        );
+        let handlers =
+            std::fs::read_to_string(root.join(&interactive).join("saved-handlers.js")).unwrap();
+        assert!(
+            handlers.contains("addEventListener(\"click\""),
+            "{handlers}"
+        );
+        assert!(
+            handlers.contains("this.dataset.clicked='yes'"),
+            "{handlers}"
+        );
 
         // Plain text is escaped inside a readable <pre>, never interpreted.
         let text_id = save_as_app("Notes <1>", "a < b & c").expect("save text");

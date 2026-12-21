@@ -393,6 +393,7 @@ mod tests {
             icon: None,
             has_backend: true,
             has_widget: false,
+            actions: Vec::new(),
             lite: None,
             pinned: false,
             status,

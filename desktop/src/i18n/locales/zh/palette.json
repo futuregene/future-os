@@ -9,7 +9,8 @@
     "workspaces": "工作区"
   },
   "sources": {
-    "remote": "来自 {{desktop}}"
+    "remote": "来自 {{desktop}}",
+    "action": "动作 · {{app}}"
   },
   "footer": {
     "move": "↑↓ 移动",

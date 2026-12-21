@@ -88,6 +88,22 @@ export interface LiteApp {
   components: LiteComponent[];
 }
 
+export interface AppActionSummary {
+  id: string;
+  title?: string | null;
+  description?: string | null;
+  method: string;
+  path: string;
+}
+
+export interface AppActionCallResult {
+  app: string;
+  action: AppActionSummary;
+  status: number;
+  ok: boolean;
+  body: string;
+}
+
 export interface AppSummary {
   id: string;
   title: string;
@@ -104,6 +120,8 @@ export interface AppSummary {
   draft?: boolean;
   /** The manifest declares a `widget` summary for the card. */
   hasWidget?: boolean;
+  /** Manifest-declared operations the palette can run directly. */
+  actions?: AppActionSummary[];
   /** Present for a lite app: render natively instead of in an iframe. */
   lite?: LiteApp | null;
 }
@@ -341,6 +359,15 @@ export function saveArtifactAsApp(title: string, html: string): Promise<string> 
 /** Batch-fetch read-only card summaries for apps that declare a widget. */
 export function appWidgetSummaries(ids: string[]): Promise<AppWidgetEntry[]> {
   return invokeCommand<AppWidgetEntry[]>("apps_widget_summaries", { ids });
+}
+
+/** Invoke one action declared in an app manifest through its local route. */
+export function callAppAction(
+  id: string,
+  actionId: string,
+  body?: string,
+): Promise<AppActionCallResult> {
+  return invokeCommand<AppActionCallResult>("apps_call_action", { id, actionId, body });
 }
 
 export interface AppRemoveReport {
