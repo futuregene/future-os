@@ -128,6 +128,29 @@ http://127.0.0.1:<临时端口>/__apps/*         应用监督器控制面
   id（只发图片时发送同样的图片修改提示），随后关闭并清空修改框。普通 HTML 应用仍走
   WebView 的 bundle/清单路径和元素点选批注流程。
 
+### 把工作成果保存为应用
+
+桌面端的工作成果详情面板可以把文本或 HTML 工作成果一键变成纯页面本地应用
+（「保存为应用」）。按钮只对文本/代码/Markdown/HTML 工作成果（文件型或内联
+`content`）显示，图片、PDF 与空内容不显示。
+
+- **宿主接口**：`future_host::apps::save_as_app(title, html)`（别名
+  `create_from_html`；字节版 `save_as_app_bytes` 会拒绝非法 UTF-8）创建新应用目录，
+  写入 `app.json`（`id`、`title`、`entry: "index.html"`、`version: 1`、
+  `draft: false`，没有 `backend`）和 `index.html`，尽量提交到共享应用仓库并返回新
+  应用 id。
+- **id 与冲突**：id 取自标题的小写短横线 slug（最多 40 字符，纯非 ASCII 标题回退为
+  `app`）；目录已存在时自动追加 `-2`、`-3`……后缀，总长不超过 48 字符。目录用原子
+  `create_dir` 抢占，绝不覆盖已有应用。标题会去掉首尾空白、截到 80 字符，空标题
+  使用 `Saved app`。
+- **内容规则**：只接受 UTF-8 文本，去空白后不能为空，不能含 NUL，最大 2 MiB。
+  完整 HTML 文档（`<!doctype html>` / `<html>`）原样写入；HTML 片段会包进带转义标题
+  的最小响应式文档；纯文本会转义后放进 `<pre>`，不会执行其中的标记。
+- **桌面接线**：`apps_save_as_app` Tauri 命令调用宿主函数。`ArtifactDetailPanel`
+  用工作成果标题和已加载的文件预览内容（没有时回退到内联 `content`）调用它，成功
+  时显示带新 id 的提示或错误信息，触发 `onChanged`，并派发 `future:apps-changed`
+  事件让 `useApps` 立即重新扫描列表，不必等轮询。
+
 ## 服务
 
 `host/src/apps/runtime/main.ts` 是一个无依赖的 TypeScript 文件。它被编译进二进制，

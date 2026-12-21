@@ -99,6 +99,15 @@ pub async fn apps_update_meta(
     .map_err(AppError::from)
 }
 
+/// Save HTML or plain text from a conversation artifact as a new page-only
+/// app. Returns the generated app id (duplicate titles get a numeric suffix).
+#[tauri::command]
+pub async fn apps_save_as_app(title: String, html: String) -> Result<String, AppError> {
+    blocking(move || future_host::apps::save_as_app(&title, &html))
+        .await?
+        .map_err(AppError::from)
+}
+
 #[tauri::command]
 pub async fn apps_restart() -> Result<future_host::apps::server::ServerInfo, AppError> {
     blocking(future_host::apps::server::restart)
@@ -337,5 +346,61 @@ mod tests {
             .await
             .expect_err("bad commit");
         assert!(bad.to_string().contains("not a valid commit"), "{bad}");
+    }
+
+    #[tokio::test]
+    async fn save_as_app_command_creates_unique_page_only_apps() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("cmd-apps-save-as-app");
+        let _author = future_host::test_support::EnvGuard::set(
+            "GIT_AUTHOR_NAME",
+            std::ffi::OsStr::new("FutureOS"),
+        );
+        let _author_email = future_host::test_support::EnvGuard::set(
+            "GIT_AUTHOR_EMAIL",
+            std::ffi::OsStr::new("fixture@example.com"),
+        );
+        let _committer = future_host::test_support::EnvGuard::set(
+            "GIT_COMMITTER_NAME",
+            std::ffi::OsStr::new("FutureOS"),
+        );
+        let _committer_email = future_host::test_support::EnvGuard::set(
+            "GIT_COMMITTER_EMAIL",
+            std::ffi::OsStr::new("fixture@example.com"),
+        );
+
+        let first = apps_save_as_app("Quarterly Report".into(), "<h1>Q1</h1>".into())
+            .await
+            .expect("first save");
+        assert_eq!(first, "quarterly-report");
+        let second = apps_save_as_app("Quarterly Report".into(), "<h1>Q2</h1>".into())
+            .await
+            .expect("duplicate title");
+        assert_eq!(second, "quarterly-report-2");
+
+        let root = future_host::apps::manifest::root();
+        let loaded = future_host::apps::manifest::load(&root, &first).expect("saved manifest");
+        assert_eq!(loaded.title, "Quarterly Report");
+        assert_eq!(loaded.entry, "index.html");
+        assert_eq!(loaded.version, Some(1));
+        assert!(!loaded.draft);
+        assert!(loaded.backend.is_none());
+        let html = std::fs::read_to_string(root.join(&first).join("index.html")).unwrap();
+        assert!(html.contains("<h1>Q1</h1>"), "{html}");
+
+        let snapshot = apps_list().await.expect("list after save");
+        let saved = snapshot
+            .apps
+            .iter()
+            .find(|app| app.id == first)
+            .expect("saved app in list");
+        assert_eq!(saved.title, "Quarterly Report");
+        assert!(!saved.has_backend);
+        assert!(!saved.draft);
+        assert!(snapshot.apps.iter().any(|app| app.id == second));
+
+        let empty = apps_save_as_app("Empty".into(), "   ".into())
+            .await
+            .expect_err("empty content");
+        assert!(empty.to_string().contains("empty"), "{empty}");
     }
 }

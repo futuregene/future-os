@@ -166,6 +166,37 @@ JavaScript). The field is optional, so ordinary HTML/JS apps are unchanged:
   composer. Ordinary HTML apps still take the WebView bundle/manifest path
   and their element-annotation flow.
 
+### Save an artifact as an app
+
+Text and HTML conversation artifacts can be turned into a page-only local app
+in one step from the desktop artifact detail panel (**Save as app**). The
+button is offered for text/code/markdown/HTML artifacts (file-backed or inline
+`content`) and hidden for images, PDFs and empty artifacts.
+
+- **Host API:** `future_host::apps::save_as_app(title, html)` (alias
+  `create_from_html`; byte variant `save_as_app_bytes` rejects invalid UTF-8)
+  writes a new app directory with `app.json`
+  (`id`, `title`, `entry: "index.html"`, `version: 1`, `draft: false`, no
+  `backend`) and `index.html`, commits it to the shared apps workspace (best
+  effort) and returns the new app id.
+- **Id and conflicts:** the id is a lowercase kebab slug of the title
+  (max 40 chars, non-ASCII-only titles fall back to `app`); if the directory
+  already exists a `-2`, `-3`, … suffix is appended and the id stays within the
+  48-character limit. The directory is claimed with an atomic `create_dir`, so
+  an existing app is never overwritten. Titles are trimmed, capped at 80
+  characters, and blank titles become `Saved app`.
+- **Content rules:** UTF-8 text only, non-empty, no NUL characters, at most
+  2 MiB. A complete HTML document (`<!doctype html>` / `<html>`) is stored
+  verbatim; an HTML fragment is wrapped in a minimal responsive document with
+  the escaped title; plain text is HTML-escaped inside a `<pre>` so it renders
+  readably without executing markup.
+- **Desktop wiring:** the `apps_save_as_app` Tauri command invokes the host
+  function. `ArtifactDetailPanel` calls it with the artifact title and the
+  loaded file preview (falling back to inline `content`), shows a success
+  message with the generated id or the error text, calls `onChanged`, and
+  dispatches `future:apps-changed` so `useApps` rescans the list immediately
+  instead of waiting for its poll.
+
 ## The service
 
 `host/src/apps/runtime/main.ts` is a single dependency-free TypeScript file.

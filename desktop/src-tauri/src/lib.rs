@@ -1433,6 +1433,7 @@ mod gui {
                 apps_set_pinned,
                 apps_move,
                 apps_update_meta,
+                apps_save_as_app,
                 apps_widget_summaries,
                 apps_remove,
                 apps_restart,

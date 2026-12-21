@@ -329,6 +329,15 @@ export function updateAppMeta(id: string, title: string, description: string | n
   return invokeCommand<void>("apps_update_meta", { id, title, description });
 }
 
+/**
+ * Save an artifact's HTML or text as a new page-only local app. The host
+ * derives a unique id from `title` (duplicates get a numeric suffix) and
+ * returns the id of the created app.
+ */
+export function saveArtifactAsApp(title: string, html: string): Promise<string> {
+  return invokeCommand<string>("apps_save_as_app", { title, html });
+}
+
 /** Batch-fetch read-only card summaries for apps that declare a widget. */
 export function appWidgetSummaries(ids: string[]): Promise<AppWidgetEntry[]> {
   return invokeCommand<AppWidgetEntry[]>("apps_widget_summaries", { ids });
