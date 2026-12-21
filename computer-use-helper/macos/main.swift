@@ -6,6 +6,7 @@ import Carbon
 import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
+import Accelerate
 import Darwin
 
 // ─── FutureOS Computer Use Helper ──────────────────────────────────────────
@@ -134,6 +135,123 @@ var protocolReceipts: [ProtocolReceipt] = []
 let protocolMaxReceipts = 32
 let protocolReceiptTtl: TimeInterval = 60
 
+// Shared-protocol context fields. Every helper process has one epoch token so a
+// restarted helper is distinguishable from a busy one; requests may echo it.
+let helperEpochValue: String = UUID().uuidString.lowercased()
+let protocolFeatureNames: [String] = [
+    "session-isolation", "helper-epoch", "target", "deadline",
+    "image-handle", "include-image", "ax-observer", "vimage-scale",
+]
+var lastRequestMsValue: Double = 0
+var lastCaptureBackend = "screenshot_manager"
+var axObserverUnavailable = false
+var activeSessionKey = ""
+var requestDeadlineEpoch: TimeInterval? = nil
+var requestDepth = 0
+
+func helperDegradationReasons() -> [String] {
+    var reasons: [String] = []
+    if lastCaptureBackend == "screencapture" {
+        reasons.append("screen_capture_legacy_fallback")
+    }
+    if useVImageImageScale && lastImageScaleBackend == "coregraphics" {
+        reasons.append("vimage_coregraphics_fallback")
+    }
+    if axObserverUnavailable {
+        reasons.append("ax_observer_unavailable")
+    }
+    return reasons
+}
+
+func deadlineRemainingSeconds(now: TimeInterval = Date().timeIntervalSince1970) -> TimeInterval? {
+    guard let deadline = requestDeadlineEpoch else { return nil }
+    return deadline - now
+}
+
+func deadlineRemainingMs(now: TimeInterval = Date().timeIntervalSince1970) -> Double? {
+    deadlineRemainingSeconds(now: now).map { max(0, $0 * 1000.0) }
+}
+
+func checkDeadline() throws {
+    if let remaining = deadlineRemainingSeconds(), remaining <= 0 {
+        throw HelperError(code: "deadline_exceeded", message: "Request deadline exceeded before the action could run.")
+    }
+}
+
+func boundedTimeout(_ defaultTimeout: TimeInterval, deadlineEpoch: TimeInterval?, now: TimeInterval) -> TimeInterval {
+    guard let deadlineEpoch else { return defaultTimeout }
+    return max(0, min(defaultTimeout, deadlineEpoch - now))
+}
+
+func effectiveCaptureTimeout(_ defaultTimeout: TimeInterval) -> TimeInterval {
+    max(0.001, boundedTimeout(defaultTimeout, deadlineEpoch: requestDeadlineEpoch, now: Date().timeIntervalSince1970))
+}
+
+func helperProtocolMetadataPayload() -> [String: Any] {
+    [
+        "helperEpoch": helperEpochValue,
+        "features": protocolFeatureNames,
+        "backend": "macos-swift",
+        "degradation": helperDegradationReasons(),
+        "lastRequestMs": (lastRequestMsValue * 100.0).rounded() / 100.0,
+        "backendDetails": [
+            "capture": lastCaptureBackend,
+            "imageScale": lastImageScaleBackend,
+            "accessibility": axObserverUnavailable ? "ax-core" : "ax-observer",
+        ],
+    ]
+}
+// Short-lived screenshot image handles (`imageId` / command:"image"). Old
+// clients still receive the inline base64 `image`; new clients can defer or
+// skip it with `includeImage:false` and fetch it by handle while it lives.
+struct ProtocolImage {
+    let id: String
+    let data: Data
+    let width: Int
+    let height: Int
+    let frameId: UInt64?
+    let createdAt: TimeInterval
+    let expiresAt: TimeInterval
+}
+var protocolImages: [ProtocolImage] = []
+let protocolImageTtl: TimeInterval = 30
+let protocolMaxImages = 12
+let protocolMaxImageTotalBytes = 16 * 1024 * 1024
+var protocolImageSequence: UInt64 = 0
+
+func pruneProtocolImages(now: TimeInterval) {
+    protocolImages.removeAll { now >= $0.expiresAt }
+}
+
+func protocolImageTotalBytes() -> Int {
+    protocolImages.reduce(0) { $0 + $1.data.count }
+}
+
+func storeProtocolImage(_ data: Data, width: Int, height: Int, frameId: UInt64?, now: TimeInterval = Date().timeIntervalSince1970) -> ProtocolImage {
+    pruneProtocolImages(now: now)
+    protocolImageSequence &+= 1
+    let id = "img-\(protocolImageSequence)-\(UUID().uuidString.prefix(8).lowercased())"
+    let image = ProtocolImage(
+        id: id,
+        data: data,
+        width: width,
+        height: height,
+        frameId: frameId,
+        createdAt: now,
+        expiresAt: now + protocolImageTtl
+    )
+    protocolImages.append(image)
+    while protocolImages.count > 1 && (protocolImages.count > protocolMaxImages || protocolImageTotalBytes() > protocolMaxImageTotalBytes) {
+        protocolImages.removeFirst()
+    }
+    return image
+}
+
+func lookupProtocolImage(_ id: String, now: TimeInterval = Date().timeIntervalSince1970) -> ProtocolImage? {
+    pruneProtocolImages(now: now)
+    return protocolImages.first(where: { $0.id == id })
+}
+
 func nextProtocolFrameId() -> UInt64 {
     protocolFrameSequence &+= 1
     return protocolFrameSequence
@@ -144,12 +262,34 @@ func protocolFrameIdForRequest(base: Bool) -> UInt64? {
     return protocolCurrentFrameId
 }
 
+func protocolTargetEchoValue(_ target: Any) -> String? {
+    if target is NSNull { return nil }
+    if let text = target as? String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : "t:\(trimmed)"
+    }
+    if let object = target as? [String: Any], JSONSerialization.isValidJSONObject(object),
+       let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+       let text = String(data: data, encoding: .utf8) {
+        return "t:\(text)"
+    }
+    if let array = target as? [Any], JSONSerialization.isValidJSONObject(array),
+       let data = try? JSONSerialization.data(withJSONObject: array, options: [.sortedKeys]),
+       let text = String(data: data, encoding: .utf8) {
+        return "t:\(text)"
+    }
+    return nil
+}
+
 func protocolTreeTargetKey(_ req: [String: Any]) -> String {
     if let wid = string(req, "windowId")?.trimmingCharacters(in: .whitespacesAndNewlines), !wid.isEmpty {
         return "w:\(wid)"
     }
     if let app = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty {
         return "a:\(app)"
+    }
+    if let target = req["target"], let key = protocolTargetEchoValue(target) {
+        return key
     }
     return "default"
 }
@@ -232,6 +372,56 @@ func screenshotDirectory() -> String {
     return (NSTemporaryDirectory() as NSString).appendingPathComponent("futureos-cua-screenshots")
 }
 
+let screenshotMaxCount = 64
+let screenshotMaxTotalBytes: Int64 = 32 * 1024 * 1024
+let screenshotCleanupQueue = DispatchQueue(label: "com.futureos.computer-use.screenshot-cleanup", qos: .utility)
+
+/// Enforce both a file-count and a total-byte bound on persisted screenshots,
+/// newest first. `keepPath` is never deleted even if it alone exceeds the byte
+/// cap, so a newly saved screenshot always stays available to the caller.
+func pruneScreenshotDirectory(_ dir: String, maxCount: Int = screenshotMaxCount, maxBytes: Int64 = screenshotMaxTotalBytes, keepPath: String? = nil) {
+    let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
+    guard let urls = try? FileManager.default.contentsOfDirectory(
+        at: URL(fileURLWithPath: dir),
+        includingPropertiesForKeys: keys,
+        options: []
+    ) else { return }
+    struct Entry {
+        let url: URL
+        let modified: Date
+        let size: Int64
+        let isKeep: Bool
+    }
+    var entries: [Entry] = []
+    for url in urls {
+        let ext = url.pathExtension.lowercased()
+        guard ext == "jpg" || ext == "jpeg" else { continue }
+        let values = try? url.resourceValues(forKeys: Set(keys))
+        if values?.isRegularFile == false { continue }
+        let modified = values?.contentModificationDate ?? .distantPast
+        let size = Int64(values?.fileSize ?? 0)
+        entries.append(Entry(url: url, modified: modified, size: size, isKeep: keepPath != nil && url.path == keepPath))
+    }
+    guard !entries.isEmpty else { return }
+    entries.sort { left, right in
+        if left.isKeep != right.isKeep { return left.isKeep }
+        if left.modified != right.modified { return left.modified > right.modified }
+        return left.url.path > right.url.path
+    }
+    var kept: [Entry] = []
+    var keptBytes: Int64 = 0
+    for entry in entries {
+        let fitsCount = kept.count < maxCount
+        let fitsBytes = keptBytes + entry.size <= maxBytes || kept.isEmpty || entry.isKeep
+        if fitsCount && fitsBytes {
+            kept.append(entry)
+            keptBytes += entry.size
+        } else {
+            try? FileManager.default.removeItem(at: entry.url)
+        }
+    }
+}
+
 func saveScreenshotFile(_ jpeg: Data) -> String? {
     let dir = screenshotDirectory()
     try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -243,17 +433,12 @@ func saveScreenshotFile(_ jpeg: Data) -> String? {
     } catch {
         return nil
     }
-    if let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) {
-        let files = entries.filter { $0.hasSuffix(".jpg") || $0.hasSuffix(".jpeg") }
-            .map { (dir as NSString).appendingPathComponent($0) }
-            .sorted { left, right in
-                let l = (try? FileManager.default.attributesOfItem(atPath: left)[.modificationDate] as? Date) ?? .distantPast
-                let r = (try? FileManager.default.attributesOfItem(atPath: right)[.modificationDate] as? Date) ?? .distantPast
-                return l > r
-            }
-        for old in files.dropFirst(64) {
-            try? FileManager.default.removeItem(atPath: old)
-        }
+    // Pruning scans the directory and sorts files; keep it off the response
+    // path so a screenshot reply is not delayed by cleanup.
+    let cleanupDir = dir
+    let keep = path
+    screenshotCleanupQueue.async {
+        pruneScreenshotDirectory(cleanupDir, keepPath: keep)
     }
     return path
 }
@@ -291,27 +476,113 @@ func blockedFrontmostReason() -> String? {
     return nil
 }
 
-func scaleImage(_ image: CGImage, maxEdge: CGFloat, allowUpscale: Bool) -> CGImage? {
-    let ow = image.width
-    let oh = image.height
-    guard ow > 0, oh > 0 else { return nil }
-    let longest = CGFloat(max(ow, oh))
+/// Image-scaling backend selection/statistics. CoreGraphics is the default
+/// because it measured ~4x faster than the vImage copy+scale path on M3 Ultra;
+/// vImage stays available via FUTURE_CUA_IMAGE_SCALE=vimage and as an A/B path.
+var useVImageImageScale = ProcessInfo.processInfo.environment["FUTURE_CUA_IMAGE_SCALE"]?.lowercased() == "vimage"
+var forceCoreGraphicsImageScale = false
+var lastImageScaleBackend = useVImageImageScale ? "vimage" : "coregraphics"
+var vImageScaleCount = 0
+var coreGraphicsScaleCount = 0
+var vImageFallbackCount = 0
+
+func scaledImageDimensions(width: Int, height: Int, maxEdge: CGFloat, allowUpscale: Bool) -> (width: Int, height: Int)? {
+    guard width > 0, height > 0 else { return nil }
+    let longest = CGFloat(max(width, height))
     let scale = allowUpscale ? (maxEdge / longest) : min(1.0, maxEdge / longest)
-    let nw = max(1, Int((CGFloat(ow) * scale).rounded()))
-    let nh = max(1, Int((CGFloat(oh) * scale).rounded()))
+    let nw = max(1, Int((CGFloat(width) * scale).rounded()))
+    let nh = max(1, Int((CGFloat(height) * scale).rounded()))
+    return (nw, nh)
+}
+
+func scaleImageCoreGraphics(_ image: CGImage, maxEdge: CGFloat, allowUpscale: Bool) -> CGImage? {
+    guard let dims = scaledImageDimensions(width: image.width, height: image.height, maxEdge: maxEdge, allowUpscale: allowUpscale) else { return nil }
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     guard let ctx = CGContext(
         data: nil,
-        width: nw,
-        height: nh,
+        width: dims.width,
+        height: dims.height,
         bitsPerComponent: 8,
         bytesPerRow: 0,
         space: colorSpace,
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
     ) else { return nil }
     ctx.interpolationQuality = .high
-    ctx.draw(image, in: CGRect(x: 0, y: 0, width: nw, height: nh))
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: dims.width, height: dims.height))
     return ctx.makeImage()
+}
+
+/// Accelerate/vImage resampling. The source is copied once into a canonical
+/// premultiplied RGBA buffer, scaled by vImageScale_ARGB8888 (channel order is
+/// irrelevant to the resampler), then wrapped as a CGImage with the same
+/// premultipliedLast bitmap layout so JPEG encoding and callers are unchanged.
+/// Returns nil on any failure so the caller can fall back to CoreGraphics.
+func scaleImageVImage(_ image: CGImage, maxEdge: CGFloat, allowUpscale: Bool) -> CGImage? {
+    guard let dims = scaledImageDimensions(width: image.width, height: image.height, maxEdge: maxEdge, allowUpscale: allowUpscale) else { return nil }
+    let ow = image.width
+    let oh = image.height
+    let nw = dims.width
+    let nh = dims.height
+    if ow == nw && oh == nh && !allowUpscale {
+        return image
+    }
+    let srcRowBytes = ((ow * 4) + 15) & ~15
+    let dstRowBytes = ((nw * 4) + 15) & ~15
+    let srcByteCount = srcRowBytes * oh
+    let dstByteCount = dstRowBytes * nh
+    let srcPtr = UnsafeMutableRawPointer.allocate(byteCount: srcByteCount, alignment: 16)
+    let dstPtr = UnsafeMutableRawPointer.allocate(byteCount: dstByteCount, alignment: 16)
+    defer {
+        srcPtr.deallocate()
+        dstPtr.deallocate()
+    }
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+    guard let srcCtx = CGContext(
+        data: srcPtr,
+        width: ow,
+        height: oh,
+        bitsPerComponent: 8,
+        bytesPerRow: srcRowBytes,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+    ) else { return nil }
+    srcCtx.interpolationQuality = .none
+    srcCtx.draw(image, in: CGRect(x: 0, y: 0, width: ow, height: oh))
+    var srcBuffer = vImage_Buffer(data: srcPtr, height: vImagePixelCount(oh), width: vImagePixelCount(ow), rowBytes: srcRowBytes)
+    var dstBuffer = vImage_Buffer(data: dstPtr, height: vImagePixelCount(nh), width: vImagePixelCount(nw), rowBytes: dstRowBytes)
+    let error = vImageScale_ARGB8888(&srcBuffer, &dstBuffer, nil, vImage_Flags(kvImageHighQualityResampling))
+    guard error == kvImageNoError else { return nil }
+    let data = Data(bytes: dstPtr, count: dstByteCount)
+    guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+    return CGImage(
+        width: nw,
+        height: nh,
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: dstRowBytes,
+        space: colorSpace,
+        bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: true,
+        intent: .defaultIntent
+    )
+}
+
+func scaleImage(_ image: CGImage, maxEdge: CGFloat, allowUpscale: Bool) -> CGImage? {
+    if useVImageImageScale && !forceCoreGraphicsImageScale {
+        if let scaled = scaleImageVImage(image, maxEdge: maxEdge, allowUpscale: allowUpscale) {
+            vImageScaleCount += 1
+            lastImageScaleBackend = "vimage"
+            return scaled
+        }
+        vImageFallbackCount += 1
+    }
+    guard let scaled = scaleImageCoreGraphics(image, maxEdge: maxEdge, allowUpscale: allowUpscale) else { return nil }
+    coreGraphicsScaleCount += 1
+    lastImageScaleBackend = "coregraphics"
+    return scaled
 }
 
 func encodeJpeg(_ image: CGImage) throws -> Data {
@@ -798,7 +1069,8 @@ final class FullScreenStreamCapture {
     func capture(
         maxEdge: CGFloat,
         barrier: FrameFreshnessBarrier,
-        freshTimeout: TimeInterval = FullScreenStreamCapture.freshFrameTimeout
+        freshTimeout: TimeInterval = FullScreenStreamCapture.freshFrameTimeout,
+        overallDeadline: TimeInterval? = nil
     ) -> StreamCaptureOutcome {
         lock.lock()
         activeRequests += 1
@@ -819,7 +1091,9 @@ final class FullScreenStreamCapture {
         }
 
         if !wasRunning {
-            let started = startStream()
+            let startBudget = boundedTimeout(FullScreenStreamCapture.startTimeout, deadlineEpoch: overallDeadline, now: Date().timeIntervalSince1970)
+            if startBudget <= 0 { return .fallback }
+            let started = startStream(timeout: max(0.01, startBudget))
             if !started.started {
                 if let error = started.error, isScreenCapturePermissionError(error) {
                     return .permissionDenied
@@ -831,7 +1105,8 @@ final class FullScreenStreamCapture {
         // Wait up to the bounded freshness timeout for a frame at or after the
         // request barrier. A frame older than the barrier is stale (captured
         // before a mutating action) and is ignored.
-        let waitDeadline = Date().addingTimeInterval(freshTimeout)
+        let freshBudget = boundedTimeout(freshTimeout, deadlineEpoch: overallDeadline, now: Date().timeIntervalSince1970)
+        let waitDeadline = Date().addingTimeInterval(freshBudget)
         var drainedStaleSignals = false
         while true {
             if let frame = frameBuffer.latest(freshSince: barrier) {
@@ -933,7 +1208,7 @@ final class FullScreenStreamCapture {
         lock.unlock()
     }
 
-    private func startStream() -> (started: Bool, error: NSError?) {
+    private func startStream(timeout startTimeout: TimeInterval = FullScreenStreamCapture.startTimeout) -> (started: Bool, error: NSError?) {
         lock.lock()
         if stream != nil {
             lock.unlock()
@@ -948,7 +1223,7 @@ final class FullScreenStreamCapture {
         let box = StreamStartResultBox()
         let buffer = frameBuffer
         let signal = frameSignal
-        let timeout = FullScreenStreamCapture.startTimeout
+        let timeout = startTimeout
         Task.detached { [weak self] in
             do {
                 let content = try await SCShareableContent.current
@@ -1021,6 +1296,9 @@ final class FullScreenStreamCapture {
         defer { lock.unlock() }
         guard startToken == token else { return false }
         if let newStream, let output {
+            // Drop any frame retained from a previous stream so a restarted
+            // stream never serves an old frame before its first fresh frame.
+            frameBuffer.clear()
             stream = newStream
             streamOutput = output
             lastStartError = nil
@@ -1042,7 +1320,7 @@ func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect, String) {
     var original: CGImage?
     var mode = "screenshot_manager"
     if #available(macOS 14.0, *) {
-        let (image, error) = screenCaptureKitImage(displayID: CGMainDisplayID(), windowID: nil, timeout: screenCaptureKitTimeout)
+        let (image, error) = screenCaptureKitImage(displayID: CGMainDisplayID(), windowID: nil, timeout: effectiveCaptureTimeout(screenCaptureKitTimeout))
         if let image {
             original = image
         } else if let error, isScreenCapturePermissionError(error) {
@@ -1050,7 +1328,7 @@ func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect, String) {
         }
     }
     if original == nil {
-        original = try runScreencapture(arguments: ["-x", "-t", "png", "-D", "1"])
+        original = try runScreencapture(arguments: ["-x", "-t", "png", "-D", "1"], timeout: effectiveCaptureTimeout(10.0))
         mode = "screencapture"
     }
     guard let original else {
@@ -1059,6 +1337,7 @@ func captureScaledImage(maxEdge: CGFloat) throws -> (CGImage, CGRect, String) {
     guard let scaled = scaleImage(original, maxEdge: maxEdge, allowUpscale: false) else {
         throw HelperError(code: "capture_failed", message: "could not resample screenshot")
     }
+    lastCaptureBackend = mode
     let bounds = CGDisplayBounds(CGMainDisplayID())
     return (scaled, bounds, mode)
 }
@@ -1345,9 +1624,11 @@ func capabilitiesPayload() -> [String: Any] {
         "pressKey", "screenshot", "scroll", "selectText", "sendKeyEvent",
         "setValue", "show", "toggleMouse", "typeText",
     ]
-    return [
+    var payload: [String: Any] = [
         "ok": true,
         "platform": "macos",
+        "version": helperVersion,
+        "protocol": protocolVersion,
         "permissions": ["accessibility": ax, "screenRecording": sr],
         "appLevelAccessibility": ax,
         "systemInput": true,
@@ -1357,6 +1638,10 @@ func capabilitiesPayload() -> [String: Any] {
         "coordinateSpace": "screenshot-pixels",
         "browser": false,
     ]
+    for (key, value) in helperProtocolMetadataPayload() {
+        payload[key] = value
+    }
+    return payload
 }
 
 func statePayload() -> [String: Any] {
@@ -1866,6 +2151,314 @@ var axLastTreeKey: String?
 var axLastTreeLines: [String] = []
 var axLastTreeRevision: UInt64?
 
+// ─── AXObserver event-driven tree cache ────────────────────────────────────
+//
+// `tree` / `showDiff` reuse the last observation while the same target and
+// parameters are unchanged and the AXObserver for that process has not fired.
+// Any notification marks the event box dirty (with focus-loss / target-change
+// flags); truncation, a dead target, an unavailable/event-lost observer and
+// periodic age checks also force a rebuild. An explicit `force`/`fresh` request
+// always re-reads. Without AXObserver support the helper falls back to the old
+// always-read behavior.
+
+struct AXObserverEventSnapshot {
+    let installed: Bool
+    let healthy: Bool
+    let acceptedNotifications: [String]
+    let attemptedNotifications: Int
+    let dirty: Bool
+    let focusLost: Bool
+    let eventLost: Bool
+    let generation: UInt64
+    let eventCount: Int
+    let lastReason: String?
+}
+
+func axNotificationIndicatesFocusLoss(_ name: String) -> Bool {
+    let normalized = name.replacingOccurrences(of: "AX", with: "").lowercased()
+    return normalized.contains("deactivated")
+        || normalized.contains("hidden")
+        || normalized.contains("focusedwindow")
+        || normalized.contains("mainwindow")
+        || normalized.contains("destroyed")
+        || normalized.contains("miniaturized")
+}
+
+final class AXObserverBox {
+    let sessionKey: String
+    let pid: pid_t
+    private let lock = NSLock()
+    private var observer: AXObserver?
+    private var installed = false
+    private var healthy = true
+    private var accepted: [String] = []
+    private var attempted = 0
+    private var dirty = false
+    private var focusLost = false
+    private var eventLost = false
+    private var generation: UInt64 = 0
+    private var eventCount = 0
+    private var lastReason: String?
+    private var lastEventUptime: TimeInterval = 0
+
+    init(sessionKey: String, pid: pid_t) {
+        self.sessionKey = sessionKey
+        self.pid = pid
+    }
+
+    func configure(observer: AXObserver?, acceptedNotifications: [String], attemptedNotifications: Int, installed: Bool, healthy: Bool) {
+        lock.lock()
+        self.observer = observer
+        self.accepted = acceptedNotifications
+        self.attempted = attemptedNotifications
+        self.installed = installed
+        self.healthy = healthy
+        lock.unlock()
+    }
+
+    func markDirty(reason: String) {
+        lock.lock()
+        dirty = true
+        generation &+= 1
+        eventCount += 1
+        lastReason = reason
+        lastEventUptime = ProcessInfo.processInfo.systemUptime
+        if axNotificationIndicatesFocusLoss(reason) { focusLost = true }
+        lock.unlock()
+    }
+
+    /// Clear dirty flags for a fresh read and capture the generation that read
+    /// is based on. An event arriving during the read bumps generation and
+    /// sets dirty again, so the next request rebuilds instead of trusting a
+    /// snapshot that may predate the event.
+    func beginRead() -> UInt64 {
+        lock.lock()
+        let currentGeneration = generation
+        dirty = false
+        focusLost = false
+        eventLost = false
+        lastReason = nil
+        lock.unlock()
+        return currentGeneration
+    }
+
+    func noteEventLost() {
+        lock.lock()
+        eventLost = true
+        dirty = true
+        generation &+= 1
+        eventCount += 1
+        lastReason = "event_lost"
+        lastEventUptime = ProcessInfo.processInfo.systemUptime
+        lock.unlock()
+    }
+
+    func markUnhealthy() {
+        lock.lock()
+        healthy = false
+        dirty = true
+        generation &+= 1
+        lock.unlock()
+    }
+
+    var generationValue: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    var isDirty: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return dirty
+    }
+
+    func eventSnapshot() -> AXObserverEventSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return AXObserverEventSnapshot(
+            installed: installed,
+            healthy: healthy,
+            acceptedNotifications: accepted,
+            attemptedNotifications: attempted,
+            dirty: dirty,
+            focusLost: focusLost,
+            eventLost: eventLost,
+            generation: generation,
+            eventCount: eventCount,
+            lastReason: lastReason
+        )
+    }
+}
+
+// App-level vs element-level notification sets; the union is documented in
+// diagnostics and exercised by the self-test.
+let axAppNotificationNames: [String] = [
+    "AXFocusedWindowChanged", "AXMainWindowChanged",
+    "AXFocusedUIElementChanged", "AXApplicationActivated",
+    "AXApplicationDeactivated", "AXApplicationHidden",
+    "AXWindowCreated", "AXUIElementDestroyed",
+    "AXValueChanged", "AXTitleChanged",
+    "AXSelectedChildrenChanged", "AXSelectedTextChanged",
+    "AXMenuOpened", "AXMenuClosed",
+]
+let axElementNotificationNames: [String] = [
+    "AXWindowMoved", "AXWindowResized",
+    "AXWindowMiniaturized", "AXWindowDeminiaturized",
+    "AXValueChanged", "AXTitleChanged",
+    "AXLayoutChanged", "AXFocusedUIElementChanged",
+    "AXSelectedChildrenChanged", "AXSelectedTextChanged",
+    "AXUIElementDestroyed", "AXCreated",
+]
+let axObserverNotificationNames: [String] = Array(Set(axAppNotificationNames + axElementNotificationNames)).sorted()
+
+var axObserverRegistry: [String: AXObserverBox] = [:]
+let axObserverRegistryLock = NSLock()
+
+func axObserverRegistryKey(sessionKey: String, pid: pid_t) -> String {
+    "\(sessionKey)|\(pid)"
+}
+
+func lookupAXObserverBox(sessionKey: String, pid: pid_t) -> AXObserverBox? {
+    axObserverRegistryLock.lock()
+    defer { axObserverRegistryLock.unlock() }
+    return axObserverRegistry[axObserverRegistryKey(sessionKey: sessionKey, pid: pid)]
+}
+
+func registerAXObserverBox(_ box: AXObserverBox) {
+    axObserverRegistryLock.lock()
+    axObserverRegistry[axObserverRegistryKey(sessionKey: box.sessionKey, pid: box.pid)] = box
+    axObserverRegistryLock.unlock()
+}
+
+func axObserverCallback(_ observer: AXObserver, _ element: AXUIElement, _ notification: CFString, _ refcon: UnsafeMutableRawPointer?) {
+    guard let refcon else { return }
+    let box = Unmanaged<AXObserverBox>.fromOpaque(refcon).takeUnretainedValue()
+    handleAXObserverNotification(box, notification: notification as String)
+}
+
+func handleAXObserverNotification(_ box: AXObserverBox, notification: String) {
+    box.markDirty(reason: notification)
+}
+
+func deliverAXObserverNotification(sessionKey: String, pid: pid_t, notification: String) -> Bool {
+    guard let box = lookupAXObserverBox(sessionKey: sessionKey, pid: pid) else { return false }
+    handleAXObserverNotification(box, notification: notification)
+    return true
+}
+
+/// Install (once per session+pid) an AXObserver subscription for the target
+/// app, its windows and its focused element. Failures are recorded rather than
+/// throwing: the cache then falls back to rebuilding on every request.
+func ensureAXObserver(sessionKey: String, pid: pid_t) -> AXObserverBox {
+    let key = axObserverRegistryKey(sessionKey: sessionKey, pid: pid)
+    axObserverRegistryLock.lock()
+    if let existing = axObserverRegistry[key] {
+        axObserverRegistryLock.unlock()
+        return existing
+    }
+    let box = AXObserverBox(sessionKey: sessionKey, pid: pid)
+    var observer: AXObserver?
+    let created = AXObserverCreate(pid, axObserverCallback, &observer)
+    if created == .success, let observer {
+        let appElement = AXUIElementCreateApplication(pid)
+        _ = AXUIElementSetMessagingTimeout(appElement, 0.3)
+        let refcon = Unmanaged.passUnretained(box).toOpaque()
+        var acceptedOrdered: [String] = []
+        var seenAccepted = Set<String>()
+        var attempted = 0
+        func attach(_ element: AXUIElement, names: [String]) {
+            for name in names {
+                attempted += 1
+                if AXObserverAddNotification(observer, element, name as CFString, refcon) == .success {
+                    if seenAccepted.insert(name).inserted { acceptedOrdered.append(name) }
+                }
+            }
+        }
+        attach(appElement, names: axAppNotificationNames)
+        if let rawWindows = axAttribute(appElement, kAXWindowsAttribute) as? [AnyObject] {
+            for raw in rawWindows.prefix(6) {
+                if let window = asAXElement(raw) { attach(window, names: axElementNotificationNames) }
+            }
+        }
+        if let focused = asAXElement(axAttribute(appElement, kAXFocusedUIElementAttribute)) {
+            attach(focused, names: axElementNotificationNames)
+        }
+        if !acceptedOrdered.isEmpty {
+            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+            box.configure(observer: observer, acceptedNotifications: acceptedOrdered, attemptedNotifications: attempted, installed: true, healthy: true)
+            axObserverUnavailable = false
+        } else {
+            box.configure(observer: nil, acceptedNotifications: [], attemptedNotifications: attempted, installed: false, healthy: false)
+            axObserverUnavailable = true
+        }
+    } else {
+        box.configure(observer: nil, acceptedNotifications: [], attemptedNotifications: 0, installed: false, healthy: false)
+        axObserverUnavailable = true
+    }
+    axObserverRegistry[key] = box
+    axObserverRegistryLock.unlock()
+    return box
+}
+
+struct AXTreeObservation {
+    let pid: pid_t
+    let requestKey: String
+    let diffKey: String
+    let header: String
+    let fullText: String
+    let lines: [String]
+    let windowTitle: String
+    let elementCount: Int
+    let actionableCount: Int
+    let truncated: Bool
+    let elements: [String: AXUIElement]
+    let appInfo: [String: Any]
+    let revision: UInt64
+    let observerGeneration: UInt64
+    let createdAt: TimeInterval
+}
+
+var axTreeSnapshot: AXTreeObservation?
+var axTreeCacheHits: Int = 0
+var axTreeCacheRebuilds: Int = 0
+let axTreeCacheMaxAge: TimeInterval = 5.0
+
+struct AXTreeCacheEvaluation {
+    let hasSnapshot: Bool
+    let requestKeyMatches: Bool
+    let targetAlive: Bool
+    let forced: Bool
+    let observerAvailable: Bool
+    let observerHealthy: Bool
+    let observerDirty: Bool
+    let observerFocusLost: Bool
+    let observerEventLost: Bool
+    let observerGeneration: UInt64
+    let snapshotGeneration: UInt64
+    let snapshotTruncated: Bool
+    let snapshotAge: TimeInterval
+    let maxCacheAge: TimeInterval
+}
+
+/// nil means cache hit; otherwise returns the rebuild reason (also emitted in
+/// the response and exercised by the self-test).
+func axTreeCacheRebuildReason(_ e: AXTreeCacheEvaluation) -> String? {
+    if e.forced { return "forced" }
+    if !e.hasSnapshot { return "no_snapshot" }
+    if !e.requestKeyMatches { return "target_or_params_changed" }
+    if !e.targetAlive { return "target_gone" }
+    if !e.observerAvailable { return "observer_unavailable" }
+    if !e.observerHealthy { return "observer_unhealthy" }
+    if e.observerEventLost { return "event_lost" }
+    if e.observerFocusLost { return "focus_lost" }
+    if e.observerDirty { return "observer_dirty" }
+    if e.observerGeneration != e.snapshotGeneration { return "event_generation_changed" }
+    if e.snapshotTruncated { return "truncated" }
+    if e.snapshotAge > e.maxCacheAge { return "periodic_check" }
+    return nil
+}
+
 func axNormalizedLineForDiff(_ line: String) -> String {
     let trimmed = line.drop(while: { $0 == " " })
     let indent = String(line.prefix(line.count - trimmed.count))
@@ -1926,7 +2519,83 @@ func diffAXLines(previous: [String], current: [String]) -> [String] {
     return out
 }
 
-func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, showDiff: Bool = false, targetKey: String = "default") -> [String: Any] {
+func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, showDiff: Bool = false, targetKey: String = "default", force: Bool = false, sessionKey: String? = nil, now: TimeInterval = Date().timeIntervalSince1970) -> [String: Any] {
+    let session = sessionKey ?? activeSessionKey
+    let observerBox = ensureAXObserver(sessionKey: session, pid: app.processIdentifier)
+    let events = observerBox.eventSnapshot()
+    let observerAvailable = events.installed && events.healthy && !events.acceptedNotifications.isEmpty
+    let requestKey = "\(targetKey)|\(app.processIdentifier)|\(app.bundleIdentifier ?? "")|\(app.localizedName ?? "")|\(maxElements)|\(maxDepth)"
+    var missReason = "no_snapshot"
+    if let snapshot = axTreeSnapshot {
+        let targetAlive = !app.isTerminated
+            && app.processIdentifier == snapshot.pid
+            && NSRunningApplication(processIdentifier: snapshot.pid) != nil
+        let evaluation = AXTreeCacheEvaluation(
+            hasSnapshot: true,
+            requestKeyMatches: snapshot.requestKey == requestKey && snapshot.pid == app.processIdentifier,
+            targetAlive: targetAlive,
+            forced: force,
+            observerAvailable: observerAvailable,
+            observerHealthy: events.healthy,
+            observerDirty: events.dirty,
+            observerFocusLost: events.focusLost,
+            observerEventLost: events.eventLost,
+            observerGeneration: events.generation,
+            snapshotGeneration: snapshot.observerGeneration,
+            snapshotTruncated: snapshot.truncated,
+            snapshotAge: max(0, now - snapshot.createdAt),
+            maxCacheAge: axTreeCacheMaxAge
+        )
+        let rebuildReason = axTreeCacheRebuildReason(evaluation)
+        missReason = rebuildReason ?? missReason
+        if rebuildReason == nil {
+            axTreeCacheHits += 1
+            axElements = snapshot.elements
+            axTargetPid = snapshot.pid
+            axTargetInfo = snapshot.appInfo
+            lastObservedApp = app
+            axLastMaxElements = maxElements
+            axLastMaxDepth = maxDepth
+            axLastTreeKey = snapshot.diffKey
+            axLastTreeLines = snapshot.lines
+            axLastTreeRevision = snapshot.revision
+            protocolTreeRevisions[targetKey] = snapshot.revision
+            let body: String
+            var changed = true
+            if showDiff {
+                changed = false
+                body = "No accessibility tree changes since the previous comparable observation."
+            } else {
+                body = snapshot.fullText
+            }
+            let textCore = body.isEmpty ? snapshot.header : snapshot.header + "\n" + body
+            let text = textCore + "\ntreeRevision: \(snapshot.revision)"
+            var payload: [String: Any] = [
+                "ok": true,
+                "text": text,
+                "app": snapshot.appInfo,
+                "windowTitle": snapshot.windowTitle,
+                "elementCount": snapshot.elementCount,
+                "actionableCount": snapshot.actionableCount,
+                "truncated": snapshot.truncated,
+                "treeRevision": Int(snapshot.revision),
+                "cached": true,
+                "cacheStatus": "hit",
+                "observerActive": true,
+            ]
+            if showDiff {
+                payload["diff"] = true
+                payload["changed"] = changed
+                payload["previousTreeRevision"] = Int(snapshot.revision)
+            }
+            return payload
+        }
+    }
+
+    // Cache miss / forced reconstruction. Capture the observer generation this
+    // read is based on; notifications arriving during the read leave the box
+    // dirty so the next request rereads.
+    let buildGeneration = observerBox.beginRead()
     let appElement = AXUIElementCreateApplication(app.processIdentifier)
     _ = AXUIElementSetMessagingTimeout(appElement, 1.5)
     // Ask AppKit/Electron apps to expose their accessibility tree even when
@@ -1971,18 +2640,42 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, s
         ? "\(built.count) elements, truncated (raise maxElements/maxDepth for more)"
         : "\(built.count) elements"
     let header = "Accessibility tree for \(name) (\(app.bundleIdentifier ?? "unknown")) pid \(app.processIdentifier)\(windowPart) — \(countPart):"
+    let snapshotAppInfo = axTargetInfo
+    axTreeCacheRebuilds += 1
+    axTreeSnapshot = AXTreeObservation(
+        pid: app.processIdentifier,
+        requestKey: requestKey,
+        diffKey: key,
+        header: header,
+        fullText: built.text,
+        lines: lines,
+        windowTitle: built.windowTitle,
+        elementCount: built.count,
+        actionableCount: built.elements.count,
+        truncated: built.truncated,
+        elements: built.elements,
+        appInfo: snapshotAppInfo,
+        revision: revision,
+        observerGeneration: buildGeneration,
+        createdAt: now
+    )
     var text = body.isEmpty ? header : header + "\n" + body
     text += "\ntreeRevision: \(revision)"
     var payload: [String: Any] = [
         "ok": true,
         "text": text,
-        "app": axTargetInfo,
+        "app": snapshotAppInfo,
         "windowTitle": built.windowTitle,
         "elementCount": built.count,
         "actionableCount": built.elements.count,
         "truncated": built.truncated,
         "treeRevision": Int(revision),
+        "cached": false,
+        "cacheStatus": "rebuilt",
+        "observerActive": observerAvailable,
+        "observerEventCount": events.eventCount,
     ]
+    payload["rebuildReason"] = force ? "forced" : missReason
     if showDiff {
         payload["diff"] = true
         payload["changed"] = changed
@@ -2002,7 +2695,8 @@ func buildAXTreePayload(req: [String: Any]) throws -> [String: Any] {
     let maxElements = Int(max(20.0, min(1000.0, number(req, "maxElements") ?? 300.0)))
     let maxDepth = Int(max(1.0, min(32.0, number(req, "maxDepth") ?? 12.0)))
     let showDiff = (req["showDiff"] as? Bool) ?? false
-    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth, showDiff: showDiff, targetKey: protocolTreeTargetKey(req))
+    let force = (req["force"] as? Bool) ?? (req["fresh"] as? Bool) ?? (req["full"] as? Bool) ?? false
+    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth, showDiff: showDiff, targetKey: protocolTreeTargetKey(req), force: force)
 }
 
 func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
@@ -2039,7 +2733,7 @@ func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "dispatched": true, "elementId": id, "text": text]
     let shouldRefresh = (req["refresh"] as? Bool) ?? true
     if shouldRefresh, axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid) {
-        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req))
+        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req), force: true)
         if let freshText = fresh["text"] as? String {
             text += "\n" + freshText
             payload["text"] = text
@@ -2087,7 +2781,7 @@ func selectElement(_ req: [String: Any]) throws -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "dispatched": true, "elementId": id, "text": text]
     let shouldRefresh = (req["refresh"] as? Bool) ?? true
     if shouldRefresh, axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid) {
-        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req))
+        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req), force: true)
         if let freshText = fresh["text"] as? String {
             text += "\n" + freshText
             payload["text"] = text
@@ -2137,7 +2831,7 @@ func refreshAXAfterAction(_ req: [String: Any], prefix: String) -> [String: Any]
             ?? (axTargetPid > 0 ? NSRunningApplication(processIdentifier: axTargetPid) : nil)
             ?? NSWorkspace.shared.frontmostApplication
         if let app = target, !app.isTerminated {
-            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req))
+            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolTreeTargetKey(req), force: true)
             if let freshText = fresh["text"] as? String {
                 payload["text"] = prefix + "\n" + freshText
             }
@@ -2305,8 +2999,9 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID:
         info = main
     }
     var original: CGImage?
+    var mode = "screenshot_manager"
     if #available(macOS 14.0, *) {
-        let (image, error) = screenCaptureKitImage(displayID: nil, windowID: info.windowID, timeout: screenCaptureKitTimeout)
+        let (image, error) = screenCaptureKitImage(displayID: nil, windowID: info.windowID, timeout: effectiveCaptureTimeout(screenCaptureKitTimeout))
         if let image {
             original = image
         } else if let error, isScreenCapturePermissionError(error) {
@@ -2314,7 +3009,8 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID:
         }
     }
     if original == nil {
-        original = try runScreencapture(arguments: ["-x", "-o", "-t", "png", "-l", String(info.windowID)])
+        original = try runScreencapture(arguments: ["-x", "-o", "-t", "png", "-l", String(info.windowID)], timeout: effectiveCaptureTimeout(10.0))
+        mode = "screencapture"
     }
     guard let original else {
         throw HelperError(code: "capture_failed", message: "screencapture produced no readable image")
@@ -2322,6 +3018,7 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID:
     guard let scaled = scaleImage(original, maxEdge: maxEdge, allowUpscale: false) else {
         throw HelperError(code: "capture_failed", message: "could not resample window screenshot")
     }
+    lastCaptureBackend = mode
     let jpeg = try encodeJpeg(scaled)
     let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: info.bounds)
     installScreenshotBase(
@@ -2335,27 +3032,33 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID:
     return (jpeg, scaled.width, scaled.height, frame, info.title)
 }
 
-func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, windowID: UInt32? = nil, persist: Bool = true) throws -> [String: Any] {
+func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, windowID: UInt32? = nil, persist: Bool = true, includeImage: Bool = true) throws -> [String: Any] {
     let (jpeg, w, h, frame, title) = try captureAppWindowJpeg(app: app, maxEdge: maxEdge, windowID: windowID)
     let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
     let windowLabel = title.isEmpty ? "" : "window \"\(title)\" owned by "
     let savedPath = persist ? saveScreenshotFile(jpeg) : nil
+    let storedImage = storeProtocolImage(jpeg, width: w, height: h, frameId: protocolCurrentFrameId)
     var text = "Screenshot attached: \(w)x\(h) pixels of \(windowLabel)\(name). Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left."
     if let savedPath { text += "\nSaved image: \(savedPath)" }
     if let frameId = protocolCurrentFrameId { text += "\nframeId: \(frameId)" }
     var payload: [String: Any] = [
         "ok": true,
         "text": text,
-        "image": jpeg.base64EncodedString(),
         "frontmost": frontmostInfo(),
         "app": appInfo(app),
         "windowTitle": title,
         "windowId": windowID.map { String($0) } ?? NSNull(),
+        "imageId": storedImage.id,
+        "imageExpiresAtMs": Int(storedImage.expiresAt * 1000.0),
+        "imageBytes": jpeg.count,
         "screenPoints": [
             "width": Int(frame.screenBounds.width),
             "height": Int(frame.screenBounds.height),
         ],
     ]
+    if includeImage {
+        payload["image"] = jpeg.base64EncodedString()
+    }
     payload.merge(screenshotDimensionFields(width: w, height: h)) { _, new in new }
     if let savedPath { payload["path"] = savedPath }
     if let frameId = protocolCurrentFrameId { payload["frameId"] = Int(frameId) }
@@ -2555,21 +3258,156 @@ func mouseDragType(_ button: CGMouseButton) -> CGEventType {
     }
 }
 
-func postDirectedClick(screen: CGPoint, window: DirectedWindow, button: CGMouseButton, count: Int) -> Bool {
+// Directed click timing: the move->down and down->up intervals are required
+// gesture spacing, while the post-up wait is a settle tail. The tail stops as
+// soon as an AX notification for the target or a verifiable AX state change is
+// observed, and otherwise waits up to the same 70 ms cap as before. With no
+// AX permission/observer the probe never fires and the old timing is kept.
+struct DirectedClickTiming {
+    let moveDelayMs: Double
+    let downDelayMs: Double
+    let betweenClicksMs: Double
+    let tailCapMs: Double
+    let tailPollMs: Double
+    static let standard = DirectedClickTiming(
+        moveDelayMs: 15,
+        downDelayMs: 20,
+        betweenClicksMs: 70,
+        tailCapMs: 70,
+        tailPollMs: 5
+    )
+}
+
+func adaptiveTailWait(
+    capMs: Double,
+    pollMs: Double,
+    maxWaitMs: Double? = nil,
+    now: () -> Double,
+    sleep: (Double) -> Void,
+    probe: () -> (notification: Bool, axChanged: Bool)
+) -> (waitedMs: Double, reason: String) {
+    let limitedByDeadline = maxWaitMs.map { $0 < capMs } ?? false
+    let cap = max(0, min(capMs, maxWaitMs ?? capMs))
+    if cap <= 0 {
+        return (0, limitedByDeadline ? "deadline" : "cap")
+    }
+    let start = now()
+    while true {
+        let elapsed = max(0, now() - start)
+        let observed = probe()
+        if observed.notification { return (elapsed, "ax_notification") }
+        if observed.axChanged { return (elapsed, "ax_change") }
+        if elapsed >= cap {
+            return (elapsed, limitedByDeadline ? "deadline" : "cap")
+        }
+        sleep(min(max(0.5, pollMs), cap - elapsed))
+        if now() - start >= cap {
+            let finalElapsed = max(0, now() - start)
+            let finalProbe = probe()
+            if finalProbe.notification { return (finalElapsed, "ax_notification") }
+            if finalProbe.axChanged { return (finalElapsed, "ax_change") }
+            return (finalElapsed, limitedByDeadline ? "deadline" : "cap")
+        }
+    }
+}
+
+struct DirectedClickFingerprint: Equatable {
+    let role: String
+    let title: String
+    let value: String
+    let selected: String
+    let windowTitle: String
+}
+
+/// Cheap verifiable AX state used only to end the post-click tail early. It
+/// reads the target app's focused element/window; nil when AX is unavailable.
+func directedClickAXFingerprint(_ app: NSRunningApplication) -> DirectedClickFingerprint? {
+    guard AXIsProcessTrusted(), !app.isTerminated else { return nil }
+    let appElement = AXUIElementCreateApplication(app.processIdentifier)
+    _ = AXUIElementSetMessagingTimeout(appElement, 0.25)
+    let focused = asAXElement(axAttribute(appElement, kAXFocusedUIElementAttribute))
+    let window = asAXElement(axAttribute(appElement, kAXFocusedWindowAttribute))
+        ?? asAXElement(axAttribute(appElement, kAXMainWindowAttribute))
+    guard let node = focused ?? window else { return nil }
+    let batch = axBatchAttributes(node, names: [kAXRoleAttribute, kAXTitleAttribute, kAXValueAttribute, "AXSelected"])
+    func read(_ name: String) -> String {
+        if let batch { return axRawString(batch[name]) }
+        return axRawString(axAttribute(node, name))
+    }
+    return DirectedClickFingerprint(
+        role: read(kAXRoleAttribute),
+        title: read(kAXTitleAttribute),
+        value: read(kAXValueAttribute),
+        selected: read("AXSelected"),
+        windowTitle: window.map { axString($0, kAXTitleAttribute) } ?? ""
+    )
+}
+
+func waitDirectedClickTail(
+    app: NSRunningApplication,
+    observerBox: AXObserverBox?,
+    baselineGeneration: UInt64,
+    baselineFingerprint: DirectedClickFingerprint?,
+    timing: DirectedClickTiming = .standard,
+    maxWaitMs: Double? = nil
+) -> (waitedMs: Double, reason: String) {
+    adaptiveTailWait(
+        capMs: timing.tailCapMs,
+        pollMs: timing.tailPollMs,
+        maxWaitMs: maxWaitMs,
+        now: { ProcessInfo.processInfo.systemUptime * 1000.0 },
+        sleep: { ms in usleep(UInt32(max(0, ms * 1000.0))) },
+        probe: {
+            if let observerBox, observerBox.generationValue != baselineGeneration {
+                return (true, false)
+            }
+            if let baselineFingerprint,
+               let current = directedClickAXFingerprint(app),
+               current != baselineFingerprint {
+                return (false, true)
+            }
+            return (false, false)
+        }
+    )
+}
+
+func postDirectedClick(screen: CGPoint, window: DirectedWindow, button: CGMouseButton, count: Int,
+                       sessionKey: String = "", maxTailWaitMs: Double? = nil) -> (ok: Bool, tailWaitMs: Double, tailWaitReason: String) {
+    let timing = DirectedClickTiming.standard
     let local = CGPoint(x: screen.x - window.bounds.origin.x, y: screen.y - window.bounds.origin.y)
     let group = Int64(bitPattern: DispatchTime.now().uptimeNanoseconds)
+    let observerBox: AXObserverBox? = AXIsProcessTrusted() ? ensureAXObserver(sessionKey: sessionKey, pid: window.app.processIdentifier) : nil
+    var tailWaitMs = 0.0
+    var tailWaitReason = "none"
     guard directedMouseEvent(.mouseMoved, screen: screen, local: local, button: .left, window: window,
-                             clickState: 0, group: group, number: button == .left ? 2 : nil) else { return false }
-    usleep(15_000)
-    for index in 1...max(1, count) {
+                             clickState: 0, group: group, number: button == .left ? 2 : nil) else { return (false, 0, tailWaitReason) }
+    usleep(UInt32(timing.moveDelayMs * 1000.0))
+    let baselineGeneration = observerBox?.generationValue ?? 0
+    let baselineFingerprint = directedClickAXFingerprint(window.app)
+    let clicks = max(1, count)
+    for index in 1...clicks {
         guard directedMouseEvent(mouseDownType(button), screen: screen, local: local, button: button, window: window,
-                                 clickState: Int64(index), group: group, number: button == .left ? 3 : nil) else { return false }
-        usleep(20_000)
+                                 clickState: Int64(index), group: group, number: button == .left ? 3 : nil) else { return (false, tailWaitMs, tailWaitReason) }
+        usleep(UInt32(timing.downDelayMs * 1000.0))
         guard directedMouseEvent(mouseUpType(button), screen: screen, local: local, button: button, window: window,
-                                 clickState: Int64(index), group: group, number: button == .left ? 3 : nil) else { return false }
-        usleep(70_000)
+                                 clickState: Int64(index), group: group, number: button == .left ? 3 : nil) else { return (false, tailWaitMs, tailWaitReason) }
+        if index < clicks {
+            // Keep the required double-click gesture interval fixed between clicks.
+            usleep(UInt32(timing.betweenClicksMs * 1000.0))
+        } else {
+            let tail = waitDirectedClickTail(
+                app: window.app,
+                observerBox: observerBox,
+                baselineGeneration: baselineGeneration,
+                baselineFingerprint: baselineFingerprint,
+                timing: timing,
+                maxWaitMs: maxTailWaitMs
+            )
+            tailWaitMs = tail.waitedMs
+            tailWaitReason = tail.reason
+        }
     }
-    return true
+    return (true, tailWaitMs, tailWaitReason)
 }
 
 func postDirectedDrag(from: CGPoint, to: CGPoint, window: DirectedWindow, steps: Int) -> Bool {
@@ -2694,7 +3532,7 @@ func postDirectedText(_ text: String, pid: pid_t) -> Bool {
 func keyboardTreeReply(prefix: String, app: NSRunningApplication?, refresh: Bool, targetKey: String = "default") -> [String: Any] {
     var payload: [String: Any] = ["ok": true, "text": prefix]
     guard refresh, let app, !app.isTerminated, !isBlockedControlApp(app) else { return payload }
-    let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: targetKey)
+    let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: targetKey, force: true)
     if let freshText = fresh["text"] as? String {
         payload["text"] = prefix + "\n" + freshText
         payload["mode"] = "ax"
@@ -2772,6 +3610,9 @@ func statusPayload() -> [String: Any] {
         ],
         "frontmost": frontmostInfo(),
     ]
+    for (key, value) in helperProtocolMetadataPayload() {
+        payload[key] = value
+    }
     if let frame = currentFrame {
         payload["frame"] = [
             "width": Int(frame.imageWidth),
@@ -2801,6 +3642,146 @@ func requestPermissions() -> [String: Any] {
     _ = CGRequestScreenCaptureAccess()
     usleep(350_000)
     return statusPayload()
+}
+
+// ─── Session state isolation ───────────────────────────────────────────────
+//
+// Requests without `sessionId` keep the historic global state (default key
+// ""). An explicit sessionId gets its own frame/base frame, tree revisions,
+// receipts, image handles and last AX observation. State is swapped in/out
+// around each request on the serial request path, so existing helpers keep
+// working unchanged while concurrent sessions cannot see each other's frames.
+
+struct ProtocolSessionState {
+    var baseFrame: ScreenFrame? = nil
+    var baseImage: CGImage? = nil
+    var currentFrame: ScreenFrame? = nil
+    var currentImage: CGImage? = nil
+    var currentFrameApp: NSRunningApplication? = nil
+    var currentFrameWindowId: String? = nil
+    var currentFrameWindowTitle: String? = nil
+    var lastObservedApp: NSRunningApplication? = nil
+    var protocolCurrentFrameId: UInt64? = nil
+    var protocolBaseFrameId: UInt64? = nil
+    var protocolTreeRevisions: [String: UInt64] = [:]
+    var protocolReceipts: [ProtocolReceipt] = []
+    var protocolImages: [ProtocolImage] = []
+    var axElements: [String: AXUIElement] = [:]
+    var axTargetPid: pid_t = 0
+    var axTargetInfo: [String: Any] = [:]
+    var axLastMaxElements = 300
+    var axLastMaxDepth = 12
+    var axLastTreeKey: String? = nil
+    var axLastTreeLines: [String] = []
+    var axLastTreeRevision: UInt64? = nil
+    var axTreeSnapshot: AXTreeObservation? = nil
+    var axTreeCacheHits = 0
+    var axTreeCacheRebuilds = 0
+}
+
+var protocolSessionStore: [String: ProtocolSessionState] = [:]
+
+func saveActiveSessionState() {
+    var state = ProtocolSessionState()
+    state.baseFrame = baseFrame
+    state.baseImage = baseImage
+    state.currentFrame = currentFrame
+    state.currentImage = currentImage
+    state.currentFrameApp = currentFrameApp
+    state.currentFrameWindowId = currentFrameWindowId
+    state.currentFrameWindowTitle = currentFrameWindowTitle
+    state.lastObservedApp = lastObservedApp
+    state.protocolCurrentFrameId = protocolCurrentFrameId
+    state.protocolBaseFrameId = protocolBaseFrameId
+    state.protocolTreeRevisions = protocolTreeRevisions
+    state.protocolReceipts = protocolReceipts
+    state.protocolImages = protocolImages
+    state.axElements = axElements
+    state.axTargetPid = axTargetPid
+    state.axTargetInfo = axTargetInfo
+    state.axLastMaxElements = axLastMaxElements
+    state.axLastMaxDepth = axLastMaxDepth
+    state.axLastTreeKey = axLastTreeKey
+    state.axLastTreeLines = axLastTreeLines
+    state.axLastTreeRevision = axLastTreeRevision
+    state.axTreeSnapshot = axTreeSnapshot
+    state.axTreeCacheHits = axTreeCacheHits
+    state.axTreeCacheRebuilds = axTreeCacheRebuilds
+    protocolSessionStore[activeSessionKey] = state
+}
+
+func loadSessionState(_ key: String) {
+    let state = protocolSessionStore[key] ?? ProtocolSessionState()
+    baseFrame = state.baseFrame
+    baseImage = state.baseImage
+    currentFrame = state.currentFrame
+    currentImage = state.currentImage
+    currentFrameApp = state.currentFrameApp
+    currentFrameWindowId = state.currentFrameWindowId
+    currentFrameWindowTitle = state.currentFrameWindowTitle
+    lastObservedApp = state.lastObservedApp
+    protocolCurrentFrameId = state.protocolCurrentFrameId
+    protocolBaseFrameId = state.protocolBaseFrameId
+    protocolTreeRevisions = state.protocolTreeRevisions
+    protocolReceipts = state.protocolReceipts
+    protocolImages = state.protocolImages
+    axElements = state.axElements
+    axTargetPid = state.axTargetPid
+    axTargetInfo = state.axTargetInfo
+    axLastMaxElements = state.axLastMaxElements
+    axLastMaxDepth = state.axLastMaxDepth
+    axLastTreeKey = state.axLastTreeKey
+    axLastTreeLines = state.axLastTreeLines
+    axLastTreeRevision = state.axLastTreeRevision
+    axTreeSnapshot = state.axTreeSnapshot
+    axTreeCacheHits = state.axTreeCacheHits
+    axTreeCacheRebuilds = state.axTreeCacheRebuilds
+    activeSessionKey = key
+}
+
+func withProtocolSessionState<T>(_ key: String, _ body: () -> T) -> T {
+    let previous = activeSessionKey
+    if key != previous {
+        saveActiveSessionState()
+        loadSessionState(key)
+    }
+    let result = body()
+    if key != previous {
+        saveActiveSessionState()
+        loadSessionState(previous)
+    }
+    return result
+}
+
+func protocolSessionKeyForRequest(_ req: [String: Any]) -> String {
+    if let raw = string(req, "sessionId")?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+        return "s:\(raw)"
+    }
+    return activeSessionKey
+}
+
+func parseRequestDeadlineEpoch(_ req: [String: Any], startEpoch: TimeInterval) throws -> TimeInterval? {
+    guard let raw = req["deadlineMs"], !(raw is NSNull) else { return nil }
+    let value: Double
+    if let number = raw as? NSNumber {
+        if CFGetTypeID(number) == CFBooleanGetTypeID() {
+            throw HelperError(code: "bad_request", message: "deadlineMs must be a number of milliseconds")
+        }
+        value = number.doubleValue
+    } else if let text = raw as? String, let parsed = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        value = parsed
+    } else {
+        throw HelperError(code: "bad_request", message: "deadlineMs must be a number of milliseconds")
+    }
+    guard value.isFinite else {
+        throw HelperError(code: "bad_request", message: "deadlineMs must be finite")
+    }
+    // Values above 1e11 are absolute Unix-epoch milliseconds; smaller values
+    // are a relative budget from the start of this request.
+    if value > 100_000_000_000 {
+        return value / 1000.0
+    }
+    return startEpoch + value / 1000.0
 }
 
 // ─── Request dispatch ──────────────────────────────────────────────────────
@@ -2873,7 +3854,7 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
             ?? (axTargetPid > 0 ? NSRunningApplication(processIdentifier: axTargetPid) : nil)
             ?? NSWorkspace.shared.frontmostApplication
         if let app = target, !app.isTerminated, !isBlockedControlApp(app) {
-            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolBatchTreeTargetKey(req))
+            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth, targetKey: protocolBatchTreeTargetKey(req), force: true)
             if let freshText = fresh["text"] as? String {
                 payload["text"] = "ok (\(rawActions.count) actions)\n" + freshText
                 payload["mode"] = "ax"
@@ -2893,8 +3874,9 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
 /// image/text plus the shared protocol dimension fields (`width`, `height`,
 /// `imageWidth`, `imageHeight`, `pixelWidth`, `pixelHeight`) and window scope
 /// metadata when the active frame belongs to a window.
-func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame, zoom: Bool, captureMode: String? = nil, streamInfo: [String: Any]? = nil, persist: Bool = false) -> [String: Any] {
+func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame, zoom: Bool, captureMode: String? = nil, streamInfo: [String: Any]? = nil, persist: Bool = false, includeImage: Bool = true) -> [String: Any] {
     let savedPath = persist ? saveScreenshotFile(image) : nil
+    let storedImage = storeProtocolImage(image, width: width, height: height, frameId: protocolCurrentFrameId)
     var text: String
     if zoom {
         text = "Zoomed screenshot attached: \(width)x\(height) pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns a fresh frame; another zoom selects from the un-zoomed screenshot."
@@ -2906,13 +3888,18 @@ func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame,
     var payload: [String: Any] = [
         "ok": true,
         "text": text,
-        "image": image.base64EncodedString(),
         "frontmost": frontmostInfo(),
+        "imageId": storedImage.id,
+        "imageExpiresAtMs": Int(storedImage.expiresAt * 1000.0),
+        "imageBytes": image.count,
         "screenPoints": [
             "width": Int(frame.screenBounds.width),
             "height": Int(frame.screenBounds.height),
         ],
     ]
+    if includeImage {
+        payload["image"] = image.base64EncodedString()
+    }
     payload.merge(screenshotDimensionFields(width: width, height: height)) { _, new in new }
     if let savedPath { payload["path"] = savedPath }
     if let frameId = protocolCurrentFrameId { payload["frameId"] = Int(frameId) }
@@ -2932,26 +3919,109 @@ func screenshotPayload(image: Data, width: Int, height: Int, frame: ScreenFrame,
     return payload
 }
 
+func decorateProtocolResponse(_ response: inout [String: Any], req: [String: Any]) {
+    response["helperEpoch"] = helperEpochValue
+    if let sessionId = string(req, "sessionId")?.trimmingCharacters(in: .whitespacesAndNewlines), !sessionId.isEmpty {
+        response["sessionId"] = sessionId
+    }
+    if let target = req["target"], !(target is NSNull) {
+        response["target"] = target
+    }
+    if let deadline = req["deadlineMs"], !(deadline is NSNull) {
+        response["deadlineMs"] = deadline
+    }
+}
+
 func handleRequest(_ req: [String: Any]) -> [String: Any] {
     let command = (req["command"] as? String ?? "").lowercased()
     let requestId = string(req, "requestId")?.trimmingCharacters(in: .whitespacesAndNewlines)
     let effectiveRequestId = (requestId?.isEmpty ?? true) ? nil : requestId
-    if command == "receipt" {
-        guard let requestId = effectiveRequestId else {
-            return ["ok": false, "code": "bad_request", "error": "command receipt requires a requestId"]
+
+    let previousSessionKey = activeSessionKey
+    let sessionKey = protocolSessionKeyForRequest(req)
+    if sessionKey != previousSessionKey {
+        saveActiveSessionState()
+        loadSessionState(sessionKey)
+    }
+    let isTopLevel = requestDepth == 0
+    requestDepth += 1
+    let startUptime = ProcessInfo.processInfo.systemUptime
+    let startEpoch = Date().timeIntervalSince1970
+    let previousDeadline = requestDeadlineEpoch
+    var deadlineParseError: HelperError? = nil
+    do {
+        let ownDeadline = try parseRequestDeadlineEpoch(req, startEpoch: startEpoch)
+        if let ownDeadline {
+            if let previousDeadline {
+                requestDeadlineEpoch = min(previousDeadline, ownDeadline)
+            } else {
+                requestDeadlineEpoch = ownDeadline
+            }
         }
-        if let cached = lookupProtocolReceipt(requestId) {
-            return cached
+    } catch let error as HelperError {
+        deadlineParseError = error
+    } catch {
+        deadlineParseError = HelperError(code: "bad_request", message: error.localizedDescription)
+    }
+    defer {
+        requestDeadlineEpoch = previousDeadline
+        requestDepth -= 1
+        if isTopLevel {
+            lastRequestMsValue = (ProcessInfo.processInfo.systemUptime - startUptime) * 1000.0
         }
-        return [
+        if sessionKey != previousSessionKey {
+            saveActiveSessionState()
+            loadSessionState(previousSessionKey)
+        }
+    }
+
+    let requestedEpoch = string(req, "helperEpoch")?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let deadlineParseError {
+        var response: [String: Any] = ["ok": false, "code": deadlineParseError.code, "error": deadlineParseError.message]
+        decorateProtocolResponse(&response, req: req)
+        if let requestId = effectiveRequestId, command != "receipt" {
+            response["requestId"] = requestId
+            recordProtocolReceipt(requestId, response: response)
+        }
+        return response
+    }
+    if let requestedEpoch, !requestedEpoch.isEmpty, requestedEpoch != helperEpochValue,
+       command != "status", command != "capabilities" {
+        var response: [String: Any] = [
             "ok": false,
-            "code": "not_found",
-            "requestId": requestId,
-            "error": "No recent receipt for requestId \(requestId)",
+            "code": "stale_epoch",
+            "error": "helperEpoch \(requestedEpoch) does not match running helper epoch \(helperEpochValue). Refresh status; do not replay unverified input.",
         ]
+        decorateProtocolResponse(&response, req: req)
+        if let requestId = effectiveRequestId, command != "receipt" {
+            response["requestId"] = requestId
+            recordProtocolReceipt(requestId, response: response)
+        }
+        return response
+    }
+    if command == "receipt" {
+        var response: [String: Any]
+        if let requestId = effectiveRequestId {
+            if let cached = lookupProtocolReceipt(requestId) {
+                response = cached
+            } else {
+                response = [
+                    "ok": false,
+                    "code": "not_found",
+                    "requestId": requestId,
+                    "error": "No recent receipt for requestId \(requestId)",
+                ]
+            }
+        } else {
+            response = ["ok": false, "code": "bad_request", "error": "command receipt requires a requestId"]
+        }
+        decorateProtocolResponse(&response, req: req)
+        return response
     }
     if let requestId = effectiveRequestId, let cached = lookupProtocolReceipt(requestId) {
-        return cached
+        var response = cached
+        decorateProtocolResponse(&response, req: req)
+        return response
     }
     var response: [String: Any]
     do {
@@ -2962,6 +4032,7 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
     } catch {
         response = ["ok": false, "code": "internal_error", "error": error.localizedDescription]
     }
+    decorateProtocolResponse(&response, req: req)
     if let requestId = effectiveRequestId {
         response["requestId"] = requestId
         recordProtocolReceipt(requestId, response: response)
@@ -2971,6 +4042,7 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
 
 func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
     do {
+        try checkDeadline()
         switch command {
         case "status":
             return statusPayload()
@@ -2981,9 +4053,47 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
         case "frontmost":
             return ["ok": true, "frontmost": frontmostInfo()]
         case "wait":
-            let ms = max(0.0, min(10_000.0, number(req, "ms") ?? 500.0))
-            usleep(UInt32(ms * 1000.0))
-            return ["ok": true, "waitedMs": Int(ms)]
+            let requestedMs = max(0.0, min(10_000.0, number(req, "ms") ?? 500.0))
+            var effectiveMs = requestedMs
+            if let remainingMs = deadlineRemainingMs() {
+                if remainingMs <= 0 { throw HelperError(code: "deadline_exceeded", message: "Request deadline exceeded before wait could run.") }
+                if requestedMs > remainingMs {
+                    effectiveMs = remainingMs
+                    usleep(UInt32(max(0.0, effectiveMs) * 1000.0))
+                    throw HelperError(code: "deadline_exceeded", message: "wait of \(Int(requestedMs)) ms exceeded the request deadline.")
+                }
+            }
+            usleep(UInt32(effectiveMs * 1000.0))
+            return ["ok": true, "waitedMs": Int(effectiveMs)]
+        case "image":
+            guard let imageId = string(req, "imageId")?.trimmingCharacters(in: .whitespacesAndNewlines), !imageId.isEmpty else {
+                throw HelperError(code: "bad_request", message: "command image requires `imageId` from a recent screenshot or zoom response")
+            }
+            guard let stored = lookupProtocolImage(imageId) else {
+                throw HelperError(code: "image_not_found", message: "Image handle \(imageId) is unknown or expired. Take a new screenshot.")
+            }
+            let includeImage = (req["includeImage"] as? Bool) ?? true
+            var payload: [String: Any] = [
+                "ok": true,
+                "text": "Image \(stored.id): \(stored.width)x\(stored.height) pixels" + (includeImage ? " attached." : " (image omitted by includeImage:false)."),
+                "imageId": stored.id,
+                "width": stored.width,
+                "height": stored.height,
+                "imageWidth": stored.width,
+                "imageHeight": stored.height,
+                "pixelWidth": stored.width,
+                "pixelHeight": stored.height,
+                "bytes": stored.data.count,
+                "mime": "image/jpeg",
+                "expiresAtMs": Int(stored.expiresAt * 1000.0),
+            ]
+            if let frameId = stored.frameId {
+                payload["frameId"] = Int(frameId)
+            }
+            if includeImage {
+                payload["image"] = stored.data.base64EncodedString()
+            }
+            return payload
         case "tree", "ax_tree":
             return try buildAXTreePayload(req: req)
         case "invoke":
@@ -3002,6 +4112,7 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
             return try handleBatch(req)
         case "screenshot", "zoom":
             let maxEdge = CGFloat(max(320.0, min(1920.0, number(req, "maxWidth") ?? 1280.0)))
+            let includeImage = (req["includeImage"] as? Bool) ?? true
             let appSelector = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if command == "screenshot", let widString = string(req, "windowId")?.trimmingCharacters(in: .whitespacesAndNewlines), !widString.isEmpty {
                 guard let wid = UInt32(widString) else {
@@ -3013,18 +4124,18 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
                 guard let app = NSRunningApplication(processIdentifier: pid_t(details.pid)) else {
                     throw HelperError(code: "no_window", message: "Window \(wid) has no running owner application.")
                 }
-                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, windowID: wid, persist: (req["persist"] as? Bool) ?? true)
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, windowID: wid, persist: (req["persist"] as? Bool) ?? true, includeImage: includeImage)
             }
             if command == "screenshot", !appSelector.isEmpty {
                 let app = try resolveRunningApp(appSelector)
-                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, persist: (req["persist"] as? Bool) ?? true)
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, persist: (req["persist"] as? Bool) ?? true, includeImage: includeImage)
             }
             if command == "screenshot", (req["followApp"] as? Bool) == true,
                let app = currentFrameApp, !app.isTerminated, mainWindowInfo(for: app) != nil {
                 // Keep a post-action refresh on the same window frame the model
                 // is working with, so a covered background window stays scoped
                 // and pixel coordinates continue to map to that window.
-                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, persist: (req["persist"] as? Bool) ?? true)
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, persist: (req["persist"] as? Bool) ?? true, includeImage: includeImage)
             }
             var jpeg = Data()
             var w = 0
@@ -3050,7 +4161,7 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
                     }
                     if #available(macOS 14.0, *) {
                         let streamCapture = FullScreenStreamCapture.shared
-                        switch streamCapture.capture(maxEdge: maxEdge, barrier: requestBarrier) {
+                        switch streamCapture.capture(maxEdge: maxEdge, barrier: requestBarrier, overallDeadline: requestDeadlineEpoch) {
                         case .permissionDenied:
                             throw screenRecordingPermissionError()
                         case .frame(let scaledImage, let meta):
@@ -3065,6 +4176,7 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
                             if let front = NSWorkspace.shared.frontmostApplication { lastObservedApp = front }
                             (jpeg, w, h, frame) = (encoded, scaledImage.width, scaledImage.height, capturedFrame)
                             captureMode = "stream"
+                            lastCaptureBackend = "stream"
                             usedStream = true
                             streamInfo = [
                                 "streamSequence": Int(meta.sequence),
@@ -3101,7 +4213,8 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
                 zoom: command == "zoom",
                 captureMode: captureMode,
                 streamInfo: streamInfo,
-                persist: (req["persist"] as? Bool) ?? true
+                persist: (req["persist"] as? Bool) ?? true,
+                includeImage: includeImage
             )
         case "click", "double_click", "right_click":
             let point = try pointForLatestFrame(req)
@@ -3123,10 +4236,27 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
             let mode = inputMode(req)
             if mode != "system", directedInputAvailable(),
                let window = directedWindowForPoint(req, screenPoint: point),
-               !isBlockedControlApp(window.app), window.bounds.contains(point),
-               postDirectedClick(screen: point, window: window, button: button, count: count) {
-                lastObservedApp = window.app
-                return ["ok": true, "text": "ok", "input": "directed", "app": appInfo(window.app)]
+               !isBlockedControlApp(window.app), window.bounds.contains(point) {
+                try checkDeadline()
+                let outcome = postDirectedClick(
+                    screen: point,
+                    window: window,
+                    button: button,
+                    count: count,
+                    sessionKey: activeSessionKey,
+                    maxTailWaitMs: deadlineRemainingMs()
+                )
+                if outcome.ok {
+                    lastObservedApp = window.app
+                    return [
+                        "ok": true,
+                        "text": "ok",
+                        "input": "directed",
+                        "app": appInfo(window.app),
+                        "tailWaitMs": Int(outcome.tailWaitMs.rounded()),
+                        "tailWaitReason": outcome.tailWaitReason,
+                    ]
+                }
             }
             if let reason = blockedFrontmostReason() {
                 throw HelperError(code: "blocked_app", message: reason)

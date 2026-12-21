@@ -31,6 +31,10 @@ fn build_backend() -> impl Backend {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "windows")]
+    if args.iter().any(|a| a == "--mta-worker") {
+        std::process::exit(future_computer_use_helper::backend::windows::run_mta_worker());
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{}", usage());
         return;

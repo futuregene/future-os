@@ -63,7 +63,8 @@ One JSON object per line; requests are `{"command": ...}`.
 | `request_permissions` | trigger OS permission prompts where they exist (macOS) |
 | `open_settings` (`pane`: `screen_recording` \| `accessibility`) | open the macOS System Settings pane; other platforms return `opened: "none"` |
 | `frontmost` | `{app, bundleId, pid}` for the frontmost application / foreground package |
-| `screenshot` (`maxWidth` default 2048, max 3840, optional `app`, `windowId`, `stream`, `persist` default true, internal `followApp`) | JPEG plus `path` to the persisted file, monotonic `frameId`, `width`/`height`, `imageWidth`/`imageHeight` and `pixelWidth`/`pixelHeight` of the captured frame, transform back to screen coordinates; saved files live under `$FUTURE_HOME/cua-screenshots` (otherwise the temp dir) and the newest 64 are kept. `persist: false` skips the JPEG file write (used for automatic post-action observations) and omits `path`; `true`/omitted persists. With `app` or `windowId` captures that window at its native pixel size up to `maxWidth` instead of the whole display, including background/covered windows, and scopes the returned coordinate frame to that target (a later global screenshot does not overwrite it); `windowId` is not polluted by full-display captures. `followApp` keeps a post-action refresh on the active window frame. Response `captureMode` names the path: `screenshot_manager` (default SCScreenshotManager single capture), `stream` (short-burst SCStream fast path, see below) or `screencapture` (legacy process fallback). `stream: true` opts into the short-burst fast path for full-screen captures (`app`/`windowId`/`followApp` take precedence and use the single-capture paths): the helper starts an SCStream on demand, keeps only the latest frame (bounded queue depth 1, older frames dropped), returns a frame only when its capture timestamp is at or after the request start so a frame captured before a mutating action is never returned (it waits a bounded ~0.45 s for a newer frame and otherwise falls back to a single capture with `captureMode: "screenshot_manager"` and `streamFallback: true`), and stops the stream after a bounded idle period of 1.5 s (`streamIdleStopMs`) so no long-running capture service persists. Stream responses also carry `streamSequence`, `streamFrameAgeMs` and `streamIdleStopCount` |
+| `screenshot` (`maxWidth` default 2048, max 3840, optional `app`, `windowId`, `stream`, `persist` default true, internal `followApp`, optional `includeImage` default true, optional `sessionId`/`helperEpoch`/`target`/`deadlineMs`) | JPEG plus `path` to the persisted file, monotonic `frameId`, `width`/`height`, `imageWidth`/`imageHeight` and `pixelWidth`/`pixelHeight` of the captured frame, transform back to screen coordinates; saved files live under `$FUTURE_HOME/cua-screenshots` (otherwise the temp dir) and the newest 64 are kept. `persist: false` skips the JPEG file write (used for automatic post-action observations) and omits `path`; `true`/omitted persists. With `app` or `windowId` captures that window at its native pixel size up to `maxWidth` instead of the whole display, including background/covered windows, and scopes the returned coordinate frame to that target (a later global screenshot does not overwrite it); `windowId` is not polluted by full-display captures. `followApp` keeps a post-action refresh on the active window frame. `includeImage: false` (or the binary-attachment negotiation announced by `capabilities`) skips the inline Base64 `.image` and returns a short-lived `imageId` that `command: "image"` materializes on demand; an expired or evicted handle returns `code: "image_expired"` rather than silently substituting a newer frame. Response `captureMode` names the path: `screenshot_manager` (default SCScreenshotManager single capture), `stream` (short-burst SCStream fast path, see below) or `screencapture` (legacy process fallback). `stream: true` opts into the short-burst fast path for full-screen captures (`app`/`windowId`/`followApp` take precedence and use the single-capture paths): the helper starts an SCStream on demand, keeps only the latest frame (bounded queue depth 1, older frames dropped), returns a frame only when its capture timestamp is at or after the request start so a frame captured before a mutating action is never returned (it waits a bounded ~0.45 s for a newer frame and otherwise falls back to a single capture with `captureMode: "screenshot_manager"` and `streamFallback: true`), and stops the stream after a bounded idle period of 1.5 s (`streamIdleStopMs`) so no long-running capture service persists. Stream responses also carry `streamSequence`, `streamFrameAgeMs` and `streamIdleStopCount` |
+| `image` (`imageId`, optional `maxWidth`, `persist` default false) | materialize a previously returned image handle as Base64 JPEG (or persist it when `persist: true`); the handle is scoped to the session/target that produced it and reports `code: "image_expired"` after eviction |
 | `zoom` (`x`, `y`, `w`, `h`, `maxWidth`, optional `app`, `windowId`, `persist` default true) | enlarged crop of the latest screenshot frame (full screen or per-window), keeping the frame's `windowId`/`windowTitle`/`pixelWidth`/`pixelHeight`; coordinates then refer to the zoomed image and a new monotonic `frameId` is returned. A zoom never becomes the base for the next zoom, so consecutive zooms may target different regions of the same base frame. `expectedFrameId` on a zoom is checked against the un-zoomed base frame |
 | `tree` (`app` optional, `windowId` optional, `maxElements`, `maxDepth`, `showDiff`) | accessibility tree of the app (frontmost/active window when `app` omitted; an explicit `windowId` targets that window, including a background window of a multi-window app): macOS AX, Windows UI Automation, Linux AT-SPI (when the accessibility bus is available), Android `uiautomator` hierarchy (or the optional companion service). Actionable controls and selectable rows get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; Windows lines also include `valueWritable`, `automationId`, `class` and advertised `patterns` (plus document text through TextPattern and checked state on toggles); replaces the current element-id map and records the target window for later directed input. `id` accepts a positional `[id]` from the latest tree, a bare `automationId`, or `automationId:NAME`. `showDiff: true` returns only `+ added` / `- removed` lines (element ids ignored) since the previous comparable tree, or a note when nothing changed; responses carry monotonic `treeRevision` per app/window target and, when comparable, `changed` and `previousTreeRevision` |
 | `invoke` (`id`) | perform the element's default accessibility action in the background (macOS AXPress/AXPick/AXOpen/AXConfirm, Windows Invoke/Toggle/SelectionItem, Linux AT-SPI action, Android tap at the control center); standalone calls refresh and return the tree |
@@ -84,7 +85,7 @@ One JSON object per line; requests are `{"command": ...}`.
 | `mouse_move` (`x`, `y`) | move the system pointer to screenshot pixels |
 | `toggle_mouse` (`button`: `left`/`right`/`middle`, `down` bool default true, optional `x`, `y`) | press or release a mouse button without a click; responses report the system route, `foregroundChanged`, and `heldInput` with the still-held buttons until released |
 | `send_key_event` (`key`, `down` bool default true, optional `app`, `windowId`) | press or release a key (or modifier chord such as `ctrl+a`) for held-key sequences; responses report `dispatched`, `route`, `foregroundChanged: null`, and `heldInput` (mouse buttons and keys) until every hold is released |
-| `capabilities` | platform, version, permission flags, `sessionLocked`, method list, coordinate space, `systemPointer`, `keyboard` scopes and `windowTargeting`; Windows also reports `elevated` (process token elevation) and `captureAvailable` (desktop unlocked) |
+| `capabilities` | platform, version, permission flags, `sessionLocked`, method list, coordinate space, `systemPointer`, `keyboard` scopes and `windowTargeting`; shared-protocol extensions report `sessionId`/`helperEpoch` support, `target` scoping, `deadlineMs`, `requestId` receipts with `outcome` classification, `includeImage`/`imageId`/`image` handles, binary-attachment negotiation, `expect`/`waitUntil` and bounded observation queues; Windows also reports `elevated` (process token elevation) and `captureAvailable` (desktop unlocked) |
 | `state` | frontmost app, permissions, `sessionLocked`, screen/frame info, running `apps` and `windows` (on Windows `apps`/`windows` are live inventories, same shape as `list_windows`); Windows also reports `elevated` and `captureAvailable` |
 | `list_apps` / `find_apps` (`query`) | running + installed application metadata (name, path, pid, running flag); Windows also lists packaged UWP apps with their AUMIDs (`aumid`, `bundleId`, `displayName`, `identity`, `isRunning`) and accepts an AUMID as an app selector |
 | `list_windows` (optional `app`) | window info objects (`windowId`, `appName`, `title`, `bounds`, `isOnScreen`, `onCurrentSpace`); `onCurrentSpace` is `null` on Windows when virtual-desktop membership is unknown |
@@ -95,6 +96,59 @@ One JSON object per line; requests are `{"command": ...}`.
 
 Responses are `{ "ok": true, ... }` or `{ "ok": false, "code": "...", "error": "..." }`.
 Optimistic-version fields (P2): requests may carry `expectedFrameId` / `expectedTreeRevision`; the helper validates them before dispatch and returns `{ok: false, code: "stale_target", error: "..."}` on mismatch (zoom compares `expectedFrameId` to the un-zoomed base frame). A request carrying `requestId` is cached in a bounded (32 entries, 60 s TTL) receipt table, echoed back with `requestId`, and a retry with the same id returns the cached response without replaying; `command: "receipt"` resolves the cached outcome after a lost response. Screenshots carry monotonic `frameId`; trees carry monotonic per-target `treeRevision`, and diff responses also carry `changed` and `previousTreeRevision`.
+
+### Shared-protocol extension fields
+
+All request types accept these optional fields; the Agent injects them so the
+model never has to write them, and v1 clients that omit them keep the old
+behavior (the helper reports any unsupported combination explicitly in
+`capabilities` or refuses with an actionable code instead of silently
+downgrading):
+
+- `sessionId` + `helperEpoch` — session context and the helper process epoch.
+  Trees, frames, focus, transforms and held input are isolated per session and
+  target; a target change, permission change, display rotation, sleep/wake or
+  helper restart invalidates stale references and bumps `helperEpoch`. Held
+  input has a lease; cancel or disconnect releases only keys/buttons held by
+  that session. A restart across epochs does not promise exactly-once replay.
+- `target` — process instance, window or display, plus geometry and scale
+  version; replies echo the resolved target and never silently switch to a
+  same-app foreground window. `frameId`/`treeRevision` references are checked
+  against that target.
+- `deadlineMs` — total budget covering queueing, OS calls and the reply.
+  Observation queues are bounded and only merge read-only requests with the
+  same target, version, parameters and freshness. Input is single-writer; a
+  timed-out queued input is not executed afterwards. Non-interruptible UIA /
+  PrintWindow / external commands run in reclaimable workers.
+- `requestId` + `command: "receipt"` — only a request known not to have been
+  sent may be retried automatically. After dispatch, a lost reply returns
+  `unknown`; query the receipt by `requestId` or re-observe, never replay a
+  mutating action or a whole batch. Results carry `completedSteps`,
+  `failedStep`, `dispatch`, `route`, `observation`, `verification` and an
+  outcome distinguishing `rejected`, `dispatched`, `verified`,
+  `verification_mismatch` and `unknown`.
+- `expect` / `waitUntil` in `batch` — bounded checks over already-observed
+  values, selected state, target window or visible controls: baseline, one
+  action, wait for the relevant event (or bounded polling when events are
+  missing), then a targeted re-read. Screen change alone does not count as task
+  completion.
+- `includeImage` / `imageId` / `command: "image"` — one encode, materialize on
+  demand. `includeImage: false` returns a short-lived `imageId`; `image`
+  materializes that exact handle, and `image_expired` is reported explicitly
+  after eviction. Internal post-action observations use `persist: false`; the
+  observation slot and JS `lastReceipt` reference one image instead of copying
+  the Base64 string, with a four-image and total-byte budget that evicts under
+  memory pressure.
+
+Verification commands for the shared protocol and benchmark contract:
+
+```bash
+python3 benchmark/computer-use/bench.py --self-test
+python3 benchmark/computer-use/e2e.py self-test
+python3 benchmark/computer-use/bench.py matrix --iterations 12 --warmup 3
+make check-docs
+cargo test -p future-computer-use-helper
+```
 Screenshot responses always carry `width`/`height`, `imageWidth`/`imageHeight` and `frameId` (plus `path` when the JPEG could be persisted); the Agent writes
 those dimensions into the caption of the image attached to the next model
 request so the model never mixes up screenshot pixels and screen coordinates.
@@ -460,3 +514,25 @@ make build-computer-use-helper-android
 Platform detection lives in `agent/src/computer_use/mod.rs`; the CLI, settings
 switch, RPCs, tool schema, approval gate and prompt are shared across all
 platforms.
+
+## Verification
+
+The helper and Computer Use follow-up contract can be checked from the repo
+root without a model or desktop:
+
+```bash
+# Shared protocol / benchmark runner + deterministic matrix (Python stdlib only)
+python3 benchmark/computer-use/bench.py --self-test
+python3 benchmark/computer-use/bench.py matrix --iterations 12 --warmup 3 \
+  --out benchmark/computer-use/results/matrix
+python3 benchmark/computer-use/e2e.py self-test
+
+# Rust helper tests (platform-specific tests are gated by target os)
+cargo test -p future-computer-use-helper
+
+# Documentation gate
+make check-docs
+```
+
+See `benchmark/computer-use/README.md` for the component suite, frozen-baseline
+comparison, protocol matrix, paired A/B runner and real-agent adapter.

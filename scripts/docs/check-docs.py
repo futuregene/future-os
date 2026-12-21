@@ -145,6 +145,10 @@ WHITELIST = {
     "benchmark/README.md",
     "benchmark/fusion/README.md",
     "benchmark/autoreview/README.md",
+    # Independent 10x verification suite companion guide (sits beside
+    # verify.mjs and the Vitest config it documents).
+    "benchmark/tenx/README.md",
+    "benchmark/tenx/memory/README.md",
     "benchmark/autoreview/baselines/2026-11-20-prompt-v6/report.md",
     "benchmark/fusion/PROTOCOL.md",
     # Computer Use benchmark guide and Android companion-service guide sit

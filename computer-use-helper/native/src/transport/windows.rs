@@ -222,10 +222,16 @@ pub fn run_server<B: Backend>(app: &mut App<B>) -> Result<(), String> {
                 let response = app.handle_line(&text);
                 let mut out = response.to_string().into_bytes();
                 out.push(b'\n');
-                write_all_handle(handle, &out)?;
+                let wrote = write_all_handle(handle, &out);
                 unsafe {
                     FlushFileBuffers(handle);
                 }
+                if wrote.is_err() {
+                    if let Ok(request) = serde_json::from_str::<serde_json::Value>(text.trim()) {
+                        app.release_held_for_request(&request);
+                    }
+                }
+                wrote?;
             }
             Ok(())
         })();

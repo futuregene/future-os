@@ -61,18 +61,49 @@ Every reply has:
 {"id":"svc-2","ok":false,"error":"node is stale"}
 ```
 
+### Shared protocol context fields
+
+The companion service accepts the same optional shared-protocol context as the
+native helper and echoes it when present so session/target isolation can be
+checked across the Rust helper boundary:
+
+- `sessionId` / `helperEpoch` — session and helper-epoch identity. Node ids are
+  scoped to the latest `tree` in that session; an id from another session or
+  epoch is rejected as stale. The service reports the epoch in `ping`/`status`
+  and the Rust helper invalidates references when it changes.
+- `requestId` — cached echo of the last outcome for a bounded TTL; the Rust
+  helper queries `receipt` after a lost reply instead of replaying an input.
+- `target` — requested package/window identity and geometry; replies echo the
+  resolved target and window title so a same-package window switch is visible.
+- `deadlineMs` — total request budget from queueing through reply; the service
+  bounds its main-looper wait (currently 1.2 s) by the smaller of its limit and
+  the remaining deadline.
+- `includeImage` / `imageId` — tree/observation replies may omit the inline
+  image (`includeImage: false`) and return a short-lived `imageId`; the Rust
+  helper materializes it with `image` (reported in `capabilities` when
+  supported). An evicted handle returns `image_expired` rather than a newer
+  frame.
+- `capabilities` request (or `status`) — reports service protocol version,
+  `sessionContext`, `deadlineMs`, `receipts`, image-handle support and the
+  enabled ops; the Rust helper negotiates optional fields from this rather than
+  assuming them. A service built without an optional capability must reject or
+  explicitly degrade the request, never silently ignore the field.
+
 ### Operations
 
 | `op` | Request fields | `result` |
 | --- | --- | --- |
-| `ping` | — | `{"service":"future-cua-android","protocol":1}` |
+| `ping` | — | `{"service":"future-cua-android","protocol":2,"helperEpoch":"<uuid>"}` |
 | `status` | — | `{"screenWidth":1080,"screenHeight":2400,"accessibility":true}` |
 | `frontmost` | — | `{"package":"...","app":"...","bundleId":"...","pid":123,"windowTitle":"MainActivity"}` |
-| `tree` | `maxElements` (default 400, ≤2000), `maxDepth` (default 12, ≤64) | `{"app":"...","pid":123,"windowTitle":"...","truncated":false,"nodes":[...]}` |
+| `tree` | `maxElements` (default 400, ≤2000), `maxDepth` (default 12, ≤64) | `{"app":"...","pid":123,"windowTitle":"...","treeRevision":7,"truncated":false,"nodes":[...]}` |
 | `invoke` | `nodeId` from latest `tree` | `{"message":"invoked with accessibility action (ACTION_CLICK)","action":"ACTION_CLICK"}` — `ACTION_CLICK`, falling back to `ACTION_SELECT` |
 | `select` | `nodeId` | `{"message":"selected with accessibility action (ACTION_SELECT)","action":"ACTION_SELECT"}` |
 | `setValue` | `nodeId`, `value` (string; empty clears) | `{"message":"text set with accessibility action (ACTION_SET_TEXT)","action":"ACTION_SET_TEXT"}` |
 | `events` | `since` (event seq, default 0) | `{"events":[...],"latestSeq":N}` |
+| `receipt` | `requestId` | cached outcome for that request (`{"ok":false,"code":"not_found"}` when unknown/expired) |
+| `image` | `imageId` | `{"image":"<base64 JPEG>","mime":"image/jpeg","imageId":"..."}` or `{"code":"image_expired"}` |
+| `capabilities` | — | protocol version, supported optional fields (`sessionContext`, `deadlineMs`, `receipts`, `imageHandles`), enabled ops |
 
 ### Node fields (`tree.nodes[]`)
 
@@ -128,19 +159,37 @@ permission only for its loopback TCP listener; no network access is used.
 
 The helper selects the native route only when `FUTURE_CUA_ANDROID_SERVICE` is
 set and its bounded `ping` succeeds; any service error resets the probe and
-falls back to the shell/uiautomator path.
+falls back to the shell/uiautomator path. The Rust client forwards the
+helper's `sessionId` as the service cache scope, negotiates and sends the
+service's advertised `helperEpoch`, assigns a unique `requestId` to mutating
+calls, and queries the service `receipt` once after a lost reply before
+reporting an error.
 
 Runtime limits / notes:
 
 - Tree/action calls are marshalled onto the main looper with a 1.2 s bounded
   wait; a blocked UI thread returns `ok:false` and the helper falls back to
   shell.
-- Node ids refer to the latest `tree` response; after a UI transition call
-  `tree` again.
+- Node ids refer to the latest `tree` response within the request's
+  `sessionId`/`helperEpoch`; after a UI transition call `tree` again. Stale ids
+  are rejected and never silently re-pointed to a recycled node.
 - `setValue` uses `ACTION_SET_TEXT` (works even if the field has focus
-  quirks); it does not emulate keystrokes.
+  quirks); it does not emulate keystrokes. The service reports whether the
+  write was verified by readback; the Rust helper decides whether the route is
+  background or foreground from `click_directed`/action results rather than
+  assuming.
 - Only the active window root is serialized (interactive-window roots are a
   fallback when `rootInActiveWindow` is null).
 - `frontmost` resolves the foreground package's pid through the shell helper
   when Android's `ActivityManager` reports pid 0, so tree metadata matches
   `frontmost()`.
+
+Verification commands:
+
+```bash
+python3 benchmark/computer-use/bench.py --self-test
+python3 benchmark/computer-use/e2e.py self-test
+python3 benchmark/computer-use/bench.py matrix --iterations 12 --warmup 3
+make check-docs
+cargo test -p future-computer-use-helper
+```
