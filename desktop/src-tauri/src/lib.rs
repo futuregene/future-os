@@ -1431,6 +1431,7 @@ mod gui {
                 apps_set_pinned,
                 apps_move,
                 apps_update_meta,
+                apps_widget_summaries,
                 apps_remove,
                 apps_restart,
                 apps_doctor,

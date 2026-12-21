@@ -52,6 +52,11 @@
     "invalid": "配置有问题",
     "backendError": "后端出错"
   },
+  "widget": {
+    "loading": "正在读取摘要…",
+    "updated": "更新于 {{time}}",
+    "unavailable": "摘要暂不可用"
+  },
   "back": "返回列表",
   "reload": "重新加载",
   "openInBrowser": "在浏览器中打开",

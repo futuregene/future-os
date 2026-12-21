@@ -6,6 +6,7 @@ import {
   applyAppsEnabled,
   appsSetupStatus,
   appThreadContext,
+  appWidgetSummaries,
   ensureAppWorkspace,
   listApps,
   matchApps,
@@ -122,6 +123,13 @@ describe("supervisor commands", () => {
     invokeCommand.mockResolvedValueOnce(report);
     await expect(removeApp("trade-os")).resolves.toBe(report);
     expect(invokeCommand).toHaveBeenLastCalledWith("apps_remove", { id: "trade-os" });
+  });
+
+  it("batch-fetches widget summaries for the listed apps", async () => {
+    const entries = [{ appId: "system-monitor", summary: { appId: "system-monitor", metrics: [], fetchedAt: 1 }, error: null }];
+    invokeCommand.mockResolvedValueOnce(entries);
+    await expect(appWidgetSummaries(["system-monitor"])).resolves.toBe(entries);
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_widget_summaries", { ids: ["system-monitor"] });
   });
 
   it("opens a app with the theme on screen and returns the session URL", async () => {

@@ -3,6 +3,7 @@ import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
 import type { AppsSnapshot, AppSummary } from "./appsClient";
 import type { KeptAliveFrames } from "./keptAlive";
+import type { AppWidgetMap } from "./useAppWidgets";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -26,9 +27,11 @@ import { APP_ICONS, appIconKey } from "./appIcons";
 import { matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
+import { AppWidgetCard } from "./AppWidgetCard";
 import { activateKeptAlive, forgetKeptAlive } from "./keptAlive";
 import { RemoteAppFrame } from "./RemoteAppFrame";
 import { fetchRemoteApps } from "./remoteAppsCache";
+import { useAppWidgets } from "./useAppWidgets";
 
 /** Absent snapshot: the same empty list every render. */
 const NO_APPS: AppSummary[] = [];
@@ -310,6 +313,18 @@ function AppsViewInner({
     || (remotePeer?.features.includes("apps_manage_v1") ?? false);
   const canEditActive = !remoteTarget
     || (remotePeer?.features.includes("apps_edit_v1") ?? false);
+  // Widget summaries are local-only for now (remote can add its own batch
+  // endpoint later); only healthy, finished apps that declare one are asked for,
+  // and only while the list is actually on screen.
+  const widgetIds = useMemo(
+    () => (active && !remoteTarget && !activeOpen
+      ? visible
+          .filter(app => app.hasWidget === true && app.status === "ok" && app.draft !== true)
+          .map(app => app.id)
+      : []),
+    [active, remoteTarget, activeOpen, visible],
+  );
+  const widgetState = useAppWidgets(active && !remoteTarget && !activeOpen, active, widgetIds);
   // An inline edit is dropped when its app disappears from the active
   // snapshot (deleted elsewhere) so the form can never target a missing card.
   useEffect(() => {
@@ -1007,6 +1022,8 @@ function AppsViewInner({
       setDeleteError(null);
       setDeleteTarget(app);
     },
+    showWidgets: !remoteTarget,
+    widgets: widgetState.widgets,
     editing: edit,
     onEditStart: beginEdit,
     onEditCancel: cancelEdit,
@@ -1077,10 +1094,13 @@ function AppsViewInner({
         size="xs"
         variant="ghost"
         onClick={() => {
-          if (remoteTarget)
+          if (remoteTarget) {
             setRemoteNonce(value => value + 1);
-          else
+          }
+          else {
             onReload();
+            widgetState.refresh();
+          }
         }}
       >
         <RefreshCw className={cn("size-3.5", currentLoading && "animate-spin")} />
@@ -1289,6 +1309,8 @@ interface SharedSectionProps {
   canDrag: boolean;
   canEdit: boolean;
   canManage: boolean;
+  showWidgets: boolean;
+  widgets: AppWidgetMap;
   guideActive?: boolean;
   dragId: string | null;
   dragApp: AppSummary | undefined;
@@ -1346,6 +1368,8 @@ function AppSection({
   canDrag,
   canEdit,
   canManage,
+  showWidgets,
+  widgets,
   dragId,
   dragApp,
   dropHint,
@@ -1571,6 +1595,9 @@ function AppSection({
                             : null}
                         </span>
                       </button>
+                      {showWidgets && app.hasWidget === true && !broken && !draft
+                        ? <AppWidgetCard state={widgets[app.id]} />
+                        : null}
                       {canManage
                         ? (
                             <>

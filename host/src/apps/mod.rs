@@ -17,6 +17,7 @@ pub mod setup;
 pub mod skill;
 pub mod state;
 pub mod status;
+pub mod widget;
 pub mod workspace;
 
 use std::path::Path;
@@ -28,8 +29,12 @@ use serde_json::Value;
 
 pub use actions::ActionCall;
 pub use git::{AppCommit, RollbackChange, RollbackReport, DEFAULT_HISTORY_LIMIT};
-pub use manifest::{valid_action_id, valid_id, AppAction, AppManifest, AppStatus, AppSummary};
+pub use manifest::{
+    valid_action_id, valid_id, AppAction, AppManifest, AppStatus, AppSummary, AppWidget,
+    AppWidgetField,
+};
 pub use remove::{remove, RemoveReport};
+pub use widget::{AppWidgetEntry, AppWidgetSummary, WidgetMetric};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
