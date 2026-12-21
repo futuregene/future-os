@@ -32,6 +32,7 @@ import { RemoteChoiceChip } from "./RemoteChoiceChip";
 import { buildRemoteSlashMenu, insertRemoteSkill, remoteSlashItems, slashQuery, withoutSlashWord } from "./remoteCommands";
 import { clearRemoteComposerDraft, loadRemoteComposerDraft, saveRemoteComposerDraft } from "./remoteComposerDraft";
 import { abortRemoteRun, listRemoteInstalledSkills, previewRemoteFile, uploadRemoteFile } from "./remotePeerClient";
+import { RemotePersistentControl } from "./RemotePersistentControl";
 import { getRemoteOutbox, isRecoverableSendError, recoverRemoteOutbox, sendRemotePrompt } from "./remotePromptOutbox";
 import {
   cancelRemoteQueuedRun,
@@ -1663,6 +1664,13 @@ export function RemoteComposer({
           >
             <Paperclip className="size-3.5" />
           </button>
+          <RemotePersistentControl
+            desktopId={desktopId}
+            disabled={locked || archived}
+            getDraft={() => text}
+            peer={peer}
+            sessionId={sessionId}
+          />
           <RemoteApprovalMenu desktopId={desktopId} peer={peer} />
         </div>
         <div className="ms-auto flex min-w-0 items-center gap-2">

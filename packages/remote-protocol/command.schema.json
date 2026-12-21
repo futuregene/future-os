@@ -564,6 +564,13 @@
       "x-ts-type": "Record<string, unknown>",
       "description": "Host-owned Fusion settings patch with expected_revision."
     },
+    "persistent": {
+      "x-rust-name": "persistent",
+      "x-rust-type": "serde_json::Value",
+      "default": null,
+      "x-ts-type": "Record<string, unknown>",
+      "description": "Persistent Mode control payload (`get_persistent` / `persistent_control`)."
+    },
     "terminalId": {
       "x-rust-name": "terminal_id",
       "x-rust-type": "String",

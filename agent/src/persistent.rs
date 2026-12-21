@@ -140,6 +140,14 @@ pub(crate) fn snapshot(manager: &crate::session::Manager, session_id: &str) -> R
     Ok(json!({"enabled": task.as_ref().is_some_and(|t| t.enabled), "task": task}))
 }
 
+pub(crate) fn emit_for_session(
+    broadcaster: &crate::rpc::SseBroadcaster,
+    session_id: &str,
+    task: Option<&Task>,
+) {
+    emit(broadcaster, session_id, task);
+}
+
 fn emit(broadcaster: &crate::rpc::SseBroadcaster, session_id: &str, task: Option<&Task>) {
     broadcaster.broadcast(crate::rpc::SseEvent {
         event_type: EVENT_CHANGED.to_string(),
@@ -252,11 +260,15 @@ pub(crate) fn bind_run(
     {
         return Ok(None);
     }
+    // A paused task stays paused until an explicit resume. Ordinary chat or
+    // restart recovery must not revive abandoned autonomous work.
     if record.task.phase == TaskPhase::Paused {
-        record
-            .task
-            .apply(Control::Resume, now_ms())
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        return Ok(None);
+    }
+    if record.task.phase == TaskPhase::Waiting {
+        record.task.phase = TaskPhase::Active;
+        record.task.wake_at_ms = None;
+        record.task.wake_condition = None;
     }
     record.task.current_run_id = Some(run_id.to_owned());
     record.task.pending_ticket = false;
@@ -326,18 +338,42 @@ pub(crate) fn after_run(session: &mut crate::rpc::ServerSession, run_id: &str) -
         emit(&session.broadcaster, &sid, Some(&record.task));
         return Ok(AfterRun::Idle);
     }
+    // Finish is two-phase: the tool stages a verified candidate, but the task
+    // becomes Done only after this run's final response and terminal commit.
+    if record.task.finish_pending {
+        if matches!(status.as_str(), "completed")
+            && record.task.enabled
+            && matches!(record.task.phase, TaskPhase::Active | TaskPhase::Waiting)
+        {
+            record.task.phase = TaskPhase::Done;
+            record.task.enabled = false;
+            record.task.finish_pending = false;
+            record.task.pending_ticket = false;
+            record.task.wake_at_ms = None;
+            record.task.wake_condition = None;
+            record.task.revision = record.task.revision.saturating_add(1);
+            record.task.generation = record.task.generation.saturating_add(1);
+            write_record(&session.session_manager, &sid, &record)?;
+            emit(&session.broadcaster, &sid, Some(&record.task));
+            return Ok(AfterRun::Idle);
+        }
+        record.task.finish_pending = false;
+        record.task.finish_summary = None;
+    }
     if !matches!(status.as_str(), "completed") {
         let reason = match status.as_str() {
             "cancelled" => "cancelled",
             "interrupted" | "interrupted_by_restart" => "interrupted",
             _ => "error",
         };
-        let _ = record.task.apply(
-            Control::Pause {
-                reason: reason.to_string(),
-            },
-            now,
-        );
+        if record.task.phase != TaskPhase::Paused {
+            let _ = record.task.apply(
+                Control::Pause {
+                    reason: reason.to_string(),
+                },
+                now,
+            );
+        }
         write_record(&session.session_manager, &sid, &record)?;
         emit(&session.broadcaster, &sid, Some(&record.task));
         return Ok(AfterRun::Idle);
@@ -379,6 +415,29 @@ pub(crate) fn after_run(session: &mut crate::rpc::ServerSession, run_id: &str) -
     write_record(&session.session_manager, &sid, &record)?;
     emit(&session.broadcaster, &sid, Some(&record.task));
     Ok(AfterRun::Continue { prompt })
+}
+
+/// Clear a claimed continuation that could not be admitted to the run queue,
+/// so the task does not remain `pending_ticket` forever without a wake.
+pub(crate) fn pause_after_schedule_failure(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    reason: &str,
+) -> Result<Option<Task>> {
+    let Some(mut record) = read_record(manager, session_id)? else {
+        return Ok(None);
+    };
+    if !record.task.enabled || record.task.current_run_id.is_some() {
+        return Ok(None);
+    }
+    let _ = record.task.apply(
+        Control::Pause {
+            reason: reason.to_string(),
+        },
+        now_ms(),
+    );
+    write_record(manager, session_id, &record)?;
+    Ok(Some(record.task))
 }
 
 /// After a timer fires or a previous run settles, mint at most one live
@@ -670,18 +729,24 @@ fn finish_invoke(
             }
             refs.push(format!("verify: {command} (exit 0)"));
         }
+        let (current, _) = load_scoped(&scope, true)?;
+        if current.task.revision != record.task.revision
+            || current.task.generation != record.task.generation
+            || current.task.phase != record.task.phase
+        {
+            anyhow::bail!("persistent task changed while verification was running");
+        }
+        record = current;
         record.task.finish_summary = Some(summary);
+        record.task.finish_pending = true;
         record.task.evidence_refs = refs.clone();
-        record.task.phase = TaskPhase::Done;
-        record.task.enabled = false;
         record.task.pending_ticket = false;
         record.task.wake_at_ms = None;
         record.task.revision = record.task.revision.saturating_add(1);
-        record.task.generation = record.task.generation.saturating_add(1);
         write_record(&scope.manager, &scope.session_id, &record)?;
         emit(&scope.broadcaster, &scope.session_id, Some(&record.task));
         Ok(
-            json!({"accepted": true, "summary": record.task.finish_summary, "evidenceRefs": refs})
+            json!({"accepted": true, "pending": true, "summary": record.task.finish_summary, "evidenceRefs": refs})
                 .to_string(),
         )
     })
@@ -818,54 +883,71 @@ pub(crate) fn tools() -> Vec<AgentTool> {
     ]
 }
 
-pub(crate) fn system_context(
+/// Current run's execution context. Used by the model loop before every
+/// request so opening or closing the mode mid-run takes effect immediately.
+pub(crate) fn active_context(
     manager: &crate::session::Manager,
     session_id: &str,
     run_id: &str,
-) -> Result<Option<String>> {
-    let Some(task) = load(manager, session_id)? else {
+) -> Result<Option<(u64, String)>> {
+    let Some(record) = read_record(manager, session_id)? else {
         return Ok(None);
     };
-    if task.current_run_id.as_deref() != Some(run_id)
-        || !task.enabled
-        || task.phase != TaskPhase::Active
+    let task = record.task;
+    if !task.enabled
+        || task.current_run_id.as_deref() != Some(run_id)
+        || !matches!(task.phase, TaskPhase::Active | TaskPhase::Waiting)
     {
         return Ok(None);
     }
-    Ok(Some(format!(
-        "\n<persistent_mode>\nA persistent task is active for this conversation. Work toward the objective below across rounds. Prefer concrete commands, tests or checks over describing intentions. Keep changes inside the objective and existing user instructions. End a round by calling persistent_finish with a summary and evidence when the whole objective is verified, persistent_pause if blocked on a human decision, persistent_wait for a long external condition, or normal text when another round should continue. Do not stop merely because this round's step is complete. Do not call persistent_finish just to end the round. The host owns scheduling; the switch is controlled by the user and may change between rounds.\n{}\n</persistent_mode>\n",
-        task.render_context(task.verification.as_deref(), 4000)
+    Ok(Some((
+        task.generation,
+        format!(
+            "\n<persistent_mode>\nA persistent task is active for this conversation. Work toward the objective below across rounds. Prefer concrete commands, tests or checks over describing intentions. Keep changes inside the objective and existing user instructions. End a round by calling persistent_finish with a summary and evidence when the whole objective is verified, persistent_pause if blocked on a human decision, persistent_wait for a long external condition, or normal text when another round should continue. Do not stop merely because this round's step is complete. Do not call persistent_finish just to end the round. The host owns scheduling; the switch is controlled by the user and may change between rounds.\n{}\n</persistent_mode>\n",
+            task.render_context(task.verification.as_deref(), 4000)
+        ),
     )))
 }
 
-#[allow(dead_code)]
-pub(crate) fn clear_for_session(manager: &crate::session::Manager, session_id: &str) -> Result<()> {
-    let store = manager.storage()?;
-    let sid = session_id.to_owned();
-    store.db.call(move |db| {
-        db.execute("DELETE FROM persistent_tasks WHERE session_id=?1", [sid])?;
-        Ok(())
-    })?;
-    Ok(())
-}
-
-#[allow(dead_code)]
-pub(crate) fn restore_all(manager: &crate::session::Manager) -> Result<Vec<String>> {
-    let store = manager.storage()?;
-    let ids: Vec<String> = store.db.call(|db| {
-        let mut stmt =
-            db.prepare("SELECT session_id FROM persistent_tasks WHERE owner_boot!=?1")?;
-        let rows = stmt.query_map([boot_id()], |r| r.get(0))?;
-        let mut v = Vec::new();
-        for r in rows {
-            v.push(r?);
-        }
-        Ok(v)
-    })?;
-    for id in &ids {
-        let _ = load(manager, id)?;
+/// Preflight hard limits before another paid model request in the active round.
+pub(crate) fn preflight(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    run_id: &str,
+    cost_micros: i64,
+) -> Result<()> {
+    let Some(record) = read_record(manager, session_id)? else {
+        return Ok(());
+    };
+    let task = record.task.clone();
+    if !task.enabled || task.current_run_id.as_deref() != Some(run_id) {
+        return Ok(());
     }
-    Ok(ids)
+    let now = now_ms();
+    let reason = if now >= task.deadline_ms {
+        Some(("time_limit", "persistent time limit reached"))
+    } else if task.limits.max_credits_micros.is_some_and(|limit| {
+        let current = task
+            .spent_micros
+            .saturating_add((cost_micros - record.cost_baseline_micros).max(0) as u64);
+        current >= limit
+    }) {
+        Some(("credit_limit", "persistent credit limit reached"))
+    } else {
+        None
+    };
+    if let Some((reason, message)) = reason {
+        let mut record = record;
+        let _ = record.task.apply(
+            Control::Pause {
+                reason: reason.to_string(),
+            },
+            now,
+        );
+        write_record(manager, session_id, &record)?;
+        anyhow::bail!(message);
+    }
+    Ok(())
 }
 
 pub fn next_action(
@@ -995,10 +1077,97 @@ mod tests {
         .await
         .unwrap();
         assert!(second.contains("\"accepted\":true"));
-        assert_eq!(
-            read_record(&manager, "s").unwrap().unwrap().task.phase,
-            TaskPhase::Done
+        assert!(second.contains("\"pending\":true"));
+        let rec = read_record(&manager, "s").unwrap().unwrap().task;
+        assert_eq!(rec.phase, TaskPhase::Active);
+        assert!(rec.finish_pending);
+        assert_eq!(rec.finish_summary.as_deref(), Some("verified done"));
+    }
+
+    #[test]
+    fn bind_run_does_not_resume_paused_task_or_count_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = crate::session::Manager::new(dir.path().join("sessions"));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let mut task = Task::new(
+            "p".into(),
+            "paused goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
         );
+        task.apply(
+            Control::Pause {
+                reason: "user_pause".into(),
+            },
+            now_ms(),
+        )
+        .unwrap();
+        write_record(
+            &manager,
+            "s",
+            &Record {
+                task,
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )
+        .unwrap();
+        assert!(bind_run(&manager, "s", "human-run", 0, true)
+            .unwrap()
+            .is_none());
+        let rec = read_record(&manager, "s").unwrap().unwrap().task;
+        assert_eq!(rec.phase, TaskPhase::Paused);
+        assert!(rec.enabled);
+        assert_eq!(rec.rounds, 0);
+    }
+
+    #[test]
+    fn finish_only_completes_after_run_terminal_and_failure_clears_candidate() {
+        let mut task = Task::new(
+            "f".into(),
+            "finish goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r1".into());
+        task.finish_pending = true;
+        task.finish_summary = Some("verified".into());
+        let (_dir, mut session) = session_fixture(task, "completed");
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec.phase, TaskPhase::Done);
+        assert!(!rec.finish_pending);
+
+        let mut failed = Task::new(
+            "f2".into(),
+            "finish goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        failed.current_run_id = Some("r1".into());
+        failed.finish_pending = true;
+        failed.finish_summary = Some("verified".into());
+        let (_dir2, mut session2) = session_fixture(failed, "error");
+        assert!(matches!(
+            after_run(&mut session2, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        let rec2 = read_record(&session2.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec2.phase, TaskPhase::Paused);
+        assert!(!rec2.finish_pending);
+        assert_eq!(rec2.finish_summary, None);
     }
 
     #[test]
@@ -1030,6 +1199,126 @@ mod tests {
         assert_eq!(loaded.phase, TaskPhase::Paused);
         assert_eq!(loaded.objective, "wait for CI");
         assert!(loaded.wake_at_ms.is_some());
+    }
+
+    #[test]
+    fn active_context_is_scoped_to_current_run_and_switchable_before_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = crate::session::Manager::new(dir.path().join("sessions"));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let mut task = Task::new(
+            "ctx".into(),
+            "keep going".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r".into());
+        write_record(
+            &manager,
+            "s",
+            &Record {
+                task,
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )
+        .unwrap();
+        let first = active_context(&manager, "s", "r").unwrap().unwrap();
+        assert!(first.1.contains("keep going"));
+        assert!(active_context(&manager, "s", "other").unwrap().is_none());
+        apply_record(&manager, "s", Control::Off).unwrap();
+        assert!(active_context(&manager, "s", "r").unwrap().is_none());
+        apply_record(&manager, "s", Control::Resume).unwrap();
+        let resumed = active_context(&manager, "s", "r").unwrap().unwrap();
+        assert!(resumed.0 > first.0);
+    }
+
+    #[test]
+    fn preflight_pauses_with_limit_reason_and_after_run_preserves_it() {
+        let mut task = Task::new(
+            "budget".into(),
+            "bounded".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits {
+                max_credits_micros: Some(10),
+                ..PersistentLimits::default()
+            },
+        );
+        task.current_run_id = Some("r1".into());
+        let (_dir, mut session) = session_fixture(task, "error");
+        assert!(preflight(&session.session_manager, "s", "r1", 11)
+            .unwrap_err()
+            .to_string()
+            .contains("credit"));
+        let paused = load(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(paused.phase, TaskPhase::Paused);
+        assert_eq!(paused.pause_reason.as_deref(), Some("credit_limit"));
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        let rec = read_record(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(rec.task.pause_reason.as_deref(), Some("credit_limit"));
+    }
+
+    #[test]
+    fn finish_candidate_does_not_win_over_user_off() {
+        let mut task = Task::new(
+            "off-finish".into(),
+            "goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r1".into());
+        task.finish_pending = true;
+        task.finish_summary = Some("verified".into());
+        task.apply(Control::Off, now_ms()).unwrap();
+        let (_dir, mut session) = session_fixture(task, "completed");
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec.phase, TaskPhase::Paused);
+        assert!(!rec.enabled);
+        assert!(!rec.finish_pending);
+    }
+
+    #[test]
+    fn failed_continuation_admission_clears_ticket_and_pauses() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = crate::session::Manager::new(dir.path().join("sessions"));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let mut task = Task::new(
+            "stuck".into(),
+            "goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.pending_ticket = true;
+        write_record(
+            &manager,
+            "s",
+            &Record {
+                task,
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )
+        .unwrap();
+        let paused = pause_after_schedule_failure(&manager, "s", "enqueue_failed")
+            .unwrap()
+            .unwrap();
+        assert_eq!(paused.phase, TaskPhase::Paused);
+        assert!(!paused.pending_ticket);
+        assert_eq!(paused.pause_reason.as_deref(), Some("enqueue_failed"));
     }
 
     #[test]

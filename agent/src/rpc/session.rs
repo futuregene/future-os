@@ -688,6 +688,17 @@ impl ServerSession {
                 self.cancel_persistent_timer();
                 if let Err(error) = self.enqueue_persistent_continuation(&prompt) {
                     tracing::warn!(%error, run_id, "persistent continuation could not be enqueued");
+                    if let Ok(Some(task)) = crate::persistent::pause_after_schedule_failure(
+                        &self.session_manager,
+                        &self.session_id,
+                        "enqueue_failed",
+                    ) {
+                        crate::persistent::emit_for_session(
+                            &self.broadcaster,
+                            &self.session_id,
+                            Some(&task),
+                        );
+                    }
                 }
             }
         }
@@ -721,6 +732,17 @@ impl ServerSession {
             Ok(Some(message)) => {
                 if let Err(error) = self.enqueue_persistent_continuation(&message) {
                     tracing::warn!(%error, "persistent wake could not start");
+                    if let Ok(Some(task)) = crate::persistent::pause_after_schedule_failure(
+                        &self.session_manager,
+                        &self.session_id,
+                        "enqueue_failed",
+                    ) {
+                        crate::persistent::emit_for_session(
+                            &self.broadcaster,
+                            &self.session_id,
+                            Some(&task),
+                        );
+                    }
                 }
             }
             Ok(None) => {}
