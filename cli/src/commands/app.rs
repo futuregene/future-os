@@ -12,7 +12,7 @@ use serde_json::json;
 type Result<T> = std::result::Result<T, String>;
 
 const USAGE: &str =
-    "future app <list|new|check|open|api|actions|action|pin|unpin|rm|serve|doctor|logs|history|rollback|skill> [args]";
+    "future app <list|new|check|open|api|actions|action|pin|unpin|rm|serve|doctor|logs|history|rollback|bench|skill> [args]";
 
 /// Parse the group and dispatch. Unknown flags are refused here rather than
 /// ignored: a typo must not create or delete a app.
@@ -40,6 +40,7 @@ pub async fn app(command: Option<&str>, rest: &[String], out: &Output) -> Result
         "logs" => logs(rest, out),
         "history" => history(rest, out),
         "rollback" => rollback(rest, out),
+        "bench" => bench(rest, out),
         "skill" => install_skill(rest, out),
         other => Err(format!("unknown app command {other:?}\n\n{USAGE}")),
     }
@@ -589,6 +590,158 @@ fn rollback(rest: &[String], out: &Output) -> Result<()> {
     if let Some(commit) = &report.commit {
         let short = &commit[..commit.len().min(7)];
         out.log(&format!("Recorded as commit {short}."));
+    }
+    Ok(())
+}
+
+/// Measure list, open and API latency against a private app host, cold and
+/// hot, without touching the shared service.
+fn bench(rest: &[String], out: &Output) -> Result<()> {
+    use future_host::apps::bench::{
+        BenchOptions, DEFAULT_BENCH_ITERATIONS, DEFAULT_BENCH_TIMEOUT_MS, MAX_BENCH_ITERATIONS,
+        MAX_BENCH_TIMEOUT_MS,
+    };
+    if has(rest, "--help") {
+        out.log(help::APP_BENCH_HELP);
+        return Ok(());
+    }
+    // `--iterations` and `--timeout` take values that must not be mistaken for
+    // the app id.
+    let mut words: Vec<&str> = Vec::new();
+    let mut iterations = DEFAULT_BENCH_ITERATIONS;
+    let mut timeout_ms = DEFAULT_BENCH_TIMEOUT_MS;
+    let mut index = 0;
+    while index < rest.len() {
+        let arg = rest[index].as_str();
+        match arg {
+            "--iterations" => {
+                let raw = rest
+                    .get(index + 1)
+                    .ok_or_else(|| "--iterations needs a number".to_string())?;
+                iterations = raw
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|value| (1..=MAX_BENCH_ITERATIONS).contains(value))
+                    .ok_or_else(|| {
+                        format!("--iterations must be between 1 and {MAX_BENCH_ITERATIONS}")
+                    })?;
+                index += 2;
+                continue;
+            }
+            "--timeout" => {
+                let raw = rest
+                    .get(index + 1)
+                    .ok_or_else(|| "--timeout needs a number of milliseconds".to_string())?;
+                timeout_ms = raw
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|value| (1..=MAX_BENCH_TIMEOUT_MS).contains(value))
+                    .ok_or_else(|| {
+                        format!("--timeout must be between 1 and {MAX_BENCH_TIMEOUT_MS} ms")
+                    })?;
+                index += 2;
+                continue;
+            }
+            _ => {}
+        }
+        if arg.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        words.push(arg);
+        index += 1;
+    }
+    let id = words
+        .first()
+        .copied()
+        .ok_or_else(|| format!("missing app id\n\n{}", help::APP_BENCH_HELP))?;
+    let report = apps::bench::run(
+        id,
+        &BenchOptions {
+            iterations,
+            timeout_ms,
+        },
+    )?;
+    if has(rest, "--json") {
+        out.log(&serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?);
+    } else {
+        out.log(&format!(
+            "App {} — {} iteration(s), timeout {} ms, isolated {} {}",
+            report.id,
+            report.iterations,
+            report.timeout_ms,
+            report.runtime.kind,
+            report.runtime.version
+        ));
+        out.log(&format!(
+            "{:<18} cold {:>9.3} ms  hot median {:>9.3} ms  (min {:.3}, max {:.3})  apps {}",
+            "list",
+            report.list.timing.cold_ms,
+            report.list.timing.hot_median_ms,
+            report.list.timing.hot_min_ms,
+            report.list.timing.hot_max_ms,
+            report.list.apps
+        ));
+        out.log(&format!(
+            "{:<18} cold {:>9.3} ms  hot median {:>9.3} ms  (min {:.3}, max {:.3})",
+            "open",
+            report.open.cold_ms,
+            report.open.hot_median_ms,
+            report.open.hot_min_ms,
+            report.open.hot_max_ms
+        ));
+        if let Some(api) = &report.api {
+            out.log(&format!(
+                "{:<18} cold {:>9.3} ms  hot median {:>9.3} ms  (min {:.3}, max {:.3})",
+                "api health",
+                api.health.cold_ms,
+                api.health.hot_median_ms,
+                api.health.hot_min_ms,
+                api.health.hot_max_ms
+            ));
+            for route in &api.routes {
+                let cold = route
+                    .cold_ms
+                    .map(|value| format!("{value:>9.3} ms"))
+                    .unwrap_or_else(|| "        —".to_string());
+                let hot = route
+                    .hot_median_ms
+                    .map(|value| format!("{value:>9.3} ms"))
+                    .unwrap_or_else(|| "        —".to_string());
+                let bounds = match (route.hot_min_ms, route.hot_max_ms) {
+                    (Some(min), Some(max)) => format!("  (min {min:.3}, max {max:.3})"),
+                    _ => String::new(),
+                };
+                let status = route
+                    .status
+                    .map(|code| format!("  HTTP {code}"))
+                    .unwrap_or_default();
+                out.log(&format!(
+                    "{:<18} cold {cold}  hot median {hot}{bounds}{status}{}",
+                    route.route,
+                    if route.ok { "" } else { "  FAILED" }
+                ));
+                if let Some(error) = &route.error {
+                    out.log(&format!("  {error}"));
+                }
+            }
+            if !api.skipped_routes.is_empty() {
+                out.log(&format!(
+                    "skipped (non-GET)   {}",
+                    api.skipped_routes.join(", ")
+                ));
+            }
+        } else {
+            out.log("api                (no backend)");
+        }
+        out.log(if report.ok {
+            "Benchmark: ok"
+        } else {
+            "Benchmark: FAILED"
+        });
+    }
+    if !report.ok {
+        out.set_exit_code(1);
     }
     Ok(())
 }

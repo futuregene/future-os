@@ -187,7 +187,8 @@ hit|stale|miss|refresh`，请求头 `x-app-refresh: 1` 强制刷新。`token-usa
 `server.ts`，与第一次请求共享同一次导入，导入期做的预热与浏览器加载页面重叠。每次
 API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview 346ms (miss)`，
 之后 `0ms (hit)`），在 `future app logs` 里能看到；`future app check` 会打印入口
-与首次后端的耗时（毫秒）。四个默认应用就是范例：`system-monitor` 从 `ioreg` 读 GPU
+与首次后端的耗时（毫秒），`future app bench <id>` 则在不打扰运行中服务的前提下，为
+列表、打开和每个 GET 路由记录可重复的冷/热基线。四个默认应用就是范例：`system-monitor` 从 `ioreg` 读 GPU
 动态数据（约 20 ms），慢的 `system_profiler` 放后台刷新；`token-usage` 在导入时做一次
 30 天 SQLite 扫描（单飞，第一次 `/overview` 共用）并从它派生各时间范围，路由层和
 `localStorage` 各缓存一层。
@@ -238,6 +239,8 @@ future app history <id> [--lines N] [--json]
                                           某个应用子目录的提交历史（默认 20 条）
 future app rollback <id> <commit> [--yes]
                                           把应用恢复到较早提交并记成一次新的前向提交
+future app bench <id> [--iterations N] [--json] [--timeout MS]
+                                          应用列表、打开与 API 的冷/热耗时基线
 future app skill [--print]              安装 future-app 技能
 ```
 
@@ -259,6 +262,18 @@ future app action system-monitor refresh --json-body '{"force":true}'
 调用超时为 15 秒（面向单条路由，不是后台任务）；非 2xx 响应、超时或网络错误都会以
 非零退出，并报告动作名与状态，有响应体时一并输出。JSON 响应会格式化打印，`--raw`
 原样输出响应体。
+
+`bench <id>` 测量桌面实际要付的真实耗时：应用列表快照（`list`）、打开应用——换
+session 加读取入口页（`open`）——以及后端的 `__health` 和它声明的每个 `GET` 路由
+（`api`）。冷值会先卸载应用，让模块导入、HTML/路由缓存和 session 都清掉；热值把同一
+请求重复 `--iterations N` 次（默认 5，最大 100），报告最小/中位/最大和每个样本。请求
+发往独立、临时端口的应用宿主进程，所以正在运行的桌面服务、它的端口和已打开应用的
+session 不受影响；每个请求有 `--timeout MS` 预算（默认 10000）。非 GET 路由列在
+`skippedRoutes` 里而不调用，测量不会改应用数据。`--json` 输出稳定报告
+`{id, iterations, timeoutMs, isolated, runtime, list, open, api, ok}`，耗时字段是
+`coldMs`、`hotMedianMs`、`hotMinMs`、`hotMaxMs` 与 `samplesMs`；失败或超时的路由带
+`ok: false`、`status` 和 `error`。未知应用、非法参数、缺少运行时或 health 失败会
+非零退出；路由失败仍打印报告并以 1 退出。
 
 ## 桌面
 
