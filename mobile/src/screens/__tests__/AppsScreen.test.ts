@@ -78,12 +78,13 @@ jest.mock("../../remote/RemoteContext", () => {
 });
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { name?: string; title?: string; selector?: string; error?: string; time?: string }) => {
+    t: (key: string, options?: { name?: string; title?: string; id?: string; selector?: string; error?: string; time?: string }) => {
       if (options?.selector) return `${key}: ${options.selector}`;
       if (options?.error) return `${key}: ${options.error}`;
       if (options?.time) return `${key}: ${options.time}`;
       const label = options?.name ?? options?.title;
-      return label ? `${key}: ${label}` : key;
+      const withId = options?.id ? `${label ?? ""} (${options.id})` : label;
+      return withId ? `${key}: ${withId}` : key;
     },
     i18n: { language: "en" },
   }),
@@ -680,14 +681,91 @@ test("opens a static lite app natively without loading a remote HTML bundle", as
   expect(texts).toContain("At a glance");
   expect(texts).toContain("7");
   expect(texts).toContain("Inline body");
-  // Lite apps are read-only, so the page-annotation Modify button is absent.
-  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.modify")).toHaveLength(0);
+  // Lite apps still offer Modify for plain-text requests, without a WebView.
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.modify")).not.toHaveLength(0);
 
   act(() => button("common.back").props.onPress());
   await flush();
   expect(onBack).not.toHaveBeenCalled();
   expect(tree.root.findAll(node => node.props.accessibilityLabel === appHint("Quick reference")).length)
     .toBeGreaterThan(0);
+});
+
+test("sends a modification for a lite app from the plain-text composer", async () => {
+  mockScoped.set("d1", remoteWithApps([
+    withLite("quick-reference", "Quick reference", {
+      components: [{ type: "text", text: "Inline body" }],
+    }),
+  ]));
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Quick reference")).props.onPress());
+  await flush();
+
+  await act(async () => button("apps.modify").props.onPress());
+  await flush();
+  const panel = tree.root.findAll(node => node.props.testID === "apps-modify-panel");
+  expect(panel.length).toBeGreaterThan(0);
+  // Lite has no DOM elements to annotate: plain text input, no Add button, no iframe messages.
+  expect(paintedTexts()).toContain("apps.liteModifyHint");
+  expect(button("apps.annotateAttach")).toBeDefined();
+  expect(mockInjected).toHaveLength(0);
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.annotateAdd")).toHaveLength(0);
+
+  const input = tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.liteModifyPlaceholder"
+    && typeof node.props.onChangeText === "function",
+  )[0]!;
+  expect(input.props.placeholder).toBe("apps.liteModifyPlaceholder");
+  expect(button("apps.annotateSend").props.disabled).toBe(true);
+  act(() => input.props.onChangeText("Add a second metric"));
+  expect(button("apps.annotateSend").props.disabled).toBe(false);
+
+  await act(async () => button("apps.annotateSend").props.onPress());
+  await flush();
+  const remote = mockScoped.get("d1")!;
+  expect(remote.prepareAppModify).toHaveBeenCalledWith("quick-reference");
+  expect(remote.openSessionOnDesktop).toHaveBeenCalledWith("d1", "sess-1");
+  const [prompt, files] = remote.sendMessage.mock.calls[0] as unknown as [string, unknown];
+  expect(prompt).toContain("apps.modifyPromptTitle: Quick reference");
+  expect(prompt).toContain("quick-reference");
+  expect(prompt).toContain("apps.modifyGeneralLine");
+  expect(prompt).toContain("Add a second metric");
+  expect(prompt).not.toContain("apps.modifyElementLine");
+  expect(files).toBeUndefined();
+  expect(remote.openApp).not.toHaveBeenCalled();
+  expect(onBack).toHaveBeenCalledTimes(1);
+  // The composer closes and clears its draft.
+  expect(tree.root.findAll(node => node.props.testID === "apps-modify-panel")).toHaveLength(0);
+  await act(async () => button("apps.modify").props.onPress());
+  await flush();
+  const reopened = tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.liteModifyPlaceholder"
+    && typeof node.props.onChangeText === "function",
+  )[0]!;
+  expect(reopened.props.value).toBe("");
+});
+
+test("hides the lite Modify entry while building or without apps_edit_v1", async () => {
+  const lite: LiteApp = { components: [{ type: "text", text: "Draft body" }] };
+  const draft = withLite("draftlite", "Draft lite", lite);
+  draft.draft = true;
+  mockScoped.set("d1", remoteWithApps([draft]));
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Draft lite")).props.onPress());
+  await flush();
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.modify")).toHaveLength(0);
+  await act(async () => { tree.unmount(); });
+
+  mockScoped.set("d1", remoteWithApps([
+    withLite("quick-reference", "Quick reference", lite),
+  ], ["apps_v1"]));
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Quick reference")).props.onPress());
+  await flush();
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.modify")).toHaveLength(0);
 });
 
 test("a sourced lite app reuses the remote session and app_http with refresh and back", async () => {

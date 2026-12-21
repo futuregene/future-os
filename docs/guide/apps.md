@@ -155,9 +155,16 @@ JavaScript). The field is optional, so ordinary HTML/JS apps are unchanged:
   `LiteAppView` with React Native views (no WebView): inline components paint
   immediately, while sourced components mint an app session through
   `renew_app_token` and read each `source.api` over `app_http`, with loading,
-  empty, invalid-data and per-source error states. The app header keeps back
-  and refresh; the Modify composer is hidden because a lite app is read-only.
-  Ordinary HTML apps still take the WebView bundle/manifest path.
+  empty, invalid-data and per-source error states. The app header keeps back,
+  refresh and (when the host advertises `apps_edit_v1` and the app is not a
+  draft) Modify. Modify opens the shared draggable bottom composer as a
+  plain-text request with optional image attachments: a lite app has no DOM
+  elements to annotate, so there is no element picker or Add button. Sending
+  reuses the normal `prepare_app_modify` conversation flow, sends the same
+  `Modify the app …` prompt naming the lite app's title and id (or the
+  image-only prompt when no text was entered), then closes and clears the
+  composer. Ordinary HTML apps still take the WebView bundle/manifest path
+  and their element-annotation flow.
 
 ## The service
 
@@ -865,7 +872,9 @@ a dashed **Create app** card that does the same. `list_apps` keeps each app's
 `lite` block, so tapping a lite app opens the native `LiteAppView` instead —
 no WebView, manifest download, asset cache or `open_app` bundle: inline
 components render directly and sourced components use `renew_app_token` plus
-`app_http` GETs (back/refresh work as usual, Modify is hidden). Tapping an HTML
+`app_http` GETs, and back/refresh/Modify work as usual (Modify is a plain-text
+composer with optional images when the desktop advertises `apps_edit_v1`; no
+page element picker). Tapping an HTML
 app opens the bundle in a WebView whose bridge messages go through `app_http`, with the
 token renewed on `future-app:unauthorized` and the theme kept in step with the
 phone. Opening a remote app first tries the incremental manifest/asset
@@ -890,9 +899,11 @@ unpinned group (`set_app_pinned` / `move_app`).
 With `apps_edit_v1`, a remote app can also be edited like a local one: each
 app card has a small pencil beside its title that edits its name and description
 (`update_app_meta`), and the open app's header has **Modify** — the same
-element picker as on the desktop, with an overall request and optional images.
-The modify box can be dragged up and down so it does not cover the page behind
-it. Sending asks the host
+element picker as on the desktop for HTML apps, with an overall request and
+optional images. For a lite app the same Modify box takes only a plain-text
+request (and optional images), with no element annotations or Add button; it
+is hidden while the lite app is still building/draft. The modify box can be
+dragged up and down so it does not cover the page behind it. Sending asks the host
 for the app's modification target (`prepare_app_modify`), opens the existing
 conversation or starts a conversation in the shared apps workspace, sends
 the prompt through the normal outbox, and returns to the phone's conversation
@@ -977,7 +988,9 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   isolation; `components/__tests__/LiteAppView.test.ts` covers all six component
   types, loading/empty/invalid/error and refresh; `screens/__tests__/AppsScreen.test.ts`
   covers opening lite apps natively without `open_app`/WebView, sourced
-  refresh/error and draft handoff while HTML apps keep the WebView path;
+  refresh/error, draft handoff, and the lite plain-text Modify composer
+  (`prepare_app_modify` + prompt content + close/clear, hidden while draft or
+  without `apps_edit_v1`) while HTML apps keep the WebView and annotation path;
   `remote/__tests__/useDesktopManagement.test.ts` covers `list_apps` preserving
   `lite` and dropping malformed declarations.
 - Settings: `host/src/apps/setup.rs` and `defaults/mod.rs` cover installing
