@@ -397,12 +397,17 @@ check exit non-zero; a failing route still prints the report and exits 1.
 - Version history and rollback: the app toolbar's history button opens the
   app's commit list (summary, short SHA, author time), loaded from the shared
   apps repository. "Roll back to previous version" or any older row's button
-  asks for confirmation, restores that app's tracked files through the host's
-  forward-commit rollback, reports success or the host's error (uncommitted
-  changes block it), and reloads the iframe with a fresh session. Empty
-  history, load failures and rollback failures are shown in the dialog. The
-  dialog takes a history adapter, so a paired desktop's app frame can supply
-  the same operations over the remote lane once the host exposes them.
+  first runs a dry run through the host and shows the files that will be added,
+  modified or deleted (with counts) before anything is touched; only then does
+  Confirm apply the forward-commit rollback. The dialog disables duplicate
+  actions while previewing/applying, keeps the preview on an apply failure so
+  the same rollback can be retried, shows preview/load/rollback errors, and
+  reports success while reloading the iframe with a fresh session. The toolbar
+  also has an "Undo last change" button that opens the same dialog straight
+  into the previous version's preview. Kept-alive frames only reload the app
+  that rolled back; the other mounted documents stay untouched. The dialog
+  takes a history adapter, so a paired desktop's app frame can supply the same
+  operations over the remote lane once the host exposes them.
 - First-run guides: the first visit to the app list shows a five-step tour
   (add an app, pin, rename and describe, delete, reorder); the first time a
   app is opened a four-step tour shows clicking Modify, picking an element,

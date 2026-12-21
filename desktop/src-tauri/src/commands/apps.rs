@@ -220,6 +220,27 @@ mod tests {
         assert_eq!(commits.len(), 2, "{commits:?}");
         assert_eq!(commits[0].subject, "app(demo): v2");
 
+        let dry = apps_rollback("demo".into(), v1.clone(), false)
+            .await
+            .expect("dry run");
+        assert!(!dry.applied);
+        assert!(dry.commit.is_none());
+        assert!(
+            dry.files
+                .iter()
+                .any(|file| file.path == "demo/index.html" && file.status == "modified"),
+            "{dry:?}"
+        );
+        let untouched = std::fs::read_to_string(root.join("demo/index.html")).expect("read index");
+        assert_eq!(untouched, "<h1>v2</h1>");
+        assert_eq!(
+            apps_history("demo".into(), Some(5))
+                .await
+                .expect("history after dry run")
+                .len(),
+            2
+        );
+
         let report = apps_rollback("demo".into(), v1.clone(), true)
             .await
             .expect("rollback");
