@@ -192,9 +192,6 @@ pub(super) async fn initialize(
         }
     });
 
-    // Load project context
-    let agent_content = crate::prompt::load_project_context(&cwd, true).content;
-
     // Build system prompt
     let today = Local::now().format("%Y-%m-%d").to_string();
     let system_prompt = crate::prompt::build_prompt(&crate::prompt::PromptOptions {
@@ -202,7 +199,6 @@ pub(super) async fn initialize(
         date: today,
         tools: engine.tools.clone(),
         skills: skills.clone(),
-        agent_content,
         ..Default::default()
     });
     engine.agent_loop.verbose = config.verbose;

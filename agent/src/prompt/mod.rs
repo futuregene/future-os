@@ -1,4 +1,4 @@
-//! Prompt composition: behavior, skills, project context, memory and environment.
+//! Prompt composition: behavior, skills and environment.
 
 mod project_context;
 pub(crate) use project_context::load_project_context;
@@ -17,9 +17,9 @@ use crate::types::AgentTool;
 /// BuildPrompt produces a fully assembled system prompt from the given options.
 /// Section ordering:
 ///   1. Identity + tool execution, approval feedback and user communication
-///   2. Skills (available capabilities — only if read tool is present)
-///   3. Project context (AGENTS.md / CLAUDE.md / GEMINI.md)
-///   4. Workspace memory (FUTURE.md)
+///   2. Sessions (only if shell tool is present)
+///   3. Computer Use (only if a Computer Use tool is present)
+///   4. Skills (available capabilities — only if read tool is present)
 ///   5. Append prompt (user override — placed late so it can override earlier rules)
 ///   6. Environment (date, cwd, platform)
 pub fn build_prompt(opts: &PromptOptions) -> String {
@@ -52,8 +52,7 @@ pub fn build_prompt(opts: &PromptOptions) -> String {
         sections.push(include_str!("computer_use.md").trim().to_owned());
     }
 
-    // 3. Skills XML — capabilities before project-specific rules, so the model
-    //    knows what it can do before reading constraints.
+    // 4. Skills XML — available capabilities.
     if !opts.skills.is_empty() && has_tool(&opts.tools, "read") {
         let visible: Vec<_> = opts
             .skills
@@ -65,54 +64,13 @@ pub fn build_prompt(opts: &PromptOptions) -> String {
         }
     }
 
-    // 4. Project context (AGENTS.md / CLAUDE.md)
-    if !opts.agent_content.is_empty() {
-        sections.push(format!(
-            "# Project Context\n\nProject-specific instructions and guidelines:\n\n{}",
-            opts.agent_content.trim()
-        ));
-    }
-
-    // 5. Workspace memory (FUTURE.md) — always present so the model knows about
-    //    the feature even before the file exists. FUTURE.md is an INDEX, not a
-    //    log: details live in topic files under .future/memory/ and are read on
-    //    demand. The loader enforces the caps below (lint_memory_index); the
-    //    advertised numbers are the same constants, so text and enforcement
-    //    cannot drift apart.
-    {
-        let mut part = format!(
-            "# Workspace Memory\n\n\
-             FUTURE.md in the working directory is the memory INDEX, loaded here; \
-             details live in `.future/memory/`. Read a topic file when its index line \
-             looks relevant. The index is capped at {MEMORY_INDEX_MAX_ENTRIES} entries / \
-             {MEMORY_INDEX_MAX_LINES} lines / {MEMORY_INDEX_MAX_KB}KB and linted on load.\n\n\
-             Entry format (date = last confirmed):\n\
-             - [Title](.future/memory/<topic>.md) — one-line hook, ≤100 chars (2026-08-12)\n\
-             - [user] short fact the user explicitly asked remembered (2026-08-12)\n\n\
-             Save only durable, non-obvious facts the user asked to remember or that \
-             future-you could not re-derive quickly; skip in-progress work, task \
-             status, activity lists and fix narratives. Write the detail to the topic \
-             file, then add ONE index line (or a [user] entry for a short fact); \
-             update existing entries first. Verify entries older than ~7 days and \
-             refresh their date; for stale entries delete both the index line and \
-             topic file and tell the user in one line. If the index is full, evict \
-             oldest-date first. Write only to FUTURE.md / .future/memory/ — never \
-             CLAUDE.md, AGENTS.md or GEMINI.md.",
-        );
-        if !opts.memory_content.is_empty() {
-            part.push_str("\n\n");
-            part.push_str(opts.memory_content.trim());
-        }
-        sections.push(part);
-    }
-
-    // 6. Append prompt — placed late so user overrides can take precedence
+    // 5. Append prompt — placed late so user overrides can take precedence
     //    over earlier rules without being diluted by metadata.
     if !opts.append_prompt.is_empty() {
         sections.push(opts.append_prompt.clone());
     }
 
-    // 7. Environment: date, working directory, host platform, and session info
+    // 6. Environment: date, working directory, host platform, and session info
     //    — always included so the model generates platform-appropriate shell
     //    commands, paths, and can self-identify its own session.
     {
@@ -155,171 +113,6 @@ pub fn build_prompt(opts: &PromptOptions) -> String {
     sections.join("\n\n")
 }
 
-// ─── Memory index lint ──────────────────────────────────────────────────────
-
-/// Hard caps for the FUTURE.md memory index. The workspace-memory prompt
-/// section advertises these exact constants via format! captures, so the
-/// documented caps and the enforced caps cannot drift apart.
-pub const MEMORY_INDEX_MAX_ENTRIES: usize = 30;
-pub const MEMORY_INDEX_MAX_LINES: usize = 100;
-pub const MEMORY_INDEX_MAX_KB: usize = 12;
-pub const MEMORY_INDEX_MAX_BYTES: usize = MEMORY_INDEX_MAX_KB * 1024;
-
-/// Validate and bound the FUTURE.md memory index before injection into the
-/// system prompt. Returns the (possibly truncated) content; when any issue is
-/// found, a `> WARNING:` block is appended so the model sees it on every load
-/// and can repair the file. Checks, in order:
-///   - size: truncate to MEMORY_INDEX_MAX_LINES / MEMORY_INDEX_MAX_BYTES
-///     (line-truncate first, then byte-truncate at the last newline so we
-///     never cut mid-line — long single lines are a real failure mode);
-///   - format: content lines must be `- [Title](path) — hook (YYYY-MM-DD)` or
-///     `- [user] fact (YYYY-MM-DD)` (blank lines and `#`/`>` lines are
-///     structural and pass);
-///   - links: link targets must exist under `base_dir`;
-///   - count: more than MEMORY_INDEX_MAX_ENTRIES entries.
-pub fn lint_memory_index(raw: &str, base_dir: &std::path::Path) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-
-    let mut warnings: Vec<String> = Vec::new();
-
-    let line_count = trimmed.lines().count();
-    let byte_count = trimmed.len();
-    let mut content = trimmed.to_string();
-    if line_count > MEMORY_INDEX_MAX_LINES || byte_count > MEMORY_INDEX_MAX_BYTES {
-        let mut cut = trimmed
-            .lines()
-            .take(MEMORY_INDEX_MAX_LINES)
-            .collect::<Vec<_>>()
-            .join("\n");
-        if cut.len() > MEMORY_INDEX_MAX_BYTES {
-            let mut end = MEMORY_INDEX_MAX_BYTES;
-            while !cut.is_char_boundary(end) {
-                end -= 1;
-            }
-            match cut[..end].rfind('\n') {
-                Some(nl) => cut.truncate(nl),
-                None => cut.truncate(end),
-            }
-        }
-        warnings.push(format!(
-            "truncated to {MEMORY_INDEX_MAX_LINES} lines / {MEMORY_INDEX_MAX_BYTES} bytes \
-             (was {line_count} lines / {byte_count} bytes) — keep entries to one line; \
-             move detail into .future/memory/ topic files"
-        ));
-        content = cut;
-    }
-
-    let mut entries = 0usize;
-    let mut malformed: Vec<usize> = Vec::new();
-    let mut dead: Vec<String> = Vec::new();
-    for (idx, line) in content.lines().enumerate() {
-        let line = line.trim_end();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('>') {
-            continue;
-        }
-        entries += 1;
-        match classify_entry(line) {
-            EntryKind::Link(target) => {
-                if !base_dir.join(target).exists() {
-                    dead.push(target.to_string());
-                }
-            }
-            EntryKind::Inline => {}
-            EntryKind::Malformed => malformed.push(idx + 1),
-        }
-    }
-    if !malformed.is_empty() {
-        let at: Vec<String> = malformed.iter().map(|n| n.to_string()).collect();
-        warnings.push(format!(
-            "{} malformed line(s) at {} — expected `- [Title](.future/memory/<file>.md) — hook (YYYY-MM-DD)` or `- [user] fact (YYYY-MM-DD)`",
-            malformed.len(),
-            at.join(", ")
-        ));
-    }
-    if !dead.is_empty() {
-        warnings.push(format!(
-            "dead link(s): {} — repair the target or exit the entry (delete the line and its topic file)",
-            dead.join(", ")
-        ));
-    }
-    if entries > MEMORY_INDEX_MAX_ENTRIES {
-        warnings.push(format!(
-            "{entries} entries exceed the {MEMORY_INDEX_MAX_ENTRIES}-entry cap — the index is a map, not a ledger; evict oldest-date first"
-        ));
-    }
-
-    if warnings.is_empty() {
-        return content;
-    }
-    let mut out = content;
-    out.push_str("\n\n> WARNING: FUTURE.md index issues detected at load — please repair:\n");
-    for w in &warnings {
-        out.push_str("> - ");
-        out.push_str(w);
-        out.push('\n');
-    }
-    out
-}
-
-enum EntryKind<'a> {
-    Link(&'a str),
-    Inline,
-    Malformed,
-}
-
-/// Classify one content line as a link entry (yielding its link target), an
-/// inline `[user]` entry, or malformed. Every valid entry ends with its
-/// last-confirmed date `(YYYY-MM-DD)`. `- [user] ` (space after the bracket)
-/// cannot collide with a link entry titled "user" — that would be `[user](`.
-fn classify_entry(line: &str) -> EntryKind<'_> {
-    if !ends_with_date(line) {
-        return EntryKind::Malformed;
-    }
-    if line.starts_with("- [user] ") {
-        return EntryKind::Inline;
-    }
-    let Some(rest) = line.strip_prefix("- [") else {
-        return EntryKind::Malformed;
-    };
-    let Some(open) = rest.find("](") else {
-        return EntryKind::Malformed;
-    };
-    let after_open = &rest[open + 2..];
-    // The date suffix guarantees a closing paren: `after_open` is a suffix of
-    // a line ending in `(YYYY-MM-DD)`, so it always contains that `)`. A
-    // let-else here would leave an unreachable `Malformed` arm.
-    let close = after_open
-        .find(')')
-        .expect("date suffix guarantees a closing paren");
-    let target = &after_open[..close];
-    if target.is_empty() || !after_open[close + 1..].contains(" — ") {
-        return EntryKind::Malformed;
-    }
-    EntryKind::Link(target)
-}
-
-/// `(YYYY-MM-DD)` at end of line — shape check only (digits and dashes in
-/// the right positions), not a calendar validation.
-fn ends_with_date(line: &str) -> bool {
-    let b = line.as_bytes();
-    let n = b.len();
-    // "(YYYY-MM-DD)" is exactly 12 bytes.
-    if n < 12 || b[n - 12] != b'(' || b[n - 1] != b')' {
-        return false;
-    }
-    let d = &b[n - 11..n - 1];
-    d.iter().enumerate().all(|(i, c)| {
-        if i == 4 || i == 7 {
-            *c == b'-'
-        } else {
-            c.is_ascii_digit()
-        }
-    })
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct PromptOptions {
     pub custom_prompt: String,
@@ -327,13 +120,6 @@ pub struct PromptOptions {
     pub date: String,
     pub tools: Vec<AgentTool>,
     pub skills: Vec<Skill>,
-    pub agent_content: String,
-    /// Workspace memory (FUTURE.md). Injected as its own section, separate from
-    /// `agent_content` (project context), so memory and human-authored project
-    /// instructions never shadow each other. Expected to be an index (details
-    /// live in `.future/memory/`) — pass it through [`lint_memory_index`]
-    /// first so bloat and malformed entries surface as a visible warning.
-    pub memory_content: String,
     pub append_prompt: String,
     pub prompt_guidelines: Vec<String>,
     /// Session ID — injected into the environment section so the model can
@@ -985,204 +771,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_memory_is_a_separate_layer_from_project_context() {
-        let prompt = build_prompt(&PromptOptions {
-            agent_content: "Use 2-space indent.".to_string(),
-            memory_content: "User prefers pnpm over npm.".to_string(),
-            ..Default::default()
-        });
-
-        // Both layers present, each under its own heading — neither shadows the other.
-        assert!(prompt.contains("# Project Context"));
-        assert!(prompt.contains("Use 2-space indent."));
-        assert!(prompt.contains("# Workspace Memory"));
-        assert!(prompt.contains("User prefers pnpm over npm."));
-        assert!(prompt.contains("FUTURE.md"));
-    }
-
-    #[test]
-    fn workspace_memory_section_present_even_when_empty() {
-        let prompt = build_prompt(&PromptOptions {
-            agent_content: "Project rules.".to_string(),
-            ..Default::default()
-        });
-        // Section header and operational rules always appear so the model
-        // knows about FUTURE.md before the file exists.
-        assert!(prompt.contains("# Project Context"));
-        assert!(prompt.contains("# Workspace Memory"));
-        assert!(prompt.contains("FUTURE.md"));
-    }
-
-    #[test]
-    fn memory_section_advertises_the_enforced_caps() {
-        // The prompt text must quote the same constants the loader enforces,
-        // or the model would be told limits that differ from reality.
-        let prompt = build_prompt(&PromptOptions::default());
-        let expected = format!(
-            "{} entries / {} lines / {}KB",
-            MEMORY_INDEX_MAX_ENTRIES, MEMORY_INDEX_MAX_LINES, MEMORY_INDEX_MAX_KB
-        );
-        assert!(prompt.contains(&expected));
-    }
-
-    // ─── lint_memory_index ──────────────────────────────────────────────
-
-    #[test]
-    fn lint_empty_index_returns_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(lint_memory_index("", dir.path()), "");
-        assert_eq!(lint_memory_index("  \n \n", dir.path()), "");
-    }
-
-    #[test]
-    fn lint_clean_index_passes_through_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
-        let mem = dir.path().join(".future/memory");
-        std::fs::create_dir_all(&mem).unwrap();
-        std::fs::write(mem.join("a.md"), "# A\n").unwrap();
-        let index = "# FUTURE.md — Index\n\n\
-                     - [A](.future/memory/a.md) — read when doing a (2026-08-12)\n\
-                     - [user] prefers pnpm over npm (2026-08-01)\n";
-        let out = lint_memory_index(index, dir.path());
-        assert_eq!(out, index.trim());
-        assert!(!out.contains("WARNING"));
-    }
-
-    #[test]
-    fn lint_flags_malformed_lines() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = "- [A](.future/memory/a.md) — missing date\n\
-                     prose that is not an entry\n\
-                     - [user] also missing a date\n";
-        let out = lint_memory_index(index, dir.path());
-        assert!(out.contains("WARNING"));
-        assert!(out.contains("3 malformed line(s) at 1, 2, 3"));
-    }
-
-    #[test]
-    fn lint_flags_dead_links() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = "- [Gone](.future/memory/gone.md) — was deleted (2026-08-12)\n";
-        let out = lint_memory_index(index, dir.path());
-        assert!(out.contains("dead link(s): .future/memory/gone.md"));
-    }
-
-    #[test]
-    fn lint_warns_when_over_entry_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut index = String::new();
-        for i in 0..=MEMORY_INDEX_MAX_ENTRIES {
-            index.push_str(&format!("- [user] fact number {i} (2026-08-12)\n"));
-        }
-        let out = lint_memory_index(&index, dir.path());
-        assert!(out.contains("exceed the 30-entry cap"));
-        assert!(out.contains("evict oldest-date first"));
-    }
-
-    #[test]
-    fn lint_truncates_overlong_index_at_line_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut index = String::new();
-        for i in 0..(MEMORY_INDEX_MAX_LINES + 20) {
-            index.push_str(&format!("- [user] fact {i} (2026-08-12)\n"));
-        }
-        let out = lint_memory_index(&index, dir.path());
-        assert!(out.contains("truncated to 100 lines"));
-        // Only the cap's worth of lines survive (plus the warning block).
-        assert!(!out.contains("fact 119"));
-        assert!(out.contains("fact 99"));
-    }
-
-    #[test]
-    fn lint_truncates_oversize_index_at_byte_cap_on_line_boundary() {
-        let dir = tempfile::tempdir().unwrap();
-        // CJK hooks: 3 bytes each, so the byte cap lands mid-codepoint and the
-        // char-boundary backoff runs; truncation still ends on a line boundary.
-        let hook = "界".repeat(46);
-        let mut index = String::new();
-        for _ in 0..95 {
-            index.push_str(&format!("- [user] {hook} (2026-08-12)\n"));
-        }
-        assert!(index.len() > MEMORY_INDEX_MAX_BYTES);
-        assert!(index.lines().count() <= MEMORY_INDEX_MAX_LINES);
-        let out = lint_memory_index(&index, dir.path());
-        assert!(out.contains("truncated to 100 lines / 12288 bytes"));
-        // Byte-truncated at a newline: the content portion ends with a full line.
-        let content = out.split("\n\n> WARNING").next().unwrap();
-        assert!(content.ends_with("(2026-08-12)"));
-    }
-
-    #[test]
-    fn lint_structural_lines_are_not_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let mem = dir.path().join(".future/memory");
-        std::fs::create_dir_all(&mem).unwrap();
-        std::fs::write(mem.join("a.md"), "# A\n").unwrap();
-        let index = "# Title\n\n## Section\n\n> a quote line\n\n\
-                     - [A](.future/memory/a.md) — only real entry (2026-08-12)\n";
-        let out = lint_memory_index(index, dir.path());
-        assert!(!out.contains("WARNING"));
-    }
-
-    #[test]
-    fn lint_byte_truncates_single_huge_line_without_newline() {
-        let dir = tempfile::tempdir().unwrap();
-        // No newline before the byte cap → fall back to a raw byte cut.
-        let index = "x".repeat(MEMORY_INDEX_MAX_BYTES + 500);
-        let out = lint_memory_index(&index, dir.path());
-        assert!(out.contains("truncated to 100 lines / 12288 bytes"));
-        let content = out.split("\n\n> WARNING").next().unwrap();
-        assert_eq!(content.len(), MEMORY_INDEX_MAX_BYTES);
-    }
-
-    #[test]
-    fn classify_entry_distinguishes_user_inline_from_user_titled_link() {
-        assert!(matches!(
-            classify_entry("- [user] prefers pnpm (2026-08-12)"),
-            EntryKind::Inline
-        ));
-        assert!(matches!(
-            classify_entry("- [user](.future/memory/u.md) — hook (2026-08-12)"),
-            EntryKind::Link(".future/memory/u.md")
-        ));
-        // Missing the hook separator after the link target.
-        assert!(matches!(
-            classify_entry("- [A](.future/memory/a.md) (2026-08-12)"),
-            EntryKind::Malformed
-        ));
-        // Empty link target.
-        assert!(matches!(
-            classify_entry("- [A]() — hook (2026-08-12)"),
-            EntryKind::Malformed
-        ));
-        // No date suffix.
-        assert!(matches!(
-            classify_entry("- [user] prefers pnpm"),
-            EntryKind::Malformed
-        ));
-        // Not a list item at all (missing the `- [` prefix).
-        assert!(matches!(
-            classify_entry("not a list item (2026-08-12)"),
-            EntryKind::Malformed
-        ));
-        // A list item with no `](` link delimiter after the bracket.
-        assert!(matches!(
-            classify_entry("- [foo bar (2026-08-12)"),
-            EntryKind::Malformed
-        ));
-    }
-
-    #[test]
-    fn ends_with_date_checks_shape_not_calendar() {
-        assert!(ends_with_date("x (2026-08-12)"));
-        assert!(ends_with_date("x (9999-99-99)")); // shape only
-        assert!(!ends_with_date("x (2026-8-12)"));
-        assert!(!ends_with_date("x (2026-08-12) trailing"));
-        assert!(!ends_with_date("x (2026/08/12)"));
-        assert!(!ends_with_date("(2026-08-1")); // too short overall
-    }
-
-    #[test]
     fn build_prompt_with_custom_prompt() {
         let prompt = build_prompt(&PromptOptions {
             custom_prompt: "You are a custom assistant.".to_string(),
@@ -1208,7 +796,6 @@ mod tests {
         let prompt = build_prompt(&PromptOptions {
             tools: vec![shell],
             prompt_guidelines: vec!["ADDITIONAL_INSTRUCTION".into()],
-            agent_content: "PROJECT_INSTRUCTION".into(),
             append_prompt: "APPEND_INSTRUCTION".into(),
             // The ordering below includes the choice section, so this reader
             // draws cards.
@@ -1220,19 +807,17 @@ mod tests {
         let communication = prompt.find("# User Communication").unwrap();
         let choice = prompt.find("# Offering Choices").unwrap();
         let additional = prompt.find("# Additional Guidelines").unwrap();
-        let project = prompt.find("# Project Context").unwrap();
         let append = prompt.find("APPEND_INSTRUCTION").unwrap();
         let environment = prompt.find("# Environment").unwrap();
         assert!(execution < approval && approval < communication && communication < choice);
-        assert!(choice < additional && additional < project);
-        assert!(project < append && append < environment);
+        assert!(choice < additional && additional < append);
+        assert!(append < environment);
         assert_eq!(prompt.matches(&rule).count(), 1);
         assert!(prompt[execution..approval].contains(&rule));
         assert!(!prompt[approval..communication].contains(&rule));
         assert!(!prompt[communication..choice].contains(&rule));
         assert!(!prompt[choice..additional].contains(&rule));
-        assert!(prompt[additional..project].contains("ADDITIONAL_INSTRUCTION"));
-        assert!(prompt[project..append].contains("PROJECT_INSTRUCTION"));
+        assert!(prompt[additional..append].contains("ADDITIONAL_INSTRUCTION"));
     }
 
     /// A choice card only exists if the model knows the fence does. Without this
@@ -1404,7 +989,6 @@ mod tests {
         assert!(!PromptOptions::default().choice_cards);
         let prompt = build_prompt(&PromptOptions {
             tools: vec![crate::tools::read_tool(), crate::tools::shell_tool()],
-            agent_content: "PROJECT_INSTRUCTION".into(),
             append_prompt: "APPEND_INSTRUCTION".into(),
             prompt_guidelines: vec!["ADDITIONAL_INSTRUCTION".into()],
             ..Default::default()
@@ -1672,10 +1256,9 @@ mod tests {
     /// prompt and out of the tool-rule bullet list, where they had been read as
     /// shell advice.
     #[test]
-    fn sessions_are_a_section_of_their_own_before_the_project_context() {
+    fn sessions_are_a_section_of_their_own() {
         let prompt = build_prompt(&PromptOptions {
             tools: vec![crate::tools::shell_tool(), crate::tools::read_tool()],
-            agent_content: "PROJECT_INSTRUCTION".into(),
             ..Default::default()
         });
         let sessions = prompt.find("# Sessions").expect("the section exists");
@@ -1683,12 +1266,12 @@ mod tests {
         let reference = prompt
             .find("A user message may reference another conversation")
             .unwrap();
-        let project = prompt.find("# Project Context").unwrap();
-        // Both paragraphs are inside the section, which sits before the project
-        // rules and after the identity/tool block.
+        let append = prompt.find("# Environment").unwrap();
+        // Both paragraphs are inside the section, which sits after the
+        // identity/tool block and before the environment block.
         let execution = prompt.find("# Tool Execution").unwrap();
         assert!(execution < sessions && sessions < delegation && delegation < reference);
-        assert!(reference < project);
+        assert!(reference < append);
         // Not in the tool bullet list: the section is the only place the
         // delegation paragraph appears.
         assert_eq!(prompt.matches("Work can also be handed to").count(), 1);
@@ -1703,7 +1286,6 @@ mod tests {
         // absent rather than empty.
         let read_only = build_prompt(&PromptOptions {
             tools: vec![crate::tools::read_tool()],
-            agent_content: "PROJECT_INSTRUCTION".into(),
             ..Default::default()
         });
         assert!(!read_only.contains("# Sessions"));
@@ -1954,8 +1536,7 @@ mod tests {
     #[test]
     fn build_prompt_without_skills_or_tools() {
         let prompt = build_prompt(&PromptOptions::default());
-        // Should still contain workspace memory and environment sections
-        assert!(prompt.contains("# Workspace Memory"));
+        // Should still contain the environment section
         assert!(prompt.contains("# Environment"));
     }
 

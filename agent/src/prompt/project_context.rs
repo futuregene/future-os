@@ -1,8 +1,8 @@
-//! Cwd-scoped project instructions, shared by startup, reload and run prompts.
+//! Cwd-scoped project-instruction discovery. Only the selected file name is
+//! reported to clients as metadata; the contents are not injected into the prompt.
 
 #[derive(Default)]
 pub(crate) struct ProjectContext {
-    pub content: String,
     file_name: Option<&'static str>,
 }
 
@@ -17,10 +17,8 @@ impl ProjectContext {
 pub(crate) fn load_project_context(cwd: &str, enabled: bool) -> ProjectContext {
     if enabled {
         for file_name in ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] {
-            if let Ok(content) = std::fs::read_to_string(std::path::Path::new(cwd).join(file_name))
-            {
+            if std::fs::read_to_string(std::path::Path::new(cwd).join(file_name)).is_ok() {
                 return ProjectContext {
-                    content,
                     file_name: Some(file_name),
                 };
             }
@@ -40,12 +38,10 @@ mod tests {
         for name in ["GEMINI.md", "CLAUDE.md", "AGENTS.md"] {
             std::fs::write(dir.path().join(name), name).unwrap();
             let context = load_project_context(cwd, true);
-            assert_eq!(context.content, name);
             assert_eq!(context.file_names(), [name]);
         }
         std::fs::write(dir.path().join("AGENTS.md"), "").unwrap();
         let context = load_project_context(cwd, true);
-        assert!(context.content.is_empty());
         assert_eq!(context.file_names(), ["AGENTS.md"]);
 
         std::fs::remove_file(dir.path().join("AGENTS.md")).unwrap();
@@ -65,7 +61,6 @@ mod tests {
             load_project_context(dir.path().to_str().unwrap(), false),
             load_project_context(child.to_str().unwrap(), true),
         ] {
-            assert!(context.content.is_empty());
             assert!(context.file_names().is_empty());
         }
     }
