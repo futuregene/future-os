@@ -1869,6 +1869,64 @@ export async function openRemoteApp(
   };
 }
 
+/** Content-addressed resource inventory for the incremental app open path. */
+export async function remoteAppManifest(
+  desktopId: string,
+  appId: string,
+  theme: "dark" | "light",
+  have: readonly string[],
+): Promise<unknown> {
+  return requestRemotePeer<unknown>(
+    desktopId,
+    { type: "app_manifest", appId, appTheme: theme, appRequest: { have: [...have] } },
+    "list",
+  );
+}
+
+/** One base64url resource body from the paired host. */
+export async function remoteAppResource(
+  desktopId: string,
+  appId: string,
+  hash: string,
+): Promise<Uint8Array> {
+  const raw = await requestRemotePeer<{ body?: unknown } | null>(
+    desktopId,
+    { type: "app_resource", appId, appRequest: { hash } },
+    "list",
+  );
+  if (!raw || typeof raw.body !== "string")
+    throw new Error("remote app resource was empty");
+  try {
+    let standard = raw.body.trim().replace(/-/g, "+").replace(/_/g, "/");
+    while (standard.length % 4 !== 0) standard += "=";
+    const binary = atob(standard);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1)
+      bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  }
+  catch {
+    throw new Error("remote app resource was not base64url");
+  }
+}
+
+/** The injected remote app bridge script for the current session and theme. */
+export async function remoteAppBridge(
+  desktopId: string,
+  appId: string,
+  token: string,
+  theme: "dark" | "light",
+): Promise<string> {
+  const raw = await requestRemotePeer<{ script?: unknown } | null>(
+    desktopId,
+    { type: "app_bridge", appId, appToken: token, appTheme: theme },
+    "list",
+  );
+  if (!raw || typeof raw.script !== "string" || !raw.script)
+    throw new Error("remote app bridge was empty");
+  return raw.script;
+}
+
 /** Mint a fresh app session token without transferring the HTML bundle again. */
 export async function renewRemoteAppToken(
   desktopId: string,

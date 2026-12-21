@@ -11,6 +11,7 @@ import { useCommand } from "../keyboard/commands";
 import { openRemoteApp, renewRemoteAppToken, requestRemoteAppHttp } from "../remote-peer/remotePeerClient";
 import { AppHistoryButton, AppHistoryDialog, AppUndoButton } from "./AppHistoryDialog";
 import { LiteAppFrame } from "./LiteAppFrame";
+import { openRemoteAppCached } from "./remoteAppResources";
 import { fetchRemoteLiteSources } from "./remoteLiteData";
 
 interface RemoteAppFrameProps {
@@ -94,7 +95,7 @@ function RemoteHtmlAppFrame({
     setLoaded(false);
     if (building)
       return () => { alive = false; };
-    openRemoteApp(desktopId, app.id, themeRef.current)
+    openRemoteAppCached(desktopId, app.id, themeRef.current)
       .then((next) => {
         if (alive)
           setBundle(next);

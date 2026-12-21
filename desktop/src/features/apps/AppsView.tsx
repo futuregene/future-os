@@ -32,7 +32,7 @@ import { appWidgetSummaries, matchApps, moveApp, orderApps, removeApp, setAppPin
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 import { AppWidgetCard } from "./AppWidgetCard";
-import { activateKeptAlive, forgetKeptAlive } from "./keptAlive";
+import { activateKeptAlive, forgetKeptAlive, KEPT_ALIVE_SUSPEND_MS, suspendKeptAlive } from "./keptAlive";
 import { LiteAppFrame } from "./LiteAppFrame";
 import { RemoteAppFrame } from "./RemoteAppFrame";
 import { fetchRemoteApps } from "./remoteAppsCache";
@@ -495,6 +495,24 @@ function AppsViewInner({
     setSelectedRemoteId(openRequest.id);
     setRemoteOpenId(openRequest.id);
   }, [openRequest, snapshot, capablePeers, desktopId, remoteSnapshot, remoteSnapshotFor, loadRemote]);
+
+  // Release hidden warm frames after a minute so an app opened earlier does
+  // not hold its DOM and JS heap forever. Reopening it restores the state its
+  // lifecycle helper saved; the visible frame is kept for instant switching.
+  const visibleLocalFrame = !remoteTarget && open && !open.lite ? open.id : null;
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setKept(prev => suspendKeptAlive(prev, active ? visibleLocalFrame : null));
+    }, KEPT_ALIVE_SUSPEND_MS);
+    return () => window.clearTimeout(timer);
+  }, [active, visibleLocalFrame, remoteTarget]);
+  // If the section was suspended while this app stayed open, returning to
+  // the section mounts it again (the lifecycle helper restores saved state).
+  useEffect(() => {
+    if (!active || !visibleLocalFrame)
+      return;
+    setKept(prev => activateKeptAlive(prev, visibleLocalFrame));
+  }, [active, visibleLocalFrame]);
 
   // Frames of removed apps (and lite apps, which have no iframe) go away
   // with their cards.

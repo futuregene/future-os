@@ -177,7 +177,9 @@ button is offered for text/code/markdown/HTML artifacts (file-backed or inline
   `create_from_html`; byte variant `save_as_app_bytes` rejects invalid UTF-8)
   writes a new app directory with `app.json`
   (`id`, `title`, `entry: "index.html"`, `version: 1`, `draft: false`, no
-  `backend`) and `index.html`, commits it to the shared apps workspace (best
+  `backend`) and `index.html` (executable inline `<script>` blocks become
+  adjacent `saved-script-N.js` files so the app CSP `script-src 'self'` allows
+  them; inline `on*=` attributes are still subject to the CSP), commits it to the shared apps workspace (best
   effort) and returns the new app id.
 - **Id and conflicts:** the id is a lowercase kebab slug of the title
   (max 40 chars, non-ASCII-only titles fall back to `app`); if the directory
@@ -320,6 +322,9 @@ apps keep working. A `401` from an app API makes the injected runtime post
 **Idle reclamation.** A loaded backend whose app has seen no API, page or
 remote-bundle/manifest/asset request for `FUTURE_APP_IDLE_UNLOAD_MS` (default 15 minutes; `0`
 disables) is reclaimed automatically — including an isolated app's worker:
+when a worker dies after a request was sent, GET/HEAD/OPTIONS safely retry in
+the shared process while other methods may already have committed a write and
+return 503 so the caller can check the result instead of re-running the side effect;
 `dispose()` runs, databases opened through `openDb` are closed, and the module,
 manifest and route/HTML/remote bundle/remote resource caches are dropped — sessions
 stay valid, so the next request transparently re-imports `server.ts`. An app with an in-flight request or
@@ -375,10 +380,12 @@ runs this setup; turning the switch on in Settings → Apps after it was off:
    immediately;
 2. writes the five starter apps (`system-monitor`, `token-usage`, `minesweeper`, `daily-toolkit`, `quick-reference`) — only the
    directories that do not exist yet, so a starter app the user or agent
-   edited is kept; a starter app whose installed `app.json` version is older
-   than the bundled version has its bundled files refreshed in place (keeping
-   `data/` and extra files) so built-in fixes reach existing installs; they are
-   embedded in the binary and install offline;
+   edited is kept. Existing starters record source fingerprints in
+   `data/.future-default-state.json`: when a bundled version is newer, an
+   untouched starter is refreshed in place (keeping `data/` and extra files),
+   while a source-edited or rolled-back starter keeps its version and records
+   the bundled version so it is not overwritten repeatedly; they are embedded
+   in the binary and install offline;
 3. probes the TypeScript runtime. Found: done. Missing: Settings reports it and
    opens a new conversation that asks the agent to install Node ≥ 22.6 or Bun
    and verify with `future app doctor` and `future app list` (the prompt
@@ -581,9 +588,10 @@ backend session, extracts only the listed fields, and caches the result:
   is hidden, the view is off screen or an app is open over the list, and no
   request is made when no listed app declares a widget.
 - Remote app lists use the same summaries: `list_apps` carries `hasWidget`,
-  and the desktop requests the visible widget apps in one
-  `app_widget_summaries` batch (`{ ids: [...] }` with at most 32 non-empty
-  string ids) on the paired host. The command belongs to `apps_v1`; the host
+  and the desktop requests the visible widget apps in bounded
+  `app_widget_summaries` batches (`{ ids: [...] }` with at most 32 non-empty
+  string ids per batch and at most 4 in flight); one failed batch keeps the
+  summaries already returned by the others. The command belongs to `apps_v1`; the host
   answers one `{ appId, summary?, error? }` entry per id, reuses the same TTL
   cache (a cache hit starts no backend), and keeps per-app failures in their
   own entry. The desktop keeps a separate last-good cache per desktop, renders
@@ -712,7 +720,10 @@ backend session, extracts only the listed fields, and caches the result:
   new session. The three most recently activated apps stay alive (opening or
   switching to an app makes it most recent, and reactivating a mounted app
   keeps its iframe); the least recently activated one is evicted when a fourth
-  opens and reloads the next time it is opened. A hidden app does not answer
+  opens and reloads the next time it is opened. After a minute hidden iframes
+  are released (leaving the app section releases the open page too) to reclaim
+  DOM/JS memory; reopening mounts it again, and apps using `createLifecycle`
+  restore saved state within the same service process. A hidden app does not answer
   shortcuts, closes its modify box, and is told it is off screen: the runtime
   sets `window.futureApp.active = false` and fires
   `futureapp:visibilitychange`, so polling pauses until it is shown again.
@@ -845,6 +856,12 @@ Apps can be used from a remote client of a paired desktop (capability
     capped at 512 KiB.
   - `app_bridge` (`{ appId, appToken, appTheme }`) returns
     `{ appId, script }` for the page bridge.
+- Desktop remote apps also use `app_manifest` / `app_resource` / `app_bridge`:
+  content-addressed resources are cached per paired desktop and app in
+  IndexedDB (falling back to a 16 MiB in-memory LRU), existing hashes are sent
+  in `have`, only missing resources are downloaded and SHA-256 checked, and the
+  same self-contained HTML is assembled. Stale blobs for the app are pruned after
+  a successful open; any failure falls back to the complete `open_app` bundle.
 - `renew_app_token` mints a fresh app session token without rebuilding the
   HTML bundle; a client that receives a 401 swaps the token in place (older
   hosts fall back to `open_app`).
