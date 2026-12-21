@@ -4,7 +4,7 @@ use crate::{
     Output,
 };
 
-pub const HELP: &str = "future persistent — inspect or control session Persistent Mode\n\nUsage:\n  future persistent status <session-id> [--json]\n  future persistent on <session-id> --objective TEXT [--max-rounds N] [--max-minutes N]\n  future persistent continue <session-id>\n  future persistent off|pause|resume|stop <session-id>\n  future persistent verify <session-id> <command...> | --clear\n\nChanges are server-owned; repeated/offline clients re-read status. Stopping is terminal for the task.";
+pub const HELP: &str = "future persistent — inspect or control session Persistent Mode\n\nUsage:\n  future persistent status <session-id> [--json]\n  future persistent on <session-id> --objective TEXT [--max-rounds N] [--max-minutes N] [--verify COMMAND]\n  future persistent continue <session-id>\n  future persistent off|pause|resume|stop <session-id>\n  future persistent verify <session-id> <command...> | --clear\n\nChanges are server-owned; repeated/offline clients re-read status. Stopping is terminal for the task.";
 
 pub async fn persistent(
     command: Option<&str>,
@@ -21,8 +21,27 @@ pub async fn persistent(
         .ok_or("session ID is required")?;
     let client = RunClient::new(&grpc_addr());
     let mut rest = &args[1..];
+    if command == "verify" {
+        let content = if rest.iter().any(|arg| arg == "--clear") {
+            String::new()
+        } else {
+            rest.join(" ")
+        };
+        let result = client
+            .persistent_control(
+                session,
+                serde_json::json!({"action":"setVerification","verification":content}),
+            )
+            .await?;
+        out.log(&format!(
+            "Persistent: {}",
+            serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+        ));
+        return Ok(());
+    }
     let mut json_out = false;
     let mut objective = String::new();
+    let mut verification: Option<String> = None;
     let mut limits = serde_json::Map::new();
     while let Some(arg) = rest.first() {
         match arg.as_str() {
@@ -30,6 +49,10 @@ pub async fn persistent(
             "--objective" => {
                 rest = rest.get(1..).ok_or("--objective needs a value")?;
                 objective = rest.first().cloned().ok_or("--objective needs a value")?;
+            }
+            "--verify" => {
+                rest = rest.get(1..).ok_or("--verify needs a command")?;
+                verification = Some(rest.first().cloned().ok_or("--verify needs a command")?);
             }
             "--max-rounds" | "--max-minutes" => {
                 rest = rest.get(1..).ok_or("budget flag needs a value")?;
@@ -56,6 +79,9 @@ pub async fn persistent(
                 return Err("--objective TEXT is required".into());
             }
             let mut payload = serde_json::json!({"action":"start","objective":objective});
+            if let Some(verification) = verification {
+                payload["verification"] = serde_json::json!(verification);
+            }
             if !limits.is_empty() {
                 payload["limits"] = serde_json::Value::Object(limits);
             }
@@ -69,19 +95,6 @@ pub async fn persistent(
         "off" | "pause" | "resume" | "stop" => {
             client
                 .persistent_control(session, serde_json::json!({"action":command}))
-                .await?
-        }
-        "verify" => {
-            let content = if args.iter().any(|a| a == "--clear") {
-                String::new()
-            } else {
-                args[1..].join(" ")
-            };
-            client
-                .persistent_control(
-                    session,
-                    serde_json::json!({"action":"setVerification","verification":content}),
-                )
                 .await?
         }
         other => {
