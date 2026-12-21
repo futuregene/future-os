@@ -143,7 +143,7 @@ export function health() {
 更重的移到预热、子进程或 worker 里。
 
 后端可以导出 `dispose()` 释放模块级资源（定时器、监听器）。运行时在 `server.ts`
-被改写并重新导入时、以及应用被卸载（删除）时调用它。
+被改写并重新导入时、应用被卸载（删除）时、以及空闲后端被回收时调用它。
 
 限制：请求体 32 MiB、只用标准库、一个进程。
 
@@ -151,6 +151,14 @@ export function health() {
 缓存、清单缓存与会话，而不停掉整个服务——删除应用就用它，所以其他已打开应用的页面
 继续可用。应用 API 返回 401 时，注入的运行时会向应用发 `future-app:unauthorized`，
 应用重新换取 session 再把新 token 通过 `future-app:token` 交给同一个页面。
+
+**空闲回收。** 已加载的后端在超过 `FUTURE_APP_IDLE_UNLOAD_MS`（默认 15 分钟，`0`
+表示关闭）没有 API、页面或远程 bundle 请求后会被自动回收：调用 `dispose()`、关闭
+通过 `openDb` 打开的数据库、清掉模块/清单/路由/HTML/远程包缓存，但会话保持有效——
+下一次请求会透明地重新导入 `server.ts`。有在途请求或模块/路由/远程包请求的应用不会
+被回收。`GET /__apps/health` 在原有字段之外新增
+`idle: { thresholdMs, unloaded, dbsClosed, loadedApps }`；回收定时器已 unref 并在
+关闭时清理，不会阻止进程退出。
 
 **页面状态不跨重启保存。** 应用页面的来源是 `http://127.0.0.1:<端口>`，端口每次启动都
 会变，所以 `localStorage` 每次服务启动都是空的（服务运行期间所有应用还共享这一个

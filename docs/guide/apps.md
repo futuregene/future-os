@@ -168,8 +168,8 @@ parse, a synchronous SQLite scan) stalls every other app's requests too; keep
 it under ~50 ms and move heavier work to warm-up, a subprocess, or a worker.
 
 A backend may export `dispose()` to release module-level resources (timers,
-watchers). The runtime calls it when `server.ts` is rewritten and re-imported
-or when the app is unloaded (deleted).
+watchers). The runtime calls it when `server.ts` is rewritten and re-imported,
+when the app is unloaded (deleted), or when an idle backend is reclaimed.
 
 Limits: 32 MiB request body, standard library only, one process.
 
@@ -179,6 +179,17 @@ stopping the service — deleting an app uses it so the pages of other open
 apps keep working. A `401` from an app API makes the injected runtime post
 `future-app:unauthorized` to the app, which mints a fresh session and sends
 `future-app:token` back to the page.
+
+**Idle reclamation.** A loaded backend whose app has seen no API, page or
+remote-bundle request for `FUTURE_APP_IDLE_UNLOAD_MS` (default 15 minutes; `0`
+disables) is reclaimed automatically: `dispose()` runs, databases opened
+through `openDb` are closed, and the module, manifest and route/HTML/remote
+bundle caches are dropped — sessions stay valid, so the next request
+transparently re-imports `server.ts`. An app with an in-flight request or
+module/route/remote-bundle flight is never reclaimed. `GET /__apps/health`
+reports `idle: { thresholdMs, unloaded, dbsClosed, loadedApps }` alongside the
+existing fields; the sweeper timer is unref'd and cleared on shutdown, so it
+never keeps the host alive.
 
 **Caching slow reads.** A route entry may be an object instead of a function:
 `{ handler, cacheMs, staleMs, cacheKey }`. For `cacheMs` the runtime serves the
