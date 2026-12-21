@@ -290,6 +290,12 @@ pub fn list_tasks() -> Result<Vec<TaskView>, crate::Error> {
 }
 
 pub fn create_task(input: TaskInput) -> Result<TaskView, crate::Error> {
+    let created = create_task_inner(input)?;
+    crate::telemetry::record_task_created();
+    Ok(created)
+}
+
+fn create_task_inner(input: TaskInput) -> Result<TaskView, crate::Error> {
     let store = open()?;
     let now = now_ms();
     let trigger_kind = parse_trigger_kind(input.trigger_kind.as_deref());

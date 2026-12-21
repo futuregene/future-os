@@ -3,6 +3,7 @@
 mod cmd_exe_rewrite;
 pub mod computer;
 pub(crate) mod shell;
+pub mod view_image;
 #[cfg(test)]
 use shell::execution::*;
 
@@ -243,7 +244,7 @@ fn shell_schema() -> serde_json::Value {
             },
             "additional_permissions": {
                 "type": "object",
-                "description": "Windows write-protection only. Declare each additional path the command must write before execution. This never grants access by itself.",
+                "description": "Windows write-protection only. Declare each additional path the command must write before execution. This never grants access by itself. Omit this field entirely when no extra write is needed; an empty object or empty arrays mean no request.",
                 "properties": {
                     "write": {
                         "type": "array",
@@ -282,7 +283,7 @@ fn shell_schema() -> serde_json::Value {
         let read = schema["properties"]["additional_permissions"]["properties"]["write"].clone();
         schema["properties"]["additional_permissions"]["properties"]["read"] = read;
         schema["properties"]["additional_permissions"]["required"] = serde_json::json!([]);
-        schema["properties"]["additional_permissions"]["description"] = serde_json::json!("Request precise read/write access before executing this command. At most 8 literal targets total; file means one existing regular file, subtree means an existing directory and descendants. For a new file request its existing parent directory. The host validates and requests approval where needed, then runs once inside the OS sandbox. No session grant or automatic retry. Cannot combine with escalated; requires an active sandbox.");
+        schema["properties"]["additional_permissions"]["description"] = serde_json::json!("Request precise read/write access before executing this command. At most 8 literal targets total; file means one existing regular file, subtree means an existing directory and descendants. For a new file request its existing parent directory. The host validates and requests approval where needed, then runs once inside the OS sandbox. No session grant or automatic retry. Cannot combine with escalated; requires an active sandbox. Omit this field entirely when no extra access is needed; an empty object or empty arrays mean no request.");
     }
     schema
 }
@@ -482,9 +483,19 @@ pub fn coding_tools() -> Vec<AgentTool> {
 /// Default tools for a session. Keeping `computer_use` a parameter makes the
 /// off-path explicit: false returns exactly the historical four tools.
 pub fn coding_tools_with(computer_use: bool) -> Vec<AgentTool> {
+    coding_tools_for(computer_use, false)
+}
+
+/// Coding tools with optional Computer Use and image-input tools. `view_image`
+/// is only offered when the resolved model accepts image input.
+pub fn coding_tools_for(computer_use: bool, view_image: bool) -> Vec<AgentTool> {
     let mut tools = coding_tools();
+    if view_image {
+        tools.push(view_image::view_image_tool());
+    }
     if computer_use {
         tools.push(computer::computer_tool());
+        tools.push(computer::computer_run_code_tool());
     }
     tools
 }
@@ -496,9 +507,18 @@ pub fn all_tools() -> Vec<AgentTool> {
 
 /// All built-in tools available under the current feature gate.
 pub fn all_tools_with(computer_use: bool) -> Vec<AgentTool> {
+    all_tools_for(computer_use, false)
+}
+
+/// All built-in tools with optional Computer Use and image-input tools.
+pub fn all_tools_for(computer_use: bool, view_image: bool) -> Vec<AgentTool> {
     let mut tools = all_tools();
+    if view_image {
+        tools.push(view_image::view_image_tool());
+    }
     if computer_use {
         tools.push(computer::computer_tool());
+        tools.push(computer::computer_run_code_tool());
     }
     tools
 }
@@ -868,7 +888,7 @@ async fn run_read(path: &str, offset: Option<usize>, limit: Option<usize>) -> Re
             let first_invalid = error.utf8_error().valid_up_to();
             return Ok(format!(
                 "[binary file: {total} bytes, first invalid UTF-8 byte at offset {first_invalid}. \
-                 Not shown as text; inspect it with `file`, `xxd`, or `head -c <bytes> | xxd`.]"
+                 Not shown as text; for an image use `view_image` when available, otherwise inspect it with `file`, `xxd`, or `head -c <bytes> | xxd`.]"
             ));
         }
     };
@@ -1272,6 +1292,7 @@ mod tests {
             &workspace.to_string_lossy(),
         ));
         let permissions = crate::sandbox::windows_request::AdditionalPermissions {
+            read: vec![],
             write: vec![crate::sandbox::windows_request::WritePermissionRequest {
                 path: outside.to_string_lossy().to_string(),
                 scope: crate::sandbox::windows_request::WriteScope::File,
@@ -2414,6 +2435,7 @@ mod tests {
 
         let content = result.expect("a binary file is a result, not a failure");
         assert!(content.contains("binary file"), "{content}");
+        assert!(content.contains("view_image"), "{content}");
         assert!(content.contains("5 bytes"), "{content}");
         assert!(content.contains("offset 2"), "{content}");
     }
@@ -2638,7 +2660,7 @@ mod tests {
     }
 
     #[test]
-    fn computer_tool_only_appears_when_gated_on() {
+    fn computer_tools_only_appear_when_gated_on() {
         let off: Vec<_> = coding_tools_with(false)
             .iter()
             .map(|tool| tool.def.function.name.clone())
@@ -2650,7 +2672,7 @@ mod tests {
         assert_eq!(off, baseline);
 
         let on = coding_tools_with(true);
-        assert_eq!(on.len(), baseline.len() + 1);
+        assert_eq!(on.len(), baseline.len() + 2);
         let computer = on
             .iter()
             .find(|tool| tool.def.function.name == "computer")
@@ -2664,8 +2686,23 @@ mod tests {
         assert!(computer.def.function.parameters["properties"]
             .get("w")
             .is_some());
+        let run_code = on
+            .iter()
+            .find(|tool| tool.def.function.name == "computer_run_code")
+            .expect("computer_run_code tool present");
+        assert_eq!(run_code.def.function.parameters["required"][0], "code");
         assert_eq!(all_tools_with(false).len(), all_tools().len());
-        assert_eq!(all_tools_with(true).len(), all_tools().len() + 1);
+        assert_eq!(all_tools_with(true).len(), all_tools().len() + 2);
+        assert!(!coding_tools_for(false, false)
+            .iter()
+            .any(|t| t.def.function.name == "view_image"));
+        assert!(coding_tools_for(false, true)
+            .iter()
+            .any(|t| t.def.function.name == "view_image"));
+        assert_eq!(coding_tools_for(false, true).len(), baseline.len() + 1);
+        assert!(all_tools_for(false, true)
+            .iter()
+            .any(|t| t.def.function.name == "view_image"));
     }
 
     // ── coverage batch: shell timeouts, truncation, edit/write errors ──────

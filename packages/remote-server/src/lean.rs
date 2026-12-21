@@ -589,7 +589,7 @@ pub fn lean_entries(entries: &mut Value) {
                         // `LABEL_ARGUMENT_KEYS`.
                         let keeps_label = matches!(
                             block["name"].as_str(),
-                            Some("read" | "write" | "edit" | "fusion")
+                            Some("read" | "view_image" | "write" | "edit" | "fusion")
                         );
                         let Some(fields) = block.as_object_mut() else {
                             continue;
@@ -1609,7 +1609,7 @@ mod tests {
                         let kept = block["arguments"].as_object();
                         if matches!(
                             block["name"].as_str(),
-                            Some("read" | "write" | "edit" | "fusion")
+                            Some("read" | "view_image" | "write" | "edit" | "fusion")
                         ) {
                             // A label-bearing row keeps exactly the keys its
                             // target is derived from — a path, or a fusion's
@@ -2172,6 +2172,23 @@ mod guard_arms_tests {
     /// with no `blocks`, and a file-kind call with no `arguments` at all. Every
     /// one of them is forwarded or left alone rather than dropped: the trim only
     /// ever removes what it can identify.
+    /// A view_image history row keeps only its path, dropping the crop object.
+    #[test]
+    fn view_image_history_row_keeps_only_its_path() {
+        let mut entries = json!([{
+            "id": "a", "kind": "assistant", "role": "assistant",
+            "blocks": [{
+                "kind": "tool_call", "name": "view_image", "toolCallId": "v1",
+                "arguments": {"path": "/tmp/shot.png", "crop": {"x": 0, "y": 0, "width": 10, "height": 10}},
+            }],
+        }]);
+        lean_entries(&mut entries);
+        assert_eq!(
+            entries[0]["blocks"][0]["arguments"],
+            json!({"path": "/tmp/shot.png"})
+        );
+    }
+
     #[test]
     fn unparsable_or_missing_bodies_are_forwarded_untouched() {
         // Not JSON at all: the execution phase of a call whose payload is

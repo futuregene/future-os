@@ -192,34 +192,63 @@ pub async fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
 ///
 /// The `free_port()` idiom — bind `:0`, read the port, drop the listener — only
 /// proves the port was free at that instant. Every other `:0` bind in the test
-/// binary draws from the same ephemeral pool: mock HTTP servers, CDP fixtures,
-/// and the 50-port exhaustion reservation all do. One of them can be handed the
-/// port between the probe and its use, and then the test talks to a stranger.
-/// That is what reddened CI (`start_stops_polling_when_the_probe_budget_runs_out`
-/// took the already-running branch and died on `No sessionId in createSession
-/// response: {}`, i.e. a mock with a `/status` route and no `/session` route
-/// answered instead of silence) and it reproduces here as `port_in_use_probe`
-/// failing on `!port_in_use(free)`.
+/// binary draws from the same ephemeral pool: CDP fixtures and the 50-port
+/// exhaustion reservation do. One of them can be handed the port between the
+/// probe and its use, and then the test talks to a stranger. That is what
+/// reddened CI (`start_stops_polling_when_the_probe_budget_runs_out` took the
+/// already-running branch and died on `No sessionId in createSession response:
+/// {}`, i.e. a mock with a `/status` route and no `/session` route answered
+/// instead of silence) and it reproduces here as `port_in_use_probe` failing on
+/// `!port_in_use(free)`.
 ///
 /// The kernel never assigns a `:0` bind a port below its ephemeral range —
 /// `net.inet.ip.portrange.first` = 49152 on macOS, `ip_local_port_range` starts
 /// at 32768 on Linux, the dynamic range starts at 49152 on Windows — so a port
-/// from [`RESERVED_PORT_BAND`] is only ever taken by an explicit bind, which no
-/// fixture here does. Ports are handed out once per process (the start is
-/// spread by pid so concurrently running test binaries differ) and each
-/// candidate is proved free by binding it first.
+/// from [`RESERVED_PORT_BAND`] is only ever taken by an explicit bind.
+///
+/// This function hands out a port from [`RESERVED_PORT_ONLY_BAND`], which
+/// [`reserved_listener`] never draws from. The two bands must stay disjoint
+/// because a port handed out here is released immediately (the caller binds it
+/// later): `cargo nextest` runs every test in its own process, so the pid-seeded
+/// cursor only spreads concurrent starts, and a mock listener scanning the same
+/// band could take this port in the gap before the caller's bind (`AddrInUse`).
 pub fn reserved_port() -> i64 {
     use std::sync::{Mutex, OnceLock};
     static NEXT: OnceLock<Mutex<u16>> = OnceLock::new();
-    let mut next = NEXT
+    let mut next = reserved_cursor(&NEXT, RESERVED_PORT_ONLY_BAND);
+    free_port_in(&mut next, RESERVED_PORT_ONLY_BAND)
+}
+
+/// A listener already bound to a port from [`RESERVED_LISTENER_BAND`].
+///
+/// Unlike [`reserved_port`] + a later bind, the port is held from the moment it
+/// is chosen: no other fixture can take it in between, and — the reason mock
+/// servers use this — the listening port never sits in the OS ephemeral range,
+/// which on Windows is also the pool outbound connections draw their source
+/// ports from. Binding a mock to `:0` therefore puts its port in the same pool
+/// as the client sockets that connect to it; a reserved port is outside it.
+///
+/// It scans [`RESERVED_LISTENER_BAND`] only, never [`RESERVED_PORT_ONLY_BAND`],
+/// so it cannot steal a port [`reserved_port`] handed out before its bind.
+pub fn reserved_listener() -> std::net::TcpListener {
+    use std::sync::{Mutex, OnceLock};
+    static NEXT: OnceLock<Mutex<u16>> = OnceLock::new();
+    let mut next = reserved_cursor(&NEXT, RESERVED_LISTENER_BAND);
+    bind_in(&mut next, RESERVED_LISTENER_BAND)
+}
+
+fn reserved_cursor(
+    cursor: &'static std::sync::OnceLock<std::sync::Mutex<u16>>,
+    band: (u16, u16),
+) -> std::sync::MutexGuard<'static, u16> {
+    cursor
         .get_or_init(|| {
-            let span = u32::from(RESERVED_PORT_BAND.1 - RESERVED_PORT_BAND.0);
-            let start = RESERVED_PORT_BAND.0 + (std::process::id() % span) as u16;
-            Mutex::new(start)
+            let span = u32::from(band.1 - band.0);
+            let start = band.0 + (std::process::id() % span) as u16;
+            std::sync::Mutex::new(start)
         })
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    free_port_in(&mut next, RESERVED_PORT_BAND)
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Walk `band` from `next`, wrapping at its end, and hand back the first port
@@ -227,6 +256,12 @@ pub fn reserved_port() -> i64 {
 /// tested at both edges: a full band is the one case a caller cannot construct
 /// from the real band without holding nine thousand sockets.
 fn free_port_in(next: &mut u16, band: (u16, u16)) -> i64 {
+    let listener = bind_in(next, band);
+    i64::from(listener.local_addr().expect("reserved local_addr").port())
+}
+
+/// Bind the first free port walking `band` from `next`.
+fn bind_in(next: &mut u16, band: (u16, u16)) -> std::net::TcpListener {
     for _ in 0..(band.1 - band.0) {
         let candidate = *next;
         *next = if candidate + 1 >= band.1 {
@@ -235,17 +270,25 @@ fn free_port_in(next: &mut u16, band: (u16, u16)) -> i64 {
             candidate + 1
         };
         if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", candidate)) {
-            drop(listener);
-            return i64::from(candidate);
+            return listener;
         }
     }
     panic!("no free port in the reserved band {}..{}", band.0, band.1);
 }
 
-/// The band [`reserved_port`] hands out from: entirely below every supported
-/// platform's ephemeral range (see that function), so `bind(:0)` never returns
-/// one of these ports to anybody else.
-pub const RESERVED_PORT_BAND: (u16, u16) = (20_000, 29_000);
+/// The full reserved band: entirely below every supported platform's ephemeral
+/// range (see [`reserved_port`]), so `bind(:0)` never returns one of these
+/// ports to anybody else. Split into [`RESERVED_LISTENER_BAND`] and
+/// [`RESERVED_PORT_ONLY_BAND`] so the two allocators never collide.
+pub const RESERVED_PORT_BAND: (u16, u16) = (20_000, 32_000);
+
+/// Ports whose listener is held from hand-out: mock HTTP and gRPC servers use
+/// this band.
+pub const RESERVED_LISTENER_BAND: (u16, u16) = (20_000, 29_000);
+
+/// Ports handed out without an accompanying listener: the caller binds the
+/// port later, so listeners must not scan this band in between.
+pub const RESERVED_PORT_ONLY_BAND: (u16, u16) = (29_000, 32_000);
 
 /// Reserve `n` consecutive TCP ports (for port-scan exhaustion tests).
 /// The first candidate range always contains one deliberately squatted port,
@@ -297,10 +340,27 @@ mod tests {
             high <= 32_768,
             "the band must end below Linux's 32768 ephemeral floor"
         );
+        let (port_low, port_high) = super::RESERVED_PORT_ONLY_BAND;
+        let (listener_low, listener_high) = super::RESERVED_LISTENER_BAND;
+        assert!(
+            port_high <= listener_low || listener_high <= port_low,
+            "listener band {listener_low}..{listener_high} and port-only band \
+             {port_low}..{port_high} overlap"
+        );
         let first = super::reserved_port();
+        assert!(
+            (i64::from(port_low)..i64::from(port_high)).contains(&first),
+            "{first} is outside the port-only band {port_low}..{port_high}"
+        );
         assert!(
             (i64::from(low)..i64::from(high)).contains(&first),
             "{first} is outside the reserved band {low}..{high}"
+        );
+        let listener = super::reserved_listener();
+        let listener_port = i64::from(listener.local_addr().unwrap().port());
+        assert!(
+            (i64::from(listener_low)..i64::from(listener_high)).contains(&listener_port),
+            "{listener_port} is outside the listener band {listener_low}..{listener_high}"
         );
         // Free at hand-out: the same bind a `:0` fixture would attempt succeeds.
         let listener = std::net::TcpListener::bind(("127.0.0.1", first as u16))
@@ -310,8 +370,8 @@ mod tests {
         // agree on a port.
         let second = super::reserved_port();
         assert!(
-            (i64::from(low)..i64::from(high)).contains(&second),
-            "{second} is outside the reserved band {low}..{high}"
+            (i64::from(port_low)..i64::from(port_high)).contains(&second),
+            "{second} is outside the port-only band {port_low}..{port_high}"
         );
         assert_ne!(first, second, "a reserved port must not repeat");
     }

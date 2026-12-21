@@ -1,5 +1,5 @@
-// Dormant implementation for the hidden Computer Use page: intentionally not
-// imported, routed, or indexed in Settings while the product gate is off.
+// The Computer Use settings page: drives the sessionless RPCs for the
+// product switch, helper status and OS permissions.
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";

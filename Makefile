@@ -63,13 +63,11 @@ setup:
 	$(call npm-install-if-needed,desktop)
 	$(call npm-install-if-needed,mobile)
 
-# Computer Use is hidden and disabled in this build. Its helper source stays in
-# the tree, but no install or package target builds or installs it by default;
-# the build-*/install-computer-use-helper targets below are explicit developer
-# opt-ins only. Keep the helper build in its own target directory: sharing
-# target/ with the release desktop build made `make install-local` sit on
-# Cargo's directory lock for the whole thin-LTO build even though the helper has
-# no shared artifacts.
+# Every install target ships the Computer Use helper. Keep the helper build in
+# its own target directory: sharing target/ with the release desktop build made
+# `make install-local` sit on Cargo's directory lock for the whole thin-LTO
+# build even though the helper has no shared artifacts.
+INSTALL_COMPUTER_USE_DEPS := install-computer-use-helper
 COMPUTER_USE_HELPER_TARGET_DIR := target/computer-use-helper
 
 build-computer-use-helper:
@@ -99,9 +97,13 @@ install: install-desktop install-skills
 # build prerequisite (`TARGET` is probed with it) and its path joins and argument
 # quoting behave the same under cmd.exe and sh.exe.
 # $(1) is the profile directory under target/, $(2)/$(3) the binary names (the
-# second is optional). It creates PREFIX itself, so an overridden PREFIX works too.
+# second is optional). It creates PREFIX itself, so an overridden PREFIX works
+# too. scripts/install/install-binaries.mjs installs the set transactionally:
+# a running futureos.exe is renamed aside instead of overwritten (Windows
+# answers a running image's overwrite with EBUSY), and a failed copy restores
+# the binaries already replaced instead of leaving a half-upgraded install.
 define copy_win_binaries
-	@node -e "const fs=require('fs'),p=require('path');const src=p.join('target','$(1)'),dst=process.argv[1];fs.mkdirSync(dst,{recursive:true});for(const n of process.argv[2].split(/[\s,]+/).filter(Boolean)){const t=p.join(dst,n+'.exe');fs.copyFileSync(p.join(src,n+'.exe'),t);console.log('  installed '+t)}" "$(PREFIX)" "$(strip $(2) $(3))"
+	@node scripts/install/install-binaries.mjs "target/$(1)" "$(PREFIX)" $(strip $(2) $(3))
 endef
 
 # Copy the built-in skill bundles into the agent's skills directory on Windows.
@@ -117,7 +119,7 @@ define copy_win_skills
 	@node -e "const fs=require('fs'),p=require('path');const [src,dst]=process.argv.slice(1);fs.mkdirSync(dst,{recursive:true});for(const n of fs.readdirSync(src)){const s=p.join(src,n),t=p.join(dst,n);if(!fs.statSync(s).isDirectory())continue;fs.rmSync(t,{recursive:true,force:true});fs.cpSync(s,t,{recursive:true});console.log('  '+String.fromCharCode(0x2713)+' '+n)}" "$(1)" "$(2)"
 endef
 
-install-cli: build-cli
+install-cli: build-cli $(INSTALL_COMPUTER_USE_DEPS)
 ifeq ($(OS),windows)
 	$(call copy_win_binaries,release,future)
 else
@@ -127,7 +129,7 @@ else
 	$(SUDO) install -m 755 target/release/future "$(PREFIX)/future"
 endif
 
-install-desktop: build-desktop
+install-desktop: build-desktop $(INSTALL_COMPUTER_USE_DEPS)
 ifeq ($(OS),windows)
 	$(call copy_win_binaries,release,future,futureos)
 else
@@ -139,9 +141,11 @@ endif
 # the same destinations install-cli/install-desktop use, so `future` on PATH and
 # the Desktop agent (which prepends its own directory to PATH) run what you just
 # built. This is not a release install — `make install*` keep owning PREFIX for
-# shipping builds, and each overwrites the other. Windows cannot overwrite an
-# image that is still running, so close any `future`/`futureos` started from
-# PREFIX first. Skills are untouched; run `make install-skills` if you want them.
+# shipping builds, and each overwrites the other. On Windows a running
+# `future`/`futureos` is renamed aside before the copy (Windows cannot overwrite
+# a running image), and a failure restores the binaries already replaced, so a
+# running Desktop no longer leaves a new CLI next to an old Desktop. Skills are
+# untouched; run `make install-skills` if you want them.
 # The installed app is self-contained: `build-local` embeds the frontend into
 # `futureos`, so it opens without a Vite dev server (see the build-local note).
 #
@@ -149,10 +153,11 @@ endif
 # recipe through SHELL, which is sh.exe whenever Git for Windows is on PATH, and
 # cmd builtins plus backslash paths are not valid there. node is already a build
 # prerequisite (`TARGET` is probed with it) and handles the quoting and
-# directory creation in both shells.
-install-local: build-local
+# directory creation in both shells. scripts/install/install-binaries.mjs does
+# the transactional replace (see copy_win_binaries).
+install-local: build-local $(INSTALL_COMPUTER_USE_DEPS)
 ifeq ($(OS),windows)
-	@node -e "const fs=require('fs'),p=require('path'),d=process.argv[1];fs.mkdirSync(d,{recursive:true});for(const n of ['future','futureos']){const t=p.join(d,n+'.exe');fs.copyFileSync(p.join('target','local',n+'.exe'),t);console.log('  installed '+t)}" "$(PREFIX)"
+	@node scripts/install/install-binaries.mjs target/local "$(PREFIX)" future futureos
 else
 	# `install` unlinks+creates a fresh inode; plain `cp` overwrites in place
 	# and macOS taskgated can then SIGKILL the binary ("Code Signature
@@ -162,7 +167,7 @@ else
 endif
 
 # Compatibility alias for a GUI-free CLI installation, including headless.
-install-desktop-headless: build-desktop-headless
+install-desktop-headless: build-desktop-headless $(INSTALL_COMPUTER_USE_DEPS)
 ifeq ($(OS),windows)
 	$(call copy_win_binaries,release,future)
 else

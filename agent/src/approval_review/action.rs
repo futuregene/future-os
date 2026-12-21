@@ -28,7 +28,7 @@ pub(crate) fn prepare_review_action(
         .or_else(|| shape.get("paths").cloned())
         .or_else(|| shape.get("path").map(|p| json!([p])))
         .unwrap_or(json!([]));
-    let target_access = if tool == "read" {
+    let target_access = if matches!(tool, "read" | "view_image") {
         "read"
     } else if tool == "shell" {
         "unknown"

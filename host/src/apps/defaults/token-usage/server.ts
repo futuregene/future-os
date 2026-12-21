@@ -412,15 +412,52 @@ async function loadUsageRows(db: SqliteDb, tz: number, fromMs: number): Promise<
   }
   // Per-request credit_cost survives only while the stream events are live;
   // use it when present and fall back to the session's unit rates otherwise.
+  // One model call arrives as a pair of usage events milliseconds apart (the
+  // provisional one, then the final one with cache accounting), so collapse
+  // consecutive events within one run and 1 s into one call and keep only the
+  // last event. Summing the pair would double the credits.
   const priced = new Map<string, number>();
   for (const row of await db.all(
-    `SELECT lower(hex(sr.session_id)) AS id, lower(hex(sr.run_id)) AS rid,
-            SUM(CAST(json_extract(c.metadata_json, '$.data.usage.credit_cost') AS REAL)) AS credits
-     FROM stream_changes c JOIN stream_runs sr ON sr.id = c.stream_id
-     WHERE c.event_type = 'usage'
-       AND json_extract(c.metadata_json, '$.data.usage.cache_read_tokens') IS NOT NULL
-       AND substr(json_extract(c.metadata_json, '$.timestamp'), 1, 19) >= ?
-     GROUP BY hex(sr.session_id), hex(sr.run_id)`,
+    `WITH raw AS (
+       SELECT sr.session_id AS sid, sr.run_id AS rid, c.stream_id AS stream_key,
+              c.first_cursor AS ord,
+              json_extract(c.metadata_json, '$.timestamp') AS ts,
+              CAST(json_extract(c.metadata_json, '$.data.usage.credit_cost') AS REAL) AS credits
+       FROM stream_changes c JOIN stream_runs sr ON sr.id = c.stream_id
+       WHERE c.event_type = 'usage'
+         AND substr(json_extract(c.metadata_json, '$.timestamp'), 1, 19) >= ?
+     ),
+     ordered AS (
+       SELECT raw.*,
+              LAG(ts) OVER (PARTITION BY sid, rid, stream_key ORDER BY ord) AS prev_ts
+       FROM raw
+     ),
+     marked AS (
+       SELECT ordered.*,
+              CASE WHEN prev_ts IS NULL OR ts IS NULL OR
+                        (julianday(ts) - julianday(prev_ts)) * 86400 >= 1
+                   THEN 1 ELSE 0 END AS starts_call
+       FROM ordered
+     ),
+     clustered AS (
+       SELECT marked.*,
+              SUM(starts_call) OVER (
+                PARTITION BY sid, rid, stream_key ORDER BY ord
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+              ) AS call_idx
+       FROM marked
+     ),
+     ranked AS (
+       SELECT clustered.*,
+              ROW_NUMBER() OVER (
+                PARTITION BY sid, rid, stream_key, call_idx ORDER BY ord DESC
+              ) AS rn
+       FROM clustered
+     )
+     SELECT lower(hex(sid)) AS id, rid,
+            SUM(COALESCE(credits, 0)) AS credits
+     FROM ranked WHERE rn = 1
+     GROUP BY sid, rid`,
     [fromIso],
   )) {
     priced.set(`${String(row.id ?? "")}/${String(row.rid ?? "")}`, num(row.credits));

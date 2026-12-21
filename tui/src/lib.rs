@@ -45,6 +45,7 @@ pub mod skills_cli;
 pub mod stderr_log;
 pub mod stdin_buffer;
 pub mod subprocess;
+pub mod telemetry;
 pub mod terminal;
 pub mod terminal_image;
 pub mod theme;

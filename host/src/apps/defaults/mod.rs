@@ -2,12 +2,17 @@
 //!
 //! They ship inside the binary rather than the catalogue: enabling apps in
 //! Settings must work offline and on a machine that has never seen the skill.
-//! Installation is by id directory: an existing directory is never overwritten,
-//! so a user (or the agent) who edited a starter app keeps their version.
+//! All starter apps install as subdirectories of the single apps workspace at
+//! the root, sharing its one Git repository and `AGENTS.md`. Installation is by
+//! id directory: an existing directory at the same manifest version is left
+//! alone, so a user (or agent) who edited a starter app keeps their version.
+//! When the bundled `app.json` version is newer than the installed one, the
+//! bundled files are refreshed in place (keeping `data/` and extra files) so
+//! fixes to the built-in apps reach existing installs.
 
 use std::path::Path;
 
-use super::{git, manifest};
+use super::{git, manifest, workspace};
 use crate::Error;
 
 pub struct DefaultApp {
@@ -59,12 +64,8 @@ pub const DEFAULT_APPS: &[DefaultApp] = &[
     },
 ];
 
-/// Write one starter app under `root` unless its directory already exists.
-fn install_one(root: &Path, app: &DefaultApp) -> Result<bool, Error> {
-    let dir = manifest::app_dir(root, app.id);
-    if dir.exists() {
-        return Ok(false);
-    }
+/// Write one starter app's bundled files under `root/<id>`.
+fn write_files(dir: &Path, app: &DefaultApp) -> Result<(), Error> {
     std::fs::create_dir_all(dir.join("data"))?;
     for (name, contents) in app.files {
         let path = dir.join(name);
@@ -73,32 +74,101 @@ fn install_one(root: &Path, app: &DefaultApp) -> Result<bool, Error> {
         }
         std::fs::write(&path, contents)?;
     }
-    if let Err(error) = git::ensure_repo(&dir) {
-        tracing::warn!(
-            event = "app_git_init_failed",
-            app = app.id,
-            %error,
-            "FutureOS: could not initialise the starter app's Git repository"
-        );
+    Ok(())
+}
+
+/// Write one starter app under `root` unless its directory already exists.
+fn install_one(root: &Path, app: &DefaultApp) -> Result<bool, Error> {
+    let dir = manifest::app_dir(root, app.id);
+    if dir.exists() {
+        return Ok(false);
     }
+    write_files(&dir, app)?;
     Ok(true)
 }
 
-/// Install every starter app whose directory does not exist yet. Returns the
-/// ids that were installed by this call (empty when everything is already
-/// there, which is what the second enable and every app start see).
+/// The bundled manifest version, or 0 when the bundled app.json has none.
+fn bundled_version(app: &DefaultApp) -> u32 {
+    app.files
+        .iter()
+        .find(|(name, _)| *name == "app.json")
+        .and_then(|(_, contents)| serde_json::from_str::<serde_json::Value>(contents).ok())
+        .and_then(|manifest| manifest.get("version").and_then(serde_json::Value::as_u64))
+        .map(|version| version as u32)
+        .unwrap_or(0)
+}
+
+/// The installed manifest version, or `None` when app.json is missing or
+/// unreadable (an unknown directory is never treated as an outdated starter).
+fn installed_version(dir: &Path) -> Option<u32> {
+    let raw = std::fs::read_to_string(dir.join("app.json")).ok()?;
+    let manifest = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    Some(
+        manifest
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as u32,
+    )
+}
+
+/// Refresh an existing starter app when the bundled manifest version is newer.
+/// `data/` and files the user added are kept; bundled files are replaced.
+fn update_outdated_one(root: &Path, app: &DefaultApp) -> Result<bool, Error> {
+    let dir = manifest::app_dir(root, app.id);
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    let Some(installed) = installed_version(&dir) else {
+        return Ok(false);
+    };
+    if installed >= bundled_version(app) {
+        return Ok(false);
+    }
+    write_files(&dir, app)?;
+    Ok(true)
+}
+
+/// Install every starter app whose directory does not exist yet, and refresh
+/// outdated starter apps whose bundled version is newer. Returns the ids that
+/// were installed or updated by this call (empty when everything is current,
+/// which is what the second enable and every app start see).
 pub fn install_missing() -> Result<Vec<String>, Error> {
     install_missing_at(&manifest::root())
 }
 
 pub fn install_missing_at(root: &Path) -> Result<Vec<String>, Error> {
-    let mut installed = Vec::new();
+    let mut changed: Vec<(&str, &str)> = Vec::new();
     for app in DEFAULT_APPS {
         if install_one(root, app)? {
-            installed.push(app.id.to_string());
+            changed.push((app.id, "Install starter app"));
+        } else if update_outdated_one(root, app)? {
+            changed.push((app.id, "Update starter app"));
         }
     }
-    Ok(installed)
+    let changed_ids: Vec<String> = changed.iter().map(|(id, _)| (*id).to_string()).collect();
+    match workspace::prepare_root(root) {
+        Ok(_) => {
+            for (id, message) in &changed {
+                let path = format!("{id}/");
+                if let Err(error) = git::commit_paths(root, &[path.as_str()], message) {
+                    tracing::warn!(
+                        event = "app_git_commit_failed",
+                        app = %id,
+                        %error,
+                        "FutureOS: could not commit a starter app"
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "app_workspace_prepare_failed",
+                %error,
+                "FutureOS: could not prepare the shared apps workspace"
+            );
+        }
+    }
+    Ok(changed_ids)
 }
 
 /// Ids of the starter apps present under `root` right now.
@@ -132,6 +202,59 @@ mod tests {
         std::fs::write(&edited, "edited").unwrap();
         assert!(install_missing_at(&root).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(&edited).unwrap(), "edited");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn outdated_starter_apps_are_refreshed_but_data_and_extra_files_stay() {
+        let root = std::env::temp_dir().join(format!(
+            "futureos-default-apps-update-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        install_missing_at(&root).expect("install");
+        let app = DEFAULT_APPS
+            .iter()
+            .find(|app| app.id == "token-usage")
+            .expect("token-usage starter");
+        let dir = manifest::app_dir(&root, app.id);
+        let bundled = bundled_version(app);
+        assert!(
+            bundled > 1,
+            "token-usage carries the dedupe fix as version 2+"
+        );
+        let manifest_path = dir.join("app.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest["version"] = serde_json::json!(bundled - 1);
+        std::fs::write(&manifest_path, serde_json::to_string(&manifest).unwrap()).unwrap();
+        std::fs::write(dir.join("server.ts"), "old server").unwrap();
+        std::fs::write(dir.join("data").join("keep.txt"), "keep").unwrap();
+        std::fs::write(dir.join("notes.txt"), "extra").unwrap();
+
+        let changed = install_missing_at(&root).expect("update");
+        assert_eq!(changed, vec!["token-usage".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("server.ts")).unwrap(),
+            app.files
+                .iter()
+                .find(|(name, _)| *name == "server.ts")
+                .unwrap()
+                .1
+        );
+        let updated_manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        assert_eq!(updated_manifest["version"], serde_json::json!(bundled));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("data").join("keep.txt")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+            "extra"
+        );
+        // Current again: a further pass is a no-op.
+        assert!(install_missing_at(&root).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

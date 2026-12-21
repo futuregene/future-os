@@ -1278,6 +1278,13 @@ mod gui {
                 initialize_app_store,
                 get_app_settings,
                 update_app_settings,
+                telemetry_activity,
+                telemetry_note_module,
+                telemetry_user_message,
+                telemetry_upgrade_prompt_shown,
+                telemetry_upgrade_prompt_clicked,
+                telemetry_upgrade_target,
+                telemetry_webview_error,
                 generate_thread_title,
                 clear_app_data,
                 organize_agent_database,
@@ -1391,6 +1398,10 @@ mod gui {
                 set_default_model,
                 probe_sandbox,
                 probe_windows_sandbox,
+                get_computer_use_status,
+                set_computer_use_enabled,
+                request_computer_use_permissions,
+                open_computer_use_settings,
                 reset_windows_sandbox,
                 agent_prompt,
                 list_tasks,
@@ -1628,6 +1639,9 @@ mod gui {
             // macOS and can leave the detached start task without a live
             // connection. `Ready` is emitted once the process runtime is live.
             tauri::RunEvent::Ready => {
+                future_host::telemetry::sync_identity_and_setting();
+                future_host::telemetry::record_launch();
+                crate::runtime::spawn(future_host::telemetry::run_periodic());
                 future_host::startup::global().enter("agent");
                 let handle = app_handle.clone();
                 crate::runtime::spawn_native(move || {

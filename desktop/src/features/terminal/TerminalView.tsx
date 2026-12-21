@@ -18,6 +18,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef } from "react";
+import { noteModule } from "../../lib/telemetry";
 import { TerminalApiError } from "./client";
 import { terminalKeyPolicy } from "./keyPolicy";
 import { localTransport } from "./localTransport";
@@ -61,6 +62,9 @@ export interface TerminalViewProps {
 }
 
 export function TerminalView(props: TerminalViewProps) {
+  useEffect(() => {
+    noteModule("terminal");
+  }, []);
   const { tab, autoFocus } = props;
   const transport = props.transport ?? localTransport;
   const containerRef = useRef<HTMLDivElement | null>(null);

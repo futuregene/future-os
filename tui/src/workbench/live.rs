@@ -163,6 +163,17 @@ struct ShownPage {
 }
 
 /// One attached session plus everything the surface needs to paint it.
+/// Last folded `usage` event, used to replace a provisional + final pair
+/// instead of adding both.
+struct UsageStep {
+    run_id: Option<String>,
+    at: Instant,
+    prompt: i64,
+    completion: i64,
+    cache_read: i64,
+    cache_write: i64,
+}
+
 pub struct Live {
     client: Arc<GrpcClient>,
     chat: ChatArea,
@@ -284,6 +295,9 @@ pub struct Live {
     run_started: Option<Instant>,
     run_output_tokens: u64,
     run_tps: f64,
+    /// The previous `usage` event folded into the live totals, so a provider's
+    /// provisional + final pair within one call replaces instead of adding.
+    last_usage_step: Option<UsageStep>,
     /// A `usage`/`agent_end` event asked for the agent's cumulative usage and
     /// the driver has not fetched it yet. The surface is synchronous and the
     /// fetch is not, so the event sets the flag and the driver loop drains it
@@ -507,6 +521,7 @@ impl Live {
             run_started: None,
             run_output_tokens: 0,
             run_tps: 0.0,
+            last_usage_step: None,
             state_refresh_pending: false,
             local_cwd: String::new(),
             branch: super::git::BranchCache::new(),
@@ -619,6 +634,7 @@ impl Live {
             }
         }
         self.state = state;
+        self.last_usage_step = None;
         self.reconcile_queue();
         self.adopt_compaction();
         self.refresh_local();
@@ -1208,6 +1224,7 @@ impl Live {
                 self.run_started = Some(Instant::now());
                 self.run_output_tokens = 0;
                 self.run_tps = 0.0;
+                self.last_usage_step = None;
                 self.mark(ActivityKind::Thinking);
                 // A queued submission whose run just started stops being a queue
                 // row: its card belongs in the conversation from here on. The
@@ -1260,6 +1277,11 @@ impl Live {
                 self.mark(ActivityKind::Thinking);
             }
             "agent_end" => {
+                match event.data.get("state").and_then(Value::as_str) {
+                    Some("failed") => crate::telemetry::record_run_terminal(false),
+                    Some("completed") => crate::telemetry::record_run_terminal(true),
+                    _ => {}
+                }
                 let final_text = event.text();
                 if !final_text.is_empty() {
                     self.chat.update_last_message(final_text);
@@ -1275,12 +1297,13 @@ impl Live {
                 // rate is measured over when the provider reported no per-step
                 // `usage` events at all.
                 self.finish_run_usage(event.data.get("usage"));
+                self.last_usage_step = None;
                 self.run_tps = self.live_tps();
                 self.run_started = None;
                 self.activity_start = None;
                 self.run_tools.clear();
             }
-            "usage" => self.apply_usage(event.data.get("usage")),
+            "usage" => self.apply_usage(event.run_id.as_deref(), event.data.get("usage")),
             // ── a compaction of this conversation ───────────────────────
             //
             // Only a standalone (manual) compaction takes the session from
@@ -1470,12 +1493,47 @@ impl Live {
         }
     }
 
-    fn apply_usage(&mut self, usage: Option<&Value>) {
-        let Some((completion, ctx)) = fold_usage(&mut self.state, usage) else {
+    fn apply_usage(&mut self, run_id: Option<&str>, usage: Option<&Value>) {
+        let Some(usage) = usage else { return };
+        let prompt = token_field(usage, "prompt_tokens");
+        let completion = token_field(usage, "completion_tokens");
+        let cache_read = token_field(usage, "cache_read_tokens");
+        let cache_write = token_field(usage, "cache_write_tokens");
+        if prompt == 0 && completion == 0 && cache_read == 0 && cache_write == 0 {
+            return;
+        }
+        // A model call can report usage twice in quick succession (a coarse
+        // provisional frame, then the final block with cache accounting).
+        // Inside one run, a later event within 1 s is the same call, so undo
+        // the previous contribution before folding the new one.
+        let same_call = self.last_usage_step.as_ref().is_some_and(|step| {
+            step.at.elapsed() < std::time::Duration::from_secs(1)
+                && run_id.is_some_and(|id| !id.is_empty() && Some(id) == step.run_id.as_deref())
+        });
+        if same_call {
+            if let Some(prev) = self.last_usage_step.take() {
+                self.state.usage.input_tokens -= prev.prompt;
+                self.state.usage.output_tokens -= prev.completion;
+                self.state.usage.cache_read_tokens -= prev.cache_read;
+                self.state.usage.cache_write_tokens -= prev.cache_write;
+                self.run_output_tokens = self
+                    .run_output_tokens
+                    .saturating_sub(prev.completion.max(0) as u64);
+            }
+        }
+        let Some((completion_ty, ctx)) = fold_usage(&mut self.state, Some(usage)) else {
             return;
         };
+        self.last_usage_step = Some(UsageStep {
+            run_id: run_id.map(str::to_string),
+            at: Instant::now(),
+            prompt,
+            completion,
+            cache_read,
+            cache_write,
+        });
         self.state.context_tokens = Some(ctx);
-        self.run_output_tokens += completion;
+        self.run_output_tokens += completion_ty;
         self.run_tps = self.live_tps();
     }
 
@@ -2311,6 +2369,7 @@ impl Live {
             .await
         {
             Ok(ack) => {
+                crate::telemetry::record_user_message();
                 // The prompt is accepted: whatever the row says from here is
                 // the run's to say, and a submission that is still the only
                 // news on that row stops claiming it is being sent.
@@ -8188,6 +8247,47 @@ mod tests {
         assert_eq!(fold_usage(&mut state, Some(&serde_json::json!({}))), None);
         assert_eq!(fold_usage(&mut state, None), None);
         assert_eq!(state.usage.cache_read_tokens, before);
+    }
+
+    /// A provider can report one model call twice within a second (provisional
+    /// then final with cache accounting); the live totals must keep only the
+    /// final block instead of adding both.
+    #[tokio::test]
+    async fn paired_usage_events_replace_instead_of_double_counting() {
+        let mut live = live_on(&[("get_state", r#"{"sessionId":"s1"}"#)]).await;
+        let current = live.state.session_id.clone();
+        let stamped = |kind: &str, data: serde_json::Value| {
+            let mut event = event(kind, data);
+            event.session_id = Some(current.clone());
+            event.run_id = Some("run-1".into());
+            event
+        };
+
+        live.handle_event(stamped(
+            "usage",
+            json!({"usage": {"prompt_tokens": 120, "completion_tokens": 30}}),
+        ));
+        live.handle_event(stamped(
+            "usage",
+            json!({"usage": {"prompt_tokens": 120, "completion_tokens": 30,
+                              "cache_read_tokens": 80, "cache_write_tokens": 10}}),
+        ));
+        assert_eq!(live.state.usage.input_tokens, 120);
+        assert_eq!(live.state.usage.output_tokens, 30);
+        assert_eq!(live.state.usage.cache_read_tokens, 80);
+        assert_eq!(live.state.usage.cache_write_tokens, 10);
+        assert_eq!(live.run_output_tokens, 30);
+
+        // A different run's event is a new call and adds normally.
+        let mut next = stamped(
+            "usage",
+            json!({"usage": {"prompt_tokens": 10, "completion_tokens": 5}}),
+        );
+        next.run_id = Some("run-2".into());
+        live.handle_event(next);
+        assert_eq!(live.state.usage.input_tokens, 130);
+        assert_eq!(live.state.usage.output_tokens, 35);
+        live.client.disconnect();
     }
 
     /// A rate over too short a window is noise, and a rate with no tokens is

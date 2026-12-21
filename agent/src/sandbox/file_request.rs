@@ -18,6 +18,14 @@ pub struct AdditionalPermissions {
     pub write: Vec<WritePermissionRequest>,
 }
 
+impl AdditionalPermissions {
+    /// An omitted field and an empty `{}` / `{read: [], write: []}` value mean
+    /// the same thing: no extra filesystem access requested.
+    pub fn is_empty(&self) -> bool {
+        self.read.is_empty() && self.write.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileTarget {
     pub path: PathBuf,

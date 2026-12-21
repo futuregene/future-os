@@ -604,37 +604,14 @@ async fn save_auth(
 }
 
 /// `writeAuthFile(authFile)` — mkdir -p, write pretty JSON + newline, 0600.
+///
+/// Written atomically (temp file + rename) rather than truncating in place:
+/// `tokio::fs::File` buffers its write on a blocking thread, so returning
+/// before the buffer drains let an immediate reader observe the truncated
+/// empty file, and a concurrent reader could see the same truncation window.
 async fn write_auth_file(auth_file: &Value) -> Result<(), String> {
-    let path = auth_file_path();
-    // Invariant: auth_file_path() is always `<home>/.future/agent/auth.json`.
-    let parent = path.parent().expect("auth file path has a parent");
-    tokio::fs::create_dir_all(parent)
-        .await
-        .map_err(|e| e.to_string())?;
-    // Serializing plain JSON values is infallible.
-    let contents = format!(
-        "{}\n",
-        serde_json::to_string_pretty(auth_file).expect("auth json serializes")
-    );
-    let mut opts = tokio::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        // tokio's OpenOptions has an inherent `mode` on unix.
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(&path).await.map_err(|e| e.to_string())?;
-    tokio::io::AsyncWriteExt::write_all(&mut file, contents.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    future_host::config_io::write_json_atomic(&auth_file_path(), auth_file, true)
+        .map_err(|e| e.to_string())
 }
 
 /// `getFutureAuthEntry(authFile)` — sanitized `future` provider entry.

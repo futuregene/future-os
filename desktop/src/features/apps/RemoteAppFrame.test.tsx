@@ -1,0 +1,159 @@
+// @vitest-environment jsdom
+import type { Root } from "react-dom/client";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "../../i18n";
+import { RemoteAppFrame } from "./RemoteAppFrame";
+
+const openRemoteApp = vi.fn();
+const renewRemoteAppToken = vi.fn();
+const requestRemoteAppHttp = vi.fn();
+vi.mock("../remote-peer/remotePeerClient", () => ({
+  openRemoteApp: (...args: unknown[]) => openRemoteApp(...args),
+  renewRemoteAppToken: (...args: unknown[]) => renewRemoteAppToken(...args),
+  requestRemoteAppHttp: (...args: unknown[]) => requestRemoteAppHttp(...args),
+}));
+vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => "dark" }));
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const APP = {
+  id: "token-usage",
+  title: "Token usage",
+  description: null,
+  icon: null,
+  hasBackend: true,
+  pinned: false,
+  status: "ok" as const,
+  error: null,
+  lastOpened: null,
+  draft: false,
+};
+
+let root: Root;
+let container: HTMLDivElement;
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  openRemoteApp.mockReset().mockResolvedValue({
+    appId: APP.id,
+    title: APP.title,
+    token: "tok-1",
+    html: "<!doctype html><html><body>app</body></html>",
+  });
+  renewRemoteAppToken.mockReset().mockResolvedValue("tok-2");
+  requestRemoteAppHttp.mockReset();
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+async function renderFrame() {
+  act(() => root.render(
+    <RemoteAppFrame
+      desktopId="desktop_studio"
+      app={APP}
+      active
+      fullscreen={false}
+      onFullscreenChange={vi.fn()}
+      onBack={vi.fn()}
+    />,
+  ));
+  await flush();
+  const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='remote-app-frame']")!;
+  expect(frame).not.toBeNull();
+  return frame;
+}
+
+describe("remote app frame draft state", () => {
+  it("shows a draft app as building and opens it once the flag clears", async () => {
+    const draft = { ...APP, draft: true };
+    const props = {
+      desktopId: "desktop_studio",
+      active: true,
+      fullscreen: false,
+      onFullscreenChange: vi.fn(),
+      onBack: vi.fn(),
+    };
+    act(() => root.render(<RemoteAppFrame {...props} app={draft} />));
+    await flush();
+    expect(container.querySelector("[data-testid='remote-app-building']")).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(openRemoteApp).not.toHaveBeenCalled();
+
+    act(() => root.render(<RemoteAppFrame {...props} app={{ ...draft, draft: false }} />));
+    await flush();
+    expect(container.querySelector("[data-testid='remote-app-building']")).toBeNull();
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+    expect(openRemoteApp).toHaveBeenCalledWith("desktop_studio", APP.id, "dark");
+  });
+});
+
+describe("remote app frame token renewal", () => {
+  it("renews only the token and keeps the loaded iframe mounted", async () => {
+    const frame = await renderFrame();
+    const post = vi.fn();
+    Object.defineProperty(frame.contentWindow!, "postMessage", { value: post, configurable: true });
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-app:unauthorized" },
+        source: frame.contentWindow,
+      }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(renewRemoteAppToken).toHaveBeenCalledWith("desktop_studio", APP.id);
+    expect(openRemoteApp).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith({ type: "future-app:token", token: "tok-2" }, "*");
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).toBe(frame);
+  });
+
+  it("falls back to reopening the bundle against a host without token renewal", async () => {
+    renewRemoteAppToken.mockRejectedValue(new Error("Unsupported app command: renew_app_token"));
+    openRemoteApp
+      .mockResolvedValueOnce({
+        appId: APP.id,
+        title: APP.title,
+        token: "tok-1",
+        html: "<!doctype html><html><body>app</body></html>",
+      })
+      .mockResolvedValueOnce({
+        appId: APP.id,
+        title: APP.title,
+        token: "tok-2",
+        html: "<!doctype html><html><body>app</body></html>",
+      });
+    const frame = await renderFrame();
+    const post = vi.fn();
+    Object.defineProperty(frame.contentWindow!, "postMessage", { value: post, configurable: true });
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-app:unauthorized" },
+        source: frame.contentWindow,
+      }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(openRemoteApp).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledWith({ type: "future-app:token", token: "tok-2" }, "*");
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).toBe(frame);
+  });
+});

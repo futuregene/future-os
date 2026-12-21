@@ -35,6 +35,7 @@ future-rpc = { path = "../packages/rpc" }
 # `~/.future/tui/settings.json`: the same strict-read + atomic-write rules the
 # host's config files get, without linking the application backend.
 future-config = { path = "../packages/config" }
+future-telemetry = { path = "../packages/telemetry" }
 # The update check's HTTPS client, with the process TLS provider installed
 # first (`future_agent::http` re-exports this same crate). The Agent is not
 # hosted here: the TUI attaches to whoever runs it (see `agent_attach`).

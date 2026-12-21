@@ -779,6 +779,29 @@ impl Stderr {
         }
     }
 
+    /// Drain lines until the reader thread has seen stderr close, or `budget`
+    /// elapses.
+    ///
+    /// A single `try_iter` snapshot after the child exits races with the
+    /// forwarding thread: the process has already written its last lines (the
+    /// exit's error report) and exited, but the reader may not yet have
+    /// forwarded them from the pipe. Wait for the channel to close instead,
+    /// which the reader does once it reaches EOF on the child's stderr.
+    fn drain_until_closed(&mut self, budget: std::time::Duration) {
+        let deadline = std::time::Instant::now() + budget;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.lines.recv_timeout(remaining) {
+                Ok(line) => {
+                    self.collected.push_str(&line);
+                    self.collected.push('\n');
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+            }
+        }
+    }
+
     /// Drain until `needle` is reported, or fail with what was seen so far.
     fn wait_for(&mut self, needle: &str, budget: std::time::Duration) {
         let deadline = std::time::Instant::now() + budget;
@@ -809,13 +832,13 @@ fn wait_for_exit(
     let deadline = std::time::Instant::now() + budget;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            log.drain();
+            log.drain_until_closed(std::time::Duration::from_secs(5));
             return status;
         }
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            log.drain();
+            log.drain_until_closed(std::time::Duration::from_secs(5));
             panic!(
                 "the run did not exit within {budget:?}:\n{}\n{}",
                 log.collected,
@@ -835,13 +858,13 @@ fn wait_for_signal_exit(
     let deadline = std::time::Instant::now() + budget;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            log.drain();
+            log.drain_until_closed(std::time::Duration::from_secs(5));
             return status;
         }
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            log.drain();
+            log.drain_until_closed(std::time::Duration::from_secs(5));
             panic!("the run did not exit within {budget:?}:\n{}", log.collected);
         }
         std::thread::sleep(std::time::Duration::from_millis(25));

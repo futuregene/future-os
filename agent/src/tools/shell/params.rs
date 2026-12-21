@@ -56,7 +56,11 @@ impl ShellParams {
         let sandbox = TOOL_SCOPE
             .try_with(|scope| scope.sandbox.clone())
             .unwrap_or_default();
-        if let Some(permissions) = &params.additional_permissions {
+        if let Some(permissions) = params
+            .additional_permissions
+            .as_ref()
+            .filter(|permissions| !permissions.is_empty())
+        {
             if params.escalated == Some(true) {
                 return Err(anyhow!(
                     "additional_permissions cannot be combined with escalated"

@@ -125,6 +125,7 @@ vi.mock("./FusionSettingsPage", async () => {
   };
 });
 vi.mock("./EnvironmentPage", () => ({ EnvironmentPage: () => <div data-page="environment" /> }));
+vi.mock("./ComputerUsePage", () => ({ ComputerUsePage: () => <div data-page="computerUse" /> }));
 vi.mock("./CommunityEditionSection", () => ({
   CommunityEditionSection: (props: { communityEdition: boolean; onChangeCommunityEdition: (v: boolean) => void }) => (
     <div data-page="community-edition" data-community={String(props.communityEdition)}>
@@ -303,6 +304,7 @@ describe("settingsDialog tab routing", () => {
     ["About", "about", "About"],
     ["Providers", "providers", "Providers"],
     ["Models", "models", "Models"],
+    ["Computer Use", "computerUse", "Computer Use"],
     ["Fusion", "fusion", "Fusion"],
     ["Environment", "environment", "Environment"],
     ["Reset", "reset", "Reset"],
@@ -370,14 +372,14 @@ describe("settingsDialog tab routing", () => {
     expect(page(container)).toBe("reset");
   });
 
-  it("falls back to Appearance when asked for the hidden Computer Use tab", () => {
+  it("opens the Computer Use tab directly through initialTab", () => {
     const { container, render } = mount({ initialTab: "computerUse" });
-    expect(navLabels(container)).not.toContain("Computer Use");
-    expect(page(container)).toBe("appearance");
+    expect(navLabels(container)).toContain("Computer Use");
+    expect(page(container)).toBe("computerUse");
 
     render({ open: false });
     render({ open: true, initialTab: "computerUse" });
-    expect(page(container)).toBe("appearance");
+    expect(page(container)).toBe("computerUse");
   });
 
   it("keeps the chosen tab while the dialog stays open", () => {
@@ -406,6 +408,7 @@ describe("settingsDialog dev-only environment tab", () => {
       "Models",
       "Skills",
       "Apps",
+      "Computer Use",
       "Fusion",
       "Account",
       "Check for updates",

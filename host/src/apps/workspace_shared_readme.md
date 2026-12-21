@@ -1,0 +1,147 @@
+# Shared app components
+
+Reusable frontend and backend helpers that belong to more than one FutureOS app
+live here, in the same single workspace repository as the apps.
+
+- From an app page or client-side asset, reference a file as
+  `_shared/<path>` (for example `_shared/theme.css`); the app runtime resolves
+  that prefix to this directory.
+- From an app's `server.ts`, import it with a relative path such as
+  `../shared/<file>.ts` (the workspace root is one level above every app
+  subdirectory).
+
+## `render-budget.js` — canvas / WebGL / 3D apps
+
+A phone runs apps in a real WebView, so the phone itself renders every frame;
+an uncapped `requestAnimationFrame` loop on a 120 Hz display can overheat it.
+This dependency-free ES module provides the budget and loop used by the voxel
+castle (33% → 6.4% WebView CPU, Thermal 3 → 2 on a phone):
+
+- `detectRenderBudget()` returns `{ coarse, narrow, reducedMotion, dprCap, fps, shadowSize }`.
+  Touch devices default to 30 fps / 1.3× DPR / 1024 shadows, narrow windows to
+  60 fps / 1.6× / 2048, desktop to 60 fps / 2× / 4096. Every value can be
+  overridden through the options argument.
+- `createRenderLoop(render, { fps, idleMs, isBusy })` runs a capped rAF loop.
+  It parks after `idleMs` (default 20 s) without interaction unless `isBusy()`
+  is true, and pauses while the app is hidden — both `document.hidden` and
+  FutureOS's `futureApp.active` / `futureapp:visibilitychange` count. Pointer,
+  key, wheel, touch and resize events wake it automatically. Returns
+  `{ start, stop, wake, setFps, dispose, running, active, idle }`.
+- `nextPaint()` resolves after two animation frames, so a loading veil can
+  paint before heavy WebGL setup starts.
+
+Import paths:
+
+- Bundled app (esbuild): `import { detectRenderBudget, createRenderLoop, nextPaint } from '../shared/render-budget.js';`
+  (esbuild resolves the workspace `shared/` at build time and bundles it).
+- Unbundled app: `./_shared/render-budget.js` from the app root, or
+  `../_shared/render-budget.js` from `src/`.
+
+## Heavy canvas / 3D app recipe
+
+1. **Vendor and bundle.** The app CSP blocks CDNs, so put the library in the app
+   (for example `vendor/three.module.min.js`) and import it locally. Keep
+   editable source in the app root and `src/`; build one ESM bundle with
+   esbuild (wrapper `build.sh` in the app):
+
+   ```sh
+   npx --yes esbuild app.js --bundle --format=esm --minify --target=es2020 --legal-comments=none --outfile=dist/app.js
+   ```
+
+   Link `./dist/app.js` in `index.html` with `<link rel="modulepreload" href="./dist/app.js">`
+   and commit `dist/app.js` so opening the app needs no build step. Re-run
+   `build.sh` after every source edit and check the bundle actually changed.
+2. **Paint the loading state first.** Put the veil/status DOM directly in
+   `index.html`; `await nextPaint()` before creating the renderer, between heavy
+   build stages and before the first frame, then hide the veil after the first
+   rendered frame. Show a readable message if WebGL fails, and handle
+   `webglcontextlost` / `webglcontextrestored` by redrawing.
+3. **Spend pixels by device tier.** Use `detectRenderBudget()` for DPR, frame
+   rate and shadow-map size (`renderer.setPixelRatio(Math.min(devicePixelRatio, budget.dprCap))`).
+   On touch, start the first frame at 1× DPR, then raise it to the cap after a
+   couple of frames; stop auto-orbit after a while (~100 s) so the idle park can
+   reach 0 fps. Update the budget on resize/orientationchange.
+4. **Mobile controls and motion.** Keep tap targets ≥ 44 px, support drag,
+   pinch/wheel zoom and keyboard, widen the camera FOV on portrait screens, and
+   honour `prefers-reduced-motion` (skip intro/auto-orbit).
+5. **Verify.** Run `future app check <id>`, test at ~375 px and in touch
+   emulation, and confirm the committed bundle contains the latest source.
+
+## `chunked-response.ts` + `chunked-fetch.js` — large responses over remote
+
+The remote bridge carries one app HTTP response in a single message and caps it
+at 512 KiB raw (base64 adds a third on the wire): larger responses fail with
+`app response is ... bytes, above the ... remote limit` even though localhost
+works. These helpers split a payload into 350 KB parts and reassemble it in the
+browser.
+
+Server (`server.ts`, standard library):
+
+```ts
+import { chunkedResponse } from "../shared/chunked-response.ts";
+
+if (req.path === "/page") {
+  const html = await buildPage();
+  return chunkedResponse(Buffer.from(html, "utf8"), req.query, {
+    contentType: "text/html; charset=utf-8",
+    gzip: req.query.get("gz") === "1",
+  });
+}
+```
+
+It sets `x-app-parts` (total parts) and `x-app-gzip: 1` when compressed;
+`part=N` returns raw chunk bytes. Client:
+
+```js
+import { fetchChunkedText, fetchChunkedJson } from "../shared/chunked-fetch.js";
+// unbundled app: "./_shared/chunked-fetch.js"
+const html = await fetchChunkedText("./api/page");
+```
+
+`fetchChunkedText` tries gzip when `DecompressionStream` exists and retries
+uncompressed (some WebViews lack it), joins parts as bytes before UTF-8
+decoding, and has `fetchChunkedBytes` / `fetchChunkedJson` companions.
+
+## Wrapping an existing local web page / service
+
+Recipe for apps like “把本地 X 的管理页放进应用”:
+
+1. **Proxy through `server.ts`.** The page cannot call `127.0.0.1` directly
+   (cross-origin, CSP, upstream auth). Read the local URL/key on the server,
+   forward method/body/selected headers through `/api/proxy/*` with a timeout,
+   set upstream auth server-side, strip hop-by-hop headers (`host`, `origin`,
+   `referer`, `cookie`, `connection`, `content-length`, `transfer-encoding`,
+   `accept-encoding`, `authorization`), and return `cache-control: no-store`.
+   Add a `/api/status` health probe; poll it, show an "upstream down" fallback
+   with summary/retry, and pause polling while the app is off screen.
+2. **Always ship a no-Service-Worker path.** A Service Worker is the cleanest
+   wrapper on desktop (`/embed/*` → `/api/proxy/*`, rewrite absolute paths,
+   drop upstream `content-security-policy` / `x-frame-options`), but the remote
+   desktop WebView may not provide `navigator.serviceWorker`. Detect it and
+   fall back to backend HTML inlining: fetch the upstream page, inline CSS,
+   scripts and images, rewrite absolute paths to the proxy prefix, and write
+   the result into an iframe. Support `?inline=1` to force this path for tests.
+3. **Inlining pitfalls.** Rewrite absolute paths through a placeholder first so
+   they are not prefixed twice. Escape `</script` inside inlined JS as
+   `<\/script`. Insert deferred/async scripts before the **last** `</body>`
+   (case-insensitive) — the first match can sit inside a JS string template.
+   Skip multi-megabyte fonts (let system fonts render) and cache the built page
+   for a short time.
+4. **Give each iframe navigation a fresh realm.** Reusing one iframe with
+   `document.open()/write()` keeps the JS realm, so the page's top-level
+   `const`/`let` throw "has already been declared" on the second page (chat and
+   Markdown init break). Replace the iframe element per navigation, guard stale
+   fetches with a sequence number, and inject a small shim into `<head>` that:
+   - overrides `localStorage` with a parent-owned key/value store (remote
+     WebView storage may not persist; fall back to `sessionStorage` in the
+     shell) so keys, theme and chat history survive navigations;
+   - routes `fetch` and `EventSource` through the parent page's `fetch` (that
+     is where FutureOS injects the app Authorization header), including a
+     streaming SSE parser for EventSource;
+   - turns internal link clicks into `postMessage` navigation handled by the
+     shell;
+   - syncs the app theme (`futureapp:themechange` → frame root `data-theme`).
+5. **Test the degraded path explicitly.** Open the app with `?inline=1` (or
+   headless Chrome with `navigator.serviceWorker` hidden and
+   `DecompressionStream` deleted), and verify gzip and raw chunk loading,
+   navigation, theme persistence, storage and zero console errors.

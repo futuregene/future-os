@@ -862,7 +862,13 @@ function remoteDevicesMode(): string {
 function peerList(): typeof remotePeers {
   if (typeof window === "undefined")
     return remotePeers;
-  if (new URLSearchParams(window.location.search).get("peers") !== "held")
+  const params = new URLSearchParams(window.location.search);
+  if (params.has("remoteApps")) {
+    return remotePeers.map((peer, index) => index === 0
+      ? { ...peer, features: [...peer.features, "apps_v1", "apps_edit_v1", "apps_manage_v1"] }
+      : peer);
+  }
+  if (params.get("peers") !== "held")
     return remotePeers;
   return remotePeers.map((peer, index) => index === 0
     ? {
@@ -1684,6 +1690,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       return { sessionId: String(command.sessionId ?? ""), threadId: "th_forest" };
     }
     switch (command.type) {
+      case "list_apps":
+        return appsSnapshot();
       case "get_fusion":
         return handlers.get_fusion!({ stepId: command.entryId, offset: command.offset });
       case "get_fusion_settings":

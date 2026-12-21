@@ -435,6 +435,12 @@ impl CdpConnection {
     }
 
     fn handle_close(&self, _reason: Option<String>) {
+        // Mark closed BEFORE waking pending waiters (same order as
+        // `disconnect`): a caller that observes the rejected request and then
+        // asks `is_connected()` — `ChromiumSession::init` does — must see the
+        // closed connection, or it decides the session is ready and the
+        // operation returns stale defaults instead of reconnecting.
+        self.connected.store(false, Ordering::SeqCst);
         let error = CdpSendError::Protocol(CdpError {
             code: -1,
             message: "Connection closed".to_string(),
@@ -443,7 +449,6 @@ impl CdpConnection {
         for (_id, p) in pending {
             let _ = p.tx.send(Err(error.clone()));
         }
-        self.connected.store(false, Ordering::SeqCst);
     }
 }
 
@@ -706,8 +711,9 @@ mod tests {
 
         let e = expect_protocol(pending.await.unwrap().unwrap_err());
         assert_eq!(e.message, "Connection closed");
-        // handle_close marks the connection closed.
-        assert!(crate::test_env::wait_for(|| !conn.is_connected()).await);
+        // handle_close marks the connection closed before rejecting the
+        // pending request, so the waiter already sees it as disconnected.
+        assert!(!conn.is_connected());
     }
 
     #[tokio::test(flavor = "current_thread")]

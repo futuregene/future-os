@@ -33,12 +33,12 @@ afterEach(() => {
   }
 });
 
-function mount() {
+function mount(props: { telemetryEnabled?: boolean; onChangeTelemetryEnabled?: (value: boolean) => Promise<void> } = {}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   roots.push({ container, root });
-  act(() => root.render(<AboutPage communityEdition={false} />));
+  act(() => root.render(<AboutPage communityEdition={false} {...props} />));
   return container;
 }
 
@@ -87,5 +87,16 @@ describe("aboutPage", () => {
 
     expect(container.textContent).toContain("Built with open-source software, including Tauri, React, Tokio, Serde, SQLite, etc.");
     expect(container.querySelector("[data-testid=wechat-card]")).not.toBeNull();
+  });
+
+  it("keeps the usage-statistics switch at the bottom of the about page", () => {
+    const onChange = vi.fn(() => Promise.resolve());
+    const container = mount({ telemetryEnabled: true, onChangeTelemetryEnabled: onChange });
+    const toggle = container.querySelector("[role=switch]") as HTMLButtonElement;
+
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain("Send usage statistics");
+    act(() => toggle.click());
+    expect(onChange).toHaveBeenCalledWith(false);
   });
 });

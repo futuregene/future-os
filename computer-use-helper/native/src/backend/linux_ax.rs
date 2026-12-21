@@ -290,6 +290,214 @@ pub fn select(targets: &HashMap<String, LinuxAxTarget>, id: &str) -> Result<Stri
     Ok(format!("{} [{}]", target.role, id))
 }
 
+pub fn list_actions(
+    targets: &HashMap<String, LinuxAxTarget>,
+    id: &str,
+) -> Result<Vec<String>, HelperError> {
+    let target = target(targets, id)?;
+    let conn = connect_a11y_bus()?;
+    let actions = get_action_names(&conn, &target.service, &target.path)?;
+    Ok(actions)
+}
+
+pub fn perform_action(
+    targets: &HashMap<String, LinuxAxTarget>,
+    id: &str,
+    action: &str,
+) -> Result<String, HelperError> {
+    let target = target(targets, id)?;
+    let conn = connect_a11y_bus()?;
+    let actions = get_action_names(&conn, &target.service, &target.path)?;
+    let index = actions
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(action))
+        .ok_or_else(|| {
+            HelperError::new(
+                "unsupported_action",
+                format!(
+                    "{} [{}] does not advertise `{action}`; available: {}",
+                    target.role,
+                    id,
+                    if actions.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        actions.join(", ")
+                    }
+                ),
+            )
+        })?;
+    let reply = call(
+        &conn,
+        &target.service,
+        &target.path,
+        ACTION,
+        "DoAction",
+        &(index as i32,),
+    )
+    .map_err(|error| {
+        HelperError::new(
+            "action_failed",
+            format!("AT-SPI Action.DoAction failed: {error}"),
+        )
+    })?;
+    let _: bool = reply.body().deserialize().unwrap_or(true);
+    Ok(format!("{} [{}] with AT-SPI {action}", target.role, id))
+}
+
+pub fn set_value(
+    targets: &HashMap<String, LinuxAxTarget>,
+    id: &str,
+    text: &str,
+) -> Result<String, HelperError> {
+    let target = target(targets, id)?;
+    let conn = connect_a11y_bus()?;
+    let reply = call(
+        &conn,
+        &target.service,
+        &target.path,
+        "org.a11y.atspi.EditableText",
+        "SetTextContents",
+        &(text,),
+    )
+    .map_err(|error| {
+        HelperError::new(
+            "unsupported_action",
+            format!("AT-SPI EditableText.SetTextContents failed: {error}"),
+        )
+    })?;
+    let _: bool = reply.body().deserialize().unwrap_or(true);
+    Ok(format!("{} [{}] with AT-SPI EditableText", target.role, id))
+}
+
+pub fn select_text(
+    targets: &HashMap<String, LinuxAxTarget>,
+    id: &str,
+    needle: &str,
+    prefix: Option<&str>,
+    suffix: Option<&str>,
+    selection_type: &str,
+) -> Result<String, HelperError> {
+    let target = target(targets, id)?;
+    let conn = connect_a11y_bus()?;
+    let full = text_content(&conn, &target.service, &target.path).ok_or_else(|| {
+        HelperError::new(
+            "unsupported_action",
+            format!("{} [{}] exposes no readable Text content", target.role, id),
+        )
+    })?;
+    let (start_byte, end_byte) =
+        find_text_occurrence(&full, needle, prefix, suffix).ok_or_else(|| {
+            HelperError::new(
+                "text_not_found",
+                format!("Text `{needle}` was not found in element [{id}]"),
+            )
+        })?;
+    let start_char = full[..start_byte].chars().count() as i32;
+    let end_char = full[..end_byte].chars().count() as i32;
+    match selection_type {
+        "cursor_before" => {
+            call(
+                &conn,
+                &target.service,
+                &target.path,
+                TEXT,
+                "SetCaretOffset",
+                &(start_char,),
+            )
+            .map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("AT-SPI Text.SetCaretOffset failed: {error}"),
+                )
+            })?;
+        }
+        "cursor_after" => {
+            call(
+                &conn,
+                &target.service,
+                &target.path,
+                TEXT,
+                "SetCaretOffset",
+                &(end_char,),
+            )
+            .map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("AT-SPI Text.SetCaretOffset failed: {error}"),
+                )
+            })?;
+        }
+        _ => {
+            call(
+                &conn,
+                &target.service,
+                &target.path,
+                TEXT,
+                "SetSelection",
+                &(0i32, start_char, end_char),
+            )
+            .map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("AT-SPI Text.SetSelection failed: {error}"),
+                )
+            })?;
+        }
+    }
+    Ok(format!("{} [{}] text selection", target.role, id))
+}
+
+fn get_action_names(
+    conn: &Connection,
+    service: &str,
+    path: &str,
+) -> Result<Vec<String>, HelperError> {
+    let reply = call(conn, service, path, ACTION, "GetActions", &()).map_err(|error| {
+        HelperError::new(
+            "unsupported_action",
+            format!("AT-SPI Action.GetActions failed: {error}"),
+        )
+    })?;
+    let actions = reply
+        .body()
+        .deserialize::<Vec<(String, String, String)>>()
+        .map_err(|error| {
+            HelperError::new(
+                "ax_unavailable",
+                format!("AT-SPI Action.GetActions could not be decoded: {error}"),
+            )
+        })?;
+    Ok(actions.into_iter().map(|(name, _, _)| name).collect())
+}
+
+fn find_text_occurrence(
+    haystack: &str,
+    needle: &str,
+    prefix: Option<&str>,
+    suffix: Option<&str>,
+) -> Option<(usize, usize)> {
+    let mut offset = 0usize;
+    while let Some(found) = haystack[offset..].find(needle) {
+        let start = offset + found;
+        let end = start + needle.len();
+        let prefix_ok = prefix.is_none_or(|value| haystack[..start].ends_with(value));
+        let suffix_ok = suffix.is_none_or(|value| haystack[end..].starts_with(value));
+        if prefix_ok && suffix_ok {
+            return Some((start, end));
+        }
+        offset = start
+            + haystack[start..]
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(1);
+        if offset >= haystack.len() {
+            break;
+        }
+    }
+    None
+}
+
 fn target<'a>(
     targets: &'a HashMap<String, LinuxAxTarget>,
     id: &str,

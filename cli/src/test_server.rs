@@ -6,10 +6,10 @@
 //!   commands (account/auth), routing by request path.
 
 use std::collections::{HashMap, HashSet};
-use std::net::TcpListener;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::net::TcpListener;
 
 use futures_util::{stream, StreamExt as _};
 use tonic::transport::Server;
@@ -205,7 +205,7 @@ impl FutureAgent for MockAgent {
     }
 }
 
-/// Spawn the mock on an ephemeral port; returns "127.0.0.1:<port>".
+/// Spawn the mock on a reserved port; returns "127.0.0.1:<port>".
 ///
 /// The socket stays bound and listening across the handover to the tonic
 /// server (`serve_with_incoming`), so there is no drop/re-bind window in
@@ -216,10 +216,10 @@ pub async fn spawn_mock(agent: MockAgent) -> String {
     // The mock is the first socket most tests open: lift the descriptor ceiling
     // here so a whole-suite run is not decided by the caller's `ulimit -n`.
     crate::test_env::ensure_fd_headroom();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let listener = crate::test_env::reserved_listener();
     let addr = listener.local_addr().expect("local_addr");
     listener.set_nonblocking(true).expect("nonblocking");
-    let listener = tokio::net::TcpListener::from_std(listener).expect("tokio listener from std");
+    let listener = TcpListener::from_std(listener).expect("tokio listener from std");
     tokio::spawn(
         Server::builder()
             .add_service(FutureAgentServer::new(agent))
@@ -409,6 +409,43 @@ fn accept_failure(error: &std::io::Error) -> String {
     format!("mock listener accept: {error} (handle pressure; no RLIMIT_NOFILE on this platform)")
 }
 
+/// Windows `accept()` reports a connection reset by the peer as an error on the
+/// listener instead of handing back a socket, so an aborted pending connection
+/// must not end the accept loop.
+fn accept_retriable(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::Interrupted
+    )
+}
+
+/// Whether `buf` holds a complete request (header block plus, for a request
+/// that declares one, its `Content-Length` body).
+///
+/// The mock closes the connection after answering, and on Windows closing a
+/// socket while request bytes are still unread sends an RST instead of a clean
+/// FIN — which the client can observe as a failed request. Reading the whole
+/// body keeps the close clean; small bodies are the only kind these fixtures
+/// see, and an oversized one is bounded by the caller's read count.
+fn request_complete(buf: &[u8]) -> bool {
+    let Some(head) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let mut content_length = 0usize;
+    let headers = String::from_utf8_lossy(&buf[..head]);
+    for line in headers.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            content_length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    buf.len() >= head + 4 + content_length
+}
+
 /// Spawn a minimal HTTP/1.1 server answering `routes` (exact path match;
 /// unmatched paths get 404 with an empty JSON object). Returns the base URL
 /// "http://127.0.0.1:<port>". Each connection gets one response (reqwest
@@ -455,9 +492,9 @@ async fn spawn_http_impl(
     // Every HTTP mock comes through here, so the descriptor ceiling is lifted
     // once, before the first listener, whichever spawner the caller used.
     crate::test_env::ensure_fd_headroom();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
+    let listener = crate::test_env::reserved_listener();
+    listener.set_nonblocking(true).expect("nonblocking");
+    let listener = TcpListener::from_std(listener).expect("tokio listener");
     let addr = listener.local_addr().expect("local_addr");
     let routes = Arc::new(routes);
     let notify = Arc::new(tokio::sync::Notify::new());
@@ -467,24 +504,29 @@ async fn spawn_http_impl(
             tokio::select! {
                 _ = accept_notify.notified() => break,
                 accepted = listener.accept() => {
-                    // Invariant: accept on a live mock listener only fails
-                    // on OS-level resource exhaustion.
-                    let (mut socket, _) = accepted
-                        .unwrap_or_else(|e| panic!("{}", accept_failure(&e)));
+                    // On a live mock listener an aborted pending connection is
+                    // transient: skip it and keep accepting. Any other error is
+                    // OS-level resource exhaustion (reported by the panic; a
+                    // shutdownable server's task handle carries it to stop()).
+                    let (mut socket, _) = match accepted {
+                        Ok(pair) => pair,
+                        Err(error) if accept_retriable(&error) => continue,
+                        Err(error) => panic!("{}", accept_failure(&error)),
+                    };
                     let routes = routes.clone();
                     let requests = requests.clone();
                     tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
                 let mut buf = Vec::new();
-                // Read until end of headers (these requests have no body, or
-                // a small JSON one we don't need to parse precisely).
+                // Read through the header block; keep going when the request
+                // declares a body so the server never closes over unread bytes.
                 let mut chunk = [0u8; 4096];
                 for _ in 0..16 {
                     match socket.read(&mut chunk).await {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
                             buf.extend_from_slice(&chunk[..n]);
-                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            if request_complete(&buf) {
                                 break;
                             }
                         }
@@ -660,5 +702,71 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
         drop(socket);
+    }
+
+    /// The mock's listening port comes from the band reserved below every
+    /// platform's ephemeral range — on Windows the same range outbound
+    /// connections draw their source ports from.
+    #[tokio::test]
+    async fn http_mock_listens_in_the_reserved_port_band() {
+        let (low, high) = crate::test_env::RESERVED_PORT_BAND;
+        let base = spawn_http(vec![HttpRoute::json("/x", 200, "{}")]).await;
+        let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+        assert!(
+            (low..high).contains(&port),
+            "mock port {port} is outside the reserved band {low}..{high}"
+        );
+    }
+
+    /// A request that declares a body is not answered until the body arrives:
+    /// answering earlier would close the socket over unread bytes, which on
+    /// Windows sends an RST the client can see as a failed request.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn http_mock_drains_a_request_body_before_responding() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let base = spawn_http_recording(
+            vec![HttpRoute::json("/p", 200, r#"{"ok":true}"#)],
+            Some(requests.clone()),
+        )
+        .await;
+        let mut socket = tokio::net::TcpStream::connect(base.strip_prefix("http://").unwrap())
+            .await
+            .unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        socket
+            .write_all(b"POST /p HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\n")
+            .await
+            .unwrap();
+        let mut probe = [0u8; 1];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), socket.read(&mut probe))
+                .await
+                .is_err(),
+            "mock answered before the request body arrived"
+        );
+        socket.write_all(b"hello").await.unwrap();
+        let mut response = Vec::new();
+        socket.read_to_end(&mut response).await.unwrap();
+        let response = String::from_utf8_lossy(&response);
+        assert!(response.contains("200 OK"), "{response}");
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].ends_with("\r\n\r\nhello"), "{:?}", recorded[0]);
+    }
+
+    /// Windows reports an aborted pending connection as an accept error; the
+    /// accept loop skips exactly those and still reports real failures.
+    #[test]
+    fn accept_retriable_covers_aborted_connections() {
+        for kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::ConnectionAborted,
+            std::io::ErrorKind::Interrupted,
+        ] {
+            assert!(accept_retriable(&std::io::Error::from(kind)));
+        }
+        assert!(!accept_retriable(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
     }
 }

@@ -20,7 +20,7 @@
   "modify": "Modify",
   "modifyNamed": "Modify app {{title}}",
   "createPrompt": "Create an app that: ",
-  "modifyPromptTitle": "Modify the app \"{{title}}\" ({{id}}):",
+  "modifyPromptTitle": "Modify the app \"{{title}}\" (subdirectory `{{id}}/`):",
   "modifyElementLine": "Element `{{selector}}`{{hint}}:",
   "modifyElementText": " (text: {{text}})",
   "modifyGeneralLine": "General:",
@@ -60,8 +60,7 @@
   "retry": "Retry",
   "empty": {
     "title": "No apps yet",
-    "body": "Apps are small tools inside FutureOS: a single page for the things you check often, one click away. Ask the agent to make one and it will show up here.",
-    "example": "Create a watchlist app"
+    "body": "Apps are small tools inside FutureOS: a single page for the things you check often, one click away. Ask the agent to make one and it will show up here."
   },
   "fullscreen": "Fullscreen",
   "exitFullscreen": "Exit fullscreen",
@@ -85,7 +84,6 @@
     "title": "Delete the app \"{{title}}\"?",
     "body": "This removes the app from this computer completely and cannot be undone.",
     "files": "The app's page, backend and data files (including data/)",
-    "workspace": "The workspace it was edited in, and the conversations inside it",
     "tasks": "The scheduled tasks it created",
     "confirm": "Delete",
     "cancel": "Cancel",
@@ -116,7 +114,7 @@
       },
       "delete": {
         "title": "Delete an app",
-        "body": "Click the trash button to remove an app completely — its data, workspace conversations and scheduled tasks — after a confirmation."
+        "body": "Click the trash button to remove an app — its directory, data and scheduled tasks — after a confirmation; the shared apps workspace and its conversations stay."
       },
       "move": {
         "title": "Reorder apps",

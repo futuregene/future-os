@@ -370,9 +370,15 @@ impl WebDriverClient {
             req = req.json(body);
         }
 
-        let response = req.send().await.map_err(|e| e.to_string())?;
+        let response = req
+            .send()
+            .await
+            .map_err(|e| future_agent::http::dns::describe(&e))?;
         let status = response.status().as_u16();
-        let text = response.text().await.map_err(|e| e.to_string())?;
+        let text = response
+            .text()
+            .await
+            .map_err(|e| future_agent::http::dns::describe(&e))?;
 
         let data: Value = match serde_json::from_str(&text) {
             Ok(v) => v,

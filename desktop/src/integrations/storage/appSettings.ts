@@ -100,10 +100,12 @@ export interface AppSettings {
   choiceCards: boolean;
   /**
    * Local apps: the left-rail entry, the `future-app` skill and the starter
-   * apps. **Off by default** — turning it on installs the skill and the
-   * starter apps, and checks for a TypeScript runtime.
+   * apps. **On by default** — a fresh install has the skill and starter apps;
+   * turning it off hides the entry, stops the service and removes the skill.
    */
   appsEnabled: boolean;
+  /** Send privacy-minimal usage statistics and crash reports while signed in. On by default. */
+  telemetryEnabled: boolean;
 }
 
 /** Fallback used before the persisted settings load. */
@@ -128,7 +130,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   communityEdition: false,
   skillRecommend: false,
   choiceCards: true,
-  appsEnabled: false,
+  appsEnabled: true,
+  telemetryEnabled: true,
 };
 
 export async function getAppSettings() {
@@ -157,6 +160,7 @@ export async function updateAppSettings(input: {
   skillRecommend?: boolean;
   choiceCards?: boolean;
   appsEnabled?: boolean;
+  telemetryEnabled?: boolean;
 }) {
   return invokeCommand<AppSettings>("update_app_settings", { input });
 }

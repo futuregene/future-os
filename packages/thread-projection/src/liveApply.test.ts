@@ -465,6 +465,15 @@ describe("tool activity", () => {
     expect(synthesized.segments[0]).toMatchObject({ item: { id: expect.stringMatching(/^read_\d+$/) } });
   });
 
+  it("maps a live view_image call to a file-read row with its path", () => {
+    const projection = buildAssistantRunProjection([
+      event("tool_start", { tool_args: { path: "docs/chart.png" }, tool_name: "view_image", tool_id: "v1" }),
+      event("tool_end", { tool_id: "v1" }),
+    ]);
+    expect(shape(projection)).toEqual(["activity(read,completed)"]);
+    expect(projection.segments[0]).toMatchObject({ item: { target: "docs/chart.png" } });
+  });
+
   it("completes a tool by explicit id even when the result carries no tool name", () => {
     const projection = buildAssistantRunProjection([
       event("tool_start", { tool_args: { path: "a.md" }, tool_name: "edit", tool_id: "t1" }),
