@@ -564,6 +564,13 @@
       "x-ts-type": "Record<string, unknown>",
       "description": "Host-owned Fusion settings patch with expected_revision."
     },
+    "persistent": {
+      "x-rust-name": "persistent",
+      "x-rust-type": "serde_json::Value",
+      "default": null,
+      "x-ts-type": "Record<string, unknown>",
+      "description": "Persistent Mode control payload (`get_persistent` / `persistent_control`)."
+    },
     "terminalId": {
       "x-rust-name": "terminal_id",
       "x-rust-type": "String",
@@ -650,6 +657,21 @@
       "default": null,
       "x-ts-type": "Record<string, unknown>",
       "description": "Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url)."
+    },
+    "appActionId": {
+      "x-rust-name": "app_action_id",
+      "x-rust-type": "String",
+      "default": "",
+      "x-ts-type": "string",
+      "type": "string",
+      "description": "Remote apps: the manifest-declared action an `app_action` command invokes."
+    },
+    "appActionBody": {
+      "x-rust-name": "app_action_body",
+      "x-rust-type": "String",
+      "default": "",
+      "x-ts-type": "string",
+      "description": "Remote apps: optional request body for `app_action` (raw UTF-8 JSON or text)."
     },
     "appMeta": {
       "x-rust-name": "app_meta",

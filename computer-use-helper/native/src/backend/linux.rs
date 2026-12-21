@@ -4,12 +4,14 @@ use crate::protocol::{HelperError, Permissions};
 use image::imageops::crop_imm;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
+use x11rb::protocol::composite;
 use x11rb::protocol::damage;
+use x11rb::protocol::shm;
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as XprotoExt, EventMask, ImageFormat};
 use x11rb::protocol::xtest;
 use x11rb::protocol::Event;
@@ -21,14 +23,113 @@ use x11rb::wrapper::ConnectionExt as WrapperExt;
 /// Capture uses `GetImage`, input uses the XTEST extension. Wayland-native
 /// sessions without an X11 DISPLAY are reported as a clear unsupported error
 /// rather than silently doing nothing.
+/// X11 extensions probed once when the connection opens. Reported through
+/// [`X11Backend::capabilities`] so capture paths and diagnostics can state
+/// which acceleration/occlusion support is actually available.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct X11CaptureCapabilities {
+    pub shm: bool,
+    pub composite: bool,
+    pub damage: bool,
+}
+
+/// How the most recent `capture_window` obtained pixels. `visible_only` is set
+/// when the backend had to read the root window rectangle because XComposite
+/// was unavailable or could not produce the window pixmap, meaning occluded
+/// parts show whatever is on top.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowCaptureReport {
+    pub visible_only: bool,
+    pub occluded: bool,
+    pub composite_used: bool,
+    pub shm_used: bool,
+}
+
+/// Shared-memory segment for `shm_get_image`. The segment is created private
+/// and marked `IPC_RMID` immediately so it is reclaimed when the last attach
+/// (this helper or the X server) detaches.
+struct ShmSegment {
+    shmid: libc::c_int,
+    addr: *mut libc::c_void,
+    size: usize,
+}
+
+impl ShmSegment {
+    fn new(size: usize) -> Option<Self> {
+        if size == 0 || size > i32::MAX as usize {
+            return None;
+        }
+        let shmid = unsafe { libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | 0o600) };
+        if shmid < 0 {
+            return None;
+        }
+        let addr = unsafe { libc::shmat(shmid, std::ptr::null(), 0) };
+        if addr == (-1isize) as *mut libc::c_void {
+            unsafe {
+                libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
+            }
+            return None;
+        }
+        unsafe {
+            libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
+        }
+        Some(Self { shmid, addr, size })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // Safety: `addr` came from `shmat` for `size` bytes and lives until Drop.
+        unsafe { std::slice::from_raw_parts(self.addr as *const u8, self.size) }
+    }
+}
+
+impl Drop for ShmSegment {
+    fn drop(&mut self) {
+        unsafe {
+            libc::shmdt(self.addr);
+        }
+    }
+}
+
+type LinuxAxMap = HashMap<String, LinuxAxTarget>;
+
+fn switch_linux_ax_session(
+    elements: &mut LinuxAxMap,
+    active: &mut String,
+    sessions: &mut HashMap<String, LinuxAxMap>,
+    session: &str,
+) {
+    let session = session.trim();
+    if session == active {
+        return;
+    }
+    let previous = std::mem::replace(active, session.to_string());
+    let old = std::mem::take(elements);
+    if !old.is_empty() {
+        sessions.insert(previous, old);
+    }
+    if sessions.len() > 64 {
+        if let Some(evict) = sessions.keys().find(|key| *key != session).cloned() {
+            sessions.remove(&evict);
+        }
+    }
+    *elements = sessions.remove(session).unwrap_or_default();
+}
+
 pub struct X11Backend {
     connection: Option<(RustConnection, usize)>,
     init_error: Option<String>,
-    ax_elements: HashMap<String, LinuxAxTarget>,
+    ax_elements: LinuxAxMap,
+    ax_session: String,
+    ax_sessions: HashMap<String, LinuxAxMap>,
     /// XDamage resource id on the root window when the DAMAGE extension is
     /// available. `None` keeps the legacy sleep/no-generation behaviour.
     damage: Option<u32>,
     damage_tracker: X11DamageTracker,
+    /// MIT-SHM extension + usable SysV segment path. Disabled after a failed
+    /// attempt so capture falls back to plain GetImage.
+    shm: bool,
+    composite: bool,
+    last_window_capture: Option<WindowCaptureReport>,
 }
 
 impl Default for X11Backend {
@@ -46,12 +147,19 @@ impl X11Backend {
                     Some(id) => (Some(id), X11DamageTracker::enabled()),
                     None => (None, X11DamageTracker::disabled()),
                 };
+                let shm = Self::probe_shm(&conn);
+                let composite = Self::probe_composite(&conn);
                 Self {
                     connection: Some((conn, screen_num)),
                     init_error: None,
                     ax_elements: HashMap::new(),
+                    ax_session: String::new(),
+                    ax_sessions: HashMap::new(),
                     damage,
                     damage_tracker,
+                    shm,
+                    composite,
+                    last_window_capture: None,
                 }
             }
             Err(error) => {
@@ -72,11 +180,45 @@ impl X11Backend {
                     connection: None,
                     init_error: Some(message),
                     ax_elements: HashMap::new(),
+                    ax_session: String::new(),
+                    ax_sessions: HashMap::new(),
                     damage: None,
                     damage_tracker: X11DamageTracker::disabled(),
+                    shm: false,
+                    composite: false,
+                    last_window_capture: None,
                 }
             }
         }
+    }
+
+    /// Extension capabilities detected when the connection opened.
+    pub fn capabilities(&self) -> X11CaptureCapabilities {
+        X11CaptureCapabilities {
+            shm: self.shm,
+            composite: self.composite,
+            damage: self.damage.is_some(),
+        }
+    }
+
+    /// Report from the latest `capture_window` (visible-only fallback vs.
+    /// XComposite-backed capture and whether occlusion was detected).
+    pub fn last_window_capture_report(&self) -> Option<WindowCaptureReport> {
+        self.last_window_capture
+    }
+
+    fn probe_shm(conn: &RustConnection) -> bool {
+        shm::ConnectionExt::shm_query_version(conn)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some_and(|version| version.major_version >= 1)
+    }
+
+    fn probe_composite(conn: &RustConnection) -> bool {
+        composite::ConnectionExt::composite_query_version(conn, 0, 4)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some()
     }
 
     /// Subscribe to XDamage notifications on the root window. Returns `None`
@@ -245,59 +387,91 @@ impl X11Backend {
         })
     }
 
-    fn find_keysym(&self, keysym: u32) -> Result<Option<(u8, bool)>, HelperError> {
-        let mapping = self.key_mapping()?;
-        Ok(mapping.find(keysym))
-    }
-
-    /// Press and release a keycode, optionally holding Shift for keysyms in
-    /// the shifted slot.
-    fn tap_keycode(&self, keycode: u8, shift: bool) -> Result<(), HelperError> {
-        let mapping = self.key_mapping()?;
-        let shift_key = mapping.find(0xffe1).map(|(k, _)| k).unwrap_or(50);
-        if shift {
-            self.xtest_input(xproto::KEY_PRESS_EVENT, shift_key, 0, 0)?;
-            std::thread::sleep(Duration::from_millis(10));
+    /// Type a sequence of keysyms through XTEST in one pass. The keyboard
+    /// mapping is fetched once, mapped keysyms are dispatched without the old
+    /// per-character 15-25ms sleeps, and unmapped keysyms reuse one spare
+    /// keycode that is restored at the end. Requests flush every 32 keysyms.
+    fn type_keysyms_xtest(&self, keysyms: &[u32]) -> Result<(), HelperError> {
+        if keysyms.is_empty() {
+            return Ok(());
         }
-        self.xtest_input(xproto::KEY_PRESS_EVENT, keycode, 0, 0)?;
-        std::thread::sleep(Duration::from_millis(25));
-        self.xtest_input(xproto::KEY_RELEASE_EVENT, keycode, 0, 0)?;
-        if shift {
-            std::thread::sleep(Duration::from_millis(10));
-            self.xtest_input(xproto::KEY_RELEASE_EVENT, shift_key, 0, 0)?;
-        }
-        Ok(())
-    }
-
-    fn type_keysym(&self, keysym: u32) -> Result<(), HelperError> {
-        if let Some((keycode, shift)) = self.find_keysym(keysym)? {
-            return self.tap_keycode(keycode, shift);
-        }
-        // Remap a spare keycode temporarily. This lets arbitrary Unicode text
-        // type through XTEST without xdotool or clipboard side effects.
         let mapping = self.key_mapping()?;
-        let spare_index = mapping
+        let shift_key = mapping.find(0xffe1).map(|(k, _)| k);
+        let spare = mapping
             .rows
             .iter()
-            .position(|row| row.iter().all(|ks| *ks == 0))
-            .ok_or_else(|| {
-                HelperError::new(
-                    "x11_failed",
-                    "No spare X11 keycode is available to type an unmapped keysym",
-                )
-            })?;
-        let keycode = mapping.min_keycode.wrapping_add(spare_index as u8);
-        let original = mapping.rows[spare_index].clone();
-        let mut remapped = vec![0u32; mapping.per_keycode];
-        remapped[0] = keysym;
+            .position(|row| row.iter().all(|ks| *ks == 0));
         let (conn, _) = self.connection()?;
-        conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &remapped)
-            .map_err(|e| HelperError::new("x11_failed", format!("change_keyboard_mapping: {e}")))?;
-        conn.sync()
-            .map_err(|e| HelperError::new("x11_failed", format!("sync keymap: {e}")))?;
-        let result = self.tap_keycode(keycode, false);
-        let _ = conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &original);
-        let _ = conn.sync();
+        let root = self.root()?;
+        let send = |event_type: u8, detail: u8| -> Result<(), HelperError> {
+            xtest::fake_input(conn, event_type, detail, 0, root, 0, 0, 0)
+                .map_err(|e| HelperError::new("xtest_failed", format!("XTest fake_input: {e}")))?;
+            Ok(())
+        };
+        let mut pending = 0usize;
+        let mut spare_state: Option<(u8, Vec<u32>)> = None;
+        let result = (|| -> Result<(), HelperError> {
+            for &keysym in keysyms {
+                if let Some((keycode, shift)) = mapping.find(keysym) {
+                    if shift {
+                        if let Some(sk) = shift_key {
+                            send(xproto::KEY_PRESS_EVENT, sk)?;
+                        }
+                    }
+                    send(xproto::KEY_PRESS_EVENT, keycode)?;
+                    send(xproto::KEY_RELEASE_EVENT, keycode)?;
+                    if shift {
+                        if let Some(sk) = shift_key {
+                            send(xproto::KEY_RELEASE_EVENT, sk)?;
+                        }
+                    }
+                } else {
+                    let spare_index = spare.ok_or_else(|| {
+                        HelperError::new(
+                            "x11_failed",
+                            "No spare X11 keycode is available to type an unmapped keysym",
+                        )
+                    })?;
+                    let keycode = mapping.min_keycode.wrapping_add(spare_index as u8);
+                    let original = mapping.rows[spare_index].clone();
+                    if spare_state.is_none() {
+                        spare_state = Some((keycode, original));
+                    }
+                    let mut remapped = vec![0u32; mapping.per_keycode];
+                    remapped[0] = keysym;
+                    conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &remapped)
+                        .map_err(|e| {
+                            HelperError::new("x11_failed", format!("change_keyboard_mapping: {e}"))
+                        })?;
+                    conn.sync()
+                        .map_err(|e| HelperError::new("x11_failed", format!("sync keymap: {e}")))?;
+                    send(xproto::KEY_PRESS_EVENT, keycode)?;
+                    send(xproto::KEY_RELEASE_EVENT, keycode)?;
+                    conn.flush()
+                        .map_err(|e| HelperError::new("x11_failed", format!("X11 flush: {e}")))?;
+                    // Let clients translate the remapped keycode before the
+                    // spare keycode changes again or is restored.
+                    std::thread::sleep(Duration::from_millis(5));
+                    pending = 0;
+                    continue;
+                }
+                pending += 1;
+                if pending >= 32 {
+                    conn.flush()
+                        .map_err(|e| HelperError::new("x11_failed", format!("X11 flush: {e}")))?;
+                    pending = 0;
+                }
+            }
+            if pending > 0 {
+                conn.flush()
+                    .map_err(|e| HelperError::new("x11_failed", format!("X11 flush: {e}")))?;
+            }
+            Ok(())
+        })();
+        if let Some((keycode, original)) = spare_state {
+            let _ = conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &original);
+            let _ = conn.sync();
+        }
         result
     }
 
@@ -447,6 +621,81 @@ impl X11Backend {
         false
     }
 
+    fn window_app_name(&self, win: xproto::Window) -> String {
+        let pid = self.window_pid(win);
+        if pid != 0 {
+            if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+                let name = comm.trim();
+                if !name.is_empty() {
+                    return name.to_string();
+                }
+            }
+        }
+        let class = self.window_prop_string(win, "WM_CLASS").unwrap_or_default();
+        class
+            .split('\0')
+            .rfind(|part| !part.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    }
+
+    fn windows_list(&self, app: Option<&str>) -> Result<Value, HelperError> {
+        let selector = app.map(str::trim).filter(|value| !value.is_empty());
+        let (conn, _) = self.connection()?;
+        let mut windows = Vec::new();
+        for win in self.client_windows()? {
+            if let Some(selector) = selector {
+                if !self.window_matches_selector(win, selector) {
+                    continue;
+                }
+            }
+            let title = self
+                .window_prop_string(win, "_NET_WM_NAME")
+                .or_else(|| self.window_prop_string(win, "WM_NAME"))
+                .unwrap_or_default();
+            let app_name = self.window_app_name(win);
+            let (x, y, width, height) = self.window_geometry_root(win)?;
+            let is_on_screen = conn
+                .get_window_attributes(win)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .is_some_and(|attrs| attrs.map_state == xproto::MapState::VIEWABLE);
+            if title.trim().is_empty() && app_name.trim().is_empty() {
+                continue;
+            }
+            windows.push(json!({
+                "windowId": win.to_string(),
+                "appName": app_name,
+                "title": title,
+                "bounds": {
+                    "x": x,
+                    "y": y,
+                    "width": width,
+                    "height": height,
+                },
+                "isOnScreen": is_on_screen,
+                "onCurrentSpace": Value::Null,
+            }));
+        }
+        windows.sort_by(|lhs, rhs| {
+            let area = |value: &Value| {
+                let bounds = value.get("bounds");
+                let width = bounds
+                    .and_then(|b| b.get("width"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let height = bounds
+                    .and_then(|b| b.get("height"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                width.saturating_mul(height)
+            };
+            area(rhs).cmp(&area(lhs))
+        });
+        Ok(Value::Array(windows))
+    }
+
     fn window_geometry_root(
         &self,
         win: xproto::Window,
@@ -482,15 +731,115 @@ impl X11Backend {
         Ok((geometry.width.into(), geometry.height.into()))
     }
 
-    /// Read only the given root-relative rectangle with `GetImage` instead of
-    /// fetching the whole root window and cropping it afterwards.
-    fn capture_region_frame(
+    /// Capture one drawable region through MIT-SHM (`shm_get_image`) into a
+    /// SysV segment, avoiding the reply copy through the X connection.
+    fn capture_drawable_shm(
         &self,
+        drawable: xproto::Drawable,
+        x: i16,
+        y: i16,
+        width: u32,
+        height: u32,
+        depth: u8,
+    ) -> Result<image::RgbaImage, HelperError> {
+        let (conn, screen_idx) = self.connection()?;
+        let screen_idx = *screen_idx;
+        let size = shm_image_bytes(width, height, depth).ok_or_else(|| {
+            HelperError::new(
+                "capture_failed",
+                format!("MIT-SHM cannot size a {width}x{height} depth-{depth} image"),
+            )
+        })?;
+        let segment = ShmSegment::new(size)
+            .ok_or_else(|| HelperError::new("capture_failed", "shmget/shmat failed"))?;
+        let seg_id = conn
+            .generate_id()
+            .map_err(|e| HelperError::new("x11_failed", format!("generate shm id: {e}")))?;
+        let result = (|| {
+            shm::ConnectionExt::shm_attach(conn, seg_id, segment.shmid as u32, false)
+                .map_err(|e| HelperError::new("x11_failed", format!("shm_attach: {e}")))?
+                .check()
+                .map_err(|e| {
+                    HelperError::new("capture_failed", format!("shm_attach check: {e}"))
+                })?;
+            let reply = shm::ConnectionExt::shm_get_image(
+                conn,
+                drawable,
+                x,
+                y,
+                width as u16,
+                height as u16,
+                !0u32,
+                ImageFormat::Z_PIXMAP.into(),
+                seg_id,
+                0,
+            )
+            .map_err(|e| HelperError::new("x11_failed", format!("shm_get_image: {e}")))?
+            .reply()
+            .map_err(|e| HelperError::new("capture_failed", format!("shm_get_image reply: {e}")))?;
+            decode_x11_image(
+                conn,
+                screen_idx,
+                reply.depth,
+                reply.visual,
+                segment.bytes(),
+                width,
+                height,
+            )
+        })();
+        let _ = shm::ConnectionExt::shm_detach(conn, seg_id);
+        let _ = conn.flush();
+        result
+    }
+
+    /// Read only the given root-relative rectangle with `GetImage` instead of
+    /// fetching the whole root window and cropping it afterwards. Uses MIT-SHM
+    /// when available and transparently falls back to `GetImage` (latching the
+    /// extension off if the SHM request failed).
+    fn capture_region_frame(
+        &mut self,
         x: u32,
         y: u32,
         width: u32,
         height: u32,
     ) -> Result<CapturedFrame, HelperError> {
+        if self.shm {
+            let depth = self
+                .root()
+                .and_then(|root| {
+                    let (conn, _) = self.connection()?;
+                    conn.get_geometry(root)
+                        .map_err(|e| HelperError::new("x11_failed", format!("get_geometry: {e}")))?
+                        .reply()
+                        .map_err(|e| {
+                            HelperError::new("x11_failed", format!("get_geometry reply: {e}"))
+                        })
+                })
+                .map(|geometry| geometry.depth);
+            if let Ok(depth) = depth {
+                let root = self.root()?;
+                match self.capture_drawable_shm(root, x as i16, y as i16, width, height, depth) {
+                    Ok(image) => {
+                        return Ok(CapturedFrame {
+                            image,
+                            bounds: ScreenBounds {
+                                x: x as f64,
+                                y: y as f64,
+                                width: width as f64,
+                                height: height as f64,
+                            },
+                        });
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "future-computer-use-helper: X11 MIT-SHM capture failed ({}); falling back to GetImage",
+                            error.message
+                        );
+                        self.shm = false;
+                    }
+                }
+            }
+        }
         let (conn, screen_idx) = self.connection()?;
         let screen_idx = *screen_idx;
         let root = self.root()?;
@@ -523,6 +872,163 @@ impl X11Backend {
                 y: y as f64,
                 width: width as f64,
                 height: height as f64,
+            },
+        })
+    }
+
+    fn top_level_window(&self, mut win: xproto::Window) -> Option<xproto::Window> {
+        let (conn, _) = self.connection().ok()?;
+        let root = self.root().ok()?;
+        for _ in 0..32 {
+            let tree = conn.query_tree(win).ok()?.reply().ok()?;
+            if tree.parent == root || tree.parent == 0 || tree.parent == win {
+                return Some(win);
+            }
+            win = tree.parent;
+        }
+        None
+    }
+
+    /// Sample the target window interior (center plus quarter points) and
+    /// report whether another top-level window is stacked above it at any
+    /// sample. Used to decide when the root-visible capture needs XComposite.
+    fn window_is_occluded(
+        &self,
+        window: xproto::Window,
+        gx: i32,
+        gy: i32,
+        gw: u32,
+        gh: u32,
+    ) -> bool {
+        let Some(target_top) = self.top_level_window(window) else {
+            return false;
+        };
+        for (sx, sy) in window_sample_points(gx, gy, gw, gh) {
+            if let Ok(Some(found)) = self.find_window_at_point(sx as f64, sy as f64) {
+                if let Some(found_top) = self.top_level_window(found) {
+                    if found_top != target_top {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn capture_drawable_get_image(
+        &self,
+        drawable: xproto::Drawable,
+        x: i16,
+        y: i16,
+        width: u32,
+        height: u32,
+    ) -> Result<image::RgbaImage, HelperError> {
+        let (conn, screen_idx) = self.connection()?;
+        let screen_idx = *screen_idx;
+        let reply = conn
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                drawable,
+                x,
+                y,
+                width as u16,
+                height as u16,
+                !0u32,
+            )
+            .map_err(|e| HelperError::new("x11_failed", format!("GetImage: {e}")))?
+            .reply()
+            .map_err(|e| HelperError::new("capture_failed", format!("GetImage reply: {e}")))?;
+        decode_x11_image(
+            conn,
+            screen_idx,
+            reply.depth,
+            reply.visual,
+            &reply.data,
+            width,
+            height,
+        )
+    }
+
+    /// Capture an occluded window's own pixels through XComposite
+    /// (`NameWindowPixmap`), redirecting the window automatically only when it
+    /// is not already redirected. Returns an error so callers fall back to the
+    /// root-visible region capture.
+    fn capture_window_composite(
+        &mut self,
+        window: xproto::Window,
+        gx: i32,
+        gy: i32,
+        gw: u32,
+        gh: u32,
+    ) -> Result<CapturedFrame, HelperError> {
+        let (conn, _) = self.connection()?;
+        let geometry = conn
+            .get_geometry(window)
+            .map_err(|e| HelperError::new("x11_failed", format!("get_geometry: {e}")))?
+            .reply()
+            .map_err(|e| HelperError::new("x11_failed", format!("get_geometry reply: {e}")))?;
+        let depth = geometry.depth;
+        let pixmap = conn
+            .generate_id()
+            .map_err(|e| HelperError::new("x11_failed", format!("generate pixmap id: {e}")))?;
+        let name_pixmap =
+            || match composite::ConnectionExt::composite_name_window_pixmap(conn, window, pixmap) {
+                Ok(cookie) => cookie.check().is_ok(),
+                Err(_) => false,
+            };
+        let mut redirected = false;
+        let mut named = name_pixmap();
+        if !named {
+            redirected = match composite::ConnectionExt::composite_redirect_window(
+                conn,
+                window,
+                composite::Redirect::AUTOMATIC,
+            ) {
+                Ok(cookie) => cookie.check().is_ok(),
+                Err(_) => false,
+            };
+            if redirected {
+                named = name_pixmap();
+            }
+        }
+        if !named {
+            if redirected {
+                let _ = composite::ConnectionExt::composite_unredirect_window(
+                    conn,
+                    window,
+                    composite::Redirect::AUTOMATIC,
+                );
+            }
+            return Err(HelperError::new(
+                "capture_failed",
+                "XComposite NameWindowPixmap failed",
+            ));
+        }
+        let shm_image = if self.shm {
+            self.capture_drawable_shm(pixmap, 0, 0, gw, gh, depth).ok()
+        } else {
+            None
+        };
+        let image = match shm_image {
+            Some(image) => image,
+            None => self.capture_drawable_get_image(pixmap, 0, 0, gw, gh)?,
+        };
+        let _ = conn.free_pixmap(pixmap);
+        if redirected {
+            let _ = composite::ConnectionExt::composite_unredirect_window(
+                conn,
+                window,
+                composite::Redirect::AUTOMATIC,
+            );
+        }
+        let _ = conn.flush();
+        Ok(CapturedFrame {
+            image,
+            bounds: ScreenBounds {
+                x: gx as f64,
+                y: gy as f64,
+                width: gw as f64,
+                height: gh as f64,
             },
         })
     }
@@ -626,7 +1132,19 @@ impl X11Backend {
         &self,
         app: Option<&str>,
         point: Option<(f64, f64)>,
+        window_id: Option<&str>,
     ) -> Result<Option<xproto::Window>, HelperError> {
+        if let Some(raw_id) = window_id.map(str::trim).filter(|id| !id.is_empty()) {
+            let parsed = raw_id
+                .strip_prefix("0x")
+                .or_else(|| raw_id.strip_prefix("0X"))
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .or_else(|| raw_id.parse::<u32>().ok())
+                .ok_or_else(|| {
+                    HelperError::new("bad_request", format!("invalid X11 windowId: {raw_id}"))
+                })?;
+            return Ok(Some(parsed));
+        }
         if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(win) = self.find_window_for_app(selector)? {
                 return Ok(Some(win));
@@ -759,41 +1277,127 @@ impl X11Backend {
         self.send_x11_event(win, ev)
     }
 
-    fn type_keysym_directed(&self, win: xproto::Window, keysym: u32) -> Result<(), HelperError> {
-        if let Some((keycode, shift)) = self.find_keysym(keysym)? {
-            let state = if shift { 1 } else { 0 };
-            self.send_x11_key_event(win, true, keycode, state)?;
-            std::thread::sleep(Duration::from_millis(15));
-            return self.send_x11_key_event(win, false, keycode, state);
+    /// Send a whole text run's key events directly to `win` without the old
+    /// per-character 15ms sleep. Shifted keysyms set the shift state bit (same
+    /// as the previous single-keysym directed path); unmapped keysyms reuse a
+    /// spare keycode restored at the end.
+    fn type_keysyms_directed(
+        &self,
+        win: xproto::Window,
+        keysyms: &[u32],
+    ) -> Result<(), HelperError> {
+        if keysyms.is_empty() {
+            return Ok(());
         }
         let mapping = self.key_mapping()?;
-        let spare_index = mapping
+        let spare = mapping
             .rows
             .iter()
-            .position(|row| row.iter().all(|ks| *ks == 0))
-            .ok_or_else(|| {
-                HelperError::new(
-                    "x11_failed",
-                    "No spare X11 keycode is available to type an unmapped keysym",
-                )
-            })?;
-        let keycode = mapping.min_keycode.wrapping_add(spare_index as u8);
-        let original = mapping.rows[spare_index].clone();
-        let mut remapped = vec![0u32; mapping.per_keycode];
-        remapped[0] = keysym;
+            .position(|row| row.iter().all(|ks| *ks == 0));
         let (conn, _) = self.connection()?;
-        conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &remapped)
-            .map_err(|e| HelperError::new("x11_failed", format!("change_keyboard_mapping: {e}")))?;
-        conn.sync()
-            .map_err(|e| HelperError::new("x11_failed", format!("sync keymap: {e}")))?;
-        let result = (|| {
-            self.send_x11_key_event(win, true, keycode, 0)?;
-            std::thread::sleep(Duration::from_millis(15));
-            self.send_x11_key_event(win, false, keycode, 0)
+        let root = self.root()?;
+        let mut pending = 0usize;
+        let mut spare_state: Option<(u8, Vec<u32>)> = None;
+        let result = (|| -> Result<(), HelperError> {
+            for &keysym in keysyms {
+                if let Some((keycode, shift)) = mapping.find(keysym) {
+                    let state = if shift { 1 } else { 0 };
+                    queue_x11_key_event(conn, root, win, true, keycode, state)?;
+                    queue_x11_key_event(conn, root, win, false, keycode, state)?;
+                } else {
+                    let spare_index = spare.ok_or_else(|| {
+                        HelperError::new(
+                            "x11_failed",
+                            "No spare X11 keycode is available to type an unmapped keysym",
+                        )
+                    })?;
+                    let keycode = mapping.min_keycode.wrapping_add(spare_index as u8);
+                    let original = mapping.rows[spare_index].clone();
+                    if spare_state.is_none() {
+                        spare_state = Some((keycode, original));
+                    }
+                    let mut remapped = vec![0u32; mapping.per_keycode];
+                    remapped[0] = keysym;
+                    conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &remapped)
+                        .map_err(|e| {
+                            HelperError::new("x11_failed", format!("change_keyboard_mapping: {e}"))
+                        })?;
+                    conn.sync()
+                        .map_err(|e| HelperError::new("x11_failed", format!("sync keymap: {e}")))?;
+                    queue_x11_key_event(conn, root, win, true, keycode, 0)?;
+                    queue_x11_key_event(conn, root, win, false, keycode, 0)?;
+                    conn.flush()
+                        .map_err(|e| HelperError::new("x11_failed", format!("X11 flush: {e}")))?;
+                    std::thread::sleep(Duration::from_millis(5));
+                    pending = 0;
+                    continue;
+                }
+                pending += 1;
+                if pending >= 32 {
+                    conn.flush()
+                        .map_err(|e| HelperError::new("x11_failed", format!("X11 flush: {e}")))?;
+                    pending = 0;
+                }
+            }
+            if pending > 0 {
+                conn.flush()
+                    .map_err(|e| HelperError::new("x11_failed", format!("X11 flush: {e}")))?;
+            }
+            Ok(())
         })();
-        let _ = conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &original);
-        let _ = conn.sync();
+        if let Some((keycode, original)) = spare_state {
+            let _ = conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &original);
+            let _ = conn.sync();
+        }
         result
+    }
+
+    fn type_text_via_clipboard_xtest(&self, text: &str) -> bool {
+        set_and_verify_x11_clipboard(text) && self.paste_xtest().is_ok()
+    }
+
+    /// Paste the verified clipboard contents with XTEST Ctrl+V.
+    fn paste_xtest(&self) -> Result<(), HelperError> {
+        let mapping = self.key_mapping()?;
+        let ctrl = mapping.find(0xffe3).map(|(k, _)| k);
+        let v = mapping.find(b'v' as u32).map(|(k, _)| k);
+        let (ctrl, v) = match (ctrl, v) {
+            (Some(ctrl), Some(v)) => (ctrl, v),
+            _ => {
+                return Err(HelperError::new(
+                    "x11_failed",
+                    "X11 keymap has no Ctrl+V keycodes for clipboard paste",
+                ))
+            }
+        };
+        self.xtest_input(xproto::KEY_PRESS_EVENT, ctrl, 0, 0)?;
+        self.xtest_input(xproto::KEY_PRESS_EVENT, v, 0, 0)?;
+        std::thread::sleep(Duration::from_millis(20));
+        self.xtest_input(xproto::KEY_RELEASE_EVENT, v, 0, 0)?;
+        self.xtest_input(xproto::KEY_RELEASE_EVENT, ctrl, 0, 0)?;
+        Ok(())
+    }
+
+    /// Paste the verified clipboard contents with directed Ctrl+V events.
+    fn paste_directed(&self, win: xproto::Window) -> Result<(), HelperError> {
+        let mapping = self.key_mapping()?;
+        let ctrl = mapping.find(0xffe3).map(|(k, _)| k);
+        let v = mapping.find(b'v' as u32).map(|(k, _)| k);
+        let (ctrl, v) = match (ctrl, v) {
+            (Some(ctrl), Some(v)) => (ctrl, v),
+            _ => {
+                return Err(HelperError::new(
+                    "x11_failed",
+                    "X11 keymap has no Ctrl+V keycodes for clipboard paste",
+                ))
+            }
+        };
+        let ctrl_state = 1 << 2;
+        self.send_x11_key_event(win, true, ctrl, 0)?;
+        self.send_x11_key_event(win, true, v, ctrl_state)?;
+        self.send_x11_key_event(win, false, v, ctrl_state)?;
+        self.send_x11_key_event(win, false, ctrl, 0)?;
+        Ok(())
     }
 
     fn modifier_state(names: &[&str]) -> u16 {
@@ -811,7 +1415,245 @@ impl X11Backend {
     }
 }
 
+impl X11Backend {
+    fn capture_window_by_id(
+        &mut self,
+        window: xproto::Window,
+    ) -> Result<CapturedFrame, HelperError> {
+        let (gx, gy, gw, gh) = self.window_geometry_root(window)?;
+        let (screen_w, screen_h) = self.root_size()?;
+        if screen_w == 0 || screen_h == 0 {
+            return Err(HelperError::new(
+                "capture_failed",
+                "X11 root window has zero size",
+            ));
+        }
+        let gx_end = gx as i64 + gw as i64;
+        let gy_end = gy as i64 + gh as i64;
+        let in_bounds = gw > 0
+            && gh > 0
+            && gx_end > 0
+            && gy_end > 0
+            && gx < screen_w as i32
+            && gy < screen_h as i32;
+        let occluded = self.window_is_occluded(window, gx, gy, gw, gh);
+        if occluded && self.composite && gw > 0 && gh > 0 {
+            if let Ok(frame) = self.capture_window_composite(window, gx, gy, gw, gh) {
+                self.last_window_capture = Some(WindowCaptureReport {
+                    visible_only: false,
+                    occluded,
+                    composite_used: true,
+                    shm_used: self.shm,
+                });
+                return Ok(frame);
+            }
+        }
+        if occluded && !self.composite {
+            eprintln!(
+                "future-computer-use-helper: X11 XComposite extension unavailable; occluded window capture returns visible root pixels only"
+            );
+        }
+        if in_bounds {
+            let (x, y, w, h) = clip_capture_region(gx, gy, gw, gh, screen_w, screen_h);
+            if let Ok(frame) = self.capture_region_frame(x, y, w, h) {
+                self.last_window_capture = Some(WindowCaptureReport {
+                    visible_only: true,
+                    occluded,
+                    composite_used: false,
+                    shm_used: self.shm,
+                });
+                return Ok(frame);
+            }
+        }
+        // Zero/out-of-range geometry, or a failed region read: preserve the
+        // previous full-root capture plus crop behavior.
+        let frame = self.capture_window_fallback(gx, gy, gw, gh)?;
+        self.last_window_capture = Some(WindowCaptureReport {
+            visible_only: true,
+            occluded,
+            composite_used: false,
+            shm_used: self.shm,
+        });
+        Ok(frame)
+    }
+
+    fn click_directed_target(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(window) = self.resolve_target_window(app, Some((x, y)), window_id)? else {
+            return Ok(false);
+        };
+        let button_number = x11_button_number(button);
+        for i in 0..count.max(1) {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            self.send_button_event(window, true, button_number, x, y, 0)?;
+            std::thread::sleep(Duration::from_millis(25));
+            self.send_button_event(window, false, button_number, x, y, 0)?;
+        }
+        Ok(true)
+    }
+
+    fn drag_directed_target(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(window) = self.resolve_target_window(app, Some((x1, y1)), window_id)? else {
+            return Ok(false);
+        };
+        self.send_motion_event(window, x1, y1, 0)?;
+        self.send_button_event(window, true, 1, x1, y1, 0)?;
+        let steps = 15;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let x = x1 + (x2 - x1) * t;
+            let y = y1 + (y2 - y1) * t;
+            self.send_motion_event(window, x, y, 1 << 8)?;
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        self.send_button_event(window, false, 1, x2, y2, 0)?;
+        Ok(true)
+    }
+
+    fn scroll_directed_target(
+        &mut self,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(window) = self.resolve_target_window(app, point, window_id)? else {
+            return Ok(false);
+        };
+        let (sx, sy) = if let Some((x, y)) = point {
+            (x, y)
+        } else {
+            let (gx, gy, gw, gh) = self.window_geometry_root(window)?;
+            (gx as f64 + gw as f64 / 2.0, gy as f64 + gh as f64 / 2.0)
+        };
+        let notches = |delta: i32| -> u32 {
+            if delta == 0 {
+                0
+            } else {
+                ((delta.abs() as f64) / 100.0).round().clamp(1.0, 50.0) as u32
+            }
+        };
+        if dy != 0 {
+            let button = if dy > 0 { 4 } else { 5 };
+            for _ in 0..notches(dy) {
+                self.send_button_event(window, true, button, sx, sy, 0)?;
+                self.send_button_event(window, false, button, sx, sy, 0)?;
+            }
+        }
+        if dx != 0 {
+            let button = if dx > 0 { 7 } else { 6 };
+            for _ in 0..notches(dx) {
+                self.send_button_event(window, true, button, sx, sy, 0)?;
+                self.send_button_event(window, false, button, sx, sy, 0)?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn type_directed_target(
+        &mut self,
+        text: &str,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(window) = self.resolve_target_window(app, None, window_id)? else {
+            return Ok(false);
+        };
+        let keysyms = x11_text_keysyms(text);
+        if keysyms.is_empty() {
+            return Ok(true);
+        }
+        if should_try_x11_clipboard(text)
+            && set_and_verify_x11_clipboard(text)
+            && self.paste_directed(window).is_ok()
+        {
+            return Ok(true);
+        }
+        self.type_keysyms_directed(window, &keysyms)?;
+        Ok(true)
+    }
+
+    fn key_directed_target(
+        &mut self,
+        combo: &str,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(window) = self.resolve_target_window(app, None, window_id)? else {
+            return Ok(false);
+        };
+        let (modifier_names, key) = parse_combo(combo).ok_or_else(|| {
+            HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
+        })?;
+        let mapping = self.key_mapping()?;
+        let mut modifier_codes = Vec::new();
+        for modifier in &modifier_names {
+            let keysym = keysym_for_modifier(modifier).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unknown modifier in combo: {combo}"))
+            })?;
+            let (code, _) = mapping.find(keysym).ok_or_else(|| {
+                HelperError::new("x11_failed", format!("X11 keymap has no {modifier} key"))
+            })?;
+            modifier_codes.push(code);
+        }
+        let (key_code, key_shift) = mapping.find(key).ok_or_else(|| {
+            HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
+        })?;
+        let mut state = Self::modifier_state(&modifier_names);
+        if key_shift && !modifier_names.contains(&"shift") {
+            state |= 1;
+        }
+        for code in &modifier_codes {
+            self.send_x11_key_event(window, true, *code, 0)?;
+        }
+        if key_shift && !modifier_names.contains(&"shift") {
+            if let Some((shift_code, _)) = mapping.find(0xffe1) {
+                self.send_x11_key_event(window, true, shift_code, 0)?;
+            }
+        }
+        self.send_x11_key_event(window, true, key_code, state)?;
+        std::thread::sleep(Duration::from_millis(20));
+        self.send_x11_key_event(window, false, key_code, state)?;
+        if key_shift && !modifier_names.contains(&"shift") {
+            if let Some((shift_code, _)) = mapping.find(0xffe1) {
+                self.send_x11_key_event(window, false, shift_code, 0)?;
+            }
+        }
+        for code in modifier_codes.iter().rev() {
+            self.send_x11_key_event(window, false, *code, 0)?;
+        }
+        Ok(true)
+    }
+}
+
 impl Backend for X11Backend {
+    fn set_request_context(&mut self, session_id: Option<&str>, _request_id: Option<&str>) {
+        switch_linux_ax_session(
+            &mut self.ax_elements,
+            &mut self.ax_session,
+            &mut self.ax_sessions,
+            session_id.unwrap_or(""),
+        );
+    }
+
     fn platform(&self) -> &'static str {
         "linux"
     }
@@ -961,36 +1803,45 @@ impl Backend for X11Backend {
         // Commit any queued damage before reading pixels so the generation
         // stored with the cached screenshot matches the frame just captured.
         self.poll_frame();
-        let (conn, screen_idx) = self.connection()?;
-        let screen_idx = *screen_idx;
         let root = self.root()?;
-        let geometry = conn
-            .get_geometry(root)
-            .map_err(|e| HelperError::new("x11_failed", format!("get_geometry: {e}")))?
-            .reply()
-            .map_err(|e| HelperError::new("x11_failed", format!("get_geometry reply: {e}")))?;
-        let width = geometry.width;
-        let height = geometry.height;
+        let geometry = {
+            let (conn, _) = self.connection()?;
+            conn.get_geometry(root)
+                .map_err(|e| HelperError::new("x11_failed", format!("get_geometry: {e}")))?
+                .reply()
+                .map_err(|e| HelperError::new("x11_failed", format!("get_geometry reply: {e}")))?
+        };
+        let width = geometry.width as u32;
+        let height = geometry.height as u32;
         if width == 0 || height == 0 {
             return Err(HelperError::new(
                 "capture_failed",
                 "X11 root window has zero size",
             ));
         }
-        let reply = conn
-            .get_image(ImageFormat::Z_PIXMAP, root, 0, 0, width, height, !0u32)
-            .map_err(|e| HelperError::new("x11_failed", format!("GetImage: {e}")))?
-            .reply()
-            .map_err(|e| HelperError::new("capture_failed", format!("GetImage reply: {e}")))?;
-        let image = decode_x11_image(
-            conn,
-            screen_idx,
-            reply.depth,
-            reply.visual,
-            &reply.data,
-            width as u32,
-            height as u32,
-        )?;
+        if self.shm {
+            match self.capture_drawable_shm(root, 0, 0, width, height, geometry.depth) {
+                Ok(image) => {
+                    return Ok(CapturedFrame {
+                        image,
+                        bounds: ScreenBounds {
+                            x: 0.0,
+                            y: 0.0,
+                            width: width as f64,
+                            height: height as f64,
+                        },
+                    });
+                }
+                Err(error) => {
+                    eprintln!(
+                        "future-computer-use-helper: X11 MIT-SHM capture failed ({}); falling back to GetImage",
+                        error.message
+                    );
+                    self.shm = false;
+                }
+            }
+        }
+        let image = self.capture_drawable_get_image(root, 0, 0, width, height)?;
         Ok(CapturedFrame {
             image,
             bounds: ScreenBounds {
@@ -1055,21 +1906,14 @@ impl Backend for X11Backend {
     }
 
     fn type_text(&mut self, text: &str) -> Result<(), HelperError> {
-        for ch in text.chars() {
-            match ch {
-                '\n' | '\r' => self.type_keysym(0xff0d)?,
-                '\t' => self.type_keysym(0xff09)?,
-                _ => {
-                    let cp = ch as u32;
-                    if cp == 0 {
-                        continue;
-                    }
-                    let keysym = if cp <= 0xff { cp } else { 0x0100_0000 | cp };
-                    self.type_keysym(keysym)?;
-                }
-            }
+        let keysyms = x11_text_keysyms(text);
+        if keysyms.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        if should_try_x11_clipboard(text) && self.type_text_via_clipboard_xtest(text) {
+            return Ok(());
+        }
+        self.type_keysyms_xtest(&keysyms)
     }
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError> {
@@ -1083,31 +1927,7 @@ impl Backend for X11Backend {
                 format!("No X11 window matched application selector: {app}"),
             )
         })?;
-        let (gx, gy, gw, gh) = self.window_geometry_root(window)?;
-        let (screen_w, screen_h) = self.root_size()?;
-        if screen_w == 0 || screen_h == 0 {
-            return Err(HelperError::new(
-                "capture_failed",
-                "X11 root window has zero size",
-            ));
-        }
-        let gx_end = gx as i64 + gw as i64;
-        let gy_end = gy as i64 + gh as i64;
-        let in_bounds = gw > 0
-            && gh > 0
-            && gx_end > 0
-            && gy_end > 0
-            && gx < screen_w as i32
-            && gy < screen_h as i32;
-        if in_bounds {
-            let (x, y, w, h) = clip_capture_region(gx, gy, gw, gh, screen_w, screen_h);
-            if let Ok(frame) = self.capture_region_frame(x, y, w, h) {
-                return Ok(frame);
-            }
-        }
-        // Zero/out-of-range geometry, or a failed region read: preserve the
-        // previous full-root capture plus crop behavior.
-        self.capture_window_fallback(gx, gy, gw, gh)
+        self.capture_window_by_id(window)
     }
 
     fn click_directed(
@@ -1118,19 +1938,7 @@ impl Backend for X11Backend {
         count: u32,
         app: Option<&str>,
     ) -> Result<bool, HelperError> {
-        let Some(window) = self.resolve_target_window(app, Some((x, y)))? else {
-            return Ok(false);
-        };
-        let button_number = x11_button_number(button);
-        for i in 0..count.max(1) {
-            if i > 0 {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            self.send_button_event(window, true, button_number, x, y, 0)?;
-            std::thread::sleep(Duration::from_millis(25));
-            self.send_button_event(window, false, button_number, x, y, 0)?;
-        }
-        Ok(true)
+        self.click_directed_target(x, y, button, count, app, None)
     }
 
     fn drag_directed(
@@ -1141,21 +1949,7 @@ impl Backend for X11Backend {
         y2: f64,
         app: Option<&str>,
     ) -> Result<bool, HelperError> {
-        let Some(window) = self.resolve_target_window(app, Some((x1, y1)))? else {
-            return Ok(false);
-        };
-        self.send_motion_event(window, x1, y1, 0)?;
-        self.send_button_event(window, true, 1, x1, y1, 0)?;
-        let steps = 15;
-        for i in 1..=steps {
-            let t = i as f64 / steps as f64;
-            let x = x1 + (x2 - x1) * t;
-            let y = y1 + (y2 - y1) * t;
-            self.send_motion_event(window, x, y, 1 << 8)?;
-            std::thread::sleep(Duration::from_millis(12));
-        }
-        self.send_button_event(window, false, 1, x2, y2, 0)?;
-        Ok(true)
+        self.drag_directed_target(x1, y1, x2, y2, app, None)
     }
 
     fn scroll_directed(
@@ -1165,109 +1959,15 @@ impl Backend for X11Backend {
         dx: i32,
         app: Option<&str>,
     ) -> Result<bool, HelperError> {
-        let Some(window) = self.resolve_target_window(app, point)? else {
-            return Ok(false);
-        };
-        let (sx, sy) = if let Some((x, y)) = point {
-            (x, y)
-        } else {
-            let (gx, gy, gw, gh) = self.window_geometry_root(window)?;
-            (gx as f64 + gw as f64 / 2.0, gy as f64 + gh as f64 / 2.0)
-        };
-        let notches = |delta: i32| -> u32 {
-            if delta == 0 {
-                0
-            } else {
-                ((delta.abs() as f64) / 100.0).round().clamp(1.0, 50.0) as u32
-            }
-        };
-        if dy != 0 {
-            let button = if dy > 0 { 4 } else { 5 };
-            for _ in 0..notches(dy) {
-                self.send_button_event(window, true, button, sx, sy, 0)?;
-                self.send_button_event(window, false, button, sx, sy, 0)?;
-            }
-        }
-        if dx != 0 {
-            let button = if dx > 0 { 7 } else { 6 };
-            for _ in 0..notches(dx) {
-                self.send_button_event(window, true, button, sx, sy, 0)?;
-                self.send_button_event(window, false, button, sx, sy, 0)?;
-            }
-        }
-        Ok(true)
+        self.scroll_directed_target(point, dy, dx, app, None)
     }
 
     fn type_directed(&mut self, text: &str, app: Option<&str>) -> Result<bool, HelperError> {
-        let Some(window) = self.resolve_target_window(app, None)? else {
-            return Ok(false);
-        };
-        for ch in text.chars() {
-            let keysym = match ch {
-                '\n' | '\r' => 0xff0d,
-                '\t' => 0xff09,
-                _ => {
-                    let cp = ch as u32;
-                    if cp == 0 {
-                        continue;
-                    }
-                    if cp <= 0xff {
-                        cp
-                    } else {
-                        0x0100_0000 | cp
-                    }
-                }
-            };
-            self.type_keysym_directed(window, keysym)?;
-        }
-        Ok(true)
+        self.type_directed_target(text, app, None)
     }
 
     fn key_directed(&mut self, combo: &str, app: Option<&str>) -> Result<bool, HelperError> {
-        let Some(window) = self.resolve_target_window(app, None)? else {
-            return Ok(false);
-        };
-        let (modifier_names, key) = parse_combo(combo).ok_or_else(|| {
-            HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
-        })?;
-        let mapping = self.key_mapping()?;
-        let mut modifier_codes = Vec::new();
-        for modifier in &modifier_names {
-            let keysym = keysym_for_modifier(modifier).ok_or_else(|| {
-                HelperError::new("bad_request", format!("Unknown modifier in combo: {combo}"))
-            })?;
-            let (code, _) = mapping.find(keysym).ok_or_else(|| {
-                HelperError::new("x11_failed", format!("X11 keymap has no {modifier} key"))
-            })?;
-            modifier_codes.push(code);
-        }
-        let (key_code, key_shift) = mapping.find(key).ok_or_else(|| {
-            HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
-        })?;
-        let mut state = Self::modifier_state(&modifier_names);
-        if key_shift && !modifier_names.contains(&"shift") {
-            state |= 1;
-        }
-        for code in &modifier_codes {
-            self.send_x11_key_event(window, true, *code, 0)?;
-        }
-        if key_shift && !modifier_names.contains(&"shift") {
-            if let Some((shift_code, _)) = mapping.find(0xffe1) {
-                self.send_x11_key_event(window, true, shift_code, 0)?;
-            }
-        }
-        self.send_x11_key_event(window, true, key_code, state)?;
-        std::thread::sleep(Duration::from_millis(20));
-        self.send_x11_key_event(window, false, key_code, state)?;
-        if key_shift && !modifier_names.contains(&"shift") {
-            if let Some((shift_code, _)) = mapping.find(0xffe1) {
-                self.send_x11_key_event(window, false, shift_code, 0)?;
-            }
-        }
-        for code in modifier_codes.iter().rev() {
-            self.send_x11_key_event(window, false, *code, 0)?;
-        }
-        Ok(true)
+        self.key_directed_target(combo, app, None)
     }
 
     fn send_key_event(
@@ -1294,7 +1994,7 @@ impl Backend for X11Backend {
         if key_shift && !modifier_names.contains(&"shift") {
             state |= 1;
         }
-        if let Some(window) = self.resolve_target_window(app, None)? {
+        if let Some(window) = self.resolve_target_window(app, None, None)? {
             return self.send_x11_key_event(window, down, key_code, state);
         }
         let mut active_modifiers = Vec::new();
@@ -1415,7 +2115,7 @@ impl KeyboardRows {
     }
 }
 
-fn keysym_for_modifier(modifier: &str) -> Option<u32> {
+pub(crate) fn keysym_for_modifier(modifier: &str) -> Option<u32> {
     Some(match modifier {
         "cmd" | "command" | "super" | "win" => 0xffeb, // Super_L
         "shift" => 0xffe1,                             // Shift_L
@@ -1435,7 +2135,7 @@ fn modifier_mask_for_keysym(keysym: u32) -> u16 {
     }
 }
 
-fn parse_combo(combo: &str) -> Option<(Vec<&str>, u32)> {
+pub(crate) fn parse_combo(combo: &str) -> Option<(Vec<&str>, u32)> {
     if combo == "+" {
         return Some((vec!["shift"], 0x2b));
     }
@@ -1510,6 +2210,235 @@ fn key_name_to_keysym(key: &str) -> Option<u32> {
         "+" => 0x2b,
         _ => return None,
     })
+}
+
+/// Byte size of a ZPixmap buffer for `width` x `height` at `depth`, matching
+/// the X11 scanline padding (each row is padded up to a multiple of 4 bytes).
+fn shm_image_bytes(width: u32, height: u32, depth: u8) -> Option<usize> {
+    if width == 0 || height == 0 || depth == 0 {
+        return None;
+    }
+    let bpp: usize = if depth > 16 {
+        4
+    } else if depth > 8 {
+        2
+    } else {
+        1
+    };
+    let row = (width as usize).checked_mul(bpp)?.checked_add(3)? & !3;
+    row.checked_mul(height as usize)
+}
+
+/// Sample points used to decide whether another top-level window is stacked
+/// above a target window: center plus the four quarter points, clamped to the
+/// window interior and deduplicated for tiny windows.
+fn window_sample_points(gx: i32, gy: i32, gw: u32, gh: u32) -> Vec<(i32, i32)> {
+    if gw == 0 || gh == 0 {
+        return Vec::new();
+    }
+    // Sample points are signed screen coordinates. Clamp the interior
+    // before casting so a u32 window wider than i32::MAX cannot wrap a
+    // positive quarter offset into a negative coordinate.
+    let max_coord = i32::MAX as u64;
+    let last_x = (gw.saturating_sub(1) as u64).min(max_coord);
+    let last_y = (gh.saturating_sub(1) as u64).min(max_coord);
+    let w = gw as u64;
+    let h = gh as u64;
+    let offsets = [
+        (w / 2, h / 2),
+        (w / 4, h / 4),
+        ((w * 3) / 4, h / 4),
+        (w / 4, (h * 3) / 4),
+        ((w * 3) / 4, (h * 3) / 4),
+    ];
+    let mut points = Vec::with_capacity(offsets.len());
+    for (ox, oy) in offsets {
+        let ox = ox.min(last_x) as i32;
+        let oy = oy.min(last_y) as i32;
+        let point = (gx.saturating_add(ox), gy.saturating_add(oy));
+        if !points.contains(&point) {
+            points.push(point);
+        }
+    }
+    points
+}
+
+fn x11_text_keysyms(text: &str) -> Vec<u32> {
+    let mut out = Vec::with_capacity(text.chars().count());
+    for ch in text.chars() {
+        let keysym = match ch {
+            '\n' | '\r' => 0xff0d,
+            '\t' => 0xff09,
+            '\0' => continue,
+            _ => {
+                let cp = ch as u32;
+                if cp <= 0xff {
+                    cp
+                } else {
+                    0x0100_0000 | cp
+                }
+            }
+        };
+        out.push(keysym);
+    }
+    out
+}
+
+/// Smallest text length worth putting on the clipboard and pasting instead of
+/// synthesizing key events. Kept low enough for paragraphs/paths, high enough
+/// that short strings never touch the user's clipboard.
+const X11_CLIPBOARD_MIN_CHARS: usize = 32;
+
+fn should_try_x11_clipboard(text: &str) -> bool {
+    let enabled = match std::env::var("FUTURE_CUA_X11_CLIPBOARD") {
+        Ok(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
+        Err(_) => true,
+    };
+    should_try_clipboard(text, enabled)
+}
+
+fn should_try_clipboard(text: &str, enabled: bool) -> bool {
+    enabled && text.chars().count() >= X11_CLIPBOARD_MIN_CHARS
+}
+
+fn clipboard_content_matches(expected: &str, actual: &[u8]) -> bool {
+    actual == expected.as_bytes()
+}
+
+/// Feed `input` to a short-lived helper process (xclip/xsel for clipboard
+/// ownership) with a bounded wait; the process is killed if it does not exit.
+fn run_input_with_timeout(program: &str, args: &[&str], input: &[u8], timeout: Duration) -> bool {
+    let mut child = match Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let data = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&data);
+        });
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Read a helper process's stdout (clipboard verification) with a bounded wait.
+fn run_capture_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => break None,
+        }
+    };
+    let bytes = reader.join().ok()?;
+    status.filter(|status| status.success()).map(|_| bytes)
+}
+
+/// Set the X11 clipboard with xclip (falling back to xsel) and read it back;
+/// only an exact byte-for-byte match counts as verified so the caller can
+/// safely paste a long text run without losing characters.
+fn set_and_verify_x11_clipboard(text: &str) -> bool {
+    const CLIPBOARD_TIMEOUT: Duration = Duration::from_millis(800);
+    let input = text.as_bytes();
+    let set = run_input_with_timeout(
+        "xclip",
+        &["-selection", "clipboard", "-i"],
+        input,
+        CLIPBOARD_TIMEOUT,
+    ) || run_input_with_timeout(
+        "xsel",
+        &["--clipboard", "--input"],
+        input,
+        CLIPBOARD_TIMEOUT,
+    );
+    if !set {
+        return false;
+    }
+    let actual = run_capture_with_timeout(
+        "xclip",
+        &["-selection", "clipboard", "-o"],
+        CLIPBOARD_TIMEOUT,
+    )
+    .or_else(|| run_capture_with_timeout("xsel", &["--clipboard", "--output"], CLIPBOARD_TIMEOUT));
+    actual.is_some_and(|bytes| clipboard_content_matches(text, &bytes))
+}
+
+/// Queue a KeyPress/KeyRelease XSendEvent request without flushing, so a long
+/// directed text run can batch its flush.
+fn queue_x11_key_event(
+    conn: &RustConnection,
+    root: xproto::Window,
+    win: xproto::Window,
+    press: bool,
+    keycode: u8,
+    state: u16,
+) -> Result<(), HelperError> {
+    let ev = xproto::KeyPressEvent {
+        response_type: if press {
+            xproto::KEY_PRESS_EVENT
+        } else {
+            xproto::KEY_RELEASE_EVENT
+        },
+        detail: keycode,
+        sequence: 0,
+        time: 0,
+        root,
+        event: win,
+        child: 0,
+        root_x: 0,
+        root_y: 0,
+        event_x: 0,
+        event_y: 0,
+        state: xproto::KeyButMask::from(state),
+        same_screen: true,
+    };
+    xproto::send_event(conn, false, win, EventMask::NO_EVENT, ev)
+        .map_err(|e| HelperError::new("x11_failed", format!("XSendEvent: {e}")))?;
+    Ok(())
 }
 
 fn decode_x11_image(
@@ -1818,6 +2747,13 @@ impl Default for LinuxBackend {
 }
 
 impl Backend for LinuxBackend {
+    fn set_request_context(&mut self, session_id: Option<&str>, request_id: Option<&str>) {
+        match self {
+            Self::X11(backend) => backend.set_request_context(session_id, request_id),
+            Self::Wayland(backend) => backend.set_request_context(session_id, request_id),
+        }
+    }
+
     fn platform(&self) -> &'static str {
         "linux"
     }
@@ -1833,6 +2769,15 @@ impl Backend for LinuxBackend {
         match self {
             Self::X11(b) => b.frontmost(),
             Self::Wayland(b) => b.frontmost(),
+        }
+    }
+
+    fn list_windows(&mut self, app: Option<&str>) -> Result<Value, HelperError> {
+        match self {
+            Self::X11(b) => b.windows_list(app),
+            // Wayland has no portable window inventory without a compositor
+            // protocol; the shell fallback remains the capture/input path.
+            Self::Wayland(_) => Ok(json!([])),
         }
     }
 
@@ -1912,6 +2857,30 @@ impl Backend for LinuxBackend {
         }
     }
 
+    fn capture_window_target(
+        &mut self,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<CapturedFrame, HelperError> {
+        if let Some(raw_id) = window_id.map(str::trim).filter(|id| !id.is_empty()) {
+            if let Self::X11(backend) = self {
+                let parsed = raw_id
+                    .strip_prefix("0x")
+                    .or_else(|| raw_id.strip_prefix("0X"))
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .or_else(|| raw_id.parse::<u32>().ok())
+                    .ok_or_else(|| {
+                        HelperError::new("bad_request", format!("invalid X11 windowId: {raw_id}"))
+                    })?;
+                return backend.capture_window_by_id(parsed);
+            }
+        }
+        match app.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(app) => self.capture_window(app),
+            None => self.capture(),
+        }
+    }
+
     fn click_directed(
         &mut self,
         x: f64,
@@ -1923,6 +2892,74 @@ impl Backend for LinuxBackend {
         match self {
             Self::X11(b) => b.click_directed(x, y, button, count, app),
             Self::Wayland(b) => b.click_directed(x, y, button, count, app),
+        }
+    }
+
+    fn click_directed_window(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        match self {
+            Self::X11(b) => b.click_directed_target(x, y, button, count, app, window_id),
+            Self::Wayland(b) => b.click_directed(x, y, button, count, app),
+        }
+    }
+
+    fn drag_directed_window(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        match self {
+            Self::X11(b) => b.drag_directed_target(x1, y1, x2, y2, app, window_id),
+            Self::Wayland(b) => b.drag_directed(x1, y1, x2, y2, app),
+        }
+    }
+
+    fn scroll_directed_window(
+        &mut self,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        match self {
+            Self::X11(b) => b.scroll_directed_target(point, dy, dx, app, window_id),
+            Self::Wayland(b) => b.scroll_directed(point, dy, dx, app),
+        }
+    }
+
+    fn type_directed_window(
+        &mut self,
+        text: &str,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        match self {
+            Self::X11(b) => b.type_directed_target(text, app, window_id),
+            Self::Wayland(b) => b.type_directed(text, app),
+        }
+    }
+
+    fn key_directed_window(
+        &mut self,
+        combo: &str,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        match self {
+            Self::X11(b) => b.key_directed_target(combo, app, window_id),
+            Self::Wayland(b) => b.key_directed(combo, app),
         }
     }
 
@@ -2055,7 +3092,14 @@ impl Backend for LinuxBackend {
 
 pub struct WaylandBackend {
     screen: Option<(u32, u32)>,
-    ax_elements: HashMap<String, LinuxAxTarget>,
+    ax_elements: LinuxAxMap,
+    ax_session: String,
+    ax_sessions: HashMap<String, LinuxAxMap>,
+    /// Lazily negotiated RemoteDesktop portal session for pointer/keyboard
+    /// input. `None` while not negotiated; `portal_input_failed` latches a
+    /// handshake failure so every input action does not pay the timeout again.
+    portal_input: Option<crate::backend::linux_wayland_portal::RemoteDesktopSession>,
+    portal_input_failed: bool,
 }
 
 impl WaylandBackend {
@@ -2063,6 +3107,61 @@ impl WaylandBackend {
         Self {
             screen: None,
             ax_elements: HashMap::new(),
+            ax_session: String::new(),
+            ax_sessions: HashMap::new(),
+            portal_input: None,
+            portal_input_failed: false,
+        }
+    }
+
+    fn portal_input_enabled() -> bool {
+        !matches!(
+            std::env::var("FUTURE_CUA_WAYLAND_PORTAL_INPUT")
+                .ok()
+                .as_deref(),
+            Some("0") | Some("false") | Some("off")
+        )
+    }
+
+    /// Try the RemoteDesktop portal for one input action. On failure the
+    /// session is dropped and latched off so the existing tool path takes
+    /// over without retrying the permission handshake on every character.
+    fn with_portal_input(
+        &mut self,
+        action: impl FnOnce(
+            &crate::backend::linux_wayland_portal::RemoteDesktopSession,
+        ) -> Result<(), crate::backend::linux_wayland_portal::PortalError>,
+    ) -> bool {
+        if !Self::portal_input_enabled() || self.portal_input_failed {
+            return false;
+        }
+        if self.portal_input.is_none() {
+            match crate::backend::linux_wayland_portal::open_remote_desktop_session() {
+                Ok(session) => self.portal_input = Some(session),
+                Err(error) => {
+                    self.portal_input_failed = true;
+                    eprintln!(
+                        "future-computer-use-helper: Wayland portal RemoteDesktop input unavailable ({}); using ydotool/wtype fallback",
+                        error.summary()
+                    );
+                    return false;
+                }
+            }
+        }
+        let Some(session) = self.portal_input.as_ref() else {
+            return false;
+        };
+        match action(session) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!(
+                    "future-computer-use-helper: Wayland portal RemoteDesktop input failed ({}); dropping session and using ydotool/wtype fallback",
+                    error.summary()
+                );
+                self.portal_input = None;
+                self.portal_input_failed = true;
+                false
+            }
         }
     }
 
@@ -2122,6 +3221,50 @@ impl WaylandBackend {
         Self::ydotool(&["click".to_string(), code.to_string()])
     }
 
+    fn portal_button(button: MouseButton) -> u32 {
+        use crate::backend::linux_wayland_portal::{
+            PORTAL_BUTTON_LEFT, PORTAL_BUTTON_MIDDLE, PORTAL_BUTTON_RIGHT,
+        };
+        match button {
+            MouseButton::Left => PORTAL_BUTTON_LEFT,
+            MouseButton::Right => PORTAL_BUTTON_RIGHT,
+            MouseButton::Middle => PORTAL_BUTTON_MIDDLE,
+        }
+    }
+
+    fn pointer_move(&mut self, x: f64, y: f64) -> Result<(), HelperError> {
+        let x = x.round().max(0.0);
+        let y = y.round().max(0.0);
+        if self.with_portal_input(|session| session.notify_pointer_motion_absolute(0, x, y)) {
+            return Ok(());
+        }
+        Self::move_pointer(x, y)
+    }
+
+    fn pointer_click(&mut self, button: MouseButton, count: u32) -> Result<(), HelperError> {
+        let count = count.max(1);
+        let portal_code = Self::portal_button(button);
+        if self.with_portal_input(|session| {
+            for index in 0..count {
+                if index > 0 {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                session.notify_pointer_button(portal_code, true)?;
+                session.notify_pointer_button(portal_code, false)?;
+            }
+            Ok(())
+        }) {
+            return Ok(());
+        }
+        for index in 0..count {
+            if index > 0 {
+                std::thread::sleep(Duration::from_millis(70));
+            }
+            Self::click_button(button)?;
+        }
+        Ok(())
+    }
+
     /// Legacy Wayland screenshot tools kept as the portal fallback.
     fn capture_with_tools() -> Result<Vec<u8>, HelperError> {
         Self::run_tool("grim", &["-t", "png", "-"])
@@ -2161,6 +3304,15 @@ impl WaylandBackend {
 }
 
 impl Backend for WaylandBackend {
+    fn set_request_context(&mut self, session_id: Option<&str>, _request_id: Option<&str>) {
+        switch_linux_ax_session(
+            &mut self.ax_elements,
+            &mut self.ax_session,
+            &mut self.ax_sessions,
+            session_id.unwrap_or(""),
+        );
+    }
+
     fn platform(&self) -> &'static str {
         "linux"
     }
@@ -2222,20 +3374,30 @@ impl Backend for WaylandBackend {
         button: MouseButton,
         count: u32,
     ) -> Result<(), HelperError> {
-        Self::move_pointer(x, y)?;
-        for i in 0..count.max(1) {
-            if i > 0 {
-                std::thread::sleep(Duration::from_millis(70));
-            }
-            Self::click_button(button)?;
-        }
-        Ok(())
+        self.pointer_move(x, y)?;
+        self.pointer_click(button, count)
     }
 
     fn drag(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), HelperError> {
-        Self::move_pointer(x1, y1)?;
-        Self::ydotool(&["mousedown".to_string(), "0x40".to_string()])?;
         let steps = 15;
+        let portal_button = Self::portal_button(MouseButton::Left);
+        if self.with_portal_input(|session| {
+            session.notify_pointer_motion_absolute(0, x1, y1)?;
+            session.notify_pointer_button(portal_button, true)?;
+            for i in 1..=steps {
+                let t = i as f64 / steps as f64;
+                session.notify_pointer_motion_absolute(
+                    0,
+                    x1 + (x2 - x1) * t,
+                    y1 + (y2 - y1) * t,
+                )?;
+            }
+            session.notify_pointer_button(portal_button, false)
+        }) {
+            return Ok(());
+        }
+        self.pointer_move(x1, y1)?;
+        Self::ydotool(&["mousedown".to_string(), "0x40".to_string()])?;
         for i in 1..=steps {
             let t = i as f64 / steps as f64;
             let x = x1 + (x2 - x1) * t;
@@ -2249,7 +3411,7 @@ impl Backend for WaylandBackend {
 
     fn scroll(&mut self, point: Option<(f64, f64)>, dy: i32, dx: i32) -> Result<(), HelperError> {
         if let Some((x, y)) = point {
-            Self::move_pointer(x, y)?;
+            self.pointer_move(x, y)?;
             std::thread::sleep(Duration::from_millis(20));
         }
         let v = (dy as f64 / 100.0).round() as i32;
@@ -2262,6 +3424,9 @@ impl Backend for WaylandBackend {
 
     fn type_text(&mut self, text: &str) -> Result<(), HelperError> {
         if text.is_empty() {
+            return Ok(());
+        }
+        if self.with_portal_input(|session| session.type_text(text)) {
             return Ok(());
         }
         let child = Command::new("wtype")
@@ -2284,6 +3449,36 @@ impl Backend for WaylandBackend {
     }
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError> {
+        if let Some((modifiers, keysym)) = parse_combo(combo) {
+            let modifier_keysyms: Option<Vec<u32>> = modifiers
+                .iter()
+                .map(|name| {
+                    let lower = name.to_ascii_lowercase();
+                    let normalized = match lower.as_str() {
+                        "cmd" | "command" | "super" | "meta" | "win" => "super",
+                        "option" => "alt",
+                        "control" => "ctrl",
+                        other => other,
+                    };
+                    keysym_for_modifier(normalized)
+                })
+                .collect();
+            if let Some(modifier_keysyms) = modifier_keysyms {
+                if self.with_portal_input(|session| {
+                    for modifier in &modifier_keysyms {
+                        session.notify_keyboard_keysym(*modifier, true)?;
+                    }
+                    session.notify_keyboard_keysym(keysym, true)?;
+                    session.notify_keyboard_keysym(keysym, false)?;
+                    for modifier in modifier_keysyms.iter().rev() {
+                        session.notify_keyboard_keysym(*modifier, false)?;
+                    }
+                    Ok(())
+                }) {
+                    return Ok(());
+                }
+            }
+        }
         let mut parts: Vec<&str> = combo.split('+').filter(|p| !p.is_empty()).collect();
         if combo == "+" {
             parts = vec!["shift", "="];
@@ -2667,6 +3862,71 @@ mod tests {
             height: 4,
         }));
         assert_eq!(tracker.commit(), None);
+    }
+
+    #[test]
+    fn sizes_shm_images_with_x11_scanline_padding() {
+        assert_eq!(shm_image_bytes(1, 1, 24), Some(4));
+        assert_eq!(shm_image_bytes(2, 3, 24), Some(24));
+        assert_eq!(shm_image_bytes(3, 2, 16), Some(16));
+        assert_eq!(shm_image_bytes(3, 1, 8), Some(4));
+        assert_eq!(shm_image_bytes(0, 1, 24), None);
+        assert_eq!(shm_image_bytes(1, 0, 24), None);
+        assert_eq!(shm_image_bytes(1, 1, 0), None);
+        assert_eq!(shm_image_bytes(u32::MAX, u32::MAX, 32), None);
+    }
+
+    #[test]
+    fn samples_window_center_quarters_and_tiny_bounds() {
+        assert_eq!(
+            window_sample_points(10, 20, 100, 100),
+            vec![(60, 70), (35, 45), (85, 45), (35, 95), (85, 95)]
+        );
+        assert_eq!(window_sample_points(10, 20, 1, 1), vec![(10, 20)]);
+        // A 2x2 window has four distinct pixels; all four quarter samples
+        // survive deduplication (the center sample repeats the last corner).
+        assert_eq!(
+            window_sample_points(-4, -8, 2, 2),
+            vec![(-3, -7), (-4, -8), (-3, -8), (-4, -7)]
+        );
+        assert!(window_sample_points(0, 0, 0, 100).is_empty());
+        assert!(window_sample_points(0, 0, 100, 0).is_empty());
+        let wide = window_sample_points(0, 0, u32::MAX, 10);
+        assert!(wide
+            .iter()
+            .all(|&(x, y)| x >= 0 && y >= 0 && (0..10).contains(&y)));
+    }
+
+    #[test]
+    fn maps_x11_text_to_keysyms() {
+        assert_eq!(
+            x11_text_keysyms("a\n\t\u{4e2d}\0é"),
+            vec![0x61, 0xff0d, 0xff09, 0x0100_4e2d, 0xe9]
+        );
+        assert_eq!(x11_text_keysyms("\r"), vec![0xff0d]);
+        assert!(x11_text_keysyms("").is_empty());
+    }
+
+    #[test]
+    fn chooses_x11_clipboard_only_for_long_enabled_text() {
+        let short = "a".repeat(X11_CLIPBOARD_MIN_CHARS - 1);
+        let threshold = "a".repeat(X11_CLIPBOARD_MIN_CHARS);
+        assert!(!should_try_clipboard(&short, true));
+        assert!(should_try_clipboard(&threshold, true));
+        assert!(!should_try_clipboard(&threshold, false));
+        assert!(!should_try_clipboard("", true));
+        assert!(should_try_clipboard(
+            "中".repeat(X11_CLIPBOARD_MIN_CHARS).as_str(),
+            true
+        ));
+    }
+
+    #[test]
+    fn verifies_clipboard_content_byte_exactly() {
+        assert!(clipboard_content_matches("hello\nworld", b"hello\nworld"));
+        assert!(!clipboard_content_matches("hello", b"hello\n"));
+        assert!(!clipboard_content_matches("hello", b"hell"));
+        assert!(clipboard_content_matches("", b""));
     }
 
     #[test]

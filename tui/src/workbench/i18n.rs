@@ -553,6 +553,8 @@ pub enum Key {
     CmdFusion,
     CmdFusionLog,
     CmdFusionSettings,
+    CmdPersistent,
+    PersistentUsage,
     FusionDisabled,
     FusionMainRole,
     FusionParticipantRole,
@@ -1109,6 +1111,14 @@ fn pair(key: Key) -> (&'static str, &'static str) {
         FusionMainRole => ("主持人", "Moderator"),
         FusionParticipantRole => ("参与者 {}", "Participant {}"),
         CmdFusionLog => ("查看 Fusion 讨论进度", "Inspect Fusion discussion progress"),
+        CmdPersistent => (
+            "持续执行（status / on <目标> / off / pause / resume / stop / verify <命令>）",
+            "Persistent Mode (status / on <objective> / off / pause / resume / stop / verify <command>)",
+        ),
+        PersistentUsage => (
+            "用法：/persistent [status|on <目标>|off|pause|resume|stop|verify <命令>]",
+            "Usage: /persistent [status|on <objective>|off|pause|resume|stop|verify <command>]",
+        ),
         FusionLogTitle => ("Fusion 讨论记录（只读）", "Fusion discussion record (read-only)"),
         FusionChecking => ("检查主持人", "Checking moderator"),
         FusionPreparing => ("准备讨论", "Preparing discussion"),
@@ -1581,7 +1591,7 @@ mod tests {
     /// Every key, in the order [`pair`] lists them. Kept beside the match so a
     /// new key is an obvious addition in two places rather than a silent gap in
     /// the tests above.
-    const ALL_KEYS: [Key; 384] = {
+    const ALL_KEYS: [Key; 386] = {
         use Key::*;
         [
             TabTodo,
@@ -1832,6 +1842,8 @@ mod tests {
             CmdFusion,
             CmdFusionLog,
             CmdFusionSettings,
+            CmdPersistent,
+            PersistentUsage,
             FusionDisabled,
             FusionMainRole,
             FusionParticipantRole,

@@ -49,6 +49,13 @@ pub async fn apps_rollback(
 }
 
 #[tauri::command]
+pub async fn apps_preview_document(id: String, commit: String) -> Result<String, AppError> {
+    blocking(move || future_host::apps::preview_document(&id, &commit))
+        .await?
+        .map_err(AppError::from)
+}
+
+#[tauri::command]
 pub async fn apps_set_pinned(id: String, pinned: bool) -> Result<(), AppError> {
     blocking(move || future_host::apps::set_pinned(&id, pinned))
         .await?
@@ -75,6 +82,25 @@ pub async fn apps_status(
         .map_err(AppError::from)
 }
 
+/// Release every loaded app backend from the shared service. The apps stay
+/// installed and reopen on demand; this only drops modules, caches and
+/// sessions now instead of waiting for the idle sweep.
+#[tauri::command]
+pub async fn apps_release_loaded() -> Result<Vec<String>, AppError> {
+    blocking(|| {
+        let snapshot = future_host::apps::status::status(&[])?;
+        let mut released = Vec::new();
+        for id in snapshot.idle.loaded_apps {
+            if future_host::apps::server::unload(&id).is_ok() {
+                released.push(id);
+            }
+        }
+        Ok::<_, String>(released)
+    })
+    .await?
+    .map_err(AppError::from)
+}
+
 /// Read-only widget summaries for a batch of local apps, served from the
 /// host's TTL cache and the apps' normal backend sessions. No iframe or page
 /// session is created.
@@ -83,6 +109,18 @@ pub async fn apps_widget_summaries(
     ids: Vec<String>,
 ) -> Result<Vec<future_host::apps::widget::AppWidgetEntry>, AppError> {
     blocking(move || future_host::apps::widget::summaries(&ids)).await
+}
+
+/// Invoke one action declared in an app's manifest and return its HTTP result.
+#[tauri::command]
+pub async fn apps_call_action(
+    id: String,
+    action_id: String,
+    body: Option<String>,
+) -> Result<future_host::apps::actions::ActionCallResult, AppError> {
+    blocking(move || future_host::apps::actions::call_result(&id, &action_id, body.as_deref()))
+        .await?
+        .map_err(AppError::from)
 }
 
 /// Edit a app's display name and description in its `app.json`.

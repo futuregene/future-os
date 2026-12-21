@@ -38,6 +38,9 @@ BENCHMARK_NAME = "computer-use-helper-native"
 
 BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parents[1]
+if str(BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(BENCH_DIR))
+import matrix as cua_matrix  # noqa: E402
 EXAMPLE_REL = Path("computer-use-helper/native/examples/cua_bench.rs")
 EXAMPLE_PATH = REPO_ROOT / EXAMPLE_REL
 DEFAULT_BASELINE = BENCH_DIR / "baselines" / "857f70266-baseline.json"
@@ -1101,6 +1104,27 @@ def cmd_run(args):
         binary=args.binary,
         verbose=args.verbose,
     )
+    if getattr(args, "with_matrix", False):
+        matrix_report = cua_matrix.run_matrix(args.iterations, args.warmup)
+        cua_matrix.write_report(matrix_report, args.out)
+        report["matrix"] = {
+            "ok": matrix_report["ok"],
+            "scenarios": [
+                {
+                    "name": scenario["name"],
+                    "category": scenario["category"],
+                    "ok": scenario["ok"],
+                    "summary": summarize_samples_ns(scenario["samples"]),
+                    "phases": scenario["phases"],
+                    "resources": scenario["resources"],
+                    "detail": scenario["detail"],
+                }
+                for scenario in matrix_report["scenarios"]
+            ],
+            "matrix_json": str(Path(args.out) / "matrix.json"),
+            "matrix_markdown": str(Path(args.out) / "matrix.md"),
+        }
+        report["ok"] = bool(report["ok"] and matrix_report["ok"])
     json_path, markdown_path = emit_report(
         report, args.out, json_path=args.json, markdown_path=args.markdown
     )
@@ -1644,6 +1668,20 @@ def run_self_test():
         str(paired["process"]),
     )
 
+    # Protocol matrix complement: deterministic scenarios, phases and resource fields.
+    matrix_ok, matrix_checks = cua_matrix.self_test(verbose=False)
+    check(
+        "protocol_matrix_self_test",
+        matrix_ok,
+        "; ".join(name for name, ok, _ in matrix_checks if not ok),
+    )
+    check(
+        "protocol_matrix_coverage",
+        len(cua_matrix.SCENARIOS) >= 10
+        and set(cua_matrix.PHASES) >= {"queue", "resolve", "dispatch", "wait", "AX", "capture", "scale", "encode", "save", "IPC", "model", "verify"},
+        str(len(cua_matrix.SCENARIOS)),
+    )
+
     # Repository layout and frozen baseline contract.
     check("rust_example_exists", EXAMPLE_PATH.exists() and EXAMPLE_PATH.stat().st_size > 1000)
     check(
@@ -1734,7 +1772,43 @@ def build_parser():
         "--binary", default=None, help="run an existing cua_bench binary directly (no build)"
     )
     run_parser.add_argument("--verbose", action="store_true", help="print build logs to stderr")
+    run_parser.add_argument(
+        "--with-matrix",
+        action="store_true",
+        help="also run the deterministic protocol matrix and write matrix.json/matrix.md beside the report",
+    )
     run_parser.set_defaults(func=cmd_run)
+
+    matrix_parser = sub.add_parser(
+        "matrix",
+        help="run the deterministic protocol-layer scenario matrix (no build, no desktop)",
+    )
+    matrix_parser.add_argument("--iterations", type=int, default=12)
+    matrix_parser.add_argument("--warmup", type=int, default=3)
+    matrix_parser.add_argument(
+        "--out",
+        default=str(BENCH_DIR / "results" / "matrix"),
+        help="output directory for matrix.json and matrix.md",
+    )
+
+    def _cmd_matrix(matrix_args):
+        matrix_report = cua_matrix.run_matrix(matrix_args.iterations, matrix_args.warmup)
+        json_path, md_path = cua_matrix.write_report(matrix_report, matrix_args.out)
+        print(
+            f"matrix: ok={matrix_report['ok']} scenarios={len(matrix_report['scenarios'])}"
+        )
+        for scenario in matrix_report["scenarios"]:
+            summary = summarize_samples_ns(scenario["samples"])
+            print(
+                f"  {scenario['name']}: p50={_fmt_ms(summary['p50_ms'])} ms "
+                f"p95={_fmt_ms(summary['p95_ms'])} ms bytes={int(scenario['resources']['bytes'])} "
+                f"pixels={int(scenario['resources']['pixels'])} ok={scenario['ok']}"
+            )
+        print(f"json: {json_path}")
+        print(f"markdown: {md_path}")
+        return 0 if matrix_report["ok"] else 1
+
+    matrix_parser.set_defaults(func=_cmd_matrix)
 
     compare_parser = sub.add_parser(
         "compare",

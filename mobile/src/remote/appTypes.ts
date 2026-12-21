@@ -2,6 +2,22 @@
  * Remote apps (`apps_v1`): the paired desktop's app catalogue and the
  * self-contained page bundle its app runtime hands back.
  */
+export interface RemoteAppActionSummary {
+  id: string;
+  title?: string | null;
+  description?: string | null;
+  method: string;
+  path: string;
+}
+
+export interface RemoteAppActionResult {
+  app: string;
+  action: RemoteAppActionSummary;
+  status: number;
+  ok: boolean;
+  body: string;
+}
+
 export interface RemoteAppSummary {
   id: string;
   title: string;
@@ -15,6 +31,8 @@ export interface RemoteAppSummary {
   error?: string | null;
   lastOpened?: number | null;
   draft?: boolean;
+  /** Manifest-declared actions that can run without opening the app. */
+  actions?: RemoteAppActionSummary[];
   /** Present for a declarative lite app: rendered natively, never in a WebView. */
   lite?: LiteApp | null;
 }
@@ -109,6 +127,8 @@ export interface AppWidgetSummary {
   appId: string;
   metrics: AppWidgetMetric[];
   text?: string | null;
+  /** Recent numeric points for a compact trend sparkline, when declared. */
+  series?: number[];
   /** Epoch ms reported by the backend, when the widget declares it. */
   updatedAt?: number | null;
   /** Epoch ms when the host fetched (or cached) the summary. */

@@ -41,7 +41,18 @@ use zbus::MatchRule;
 pub const PORTAL_BUS_NAME: &str = "org.freedesktop.portal.Desktop";
 pub const PORTAL_OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 pub const SCREENCAST_INTERFACE: &str = "org.freedesktop.portal.ScreenCast";
+pub const REMOTEDESKTOP_INTERFACE: &str = "org.freedesktop.portal.RemoteDesktop";
 pub const REQUEST_INTERFACE: &str = "org.freedesktop.portal.Request";
+
+/// Device types accepted by `RemoteDesktop.SelectDevices` (`types` bitmask).
+pub const REMOTE_DEVICE_KEYBOARD: u32 = 1;
+pub const REMOTE_DEVICE_POINTER: u32 = 2;
+pub const REMOTE_DEVICE_TOUCHSCREEN: u32 = 4;
+
+/// Linux evdev button codes for `RemoteDesktop.NotifyPointerButton`.
+pub const PORTAL_BUTTON_LEFT: u32 = 0x110;
+pub const PORTAL_BUTTON_RIGHT: u32 = 0x111;
+pub const PORTAL_BUTTON_MIDDLE: u32 = 0x112;
 
 pub const GST_LAUNCH_PROGRAM: &str = "gst-launch-1.0";
 pub const RESTORE_TOKEN_FILE_ENV: &str = "FUTURE_CUA_PORTAL_RESTORE_TOKEN_FILE";
@@ -179,6 +190,10 @@ impl HandshakeOptions {
     pub fn start_handle_token(&self) -> String {
         format!("{}_start", self.handle_token)
     }
+
+    pub fn devices_handle_token(&self) -> String {
+        format!("{}_devices", self.handle_token)
+    }
 }
 
 static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -297,6 +312,25 @@ pub fn start_options(options: &HandshakeOptions) -> HashMap<String, ZValue<'stat
 /// Options for `ScreenCast.OpenPipeWireRemote`. The spec defines no options
 /// for this call, so an empty `a{sv}` is sent.
 pub fn open_pipewire_options() -> HashMap<String, ZValue<'static>> {
+    HashMap::new()
+}
+
+/// Options for `RemoteDesktop.SelectDevices`.
+pub fn remote_desktop_select_devices_options(
+    options: &HandshakeOptions,
+    device_types: u32,
+) -> HashMap<String, ZValue<'static>> {
+    let mut map = HashMap::new();
+    map.insert(
+        "handle_token".to_string(),
+        ZValue::from(options.devices_handle_token()),
+    );
+    map.insert("types".to_string(), ZValue::from(device_types));
+    map
+}
+
+/// Options for a direct `RemoteDesktop.Notify*` call (no options).
+pub fn remote_desktop_input_options() -> HashMap<String, ZValue<'static>> {
     HashMap::new()
 }
 
@@ -660,9 +694,11 @@ fn open_portal_session(timeouts: PortalTimeouts) -> Result<PortalSession, Portal
     let (create_response, _) = portal_request(
         &connection,
         &mut signals,
+        SCREENCAST_INTERFACE,
         "CreateSession",
         &options.create_handle_token(),
         &(create_opts,),
+        timeouts.method,
     )?;
     let session_handle = create_response
         .session_handle
@@ -681,9 +717,11 @@ fn open_portal_session(timeouts: PortalTimeouts) -> Result<PortalSession, Portal
     portal_request(
         &connection,
         &mut signals,
+        SCREENCAST_INTERFACE,
         "SelectSources",
         &options.select_handle_token(),
         &(session_object.clone(), select_opts),
+        timeouts.method,
     )?;
 
     // Start → results carry streams (and optionally a restore_token).
@@ -692,9 +730,11 @@ fn open_portal_session(timeouts: PortalTimeouts) -> Result<PortalSession, Portal
     let (start_response, _) = portal_request(
         &connection,
         &mut signals,
+        SCREENCAST_INTERFACE,
         "Start",
         &options.start_handle_token(),
         &start_body,
+        timeouts.method,
     )?;
     let start_response = require_start_streams(start_response)?;
     let stream_count = start_response.streams.len();
@@ -732,6 +772,212 @@ fn open_portal_session(timeouts: PortalTimeouts) -> Result<PortalSession, Portal
     })
 }
 
+/// Map one typed character to its XKB/portal keysym; NUL is skipped.
+pub fn wayland_text_keysym(ch: char) -> Option<u32> {
+    let cp = ch as u32;
+    match ch {
+        '\n' | '\r' => Some(0xff0d),
+        '\t' => Some(0xff09),
+        _ if cp == 0 => None,
+        _ if cp <= 0xff => Some(cp),
+        _ => Some(0x0100_0000 | cp),
+    }
+}
+
+/// An open RemoteDesktop portal session used for pointer/keyboard injection.
+/// The session lives for as long as this value is kept alive; creating it may
+/// prompt the user once, so callers cache it and drop it on any input error.
+pub struct RemoteDesktopSession {
+    connection: Connection,
+    session_handle: String,
+    pub device_types: u32,
+}
+
+impl RemoteDesktopSession {
+    pub fn session_handle(&self) -> &str {
+        &self.session_handle
+    }
+
+    fn session_object(&self) -> Result<ObjectPath<'_>, PortalError> {
+        ObjectPath::try_from(self.session_handle.as_str()).map_err(|error| {
+            PortalError::protocol(format!(
+                "portal returned an invalid RemoteDesktop session_handle `{}`: {error}",
+                self.session_handle
+            ))
+        })
+    }
+
+    fn notify<B>(&self, method: &'static str, body: &B) -> Result<(), PortalError>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        self.connection
+            .call_method(
+                Some(PORTAL_BUS_NAME),
+                PORTAL_OBJECT_PATH,
+                Some(REMOTEDESKTOP_INTERFACE),
+                method,
+                body,
+            )
+            .map_err(|error| map_portal_call_error(method, error, DEFAULT_METHOD_TIMEOUT))
+            .map(|_| ())
+    }
+
+    pub fn notify_pointer_motion(&self, dx: f64, dy: f64) -> Result<(), PortalError> {
+        let session = self.session_object()?;
+        let options = remote_desktop_input_options();
+        self.notify("NotifyPointerMotion", &(session, options, dx, dy))
+    }
+
+    pub fn notify_pointer_motion_absolute(
+        &self,
+        stream: u32,
+        x: f64,
+        y: f64,
+    ) -> Result<(), PortalError> {
+        let session = self.session_object()?;
+        let options = remote_desktop_input_options();
+        self.notify(
+            "NotifyPointerMotionAbsolute",
+            &(session, options, stream, x, y),
+        )
+    }
+
+    pub fn notify_pointer_button(&self, button: u32, pressed: bool) -> Result<(), PortalError> {
+        let session = self.session_object()?;
+        let options = remote_desktop_input_options();
+        let state = u32::from(pressed);
+        self.notify("NotifyPointerButton", &(session, options, button, state))
+    }
+
+    pub fn notify_keyboard_keycode(&self, keycode: u32, pressed: bool) -> Result<(), PortalError> {
+        let session = self.session_object()?;
+        let options = remote_desktop_input_options();
+        let state = u32::from(pressed);
+        self.notify("NotifyKeyboardKeycode", &(session, options, keycode, state))
+    }
+
+    pub fn notify_keyboard_keysym(&self, keysym: u32, pressed: bool) -> Result<(), PortalError> {
+        let session = self.session_object()?;
+        let options = remote_desktop_input_options();
+        let state = u32::from(pressed);
+        self.notify("NotifyKeyboardKeysym", &(session, options, keysym, state))
+    }
+
+    pub fn tap_keysym(&self, keysym: u32) -> Result<(), PortalError> {
+        self.notify_keyboard_keysym(keysym, true)?;
+        self.notify_keyboard_keysym(keysym, false)
+    }
+
+    pub fn type_text(&self, text: &str) -> Result<(), PortalError> {
+        for ch in text.chars() {
+            if let Some(keysym) = wayland_text_keysym(ch) {
+                self.tap_keysym(keysym)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Open a RemoteDesktop portal session requesting keyboard and pointer
+/// devices. Bounded by `timeouts.handshake`; fails fast with a `PortalError`
+/// that callers turn into the existing ydotool/wtype fallback.
+pub fn open_remote_desktop_session() -> Result<RemoteDesktopSession, PortalError> {
+    open_remote_desktop_session_with(PortalTimeouts::default())
+}
+
+pub fn open_remote_desktop_session_with(
+    timeouts: PortalTimeouts,
+) -> Result<RemoteDesktopSession, PortalError> {
+    run_bounded(timeouts.handshake, "RemoteDesktop handshake", move || {
+        open_remote_desktop_session_inner(timeouts)
+    })
+}
+
+fn open_remote_desktop_session_inner(
+    timeouts: PortalTimeouts,
+) -> Result<RemoteDesktopSession, PortalError> {
+    let connection = ConnectionBuilder::session()
+        .map_err(|error| {
+            PortalError::unavailable(format!("session D-Bus is unavailable: {error}"))
+        })?
+        .method_timeout(timeouts.method)
+        .build()
+        .map_err(|error| {
+            PortalError::unavailable(format!("cannot connect to session D-Bus: {error}"))
+        })?;
+    let unique_name = connection
+        .unique_name()
+        .map(|name| name.as_str().to_string())
+        .unwrap_or_default();
+    let rule = MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .sender(PORTAL_BUS_NAME)
+        .and_then(|builder| builder.interface(REQUEST_INTERFACE))
+        .and_then(|builder| builder.member("Response"))
+        .map_err(|error| {
+            PortalError::protocol(format!("build portal Response match rule: {error}"))
+        })?
+        .build();
+    let mut signals =
+        MessageIterator::for_match_rule(rule, &connection, Some(32)).map_err(|error| {
+            PortalError::unavailable(format!(
+                "cannot subscribe to portal Response signals: {error}"
+            ))
+        })?;
+    let device_types = REMOTE_DEVICE_KEYBOARD | REMOTE_DEVICE_POINTER;
+    let options = HandshakeOptions::new(None);
+    let create_opts = create_session_options(&options);
+    let (create_response, _) = portal_request(
+        &connection,
+        &mut signals,
+        REMOTEDESKTOP_INTERFACE,
+        "CreateSession",
+        &options.create_handle_token(),
+        &(create_opts,),
+        timeouts.method,
+    )?;
+    let session_handle = create_response
+        .session_handle
+        .or_else(|| predicted_session_path(&unique_name, &options.session_handle_token))
+        .ok_or_else(|| {
+            PortalError::protocol(
+                "RemoteDesktop CreateSession response did not include a session_handle",
+            )
+        })?;
+    let session_object = ObjectPath::try_from(session_handle.as_str()).map_err(|error| {
+        PortalError::protocol(format!(
+            "portal returned an invalid session_handle `{session_handle}`: {error}"
+        ))
+    })?;
+    let devices_opts = remote_desktop_select_devices_options(&options, device_types);
+    portal_request(
+        &connection,
+        &mut signals,
+        REMOTEDESKTOP_INTERFACE,
+        "SelectDevices",
+        &options.devices_handle_token(),
+        &(session_object.clone(), devices_opts),
+        timeouts.method,
+    )?;
+    let start_opts = start_options(&options);
+    let start_body = (session_object, "", start_opts);
+    portal_request(
+        &connection,
+        &mut signals,
+        REMOTEDESKTOP_INTERFACE,
+        "Start",
+        &options.start_handle_token(),
+        &start_body,
+        timeouts.method,
+    )?;
+    Ok(RemoteDesktopSession {
+        connection,
+        session_handle,
+        device_types,
+    })
+}
+
 fn require_start_streams(response: PortalResponse) -> Result<PortalResponse, PortalError> {
     if response.streams.is_empty() {
         Err(PortalError::protocol(
@@ -745,9 +991,11 @@ fn require_start_streams(response: PortalResponse) -> Result<PortalResponse, Por
 fn portal_request<B>(
     connection: &Connection,
     signals: &mut MessageIterator,
+    interface: &'static str,
     method: &'static str,
     handle_token: &str,
     body: &B,
+    timeout: Duration,
 ) -> Result<(PortalResponse, String), PortalError>
 where
     B: serde::Serialize + zbus::zvariant::DynamicType,
@@ -756,11 +1004,11 @@ where
         .call_method(
             Some(PORTAL_BUS_NAME),
             PORTAL_OBJECT_PATH,
-            Some(SCREENCAST_INTERFACE),
+            Some(interface),
             method,
             body,
         )
-        .map_err(|error| map_portal_call_error(method, error, DEFAULT_METHOD_TIMEOUT))?;
+        .map_err(|error| map_portal_call_error(method, error, timeout))?;
     let request_path: OwnedObjectPath = reply.body().deserialize().map_err(|error| {
         PortalError::protocol(format!(
             "{method} reply did not contain a request object path: {error}"
@@ -1269,6 +1517,59 @@ mod tests {
         );
         assert_eq!(restore_token_path_for(None, Some("")), None);
         assert_eq!(restore_token_path_for(None, None), None);
+    }
+
+    #[test]
+    fn remote_desktop_options_and_keysym_mapping_are_stable() {
+        let options = sample_options(None);
+        let devices = remote_desktop_select_devices_options(
+            &options,
+            REMOTE_DEVICE_KEYBOARD | REMOTE_DEVICE_POINTER,
+        );
+        assert_eq!(
+            string_opt(&devices, "handle_token").as_deref(),
+            Some("future_handle_devices")
+        );
+        assert_eq!(
+            u32_opt(&devices, "types"),
+            Some(REMOTE_DEVICE_KEYBOARD | REMOTE_DEVICE_POINTER)
+        );
+        assert!(remote_desktop_input_options().is_empty());
+        assert_eq!(wayland_text_keysym('a'), Some(0x61));
+        assert_eq!(wayland_text_keysym('\n'), Some(0xff0d));
+        assert_eq!(wayland_text_keysym('\t'), Some(0xff09));
+        assert_eq!(wayland_text_keysym('\0'), None);
+        assert_eq!(wayland_text_keysym('中'), Some(0x0100_4e2d));
+        assert_eq!(PORTAL_BUTTON_LEFT, 0x110);
+        assert_eq!(PORTAL_BUTTON_RIGHT, 0x111);
+        assert_eq!(PORTAL_BUTTON_MIDDLE, 0x112);
+    }
+
+    #[test]
+    fn remote_desktop_response_without_streams_is_accepted() {
+        let response = parse_response(0, HashMap::new()).unwrap();
+        assert_eq!(response.code, 0);
+        assert!(response.session_handle.is_none());
+        let cancelled = parse_response(1, HashMap::new()).unwrap_err();
+        assert_eq!(cancelled.code, "portal_denied");
+    }
+
+    #[test]
+    fn remote_desktop_fallback_uses_tools_after_portal_timeout() {
+        let result = portal_with_fallback::<&str>(
+            || Err(PortalError::timeout("RemoteDesktop handshake timed out")),
+            || Ok("ydotool"),
+        );
+        match result.unwrap() {
+            CaptureSource::Fallback {
+                value,
+                portal_error,
+            } => {
+                assert_eq!(value, "ydotool");
+                assert_eq!(portal_error.code, "portal_timeout");
+            }
+            other => panic!("expected fallback, got {other:?}"),
+        }
     }
 
     #[cfg(unix)]

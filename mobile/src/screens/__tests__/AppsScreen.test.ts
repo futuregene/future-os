@@ -1,9 +1,11 @@
 import { createElement } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { BackHandler, StyleSheet, Text } from "react-native";
 import { AppsScreen } from "../AppsScreen";
 import { ActionMenu } from "../../components/ActionMenu";
 import type { AppWidgetEntry, RemoteAppSummary, LiteApp } from "../../remote/appTypes";
+import { saveAppsCatalogCache } from "../../remote/appsCatalogCache";
 import { clearAppWidgetCache } from "../../remote/useAppWidgets";
 
 const app = (id: string, title: string, overrides: Partial<RemoteAppSummary> = {}): RemoteAppSummary => ({
@@ -27,6 +29,7 @@ function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "ap
     desktopOnline: true,
     readable: true,
     listApps: jest.fn(async () => ({ apps, serverRunning: true })),
+    callAppAction: jest.fn(async () => ({ status: 200, headers: {}, body: "{}" })),
     listAppWidgetSummaries: jest.fn(async (_ids: string[]): Promise<AppWidgetEntry[]> => []),
     openApp: jest.fn(async (appId: string) => ({
       appId,
@@ -98,6 +101,7 @@ jest.mock("lucide-react-native", () => ({
   Pencil: "Pencil",
   Pin: "Pin",
   PinOff: "PinOff",
+  Play: "Play",
   Plus: "Plus",
   RefreshCw: "RefreshCw",
   Search: "Search",
@@ -162,6 +166,7 @@ const deviceMenu = () => tree.root.findAllByType(ActionMenu)
 beforeEach(() => {
   jest.clearAllMocks();
   clearAppWidgetCache();
+  void AsyncStorage.clear();
   mockInjected = [];
   mockWebViewProps = null;
   mockRootRemote = {
@@ -304,6 +309,31 @@ test("shows the blank no-apps page when the app-capable desktop went offline", a
     .toContain("apps.noAppsAnywhere");
   expect(tree.root.findAllByType(Text).map(node => node.props.children))
     .not.toContain("superseded");
+});
+
+test("shows cached apps offline with an offline note", async () => {
+  await saveAppsCatalogCache("d1", {
+    apps: [app("watchlist", "Watchlist", {
+      actions: [{ id: "refresh", title: "Refresh", method: "POST", path: "/api/refresh" }],
+    })],
+    serverRunning: true,
+  });
+  const runAction = jest.fn(async () => ({ status: 200, headers: {}, body: "{\"ok\":true}" }));
+  mockScoped = new Map([
+    ["d1", {
+      ...remoteWithApps([app("watchlist", "Watchlist")]),
+      desktopOnline: false,
+      callAppAction: runAction,
+    }],
+    ["d2", remoteWithApps([app("notes", "Notes")])],
+  ]);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  expect(tree.root.findAllByType(Text).map(node => node.props.children))
+    .toContain("apps.offlineCached");
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === appHint("Watchlist")).length)
+    .toBeGreaterThan(0);
 });
 
 test("shows the unsupported-device empty state when no paired desktop advertises apps", async () => {

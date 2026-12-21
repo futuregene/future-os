@@ -110,6 +110,8 @@ pub struct IncomingCmd {
     pub content_request: Option<serde_json::Value>,
     /// Host-owned Fusion settings patch with expected_revision.
     pub fusion_settings: serde_json::Value,
+    /// Persistent Mode control payload (`get_persistent` / `persistent_control`).
+    pub persistent: serde_json::Value,
     /// Embedded terminal: the session's id on the host that owns it (`terminal_list` / `terminal_read` / `terminal_write` / `terminal_update` / `terminal_delete`).
     pub terminal_id: String,
     /// Embedded terminal: the absolute output byte offset the client already applied; -1 tails from the current end.
@@ -132,6 +134,10 @@ pub struct IncomingCmd {
     pub app_theme: String,
     /// Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url).
     pub app_request: serde_json::Value,
+    /// Remote apps: the manifest-declared action an `app_action` command invokes.
+    pub app_action_id: String,
+    /// Remote apps: optional request body for `app_action` (raw UTF-8 JSON or text).
+    pub app_action_body: String,
     /// Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`).
     pub app_meta: serde_json::Value,
     /// Remote apps: the target pinned group for `set_app_pinned` and `move_app`.
@@ -214,6 +220,7 @@ impl Default for IncomingCmd {
             reason: String::new(),
             content_request: None,
             fusion_settings: serde_json::Value::Null,
+            persistent: serde_json::Value::Null,
             terminal_id: String::new(),
             terminal_cursor: -1,
             terminal_data: String::new(),
@@ -225,6 +232,8 @@ impl Default for IncomingCmd {
             app_token: String::new(),
             app_theme: String::new(),
             app_request: serde_json::Value::Null,
+            app_action_id: String::new(),
+            app_action_body: String::new(),
             app_meta: serde_json::Value::Null,
             app_pinned: false,
             app_index: 0,

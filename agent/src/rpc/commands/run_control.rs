@@ -68,7 +68,32 @@ pub(crate) fn handle_prompt(
         &client_request_id,
         busy_policy,
     ) {
-        Ok(ack) => RpcResponse::ok(id, "prompt", serde_json::to_value(ack).unwrap_or_default()),
+        Ok(ack) => {
+            if crate::persistent::load(&sess.session_manager, &sess.session_id)
+                .ok()
+                .flatten()
+                .is_some_and(|t| {
+                    t.enabled
+                        && matches!(
+                            t.phase,
+                            future_persistent::TaskPhase::Active
+                                | future_persistent::TaskPhase::Waiting
+                        )
+                })
+            {
+                let cost = (*sess.cumulative_cost.lock() * 1_000_000.0)
+                    .round()
+                    .max(0.0) as i64;
+                let _ = crate::persistent::bind_run(
+                    &sess.session_manager,
+                    &sess.session_id,
+                    &ack.run_id,
+                    cost,
+                    true,
+                );
+            }
+            RpcResponse::ok(id, "prompt", serde_json::to_value(ack).unwrap_or_default())
+        }
         Err(error) => {
             if let Some(queue_error) = error.downcast_ref::<crate::runtime::RunQueueError>() {
                 let (code, details) = match queue_error {
@@ -455,4 +480,39 @@ pub(crate) fn handle_abort_retry(
         .approval_gate
         .cancel_session(&session_id, "Cancelled because the run was terminated.");
     RpcResponse::ok(id, "abort_retry", serde_json::json!({}))
+}
+
+pub(crate) fn handle_persistent_get(
+    session: &Arc<parking_lot::RwLock<ServerSession>>,
+    id: &str,
+) -> String {
+    let sess = session.read();
+    match crate::persistent::snapshot(&sess.session_manager, &sess.session_id) {
+        Ok(value) => RpcResponse::ok(id, "persistent_get", value),
+        Err(error) => RpcResponse::build_fail(id, "persistent_get", &error.to_string()),
+    }
+}
+
+pub(crate) fn handle_persistent_control(
+    session: &Arc<parking_lot::RwLock<ServerSession>>,
+    cmd: &RpcCommand,
+    id: &str,
+) -> String {
+    let payload: serde_json::Value =
+        serde_json::from_str(&cmd.message).unwrap_or(serde_json::json!({}));
+    let mut sess = session.write();
+    match crate::persistent::handle_control(&mut sess, payload) {
+        Ok(value) => RpcResponse::ok(id, "persistent_control", value),
+        Err(error) => RpcResponse::build_fail_code(
+            id,
+            "persistent_control",
+            if error.to_string().starts_with("conflict") {
+                "conflict"
+            } else {
+                "persistent_error"
+            },
+            &error.to_string(),
+            serde_json::json!({}),
+        ),
+    }
 }

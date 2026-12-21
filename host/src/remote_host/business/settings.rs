@@ -17,6 +17,17 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
         }
+        "get_persistent" | "persistent_control" => {
+            let result = if cmd.cmd_type == "get_persistent" {
+                crate::persistent::get(&cmd.session_id).await
+            } else {
+                crate::persistent::control(&cmd.session_id, cmd.persistent.clone()).await
+            };
+            match result {
+                Ok(data) => reply(sink, true, data, None).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
         "get_desktop_settings" => {
             reply_settings(sink, crate::store::get_app_settings()).await;
         }
@@ -1015,6 +1026,71 @@ mod tests {
             sink.error_text().contains("revision is stale"),
             "{}",
             sink.error_text()
+        );
+        agent.clear_scripts();
+    }
+
+    #[tokio::test]
+    async fn the_persistent_route_forwards_reads_and_controls_to_the_agent() {
+        use crate::remote::test_support::{
+            ensure_mock_agent, init_store, mock_agent_lock, HomeGuard, RecordingSink,
+        };
+        use future_remote_protocol::IncomingCmd;
+        let _lock = mock_agent_lock();
+        let _home = HomeGuard::new("business-settings-persistent");
+        init_store();
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+
+        agent.script_for(
+            "persistent_get",
+            "s1",
+            true,
+            json!({ "enabled": true, "task": { "objective": "ship" } }),
+            "",
+        );
+        let sink = RecordingSink::default();
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_persistent".into(),
+                session_id: "s1".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.last();
+        assert!(success, "{error:?}");
+        assert_eq!(data["task"]["objective"], "ship");
+
+        agent.script_for(
+            "persistent_control",
+            "s1",
+            true,
+            json!({ "enabled": false, "task": { "phase": "paused" } }),
+            "",
+        );
+        let patch = json!({ "action": "off", "expectedRevision": 4 });
+        let sink = RecordingSink::default();
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "persistent_control".into(),
+                session_id: "s1".into(),
+                persistent: patch.clone(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.last();
+        assert!(success, "{error:?}");
+        assert_eq!(data["task"]["phase"], "paused");
+        let sent = agent
+            .last_full_request("persistent_control")
+            .expect("the control reached the Agent");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&sent.message).unwrap(),
+            patch
         );
         agent.clear_scripts();
     }

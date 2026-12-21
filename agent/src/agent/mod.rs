@@ -29,6 +29,13 @@ pub type DurabilityCallback =
 pub type CheckpointCallback =
     Arc<dyn Fn(&crate::compaction::ContextCheckpoint) -> Result<()> + Send + Sync>;
 
+/// Resolves run-scoped model context at each actual model request.
+pub type DynamicSystemPromptCallback = Arc<dyn Fn() -> String + Send + Sync>;
+/// Names hidden from the next model request (resolved once per request).
+pub type ToolFilterCallback = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+/// Rejects a request before it is sent (budgets, revocation, ownership).
+pub type ModelPreflightCallback = Arc<dyn Fn() -> Result<()> + Send + Sync>;
+
 /// How far a run had progressed when its model stream was judged truncated,
 /// and how the truncation was detected. Captured at the truncation point so
 /// the run commit path can surface it on `run_terminal` / `agent_end` — this
@@ -99,6 +106,12 @@ pub struct StreamContext {
     pub view_image: Arc<crate::tools::view_image::ImageSlot>,
     /// Session-scoped persistent JS runtime for `computer_run_code`.
     pub cua_program: Arc<crate::computer_use::program::ProgramSession>,
+    /// Optional live system-prompt resolver; evaluated before every model request.
+    pub dynamic_system_prompt: Option<DynamicSystemPromptCallback>,
+    /// Optional live hidden-tool resolver; evaluated before every model request.
+    pub tool_filter: Option<ToolFilterCallback>,
+    /// Optional per-request preflight (hard budget checks).
+    pub before_model_request: Option<ModelPreflightCallback>,
 }
 
 impl StreamContext {

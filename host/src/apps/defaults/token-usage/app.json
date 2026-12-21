@@ -5,7 +5,17 @@
   "icon": "coins",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 5,
+  "version": 6,
+  "widget": {
+    "path": "/api/summary",
+    "ttlSeconds": 60,
+    "updatedAt": "at",
+    "series": "dailyCredits",
+    "fields": [
+      { "label": "Tokens", "key": "tokens" },
+      { "label": "Credits", "key": "credits" }
+    ]
+  },
   "isolate": true,
   "actions": [
     {

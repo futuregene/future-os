@@ -1546,14 +1546,20 @@ prints the new commit."#;
 pub const APP_BENCH_HELP: &str = r#"future app bench — measure an app's latency baseline
 
 Usage:
-  future app bench <id> [--iterations N] [--json] [--timeout MS]
+  future app bench <id> [--iterations N] [--json] [--timeout MS] [--baseline FILE]
 
 Measures real cold/hot latency for the paths the desktop pays: the app list
 snapshot (list), opening the app — session mint plus entry request (open) —
 and the backend's health endpoint plus every GET route it advertises (api).
 Cold values unload the app first (module import, HTML/route caches and session
 are dropped); hot values repeat the request --iterations times (default 5, max
-100) and report min/median/max with every sample.
+100) and report min/median/p50/p95/p99/max with every sample.
+
+--baseline FILE compares the current run with an earlier `future app bench
+--json` report, printing absolute and percentage deltas for list, open, api
+health and each GET route; added and removed routes are named explicitly.
+Positive deltas mean slower measurements. With --json the report
+gains a `baseline` object.
 
 Requests run against a private app-host process on its own ephemeral port, so
 a running desktop service, its port and open app sessions are never disturbed.
@@ -1562,8 +1568,9 @@ Each request has a --timeout budget in milliseconds (default 10000, max
 so measuring never mutates app data.
 
 --json prints a stable report: {id, iterations, timeoutMs, isolated, runtime,
-list, open, api, ok}. Timing fields are coldMs, hotMedianMs, hotMinMs,
-hotMaxMs and samplesMs; a failed or timed-out route carries ok: false, status
+list, open, api, ok}. Timing fields are coldMs, hotMedianMs, hotP50Ms,
+hotP95Ms, hotP99Ms, hotMinMs, hotMaxMs and samplesMs; a failed or
+timed-out route carries ok: false, status
 and error. Unknown apps, invalid options, a missing runtime or a failing health
 check exit non-zero; a failing route still prints the report and exits 1.
 

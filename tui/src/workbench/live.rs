@@ -79,8 +79,9 @@ struct Paging {
 /// ([`super::Workbench::surface_command`]) and this list have to account for
 /// every entry exactly once. That is the check whose absence let five entries
 /// advertise themselves and then answer `Unknown command`.
-pub const APP_COMMANDS: [&str; 20] = [
+pub const APP_COMMANDS: [&str; 21] = [
     "/fusion",
+    "/persistent",
     "/fusion-log",
     "/fusion-settings",
     "/new",
@@ -2501,6 +2502,54 @@ impl Live {
                     self.set_draft("/fusion ".into(), 8);
                 } else {
                     self.submit(&format!("/fusion {arg}")).await;
+                }
+            }
+            "persistent" => {
+                let mut args = arg.splitn(2, ' ').filter(|s| !s.is_empty());
+                let action = args.next().unwrap_or("status");
+                let rest = args.next().unwrap_or("").trim();
+                let input = match action {
+                    "status" => None,
+                    "on" => {
+                        if rest.is_empty() {
+                            self.notice = Some(t(self.lang, Key::PersistentUsage).into());
+                            return Outcome::Continue;
+                        }
+                        Some(serde_json::json!({
+                            "action": "start",
+                            "objective": rest,
+                            "rootUserEntryId": "composer"
+                        }))
+                    }
+                    "off" | "pause" | "resume" | "stop" => {
+                        Some(serde_json::json!({"action": action}))
+                    }
+                    "verify" => {
+                        if rest.is_empty() {
+                            self.notice = Some(t(self.lang, Key::PersistentUsage).into());
+                            return Outcome::Continue;
+                        }
+                        Some(serde_json::json!({"action": "setVerification", "verification": rest}))
+                    }
+                    _ => {
+                        self.notice = Some(t(self.lang, Key::PersistentUsage).into());
+                        return Outcome::Continue;
+                    }
+                };
+                let result = match input {
+                    Some(input) => self.client.persistent_control(input).await,
+                    None => self.client.persistent_get().await,
+                };
+                match result {
+                    Ok(data) => {
+                        let text = serde_json::to_string_pretty(&data).unwrap_or_default();
+                        self.chat.add_message(ChatMessage::new(
+                            format!("persistent-{}", uuid::Uuid::new_v4()),
+                            ChatRole::System,
+                            &text,
+                        ));
+                    }
+                    Err(error) => self.notice = Some(error),
                 }
             }
             "fusion-settings" => {

@@ -23,6 +23,13 @@ const SHARED_CHUNKED_RESPONSE_TS: &str = include_str!("workspace_chunked_respons
 const SHARED_CHUNKED_FETCH_JS: &str = include_str!("workspace_chunked_fetch.js");
 const SHARED_APP_LIFECYCLE_JS: &str = include_str!("workspace_app_lifecycle.js");
 const SHARED_APP_QUERY_JS: &str = include_str!("workspace_app_query.js");
+const SHARED_APP_UI_JS: &str = include_str!("workspace_app_ui.js");
+const SHARED_APP_CHART_JS: &str = include_str!("workspace_app_chart.js");
+const SHARED_APP_TABLE_JS: &str = include_str!("workspace_app_table.js");
+const SHARED_APP_FORM_JS: &str = include_str!("workspace_app_form.js");
+const SHARED_APP_STORAGE_JS: &str = include_str!("workspace_app_storage.js");
+const SHARED_APP_TASKS_JS: &str = include_str!("workspace_app_tasks.js");
+const SHARED_APP_DIAGNOSTICS_JS: &str = include_str!("workspace_app_diagnostics.js");
 
 fn write_if_missing(path: &Path, contents: &str) -> Result<(), String> {
     if path.is_file() {
@@ -65,6 +72,28 @@ pub fn prepare_root(root: &Path) -> Result<bool, String> {
     write_if_missing(
         &root.join("shared").join("app-query.js"),
         SHARED_APP_QUERY_JS,
+    )?;
+    write_if_missing(&root.join("shared").join("app-ui.js"), SHARED_APP_UI_JS)?;
+    write_if_missing(
+        &root.join("shared").join("app-chart.js"),
+        SHARED_APP_CHART_JS,
+    )?;
+    write_if_missing(
+        &root.join("shared").join("app-table.js"),
+        SHARED_APP_TABLE_JS,
+    )?;
+    write_if_missing(&root.join("shared").join("app-form.js"), SHARED_APP_FORM_JS)?;
+    write_if_missing(
+        &root.join("shared").join("app-storage.js"),
+        SHARED_APP_STORAGE_JS,
+    )?;
+    write_if_missing(
+        &root.join("shared").join("app-tasks.js"),
+        SHARED_APP_TASKS_JS,
+    )?;
+    write_if_missing(
+        &root.join("shared").join("app-diagnostics.js"),
+        SHARED_APP_DIAGNOSTICS_JS,
     )?;
     git::ensure_repo(root)
 }
@@ -218,6 +247,13 @@ mod tests {
         assert!(tracked.contains("shared/chunked-fetch.js"), "{tracked}");
         assert!(tracked.contains("shared/app-lifecycle.js"), "{tracked}");
         assert!(tracked.contains("shared/app-query.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-ui.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-chart.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-table.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-form.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-storage.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-tasks.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-diagnostics.js"), "{tracked}");
         assert!(tracked.contains("first-app/app.json"), "{tracked}");
         assert!(tracked.contains("second-app/app.json"), "{tracked}");
     }

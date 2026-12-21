@@ -34,6 +34,7 @@ struct RuntimeTask {
 pub(crate) enum SchedulerWake {
     RunFinished(RunLease),
     CompactionFinished,
+    PersistentWake(u64),
 }
 
 /// Authoritative per-session execution runtime.
@@ -77,6 +78,12 @@ impl SessionRuntime {
     /// start the queued prompt itself; this channel reaches the session's
     /// scheduler worker, which runs on the Agent's runtime. Best effort: a session
     /// being torn down drops the receiver, and there is nothing left to start.
+    pub(crate) fn notify_persistent_wake(&self, generation: u64) {
+        if let Some(sender) = self.completion_tx.lock().as_ref() {
+            let _ = sender.send(SchedulerWake::PersistentWake(generation));
+        }
+    }
+
     pub(crate) fn notify_compaction_finished(&self) {
         if let Some(sender) = self.completion_tx.lock().as_ref() {
             let _ = sender.send(SchedulerWake::CompactionFinished);

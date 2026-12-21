@@ -80,6 +80,8 @@ const WORKER_ISOLATION_ENABLED = !["0", "false", "off", "no"].includes(
 );
 const WORKER_IDLE_MS = nonNegativeEnv("FUTURE_APP_WORKER_IDLE_MS", 60_000);
 const WORKER_COOLDOWN_MS = positiveIntEnv("FUTURE_APP_WORKER_COOLDOWN_MS", 10_000);
+/** Global warm-worker budget; the least recently used idle worker is retired. */
+const WORKER_MAX = positiveIntEnv("FUTURE_APP_WORKER_MAX", 4);
 
 const MAX_REMOTE_BUNDLE_CACHE_ENTRIES = positiveIntEnv("FUTURE_APP_REMOTE_CACHE_ENTRIES", 16);
 const MAX_REMOTE_BUNDLE_CACHE_BYTES = positiveIntEnv("FUTURE_APP_REMOTE_CACHE_BYTES", 8 * 1024 * 1024);
@@ -211,6 +213,8 @@ interface WorkerDescription {
 interface WorkerPending {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
+  /** GET/HEAD-like work can safely run again after the worker dies. */
+  idempotent: boolean;
 }
 
 interface WorkerEntry {
@@ -235,8 +239,15 @@ interface WireRequest {
   body: Uint8Array;
 }
 
-/** The worker could not be spawned or stopped before answering: fall back in-process. */
-class WorkerUnavailableError extends Error {}
+/** The worker could not answer. Only certain failures may replay in-process. */
+class WorkerUnavailableError extends Error {
+  fallbackSafe: boolean;
+  constructor(message: string, fallbackSafe = true) {
+    super(message);
+    this.name = "WorkerUnavailableError";
+    this.fallbackSafe = fallbackSafe;
+  }
+}
 
 /** The worker ran the app and the app (or its import) threw. */
 class WorkerAppError extends Error {
@@ -488,7 +499,7 @@ let idleSweepTimer: ReturnType<typeof setInterval> | null = null;
 // that keeps a crashing worker from being respawned on every request.
 const workers = new Map<string, WorkerEntry>();
 const workerCooldowns = new Map<string, number>();
-const workerStats = { spawns: 0, requests: 0, crashes: 0, idleExits: 0, fallbacks: 0 };
+const workerStats = { spawns: 0, requests: 0, crashes: 0, idleExits: 0, capacityEvictions: 0, fallbacks: 0 };
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -821,7 +832,8 @@ async function spawnWorker(id: string, backend: string, mtimeMs: number): Promis
       setWorkerCooldown(entry.id);
     }
     const reason = entry.retiring ? "worker stopped" : `worker exited with code ${code}`;
-    for (const [, pending] of entry.pending) pending.reject(new WorkerUnavailableError(reason));
+    for (const [, pending] of entry.pending)
+      pending.reject(new WorkerUnavailableError(reason, pending.idempotent));
     entry.pending.clear();
   });
   scheduleWorkerIdle(entry);
@@ -838,13 +850,25 @@ async function ensureWorker(id: string, manifest: AppManifest): Promise<WorkerEn
     entry = undefined;
   }
   if (entry) return entry;
+  if (workers.size >= WORKER_MAX) {
+    const idle = Array.from(workers.values())
+      .filter(candidate => candidate.id !== id && candidate.inflight === 0 && !candidate.retiring)
+      .sort((left, right) => left.lastUsed - right.lastUsed)[0];
+    if (idle) {
+      workerStats.capacityEvictions += 1;
+      retireWorker(idle.id, "idle");
+    }
+  }
   return spawnWorker(id, backend, info.mtimeMs);
 }
 
 function workerCall(entry: WorkerEntry, op: string, payload: Record<string, unknown> = {}): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const seq = ++entry.seq;
-    entry.pending.set(seq, { resolve, reject });
+    const wireRequest = (payload.request ?? null) as { method?: unknown } | null;
+    const method = typeof wireRequest?.method === "string" ? wireRequest.method.toUpperCase() : "";
+    const idempotent = op !== "invoke" || ["GET", "HEAD", "OPTIONS"].includes(method);
+    entry.pending.set(seq, { resolve, reject, idempotent });
     entry.inflight += 1;
     entry.lastUsed = Date.now();
     workerStats.requests += 1;
@@ -854,7 +878,7 @@ function workerCall(entry: WorkerEntry, op: string, payload: Record<string, unkn
     } catch (error) {
       entry.pending.delete(seq);
       setWorkerCooldown(entry.id);
-      reject(new WorkerUnavailableError(`worker postMessage failed: ${(error as Error).message}`));
+      reject(new WorkerUnavailableError(`worker postMessage failed: ${(error as Error).message}`, true));
     }
   }).finally(() => {
     entry.inflight = Math.max(0, entry.inflight - 1);
@@ -872,7 +896,8 @@ function retireWorker(id: string, reason: "idle" | "reload" | "unload" | "shutdo
   if (reason === "idle") workerStats.idleExits += 1;
   if (reason === "reload") clearRemoteBundleCacheForApp(id);
   if (reason === "shutdown") {
-    for (const [, pending] of entry.pending) pending.reject(new WorkerUnavailableError("worker stopped"));
+    for (const [, pending] of entry.pending)
+      pending.reject(new WorkerUnavailableError("worker stopped", pending.idempotent));
     entry.pending.clear();
     try {
       void entry.worker.terminate();
@@ -895,10 +920,11 @@ function retireWorker(id: string, reason: "idle" | "reload" | "unload" | "shutdo
       // Already gone.
     }
   };
-  for (const [, pending] of entry.pending) pending.reject(new WorkerUnavailableError("worker stopped"));
+  for (const [, pending] of entry.pending)
+    pending.reject(new WorkerUnavailableError("worker stopped", pending.idempotent));
   entry.pending.clear();
   const seq = ++entry.seq;
-  entry.pending.set(seq, { resolve: finish, reject: finish });
+  entry.pending.set(seq, { resolve: finish, reject: finish, idempotent: true });
   entry.disposeTimer = setTimeout(finish, 400);
   const timer = entry.disposeTimer as unknown as { unref?: () => void };
   if (typeof timer.unref === "function") timer.unref();
@@ -3203,8 +3229,17 @@ async function handleApiInner(
           return;
         } catch (error) {
           if (error instanceof WorkerUnavailableError) {
-            workerStats.fallbacks += 1;
             setWorkerCooldown(id);
+            if (!error.fallbackSafe) {
+              // A write may already have committed before the worker died.
+              // Replaying it in-process could record the same operation twice.
+              process.stderr.write(`[app:${id}] worker died during write: ${error.message}\n`);
+              json(res, 503, {
+                error: `worker stopped after the request was sent; retry only after checking whether it took effect: ${error.message}`,
+              });
+              return;
+            }
+            workerStats.fallbacks += 1;
             process.stderr.write(`[app:${id}] worker fallback: ${error.message}\n`);
           } else {
             throw error;
@@ -3416,12 +3451,19 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
       isolation: {
         enabled: WORKER_ISOLATION_ENABLED,
         idleMs: WORKER_IDLE_MS,
+        maxWorkers: WORKER_MAX,
         workers: Array.from(workers.keys()).sort(),
         spawns: workerStats.spawns,
         requests: workerStats.requests,
         crashes: workerStats.crashes,
         idleExits: workerStats.idleExits,
+        capacityEvictions: workerStats.capacityEvictions,
         fallbacks: workerStats.fallbacks,
+      },
+      memory: {
+        rssBytes: process.memoryUsage().rss,
+        heapUsedBytes: process.memoryUsage().heapUsed,
+        externalBytes: process.memoryUsage().external,
       },
     });
     return true;

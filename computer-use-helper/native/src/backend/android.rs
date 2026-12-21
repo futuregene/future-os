@@ -1,5 +1,6 @@
 use crate::backend::android_service::{
     select_android_route, AndroidRoute, AndroidServiceClient, AndroidServiceEndpoint,
+    ANDROID_SERVICE_DEFAULT_PORT,
 };
 use crate::backend::{
     ax_line, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo,
@@ -11,7 +12,7 @@ use quick_xml::Reader;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 /// Android helper backend. It runs on the device (Termux, adb shell, or a
@@ -42,6 +43,17 @@ pub struct AndroidBackend {
     /// Cached service probe: `None` retries on the next operation,
     /// `Some(true)` uses the native service until an operation fails.
     service_reachable: Option<bool>,
+    /// Last rotation reported by the companion service, used to invalidate
+    /// cached dimensions/trees when the device rotates (180° keeps the same
+    /// screen size, so dimensions alone cannot detect it).
+    service_rotation: Option<i32>,
+    /// Shared-protocol request context set by the app scheduler and forwarded
+    /// to the Android companion service so node caches stay session-scoped.
+    request_session_id: String,
+    request_request_id: Option<String>,
+    /// Epoch advertised by the running Android accessibility service. Passed
+    /// back on every call so a restarted service reports `stale_epoch`.
+    service_epoch: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,8 +83,20 @@ impl AndroidBackend {
             pointer: None,
             dumpsys_cache: HashMap::new(),
             pid_cache: HashMap::new(),
-            service: AndroidServiceEndpoint::from_env().map(AndroidServiceClient::new),
+            // On-device helpers can reach the optional accessibility companion
+            // on loopback without any environment setup. When it is not
+            // running the bounded ping fails once and we stay on the shell
+            // (screencap/uiautomator/input) route.
+            service: Some(AndroidServiceClient::new(
+                AndroidServiceEndpoint::from_env().unwrap_or_else(|| {
+                    AndroidServiceEndpoint::new("127.0.0.1", ANDROID_SERVICE_DEFAULT_PORT)
+                }),
+            )),
             service_reachable: None,
+            service_rotation: None,
+            request_session_id: String::new(),
+            request_request_id: None,
+            service_epoch: None,
         }
     }
 
@@ -83,15 +107,34 @@ impl AndroidBackend {
     fn service_client(&mut self) -> Option<AndroidServiceClient> {
         let client = self.service.clone()?;
         match self.service_reachable {
-            Some(true) => Some(client),
+            Some(true) => Some(client.with_context(
+                &self.request_session_id,
+                self.request_request_id.as_deref(),
+                self.service_epoch.as_deref(),
+            )),
             Some(false) => None,
             None => {
                 let endpoint = client.endpoint().address();
-                let reachable = client.ping().is_ok();
+                let ping = client.ping();
+                if let Ok(value) = &ping {
+                    self.service_epoch = value
+                        .get("helperEpoch")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+                let reachable = ping.is_ok();
                 let route = select_android_route(Some(&endpoint), reachable);
                 let active = route == AndroidRoute::NativeService;
-                self.service_reachable = active.then_some(true);
-                active.then_some(client)
+                // Cache both outcomes so a missing companion does not add a
+                // connect timeout to every shell observation.
+                self.service_reachable = Some(active);
+                active.then(|| {
+                    client.with_context(
+                        &self.request_session_id,
+                        self.request_request_id.as_deref(),
+                        self.service_epoch.as_deref(),
+                    )
+                })
             }
         }
     }
@@ -99,6 +142,59 @@ impl AndroidBackend {
     fn invalidate_observation_cache(&mut self) {
         self.dumpsys_cache.clear();
         self.pid_cache.clear();
+    }
+
+    /// Any service error drops the cached route and all observation/tree state
+    /// so a stale node map or cached dumpsys/frontmost data is never reused
+    /// after a failed call.
+    fn invalidate_after_service_error(&mut self) {
+        self.service_reachable = None;
+        self.service_epoch = None;
+        self.invalidate_observation_cache();
+        self.ax_elements.clear();
+    }
+
+    /// Records the current screen size, invalidating per-observation state and
+    /// the AX target map when the size changed (rotation or split-screen
+    /// resize) so stale coordinates are not reused.
+    fn note_capture_size(&mut self, width: u32, height: u32) {
+        let changed = matches!(
+            &self.probe,
+            Some(Ok((old_w, old_h))) if *old_w != width || *old_h != height
+        );
+        if changed {
+            self.invalidate_observation_cache();
+            self.ax_elements.clear();
+        }
+        self.probe = Some(Ok((width, height)));
+    }
+
+    /// Records rotation/dimensions reported by the service, invalidating state
+    /// when either changed.
+    fn note_service_state(&mut self, rotation: Option<i32>, dimensions: Option<(u32, u32)>) {
+        let mut changed = false;
+        if let Some(rotation) = rotation {
+            if self
+                .service_rotation
+                .is_some_and(|previous| previous != rotation)
+            {
+                changed = true;
+            }
+            self.service_rotation = Some(rotation);
+        }
+        if let Some((width, height)) = dimensions {
+            if matches!(
+                &self.probe,
+                Some(Ok((old_w, old_h))) if *old_w != width || *old_h != height
+            ) {
+                changed = true;
+            }
+            self.probe = Some(Ok((width, height)));
+        }
+        if changed {
+            self.invalidate_observation_cache();
+            self.ax_elements.clear();
+        }
     }
 
     fn cached_dumpsys(&mut self, args: &[&str]) -> Result<String, HelperError> {
@@ -209,6 +305,39 @@ impl AndroidBackend {
             .map_err(|e| format!("decode screencap PNG: {e}"))
     }
 
+    /// Preferred capture path: the companion service's
+    /// `AccessibilityService.takeScreenshot` (API 30+) avoids spawning a
+    /// `screencap` shell process per screenshot. Returns `Err` so the caller
+    /// falls back to `screencap` without an error reaching the user.
+    fn capture_service_rgba(&mut self) -> Result<image::RgbaImage, String> {
+        let client = self
+            .service_client()
+            .ok_or_else(|| "companion service is not configured or reachable".to_string())?;
+        let shot = match client.screenshot() {
+            Ok(shot) => shot,
+            Err(error) => {
+                self.invalidate_after_service_error();
+                return Err(error);
+            }
+        };
+        let decoded = image::load_from_memory(&shot.png)
+            .map_err(|error| format!("decode service screenshot PNG: {error}"))?;
+        if decoded.width() != shot.width || decoded.height() != shot.height {
+            let message = format!(
+                "service screenshot dimensions {}x{} do not match decoded PNG {}x{}",
+                shot.width,
+                shot.height,
+                decoded.width(),
+                decoded.height()
+            );
+            self.invalidate_after_service_error();
+            return Err(message);
+        }
+        let image = decoded.to_rgba8();
+        self.note_service_state(shot.rotation, Some((image.width(), image.height())));
+        Ok(image)
+    }
+
     fn screen_size(&mut self) -> (f64, f64) {
         match self.probe_display() {
             Ok((w, h)) => (w as f64, h as f64),
@@ -218,6 +347,14 @@ impl AndroidBackend {
 }
 
 impl Backend for AndroidBackend {
+    fn set_request_context(&mut self, session_id: Option<&str>, request_id: Option<&str>) {
+        self.request_session_id = session_id.map(str::trim).unwrap_or("").to_string();
+        self.request_request_id = request_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+    }
+
     fn platform(&self) -> &'static str {
         "android"
     }
@@ -234,7 +371,7 @@ impl Backend for AndroidBackend {
                 Ok(service_status) => {
                     let width = service_status.screen_width.max(0) as u32;
                     let height = service_status.screen_height.max(0) as u32;
-                    self.probe = Some(Ok((width, height)));
+                    self.note_service_state(service_status.rotation, Some((width, height)));
                     return Ok(StatusInfo {
                         permissions: Permissions {
                             screen_recording: true,
@@ -245,10 +382,26 @@ impl Backend for AndroidBackend {
                         screen_height: height as i32,
                     });
                 }
-                Err(_) => self.service_reachable = None,
+                Err(_) => self.invalidate_after_service_error(),
             }
         }
-        let (w, h) = self.probe_display()?;
+        // Probe fresh on the shell path so rotation/split-screen resizes are
+        // observed instead of returning a stale cached display size.
+        let (w, h) = match self.probe_display_uncached() {
+            Ok(dims) => {
+                self.note_capture_size(dims.0, dims.1);
+                dims
+            }
+            Err(error) => {
+                self.probe = Some(Err(error.clone()));
+                return Err(HelperError::new(
+                    "permission_denied",
+                    format!(
+                        "Android screen capture is not permitted for this process ({error}). Run the helper as the shell user (adb shell), grant root/su access, or run from a rooted shell."
+                    ),
+                ));
+            }
+        };
         Ok(StatusInfo {
             permissions: Permissions {
                 screen_recording: true,
@@ -277,9 +430,10 @@ impl Backend for AndroidBackend {
                         app["pid"] = json!(resolved);
                     }
                     self.window_title = front.window_title;
+                    self.note_service_state(front.rotation, None);
                     return Ok(app);
                 }
-                Err(_) => self.service_reachable = None,
+                Err(_) => self.invalidate_after_service_error(),
             }
         }
         let mut component = None;
@@ -319,9 +473,14 @@ impl Backend for AndroidBackend {
     }
 
     fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
-        let image = self
-            .capture_rgba()
-            .map_err(|e| HelperError::new("capture_failed", e))?;
+        // Prefer the companion service's system screenshot when configured and
+        // available; any error falls back to the shell `screencap` path.
+        let image = match self.capture_service_rgba() {
+            Ok(image) => image,
+            Err(_) => self
+                .capture_rgba()
+                .map_err(|e| HelperError::new("capture_failed", e))?,
+        };
         let width = image.width();
         let height = image.height();
         if width == 0 || height == 0 {
@@ -330,7 +489,7 @@ impl Backend for AndroidBackend {
                 "screencap returned an empty image",
             ));
         }
-        self.probe = Some(Ok((width, height)));
+        self.note_capture_size(width, height);
         Ok(CapturedFrame {
             image,
             bounds: ScreenBounds {
@@ -465,15 +624,13 @@ impl Backend for AndroidBackend {
             .ok()
             .and_then(|v| v.get("app").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_default();
-        let target = if selector.is_empty() {
-            active.clone()
-        } else if active.eq_ignore_ascii_case(selector)
-            || active
+        let target = if !selector.is_empty()
+            && selector.contains('.')
+            && !active.eq_ignore_ascii_case(selector)
+            && !active
                 .to_ascii_lowercase()
                 .contains(&selector.to_ascii_lowercase())
         {
-            active.clone()
-        } else if selector.contains('.') {
             selector.to_string()
         } else {
             active.clone()
@@ -617,71 +774,139 @@ impl Backend for AndroidBackend {
         max_elements: usize,
         max_depth: usize,
     ) -> Result<AxTree, HelperError> {
-        if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
-            self.ensure_android_app(selector)?;
-        }
+        let target_package = if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            let package = self.resolve_android_package(selector)?;
+            self.ensure_android_app(&package)?;
+            Some(package)
+        } else {
+            None
+        };
         if let Some(client) = self.service_client() {
-            match client.tree(max_elements, max_depth) {
-                Ok(parsed) => {
-                    let mut targets = HashMap::new();
-                    for (id, target) in parsed.targets {
-                        targets.insert(
-                            id,
-                            AndroidAxTarget {
-                                center_x: target.center_x,
-                                center_y: target.center_y,
-                                role: target.role,
-                                service_id: Some(target.service_id),
-                            },
-                        );
+            let mut retried_target = false;
+            loop {
+                match client.tree(max_elements, max_depth) {
+                    Ok(parsed) => {
+                        let package = parsed
+                            .tree
+                            .app
+                            .get("app")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let mismatched = target_package.as_deref().is_some_and(|target| {
+                            !package.is_empty() && !app_matches_selector(&package, target)
+                        });
+                        if mismatched && !retried_target {
+                            retried_target = true;
+                            if let Some(target) = target_package.as_deref() {
+                                let _ = self.ensure_android_app(target);
+                            }
+                            std::thread::sleep(Duration::from_millis(120));
+                            continue;
+                        }
+                        let mut targets = HashMap::new();
+                        for (id, target) in parsed.targets {
+                            targets.insert(
+                                id,
+                                AndroidAxTarget {
+                                    center_x: target.center_x,
+                                    center_y: target.center_y,
+                                    role: target.role,
+                                    service_id: Some(target.service_id),
+                                },
+                            );
+                        }
+                        self.ax_elements = targets;
+                        let mut tree = parsed.tree;
+                        // The service's ActivityManager only reliably reports its
+                        // own process on recent Android releases; resolve the
+                        // foreground package's pid with the shell helper when the
+                        // service returned 0 so tree metadata matches frontmost().
+                        let package = tree
+                            .app
+                            .get("app")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let pid = tree.app.get("pid").and_then(Value::as_i64).unwrap_or(0);
+                        if pid <= 0 && !package.is_empty() {
+                            let resolved = self.pid_for_package(&package);
+                            tree.app["pid"] = json!(resolved);
+                        }
+                        return Ok(tree);
                     }
-                    self.ax_elements = targets;
-                    let mut tree = parsed.tree;
-                    // The service's ActivityManager only reliably reports its
-                    // own process on recent Android releases; resolve the
-                    // foreground package's pid with the shell helper when the
-                    // service returned 0 so tree metadata matches frontmost().
-                    let package = tree
-                        .app
-                        .get("app")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let pid = tree.app.get("pid").and_then(Value::as_i64).unwrap_or(0);
-                    if pid <= 0 && !package.is_empty() {
-                        let resolved = self.pid_for_package(&package);
-                        tree.app["pid"] = json!(resolved);
+                    Err(_) => {
+                        self.invalidate_after_service_error();
+                        break;
                     }
-                    return Ok(tree);
                 }
-                Err(_) => self.service_reachable = None,
             }
         }
         // Dump first: uiautomator waits for the UI to settle after input/navigation, so
         // asking for the foreground app afterwards avoids empty transition metadata.
-        let xml = self.dump_ui_xml()?;
-        let front_info = self
-            .frontmost()
-            .unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0}));
-        let front_package = front_info
-            .get("app")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let xml_package = package_from_ui_xml(&xml);
-        let tree_package = if xml_package.is_empty() {
-            front_package.clone()
-        } else {
-            xml_package
-        };
-        let (app_info, tree_window_title) = if tree_package == front_package {
-            (front_info, self.window_title.clone())
-        } else {
-            let pid = self.pid_for_package(&tree_package);
-            (
-                json!({"app": tree_package, "bundleId": tree_package, "pid": pid}),
-                String::new(),
-            )
+        // Keep one retry when the requested app was not actually in front (the
+        // phone can briefly return to launcher/FutureOS under concurrent use), and
+        // never surface a stale/other-package hierarchy as the requested app.
+        let mut dump_error: Option<HelperError> = None;
+        let mut dump_retried = false;
+        let (xml, app_info, tree_window_title) = loop {
+            let xml = match self.dump_ui_xml() {
+                Ok(xml) => xml,
+                Err(error) => {
+                    if !dump_retried {
+                        dump_retried = true;
+                        dump_error = Some(error);
+                        if let Some(target) = target_package.as_deref() {
+                            let _ = self.ensure_android_app(target);
+                        }
+                        std::thread::sleep(Duration::from_millis(150));
+                        continue;
+                    }
+                    return Err(dump_error.take().unwrap_or(error));
+                }
+            };
+            let front_info = self
+                .frontmost()
+                .unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0}));
+            let front_package = front_info
+                .get("app")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let xml_package = package_from_ui_xml(&xml);
+            let tree_package = if xml_package.is_empty() {
+                front_package.clone()
+            } else {
+                xml_package
+            };
+            let mismatched = target_package.as_deref().is_some_and(|target| {
+                !tree_package.is_empty() && !app_matches_selector(&tree_package, target)
+            });
+            if mismatched && !dump_retried {
+                dump_retried = true;
+                dump_error = Some(HelperError::new(
+                    "ax_unavailable",
+                    format!(
+                        "uiautomator hierarchy package {tree_package} did not match requested app {}",
+                        target_package.as_deref().unwrap_or("")
+                    ),
+                ));
+                if let Some(target) = target_package.as_deref() {
+                    let _ = self.ensure_android_app(target);
+                }
+                std::thread::sleep(Duration::from_millis(150));
+                continue;
+            }
+            let (app_info, tree_window_title) = if tree_package == front_package {
+                (front_info, self.window_title.clone())
+            } else {
+                let pid = self.pid_for_package(&tree_package);
+                (
+                    json!({"app": tree_package, "bundleId": tree_package, "pid": pid}),
+                    String::new(),
+                )
+            };
+            break (xml, app_info, tree_window_title);
         };
         let mut nodes = Vec::new();
         let mut targets = HashMap::new();
@@ -796,9 +1021,16 @@ impl Backend for AndroidBackend {
                 match client.invoke(&service_id) {
                     Ok(message) => {
                         self.invalidate_observation_cache();
+                        self.ax_elements.clear();
                         return Ok(format!("{} [{}] {}", target.role, id, message));
                     }
-                    Err(_) => self.service_reachable = None,
+                    Err(error)
+                        if crate::backend::android_service::action_outcome_unknown(&error) =>
+                    {
+                        self.invalidate_after_service_error();
+                        return Err(HelperError::new("action_outcome_unknown", error));
+                    }
+                    Err(_) => self.invalidate_after_service_error(),
                 }
             }
         }
@@ -824,9 +1056,16 @@ impl Backend for AndroidBackend {
                 match client.select(&service_id) {
                     Ok(message) => {
                         self.invalidate_observation_cache();
+                        self.ax_elements.clear();
                         return Ok(format!("{} [{}] {}", target.role, id, message));
                     }
-                    Err(_) => self.service_reachable = None,
+                    Err(error)
+                        if crate::backend::android_service::action_outcome_unknown(&error) =>
+                    {
+                        self.invalidate_after_service_error();
+                        return Err(HelperError::new("action_outcome_unknown", error));
+                    }
+                    Err(_) => self.invalidate_after_service_error(),
                 }
             }
         }
@@ -883,9 +1122,16 @@ impl Backend for AndroidBackend {
                 match client.set_value(&service_id, &text) {
                     Ok(message) => {
                         self.invalidate_observation_cache();
+                        self.ax_elements.clear();
                         return Ok(format!("{} [{}] {}", target.role, id, message));
                     }
-                    Err(_) => self.service_reachable = None,
+                    Err(error)
+                        if crate::backend::android_service::action_outcome_unknown(&error) =>
+                    {
+                        self.invalidate_after_service_error();
+                        return Err(HelperError::new("action_outcome_unknown", error));
+                    }
+                    Err(_) => self.invalidate_after_service_error(),
                 }
             }
         }
@@ -900,6 +1146,26 @@ impl Backend for AndroidBackend {
         )
         .map_err(cmd_error)?;
         std::thread::sleep(Duration::from_millis(120));
+        // Capture the field's pre-clear text so the post-clear hierarchy can
+        // distinguish an emptied field (which may surface its hint as the
+        // uiautomator `text` attribute) from a residual old value.
+        let pre_xml = self.dump_ui_xml().map_err(|error| {
+            HelperError::new(
+                "set_value_failed",
+                format!(
+                    "Could not read Android text field before clearing; refusing to type: {}",
+                    error.message
+                ),
+            )
+        })?;
+        let previous = focused_editable_field(&pre_xml)
+            .map(|(field_text, _)| field_text)
+            .ok_or_else(|| {
+                HelperError::new(
+                    "set_value_failed",
+                    "Could not locate the focused editable field before clearing; refusing to type",
+                )
+            })?;
         // Clearing must be confirmed before typing: an unverified select-all
         // or delete could leave the old text in place and append to it.
         run_android_command(
@@ -924,8 +1190,64 @@ impl Backend for AndroidBackend {
                 ),
             )
         })?;
+        // Extra move-to-end + delete: if select-all silently missed, a real
+        // value shrinks here while an empty field's hint stays unchanged.
+        let _ = run_android_command("input", &["keyevent", "KEYCODE_MOVE_END"]);
+        let _ = run_android_command("input", &["keyevent", "KEYCODE_DEL"]);
+        std::thread::sleep(Duration::from_millis(80));
+        let cleared_xml = self.dump_ui_xml().map_err(|error| {
+            HelperError::new(
+                "set_value_failed",
+                format!(
+                    "Could not verify Android text field was cleared; refusing to type: {}",
+                    error.message
+                ),
+            )
+        })?;
+        let cleared = focused_editable_field(&cleared_xml)
+            .map(|(field_text, _)| field_text)
+            .ok_or_else(|| {
+                HelperError::new(
+                    "set_value_failed",
+                    "Could not locate the focused editable field after clearing; refusing to type into unconfirmed text",
+                )
+            })?;
+        if !android_field_cleared(&previous, &cleared) {
+            return Err(HelperError::new(
+                "set_value_failed",
+                format!(
+                    "Android text field still contains {cleared:?} after select-all + delete (previous {previous:?}); refusing to append/type"
+                ),
+            ));
+        }
         if !text.is_empty() {
             self.type_text(&text)?;
+            std::thread::sleep(Duration::from_millis(120));
+            let after_xml = self.dump_ui_xml().map_err(|error| {
+                HelperError::new(
+                    "set_value_failed",
+                    format!(
+                        "Could not verify written text on Android control: {}",
+                        error.message
+                    ),
+                )
+            })?;
+            let (actual, password) = focused_editable_field(&after_xml).ok_or_else(|| {
+                HelperError::new(
+                    "set_value_failed",
+                    "Could not locate the focused editable field after typing to verify the written text",
+                )
+            })?;
+            let matches = actual == text
+                || (password && !text.is_empty() && actual.chars().count() == text.chars().count());
+            if !matches {
+                return Err(HelperError::new(
+                    "set_value_failed",
+                    format!(
+                        "Android text field verification failed after typing: expected {text:?}, got {actual:?}"
+                    ),
+                ));
+            }
         }
         Ok(format!("{} [{}] with foreground tap", target.role, id))
     }
@@ -1526,112 +1848,71 @@ impl AndroidBackend {
 
     fn dump_ui_xml(&self) -> Result<String, HelperError> {
         let path = format!("/data/local/tmp/futureos_ui_{}.xml", std::process::id());
-        let mut last_error = String::new();
-        // One shell per attempt: remove any stale file, dump, and print the
-        // hierarchy (redirecting uiautomator's banner so stdout is pure XML).
-        let path_script = format!(
-            "rm -f {p} && uiautomator dump {p} >/dev/null 2>&1 && cat {p}",
-            p = shell_quote(&path)
-        );
-        let mut shell_spawn_error = false;
-        for attempt in 0..3 {
-            match run_android_command("sh", &["-c", &path_script]) {
-                Ok(out) => {
-                    let xml = String::from_utf8_lossy(&out.stdout).to_string();
-                    if xml.contains("<hierarchy") {
-                        return Ok(xml);
-                    }
-                    last_error = format!("empty hierarchy (combined dump)");
-                }
-                Err(error) => {
-                    last_error = error.message;
-                    if attempt == 0 && last_error.contains("could not run sh") {
-                        shell_spawn_error = true;
-                        break;
-                    }
-                }
-            }
-            if attempt < 2 {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-        }
-        let fallback = "/sdcard/window_dump.xml";
-        let fallback_script = format!(
-            "rm -f {f} && uiautomator dump >/dev/null 2>&1 && cat {f}",
-            f = shell_quote(fallback)
-        );
-        if !shell_spawn_error {
-            for _ in 0..2 {
-                match run_android_command("sh", &["-c", &fallback_script]) {
-                    Ok(out) => {
-                        let xml = String::from_utf8_lossy(&out.stdout).to_string();
-                        if xml.contains("<hierarchy") {
-                            return Ok(xml);
-                        }
-                        last_error = "fallback hierarchy empty (combined dump)".to_string();
-                    }
-                    Err(error) => last_error = error.message,
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-        }
-        // Legacy per-command path as a safety net for shells/devices where the
-        // combined `sh -c` invocation cannot spawn or cannot run uiautomator.
-        for attempt in 0..3 {
+        let mut errors: Vec<String> = Vec::new();
+        for (attempt, compressed) in [(1, false), (2, true)] {
             let _ = run_android_command("rm", &["-f", &path]);
-            match run_android_command("uiautomator", &["dump", &path]) {
+            let mut args = vec!["dump"];
+            if compressed {
+                args.push("--compressed");
+            }
+            args.push(&path);
+            match run_android_command_timeout("uiautomator", &args, Duration::from_millis(4000)) {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     let stderr = String::from_utf8_lossy(&out.stderr);
-                    match run_android_command("cat", &[&path]) {
-                        Ok(cat) => {
-                            let xml = String::from_utf8_lossy(&cat.stdout).to_string();
-                            if xml.contains("<hierarchy") {
-                                return Ok(xml);
-                            }
-                            last_error = format!(
-                                "empty hierarchy (stdout: {}, stderr: {})",
-                                stdout.trim(),
-                                stderr.trim()
-                            );
-                        }
-                        Err(error) => {
-                            last_error = format!(
-                                "could not read {path}: {} (stdout: {}, stderr: {})",
-                                error.message,
-                                stdout.trim(),
-                                stderr.trim()
-                            );
-                        }
-                    }
-                }
-                Err(error) => last_error = error.message,
-            }
-            if attempt < 2 {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-        }
-        for _ in 0..2 {
-            let _ = run_android_command("rm", &["-f", fallback]);
-            if let Ok(out) = run_android_command("uiautomator", &["dump"]) {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                if let Ok(cat) = run_android_command("cat", &[fallback]) {
-                    let xml = String::from_utf8_lossy(&cat.stdout).to_string();
+                    let xml = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+                        run_android_command("cat", &[&path])
+                            .map(|cat| String::from_utf8_lossy(&cat.stdout).into_owned())
+                            .unwrap_or_default()
+                    });
                     if xml.contains("<hierarchy") {
                         return Ok(xml);
                     }
-                    last_error = format!("fallback hierarchy empty ({})", stdout.trim());
+                    errors.push(format!(
+                        "attempt {attempt} compressed={compressed}: empty hierarchy (stdout: {}, stderr: {})",
+                        stdout.trim(),
+                        stderr.trim()
+                    ));
                 }
+                Err(error) => errors.push(format!(
+                    "attempt {attempt} compressed={compressed}: {}",
+                    error.message
+                )),
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        let fallback = "/sdcard/window_dump.xml";
+        let _ = run_android_command("rm", &["-f", fallback]);
+        match run_android_command_timeout(
+            "uiautomator",
+            &["dump", fallback],
+            Duration::from_millis(4000),
+        ) {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let xml = std::fs::read_to_string(fallback).unwrap_or_else(|_| {
+                    run_android_command("cat", &[fallback])
+                        .map(|cat| String::from_utf8_lossy(&cat.stdout).into_owned())
+                        .unwrap_or_default()
+                });
+                if xml.contains("<hierarchy") {
+                    return Ok(xml);
+                }
+                errors.push(format!(
+                    "fallback: empty hierarchy (stdout: {}, stderr: {})",
+                    stdout.trim(),
+                    stderr.trim()
+                ));
+            }
+            Err(error) => errors.push(format!("fallback: {}", error.message)),
         }
         Err(HelperError::new(
             "ax_unavailable",
-            if last_error.is_empty() {
-                "uiautomator dump returned no hierarchy XML".to_string()
-            } else {
-                format!("uiautomator dump returned no fresh hierarchy XML: {last_error}")
-            },
+            format!(
+                "uiautomator dump returned no fresh hierarchy XML: {}",
+                errors.join("; ")
+            ),
         ))
     }
 }
@@ -1711,6 +1992,54 @@ fn parse_android_node(e: &quick_xml::events::BytesStart<'_>, depth: usize) -> Pa
     }
 }
 
+/// Returns `(text, password)` for the focused editable field in a
+/// `uiautomator dump` hierarchy. Used to confirm an Android text field really
+/// cleared before typing and actually holds the requested value afterwards.
+fn focused_editable_field(xml: &str) -> Option<(String, bool)> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.name().as_ref() == b"node" => {
+                let mut attrs: HashMap<String, String> = HashMap::new();
+                for attr in e.attributes().with_checks(false).flatten() {
+                    let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
+                    let value = attr
+                        .unescape_value()
+                        .map(|v| v.into_owned())
+                        .unwrap_or_default();
+                    attrs.insert(key, value);
+                }
+                let class = attrs.get("class").map(String::as_str).unwrap_or("");
+                let focused = attrs.get("focused").map(String::as_str) == Some("true");
+                if focused && android_role(class) == "textfield" {
+                    let text = attrs.get("text").cloned().unwrap_or_default();
+                    let password = attrs.get("password").map(String::as_str) == Some("true");
+                    return Some((text, password));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
+/// Decides whether a shell-path Android text field is confirmed empty after
+/// select-all + delete. An empty EditText can surface its hint as the
+/// uiautomator `text` attribute, so a non-empty post-clear value is accepted
+/// only when it is not a residual fragment of the previous value: unchanged
+/// (hint stayed after the extra delete) or a different text not contained in
+/// the previous value (hint replaced the old value).
+fn android_field_cleared(previous: &str, after: &str) -> bool {
+    if after.is_empty() {
+        return true;
+    }
+    if after == previous {
+        return true;
+    }
+    !previous.contains(after)
+}
+
 fn android_role(class: &str) -> String {
     let simple = class.rsplit('.').next().unwrap_or(class);
     match simple {
@@ -1726,7 +2055,7 @@ fn android_role(class: &str) -> String {
         "FrameLayout" | "LinearLayout" | "RelativeLayout" | "ConstraintLayout"
         | "CoordinatorLayout" | "ViewGroup" => "group".into(),
         "View" => "view".into(),
-        other if other.is_empty() => "node".into(),
+        "" => "node".into(),
         other => simple_role(other),
     }
 }
@@ -1878,6 +2207,113 @@ fn run_android_command(program: &str, args: &[&str]) -> Result<Output, HelperErr
     Err(HelperError::new("command_failed", direct_error))
 }
 
+/// Run a command whose child is bounded by `timeout`. Both pipes are drained
+/// on background threads so a chatty child cannot block on a full pipe buffer
+/// before `try_wait` observes its exit (important for `uiautomator dump`,
+/// which can otherwise hang waiting for an idle animation).
+fn run_command_with_timeout(
+    mut command: Command,
+    label: &str,
+    timeout: Duration,
+) -> Result<Output, HelperError> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            HelperError::new("command_failed", format!("could not run {label}: {error}"))
+        })?;
+    let stdout_reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buffer = Vec::new();
+            let _ = pipe.read_to_end(&mut buffer);
+            buffer
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buffer = Vec::new();
+            let _ = pipe.read_to_end(&mut buffer);
+            buffer
+        })
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(HelperError::new(
+                        "command_timeout",
+                        format!("{label} timed out after {}ms", timeout.as_millis()),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(HelperError::new(
+                    "command_failed",
+                    format!("could not wait for {label}: {error}"),
+                ));
+            }
+        }
+    };
+    let stdout = stdout_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn run_android_command_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, HelperError> {
+    let program_path = android_program(program);
+    let mut direct = Command::new(&program_path);
+    direct.args(args);
+    let direct_error = match run_command_with_timeout(direct, program, timeout) {
+        Ok(out) if out.status.success() => return Ok(out),
+        Ok(out) => format!(
+            "{} exited with {}: {}",
+            program,
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(error) if error.code == "command_timeout" => return Err(error),
+        Err(error) => format!("could not run {program}: {}", error.message),
+    };
+
+    let command_line = std::iter::once(shell_quote(&program_path))
+        .chain(args.iter().map(|a| shell_quote(a)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for su in ["su", "/system/xbin/su", "/system/bin/su"] {
+        let mut command = Command::new(su);
+        command.args(["-c", &command_line]);
+        match run_command_with_timeout(command, su, timeout) {
+            Ok(out) if out.status.success() => return Ok(out),
+            Err(error) if error.code == "command_timeout" => return Err(error),
+            _ => {}
+        }
+    }
+    Err(HelperError::new("command_failed", direct_error))
+}
+
 /// Pixel formats emitted by `screencap` raw output (Android `PixelFormat`).
 const RAW_FORMAT_RGBA_8888: u32 = 1;
 const RAW_FORMAT_RGBX_8888: u32 = 2;
@@ -2007,7 +2443,8 @@ fn decode_raw_screencap(bytes: &[u8]) -> Result<image::RgbaImage, String> {
             .ok_or_else(|| "invalid raw screencap dimensions".to_string());
     }
     let mut rgba = Vec::with_capacity(header.width as usize * header.height as usize * 4);
-    for chunk in payload.chunks_exact(4) {
+    let (chunks, _) = payload.as_chunks::<4>();
+    for chunk in chunks {
         let pixel = match (header.format, header.big_endian) {
             (RAW_FORMAT_RGBA_8888, false) => [chunk[0], chunk[1], chunk[2], chunk[3]],
             (RAW_FORMAT_RGBA_8888, true) => [chunk[3], chunk[2], chunk[1], chunk[0]],
@@ -2709,7 +3146,7 @@ mod tests {
         // Unsupported format, short input, and PNG bytes are rejected so the
         // caller falls back to `screencap -p`.
         let mut unsupported = raw_header(4, 4, 4, false, false);
-        unsupported.extend_from_slice(&vec![0u8; 4 * 4 * 4]);
+        unsupported.extend_from_slice(&[0u8; 4 * 4 * 4]);
         assert!(parse_raw_screencap_header(&unsupported).is_err());
         assert!(parse_raw_screencap_header(&[0u8; 8]).is_err());
         let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
@@ -2750,6 +3187,58 @@ mod tests {
     #[test]
     fn android_reports_foreground_route_for_directed_input() {
         assert_eq!(AndroidBackend::new().directed_input_route(), "system");
+    }
+
+    #[test]
+    fn finds_focused_editable_text_for_clear_and_write_verification() {
+        let xml = r#"<hierarchy rotation="0">
+            <node class="android.widget.EditText" text="old value" focused="true" password="false" bounds="[0,0][100,50]" />
+            <node class="android.widget.EditText" text="other" focused="false" bounds="[0,60][100,100]" />
+        </hierarchy>"#;
+        assert_eq!(
+            focused_editable_field(xml),
+            Some(("old value".to_string(), false))
+        );
+        let cleared = r#"<hierarchy>
+            <node class="android.widget.EditText" text="" focused="true" bounds="[0,0][100,50]" />
+        </hierarchy>"#;
+        assert_eq!(
+            focused_editable_field(cleared),
+            Some((String::new(), false))
+        );
+        let password = r#"<hierarchy>
+            <node class="android.widget.EditText" text="••••" focused="true" password="true" bounds="[0,0][100,50]" />
+        </hierarchy>"#;
+        assert_eq!(
+            focused_editable_field(password),
+            Some(("••••".to_string(), true))
+        );
+        let entity = r#"<hierarchy>
+            <node class="android.widget.EditText" text="a &amp; b" focused="true" bounds="[0,0][100,50]" />
+        </hierarchy>"#;
+        assert_eq!(
+            focused_editable_field(entity),
+            Some(("a & b".to_string(), false))
+        );
+        // Not focused or not editable: no field is reported.
+        let unset = r#"<hierarchy>
+            <node class="android.widget.EditText" text="draft" focused="false" bounds="[0,0][100,50]" />
+            <node class="android.widget.TextView" text="label" focused="true" bounds="[0,60][100,100]" />
+        </hierarchy>"#;
+        assert_eq!(focused_editable_field(unset), None);
+        assert_eq!(focused_editable_field("<hierarchy/>"), None);
+    }
+
+    #[test]
+    fn android_field_clear_check_handles_hints_and_residual_fragments() {
+        assert!(android_field_cleared("hello cua 3", ""));
+        // Empty field whose hint is exposed as text and stayed unchanged.
+        assert!(android_field_cleared("Test input", "Test input"));
+        // Hint surfaced after the real value was cleared.
+        assert!(android_field_cleared("hello cua 3", "Test input"));
+        // Residual prefix/suffix after a failed clear must be rejected.
+        assert!(!android_field_cleared("hello cua 3", "hello"));
+        assert!(!android_field_cleared("hello cua 3", " cua 3"));
     }
 
     #[test]

@@ -3,7 +3,7 @@ import type { AppWidgetEntry } from "./appsClient";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushAsync, renderHook } from "../../test/renderHook";
-import { clearAppWidgetCache, useAppWidgets, WIDGET_REFRESH_MS } from "./useAppWidgets";
+import { clearAppWidgetCache, useAppWidgets, WIDGET_BATCH_SIZE, WIDGET_REFRESH_MS } from "./useAppWidgets";
 
 const appWidgetSummaries = vi.fn<(ids: string[]) => Promise<AppWidgetEntry[]>>();
 vi.mock("./appsClient", () => ({
@@ -166,6 +166,29 @@ describe("useAppWidgets", () => {
     await flushAsync();
     expect(remoteFetch).toHaveBeenCalledTimes(2);
     again.unmount();
+  });
+
+  it("splits more than 32 widget ids into bounded batches and keeps partial results", async () => {
+    const ids = Array.from({ length: 35 }, (_, index) => `app-${index}`);
+    const remoteFetch = vi.fn(async (batch: string[]) => {
+      if (batch.length < WIDGET_BATCH_SIZE)
+        throw new Error("second batch failed");
+      return batch.map(id => ({ appId: id, summary: summary(id, 8) }));
+    });
+    const hook = renderHook(() =>
+      useAppWidgets(true, true, ids, { scope: "desktop_batch", fetch: remoteFetch }));
+    await flushAsync();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(remoteFetch).toHaveBeenCalledTimes(2);
+    expect(remoteFetch.mock.calls.map(call => call[0].length).sort((a, b) => b - a)).toEqual([32, 3]);
+    expect(hook.current.widgets["app-0"]?.summary?.metrics[0]?.value).toBe("8%");
+    expect(hook.current.widgets["app-33"]?.summary?.metrics[0]?.value).toBe("8%");
+    expect(hook.current.widgets["app-7"]?.summary).toBeUndefined();
+    expect(hook.current.widgets["app-7"]?.error).toBe("second batch failed");
+    hook.unmount();
   });
 
   it("keeps a remote desktop's last summary when its batch fails", async () => {

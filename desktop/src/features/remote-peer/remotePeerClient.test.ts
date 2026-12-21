@@ -19,6 +19,7 @@ const {
   abortRemoteRun,
   archiveRemoteConversation,
   archiveRemoteWorkspace,
+  callRemoteAppAction,
   connectRemotePeer,
   disconnectRemotePeer,
   compactRemoteConversation,
@@ -1487,6 +1488,7 @@ describe("a host's app catalogue", () => {
           hasBackend: true,
           pinned: true,
           status: "ok",
+          actions: [{ id: "summary", title: "Read summary", method: "GET", path: "/api/summary" }],
         },
         {
           id: "broken-lite",
@@ -1523,8 +1525,37 @@ describe("a host's app catalogue", () => {
       ],
     });
     expect(snapshot.apps[1]?.lite).toBeNull();
+    expect(snapshot.apps[1]?.actions).toEqual([
+      { id: "summary", title: "Read summary", description: null, method: "GET", path: "/api/summary" },
+    ]);
     expect(snapshot.apps[2]?.lite).toBeNull();
     expect(snapshot.apps[3]?.lite).toBeNull();
+  });
+
+  it("runs a manifest action on its host and returns the parsed result", async () => {
+    invokeMock.mockResolvedValue({
+      app: "system-monitor",
+      action: { id: "summary", title: "Read summary", method: "GET", path: "/api/summary" },
+      status: 200,
+      ok: true,
+      body: "{\"cpu\":12}",
+    });
+    const result = await callRemoteAppAction("desktop_a", "system-monitor", "summary");
+    expect(lastCall()).toEqual({
+      args: {
+        desktopId: "desktop_a",
+        command: {
+          type: "app_action",
+          appId: "system-monitor",
+          appActionId: "summary",
+          appActionBody: "",
+        },
+        lane: "list",
+      },
+      command: "remote_peer_request",
+    });
+    expect(result).toMatchObject({ app: "system-monitor", ok: true, status: 200, body: "{\"cpu\":12}" });
+    expect(result.action.id).toBe("summary");
   });
 });
 

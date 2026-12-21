@@ -371,6 +371,10 @@ export const resources = {
         createApp: "Create app with Agent",
         createAppCard: "Create app",
         createAppHint: "Describe what you want and the Agent builds it in a new conversation",
+        offlineCached: "Offline — showing the last saved app list",
+        runAction: "Run actions for {{title}}",
+        confirmAction: "This action may change app data.",
+        confirmActionRun: "Run",
         createPrompt: "Create an app that: ",
         modify: "Modify",
         modifyPromptTitle: "Modify the app \"{{title}}\" (subdirectory `{{id}}/`):",
@@ -618,6 +622,21 @@ export const resources = {
           "partial": "Partially complete",
           "single": "Single participant"
         },
+        "persistentTitle": "Persistent Mode",
+        "persistentStart": "Start persistent execution",
+        "persistentObjective": "Objective for persistent execution",
+        "persistentActive": "Persistent",
+        "persistentWaiting": "Waiting",
+        "persistentPaused": "Paused",
+        "persistentDone": "Persistent task complete",
+        "persistentFailed": "Persistent Mode request failed",
+        "persistentAction": {
+          "pause": "Pause",
+          "resume": "Resume",
+          "off": "Turn mode off after this round",
+          "stop": "Stop task"
+        },
+
         "fusionTabs": {
           "discussion": "Discussion",
           "issues": "Issues and conclusions",
@@ -1832,6 +1851,10 @@ export const resources = {
         createApp: "让 Agent 创建应用",
         createAppCard: "创建应用",
         createAppHint: "描述想要的功能，Agent 会在新对话里帮你做出来",
+        offlineCached: "当前离线，显示上次保存的应用列表",
+        runAction: "运行「{{title}}」的动作",
+        confirmAction: "这个动作可能会修改应用数据。",
+        confirmActionRun: "运行",
         createPrompt: "请创建应用实现功能：",
         modify: "修改",
         modifyPromptTitle: "请修改应用「{{title}}」（子目录 `{{id}}/`）：",
@@ -2067,6 +2090,21 @@ export const resources = {
           "partial": "部分完成",
           "single": "单模型意见"
         },
+        "persistentTitle": "持续执行模式",
+        "persistentStart": "开启持续执行",
+        "persistentObjective": "持续执行的目标",
+        "persistentActive": "持续执行中",
+        "persistentWaiting": "等待中",
+        "persistentPaused": "已暂停",
+        "persistentDone": "持续任务已完成",
+        "persistentFailed": "持续执行操作失败",
+        "persistentAction": {
+          "pause": "暂停",
+          "resume": "恢复",
+          "off": "关闭持续模式（本轮正常结束）",
+          "stop": "停止任务"
+        },
+
         "fusionTabs": {
           "discussion": "讨论记录",
           "issues": "分歧与结论",

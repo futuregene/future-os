@@ -738,9 +738,55 @@ def self_test() -> None:
             if row["variant"] == "candidate"
         ), bad_report["attempts"]
         assert bad_report["summary"]["candidate"]["tokens_per_correct_success"] is None
+        # The real agent adapter's exact-accounting contract, exercised through
+        # a fake `future` binary (no model or desktop required).
+        adapter_path = Path(__file__).resolve().parent / "e2e_agent_adapter.py"
+        proc = subprocess.run(
+            [sys.executable, str(adapter_path), "--self-test"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        # The design-matrix suite config is valid and its fixture script works.
+        suite_path = Path(__file__).resolve().parent / "e2e.suite.example.json"
+        suite = load_config(suite_path)
+        suite_runner = Runner(copy.deepcopy(suite), root / "suite-check", 10)
+        suite_runner.validate()
+        task_ids = {task["id"] for task in suite["tasks"]}
+        for required in (
+            "form_10_fields",
+            "scroll_list",
+            "occluded_dual_window",
+            "exception_recovery_reconnect",
+        ):
+            assert required in task_ids, task_ids
+        fixtures_path = Path(__file__).resolve().parent / "e2e_task_fixtures.py"
+        workdir = root / "fixture-work"
+        for task_id in task_ids:
+            for command in (
+                ["prepare", task_id, "--workdir", str(workdir)],
+                ["cleanup", task_id, "--workdir", str(workdir)],
+            ):
+                done = subprocess.run(
+                    [sys.executable, str(fixtures_path), *command],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                assert done.returncode == 0, done.stdout + done.stderr
+        benchapp_path = Path(__file__).resolve().parent / "benchapp.py"
+        benchapp = subprocess.run(
+            [sys.executable, str(benchapp_path), "--self-test"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert benchapp.returncode == 0, benchapp.stdout + benchapp.stderr
         print(
             "E2E SELFTEST PASS: paired ordering, verification, token/wall metrics, "
-            "paired bootstrap, deterministic replay, adapter contract failure"
+            "paired bootstrap, deterministic replay, adapter contract failure, "
+            "real agent adapter + design-matrix suite fixtures + BenchApp state server"
         )
 
 

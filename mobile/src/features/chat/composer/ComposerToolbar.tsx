@@ -7,11 +7,13 @@ import { resolveModelReference, resolveModelThinkingLevel } from "../../../remot
 import { useTheme } from "../../../theme/ThemeContext";
 import { useComposerCompletion } from "../useComposerCompletion";
 import { useStopRequest } from "../useStopRequest";
+import { PersistentComposerControl } from "./PersistentComposerControl";
 import { useStyles } from "./composerStyles";
 interface Props {
   remote: RemoteControls;
   t: TFunction;
   compactToolbar: boolean;
+  draft: string;
   compacting: boolean;
   activeModelLabel: string;
   selector: "model" | "thinking" | null;
@@ -30,7 +32,7 @@ interface Props {
   onOpenQueueChoice: () => void;
 }
 
-export function ComposerToolbar({ remote, t, compactToolbar, compacting, activeModelLabel, selector, setSelector, completion, editable, openAttachmentMenu, stopRequest, skillEvaluating, canSend, send, hasDraft, onOpenQueueChoice }: Props) {
+export function ComposerToolbar({ remote, t, compactToolbar, draft, compacting, activeModelLabel, selector, setSelector, completion, editable, openAttachmentMenu, stopRequest, skillEvaluating, canSend, send, hasDraft, onOpenQueueChoice }: Props) {
   const styles = useStyles();
   const { colors } = useTheme();
   // The effort this conversation actually runs at on the selected model. A level
@@ -111,6 +113,12 @@ export function ComposerToolbar({ remote, t, compactToolbar, compacting, activeM
           <ChevronDown color={colors.inkMuted} size={14} />
         </Pressable>
       </View>
+      <PersistentComposerControl
+        disabled={!editable || remote.connectionPresentation.level !== "connected"}
+        draft={draft}
+        remote={remote}
+        t={t}
+      />
       <Pressable
         accessibilityLabel={t("skills.choose")}
         accessibilityRole="button"

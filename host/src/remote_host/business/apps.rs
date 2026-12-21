@@ -4,8 +4,10 @@
 //! directly. `list_apps` answers the catalogue, `open_app` returns one app's
 //! page as a self-contained bundle with the remote bridge installed,
 //! `app_http` proxies the page's API/static requests back to the loopback
-//! runtime, and `app_status` reports the same live diagnostics as the local
-//! `apps_status` command without starting the service.
+//! runtime, `app_action` invokes a manifest-declared action with the same
+//! result shape as the local desktop command, and `app_status` reports the
+//! same live diagnostics as the local `apps_status` command without starting
+//! the service.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -174,6 +176,31 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             let id = cmd.app_id.clone();
             let result = crate::runtime::run_blocking(move || {
                 crate::apps::remote_token(&id).map(|token| json!({"appId": &id, "token": token}))
+            })
+            .await;
+            match result {
+                Ok(Ok(data)) => reply(sink, true, data, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "app_action" => {
+            let id = cmd.app_id.clone();
+            let action_id = cmd.app_action_id.clone();
+            let body = if cmd.app_action_body.is_empty() {
+                None
+            } else {
+                Some(cmd.app_action_body.clone())
+            };
+            let result = crate::runtime::run_blocking(move || {
+                let outcome = crate::apps::actions::call_result(&id, &action_id, body.as_deref())?;
+                if outcome.body.len() > MAX_APP_HTTP_BODY {
+                    return Err(format!(
+                        "app action response is {} bytes, above the {MAX_APP_HTTP_BODY}-byte remote limit",
+                        outcome.body.len()
+                    ));
+                }
+                serde_json::to_value(outcome).map_err(|error| error.to_string())
             })
             .await;
             match result {
@@ -911,6 +938,7 @@ mod tests {
                 }],
                 text: Some("Warm".to_string()),
                 updated_at: None,
+                series: Vec::new(),
                 fetched_at: 1_000,
             },
         );
@@ -1229,6 +1257,42 @@ mod tests {
         assert!(!success);
         assert!(error.unwrap_or_default().contains("token"));
 
+        crate::apps::server::stop();
+    }
+
+    #[tokio::test]
+    async fn app_action_validates_app_action_and_body_before_starting_the_runtime() {
+        let _home = HomeGuard::new("business-apps-action");
+        crate::remote::test_support::init_store();
+        execute(&command("list_apps"), &RecordingSink::default()).await;
+
+        let mut no_app = command("app_action");
+        no_app.app_id = "futureos-missing-app".into();
+        no_app.app_action_id = "summary".into();
+        let sink = RecordingSink::default();
+        execute(&no_app, &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(!success);
+        assert!(error.unwrap_or_default().contains("futureos-missing-app"));
+
+        let mut unknown = command("app_action");
+        unknown.app_id = "system-monitor".into();
+        unknown.app_action_id = "missing-action".into();
+        let sink = RecordingSink::default();
+        execute(&unknown, &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(!success);
+        assert!(error.unwrap_or_default().contains("unknown action"));
+
+        let mut bad_body = command("app_action");
+        bad_body.app_id = "system-monitor".into();
+        bad_body.app_action_id = "summary".into();
+        bad_body.app_action_body = "{not json".into();
+        let sink = RecordingSink::default();
+        execute(&bad_body, &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(!success);
+        assert!(error.unwrap_or_default().contains("valid JSON"));
         crate::apps::server::stop();
     }
 

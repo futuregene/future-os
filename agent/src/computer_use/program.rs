@@ -18,10 +18,12 @@ use boa_engine::parser::Parser;
 use boa_engine::property::{Attribute, PropertyDescriptor};
 use boa_engine::{js_string, Context, JsNativeError, JsResult, JsValue, NativeFunction, Source};
 use regex::Regex;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -39,6 +41,8 @@ pub const MAX_PROGRAM_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_WAIT_UNTIL_TIMEOUT_MS: u64 = 3_000;
 const MAX_WAIT_UNTIL_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_WAIT_UNTIL_INTERVAL_MS: u64 = 100;
+/// Remaining-time budget attached to each helper request made from one JS call.
+const PROGRAM_CALL_BUDGET_MS: u64 = 25_000;
 
 /// Text returned to the model from one program call.
 const MAX_OUTPUT_CHARS: usize = 12_000;
@@ -57,6 +61,22 @@ const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub struct ProgramResult {
     pub text: String,
     pub images: Vec<String>,
+    /// Images dropped from this call's output by the image count/byte budget.
+    pub images_omitted: usize,
+    /// Total data-URL bytes attached to this call's output.
+    pub image_bytes: usize,
+}
+
+/// Cumulative per-session image budget statistics for one JS program session.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionImageStats {
+    pub calls: u64,
+    pub images: u64,
+    pub bytes: u64,
+    pub omitted: u64,
+    pub last_budget_images: usize,
+    pub last_budget_bytes: usize,
 }
 
 pub type HelperCall = Arc<dyn Fn(&Value) -> Result<Value> + Send + Sync>;
@@ -70,9 +90,10 @@ struct ProgramEnv {
     call: HelperCall,
     output: RefCell<ProgramOutput>,
     timers: RefCell<TimerState>,
-    last_receipt: RefCell<Value>,
     versions: RefCell<VersionState>,
     cwd: SharedCwd,
+    session_id: Option<String>,
+    call_deadline: RefCell<Instant>,
 }
 
 /// Latest observation versions seen in helper responses, used to attach
@@ -196,6 +217,10 @@ pub struct ProgramSession {
     call: HelperCall,
     idle_timeout: Duration,
     cwd: SharedCwd,
+    /// Stable helper session id: every helper request from this JS session
+    /// carries it so helper frames/trees/receipts/images stay partitioned.
+    session_id: String,
+    image_stats: Mutex<SessionImageStats>,
 }
 
 struct SessionState {
@@ -249,7 +274,26 @@ impl ProgramSession {
             call,
             idle_timeout,
             cwd: Arc::new(parking_lot::RwLock::new(cwd)),
+            session_id: fresh_program_session_id(),
+            image_stats: Mutex::new(SessionImageStats {
+                last_budget_images: MAX_PROGRAM_IMAGES,
+                last_budget_bytes: MAX_PROGRAM_IMAGE_BYTES,
+                ..SessionImageStats::default()
+            }),
         }
+    }
+
+    /// Stable helper session id for this JS program session.
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// Cumulative image count/byte/omission statistics for this session.
+    pub fn image_stats(&self) -> SessionImageStats {
+        self.image_stats
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     /// Keep the JS runtime's working directory in step with the session when
@@ -280,6 +324,7 @@ impl ProgramSession {
                         self.call.clone(),
                         self.idle_timeout,
                         self.cwd.clone(),
+                        Some(self.session_id.clone()),
                     )?);
                     tracing::debug!(target: "future_agent::computer_use", lock_ms, spawn_ms = spawn_start.elapsed().as_millis() as u64, recycled, "computer_run_code worker spawned");
                 } else {
@@ -309,6 +354,18 @@ impl ProgramSession {
                     tracing::debug!(target: "future_agent::computer_use", elapsed_ms = run_start.elapsed().as_millis() as u64, "computer_run_code worker replied");
                     self.inner.lock().unwrap_or_else(|e| e.into_inner()).has_run = true;
                     let mut result = result?;
+                    {
+                        let mut stats = self
+                            .image_stats
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        stats.calls = stats.calls.saturating_add(1);
+                        stats.images = stats.images.saturating_add(result.images.len() as u64);
+                        stats.bytes = stats.bytes.saturating_add(result.image_bytes as u64);
+                        stats.omitted = stats.omitted.saturating_add(result.images_omitted as u64);
+                        stats.last_budget_images = MAX_PROGRAM_IMAGES;
+                        stats.last_budget_bytes = MAX_PROGRAM_IMAGE_BYTES;
+                    }
                     if recycled {
                         result.text = if result.text.is_empty() {
                             RECYCLE_NOTICE.to_string()
@@ -345,13 +402,18 @@ impl Drop for ProgramSession {
 }
 
 impl Worker {
-    fn spawn(call: HelperCall, idle_timeout: Duration, cwd: SharedCwd) -> Result<Self> {
+    fn spawn(
+        call: HelperCall,
+        idle_timeout: Duration,
+        cwd: SharedCwd,
+        session_id: Option<String>,
+    ) -> Result<Self> {
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
         let join = std::thread::Builder::new()
             .name("future-cua-program".to_string())
             .spawn(move || {
                 let thread_start = Instant::now();
-                let mut runtime = Runtime::new(call, cwd);
+                let mut runtime = Runtime::new(call, cwd, session_id);
                 tracing::debug!(target: "future_agent::computer_use", elapsed_ms = thread_start.elapsed().as_millis() as u64, ok = runtime.is_ok(), "computer_run_code worker thread ready");
                 while let Ok(command) = rx.recv_timeout(idle_timeout) {
                     let result = match runtime.as_mut() {
@@ -376,8 +438,18 @@ pub fn run(code: &str) -> Result<ProgramResult> {
 }
 
 fn execute_with(code: &str, call: HelperCall) -> Result<ProgramResult> {
-    let mut runtime = Runtime::new(call, Arc::new(parking_lot::RwLock::new(None)))?;
+    let mut runtime = Runtime::new(call, Arc::new(parking_lot::RwLock::new(None)), None)?;
     runtime.execute(code)
+}
+
+fn fresh_program_session_id() -> String {
+    static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SESSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("cua-js-{}-{nanos}-{seq}", std::process::id())
 }
 
 struct Runtime {
@@ -385,7 +457,7 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn new(call: HelperCall, cwd: SharedCwd) -> Result<Self> {
+    fn new(call: HelperCall, cwd: SharedCwd, session_id: Option<String>) -> Result<Self> {
         let mut context = Context::default();
         context
             .runtime_limits_mut()
@@ -394,9 +466,10 @@ impl Runtime {
             call,
             output: RefCell::new(ProgramOutput::default()),
             timers: RefCell::new(TimerState::default()),
-            last_receipt: RefCell::new(Value::Null),
             versions: RefCell::new(VersionState::default()),
             cwd,
+            session_id,
+            call_deadline: RefCell::new(Instant::now()),
         });
         install_globals(&mut context)
             .map_err(|error| anyhow!("JS runtime setup failed: {error}"))?;
@@ -414,6 +487,8 @@ impl Runtime {
                 .ok_or_else(|| anyhow!("JS runtime state disappeared"))?;
             *env.output.borrow_mut() = ProgramOutput::default();
             *env.timers.borrow_mut() = TimerState::default();
+            *env.call_deadline.borrow_mut() =
+                Instant::now() + Duration::from_millis(PROGRAM_CALL_BUDGET_MS);
         }
         // Reset the callback registry while keeping the persistent globals.
         self.context
@@ -520,6 +595,8 @@ impl Runtime {
         }
         Ok(ProgramResult {
             text,
+            image_bytes: output.image_bytes,
+            images_omitted: output.images_omitted,
             images: output.images,
         })
     }
@@ -1185,6 +1262,7 @@ const BOOTSTRAP_JS: &str = r#"
 globalThis.window = globalThis;
 globalThis.self = globalThis;
 globalThis.global = globalThis;
+globalThis.__cua_last_receipt = null;
 globalThis.queueMicrotask = (fn, ...args) => Promise.resolve().then(() => fn(...args));
 globalThis.setImmediate = (fn, ...args) => setTimeout(fn, 0, ...args);
 globalThis.clearImmediate = (id) => clearTimeout(id);
@@ -1242,6 +1320,21 @@ fn install_globals(context: &mut Context) -> JsResult<()> {
         .function(
             NativeFunction::from_fn_ptr(js_expect),
             js_string!("expect"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_verify),
+            js_string!("verify"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_fill_form),
+            js_string!("fillForm"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_image),
+            js_string!("image"),
             2,
         )
         .function(
@@ -1802,36 +1895,61 @@ fn record_response_versions(env: &ProgramEnv, request: &Value, response: &Value)
     }
 }
 
+fn inject_program_context(env: &ProgramEnv, request: &Value) -> Value {
+    let mut enriched = request.clone();
+    let Some(object) = enriched.as_object_mut() else {
+        return enriched;
+    };
+    if let Some(session_id) = env.session_id.as_deref() {
+        object.insert("sessionId".into(), json!(session_id));
+    }
+    if !object.contains_key("deadlineMs") {
+        let remaining = env
+            .call_deadline
+            .borrow()
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        object.insert("deadlineMs".into(), json!(remaining.max(1)));
+    }
+    enriched
+}
+
 fn invoke_helper(context: &mut Context, request: &Value) -> Result<Value, String> {
     let env = context
         .get_data::<ProgramEnv>()
         .ok_or_else(|| "internal error: program runtime missing".to_string())?;
     let prepared = prepare_guarded_request(env, request);
+    let prepared = inject_program_context(env, &prepared);
     let response = (env.call)(&prepared).map_err(|error| error.to_string())?;
     record_response_versions(env, &prepared, &response);
     Ok(response)
 }
 
-fn set_last_receipt(context: &mut Context, response: Value) {
-    if let Some(env) = context.get_data::<ProgramEnv>() {
-        *env.last_receipt.borrow_mut() = response;
-    }
+fn store_last_receipt_value(context: &mut Context, value: JsValue) -> JsResult<()> {
+    context
+        .global_object()
+        .set(js_string!("__cua_last_receipt"), value, false, context)?;
+    Ok(())
+}
+
+/// Convert the response to its JS value once and keep that same value as the
+/// session's `lastReceipt`; no second copy of the base64 image is retained.
+fn store_last_receipt_json(context: &mut Context, response: &Value) -> JsResult<JsValue> {
+    let value = JsValue::from_json(response, context)?;
+    store_last_receipt_value(context, value.clone())?;
+    Ok(value)
 }
 
 fn call_raw(context: &mut Context, request: &Value) -> JsResult<Value> {
     let response = invoke_helper(context, request).map_err(js_error)?;
-    set_last_receipt(context, response.clone());
+    let _ = store_last_receipt_json(context, &response)?;
     Ok(response)
 }
 
 fn js_last_receipt(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let receipt = context
-        .get_data::<ProgramEnv>()
-        .ok_or_else(|| js_error("internal error: program runtime missing"))?
-        .last_receipt
-        .borrow()
-        .clone();
-    JsValue::from_json(&receipt, context)
+    context
+        .global_object()
+        .get(js_string!("__cua_last_receipt"), context)
 }
 
 fn call_text(context: &mut Context, request: &Value) -> JsResult<JsValue> {
@@ -1840,16 +1958,16 @@ fn call_text(context: &mut Context, request: &Value) -> JsResult<JsValue> {
 }
 
 fn call_json(context: &mut Context, request: &Value) -> JsResult<JsValue> {
-    let response = call_raw(context, request)?;
-    JsValue::from_json(&response, context)
+    let response = invoke_helper(context, request).map_err(js_error)?;
+    store_last_receipt_json(context, &response)
 }
 
 fn stripped_response(context: &mut Context, request: &Value) -> JsResult<JsValue> {
-    let mut response = call_raw(context, request)?;
+    let mut response = invoke_helper(context, request).map_err(js_error)?;
     if let Some(object) = response.as_object_mut() {
         object.remove("ok");
     }
-    JsValue::from_json(&response, context)
+    store_last_receipt_json(context, &response)
 }
 
 fn text_request(
@@ -2429,6 +2547,35 @@ fn wait_condition_once(
     (matched, observation)
 }
 
+fn verification_status(matched: bool, observation: &Map<String, Value>) -> &'static str {
+    if matched {
+        "verified"
+    } else if observation.contains_key("lastError") {
+        "unknown"
+    } else {
+        "mismatch"
+    }
+}
+
+fn verification_summary(
+    status: &str,
+    matched: bool,
+    attempts: u64,
+    waited_ms: u64,
+    condition: &Value,
+    observation: &Map<String, Value>,
+) -> Value {
+    json!({
+        "kind": "observation",
+        "status": status,
+        "matched": matched,
+        "attempts": attempts,
+        "waitedMs": waited_ms,
+        "condition": condition,
+        "observation": Value::Object(observation.clone()),
+    })
+}
+
 fn wait_until_evaluate(
     context: &mut Context,
     args: &[JsValue],
@@ -2450,26 +2597,48 @@ fn wait_until_evaluate(
         attempts += 1;
         let (matched, observation) = wait_condition_once(context, &condition, &options);
         if matched {
+            let waited = started.elapsed().as_millis() as u64;
+            let status = verification_status(true, &observation);
+            let verification = verification_summary(
+                status,
+                true,
+                attempts,
+                waited,
+                &condition_value,
+                &observation,
+            );
             return Ok((
                 json!({
                     "ok": true,
                     "matched": true,
                     "attempts": attempts,
-                    "waitedMs": started.elapsed().as_millis() as u64,
+                    "waitedMs": waited,
                     "observation": Value::Object(observation),
+                    "verification": verification,
                 }),
                 condition_value,
             ));
         }
         let elapsed = started.elapsed();
         if elapsed >= timeout {
+            let waited = started.elapsed().as_millis() as u64;
+            let status = verification_status(false, &observation);
+            let verification = verification_summary(
+                status,
+                false,
+                attempts,
+                waited,
+                &condition_value,
+                &observation,
+            );
             return Ok((
                 json!({
                     "ok": false,
                     "matched": false,
                     "attempts": attempts,
-                    "waitedMs": started.elapsed().as_millis() as u64,
+                    "waitedMs": waited,
                     "observation": Value::Object(observation),
+                    "verification": verification,
                 }),
                 condition_value,
             ));
@@ -2477,6 +2646,34 @@ fn wait_until_evaluate(
         let remaining = timeout.saturating_sub(elapsed);
         std::thread::sleep(interval.min(remaining));
     }
+}
+
+/// `cua.verify(condition, options?)` evaluates an observable condition once
+/// and returns a structured verification summary. It never equates a screen
+/// change with task completion: only the declared observable values decide.
+fn js_verify(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let condition_value = arg_json(args, 0, context)?
+        .ok_or_else(|| type_error("cua.verify(condition, options?): condition is required"))?;
+    let condition = parse_wait_condition(&condition_value, "verify")?;
+    let options_map = arg_object(args, 1, "verify", context)?;
+    let options = parse_wait_options(options_map, "verify")?;
+    let started = Instant::now();
+    let (matched, observation) = wait_condition_once(context, &condition, &options);
+    let waited = started.elapsed().as_millis() as u64;
+    let status = verification_status(matched, &observation);
+    let verification =
+        verification_summary(status, matched, 1, waited, &condition_value, &observation);
+    let result = json!({
+        "ok": matched,
+        "verified": matched,
+        "status": status,
+        "condition": condition_value,
+        "attempts": 1,
+        "waitedMs": waited,
+        "observation": Value::Object(observation),
+        "verification": verification,
+    });
+    JsValue::from_json(&result, context)
 }
 
 fn js_wait_until(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -2501,6 +2698,505 @@ fn js_expect(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
     Err(js_error(format!(
         "cua.expect condition not matched after {waited}ms ({attempts} attempt(s)): {condition_text}. Last observation: {observation}"
     )))
+}
+
+fn js_image(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let image_id = arg_string(args, 0, "image", "imageId", context)?;
+    let mut request = Map::new();
+    merge_options(&mut request, arg_object(args, 1, "image", context)?);
+    request.insert("command".into(), json!("image"));
+    request.insert("imageId".into(), json!(image_id));
+    let response = invoke_helper(context, &Value::Object(request)).map_err(js_error)?;
+    if response.get("ok").and_then(Value::as_bool) == Some(false) {
+        let code = response
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("image_not_found");
+        let message = response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("image handle is expired or evicted");
+        return Err(js_error(format!(
+            "cua.image({image_id}): {message} ({code}); image handles are short-lived and bounded — take a fresh screenshot"
+        )));
+    }
+    store_last_receipt_json(context, &response)
+}
+
+#[derive(Debug, Clone)]
+struct AxFieldInfo {
+    id: String,
+    title: String,
+    automation_id: Option<String>,
+    value: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum FieldLocator {
+    AutomationId(String),
+    Id(String),
+}
+
+impl FieldLocator {
+    fn pass_id(&self) -> &str {
+        match self {
+            FieldLocator::AutomationId(value) | FieldLocator::Id(value) => value,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            FieldLocator::AutomationId(value) => json!({"automationId": value}),
+            FieldLocator::Id(value) => json!({"id": value}),
+        }
+    }
+
+    fn matches(&self, info: &AxFieldInfo) -> bool {
+        match self {
+            FieldLocator::AutomationId(value) => info.automation_id.as_deref() == Some(value),
+            FieldLocator::Id(value) => info.id == *value,
+        }
+    }
+}
+
+fn parse_ax_quoted_at(text: &str) -> Option<(String, usize)> {
+    let mut chars = text.char_indices();
+    let (_, first) = chars.next()?;
+    if first != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    let mut escaped = false;
+    for (index, ch) in chars {
+        if escaped {
+            match ch {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                other => out.push(other),
+            }
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '"' => return Some((out, index + 1)),
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn parse_ax_quoted_attr(text: &str, key: &str) -> Option<String> {
+    let marker = format!("{key}=\"");
+    let start = text.find(&marker)?;
+    parse_ax_quoted_at(&text[start + key.len() + 1..]).map(|(value, _)| value)
+}
+
+fn parse_ax_field_line(line: &str) -> Option<AxFieldInfo> {
+    let trimmed = line.trim_start();
+    let rest = trimmed.strip_prefix('[')?;
+    let close = rest.find(']')?;
+    let id = rest[..close].trim();
+    if id.is_empty() || id.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let after = rest[close + 1..].trim_start();
+    let role_end = after
+        .find(|ch: char| ch.is_whitespace() || ch == '"')
+        .unwrap_or(after.len());
+    if role_end == 0 {
+        return None;
+    }
+    let mut tail = &after[role_end..];
+    tail = tail.trim_start();
+    let mut title = String::new();
+    if tail.starts_with('"') {
+        if let Some((parsed, consumed)) = parse_ax_quoted_at(tail) {
+            title = parsed;
+            tail = &tail[consumed..];
+        }
+    }
+    let automation_id = parse_ax_quoted_attr(tail, "automationId");
+    let value = tail
+        .find(" = \"")
+        .and_then(|index| parse_ax_quoted_at(&tail[index + 3..]).map(|(parsed, _)| parsed));
+    Some(AxFieldInfo {
+        id: id.to_string(),
+        title,
+        automation_id,
+        value,
+    })
+}
+
+fn parse_ax_field_lines(text: &str) -> Vec<AxFieldInfo> {
+    text.lines().filter_map(parse_ax_field_line).collect()
+}
+
+#[derive(Debug, Clone)]
+struct FillFieldSpec {
+    label: String,
+    id: Option<String>,
+    automation_id: Option<String>,
+    name: Option<String>,
+    value: Value,
+    expected: String,
+}
+
+fn scalar_expected_string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn fill_optional_string(map: &Map<String, Value>, key: &str) -> Option<String> {
+    map.get(key).and_then(|value| match value {
+        Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
+fn parse_fill_fields(raw: &Value) -> JsResult<Vec<FillFieldSpec>> {
+    let mut specs = Vec::new();
+    match raw {
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let Some(map) = item.as_object() else {
+                    return Err(type_error(format!(
+                        "cua.fillForm: fields[{index}] must be an object"
+                    )));
+                };
+                let value = map.get("value").cloned().ok_or_else(|| {
+                    type_error(format!("cua.fillForm: fields[{index}] requires `value`"))
+                })?;
+                let id = fill_optional_string(map, "id");
+                let automation_id = fill_optional_string(map, "automationId");
+                let name = fill_optional_string(map, "field")
+                    .or_else(|| fill_optional_string(map, "label"))
+                    .or_else(|| fill_optional_string(map, "name"))
+                    .or_else(|| fill_optional_string(map, "title"));
+                if id.is_none() && automation_id.is_none() && name.is_none() {
+                    return Err(type_error(format!(
+                        "cua.fillForm: fields[{index}] needs `id`, `automationId` or a field label/name"
+                    )));
+                }
+                let label = name
+                    .clone()
+                    .or_else(|| automation_id.clone())
+                    .or_else(|| id.clone())
+                    .unwrap_or_else(|| format!("field-{}", index + 1));
+                let expected = scalar_expected_string(&value);
+                specs.push(FillFieldSpec {
+                    label,
+                    id,
+                    automation_id,
+                    name,
+                    value,
+                    expected,
+                });
+            }
+        }
+        Value::Object(map) => {
+            for (name, value) in map {
+                let expected = scalar_expected_string(value);
+                specs.push(FillFieldSpec {
+                    label: name.clone(),
+                    id: None,
+                    automation_id: None,
+                    name: Some(name.clone()),
+                    value: value.clone(),
+                    expected,
+                });
+            }
+        }
+        _ => {
+            return Err(type_error(
+                "cua.fillForm(fields, options?): fields must be an array of {id?, automationId?, label?, value} or an object map",
+            ))
+        }
+    }
+    if specs.is_empty() {
+        return Err(type_error("cua.fillForm: fields must not be empty"));
+    }
+    Ok(specs)
+}
+
+fn resolve_fill_field<'a>(
+    lines: &'a [AxFieldInfo],
+    spec: &FillFieldSpec,
+) -> Option<(FieldLocator, &'a AxFieldInfo)> {
+    let selected = if let Some(automation_id) = spec.automation_id.as_deref() {
+        lines
+            .iter()
+            .find(|info| info.automation_id.as_deref() == Some(automation_id))?
+    } else if let Some(id) = spec.id.as_deref() {
+        lines.iter().find(|info| info.id == id)?
+    } else {
+        let name = spec.name.as_deref()?;
+        lines
+            .iter()
+            .find(|info| info.title == name)
+            .or_else(|| {
+                lines
+                    .iter()
+                    .find(|info| info.automation_id.as_deref() == Some(name))
+            })
+            .or_else(|| lines.iter().find(|info| info.id == name))?
+    };
+    let locator = match selected.automation_id.as_deref() {
+        Some(automation_id) if !automation_id.is_empty() => {
+            FieldLocator::AutomationId(automation_id.to_string())
+        }
+        _ => FieldLocator::Id(selected.id.clone()),
+    };
+    Some((locator, selected))
+}
+
+fn fill_target_options(options: &Map<String, Value>) -> Map<String, Value> {
+    let mut target = Map::new();
+    for key in ["app", "windowId", "maxElements", "maxDepth"] {
+        if let Some(value) = options.get(key) {
+            if !value.is_null() {
+                target.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    target
+}
+
+fn app_identity(response: &Value) -> Option<String> {
+    let app = response.get("app")?.as_object()?;
+    let name = app.get("bundleId").and_then(Value::as_str).unwrap_or("");
+    let label = app.get("app").and_then(Value::as_str).unwrap_or("");
+    let pid = app.get("pid").and_then(Value::as_i64).unwrap_or(0);
+    if name.is_empty() && label.is_empty() {
+        return None;
+    }
+    Some(format!("{label}|{name}|{pid}"))
+}
+
+/// `cua.fillForm(fields, options?)` closes the loop locally: read the tree
+/// once to resolve stable locators (preferring automationId), write each field
+/// with a refresh and read its value back, stop on a new page or failure, and
+/// return per-field results plus a verification summary. It never throws for
+/// a field-level failure; the structured result carries the reason.
+fn js_fill_form(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let fields_raw = arg_json(args, 0, context)?
+        .ok_or_else(|| type_error("cua.fillForm(fields, options?): fields is required"))?;
+    let specs = parse_fill_fields(&fields_raw)?;
+    let options = arg_object(args, 1, "fillForm", context)?.unwrap_or_default();
+    let stop_on_new_page = options
+        .get("stopOnNewPage")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let target = fill_target_options(&options);
+    let total = specs.len();
+
+    let mut tree_request = target.clone();
+    tree_request.insert("command".into(), json!("tree"));
+    let tree_response = match invoke_helper(context, &Value::Object(tree_request)) {
+        Ok(response) => response,
+        Err(error) => {
+            return JsValue::from_json(
+                &json!({
+                    "ok": false,
+                    "filled": 0,
+                    "total": total,
+                    "results": [],
+                    "changedFields": [],
+                    "stoppedReason": "tree_error",
+                    "skipped": total,
+                    "error": error,
+                    "observation": Value::Null,
+                    "verification": {
+                        "kind": "fillForm",
+                        "status": "unknown",
+                        "verifiedFields": 0,
+                        "totalFields": total,
+                    },
+                }),
+                context,
+            );
+        }
+    };
+    let initial_text = tree_response
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let initial_lines = parse_ax_field_lines(initial_text);
+    let initial_title = tree_response
+        .get("windowTitle")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let initial_identity = app_identity(&tree_response);
+    let initial_tree_revision = tree_response
+        .get("treeRevision")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let initial_app = tree_response.get("app").cloned().unwrap_or(Value::Null);
+
+    let mut results: Vec<Value> = Vec::new();
+    let mut changed_fields: Vec<String> = Vec::new();
+    let mut filled = 0usize;
+    let mut verified_fields = 0usize;
+    let mut failed_fields = 0usize;
+    let mut stopped_reason: Option<&'static str> = None;
+
+    for spec in &specs {
+        let Some((locator, info)) = resolve_fill_field(&initial_lines, spec) else {
+            failed_fields += 1;
+            results.push(json!({
+                "field": spec.label,
+                "ok": false,
+                "verified": false,
+                "error": "not_found",
+                "expected": spec.expected,
+                "actual": Value::Null,
+            }));
+            stopped_reason = Some("not_found");
+            break;
+        };
+        let initial_value = info.value.clone().unwrap_or_default();
+        let mut set_request = target.clone();
+        set_request.insert("command".into(), json!("set_value"));
+        set_request.insert("id".into(), json!(locator.pass_id()));
+        set_request.insert("value".into(), spec.value.clone());
+        set_request.insert("refreshTree".into(), json!(true));
+        match invoke_helper(context, &Value::Object(set_request)) {
+            Ok(response) => {
+                let new_text = response.get("text").and_then(Value::as_str).unwrap_or("");
+                let new_lines = parse_ax_field_lines(new_text);
+                let new_title = response
+                    .get("windowTitle")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let new_identity = app_identity(&response);
+                let new_page =
+                    (initial_title.is_some() && new_title.is_some() && new_title != initial_title)
+                        || (initial_identity.is_some()
+                            && new_identity.is_some()
+                            && new_identity != initial_identity);
+                let readback = new_lines
+                    .iter()
+                    .find(|candidate| locator.matches(candidate))
+                    .map(|candidate| candidate.value.clone().unwrap_or_default());
+                let changed = initial_value != spec.expected;
+                if new_page && stop_on_new_page {
+                    filled += 1;
+                    if changed {
+                        changed_fields.push(spec.label.clone());
+                    }
+                    results.push(json!({
+                        "field": spec.label,
+                        "ok": true,
+                        "verified": false,
+                        "navigated": true,
+                        "locator": locator.to_json(),
+                        "expected": spec.expected,
+                        "actual": readback,
+                        "changed": changed,
+                        "windowTitle": new_title,
+                    }));
+                    stopped_reason = Some("new_page");
+                    break;
+                }
+                let Some(actual) = readback else {
+                    failed_fields += 1;
+                    results.push(json!({
+                        "field": spec.label,
+                        "ok": false,
+                        "verified": false,
+                        "error": "element_missing",
+                        "locator": locator.to_json(),
+                        "expected": spec.expected,
+                        "actual": Value::Null,
+                    }));
+                    stopped_reason = Some("element_missing");
+                    break;
+                };
+                if actual != spec.expected {
+                    failed_fields += 1;
+                    results.push(json!({
+                        "field": spec.label,
+                        "ok": false,
+                        "verified": false,
+                        "error": "readback_mismatch",
+                        "locator": locator.to_json(),
+                        "expected": spec.expected,
+                        "actual": actual,
+                        "changed": changed,
+                    }));
+                    stopped_reason = Some("readback_mismatch");
+                    break;
+                }
+                filled += 1;
+                verified_fields += 1;
+                if changed {
+                    changed_fields.push(spec.label.clone());
+                }
+                results.push(json!({
+                    "field": spec.label,
+                    "ok": true,
+                    "verified": true,
+                    "locator": locator.to_json(),
+                    "expected": spec.expected,
+                    "actual": actual,
+                    "changed": changed,
+                    "treeRevision": response.get("treeRevision").cloned().unwrap_or(Value::Null),
+                }));
+            }
+            Err(error) => {
+                failed_fields += 1;
+                results.push(json!({
+                    "field": spec.label,
+                    "ok": false,
+                    "verified": false,
+                    "error": "set_value_failed",
+                    "message": error,
+                    "locator": locator.to_json(),
+                    "expected": spec.expected,
+                    "actual": Value::Null,
+                }));
+                stopped_reason = Some("error");
+                break;
+            }
+        }
+    }
+    let skipped = total.saturating_sub(results.len());
+    let verification_status = match stopped_reason {
+        None => "verified",
+        Some(_) if filled > 0 => "partial",
+        Some(_) => "failed",
+    };
+    let result = json!({
+        "ok": stopped_reason.is_none() && filled == total,
+        "filled": filled,
+        "total": total,
+        "results": results,
+        "changedFields": changed_fields,
+        "stoppedReason": stopped_reason,
+        "skipped": skipped,
+        "observation": {
+            "kind": "tree",
+            "treeRevision": initial_tree_revision,
+            "windowTitle": initial_title,
+            "app": initial_app,
+        },
+        "verification": {
+            "kind": "fillForm",
+            "status": verification_status,
+            "verifiedFields": verified_fields,
+            "failedFields": failed_fields,
+            "totalFields": total,
+            "stoppedReason": stopped_reason,
+        },
+    });
+    JsValue::from_json(&result, context)
 }
 
 fn js_invoke(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -2635,7 +3331,7 @@ fn js_batch(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
     if refresh_tree {
         call_text(context, &Value::Object(request))
     } else {
-        let receipt = call_raw(context, &Value::Object(request))?;
+        let receipt = invoke_helper(context, &Value::Object(request)).map_err(js_error)?;
         // Internal post-batch refresh: do not persist the JPEG to disk.
         let shot_request = json!({
             "command": "screenshot",
@@ -2644,13 +3340,12 @@ fn js_batch(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
             "persist": false
         });
         let merged = match invoke_helper(context, &shot_request) {
-            Ok(shot) => crate::computer_use::merge_action_observation(&receipt, &shot),
+            Ok(shot) => crate::computer_use::merge_action_observation_owned(receipt, shot),
             Err(error) => {
                 crate::computer_use::action_receipt_with_observation_error(&receipt, &error)
             }
         };
-        set_last_receipt(context, merged.clone());
-        JsValue::from_json(&merged, context)
+        store_last_receipt_json(context, &merged)
     }
 }
 
@@ -2691,15 +3386,24 @@ fn js_console_log(_this: &JsValue, args: &[JsValue], context: &mut Context) -> J
 
 fn inspect_value(value: &JsValue, context: &mut Context) -> JsResult<(String, Option<String>)> {
     let json = value.to_json(context).ok().flatten();
-    if let Some(json) = &json {
-        if let Some(observation) = crate::computer_use::observation_from_response(0, json) {
-            return Ok((
-                observation.caption,
-                observation.image_data_urls.into_iter().next(),
-            ));
+    if let Some(json) = json {
+        let has_image = json
+            .get("image")
+            .and_then(Value::as_str)
+            .is_some_and(|image| !image.is_empty());
+        if has_image {
+            if let Some(observation) = crate::computer_use::observation_from_response_owned(0, json)
+            {
+                return Ok((
+                    observation.caption,
+                    observation.image_data_urls.into_iter().next(),
+                ));
+            }
+            return Ok(("Screenshot attached.".to_string(), None));
         }
+        return Ok((render_value(value, Some(&json), context), None));
     }
-    Ok((render_value(value, json.as_ref(), context), None))
+    Ok((render_value(value, None, context), None))
 }
 
 fn render_value(value: &JsValue, json: Option<&Value>, context: &mut Context) -> String {
@@ -3292,17 +3996,20 @@ fn js_list_windows(_this: &JsValue, args: &[JsValue], context: &mut Context) -> 
 
 fn js_get_window(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let window_id = arg_string(args, 0, "getWindow", "windowId", context)?;
-    let app = if let Some(options) = arg_object(args, 1, "getWindow", context)? {
-        options
-            .get("app")
+    let undefined = JsValue::undefined();
+    let second = args.get(1).unwrap_or(&undefined);
+    let app = if second.as_object().is_some() {
+        let options = second.to_json(context)?;
+        match options
+            .as_ref()
+            .and_then(|value| value.get("app"))
             .and_then(Value::as_str)
-            .map(str::to_string)
+        {
+            Some(app) => Some(app.to_string()),
+            None => app_selector_from_value(second, "getWindow", context)?,
+        }
     } else {
-        app_selector_from_value(
-            args.get(1).unwrap_or(&JsValue::undefined()),
-            "getWindow",
-            context,
-        )?
+        app_selector_from_value(second, "getWindow", context)?
     };
     let mut request = json!({"command": "list_windows"});
     if let Some(app) = &app {
@@ -3584,8 +4291,8 @@ fn js_get_action_schema(
     JsValue::from_json(&selected, context)
 }
 
-fn action_schema() -> Value {
-    json!({
+pub(crate) fn action_schema() -> Value {
+    let mut schema = json!({
         "getCapabilities": {"returns": "platform, permissions, systemInput, sessionLocked, methods"},
         "getState": {"returns": "capabilities plus frontmost application and screen"},
         "listApps": {"returns": "running applications"},
@@ -3596,7 +4303,17 @@ fn action_schema() -> Value {
         "activate": {"args": ["app"], "note": "brings the app to the foreground"},
         "launchApp": {"args": ["app"], "returns": "app handle"},
         "show": {"args": ["app or window"], "note": "restores a minimized window"},
-        "click": {"args": ["x, y, options?", "object", "[x, y]"], "options": ["input: auto|app|system", "modifiers", "windowId", "app", "relative"], "note": "coordinates in the latest screenshot (or in that window's scoped screenshot when windowId/app is given); relative:true uses 0..999. Returns text; cua.lastReceipt() has dispatched/route/foregroundChanged/heldInput"},
+        "click": {"args": ["x, y, options?", "object", "[x, y]"], "options": ["input: auto|app|system", "modifiers", "windowId", "app", "relative", "leaseMs"], "note": "coordinates in the latest screenshot (or in that window's scoped screenshot when windowId/app is given); relative:true uses 0..999. Returns text; cua.lastReceipt() has dispatch, dispatched/route/foregroundChanged/heldInput, observation and verification"},
+        "doubleClick": {"args": ["x, y, options?", "object", "[x, y]"], "note": "same options and receipt fields as click"},
+        "rightClick": {"args": ["x, y, options?", "object", "[x, y]"], "note": "same options and receipt fields as click"},
+        "drag": {"args": ["x1, y1, x2, y2, options?", "object"], "note": "integer pixels or relative:true thousandths; returns dispatch receipt"},
+        "scroll": {"args": ["dy, options?", "object"], "note": "positive dy scrolls up; options include x, y, dx, app, windowId, relative"},
+        "invoke": {"args": ["id", "options?"], "note": "accessibility default action on a tree element id; returns refreshed tree when available"},
+        "select": {"args": ["id", "options?"], "note": "selects a selectable row/cell/list item by element id"},
+        "setValue": {"args": ["id", "value", "options?"], "note": "writes a control value and refreshes the tree"},
+        "performAction": {"args": ["id", "axAction", "argument?", "options?"], "note": "runs an advertised accessibility action from listActions"},
+        "selectText": {"args": ["id", "text", "options?"], "note": "selects a literal text occurrence or places a caret beside it"},
+        "listActions": {"args": ["id", "options?"], "note": "lists the accessibility action names advertised by an element"},
         "type": {"args": ["text", "options?"]},
         "key": {"args": ["combo", "options?"]},
         "pressKey": {"args": ["key, modifiers?, options?"], "note": "available on app and window handles; modifiers array is combined with key, third options object is forwarded (input, windowId, app, refreshTree)"},
@@ -3605,11 +4322,14 @@ fn action_schema() -> Value {
         "paste": {"args": ["text", "options?"]},
         "mouseMove": {"args": ["x, y, options?", "[x, y]", "object"]},
         "toggleMouse": {"args": ["button, direction, options?", "down, options?", "object"]},
-        "sendKeyEvent": {"args": ["key, \"down\"|\"up\", options?", "key, boolean"]},
+        "sendKeyEvent": {"args": ["key, \"down\"|\"up\", options?", "key, boolean"]}
+    });
+    let rest = json!({
         "tree": {"args": ["app? or options"], "options": ["app", "windowId", "maxElements", "maxDepth", "includeScreenshot", "showDiff", "expectedTreeRevision"], "fields": ["treeRevision", "automationId", "class", "patterns", "valueWritable"], "note": "showDiff diffs against the previous tree of the same app/window target only"},
-        "screenshot": {"args": ["app? or options"], "options": ["app", "windowId", "maxWidth (default 2048)", "stream (macOS short-burst SCStream, falls back)"], "returns": "text, image, path, width, height, frameId, captureMode; app/window getScreenshot covers that target"},
+        "screenshot": {"args": ["app? or options"], "options": ["app", "windowId", "maxWidth (default 2048)", "stream (macOS short-burst SCStream, falls back)", "includeImage (default true; false omits base64 and returns imageId)"], "returns": "text, image (unless includeImage:false), imageId, path, width, height, frameId, observation; app/window getScreenshot covers that target"},
+        "image": {"args": ["imageId", "options?"], "returns": "base64 image for a short-lived imageId; throws a clear expired/evicted error (image_not_found) when the handle is gone"},
         "zoom": {"args": ["x, y, w, h, options?"]},
-        "batch": {"args": ["actions", "options?"], "options": ["observe: auto|ax|screenshot", "expectedFrameId", "expectedTreeRevision"]},
+        "batch": {"args": ["actions", "options?"], "options": ["observe: auto|ax|screenshot", "expectedFrameId", "expectedTreeRevision", "deadlineMs"], "returns": "text, treeRevision or image, completedSteps, failedStep, dispatch, observation, verification"},
         "wait": {"args": ["ms"]},
         "waitUntil": {
             "args": ["condition", "options?"],
@@ -3621,15 +4341,30 @@ fn action_schema() -> Value {
                 "windowTitle: string (target window title equals)"
             ],
             "options": ["app", "windowId", "maxElements", "maxDepth", "timeoutMs (default 3000, max 10000)", "intervalMs (default 100)"],
-            "returns": "{ok, matched, attempts, waitedMs, observation}; polls tree/frontmost only, stops on first match, never throws on timeout"
+            "returns": "{ok, matched, attempts, waitedMs, observation, verification}; polls tree/frontmost only, stops on first match, never throws on timeout"
         },
         "expect": {
             "args": ["condition", "options?"],
             "note": "same declarative condition/options as waitUntil, but throws a clear Error when the condition is not matched within timeoutMs"
         },
+        "verify": {
+            "args": ["condition", "options?"],
+            "condition": ["treeContains", "treeNotContains", "valueEquals", "frontmost", "windowTitle"],
+            "returns": "{ok, verified, status: verified|mismatch|unknown, condition, attempts:1, waitedMs, observation, verification}; evaluates only observable values once and never treats screen change alone as completion"
+        },
+        "fillForm": {
+            "args": ["fields", "options?"],
+            "fields": "[{id?, automationId?, label?/name?/title?, value}] or {label: value}; reads the tree once to resolve stable locators (preferring automationId), writes each value with refreshTree:true and reads it back",
+            "options": ["app", "windowId", "maxElements", "maxDepth", "stopOnNewPage (default true)"],
+            "returns": "{ok, filled, total, results, changedFields, stoppedReason, skipped, observation, verification}; stops at the first new page or failure, never throws for field failures"
+        },
         "frontmost": {"returns": "frontmost application"},
         "call": {"args": ["raw helper request object"]}
-    })
+    });
+    if let (Value::Object(target), Value::Object(rest)) = (&mut schema, rest) {
+        target.extend(rest);
+    }
+    schema
 }
 
 // ─── App handle methods ────────────────────────────────────────────────────
@@ -4983,6 +5718,10 @@ mod tests {
             inspect(wins.length);
             const win = await calc.getWindow("15604");
             inspect(win.windowId, win.title);
+            const winByApp = await cua.getWindow("15604", "com.apple.calculator");
+            inspect("win-by-app", winByApp.windowId, winByApp.title);
+            const winByOptions = await cua.getWindow("15604", { app: "com.apple.calculator" });
+            inspect("win-by-options", winByOptions.windowId);
             inspect(await calc.getAccessibilityTree({ details: true }));
             inspect(await win.getScreenshot());
             await win.invoke("3");
@@ -5026,6 +5765,16 @@ mod tests {
         assert!(result.text.contains("macos 3"), "{}", result.text);
         assert!(result.text.contains("1 Calculator"), "{}", result.text);
         assert!(result.text.contains("15604"), "{}", result.text);
+        assert!(
+            result.text.contains("win-by-app 15604 Calculator"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("win-by-options 15604"),
+            "{}",
+            result.text
+        );
         assert!(result.text.contains("Screenshot 10x10"), "{}", result.text);
         assert!(
             result.text.contains("com.apple.calculator"),
@@ -5298,7 +6047,7 @@ mod tests {
         let (result, requests) = run_mock(
             r#"
             const res = await cua.waitUntil({ treeContains: "Ready" }, { timeoutMs: 2000, intervalMs: 10 });
-            inspect("wait", res.ok, res.matched, res.attempts, typeof res.waitedMs, res.observation.tree.includes("Ready"));
+            inspect("wait", res.ok, res.matched, res.attempts, typeof res.waitedMs, res.observation.tree.includes("Ready"), res.verification.status);
             "#,
             move |request| {
                 assert_eq!(request["command"], "tree");
@@ -5317,7 +6066,9 @@ mod tests {
         );
         let result = result.unwrap();
         assert!(
-            result.text.contains("wait true true 2 number true"),
+            result
+                .text
+                .contains("wait true true 2 number true verified"),
             "{}",
             result.text
         );
@@ -5333,7 +6084,7 @@ mod tests {
               { treeContains: "Missing", treeNotContains: "Loading", windowTitle: "Expected" },
               { app: "Demo", windowId: 42, maxElements: 50, maxDepth: 3, timeoutMs: 60, intervalMs: 10 }
             );
-            inspect("timeout", res.ok, res.matched, res.attempts >= 1, res.waitedMs >= 40, res.observation.windowTitle);
+            inspect("timeout", res.ok, res.matched, res.attempts >= 1, res.waitedMs >= 40, res.observation.windowTitle, res.verification.status);
             "#,
             |_request| {
                 Ok(
@@ -5343,7 +6094,9 @@ mod tests {
         );
         let result = result.unwrap();
         assert!(
-            result.text.contains("timeout false false true true Other"),
+            result
+                .text
+                .contains("timeout false false true true Other mismatch"),
             "{}",
             result.text
         );
@@ -5365,11 +6118,11 @@ mod tests {
         let (result, requests) = run_mock(
             r#"
             const ok = await cua.waitUntil({ valueEquals: { id: "1", value: "Ada" } }, { timeoutMs: 500, intervalMs: 5 });
-            inspect("value", ok.matched, ok.attempts);
+            inspect("value", ok.matched, ok.attempts, ok.verification.status);
             const front = await cua.waitUntil({ frontmost: "Calculator" }, { intervalMs: 5, timeoutMs: 500 });
             inspect("front", front.matched, front.observation.frontmost.app);
             const expected = await cua.expect({ treeContains: "button" }, { timeoutMs: 500, intervalMs: 5 });
-            inspect("expect", expected.ok, expected.matched);
+            inspect("expect", expected.ok, expected.matched, expected.verification.status);
             try {
               await cua.expect({ valueEquals: { id: "1", value: "Bob" } }, { timeoutMs: 30, intervalMs: 5 });
               inspect("stale false");
@@ -5392,13 +6145,21 @@ mod tests {
             },
         );
         let result = result.unwrap();
-        assert!(result.text.contains("value true 1"), "{}", result.text);
+        assert!(
+            result.text.contains("value true 1 verified"),
+            "{}",
+            result.text
+        );
         assert!(
             result.text.contains("front true Calculator"),
             "{}",
             result.text
         );
-        assert!(result.text.contains("expect true true"), "{}", result.text);
+        assert!(
+            result.text.contains("expect true true verified"),
+            "{}",
+            result.text
+        );
         assert!(result.text.contains("threw true true"), "{}", result.text);
         assert!(requests
             .iter()
@@ -5581,5 +6342,381 @@ mod tests {
             "{}",
             result.text
         );
+    }
+
+    #[test]
+    fn verify_returns_structured_verification_for_match_mismatch_and_unknown() {
+        let (result, requests) = run_mock(
+            r#"
+            const matched = await cua.verify({
+              treeContains: "Name",
+              valueEquals: { id: "4", value: "Ada" },
+              windowTitle: "Form",
+              frontmost: "Notes"
+            });
+            inspect("match", JSON.stringify(matched));
+            const mismatch = await cua.verify({ valueEquals: { id: "4", value: "Grace" } });
+            inspect("mismatch", JSON.stringify(mismatch));
+            const unknown = await cua.verify({ treeContains: "X" }, { app: "Missing" });
+            inspect("unknown", JSON.stringify(unknown));
+            "#,
+            |request| match request["command"].as_str().unwrap_or("") {
+                "tree" => {
+                    if request["app"] == "Missing" {
+                        Err(anyhow!("helper transport down"))
+                    } else {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "[4] textfield \"Name\" = \"Ada\"",
+                            "windowTitle": "Form",
+                            "treeRevision": 7
+                        }))
+                    }
+                }
+                "frontmost" => Ok(json!({
+                    "ok": true,
+                    "frontmost": {"app": "Notes", "bundleId": "com.apple.Notes"}
+                })),
+                other => panic!("unexpected command {other}"),
+            },
+        );
+        let result = result.unwrap();
+        let line = |prefix: &str| -> Value {
+            let raw = result
+                .text
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap_or_else(|| panic!("missing line {prefix} in {}", result.text));
+            serde_json::from_str(raw).unwrap()
+        };
+        let matched = line("match ");
+        assert_eq!(matched["ok"], true);
+        assert_eq!(matched["verified"], true);
+        assert_eq!(matched["status"], "verified");
+        assert_eq!(matched["attempts"], 1);
+        assert_eq!(matched["verification"]["kind"], "observation");
+        assert_eq!(matched["verification"]["status"], "verified");
+        assert_eq!(matched["observation"]["windowTitle"], "Form");
+        assert_eq!(matched["observation"]["frontmost"]["app"], "Notes");
+
+        let mismatch = line("mismatch ");
+        assert_eq!(mismatch["ok"], false);
+        assert_eq!(mismatch["verified"], false);
+        assert_eq!(mismatch["status"], "mismatch");
+        assert_eq!(mismatch["verification"]["status"], "mismatch");
+
+        let unknown = line("unknown ");
+        assert_eq!(unknown["ok"], false);
+        assert_eq!(unknown["status"], "unknown");
+        assert_eq!(unknown["verification"]["status"], "unknown");
+        let last_error = unknown["observation"]["lastError"].as_str().unwrap();
+        assert!(last_error.contains("helper transport down"), "{last_error}");
+        assert_eq!(requests.len(), 4);
+    }
+
+    #[test]
+    fn fill_form_reads_tree_once_writes_by_automation_id_and_verifies_readback() {
+        let values: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+        let handler_values = values.clone();
+        let (result, requests) = run_mock(
+            r#"
+            const result = await cua.fillForm([
+              { automationId: "first", value: "Ada" },
+              { label: "Last", value: "Lovelace" },
+              { label: "Email", value: "ada@example.com" }
+            ]);
+            inspect("fill", JSON.stringify(result));
+            "#,
+            move |request| {
+                let tree_text = |values: &HashMap<String, String>| {
+                    let value = |key: &str| values.get(key).cloned().unwrap_or_default();
+                    format!(
+                        "[10] textfield \"First\" automationId=\"first\" = \"{}\"\n[11] textfield \"Last\" automationId=\"last\" = \"{}\"\n[12] textfield \"Email\" automationId=\"email\" = \"{}\"",
+                        value("first"),
+                        value("last"),
+                        value("email")
+                    )
+                };
+                match request["command"].as_str().unwrap_or("") {
+                    "tree" => {
+                        let values = handler_values.lock().unwrap();
+                        Ok(json!({
+                            "ok": true,
+                            "text": tree_text(&values),
+                            "windowTitle": "Profile",
+                            "treeRevision": 1,
+                            "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                        }))
+                    }
+                    "set_value" => {
+                        let id = request["id"].as_str().unwrap().to_string();
+                        let value = request["value"].as_str().unwrap().to_string();
+                        let mut values = handler_values.lock().unwrap();
+                        values.insert(id, value);
+                        Ok(json!({
+                            "ok": true,
+                            "text": tree_text(&values),
+                            "windowTitle": "Profile",
+                            "treeRevision": 2,
+                            "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                        }))
+                    }
+                    other => panic!("unexpected command {other}"),
+                }
+            },
+        );
+        let result = result.unwrap();
+        let raw = result
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("fill "))
+            .expect("fill output");
+        let fill: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(fill["ok"], true);
+        assert_eq!(fill["filled"], 3);
+        assert_eq!(fill["total"], 3);
+        assert!(fill["stoppedReason"].is_null());
+        assert_eq!(fill["skipped"], 0);
+        assert_eq!(fill["changedFields"], json!(["first", "Last", "Email"]));
+        assert_eq!(fill["verification"]["status"], "verified");
+        assert_eq!(fill["verification"]["verifiedFields"], 3);
+        assert_eq!(fill["results"][0]["locator"]["automationId"], "first");
+        assert_eq!(fill["results"][0]["actual"], "Ada");
+        assert_eq!(fill["results"][1]["locator"]["automationId"], "last");
+
+        // One initial tree read, then one set_value with refreshTree per field.
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[0]["command"], "tree");
+        let set_ids: Vec<&str> = requests[1..]
+            .iter()
+            .map(|request| request["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(set_ids, vec!["first", "last", "email"]);
+        assert!(requests[1..]
+            .iter()
+            .all(|request| request["refreshTree"] == true));
+    }
+
+    #[test]
+    fn fill_form_stops_on_new_page_and_reports_readback_mismatch() {
+        let (page_result, _) = run_mock(
+            r#"
+            const result = await cua.fillForm([
+              { label: "First", value: "Ada" },
+              { label: "Last", value: "Go" },
+              { label: "Email", value: "later@example.com" }
+            ]);
+            inspect("page", JSON.stringify(result));
+            "#,
+            |request| match request["command"].as_str().unwrap_or("") {
+                "tree" => Ok(json!({
+                    "ok": true,
+                    "text": "[10] textfield \"First\" = \"\"\n[11] textfield \"Last\" = \"\"\n[12] textfield \"Email\" = \"\"",
+                    "windowTitle": "Profile",
+                    "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                })),
+                "set_value" => {
+                    if request["id"] == "11" {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "[20] button \"Done\"",
+                            "windowTitle": "Success",
+                            "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                        }))
+                    } else {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "[10] textfield \"First\" = \"Ada\"\n[11] textfield \"Last\" = \"\"\n[12] textfield \"Email\" = \"\"",
+                            "windowTitle": "Profile",
+                            "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                        }))
+                    }
+                }
+                other => panic!("unexpected command {other}"),
+            },
+        );
+        let page_result = page_result.unwrap();
+        let raw = page_result
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("page "))
+            .expect("page output");
+        let page: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(page["ok"], false);
+        assert_eq!(page["filled"], 2);
+        assert_eq!(page["total"], 3);
+        assert_eq!(page["skipped"], 1);
+        assert_eq!(page["stoppedReason"], "new_page");
+        assert_eq!(page["results"].as_array().unwrap().len(), 2);
+        assert_eq!(page["results"][1]["navigated"], true);
+        assert_eq!(page["results"][1]["verified"], false);
+        assert_eq!(page["verification"]["status"], "partial");
+
+        let (mismatch_result, _) = run_mock(
+            r#"
+            const result = await cua.fillForm({ Name: "Ada" });
+            inspect("mismatch", JSON.stringify(result));
+            "#,
+            |request| match request["command"].as_str().unwrap_or("") {
+                "tree" | "set_value" => Ok(json!({
+                    "ok": true,
+                    "text": "[10] textfield \"Name\" = \"old\"",
+                    "windowTitle": "Profile",
+                    "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                })),
+                other => panic!("unexpected command {other}"),
+            },
+        );
+        let mismatch_result = mismatch_result.unwrap();
+        let raw = mismatch_result
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("mismatch "))
+            .expect("mismatch output");
+        let mismatch: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(mismatch["ok"], false);
+        assert_eq!(mismatch["filled"], 0);
+        assert_eq!(mismatch["stoppedReason"], "readback_mismatch");
+        assert_eq!(mismatch["results"][0]["error"], "readback_mismatch");
+        assert_eq!(mismatch["results"][0]["expected"], "Ada");
+        assert_eq!(mismatch["results"][0]["actual"], "old");
+        assert_eq!(mismatch["verification"]["status"], "failed");
+    }
+
+    #[test]
+    fn image_facade_include_image_last_receipt_and_session_stats() {
+        let (call, requests) = mock_call(|request| {
+            match request["command"].as_str().unwrap_or("") {
+                "screenshot" => {
+                    if request.get("includeImage").and_then(Value::as_bool) == Some(false) {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "Screenshot attached (image omitted).",
+                            "imageId": "img-1",
+                            "imageOmitted": true,
+                            "observation": {"kind": "screenshot", "imageId": "img-1", "included": false}
+                        }))
+                    } else {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "Screenshot attached: 4x2 pixels.",
+                            "image": "aGVsbG8=",
+                            "imageId": "img-2",
+                            "imageWidth": 4,
+                            "imageHeight": 2,
+                            "observation": {"kind": "screenshot", "imageId": "img-2", "included": true}
+                        }))
+                    }
+                }
+                "image" => {
+                    if request["imageId"] == "img-1" {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "Image img-1 attached.",
+                            "image": "aGVsbG8=",
+                            "imageId": "img-1"
+                        }))
+                    } else {
+                        Ok(json!({
+                            "ok": false,
+                            "code": "image_not_found",
+                            "error": "image handle expired or evicted"
+                        }))
+                    }
+                }
+                other => panic!("unexpected command {other}"),
+            }
+        });
+        let session = ProgramSession::new(call);
+        let session_id = session.session_id().to_string();
+        assert!(session_id.starts_with("cua-js-"), "{session_id}");
+        let result = session
+            .run(
+                r#"
+                const shot = await cua.screenshot({ includeImage: false });
+                const receipt = cua.lastReceipt();
+                inspect("meta", shot.imageId, shot.imageOmitted, "image" in shot, receipt.imageId, receipt === shot);
+                const fetched = await cua.image("img-1");
+                inspect("fetched", fetched.imageId, fetched.image);
+                const full = await cua.screenshot();
+                inspect("sameReceipt", cua.lastReceipt() === full, "image" in full);
+                inspect(full);
+                try {
+                  await cua.image("img-old");
+                } catch (error) {
+                  inspect("expired", error.message);
+                }
+                "#,
+            )
+            .unwrap();
+        assert!(
+            result.text.contains("meta img-1 true false img-1 true"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("fetched img-1 aGVsbG8="),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("sameReceipt true true"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("expired"), "{}", result.text);
+        assert!(result.text.contains("image_not_found"), "{}", result.text);
+        assert!(
+            result.text.contains("expired or evicted"),
+            "{}",
+            result.text
+        );
+        assert_eq!(result.images.len(), 1);
+        assert_eq!(result.images[0], "data:image/jpeg;base64,aGVsbG8=");
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 4);
+        assert!(requests
+            .iter()
+            .all(|request| request["sessionId"] == session_id));
+        assert!(requests.iter().all(|request| {
+            let deadline = request["deadlineMs"].as_u64().unwrap_or(0);
+            deadline > 0 && deadline <= PROGRAM_CALL_BUDGET_MS
+        }));
+        assert_eq!(requests[0]["command"], "screenshot");
+        assert_eq!(requests[0]["includeImage"], false);
+        assert_eq!(requests[1]["command"], "image");
+        assert_eq!(requests[1]["imageId"], "img-1");
+        assert_eq!(requests[2]["command"], "screenshot");
+        assert!(requests[2].get("includeImage").is_none());
+        assert_eq!(requests[3]["imageId"], "img-old");
+
+        let stats = session.image_stats();
+        assert_eq!(stats.calls, 1);
+        assert_eq!(stats.images, 1);
+        assert!(stats.bytes > 0);
+        assert_eq!(stats.omitted, 0);
+        assert_eq!(stats.last_budget_images, MAX_PROGRAM_IMAGES);
+        assert_eq!(stats.last_budget_bytes, MAX_PROGRAM_IMAGE_BYTES);
+    }
+
+    #[test]
+    fn action_schema_exposes_verify_fill_form_image_and_facade_actions() {
+        let schema = action_schema();
+        for key in [
+            "verify",
+            "fillForm",
+            "image",
+            "waitUntil",
+            "expect",
+            "doubleClick",
+            "drag",
+            "invoke",
+            "setValue",
+            "performAction",
+            "selectText",
+            "listActions",
+        ] {
+            assert!(schema.get(key).is_some(), "action schema missing {key}");
+        }
     }
 }

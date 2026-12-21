@@ -43,7 +43,9 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             )
             .await
             {
-                Ok(prepared) => acknowledge_prepared(prepared, sink, "prompt processing").await,
+                Ok(prepared) => {
+                    std::mem::drop(acknowledge_prepared(prepared, sink, "prompt processing").await);
+                }
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
         }
@@ -150,7 +152,9 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             )
             .await
             {
-                Ok(prepared) => acknowledge_prepared(prepared, sink, "continue_run").await,
+                Ok(prepared) => {
+                    std::mem::drop(acknowledge_prepared(prepared, sink, "continue_run").await);
+                }
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
         }
@@ -216,19 +220,27 @@ async fn acknowledge_prepared(
     prepared: crate::agent_bridge::PreparedPrompt,
     sink: &dyn ReplySink,
     failure_context: &'static str,
-) {
+) -> crate::runtime::TaskHandle {
     let ack = json!({
         "sessionId": prepared.session_id,
         "threadId": prepared.thread_id,
         "runId": prepared.run_id,
     });
     let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
-    crate::runtime::spawn(async move {
-        let thread_id = prepared.thread_id.clone();
-        if let Err(error) =
-            crate::agent_bridge::run_prepared_prompt_with_acceptance(prepared, accepted_tx).await
+    let thread_id = prepared.thread_id.clone();
+    let task = crate::runtime::spawn(async move {
+        match crate::agent_bridge::run_prepared_prompt_with_acceptance(prepared, accepted_tx).await
         {
-            tracing::error!(event = "acknowledge_prepared", failure_context = %failure_context, error = %error,"remote: {failure_context} failed: {error}");
+            Ok(()) => {}
+            // A turn the Agent accepted QUEUED behind an older run is alive and
+            // owned by the session observer from here. The headless wrapper
+            // still reports it as `Err` so callers never record a finished
+            // answer, but nothing failed — logging it as "failed" was a false
+            // ERROR on every queued send.
+            Err(error) if crate::agent_bridge::is_queued_run_error(&error) => {}
+            Err(error) => {
+                tracing::error!(event = "acknowledge_prepared", failure_context = %failure_context, error = %error,"remote: {failure_context} failed: {error}");
+            }
         }
         crate::emit_remote_activity(&thread_id);
     });
@@ -245,6 +257,7 @@ async fn acknowledge_prepared(
             .await
         }
     }
+    task
 }
 
 pub(crate) fn new_chat_thread_input() -> crate::store::CreateThreadInput {
@@ -675,6 +688,55 @@ pub(crate) fn derive_thread_title(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+        type Writer = Capture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl Capture {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|error| error.into_inner()))
+                .into_owned()
+        }
+    }
+
+    /// ERROR records from the prompt task, which runs on the shared runtime
+    /// rather than the test's thread (so a thread-local subscriber would miss
+    /// it). Installed once for the whole test binary at ERROR level only.
+    fn error_log_capture() -> Capture {
+        static CAPTURE: std::sync::OnceLock<Capture> = std::sync::OnceLock::new();
+        CAPTURE
+            .get_or_init(|| {
+                let capture = Capture::default();
+                let subscriber = tracing_subscriber::fmt()
+                    .with_writer(capture.clone())
+                    .with_ansi(false)
+                    .with_max_level(tracing::Level::ERROR)
+                    .finish();
+                let _ = tracing::subscriber::set_global_default(subscriber);
+                capture
+            })
+            .clone()
+    }
 
     /// Files named by an edit are claimed against the conversation they are added
     /// to — and an edit that names none claims nothing, which is the words-only
@@ -1264,5 +1326,88 @@ mod tests {
             ..Default::default()
         };
         execute(&cmd, &sink).await;
+    }
+
+    /// A remote prompt the Agent accepts QUEUED behind a running run is alive,
+    /// not failed. The headless wrapper still reports `run_queued` as `Err`
+    /// (so its callers never record a finished answer), but the remote layer
+    /// must acknowledge it and must not log "prompt processing failed".
+    ///
+    /// Removing the queued-outcome arm in `acknowledge_prepared` turns this
+    /// red: the captured log carries `remote: prompt processing failed:
+    /// [RUN_QUEUED] ...`.
+    #[tokio::test]
+    async fn a_queued_remote_prompt_is_acknowledged_without_a_prompt_processing_error() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{
+            mock_agent, seed_thread, seed_workspace, StreamScript, TestHome,
+        };
+
+        let home = TestHome::new("business-prompt-queued");
+        let mock = mock_agent();
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-business-queued"));
+        mock.push_data(
+            "get_state",
+            serde_json::json!({"sessionId": "sess-business-queued", "cwd": workspace.path}),
+        );
+        let prepared = crate::agent_bridge::prepare_prompt_persisted_with_trigger(
+            &thread,
+            "second question".to_string(),
+            None,
+            None,
+            Vec::new(),
+            Some("cmd-remote-queued".to_string()),
+        )
+        .expect("prepare");
+        let run_id = prepared.run_id.clone();
+        mock.push_stream(StreamScript::AttachError(
+            tonic::Code::FailedPrecondition,
+            "run is not the active run",
+        ));
+        mock.push_run_state(
+            &run_id,
+            serde_json::json!({"queuedRuns": [{"runId": run_id, "queuePosition": 1}]}),
+        );
+        mock.push_typed_data(
+            "get_session_entries",
+            serde_json::json!({"entries": [{
+                "id": "e-queued-remote",
+                "kind": "user",
+                "role": "user",
+                "createdAtMs": 1000,
+                "runId": run_id,
+                "blocks": [{"kind": "text", "text": "second question"}],
+            }]}),
+        );
+
+        let capture = error_log_capture();
+        let start = capture.text().len();
+        let sink = RecordingSink::default();
+        let task = acknowledge_prepared(prepared, &sink, "prompt processing").await;
+        let (success, data, error) = sink.only();
+        assert!(
+            success,
+            "a queued prompt is accepted, not failed: {error:?}"
+        );
+        assert_eq!(error, None);
+        assert_eq!(data["runId"], json!(run_id));
+        assert_eq!(data["threadId"], json!(thread.id));
+        assert_eq!(data["sessionId"], json!("sess-business-queued"));
+        task.await.expect("prompt task");
+        let logged = capture.text();
+        let new_logs = &logged[start..];
+        assert!(
+            !new_logs.contains("prompt processing failed"),
+            "a queued turn must not be logged as a prompt failure: {new_logs}"
+        );
+        assert_eq!(
+            crate::store::get_run(&run_id)
+                .expect("run")
+                .expect("some")
+                .status,
+            crate::store::QUEUED_RUN_STATUS,
+            "the row stays queued for the observer to promote on run start"
+        );
     }
 }

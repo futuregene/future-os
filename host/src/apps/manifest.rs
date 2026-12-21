@@ -97,6 +97,10 @@ pub struct AppWidget {
     /// Optional JSON key of the summary's update time (ISO 8601 or epoch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    /// Optional JSON key of a numeric series (at most 24 points) shown as a
+    /// small trend sparkline on the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
     /// Values shown as labelled metrics, in declaration order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<AppWidgetField>,
@@ -307,6 +311,9 @@ pub struct AppSummary {
     pub draft: bool,
     /// The manifest declares a `widget` summary card.
     pub has_widget: bool,
+    /// Safe operations the palette / automation can invoke directly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<AppAction>,
     /// Present for a lite app so the desktop knows to render it natively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lite: Option<LiteApp>,
@@ -753,8 +760,8 @@ fn validate_widget(manifest: &AppManifest, widget: &AppWidget) -> Result<(), Str
             "widget declares at most {WIDGET_MAX_FIELDS} fields"
         ));
     }
-    if widget.fields.is_empty() && widget.text.is_none() {
-        return Err("widget must declare at least one field or a text key".to_string());
+    if widget.fields.is_empty() && widget.text.is_none() && widget.series.is_none() {
+        return Err("widget must declare at least one field, text or series key".to_string());
     }
     let mut keys = std::collections::HashSet::new();
     for field in &widget.fields {
@@ -788,6 +795,7 @@ fn validate_widget(manifest: &AppManifest, widget: &AppWidget) -> Result<(), Str
     for (name, key) in [
         ("text", widget.text.as_ref()),
         ("updatedAt", widget.updated_at.as_ref()),
+        ("series", widget.series.as_ref()),
     ] {
         if let Some(key) = key {
             if !valid_widget_key(key) {
@@ -838,6 +846,7 @@ pub fn scan(root: &Path) -> Result<Vec<AppSummary>, Error> {
                 created_at: manifest.created_at,
                 draft: manifest.draft,
                 has_widget: manifest.widget.is_some(),
+                actions: manifest.actions,
                 lite: manifest.lite,
             }),
             Err(error) => apps.push(AppSummary {
@@ -852,6 +861,7 @@ pub fn scan(root: &Path) -> Result<Vec<AppSummary>, Error> {
                 created_at: None,
                 draft: false,
                 has_widget: false,
+                actions: Vec::new(),
                 lite: None,
             }),
         }
@@ -991,6 +1001,32 @@ mod tests {
         let apps = scan(&root).unwrap();
         assert_eq!(apps.len(), 1, "{apps:?}");
         assert_eq!(apps[0].id, "demo");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn scan_exposes_callable_actions_and_skips_them_for_invalid_apps() {
+        let root =
+            std::env::temp_dir().join(format!("futureos-app-scan-actions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let demo = root.join("demo");
+        std::fs::create_dir_all(&demo).unwrap();
+        std::fs::write(demo.join("index.html"), "ok").unwrap();
+        std::fs::write(demo.join("server.ts"), "export default {};").unwrap();
+        std::fs::write(
+            demo.join("app.json"),
+            r#"{"id":"demo","title":"Demo","backend":"server.ts","actions":[{"id":"summary","title":"Summary","method":"GET","path":"/api/summary"}]}"#,
+        )
+        .unwrap();
+        let apps = scan(&root).unwrap();
+        assert_eq!(apps[0].actions.len(), 1);
+        assert_eq!(apps[0].actions[0].id, "summary");
+        assert_eq!(apps[0].actions[0].method, "GET");
+        assert_eq!(apps[0].actions[0].path, "/api/summary");
+
+        std::fs::write(demo.join("app.json"), "{not json").unwrap();
+        let apps = scan(&root).unwrap();
+        assert!(apps[0].actions.is_empty());
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -1191,16 +1227,18 @@ mod tests {
             ],
             "text": "note",
             "updatedAt": "at",
+            "series": "history",
         }));
         let manifest = load(&root, "demo").unwrap();
         let widget = manifest.widget.expect("widget parsed");
         assert_eq!(widget.ttl_seconds, WIDGET_DEFAULT_TTL_SECONDS);
         assert_eq!(widget.fields.len(), 2);
         assert_eq!(widget.fields[0].suffix.as_deref(), Some("%"));
+        assert_eq!(widget.series.as_deref(), Some("history"));
         assert!(scan(&root).unwrap()[0].has_widget);
 
         write(serde_json::json!({"path": "/api/summary", "ttlSeconds": 5}));
-        assert!(load(&root, "demo").unwrap_err().contains("field or a text"));
+        assert!(load(&root, "demo").unwrap_err().contains("series"));
 
         let cases = [
             (

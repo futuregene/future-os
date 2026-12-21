@@ -68,12 +68,22 @@ pub struct IdleStatus {
 pub struct IsolationStatus {
     pub enabled: bool,
     pub idle_ms: u64,
+    pub max_workers: u64,
     pub workers: Vec<String>,
     pub spawns: u64,
     pub requests: u64,
     pub crashes: u64,
     pub idle_exits: u64,
+    pub capacity_evictions: u64,
     pub fallbacks: u64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceMemoryStatus {
+    pub rss_bytes: u64,
+    pub heap_used_bytes: u64,
+    pub external_bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -104,6 +114,7 @@ pub struct AppRuntimeStatus {
 #[serde(rename_all = "camelCase")]
 pub struct AppsStatus {
     pub server: ServerStatus,
+    pub memory: ServiceMemoryStatus,
     pub caches: CacheStatus,
     pub idle: IdleStatus,
     pub isolation: IsolationStatus,
@@ -174,11 +185,13 @@ fn isolation_status(health: &Value) -> IsolationStatus {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         idle_ms: field_u64(isolation, "idleMs"),
+        max_workers: field_u64(isolation, "maxWorkers"),
         workers: string_list(isolation.and_then(|value| value.get("workers"))),
         spawns: field_u64(isolation, "spawns"),
         requests: field_u64(isolation, "requests"),
         crashes: field_u64(isolation, "crashes"),
         idle_exits: field_u64(isolation, "idleExits"),
+        capacity_evictions: field_u64(isolation, "capacityEvictions"),
         fallbacks: field_u64(isolation, "fallbacks"),
     }
 }
@@ -304,6 +317,11 @@ pub(crate) fn build(
             started_at: health.get("startedAt").and_then(Value::as_u64),
         },
         caches: cache_status(health),
+        memory: ServiceMemoryStatus {
+            rss_bytes: field_u64(health.get("memory"), "rssBytes"),
+            heap_used_bytes: field_u64(health.get("memory"), "heapUsedBytes"),
+            external_bytes: field_u64(health.get("memory"), "externalBytes"),
+        },
         idle,
         isolation,
         apps,
@@ -393,6 +411,7 @@ mod tests {
             icon: None,
             has_backend: true,
             has_widget: false,
+            actions: Vec::new(),
             lite: None,
             pinned: false,
             status,

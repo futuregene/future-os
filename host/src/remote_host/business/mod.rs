@@ -71,6 +71,8 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         "compact_context" => Route::Compaction,
         "get_fusion_settings"
         | "update_fusion_settings"
+        | "get_persistent"
+        | "persistent_control"
         | "get_desktop_settings"
         | "update_desktop_settings"
         | "list_settings_models"
@@ -373,6 +375,8 @@ mod tests {
         "generate_session_title",
         "get_fusion_settings",
         "update_fusion_settings",
+        "get_persistent",
+        "persistent_control",
         "get_desktop_settings",
         "get_events_since",
         "get_prompt_receipt",

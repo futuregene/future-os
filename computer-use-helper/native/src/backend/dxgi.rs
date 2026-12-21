@@ -91,6 +91,98 @@ impl RectI {
             bottom: self.bottom.max(other.bottom),
         }
     }
+
+    /// Intersection of two normalized rectangles, or `None` when they do not
+    /// overlap. Coordinates may be negative (monitors left of / above the
+    /// primary display).
+    pub(crate) fn intersect(self, other: RectI) -> Option<RectI> {
+        let intersected = RectI {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        };
+        (!intersected.is_empty()).then_some(intersected)
+    }
+}
+
+/// Split a multi-output desktop into per-output regions clipped to an optional
+/// target window rectangle (all in virtual-desktop physical pixels). Outputs
+/// that do not overlap the target are omitted, so a compositor/caller can
+/// capture and stitch only the target window across monitors instead of
+/// reading every output.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn output_regions_for_target(
+    outputs: &[RectI],
+    target: Option<RectI>,
+) -> Vec<(usize, RectI)> {
+    outputs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, output)| {
+            let clipped = match target {
+                Some(target) => output.intersect(target)?,
+                None => {
+                    if output.is_empty() {
+                        return None;
+                    }
+                    *output
+                }
+            };
+            Some((index, clipped))
+        })
+        .collect()
+}
+
+/// Convert a desktop-space rectangle into the sample-grid ranges used by
+/// `changed_sample_count` (4-pixel sample step, rounded outward so every
+/// sample touching the rectangle is included). Returns `None` when the
+/// rectangle has no overlap with the desktop.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn sample_grid_bounds(
+    rect: RectI,
+    cols: usize,
+    rows: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    if cols == 0 || rows == 0 || rect.is_empty() {
+        return None;
+    }
+    let pixel_width = cols.saturating_mul(4);
+    let pixel_height = rows.saturating_mul(4);
+    let left = rect.left.max(0) as usize;
+    let top = rect.top.max(0) as usize;
+    let right = (rect.right.max(0) as usize).min(pixel_width);
+    let bottom = (rect.bottom.max(0) as usize).min(pixel_height);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let sx0 = (left / 4).min(cols);
+    let sx1 = right.div_ceil(4).min(cols);
+    let sy0 = (top / 4).min(rows);
+    let sy1 = bottom.div_ceil(4).min(rows);
+    if sx1 <= sx0 || sy1 <= sy0 {
+        return None;
+    }
+    Some((sx0, sx1, sy0, sy1))
+}
+
+/// Whether a newly presented frame must invalidate the cached screenshot.
+/// The sampled pixel signature is only a hint: when DXGI's validated dirty /
+/// move rect metadata is unavailable, the full frame is untrusted and a
+/// matching signature must not suppress a refetch (a small checkbox change
+/// can fall between samples). With validated metadata, any reported change
+/// is authoritative even when the coarse samples happen to match.
+pub(crate) fn frame_requires_refetch(
+    metadata_trusted: bool,
+    metadata_has_changes: bool,
+    signature_available: bool,
+    signature_changed: bool,
+) -> bool {
+    if metadata_trusted {
+        metadata_has_changes || signature_changed || !signature_available
+    } else {
+        true
+    }
 }
 
 /// A validated DXGI move rectangle. Both the source (which gets revealed or
@@ -286,6 +378,25 @@ impl FrameChange {
         }
         union.and_then(|rect| rect.clamp_to(width, height))
     }
+
+    /// Intersect the frame's changed (dirty + move) bounds with a target
+    /// window rectangle. Used to focus post-action waits on the target
+    /// window's portion of a changed frame on single- or multi-monitor
+    /// desktops.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn changed_bounds_within(
+        &self,
+        width: u32,
+        height: u32,
+        target: RectI,
+    ) -> Option<RectI> {
+        let bounds = self.changed_bounds(width, height)?;
+        bounds.intersect(target)
+    }
+
+    pub(crate) fn has_rect_changes(&self) -> bool {
+        self.has_changes()
+    }
 }
 
 pub(crate) enum Refresh {
@@ -439,6 +550,16 @@ impl DxgiCapture {
     /// comparison.
     pub(crate) fn changed_bounds(&self) -> Option<RectI> {
         self.last_change.changed_bounds(self.width, self.height)
+    }
+
+    /// Whether the currently mapped frame carries validated dirty/move rect
+    /// metadata (as opposed to the full-frame fallback).
+    pub(crate) fn has_trusted_change_metadata(&self) -> bool {
+        self.last_change.is_usable()
+    }
+
+    pub(crate) fn last_change_has_rects(&self) -> bool {
+        self.last_change.has_rect_changes()
     }
 
     /// Query DXGI dirty and move rectangles for the frame that was just
@@ -1021,6 +1142,110 @@ mod tests {
         assert_ne!(before, after);
         rows[4 * pitch + 4 * 4] = 0;
         assert_eq!(before, frame_signature(rows.as_ptr(), pitch as u32, 8, 8));
+    }
+
+    #[test]
+    fn multi_output_tiling_clips_to_target_and_skips_disjoint_outputs() {
+        // Secondary monitor to the left of the primary (negative origin) plus
+        // a second monitor below: virtual desktop space spans negative x.
+        let outputs = [
+            rect(-1920, 0, 0, 1080),
+            rect(0, 0, 1920, 1080),
+            rect(0, 1080, 1920, 2160),
+        ];
+        let all = output_regions_for_target(&outputs, None);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0], (0, rect(-1920, 0, 0, 1080)));
+
+        // A window straddling the negative-origin left monitor and primary
+        // monitor splits into one clipped region per output.
+        let target = rect(-500, 100, 400, 700);
+        let split = output_regions_for_target(&outputs, Some(target));
+        assert_eq!(
+            split,
+            vec![(0, rect(-500, 100, 0, 700)), (1, rect(0, 100, 400, 700)),]
+        );
+
+        // Target fully outside every output yields no tiles.
+        let off = output_regions_for_target(&outputs, Some(rect(-3000, 0, -2500, 100)));
+        assert!(off.is_empty());
+        // Empty outputs are skipped even without a target.
+        let with_empty = [rect(0, 0, 0, 10), rect(0, 0, 10, 10)];
+        assert_eq!(
+            output_regions_for_target(&with_empty, None),
+            vec![(1, rect(0, 0, 10, 10))]
+        );
+    }
+
+    #[test]
+    fn frame_change_bounds_intersect_target_window() {
+        let dirty = vec![rect(100, 100, 200, 200)];
+        let moves = vec![normalize_move_rect(10, 10, rect(30, 30, 60, 60), 400, 400).unwrap()];
+        let change = FrameChange::from_parts(dirty, moves, true);
+        // Overlap with dirty rect only.
+        assert_eq!(
+            change.changed_bounds_within(400, 400, rect(150, 150, 350, 350)),
+            Some(rect(150, 150, 200, 200))
+        );
+        // Overlap spans both the moved block bounds and dirty rect. The move
+        // covers its source (10,10)-(40,40) and destination (30,30)-(60,60),
+        // so the union starts at (10,10), not the target's (0,0) origin.
+        assert_eq!(
+            change.changed_bounds_within(400, 400, rect(0, 0, 250, 250)),
+            Some(rect(10, 10, 200, 200))
+        );
+        // Disjoint target: no changed region inside it.
+        assert_eq!(
+            change.changed_bounds_within(400, 400, rect(300, 300, 400, 400)),
+            None
+        );
+        // Unavailable metadata never claims a target intersection.
+        assert_eq!(
+            FrameChange::unavailable().changed_bounds_within(400, 400, rect(0, 0, 400, 400)),
+            None
+        );
+    }
+
+    #[test]
+    fn sample_grid_bounds_rounds_outward_and_handles_negative_rects() {
+        // Desktop 100x100 -> cols=25, rows=25.
+        assert_eq!(
+            sample_grid_bounds(rect(0, 0, 4, 4), 25, 25),
+            Some((0, 1, 0, 1))
+        );
+        // Partial sample rectangles round outward to cover touching samples.
+        assert_eq!(
+            sample_grid_bounds(rect(5, 6, 9, 10), 25, 25),
+            Some((1, 3, 1, 3))
+        );
+        // Negative origin clamps to the desktop start.
+        assert_eq!(
+            sample_grid_bounds(rect(-50, -20, 6, 8), 25, 25),
+            Some((0, 2, 0, 2))
+        );
+        // Entirely off-screen or degenerate is rejected.
+        assert_eq!(sample_grid_bounds(rect(-50, -50, -10, 0), 25, 25), None);
+        assert_eq!(sample_grid_bounds(rect(200, 0, 240, 20), 25, 25), None);
+        assert_eq!(sample_grid_bounds(rect(10, 10, 10, 20), 25, 25), None);
+        assert_eq!(sample_grid_bounds(rect(0, 0, 4, 4), 0, 25), None);
+    }
+
+    #[test]
+    fn frame_requires_refetch_treats_signature_as_hint() {
+        // Trusted metadata with a reported change: refetch even when coarse
+        // samples match (small checkbox / edge pixel change).
+        assert!(frame_requires_refetch(true, true, true, false));
+        // Trusted metadata with no changes and unchanged signature: cached
+        // frame may stay.
+        assert!(!frame_requires_refetch(true, false, true, false));
+        assert!(frame_requires_refetch(true, false, true, true));
+        // Missing signature always refetches.
+        assert!(frame_requires_refetch(true, false, false, false));
+        // Untrusted full frame: a matching signature is only a hint, so the
+        // full frame is refetched rather than reusing cache.
+        assert!(frame_requires_refetch(false, false, true, false));
+        assert!(frame_requires_refetch(false, false, true, true));
+        assert!(frame_requires_refetch(false, false, false, false));
     }
 
     #[test]

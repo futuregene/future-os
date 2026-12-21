@@ -13,6 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 base64.workspace = true
+fast_image_resize = { version = "5", features = ["only_u8x4"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 serde.workspace = true
@@ -20,6 +21,11 @@ serde_json.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
+  "Foundation",
+  "Graphics",
+  "Graphics_Capture",
+  "Graphics_DirectX",
+  "Graphics_DirectX_Direct3D11",
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
@@ -28,7 +34,11 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Gdi",
   "Win32_Storage_Xps",
   "Win32_System_Com",
+  "Win32_System_Ole",
   "Win32_System_Variant",
+  "Win32_System_WinRT",
+  "Win32_System_WinRT_Direct3D11",
+  "Win32_System_WinRT_Graphics_Capture",
   "Win32_UI_Accessibility",
   "Win32_UI_Shell",
 ] }
@@ -53,7 +63,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.13", default-features = false, features = ["xtest", "damage"] }
+x11rb = { version = "0.13", default-features = false, features = ["xtest", "damage", "shm", "composite"] }
 zbus = "5.19"
 libc = "0.2"
 

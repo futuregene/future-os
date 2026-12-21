@@ -88,6 +88,22 @@ export interface LiteApp {
   components: LiteComponent[];
 }
 
+export interface AppActionSummary {
+  id: string;
+  title?: string | null;
+  description?: string | null;
+  method: string;
+  path: string;
+}
+
+export interface AppActionCallResult {
+  app: string;
+  action: AppActionSummary;
+  status: number;
+  ok: boolean;
+  body: string;
+}
+
 export interface AppSummary {
   id: string;
   title: string;
@@ -104,6 +120,8 @@ export interface AppSummary {
   draft?: boolean;
   /** The manifest declares a `widget` summary for the card. */
   hasWidget?: boolean;
+  /** Manifest-declared operations the palette can run directly. */
+  actions?: AppActionSummary[];
   /** Present for a lite app: render natively instead of in an iframe. */
   lite?: LiteApp | null;
 }
@@ -158,6 +176,8 @@ export interface AppWidgetSummary {
   appId: string;
   metrics: AppWidgetMetric[];
   text?: string | null;
+  /** Recent numeric points for a compact trend sparkline, when declared. */
+  series?: number[];
   /** Epoch ms reported by the backend, when the widget declares it. */
   updatedAt?: number | null;
   /** Epoch ms when the host fetched (or cached) the summary. */
@@ -226,12 +246,20 @@ export interface AppIdleStatus {
 export interface AppIsolationStatus {
   enabled: boolean;
   idleMs: number;
+  maxWorkers?: number;
   workers: string[];
   spawns: number;
   requests: number;
   crashes: number;
   idleExits: number;
+  capacityEvictions?: number;
   fallbacks: number;
+}
+
+export interface AppServiceMemoryStatus {
+  rssBytes: number;
+  heapUsedBytes: number;
+  externalBytes: number;
 }
 
 export interface AppDataUsage {
@@ -257,6 +285,7 @@ export interface AppRuntimeStatus {
 /** Snapshot returned by the host's `apps::status` diagnostics. */
 export interface AppsRuntimeStatus {
   server: AppServerStatus;
+  memory?: AppServiceMemoryStatus;
   caches: AppCacheStatus;
   idle: AppIdleStatus;
   isolation: AppIsolationStatus;
@@ -315,6 +344,11 @@ export function rollbackApp(id: string, commit: string, apply = true): Promise<R
   return invokeCommand<RollbackReport>("apps_rollback", { id, commit, apply });
 }
 
+/** A historical commit's page with local CSS/JS inlined, for live preview. */
+export function previewAppDocument(id: string, commit: string): Promise<string> {
+  return invokeCommand<string>("apps_preview_document", { id, commit });
+}
+
 export function setAppPinned(id: string, pinned: boolean): Promise<void> {
   return invokeCommand<void>("apps_set_pinned", { id, pinned });
 }
@@ -341,6 +375,15 @@ export function saveArtifactAsApp(title: string, html: string): Promise<string> 
 /** Batch-fetch read-only card summaries for apps that declare a widget. */
 export function appWidgetSummaries(ids: string[]): Promise<AppWidgetEntry[]> {
   return invokeCommand<AppWidgetEntry[]>("apps_widget_summaries", { ids });
+}
+
+/** Invoke one action declared in an app manifest through its local route. */
+export function callAppAction(
+  id: string,
+  actionId: string,
+  body?: string,
+): Promise<AppActionCallResult> {
+  return invokeCommand<AppActionCallResult>("apps_call_action", { id, actionId, body });
 }
 
 export interface AppRemoveReport {
@@ -378,6 +421,11 @@ export function appDoctor(): Promise<AppsDoctor> {
  */
 export function appStatus(ids?: string[]): Promise<AppsRuntimeStatus> {
   return invokeCommand<AppsRuntimeStatus>("apps_status", { ids: ids ?? null });
+}
+
+/** Immediately unload every loaded app backend; apps reopen on demand. */
+export function releaseLoadedApps(): Promise<string[]> {
+  return invokeCommand<string[]>("apps_release_loaded");
 }
 
 /**

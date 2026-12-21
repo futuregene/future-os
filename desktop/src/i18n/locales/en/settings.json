@@ -598,6 +598,15 @@
     "notRunning": "Not running",
     "frontmost": "Frontmost application",
     "recheck": "Recheck",
-    "note": "Note"
+    "note": "Note",
+    "diagnosticsTitle": "Backend & diagnostics",
+    "backend": "Backend",
+    "backendFallback": "Default backend",
+    "capabilities": "Capabilities",
+    "notReported": "Not reported",
+    "degradation": "Degradation",
+    "degradationNone": "None",
+    "lastRequest": "Last request",
+    "refresh": "Refresh"
   }
 }

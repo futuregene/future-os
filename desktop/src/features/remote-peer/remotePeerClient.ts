@@ -5,6 +5,8 @@ import type {
   ThinkingLevelProbeOutcome,
 } from "../../integrations/agent/providers";
 import type {
+  AppActionCallResult,
+  AppActionSummary,
   AppRuntimeStatus,
   AppsRuntimeStatus,
   AppsSnapshot,
@@ -1602,6 +1604,26 @@ export type RemoteAppSummary = AppSummary;
 /** A paired host's app catalogue, with each row's `lite` metadata preserved. */
 export type RemoteAppSnapshot = AppsSnapshot;
 
+function parseRemoteAppActions(value: unknown): AppActionSummary[] | undefined {
+  if (!Array.isArray(value))
+    return undefined;
+  const actions = value.flatMap((entry): AppActionSummary[] => {
+    if (!entry || typeof entry !== "object")
+      return [];
+    const row = entry as Record<string, unknown>;
+    if (typeof row.id !== "string" || !row.id || typeof row.method !== "string" || typeof row.path !== "string")
+      return [];
+    return [{
+      id: row.id,
+      title: typeof row.title === "string" ? row.title : null,
+      description: typeof row.description === "string" ? row.description : null,
+      method: row.method,
+      path: row.path,
+    }];
+  });
+  return actions.length > 0 ? actions : undefined;
+}
+
 /** A paired host's app catalogue (`apps_v1`). */
 export async function listRemoteApps(desktopId: string): Promise<RemoteAppSnapshot> {
   const raw = await requestRemotePeer<Record<string, unknown> | null>(desktopId, { type: "list_apps" }, "list");
@@ -1626,6 +1648,7 @@ export async function listRemoteApps(desktopId: string): Promise<RemoteAppSnapsh
         error: typeof row.error === "string" ? row.error : null,
         lastOpened: typeof row.lastOpened === "number" ? row.lastOpened : null,
         draft: row.draft === true,
+        actions: parseRemoteAppActions(row.actions),
         lite: parseLiteApp(row.lite),
         hasWidget: row.hasWidget === true,
       }];
@@ -1633,6 +1656,32 @@ export async function listRemoteApps(desktopId: string): Promise<RemoteAppSnapsh
     serverRunning: raw.serverRunning === true,
     runtime: (raw.runtime as AppsSnapshot["runtime"]) ?? null,
     error: typeof raw.error === "string" ? raw.error : null,
+  };
+}
+
+/** Invoke one manifest-declared action on a paired host (`apps_v1`). */
+export async function callRemoteAppAction(
+  desktopId: string,
+  appId: string,
+  actionId: string,
+  body?: string,
+): Promise<AppActionCallResult> {
+  const raw = await requestRemotePeer<Record<string, unknown> | null>(
+    desktopId,
+    { type: "app_action", appId, appActionId: actionId, appActionBody: body ?? "" },
+    "list",
+  );
+  if (!raw || typeof raw !== "object")
+    throw new Error("remote app action result was empty");
+  const actions = parseRemoteAppActions([raw.action]);
+  if (!actions || typeof raw.status !== "number" || typeof raw.body !== "string")
+    throw new Error("remote app action result was malformed");
+  return {
+    app: typeof raw.app === "string" && raw.app ? raw.app : appId,
+    action: actions[0]!,
+    status: raw.status,
+    ok: raw.ok === true,
+    body: raw.body,
   };
 }
 
@@ -1867,6 +1916,64 @@ export async function openRemoteApp(
     token: typeof raw.token === "string" ? raw.token : "",
     html: raw.html,
   };
+}
+
+/** Content-addressed resource inventory for the incremental app open path. */
+export async function remoteAppManifest(
+  desktopId: string,
+  appId: string,
+  theme: "dark" | "light",
+  have: readonly string[],
+): Promise<unknown> {
+  return requestRemotePeer<unknown>(
+    desktopId,
+    { type: "app_manifest", appId, appTheme: theme, appRequest: { have: [...have] } },
+    "list",
+  );
+}
+
+/** One base64url resource body from the paired host. */
+export async function remoteAppResource(
+  desktopId: string,
+  appId: string,
+  hash: string,
+): Promise<Uint8Array> {
+  const raw = await requestRemotePeer<{ body?: unknown } | null>(
+    desktopId,
+    { type: "app_resource", appId, appRequest: { hash } },
+    "list",
+  );
+  if (!raw || typeof raw.body !== "string")
+    throw new Error("remote app resource was empty");
+  try {
+    let standard = raw.body.trim().replace(/-/g, "+").replace(/_/g, "/");
+    while (standard.length % 4 !== 0) standard += "=";
+    const binary = atob(standard);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1)
+      bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  }
+  catch {
+    throw new Error("remote app resource was not base64url");
+  }
+}
+
+/** The injected remote app bridge script for the current session and theme. */
+export async function remoteAppBridge(
+  desktopId: string,
+  appId: string,
+  token: string,
+  theme: "dark" | "light",
+): Promise<string> {
+  const raw = await requestRemotePeer<{ script?: unknown } | null>(
+    desktopId,
+    { type: "app_bridge", appId, appToken: token, appTheme: theme },
+    "list",
+  );
+  if (!raw || typeof raw.script !== "string" || !raw.script)
+    throw new Error("remote app bridge was empty");
+  return raw.script;
 }
 
 /** Mint a fresh app session token without transferring the HTML bundle again. */

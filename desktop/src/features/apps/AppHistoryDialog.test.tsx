@@ -65,7 +65,6 @@ beforeEach(async () => {
   document.body.append(container);
   root = createRoot(container);
 });
-
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
@@ -96,6 +95,7 @@ function buttonByText(label: string): HTMLButtonElement {
 function makeAdapter(overrides: Partial<{
   load: (id: string, limit?: number) => Promise<AppCommit[]>;
   rollback: (id: string, commit: string, apply?: boolean) => Promise<RollbackReport>;
+  preview: (id: string, commit: string) => Promise<string>;
 }> = {}) {
   return {
     load: vi.fn(overrides.load ?? (async () => COMMITS)),
@@ -103,6 +103,7 @@ function makeAdapter(overrides: Partial<{
       COMMITS.find(commit => commit.sha === sha) ?? COMMITS[0]!,
       apply,
     ))),
+    preview: overrides.preview ? vi.fn(overrides.preview) : undefined,
   };
 }
 
@@ -389,5 +390,21 @@ describe("app history dialog", () => {
     expect(adapter.rollback).not.toHaveBeenCalled();
     expect(container.querySelectorAll("[data-testid='app-history-commit']")).toHaveLength(1);
     expect(container.querySelector("[data-testid='app-history-previous']")).toBeNull();
+  });
+
+  it("loads the current and target documents side by side for a rollback preview", async () => {
+    const adapter = makeAdapter({
+      preview: async (_id, sha) => `<h1>${sha.slice(0, 1)}</h1>`,
+    });
+    await render(adapter);
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-previous']")!);
+    await flush();
+    expect(adapter.preview).toHaveBeenCalledWith("demo", COMMITS[0]!.sha);
+    expect(adapter.preview).toHaveBeenCalledWith("demo", COMMITS[1]!.sha);
+    const current = container.querySelector<HTMLIFrameElement>("[data-testid='app-history-live-current']")!;
+    const target = container.querySelector<HTMLIFrameElement>("[data-testid='app-history-live-target']")!;
+    expect(current.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(current.srcdoc).toContain("<h1>b</h1>");
+    expect(target.srcdoc).toContain("<h1>a</h1>");
   });
 });

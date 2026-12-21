@@ -235,6 +235,36 @@ call, body base64url, capped at 512 KiB) and `app_bridge` expose this protocol
 to paired clients; clients validate hashes, reuse unchanged blobs, expire the
 cache on manifest failure or deletion, and fall back to `open_app` on failure.
 
+## App UI kit (`app-ui.js`, `app-chart.js`, `app-table.js`, `app-form.js`)
+
+Dependency-free browser helpers for common app surfaces. They are copied to
+`shared/` and available as `_shared/app-*.js`:
+
+- `app-ui.js`: `el(tag, props, children)`, `button(label, onClick, options)`,
+  `field(label, input)`, `toast(message, { durationMs })`, `mount(root, node)`.
+- `app-chart.js`: `downsampleSeries(values, maxPoints)`, `linePoints(...)`,
+  `sparkline(values, options)` and `seriesSummary(values)` for finite,
+  bounded SVG trends.
+- `app-table.js`: `windowRows(rows, { offset, limit })`, `pageInfo`,
+  `sortRows(rows, valueOf, direction)` and `createTable` for virtual windows
+  without mutating source arrays.
+- `app-form.js`: `readForm(form, schema)`, `validateForm(values, schema)` and
+  `showFormErrors(form, errors)` for required/range/pattern validation.
+
+## App runtime SDK (`app-storage.js`, `app-tasks.js`, `app-diagnostics.js`)
+
+- `app-storage.js`: `createStorage({ appId, prefix, storage, maxBytes })`
+  namespaces JSON values, bounds stored size and degrades when storage is full.
+- `app-tasks.js`: `runPool(tasks, concurrency)` bounds concurrent async work;
+  `createBackgroundTasks({ intervalMs, isVisible })` coalesces scheduled jobs
+  and pauses when the app is hidden.
+- `app-diagnostics.js`: `createDiagnostics({ appId, maxErrors })` records timing
+  marks, counters and recent errors; `summarizeTimings(samples)` reports
+  count/min/median/p95/max.
+
+All seven files are installed automatically into the shared workspace, alongside
+`app-lifecycle.js` and `app-query.js`.
+
 ## Wrapping an existing local web page / service
 
 Recipe for apps like “把本地 X 的管理页放进应用”:

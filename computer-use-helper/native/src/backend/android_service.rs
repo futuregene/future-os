@@ -7,10 +7,13 @@
 //! and the service answers, otherwise it keeps the shell/uiautomator path.
 
 use crate::backend::{ax_line, AxNode, AxTree};
+use base64::Engine;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const ANDROID_SERVICE_ENV: &str = "FUTURE_CUA_ANDROID_SERVICE";
@@ -18,7 +21,24 @@ pub const ANDROID_SERVICE_DEFAULT_PORT: u16 = 17331;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 const IO_TIMEOUT: Duration = Duration::from_millis(900);
+/// Screenshot replies carry a base64 PNG of the whole display, so they need a
+/// longer read timeout than tree/action replies while staying bounded.
+const SCREENSHOT_IO_TIMEOUT: Duration = Duration::from_millis(6000);
 const MAX_SKIPPED_EVENT_LINES: usize = 8;
+
+/// Prefix for mutating calls whose request was written to the service but whose
+/// outcome could not be confirmed. Callers must not replay such an action.
+pub const ACTION_OUTCOME_UNKNOWN_PREFIX: &str = "action outcome unknown: ";
+
+/// Whether a mutating service error means the action may already have run.
+pub fn action_outcome_unknown(error: &str) -> bool {
+    error.starts_with(ACTION_OUTCOME_UNKNOWN_PREFIX)
+}
+
+struct SendFailure {
+    message: String,
+    may_have_dispatched: bool,
+}
 
 /// `host:port` endpoint of the Android companion service.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,15 +200,42 @@ pub fn encode_service_request(id: &str, op: &str, params: Value) -> String {
 #[derive(Debug, Clone)]
 pub struct AndroidServiceClient {
     endpoint: AndroidServiceEndpoint,
-    next_id: std::cell::Cell<u64>,
+    next_id: Arc<AtomicU64>,
+    session_id: Option<String>,
+    request_id: Option<String>,
+    helper_epoch: Option<String>,
 }
 
 impl AndroidServiceClient {
     pub fn new(endpoint: AndroidServiceEndpoint) -> Self {
         Self {
             endpoint,
-            next_id: std::cell::Cell::new(1),
+            next_id: Arc::new(AtomicU64::new(1)),
+            session_id: None,
+            request_id: None,
+            helper_epoch: None,
         }
+    }
+
+    /// Returns a clone carrying the shared-protocol request context. The
+    /// request id counter is shared across clones so every call gets a unique
+    /// wire id and service receipt key.
+    pub fn with_context(
+        mut self,
+        session_id: &str,
+        request_id: Option<&str>,
+        helper_epoch: Option<&str>,
+    ) -> Self {
+        self.session_id = (!session_id.trim().is_empty()).then(|| session_id.trim().to_string());
+        self.request_id = request_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        self.helper_epoch = helper_epoch
+            .map(str::trim)
+            .filter(|epoch| !epoch.is_empty())
+            .map(str::to_string);
+        self
     }
 
     pub fn connect(endpoint: AndroidServiceEndpoint) -> Option<Self> {
@@ -204,12 +251,11 @@ impl AndroidServiceClient {
     }
 
     fn next_request_id(&self) -> String {
-        let id = self.next_id.get();
-        self.next_id.set(id + 1);
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         format!("svc-{id}")
     }
 
-    fn connect_stream(&self) -> Result<TcpStream, String> {
+    fn connect_stream(&self, io_timeout: Duration) -> Result<TcpStream, String> {
         let address = self.endpoint.address();
         let addrs = address
             .to_socket_addrs()
@@ -223,10 +269,10 @@ impl AndroidServiceClient {
             match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
                 Ok(stream) => {
                     stream
-                        .set_read_timeout(Some(IO_TIMEOUT))
+                        .set_read_timeout(Some(io_timeout))
                         .map_err(|e| format!("set read timeout: {e}"))?;
                     stream
-                        .set_write_timeout(Some(IO_TIMEOUT))
+                        .set_write_timeout(Some(io_timeout))
                         .map_err(|e| format!("set write timeout: {e}"))?;
                     return Ok(stream);
                 }
@@ -239,41 +285,147 @@ impl AndroidServiceClient {
     /// Sends one request and returns its `result` object, skipping up to
     /// [`MAX_SKIPPED_EVENT_LINES`] interleaved event notifications.
     pub fn call(&self, op: &str, params: Value) -> Result<Value, String> {
+        self.call_with_timeout(op, params, IO_TIMEOUT, false)
+    }
+
+    /// Sends a mutating request with a service receipt id. If the reply is
+    /// lost after the request was written, the receipt is queried once so an
+    /// already-applied action is not reported as failed (and replayed by the
+    /// caller's fallback path).
+    fn call_mutating(&self, op: &str, params: Value) -> Result<Value, String> {
+        self.call_with_timeout(op, params, IO_TIMEOUT, true)
+    }
+
+    fn call_with_timeout(
+        &self,
+        op: &str,
+        params: Value,
+        io_timeout: Duration,
+        mutating: bool,
+    ) -> Result<Value, String> {
         let id = self.next_request_id();
+        let mut params = params;
+        let mut receipt_id: Option<String> = None;
+        if let Some(object) = params.as_object_mut() {
+            if let Some(session) = self.session_id.as_deref() {
+                object.insert("sessionId".into(), json!(session));
+            }
+            if let Some(epoch) = self.helper_epoch.as_deref() {
+                object.insert("helperEpoch".into(), json!(epoch));
+            }
+            if mutating {
+                let request_id = self.request_id.clone().unwrap_or_else(|| id.clone());
+                object.insert("requestId".into(), json!(request_id));
+                receipt_id = Some(request_id);
+            }
+        }
         let request = encode_service_request(&id, op, params);
-        let mut stream = self.connect_stream()?;
+        let failure = match self.send_once(&id, op, &request, io_timeout) {
+            Ok(result) => return Ok(result),
+            Err(failure) => failure,
+        };
+        // Only a request that may have reached the service needs receipt
+        // recovery. A connect failure happened before any action was written.
+        if let Some(request_id) = receipt_id.filter(|_| failure.may_have_dispatched) {
+            let receipt_call_id = self.next_request_id();
+            let receipt_request = encode_service_request(
+                &receipt_call_id,
+                "receipt",
+                json!({ "requestId": request_id }),
+            );
+            if let Ok(Value::Object(receipt)) =
+                self.send_once(&receipt_call_id, "receipt", &receipt_request, IO_TIMEOUT)
+            {
+                // `receipt` returns the original response envelope as its
+                // `result`; send_once unwraps the outer envelope, leaving
+                // that cached envelope. Its `result` is the action result.
+                if receipt.get("ok").and_then(Value::as_bool) == Some(true) {
+                    return Ok(receipt.get("result").cloned().unwrap_or(Value::Null));
+                }
+                if receipt.get("ok").and_then(Value::as_bool) == Some(false) {
+                    let message = receipt
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("service reported the action failed");
+                    return Err(message.to_string());
+                }
+            }
+            return Err(format!(
+                "{ACTION_OUTCOME_UNKNOWN_PREFIX}{}",
+                failure.message
+            ));
+        }
+        Err(failure.message)
+    }
+
+    fn send_once(
+        &self,
+        id: &str,
+        op: &str,
+        request: &str,
+        io_timeout: Duration,
+    ) -> Result<Value, SendFailure> {
+        let mut stream = self
+            .connect_stream(io_timeout)
+            .map_err(|message| SendFailure {
+                message,
+                may_have_dispatched: false,
+            })?;
         stream
             .write_all(request.as_bytes())
-            .map_err(|e| format!("write {op}: {e}"))?;
-        stream.flush().map_err(|e| format!("flush {op}: {e}"))?;
+            .map_err(|e| SendFailure {
+                message: format!("write {op}: {e}"),
+                may_have_dispatched: true,
+            })?;
+        stream.flush().map_err(|e| SendFailure {
+            message: format!("flush {op}: {e}"),
+            may_have_dispatched: true,
+        })?;
         let mut reader = BufReader::new(stream);
         let mut skipped = 0usize;
         loop {
             let mut line = String::new();
-            let read = reader
-                .read_line(&mut line)
-                .map_err(|e| format!("read {op}: {e}"))?;
+            let read = reader.read_line(&mut line).map_err(|e| SendFailure {
+                message: format!("read {op}: {e}"),
+                may_have_dispatched: true,
+            })?;
             if read == 0 {
-                return Err(format!("{op}: service closed connection"));
+                return Err(SendFailure {
+                    message: format!("{op}: service closed connection"),
+                    may_have_dispatched: true,
+                });
             }
-            match parse_service_line(&line)? {
+            let message = parse_service_line(&line).map_err(|message| SendFailure {
+                message,
+                may_have_dispatched: true,
+            })?;
+            match message {
                 AndroidServiceMessage::Event(_) => {
                     skipped += 1;
                     if skipped > MAX_SKIPPED_EVENT_LINES {
-                        return Err(format!("{op}: too many event lines before reply"));
+                        return Err(SendFailure {
+                            message: format!("{op}: too many event lines before reply"),
+                            may_have_dispatched: true,
+                        });
                     }
                 }
                 AndroidServiceMessage::Reply(reply) => {
                     if reply.id.as_deref().is_some_and(|reply_id| reply_id != id) {
-                        return Err(format!(
-                            "{op}: reply id {:?} does not match request id {id}",
-                            reply.id
-                        ));
+                        return Err(SendFailure {
+                            message: format!(
+                                "{op}: reply id {:?} does not match request id {id}",
+                                reply.id
+                            ),
+                            may_have_dispatched: true,
+                        });
                     }
                     if !reply.ok {
-                        return Err(reply
-                            .error
-                            .unwrap_or_else(|| format!("{op}: service returned ok=false")));
+                        return Err(SendFailure {
+                            message: reply
+                                .error
+                                .unwrap_or_else(|| format!("{op}: service returned ok=false")),
+                            may_have_dispatched: false,
+                        });
                     }
                     return Ok(reply.result.unwrap_or(Value::Null));
                 }
@@ -308,12 +460,12 @@ impl AndroidServiceClient {
     }
 
     pub fn invoke(&self, node_id: &str) -> Result<String, String> {
-        let result = self.call("invoke", json!({ "nodeId": node_id }))?;
+        let result = self.call_mutating("invoke", json!({ "nodeId": node_id }))?;
         Ok(action_message(&result, "invoked with accessibility action"))
     }
 
     pub fn select(&self, node_id: &str) -> Result<String, String> {
-        let result = self.call("select", json!({ "nodeId": node_id }))?;
+        let result = self.call_mutating("select", json!({ "nodeId": node_id }))?;
         Ok(action_message(
             &result,
             "selected with accessibility action",
@@ -321,12 +473,80 @@ impl AndroidServiceClient {
     }
 
     pub fn set_value(&self, node_id: &str, value: &str) -> Result<String, String> {
-        let result = self.call("setValue", json!({ "nodeId": node_id, "value": value }))?;
+        let result =
+            self.call_mutating("setValue", json!({ "nodeId": node_id, "value": value }))?;
         Ok(action_message(
             &result,
             "text set with accessibility action",
         ))
     }
+
+    /// One-shot screenshot through `AccessibilityService.takeScreenshot`.
+    pub fn screenshot(&self) -> Result<AndroidServiceScreenshot, String> {
+        let result =
+            self.call_with_timeout("screenshot", json!({}), SCREENSHOT_IO_TIMEOUT, false)?;
+        parse_screenshot_result(&result)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AndroidServiceScreenshot {
+    pub width: u32,
+    pub height: u32,
+    pub rotation: Option<i32>,
+    pub png: Vec<u8>,
+}
+
+fn parse_screenshot_result(result: &Value) -> Result<AndroidServiceScreenshot, String> {
+    let format = result
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if format != "png" {
+        return Err(format!(
+            "screenshot result has unsupported format {:?}; expected png",
+            format
+        ));
+    }
+    let width = result.get("width").and_then(Value::as_i64).unwrap_or(0);
+    let height = result.get("height").and_then(Value::as_i64).unwrap_or(0);
+    if width <= 0 || height <= 0 || width > i32::MAX as i64 || height > i32::MAX as i64 {
+        return Err(format!(
+            "screenshot result has invalid dimensions {width}x{height}"
+        ));
+    }
+    let encoded = result
+        .get("data")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| "screenshot result missing base64 data".to_string())?;
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| format!("screenshot result has invalid base64 data: {error}"))?;
+    if png.len() < 8 || &png[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("screenshot result is not a PNG payload".into());
+    }
+    if let Some(declared) = result.get("bytes").and_then(Value::as_i64) {
+        if declared < 0 || declared as usize != png.len() {
+            return Err(format!(
+                "screenshot result declared {declared} bytes but decoded {}",
+                png.len()
+            ));
+        }
+    }
+    let rotation = result
+        .get("rotation")
+        .and_then(Value::as_i64)
+        .map(|value| value as i32);
+    Ok(AndroidServiceScreenshot {
+        width: width as u32,
+        height: height as u32,
+        rotation,
+        png,
+    })
 }
 
 fn action_message(result: &Value, fallback: &str) -> String {
@@ -343,6 +563,8 @@ fn action_message(result: &Value, fallback: &str) -> String {
 pub struct AndroidServiceStatus {
     pub screen_width: i32,
     pub screen_height: i32,
+    pub rotation: Option<i32>,
+    pub ime_visible: bool,
 }
 
 fn parse_status_result(result: &Value) -> Result<AndroidServiceStatus, String> {
@@ -357,9 +579,19 @@ fn parse_status_result(result: &Value) -> Result<AndroidServiceStatus, String> {
     if width <= 0 || height <= 0 {
         return Err("status result has non-positive screen size".into());
     }
+    let rotation = result
+        .get("rotation")
+        .and_then(Value::as_i64)
+        .map(|value| value as i32);
+    let ime_visible = result
+        .get("imeVisible")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(AndroidServiceStatus {
         screen_width: width as i32,
         screen_height: height as i32,
+        rotation,
+        ime_visible,
     })
 }
 
@@ -367,6 +599,8 @@ fn parse_status_result(result: &Value) -> Result<AndroidServiceStatus, String> {
 pub struct AndroidServiceFrontmost {
     pub app: Value,
     pub window_title: String,
+    pub rotation: Option<i32>,
+    pub ime_visible: bool,
 }
 
 fn parse_frontmost_result(result: &Value) -> Result<AndroidServiceFrontmost, String> {
@@ -403,6 +637,14 @@ fn parse_frontmost_result(result: &Value) -> Result<AndroidServiceFrontmost, Str
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let rotation = result
+        .get("rotation")
+        .and_then(Value::as_i64)
+        .map(|value| value as i32);
+    let ime_visible = result
+        .get("imeVisible")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(AndroidServiceFrontmost {
         app: json!({
             "app": package,
@@ -410,6 +652,8 @@ fn parse_frontmost_result(result: &Value) -> Result<AndroidServiceFrontmost, Str
             "pid": pid,
         }),
         window_title,
+        rotation,
+        ime_visible,
     })
 }
 
@@ -662,6 +906,8 @@ mod tests {
     use crate::backend::Backend;
     use std::collections::HashMap;
     use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
 
     #[test]
     fn parses_service_endpoints_with_defaults_and_rejects_garbage() {
@@ -843,23 +1089,128 @@ mod tests {
 
     #[test]
     fn parses_status_and_frontmost_results_and_rejects_incomplete_ones() {
-        let status =
-            parse_status_result(&json!({"screenWidth": 1080, "screenHeight": 2400})).unwrap();
+        let status = parse_status_result(&json!({
+            "screenWidth": 1080,
+            "screenHeight": 2400,
+            "rotation": 1,
+            "imeVisible": true
+        }))
+        .unwrap();
         assert_eq!(status.screen_width, 1080);
         assert_eq!(status.screen_height, 2400);
+        assert_eq!(status.rotation, Some(1));
+        assert!(status.ime_visible);
+        let legacy =
+            parse_status_result(&json!({"screenWidth": 1080, "screenHeight": 2400})).unwrap();
+        assert_eq!(legacy.rotation, None);
+        assert!(!legacy.ime_visible);
         assert!(parse_status_result(&json!({"screenWidth": 0})).is_err());
 
         let front = parse_frontmost_result(&json!({
             "package": "com.example.app",
             "pid": 77,
-            "windowTitle": "Home"
+            "windowTitle": "Home",
+            "rotation": 3,
+            "imeVisible": true
         }))
         .unwrap();
         assert_eq!(front.app["app"], "com.example.app");
         assert_eq!(front.app["bundleId"], "com.example.app");
         assert_eq!(front.app["pid"], 77);
         assert_eq!(front.window_title, "Home");
+        assert_eq!(front.rotation, Some(3));
+        assert!(front.ime_visible);
         assert!(parse_frontmost_result(&json!({})).is_err());
+    }
+
+    #[test]
+    fn parses_screenshot_results_and_rejects_malformed_payloads() {
+        let png = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+        let shot = parse_screenshot_result(&json!({
+            "format": "png",
+            "width": 1080,
+            "height": 2400,
+            "bytes": png.len(),
+            "rotation": 2,
+            "data": encoded
+        }))
+        .unwrap();
+        assert_eq!(shot.width, 1080);
+        assert_eq!(shot.height, 2400);
+        assert_eq!(shot.rotation, Some(2));
+        assert_eq!(shot.png, png);
+
+        assert!(parse_screenshot_result(&json!({
+            "format": "jpeg", "width": 10, "height": 10, "data": encoded
+        }))
+        .is_err());
+        assert!(parse_screenshot_result(&json!({
+            "format": "png", "width": 0, "height": 10, "data": encoded
+        }))
+        .is_err());
+        assert!(parse_screenshot_result(&json!({
+            "format": "png", "width": 10, "height": 10, "data": "***not-base64***"
+        }))
+        .is_err());
+        assert!(parse_screenshot_result(&json!({
+            "format": "png", "width": 10, "height": 10, "data": base64::engine::general_purpose::STANDARD.encode(b"notpng")
+        }))
+        .is_err());
+        assert!(parse_screenshot_result(&json!({
+            "format": "png",
+            "width": 10,
+            "height": 10,
+            "bytes": 1,
+            "data": base64::engine::general_purpose::STANDARD.encode(png)
+        }))
+        .is_err());
+        assert!(
+            parse_screenshot_result(&json!({"format": "png", "width": 10, "height": 10})).is_err()
+        );
+    }
+
+    #[test]
+    fn client_requests_screenshot_with_matching_id_and_decodes_reply() {
+        let png = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(request["op"], "screenshot");
+            let id = request["id"].as_str().unwrap().to_string();
+            let mut writer = stream;
+            writer
+                .write_all(
+                    format!(
+                        "{}\n",
+                        json!({
+                            "id": id,
+                            "ok": true,
+                            "result": {
+                                "format": "png",
+                                "width": 4,
+                                "height": 2,
+                                "bytes": png.len(),
+                                "data": encoded
+                            }
+                        })
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+        });
+        let client = AndroidServiceClient::new(AndroidServiceEndpoint::new("127.0.0.1", port));
+        let shot = client.screenshot().unwrap();
+        assert_eq!(shot.width, 4);
+        assert_eq!(shot.height, 2);
+        assert_eq!(shot.png, png);
+        server.join().unwrap();
     }
 
     #[test]
@@ -896,6 +1247,42 @@ mod tests {
     }
 
     #[test]
+    fn client_forwards_session_context_and_shares_unique_request_ids() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sender, receiver) = mpsc::channel();
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                sender.send(request.clone()).unwrap();
+                let id = request["id"].as_str().unwrap();
+                let response = json!({"id": id, "ok": true, "result": {"message": "ok"}});
+                stream.write_all(response.to_string().as_bytes()).unwrap();
+                stream.write_all(b"\n").unwrap();
+                stream.flush().unwrap();
+            }
+        });
+        let client = AndroidServiceClient::new(AndroidServiceEndpoint::new("127.0.0.1", port))
+            .with_context("session-a", None, Some("epoch-a"));
+        client.clone().invoke("n0").unwrap();
+        client.clone().select("n0").unwrap();
+        server.join().unwrap();
+        let first = receiver.recv().unwrap();
+        let second = receiver.recv().unwrap();
+        for request in [&first, &second] {
+            assert_eq!(request["sessionId"], "session-a");
+            assert_eq!(request["helperEpoch"], "epoch-a");
+            assert_eq!(request["requestId"], request["id"]);
+        }
+        assert_ne!(first["id"], second["id"]);
+        assert_ne!(first["requestId"], second["requestId"]);
+    }
+
+    #[test]
     fn unavailable_service_results_fall_back_without_erroring() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -910,5 +1297,74 @@ mod tests {
         // Host-side trait import check is trivial; the Android compilation
         // also asserts `AndroidBackend::new().directed_input_route()`.
         let _ = std::any::type_name::<dyn Backend>();
+    }
+    #[test]
+    fn mutating_receipt_returns_cached_result_without_inner_ok_flag() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            // Action request is received and applied, but its acknowledgement
+            // is lost before the client reads it.
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let action: Value = serde_json::from_str(line.trim()).unwrap();
+            drop(stream);
+            // Receipt query returns the original envelope as `result`.
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let receipt_req: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(receipt_req["op"], "receipt");
+            assert_eq!(receipt_req["requestId"], action["requestId"]);
+            let response = json!({
+                "id": receipt_req["id"],
+                "ok": true,
+                "result": {
+                    "id": action["id"],
+                    "ok": true,
+                    "result": {"message": "invoked with accessibility action", "action": "ACTION_CLICK"}
+                }
+            });
+            stream.write_all(response.to_string().as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+        });
+        let client = AndroidServiceClient::new(AndroidServiceEndpoint::new("127.0.0.1", port))
+            .with_context("s", Some("req-1"), Some("epoch"));
+        let result = client.invoke("n0").unwrap();
+        assert!(result.contains("invoked with accessibility action"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn mutating_call_without_receipt_is_marked_outcome_unknown() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            drop(stream);
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let receipt_req: Value = serde_json::from_str(line.trim()).unwrap();
+            let response = json!({
+                "id": receipt_req["id"],
+                "ok": false,
+                "error": "No recent receipt"
+            });
+            stream.write_all(response.to_string().as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+        });
+        let client = AndroidServiceClient::new(AndroidServiceEndpoint::new("127.0.0.1", port))
+            .with_context("s", Some("req-2"), Some("epoch"));
+        let error = client.select("n0").unwrap_err();
+        assert!(action_outcome_unknown(&error), "{error}");
+        server.join().unwrap();
     }
 }

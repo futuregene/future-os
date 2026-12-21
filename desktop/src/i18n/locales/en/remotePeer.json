@@ -264,5 +264,17 @@
   "errorRevoked": "That computer no longer has this pairing — it was unpaired there. Remove the pairing here, then add that computer again.",
   "fusionHint": "Configure discussion models, thinking levels and /fusion availability",
   "filesTab": "Files",
-  "historyTab": "History"
+  "historyTab": "History",
+  "persistentTitle": "Persistent Mode",
+  "persistentStart": "Start Persistent Mode",
+  "persistentObjective": "Objective for persistent execution",
+  "persistentActive": "Persistent",
+  "persistentWaiting": "Waiting",
+  "persistentPaused": "Paused",
+  "persistentPause": "Pause",
+  "persistentResume": "Resume",
+  "persistentOff": "Turn mode off after this round",
+  "persistentStop": "Stop task",
+  "persistentDone": "Persistent task complete",
+  "persistentPausedReason": "Paused: {{reason}}"
 }

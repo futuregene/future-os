@@ -4581,7 +4581,7 @@ fn floor_char_boundary(text: &str, at: usize) -> usize {
 /// seventeen rows. A consequence worth naming: `enter` on an empty query runs the
 /// first row by name (`/approval`), so the top of this list is a letter and not
 /// a recommendation.
-pub const COMMANDS: [(&str, Key); 17] = [
+pub const COMMANDS: [(&str, Key); 18] = [
     ("/approval", Key::CmdApproval),
     ("/compact", Key::CmdCompact),
     ("/copy", Key::CmdCopy),
@@ -4592,6 +4592,7 @@ pub const COMMANDS: [(&str, Key); 17] = [
     ("/fusion-log", Key::CmdFusionLog),
     ("/fusion-settings", Key::CmdFusionSettings),
     ("/mouse", Key::CmdMouse),
+    ("/persistent", Key::CmdPersistent),
     ("/pin", Key::CmdPin),
     ("/queue", Key::CmdQueue),
     ("/refresh", Key::CmdRefresh),

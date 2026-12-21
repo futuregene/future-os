@@ -787,6 +787,7 @@ fn bench(rest: &[String], out: &Output) -> Result<()> {
     let mut words: Vec<&str> = Vec::new();
     let mut iterations = DEFAULT_BENCH_ITERATIONS;
     let mut timeout_ms = DEFAULT_BENCH_TIMEOUT_MS;
+    let mut baseline_path: Option<String> = None;
     let mut index = 0;
     while index < rest.len() {
         let arg = rest[index].as_str();
@@ -819,6 +820,14 @@ fn bench(rest: &[String], out: &Output) -> Result<()> {
                 index += 2;
                 continue;
             }
+            "--baseline" => {
+                let raw = rest
+                    .get(index + 1)
+                    .ok_or_else(|| "--baseline needs a JSON report path".to_string())?;
+                baseline_path = Some(raw.clone());
+                index += 2;
+                continue;
+            }
             _ => {}
         }
         if arg.starts_with('-') {
@@ -839,8 +848,23 @@ fn bench(rest: &[String], out: &Output) -> Result<()> {
             timeout_ms,
         },
     )?;
+    let comparison = match baseline_path.as_deref() {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|error| format!("reading baseline {path}: {error}"))?;
+            let baseline: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|error| format!("parsing baseline {path}: {error}"))?;
+            Some(apps::bench::compare_to_baseline(&report, &baseline)?)
+        }
+        None => None,
+    };
     if has(rest, "--json") {
-        out.log(&serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?);
+        let mut value = serde_json::to_value(&report).map_err(|error| error.to_string())?;
+        if let Some(comparison) = &comparison {
+            value["baseline"] =
+                serde_json::to_value(comparison).map_err(|error| error.to_string())?;
+        }
+        out.log(&serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?);
     } else {
         out.log(&format!(
             "App {} — {} iteration(s), timeout {} ms, isolated {} {}",
@@ -851,28 +875,34 @@ fn bench(rest: &[String], out: &Output) -> Result<()> {
             report.runtime.version
         ));
         out.log(&format!(
-            "{:<18} cold {:>9.3} ms  hot median {:>9.3} ms  (min {:.3}, max {:.3})  apps {}",
+            "{:<18} cold {:>9.3} ms  hot median {:>9.3} ms  p95 {:>9.3} ms  p99 {:>9.3} ms  (min {:.3}, max {:.3})  apps {}",
             "list",
             report.list.timing.cold_ms,
             report.list.timing.hot_median_ms,
+            report.list.timing.hot_p95_ms,
+            report.list.timing.hot_p99_ms,
             report.list.timing.hot_min_ms,
             report.list.timing.hot_max_ms,
             report.list.apps
         ));
         out.log(&format!(
-            "{:<18} cold {:>9.3} ms  hot median {:>9.3} ms  (min {:.3}, max {:.3})",
+            "{:<18} cold {:>9.3} ms  hot median {:>9.3} ms  p95 {:>9.3} ms  p99 {:>9.3} ms  (min {:.3}, max {:.3})",
             "open",
             report.open.cold_ms,
             report.open.hot_median_ms,
+            report.open.hot_p95_ms,
+            report.open.hot_p99_ms,
             report.open.hot_min_ms,
             report.open.hot_max_ms
         ));
         if let Some(api) = &report.api {
             out.log(&format!(
-                "{:<18} cold {:>9.3} ms  hot median {:>9.3} ms  (min {:.3}, max {:.3})",
+                "{:<18} cold {:>9.3} ms  hot median {:>9.3} ms  p95 {:>9.3} ms  p99 {:>9.3} ms  (min {:.3}, max {:.3})",
                 "api health",
                 api.health.cold_ms,
                 api.health.hot_median_ms,
+                api.health.hot_p95_ms,
+                api.health.hot_p99_ms,
                 api.health.hot_min_ms,
                 api.health.hot_max_ms
             ));
@@ -885,8 +915,15 @@ fn bench(rest: &[String], out: &Output) -> Result<()> {
                     .hot_median_ms
                     .map(|value| format!("{value:>9.3} ms"))
                     .unwrap_or_else(|| "        —".to_string());
-                let bounds = match (route.hot_min_ms, route.hot_max_ms) {
-                    (Some(min), Some(max)) => format!("  (min {min:.3}, max {max:.3})"),
+                let bounds = match (
+                    route.hot_p95_ms,
+                    route.hot_p99_ms,
+                    route.hot_min_ms,
+                    route.hot_max_ms,
+                ) {
+                    (Some(p95), Some(p99), Some(min), Some(max)) => {
+                        format!("  p95 {p95:.3}  p99 {p99:.3}  (min {min:.3}, max {max:.3})")
+                    }
                     _ => String::new(),
                 };
                 let status = route
@@ -911,6 +948,53 @@ fn bench(rest: &[String], out: &Output) -> Result<()> {
         } else {
             out.log("api                (no backend)");
         }
+        if let Some(comparison) = &comparison {
+            out.log("");
+            out.log("Baseline comparison (positive delta = slower):");
+            print_latency_delta("list", &comparison.list, out);
+            print_latency_delta("open", &comparison.open, out);
+            if let Some(api) = &comparison.api {
+                print_latency_delta("api health", &api.health, out);
+                for route in &api.routes {
+                    match (&route.cold, &route.hot_median) {
+                        (cold, Some(hot)) => {
+                            out.log(&format!(
+                                "{:<18} hot median {:.3} -> {:.3} ms ({:+.3} ms, {})",
+                                route.route,
+                                hot.baseline_ms,
+                                hot.current_ms,
+                                hot.delta_ms,
+                                format_delta_percent(hot.delta_percent)
+                            ));
+                            if let Some(cold) = cold {
+                                out.log(&format!(
+                                    "{:<18} cold       {:.3} -> {:.3} ms ({:+.3} ms, {})",
+                                    "",
+                                    cold.baseline_ms,
+                                    cold.current_ms,
+                                    cold.delta_ms,
+                                    format_delta_percent(cold.delta_percent)
+                                ));
+                            }
+                        }
+                        (_, None) if !route.current_present => out.log(&format!(
+                            "{:<18} removed (baseline hot median {:.3} ms)",
+                            route.route,
+                            route.baseline_hot_median_ms.unwrap_or(0.0)
+                        )),
+                        (_, None) if !route.baseline_present => out.log(&format!(
+                            "{:<18} added (current hot median {:.3} ms)",
+                            route.route,
+                            route.current_hot_median_ms.unwrap_or(0.0)
+                        )),
+                        (_, None) => out.log(&format!(
+                            "{:<18} no comparable hot result (baseline {:?}, current {:?})",
+                            route.route, route.baseline_hot_median_ms, route.current_hot_median_ms
+                        )),
+                    }
+                }
+            }
+        }
         out.log(if report.ok {
             "Benchmark: ok"
         } else {
@@ -921,6 +1005,31 @@ fn bench(rest: &[String], out: &Output) -> Result<()> {
         out.set_exit_code(1);
     }
     Ok(())
+}
+
+fn format_delta_percent(percent: Option<f64>) -> String {
+    percent
+        .map(|value| format!("{value:+.1}%"))
+        .unwrap_or_else(|| "n/a".to_string())
+}
+
+fn print_latency_delta(label: &str, delta: &future_host::apps::bench::LatencyDelta, out: &Output) {
+    out.log(&format!(
+        "{:<18} hot median {:.3} -> {:.3} ms ({:+.3} ms, {})",
+        label,
+        delta.hot_median.baseline_ms,
+        delta.hot_median.current_ms,
+        delta.hot_median.delta_ms,
+        format_delta_percent(delta.hot_median.delta_percent)
+    ));
+    out.log(&format!(
+        "{:<18} cold       {:.3} -> {:.3} ms ({:+.3} ms, {})",
+        "",
+        delta.cold.baseline_ms,
+        delta.cold.current_ms,
+        delta.cold.delta_ms,
+        format_delta_percent(delta.cold.delta_percent)
+    ));
 }
 
 /// Install the `future-app` skill into `~/.future/agent/skills/`, or print it.

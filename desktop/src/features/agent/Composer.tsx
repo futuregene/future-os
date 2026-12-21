@@ -21,6 +21,7 @@ import { useCommand } from "../keyboard/commands";
 import { splitFileName } from "./attachments";
 import { answerFromPick, answerOrNull } from "./composer/choiceAnswer";
 import { ComposerControls } from "./composer/ComposerControls";
+import { PersistentControl } from "./composer/PersistentControl";
 import { useComposerAttachments } from "./composer/useComposerAttachments";
 import { clearComposerDraft, loadComposerDraft, saveComposerDraft } from "./composerDraft";
 import { createComposerHistoryCursor } from "./composerHistory";
@@ -256,6 +257,8 @@ interface ComposerProps {
    * Absent everywhere else: there, a send during a run is simply not a send, and no
    * message is taken away from the reader.
    */
+  persistentSessionId?: string;
+  getPersistentDraft?: () => string;
   onQueue?: (payload: ComposerSendPayload) => boolean;
   /**
    * This conversation's send queue — the other answer to "a send while the run is
@@ -314,6 +317,8 @@ function ComposerImpl({
   onEmptySubmit,
   triggers = true,
   controls = "full",
+  persistentSessionId,
+  getPersistentDraft,
   onQueue,
   onEnqueue,
   queueCount = 0,
@@ -1169,40 +1174,43 @@ function ComposerImpl({
       {controls === "none"
         ? null
         : (
-            <ComposerControls
-              disabled={disabled}
-              preparing={preparing}
-              sendBlocked={sendBlocked}
-              modelId={modelId}
-              modelOptions={modelOptions}
-              modelsEmptyReason={modelsEmptyReason}
-              onModelChange={onModelChange}
-              onOpenModels={onOpenModels}
-              thinkingLevel={thinkingLevel}
-              onThinkingLevelChange={onThinkingLevelChange}
-              approvalTier={approvalTier}
-              futureSessionStatus={futureSessionStatus}
-              subscriptionActive={subscriptionActive}
-              onChangeApprovalTier={onChangeApprovalTier}
-              sending={sending}
-              onAbort={onAbort}
-              handleAttachFiles={handleAttachFiles}
-              inputEmpty={inputEmpty}
-              attachmentCount={attachments.length}
-              sendPending={sendPending}
-              recommendPending={recommendPending}
-              compactionPending={Boolean(compactionPending)}
-              sendHolding={holdingSend}
-              queue={onEnqueue
-                ? {
-                    choiceOpen: queueChoiceOpen,
-                    count: queueCount,
-                    onChoiceOpenChange: setQueueChoiceOpen,
-                    onEnqueue: () => queueDraft(false),
-                    onInterruptAndSend: () => queueDraft(true),
-                  }
-                : undefined}
-            />
+            <>
+              {persistentSessionId && <PersistentControl sessionId={persistentSessionId} disabled={disabled} getDraft={getPersistentDraft} />}
+              <ComposerControls
+                disabled={disabled}
+                preparing={preparing}
+                sendBlocked={sendBlocked}
+                modelId={modelId}
+                modelOptions={modelOptions}
+                modelsEmptyReason={modelsEmptyReason}
+                onModelChange={onModelChange}
+                onOpenModels={onOpenModels}
+                thinkingLevel={thinkingLevel}
+                onThinkingLevelChange={onThinkingLevelChange}
+                approvalTier={approvalTier}
+                futureSessionStatus={futureSessionStatus}
+                subscriptionActive={subscriptionActive}
+                onChangeApprovalTier={onChangeApprovalTier}
+                sending={sending}
+                onAbort={onAbort}
+                handleAttachFiles={handleAttachFiles}
+                inputEmpty={inputEmpty}
+                attachmentCount={attachments.length}
+                sendPending={sendPending}
+                recommendPending={recommendPending}
+                compactionPending={Boolean(compactionPending)}
+                sendHolding={holdingSend}
+                queue={onEnqueue
+                  ? {
+                      choiceOpen: queueChoiceOpen,
+                      count: queueCount,
+                      onChoiceOpenChange: setQueueChoiceOpen,
+                      onEnqueue: () => queueDraft(false),
+                      onInterruptAndSend: () => queueDraft(true),
+                    }
+                  : undefined}
+              />
+            </>
           )}
     </form>
   );

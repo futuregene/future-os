@@ -454,11 +454,18 @@ pub fn record_launch(surface: &str) {
 /// Mark the current 10-second bucket active (call while focused and recently
 /// interacted with). Deduplicated within the day.
 pub fn record_activity(surface: &str) {
+    record_activity_at(surface, chrono::Utc::now().timestamp());
+}
+
+/// Mark the 10-second bucket containing `timestamp_secs` active. Kept
+/// separate from clock lookup so tests do not depend on two calls landing in
+/// the same wall-clock bucket.
+fn record_activity_at(surface: &str, timestamp_secs: i64) {
     if !is_enabled() {
         return;
     }
     let today = local_day();
-    let bucket = (chrono::Utc::now().timestamp() / ACTIVE_BUCKET_SECS) as u32;
+    let bucket = (timestamp_secs / ACTIVE_BUCKET_SECS) as u32;
     let _ = mutate_state(surface, |state| {
         let day = day_entry(state, &today);
         if day.active_buckets.len() >= MAX_BUCKETS_PER_DAY {
@@ -1137,8 +1144,9 @@ mod tests {
     #[test]
     fn activity_counter_module_and_remote_aggregates() {
         let (_dir, _guard) = temp_home();
-        record_activity(SURFACE_DESKTOP);
-        record_activity(SURFACE_DESKTOP);
+        let now = chrono::Utc::now().timestamp();
+        record_activity_at(SURFACE_DESKTOP, now);
+        record_activity_at(SURFACE_DESKTOP, now);
         let today = local_day();
         record_counter(SURFACE_DESKTOP, "user_messages", 2);
         record_counter(SURFACE_DESKTOP, "run_error:timeout", 1);

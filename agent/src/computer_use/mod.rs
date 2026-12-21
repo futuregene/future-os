@@ -42,10 +42,21 @@ pub const MAX_OBSERVATION_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 /// Per-run slot holding the newest observation. `StreamContext` owns one and
 /// passes it through the tool task-local; the run loop reads it when building
 /// the next model request. Old observations are replaced, never accumulated.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservationImageStats {
+    pub images: usize,
+    pub bytes: usize,
+    pub omitted_total: u64,
+    pub max_images: usize,
+    pub max_bytes: usize,
+}
+
 #[derive(Default)]
 pub struct ObservationSlot {
     next_seq: std::sync::atomic::AtomicU64,
     latest: parking_lot::Mutex<Option<CuaObservation>>,
+    stats: parking_lot::Mutex<ObservationImageStats>,
 }
 
 impl ObservationSlot {
@@ -65,6 +76,7 @@ impl ObservationSlot {
         max_images: usize,
         max_bytes: usize,
     ) {
+        let requested_images = image_data_urls.len();
         let mut omitted = 0usize;
         while image_data_urls.len() > max_images {
             image_data_urls.remove(0);
@@ -85,11 +97,29 @@ impl ObservationSlot {
             .next_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             + 1;
+        let bytes: usize = image_data_urls.iter().map(String::len).sum();
+        let kept_images = image_data_urls.len();
+        {
+            let mut stats = self.stats.lock();
+            stats.images = kept_images;
+            stats.bytes = bytes;
+            stats.max_images = max_images;
+            stats.max_bytes = max_bytes;
+            stats.omitted_total = stats
+                .omitted_total
+                .saturating_add((requested_images.saturating_sub(kept_images)) as u64);
+        }
         *self.latest.lock() = Some(CuaObservation {
             seq,
             caption,
             image_data_urls,
         });
+    }
+
+    /// Per-slot image count/byte usage under the current budget and cumulative
+    /// omitted count. The slot belongs to one run/session observation stream.
+    pub fn stats(&self) -> ObservationImageStats {
+        self.stats.lock().clone()
     }
 
     pub fn latest(&self) -> Option<CuaObservation> {
@@ -131,6 +161,18 @@ pub struct ComputerUseHelperStatus {
     #[serde(default)]
     pub pid: Option<u32>,
     #[serde(default)]
+    pub helper_epoch: Option<String>,
+    #[serde(default)]
+    pub protocol_version: Option<u32>,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub backend: Option<String>,
+    #[serde(default)]
+    pub degradation: Value,
+    #[serde(default)]
+    pub last_request_ms: Option<u64>,
+    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -144,6 +186,12 @@ impl Default for ComputerUseHelperStatus {
             permissions: ComputerUsePermissions::default(),
             frontmost: Value::Null,
             pid: None,
+            helper_epoch: None,
+            protocol_version: None,
+            features: Vec::new(),
+            backend: None,
+            degradation: Value::Null,
+            last_request_ms: None,
             error: None,
         }
     }
@@ -435,11 +483,14 @@ fn request_command(request: &Value) -> String {
         .to_ascii_lowercase()
 }
 
-/// Commands that can be safely resent after an uncertain transport failure:
-/// they observe state without mutating it.
-fn is_read_only_command(command: &str) -> bool {
+/// Strictly side-effect-free requests that are safe to resend after an
+/// uncertain transport failure. Observations that may launch or switch an app
+/// (`tree`, `screenshot`, `zoom`) are deliberately excluded: they get a
+/// `requestId` and resolve through the helper receipt cache or an explicit
+/// "dispatched may be unknown" error instead of being replayed blindly.
+pub fn is_read_only_request(request: &Value) -> bool {
     matches!(
-        command,
+        request_command(request).as_str(),
         "status"
             | "list_apps"
             | "list_windows"
@@ -449,14 +500,114 @@ fn is_read_only_command(command: &str) -> bool {
             | "capabilities"
             | "receipt"
             | "frontmost"
-            | "tree"
-            | "screenshot"
-            | "zoom"
     )
 }
 
 fn is_mutating_request(request: &Value) -> bool {
-    !is_read_only_command(&request_command(request))
+    !is_read_only_request(request)
+}
+
+/// Default remaining-time budget attached to one helper request.
+pub const DEFAULT_REQUEST_DEADLINE_MS: u64 = 30_000;
+
+static HELPER_EPOCH_CACHE: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+
+pub(crate) fn cached_helper_epoch() -> Option<String> {
+    HELPER_EPOCH_CACHE.lock().clone()
+}
+
+fn remember_helper_epoch(response: &Value) {
+    if let Some(epoch) = response
+        .get("helperEpoch")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|epoch| !epoch.is_empty())
+    {
+        *HELPER_EPOCH_CACHE.lock() = Some(epoch.to_string());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_helper_epoch_cache_for_test() {
+    *HELPER_EPOCH_CACHE.lock() = None;
+}
+
+/// Agent-owned request context injected into every helper request. The model
+/// never writes these fields: sessionId keeps helper state partitioned,
+/// deadlineMs is the remaining call budget, helperEpoch invalidates stale
+/// frame/tree references, and target mirrors the app/windowId fields.
+pub fn enrich_request_context(
+    request: &Value,
+    session_id: Option<&str>,
+    deadline_ms: Option<u64>,
+) -> Value {
+    let mut enriched = request.clone();
+    let Some(object) = enriched.as_object_mut() else {
+        return enriched;
+    };
+    if let Some(session) = session_id
+        .map(str::trim)
+        .filter(|session| !session.is_empty())
+    {
+        object.insert("sessionId".into(), json!(session));
+    }
+    if !object.contains_key("deadlineMs") {
+        object.insert(
+            "deadlineMs".into(),
+            json!(deadline_ms.unwrap_or(DEFAULT_REQUEST_DEADLINE_MS).max(1)),
+        );
+    }
+    if let Some(epoch) = cached_helper_epoch() {
+        object.insert("helperEpoch".into(), json!(epoch));
+    }
+    if !object.contains_key("target") {
+        let app = object
+            .get("app")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|app| !app.is_empty());
+        let window_id = object
+            .get("windowId")
+            .and_then(|value| match value {
+                Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_string()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            })
+            .or_else(|| window_id_from_target(object));
+        let display = object
+            .get("display")
+            .or_else(|| {
+                object
+                    .get("target")
+                    .and_then(|target| target.get("display"))
+            })
+            .cloned();
+        if app.is_some() || window_id.is_some() {
+            let mut target = serde_json::Map::new();
+            if let Some(app) = app {
+                target.insert("app".into(), json!(app));
+            }
+            if let Some(window_id) = window_id {
+                target.insert("windowId".into(), json!(window_id));
+            }
+            if let Some(display) = display {
+                target.insert("display".into(), display);
+            }
+            object.insert("target".into(), Value::Object(target));
+        }
+    }
+    enriched
+}
+
+fn window_id_from_target(object: &serde_json::Map<String, Value>) -> Option<String> {
+    object
+        .get("target")
+        .and_then(|target| target.get("windowId"))
+        .and_then(|value| match value {
+            Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_string()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        })
 }
 
 struct RequestRuntime<'a> {
@@ -468,6 +619,7 @@ struct RequestRuntime<'a> {
 
 fn resolve_uncertain_receipt(
     runtime: &mut RequestRuntime<'_>,
+    request: &Value,
     request_id: Option<&str>,
     original_error: &str,
 ) -> Result<Value> {
@@ -476,9 +628,14 @@ fn resolve_uncertain_receipt(
             "Computer Use helper connection was lost after sending a mutating request; dispatched may be unknown; re-observe before retrying ({original_error})"
         ));
     };
-    let receipt_request = json!({"command": "receipt", "requestId": request_id});
+    let receipt_request = if let Some(session) = request_session_id(request) {
+        json!({"command": "receipt", "requestId": request_id, "sessionId": session})
+    } else {
+        json!({"command": "receipt", "requestId": request_id})
+    };
     match (runtime.send)(&receipt_request) {
         Ok(response) => {
+            remember_helper_epoch(&response);
             let ok = response
                 .get("ok")
                 .and_then(Value::as_bool)
@@ -507,12 +664,32 @@ fn resolve_uncertain_receipt(
     }
 }
 
+fn request_session_id(request: &Value) -> Option<String> {
+    request
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|session| !session.is_empty())
+        .map(str::to_string)
+}
+
 fn request_with_launch_via(
     request: &Value,
     launch: bool,
     runtime: &mut RequestRuntime<'_>,
 ) -> Result<Value> {
     let mut request = request.clone();
+    // Context fields already injected by the caller (for example a JS program
+    // session with a smaller remaining budget) are preserved.
+    if let Some(object) = request.as_object_mut() {
+        if !object.contains_key("deadlineMs") {
+            object.insert("deadlineMs".into(), json!(DEFAULT_REQUEST_DEADLINE_MS));
+        }
+        if let Some(epoch) = cached_helper_epoch() {
+            object.insert("helperEpoch".into(), json!(epoch));
+        }
+    }
+    let mut request = enrich_request_context(&request, None, None);
     let mutating = is_mutating_request(&request);
     if mutating {
         let missing = request
@@ -532,11 +709,19 @@ fn request_with_launch_via(
         .filter(|id| !id.trim().is_empty())
         .map(str::to_string);
     let first_error = match (runtime.send)(&request) {
-        Ok(value) => return Ok(value),
+        Ok(value) => {
+            remember_helper_epoch(&value);
+            return Ok(value);
+        }
         Err(error) => error,
     };
     if mutating && first_error.connected {
-        return resolve_uncertain_receipt(runtime, request_id.as_deref(), &first_error.message);
+        return resolve_uncertain_receipt(
+            runtime,
+            &request,
+            request_id.as_deref(),
+            &first_error.message,
+        );
     }
     if !launch {
         return Err(anyhow!(
@@ -550,11 +735,15 @@ fn request_with_launch_via(
     loop {
         (runtime.sleep)(Duration::from_millis(120));
         match (runtime.send)(&request) {
-            Ok(value) => return Ok(value),
+            Ok(value) => {
+                remember_helper_epoch(&value);
+                return Ok(value);
+            }
             Err(error) => {
                 if mutating && error.connected {
                     return resolve_uncertain_receipt(
                         runtime,
+                        &request,
                         request_id.as_deref(),
                         &error.message,
                     );
@@ -746,6 +935,34 @@ pub fn status_passive() -> ComputerUseStatus {
 /// Send a request and translate `{ok:false, code, error}` into an error.
 pub fn call(request_value: &Value) -> Result<Value> {
     let value = request(request_value)?;
+    ensure_helper_ok(value)
+}
+
+/// Agent-side call bound to a stable session id (used by the `computer` tool
+/// and `computer_run_code`) with the default call deadline budget.
+pub fn call_in_session(request_value: &Value, session_id: Option<&str>) -> Result<Value> {
+    call_in_session_with_budget(request_value, session_id, DEFAULT_REQUEST_DEADLINE_MS)
+}
+
+/// Session-scoped call with an explicit remaining-time budget in milliseconds.
+pub fn call_in_session_with_budget(
+    request_value: &Value,
+    session_id: Option<&str>,
+    budget_ms: u64,
+) -> Result<Value> {
+    let enriched = enrich_request_context(request_value, session_id, Some(budget_ms.max(1)));
+    let value = request(&enriched)?;
+    ensure_helper_ok(value)
+}
+
+/// Session-scoped raw request (no `{ok:false}` translation).
+pub fn request_in_session(request_value: &Value, session_id: Option<&str>) -> Result<Value> {
+    let enriched =
+        enrich_request_context(request_value, session_id, Some(DEFAULT_REQUEST_DEADLINE_MS));
+    request(&enriched)
+}
+
+fn ensure_helper_ok(value: Value) -> Result<Value> {
     let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
     if !ok {
         let code = value
@@ -756,7 +973,25 @@ pub fn call(request_value: &Value) -> Result<Value> {
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("Computer Use helper request failed");
-        return Err(anyhow!("[{}] {}", code, message));
+        let structured: serde_json::Map<String, Value> = [
+            "completedSteps",
+            "failedStep",
+            "dispatch",
+            "observation",
+            "verification",
+            "requestId",
+        ]
+        .into_iter()
+        .filter_map(|key| value.get(key).map(|v| (key.to_string(), v.clone())))
+        .collect();
+        if structured.is_empty() {
+            return Err(anyhow!("[{}] {}", code, message));
+        }
+        // Keep action receipts attached to failures: callers need to know
+        // which step failed and what was already dispatched instead of
+        // receiving only a flattened error string.
+        let receipt = Value::Object(structured);
+        return Err(anyhow!("[{}] {} | receipt: {}", code, message, receipt));
     }
     Ok(value)
 }
@@ -764,20 +999,16 @@ pub fn call(request_value: &Value) -> Result<Value> {
 /// Encode a screenshot response value into an observation ready for the next
 /// LLM request. The image is a data URL in the same shape user attachments
 /// use, so every vision-capable adapter handles it without a special case.
-pub fn observation_from_response(seq: u64, response: &Value) -> Option<CuaObservation> {
-    let image = response.get("image").and_then(Value::as_str)?;
-    if image.is_empty() {
-        return None;
-    }
-    let text = response
+fn observation_caption(with_image: &Value, text_fallback: &str) -> String {
+    let text = with_image
         .get("text")
         .and_then(Value::as_str)
-        .unwrap_or("Screenshot attached.");
-    let width = response
+        .unwrap_or(text_fallback);
+    let width = with_image
         .get("imageWidth")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    let height = response
+    let height = with_image
         .get("imageHeight")
         .and_then(Value::as_u64)
         .unwrap_or(0);
@@ -787,7 +1018,7 @@ pub fn observation_from_response(seq: u64, response: &Value) -> Option<CuaObserv
             "\nScreenshot dimensions: {width}x{height} pixels. Coordinates are integer pixels in THIS image."
         ));
     }
-    if let Some(app) = response
+    if let Some(app) = with_image
         .get("frontmost")
         .and_then(|f| f.get("app"))
         .and_then(Value::as_str)
@@ -796,10 +1027,43 @@ pub fn observation_from_response(seq: u64, response: &Value) -> Option<CuaObserv
             caption.push_str(&format!("\nFrontmost application: {app}"));
         }
     }
+    caption
+}
+
+pub fn observation_from_response(seq: u64, response: &Value) -> Option<CuaObservation> {
+    let image = response.get("image").and_then(Value::as_str)?;
+    if image.is_empty() {
+        return None;
+    }
+    let caption = observation_caption(response, "Screenshot attached.");
     Some(CuaObservation {
         seq,
         caption,
         image_data_urls: vec![format!("data:image/jpeg;base64,{image}")],
+    })
+}
+
+/// Move the base64 image out of an owned helper response into the data URL
+/// (one buffer, prefixed in place) so callers that no longer need the raw
+/// response do not keep a second copy of the full base64 payload.
+pub fn observation_from_response_owned(seq: u64, mut response: Value) -> Option<CuaObservation> {
+    let image = response
+        .as_object_mut()?
+        .remove("image")
+        .and_then(|value| match value {
+            Value::String(text) => Some(text),
+            _ => None,
+        })?;
+    if image.is_empty() {
+        return None;
+    }
+    let caption = observation_caption(&response, "Screenshot attached.");
+    let mut data_url = image;
+    data_url.insert_str(0, "data:image/jpeg;base64,");
+    Some(CuaObservation {
+        seq,
+        caption,
+        image_data_urls: vec![data_url],
     })
 }
 
@@ -809,29 +1073,69 @@ pub fn observation_from_response(seq: u64, response: &Value) -> Option<CuaObserv
 /// provide the image, dimensions, path and window metadata; the original
 /// action text stays ahead of the screenshot caption.
 pub fn merge_action_observation(action_response: &Value, screenshot: &Value) -> Value {
-    let mut merged = screenshot.clone();
-    let Some(target) = merged.as_object_mut() else {
-        return screenshot.clone();
-    };
-    if let Some(source) = action_response.as_object() {
-        for (key, value) in source {
-            if key == "text" {
-                continue;
-            }
-            target.insert(key.clone(), value.clone());
-        }
-    }
-    let action_text = action_response
+    merge_action_observation_owned(action_response.clone(), screenshot.clone())
+}
+
+/// Owned variant of [`merge_action_observation`] that moves fields instead of
+/// cloning the screenshot's base64 image.
+pub fn merge_action_observation_owned(action_response: Value, screenshot: Value) -> Value {
+    let mut merged = screenshot;
+    let shot_text = merged
         .get("text")
         .and_then(Value::as_str)
-        .unwrap_or("");
-    let shot_text = screenshot.get("text").and_then(Value::as_str).unwrap_or("");
+        .unwrap_or("")
+        .to_string();
+    let shot_observation = merged
+        .get("observation")
+        .filter(|value| !value.is_null())
+        .cloned();
+    let shot_verification = merged
+        .get("verification")
+        .filter(|value| !value.is_null())
+        .cloned();
+    let mut source = match action_response {
+        Value::Object(map) => map,
+        _ => return merged,
+    };
+    let action_text = match source.remove("text") {
+        Some(Value::String(text)) => text,
+        _ => String::new(),
+    };
+    let action_observation = source
+        .remove("observation")
+        .filter(|value| !value.is_null());
+    let action_verification = source
+        .remove("verification")
+        .filter(|value| !value.is_null());
+    let Some(target) = merged.as_object_mut() else {
+        return merged;
+    };
+    for (key, value) in source {
+        target.insert(key, value);
+    }
     let text = match (action_text.is_empty(), shot_text.is_empty()) {
-        (true, _) => shot_text.to_string(),
-        (false, true) => action_text.to_string(),
+        (true, _) => shot_text,
+        (false, true) => action_text,
         (false, false) => format!("{action_text}\n{shot_text}"),
     };
     target.insert("text".into(), json!(text));
+    if target.get("dispatch").is_none_or(Value::is_null)
+        && target.get("dispatched").and_then(Value::as_bool) == Some(true)
+    {
+        target.insert("dispatch".into(), json!({"dispatched": true}));
+    }
+    target.insert(
+        "observation".into(),
+        action_observation
+            .or(shot_observation)
+            .unwrap_or(Value::Null),
+    );
+    target.insert(
+        "verification".into(),
+        action_verification
+            .or(shot_verification)
+            .unwrap_or(Value::Null),
+    );
     merged
 }
 
@@ -851,6 +1155,18 @@ pub fn action_receipt_with_observation_error(action_response: &Value, error: &st
         object.insert("observationFailed".into(), json!(true));
         object.insert("observationError".into(), json!(error));
         object.insert("text".into(), json!(text));
+        if object.get("dispatch").is_none_or(Value::is_null)
+            && object.get("dispatched").and_then(Value::as_bool) == Some(true)
+        {
+            object.insert("dispatch".into(), json!({"dispatched": true}));
+        }
+        if object.get("observation").is_none_or(Value::is_null) {
+            object.insert(
+                "observation".into(),
+                json!({"kind": "screenshot", "ok": false, "error": error}),
+            );
+        }
+        object.entry("verification").or_insert(Value::Null);
     }
     merged
 }
@@ -1230,5 +1546,240 @@ mod tests {
         assert_eq!(requests.len(), 2);
         assert!(requests[0]["requestId"].is_string());
         assert_eq!(requests[0]["requestId"], requests[1]["requestId"]);
+    }
+
+    #[test]
+    fn strict_read_only_request_classification_excludes_observations() {
+        for command in [
+            "status",
+            "list_apps",
+            "list_windows",
+            "find_apps",
+            "state",
+            "get_state",
+            "capabilities",
+            "receipt",
+            "frontmost",
+        ] {
+            assert!(
+                is_read_only_request(&json!({"command": command})),
+                "{command} must be strictly read-only"
+            );
+        }
+        for command in [
+            "tree",
+            "screenshot",
+            "zoom",
+            "click",
+            "type",
+            "key",
+            "batch",
+            "image",
+            "cancel",
+            "release_held",
+        ] {
+            assert!(
+                !is_read_only_request(&json!({"command": command})),
+                "{command} must not be blindly resent"
+            );
+        }
+    }
+
+    #[test]
+    fn observation_request_is_treated_as_mutating_for_uncertain_retry() {
+        // `tree` may launch or switch the target app, so a connected transport
+        // failure must resolve through the receipt cache (same requestId)
+        // instead of resending the observation.
+        let sent: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_ref = sent.clone();
+        let mut send = move |request: &Value| {
+            sent_ref.lock().unwrap().push(request.clone());
+            match request_command(request).as_str() {
+                "tree" => Err(SendFailure {
+                    connected: true,
+                    message: "read response: timed out".into(),
+                }),
+                "receipt" => Ok(json!({
+                    "ok": true,
+                    "text": "tree from receipt",
+                    "treeRevision": 4,
+                    "requestId": request["requestId"]
+                })),
+                other => panic!("unexpected command {other}"),
+            }
+        };
+        let mut launch = || Ok(());
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let response = request_with_launch_via(
+            &json!({"command": "tree", "app": "Notes", "sessionId": "s-1"}),
+            true,
+            &mut runtime,
+        )
+        .expect("tree receipt");
+        assert_eq!(response["treeRevision"], 4);
+        let requests = sent.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "tree must be sent once");
+        assert_eq!(requests[0]["command"], "tree");
+        assert!(requests[0]["requestId"].is_string());
+        assert_eq!(requests[1]["command"], "receipt");
+        assert_eq!(requests[1]["requestId"], requests[0]["requestId"]);
+        assert_eq!(requests[1]["sessionId"], "s-1");
+        assert_eq!(requests[0]["deadlineMs"], DEFAULT_REQUEST_DEADLINE_MS);
+        assert_eq!(requests[0]["target"]["app"], "Notes");
+    }
+
+    #[test]
+    fn strictly_read_only_request_is_resent_after_connected_failure() {
+        let sent: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let attempts = Arc::new(Mutex::new(0usize));
+        let sent_ref = sent.clone();
+        let attempts_ref = attempts.clone();
+        let mut send = move |request: &Value| {
+            sent_ref.lock().unwrap().push(request.clone());
+            let mut count = attempts_ref.lock().unwrap();
+            *count += 1;
+            if *count == 1 {
+                Err(SendFailure {
+                    connected: true,
+                    message: "read response: reset".into(),
+                })
+            } else {
+                Ok(json!({"ok": true, "windows": []}))
+            }
+        };
+        let mut launches = 0usize;
+        let mut launch = || {
+            launches += 1;
+            Ok(())
+        };
+        let mut sleep = |_duration: Duration| {};
+        let mut runtime = RequestRuntime {
+            send: &mut send,
+            launch: &mut launch,
+            sleep: &mut sleep,
+            deadline: Duration::from_millis(200),
+        };
+        let response =
+            request_with_launch_via(&json!({"command": "list_windows"}), true, &mut runtime)
+                .expect("read-only resend");
+        assert_eq!(response["ok"], true);
+        let requests = sent.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|req| req["command"] == "list_windows"));
+        assert!(requests.iter().all(|req| req.get("requestId").is_none()));
+    }
+
+    #[test]
+    fn enrich_request_context_injects_session_deadline_target_and_epoch() {
+        reset_helper_epoch_cache_for_test();
+        let enriched = enrich_request_context(
+            &json!({"command": "click", "x": 1, "y": 2, "app": "Calculator", "windowId": 42, "display": 1}),
+            Some("session-abc"),
+            Some(1234),
+        );
+        assert_eq!(enriched["sessionId"], "session-abc");
+        assert_eq!(enriched["deadlineMs"], 1234);
+        assert_eq!(enriched["target"]["app"], "Calculator");
+        assert_eq!(enriched["target"]["windowId"], "42");
+        assert_eq!(enriched["target"]["display"], 1);
+        // Model-written fields are preserved; the agent only fills defaults.
+        let explicit = enrich_request_context(
+            &json!({"command": "wait", "ms": 1, "deadlineMs": 777}),
+            Some("session-abc"),
+            Some(999),
+        );
+        assert_eq!(explicit["deadlineMs"], 777);
+        assert!(explicit.get("target").is_none());
+
+        remember_helper_epoch(&json!({"ok": true, "helperEpoch": "epoch-2"}));
+        let with_epoch = enrich_request_context(&json!({"command": "tree"}), None, None);
+        assert_eq!(with_epoch["helperEpoch"], "epoch-2");
+        assert_eq!(with_epoch["deadlineMs"], DEFAULT_REQUEST_DEADLINE_MS);
+        assert!(with_epoch.get("sessionId").is_none());
+        reset_helper_epoch_cache_for_test();
+    }
+
+    #[test]
+    fn owned_observation_moves_base64_without_keeping_raw_response_field() {
+        let response = json!({
+            "ok": true,
+            "text": "Screenshot attached",
+            "image": "aGVsbG8=",
+            "imageWidth": 10,
+            "imageHeight": 20,
+            "frontmost": {"app": "Notes"}
+        });
+        let observation = observation_from_response_owned(3, response).expect("observation");
+        assert_eq!(observation.seq, 3);
+        assert_eq!(
+            observation.image_data_urls,
+            vec!["data:image/jpeg;base64,aGVsbG8="]
+        );
+        assert!(observation.caption.contains("Screenshot attached"));
+        assert!(observation.caption.contains("10x20"));
+        assert!(observation.caption.contains("Frontmost application: Notes"));
+        assert!(observation_from_response_owned(0, json!({"ok": true})).is_none());
+    }
+
+    #[test]
+    fn observation_slot_reports_per_slot_image_stats() {
+        let slot = ObservationSlot::default();
+        assert_eq!(slot.stats(), ObservationImageStats::default());
+        slot.store_with_limits(
+            "first".to_string(),
+            vec!["aa".repeat(5), "bb".repeat(5)],
+            4,
+            100,
+        );
+        let stats = slot.stats();
+        assert_eq!(stats.images, 2);
+        assert_eq!(stats.bytes, 20);
+        assert_eq!(stats.omitted_total, 0);
+        assert_eq!(stats.max_images, 4);
+        slot.store_with_limits(
+            "second".to_string(),
+            vec!["cc".repeat(10), "dd".repeat(10), "ee".repeat(10)],
+            2,
+            100,
+        );
+        let stats = slot.stats();
+        assert_eq!(stats.omitted_total, 1);
+        assert_eq!(stats.images, 2);
+        assert_eq!(stats.bytes, 40);
+        assert_eq!(stats.max_images, 2);
+        assert_eq!(slot.latest().unwrap().image_data_urls.len(), 2);
+        slot.clear();
+        assert!(slot.latest().is_none());
+        assert_eq!(
+            slot.stats().omitted_total,
+            1,
+            "clear keeps cumulative omitted stats"
+        );
+    }
+    #[test]
+    fn helper_failure_keeps_structured_action_receipt() {
+        let error = ensure_helper_ok(json!({
+            "ok": false,
+            "code": "batch_failed",
+            "error": "action 1 failed",
+            "requestId": "b-1",
+            "completedSteps": 1,
+            "failedStep": 1,
+            "dispatch": {"dispatched": true}
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("[batch_failed] action 1 failed"), "{error}");
+        assert!(error.contains("\"completedSteps\":1"), "{error}");
+        assert!(
+            error.contains("\"dispatch\":{\"dispatched\":true}"),
+            "{error}"
+        );
     }
 }

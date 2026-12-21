@@ -4,11 +4,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use zbus::blocking::{connection::Builder, Connection};
-use zbus::zvariant::{DynamicType, OwnedObjectPath};
+use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value as ZValue};
 
 const REGISTRY_DEST: &str = "org.a11y.atspi.Registry";
 const ROOT_PATH: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const ACTION: &str = "org.a11y.atspi.Action";
 const SELECTION: &str = "org.a11y.atspi.Selection";
 const TEXT: &str = "org.a11y.atspi.Text";
@@ -24,6 +25,130 @@ const STATE_SHOWING: u32 = 25;
 /// marked as truncated so a tree read does not pull an unbounded string over
 /// D-Bus; `select_text` still reads the full text so matching stays exact.
 const MAX_TREE_TEXT_CHARS: i32 = 8192;
+
+/// Fields fetched in one `org.freedesktop.DBus.Properties.GetAll` call on the
+/// AT-SPI Accessible interface. Every field stays `Option` so a service that
+/// exposes only a subset of the properties falls back to the legacy per-field
+/// method calls for the missing ones.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct AccessibleProperties {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub role_name: Option<String>,
+    pub interfaces: Option<Vec<String>>,
+    pub states: Option<Vec<u32>>,
+}
+
+fn value_ref_as_string(value: &ZValue<'_>) -> Option<String> {
+    match value {
+        ZValue::Str(text) => Some(text.as_str().to_string()),
+        ZValue::ObjectPath(path) => Some(path.as_str().to_string()),
+        // `Properties.Get` returns a variant; some zbus paths preserve that
+        // wrapper while `GetAll` map entries are already unwrapped. Accept
+        // both so reading Name/Description never depends on which layer is
+        // peeled by the transport.
+        ZValue::Value(inner) => value_ref_as_string(inner),
+        _ => None,
+    }
+}
+
+fn value_as_string(value: &OwnedValue) -> Option<String> {
+    value_ref_as_string(value)
+}
+
+fn value_as_string_vec(value: &OwnedValue) -> Option<Vec<String>> {
+    match &**value {
+        ZValue::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                match item {
+                    ZValue::Str(text) => out.push(text.as_str().to_string()),
+                    ZValue::ObjectPath(path) => out.push(path.as_str().to_string()),
+                    _ => return None,
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+fn value_as_u32_vec(value: &OwnedValue) -> Option<Vec<u32>> {
+    match &**value {
+        ZValue::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                let number = match item {
+                    ZValue::U32(number) => *number,
+                    ZValue::I32(number) if *number >= 0 => *number as u32,
+                    _ => return None,
+                };
+                out.push(number);
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// Decode the `a{sv}` map returned by `Properties.GetAll` for the Accessible
+/// interface. Unknown keys are ignored; malformed values leave that field
+/// absent so the caller can use the per-method fallback.
+pub fn parse_accessible_properties(values: &HashMap<String, OwnedValue>) -> AccessibleProperties {
+    AccessibleProperties {
+        name: values.get("Name").and_then(value_as_string),
+        description: values.get("Description").and_then(value_as_string),
+        role_name: values.get("RoleName").and_then(value_as_string),
+        interfaces: values.get("Interfaces").and_then(value_as_string_vec),
+        states: values.get("State").and_then(value_as_u32_vec),
+    }
+}
+
+/// Decide whether a read-only AT-SPI failure should trigger one reconnect
+/// retry on a fresh bus connection. Transport errors and `ax_unavailable`
+/// count; ordinary validation errors do not.
+pub fn should_retry_on_fresh_connection(closed: bool, error_code: &str) -> bool {
+    closed || error_code == "ax_unavailable"
+}
+
+/// Bounds of the text slice shown for a large document. Selection wins, then
+/// the viewport around the caret; without either the prefix is returned. The
+/// returned `(start, end, truncated)` uses character offsets and always keeps
+/// at least one character when the document is non-empty.
+#[allow(clippy::type_complexity)]
+pub fn text_window_bounds(
+    total: i32,
+    limit: i32,
+    selection: Option<(i32, i32)>,
+    caret: Option<i32>,
+) -> (i32, i32, bool) {
+    let total = total.max(0);
+    let limit = limit.max(1);
+    if total <= limit {
+        return (0, total, false);
+    }
+    let mut start = if let Some((sel_start, sel_end)) = selection {
+        let sel_start = sel_start.clamp(0, total);
+        let sel_end = sel_end.clamp(sel_start, total);
+        if sel_end > sel_start {
+            if sel_end - sel_start >= limit {
+                sel_start
+            } else {
+                (sel_start - limit / 2).max(0)
+            }
+        } else {
+            0
+        }
+    } else {
+        match caret {
+            Some(caret) if caret > 0 => caret.saturating_sub(limit / 4),
+            _ => 0,
+        }
+    };
+    start = start.clamp(0, (total - limit).max(0));
+    let end = (start + limit).min(total);
+    (start, end, true)
+}
 
 #[derive(Debug, Clone)]
 pub struct LinuxAxTarget {
@@ -113,7 +238,7 @@ fn with_readonly_bus<T>(
     match op(&conn) {
         Ok(value) => Ok(value),
         Err(error) => {
-            if !conn.is_closed() && error.code != "ax_unavailable" {
+            if !should_retry_on_fresh_connection(conn.is_closed(), error.code) {
                 return Err(error);
             }
             let fresh = force_reconnect_a11y_bus()?;
@@ -715,12 +840,38 @@ fn walk_atspi(
         ctx.truncated = true;
         return;
     }
-    let raw_role = get_role_name(ctx.conn, service, path).unwrap_or_default();
+    // Prefer one Properties.GetAll call for Name/Description/RoleName/
+    // Interfaces/State; older or partial AT-SPI services fall back to the
+    // individual method calls only for the fields the batch does not carry.
+    let batch = get_all_properties(ctx.conn, service, path)
+        .ok()
+        .map(|values| parse_accessible_properties(&values));
+    let raw_role = batch
+        .as_ref()
+        .and_then(|props| props.role_name.clone())
+        .or_else(|| get_role_name(ctx.conn, service, path).ok())
+        .unwrap_or_default();
     let role = map_role(&raw_role);
-    let name = get_name(ctx.conn, service, path).unwrap_or_default();
-    let description = get_description(ctx.conn, service, path).unwrap_or_default();
-    let interfaces = get_interfaces(ctx.conn, service, path).unwrap_or_default();
-    let states = get_state(ctx.conn, service, path).unwrap_or_default();
+    let name = batch
+        .as_ref()
+        .and_then(|props| props.name.clone())
+        .or_else(|| get_name(ctx.conn, service, path).ok())
+        .unwrap_or_default();
+    let description = batch
+        .as_ref()
+        .and_then(|props| props.description.clone())
+        .or_else(|| get_description(ctx.conn, service, path).ok())
+        .unwrap_or_default();
+    let interfaces = batch
+        .as_ref()
+        .and_then(|props| props.interfaces.clone())
+        .or_else(|| get_interfaces(ctx.conn, service, path).ok())
+        .unwrap_or_default();
+    let states = batch
+        .as_ref()
+        .and_then(|props| props.states.clone())
+        .or_else(|| get_state(ctx.conn, service, path).ok())
+        .unwrap_or_default();
     let focused = has_state(&states, STATE_FOCUSED);
     let selected = has_state(&states, STATE_SELECTED);
     let selectable_state = has_state(&states, STATE_SELECTABLE);
@@ -844,6 +995,15 @@ fn get_children(
     reply.body().deserialize::<Vec<(String, OwnedObjectPath)>>()
 }
 
+fn get_all_properties(
+    conn: &Connection,
+    service: &str,
+    path: &str,
+) -> Result<HashMap<String, OwnedValue>, zbus::Error> {
+    let reply = call(conn, service, path, PROPERTIES, "GetAll", &(ACCESSIBLE,))?;
+    reply.body().deserialize::<HashMap<String, OwnedValue>>()
+}
+
 fn get_interfaces(
     conn: &Connection,
     service: &str,
@@ -853,14 +1013,40 @@ fn get_interfaces(
     reply.body().deserialize::<Vec<String>>()
 }
 
+/// Read one AT-SPI Accessible string property.
+///
+/// AT-SPI2 exposes `Name` and `Description` as D-Bus properties, not as
+/// `GetName`/`GetDescription` methods (at-spi2-core returns `UnknownMethod`
+/// for the method form). `Properties.Get` returns a variant, decoded here to
+/// its string value.
+fn get_accessible_string_property(
+    conn: &Connection,
+    service: &str,
+    path: &str,
+    property: &str,
+) -> Result<String, zbus::Error> {
+    let reply = call(
+        conn,
+        service,
+        path,
+        PROPERTIES,
+        "Get",
+        &(ACCESSIBLE, property),
+    )?;
+    let value = reply.body().deserialize::<OwnedValue>()?;
+    value_as_string(&value).ok_or_else(|| {
+        zbus::Error::Variant(zbus::zvariant::Error::Message(format!(
+            "AT-SPI property {property} is not a string"
+        )))
+    })
+}
+
 fn get_name(conn: &Connection, service: &str, path: &str) -> Result<String, zbus::Error> {
-    let reply = call(conn, service, path, ACCESSIBLE, "GetName", &())?;
-    reply.body().deserialize::<String>()
+    get_accessible_string_property(conn, service, path, "Name")
 }
 
 fn get_description(conn: &Connection, service: &str, path: &str) -> Result<String, zbus::Error> {
-    let reply = call(conn, service, path, ACCESSIBLE, "GetDescription", &())?;
-    reply.body().deserialize::<String>()
+    get_accessible_string_property(conn, service, path, "Description")
 }
 
 fn get_role_name(conn: &Connection, service: &str, path: &str) -> Result<String, zbus::Error> {
@@ -882,31 +1068,48 @@ fn text_content(conn: &Connection, service: &str, path: &str) -> Option<String> 
         .filter(|text| !text.is_empty())
 }
 
-/// Text value used when listing a tree node. Reads at most
-/// [`MAX_TREE_TEXT_CHARS`] characters from large documents and appends an
-/// explicit truncation marker; small documents are read through the same
-/// `GetText(0, -1)` path as before.
+fn text_selection(conn: &Connection, service: &str, path: &str) -> Option<(i32, i32)> {
+    let count = call(conn, service, path, TEXT, "GetNSelections", &())
+        .ok()
+        .and_then(|reply| reply.body().deserialize::<i32>().ok())?;
+    if count <= 0 {
+        return None;
+    }
+    call(conn, service, path, TEXT, "GetSelection", &(0i32,))
+        .ok()
+        .and_then(|reply| reply.body().deserialize::<(i32, i32)>().ok())
+}
+
+fn text_caret(conn: &Connection, service: &str, path: &str) -> Option<i32> {
+    call(conn, service, path, TEXT, "GetCaretOffset", &())
+        .ok()
+        .and_then(|reply| reply.body().deserialize::<i32>().ok())
+}
+
+/// Text value used when listing a tree node. Large documents are read as one
+/// bounded slice prioritized around the active selection (or caret viewport)
+/// and carry an explicit truncation marker; small documents keep the original
+/// `GetText(0, -1)` path.
 fn tree_text_content(conn: &Connection, service: &str, path: &str) -> Option<String> {
     let count = call(conn, service, path, TEXT, "GetCharacterCount", &())
         .ok()
         .and_then(|reply| reply.body().deserialize::<i32>().ok());
     match count {
         Some(count) if count > MAX_TREE_TEXT_CHARS => {
-            let reply = call(
-                conn,
-                service,
-                path,
-                TEXT,
-                "GetText",
-                &(0i32, MAX_TREE_TEXT_CHARS),
-            )
-            .ok()?;
+            let selection = text_selection(conn, service, path);
+            let caret = text_caret(conn, service, path);
+            let (start, end, _) = text_window_bounds(count, MAX_TREE_TEXT_CHARS, selection, caret);
+            let end_arg = if end >= count { -1 } else { end };
+            let reply = call(conn, service, path, TEXT, "GetText", &(start, end_arg)).ok()?;
             let mut text = reply.body().deserialize::<String>().ok()?;
             if text.is_empty() {
                 return None;
             }
+            if start > 0 {
+                text.insert_str(0, "… ");
+            }
             text.push_str(&format!(
-                "… [truncated: showing {MAX_TREE_TEXT_CHARS} of {count} chars]"
+                "… [truncated: showing {start}..{end} of {count} chars]"
             ));
             Some(text)
         }
@@ -1011,6 +1214,98 @@ mod tests {
         assert_eq!(
             find_text_occurrence(haystack, "alpha", Some(" "), Some(" gamma")),
             Some((11, 16))
+        );
+    }
+
+    #[test]
+    fn parses_dbus_properties_get_all_map() {
+        let mut values = HashMap::<String, OwnedValue>::new();
+        values.insert(
+            "Name".into(),
+            OwnedValue::try_from(ZValue::from("Save")).unwrap(),
+        );
+        values.insert(
+            "Description".into(),
+            OwnedValue::try_from(ZValue::from("Save the file")).unwrap(),
+        );
+        values.insert(
+            "RoleName".into(),
+            OwnedValue::try_from(ZValue::from("push button")).unwrap(),
+        );
+        values.insert(
+            "Interfaces".into(),
+            OwnedValue::try_from(ZValue::from(vec!["org.a11y.atspi.Action".to_string()])).unwrap(),
+        );
+        values.insert(
+            "State".into(),
+            OwnedValue::try_from(ZValue::from(vec![0u32, 1u32 << 12])).unwrap(),
+        );
+        values.insert(
+            "Unrelated".into(),
+            OwnedValue::try_from(ZValue::from(7i32)).unwrap(),
+        );
+        let parsed = parse_accessible_properties(&values);
+        assert_eq!(parsed.name.as_deref(), Some("Save"));
+        assert_eq!(parsed.description.as_deref(), Some("Save the file"));
+        assert_eq!(parsed.role_name.as_deref(), Some("push button"));
+        assert_eq!(
+            parsed.interfaces.as_deref(),
+            Some(&["org.a11y.atspi.Action".to_string()][..])
+        );
+        assert_eq!(parsed.states.as_deref(), Some(&[0u32, 1u32 << 12][..]));
+
+        // A value read through `Properties.Get` may arrive wrapped in an
+        // outer variant; it must decode to the same string as a flat value.
+        let wrapped = OwnedValue::try_from(ZValue::Value(Box::new(ZValue::from("Name")))).unwrap();
+        assert_eq!(value_as_string(&wrapped).as_deref(), Some("Name"));
+
+        // A malformed property leaves only that field absent so the caller can
+        // fall back per-field without retrying the whole batch.
+        let mut malformed = HashMap::<String, OwnedValue>::new();
+        malformed.insert(
+            "Name".into(),
+            OwnedValue::try_from(ZValue::from("OK")).unwrap(),
+        );
+        malformed.insert(
+            "State".into(),
+            OwnedValue::try_from(ZValue::from("bad")).unwrap(),
+        );
+        let parsed = parse_accessible_properties(&malformed);
+        assert_eq!(parsed.name.as_deref(), Some("OK"));
+        assert!(parsed.states.is_none());
+    }
+
+    #[test]
+    fn retries_only_transport_or_unavailable_errors_on_a_fresh_bus() {
+        assert!(should_retry_on_fresh_connection(true, "action_failed"));
+        assert!(should_retry_on_fresh_connection(false, "ax_unavailable"));
+        assert!(!should_retry_on_fresh_connection(false, "text_not_found"));
+    }
+
+    #[test]
+    fn text_window_prefers_selection_then_caret_and_marks_truncation() {
+        assert_eq!(text_window_bounds(100, 200, None, None), (0, 100, false));
+        assert_eq!(
+            text_window_bounds(10_000, 1000, Some((4000, 4008)), None),
+            (3500, 4500, true)
+        );
+        assert_eq!(
+            text_window_bounds(10_000, 1000, Some((9950, 9990)), None),
+            (9000, 10_000, true)
+        );
+        // Selection longer than the window starts at the selection start.
+        assert_eq!(
+            text_window_bounds(10_000, 100, Some((500, 900)), None),
+            (500, 600, true)
+        );
+        // No selection: read around the caret viewport.
+        assert_eq!(
+            text_window_bounds(10_000, 1000, None, Some(6000)),
+            (5750, 6750, true)
+        );
+        assert_eq!(
+            text_window_bounds(10_000, 1000, None, Some(0)),
+            (0, 1000, true)
         );
     }
 }

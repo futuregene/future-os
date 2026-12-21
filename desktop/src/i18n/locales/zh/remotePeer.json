@@ -264,5 +264,17 @@
   "errorRevoked": "这台电脑与对方的配对已在对方解除，无法再连接。请在这里解除配对，然后重新添加这台电脑。",
   "fusionHint": "设置讨论模型、思考等级和 /fusion 开关",
   "filesTab": "文件",
-  "historyTab": "历史"
+  "historyTab": "历史",
+  "persistentTitle": "持续执行模式",
+  "persistentStart": "开启持续执行",
+  "persistentObjective": "持续执行的目标",
+  "persistentActive": "持续执行中",
+  "persistentWaiting": "等待中",
+  "persistentPaused": "已暂停",
+  "persistentPause": "暂停",
+  "persistentResume": "恢复",
+  "persistentOff": "关闭持续模式（本轮正常结束）",
+  "persistentStop": "停止任务",
+  "persistentDone": "持续任务已完成",
+  "persistentPausedReason": "暂停原因：{{reason}}"
 }

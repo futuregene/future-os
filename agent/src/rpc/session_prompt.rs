@@ -1455,6 +1455,19 @@ impl ServerSession {
             run_loop.config.system_prompt = run_loop.system_prompt.clone();
         }
 
+        if !fusion_inner {
+            run_loop.tools.retain(|tool| {
+                !matches!(
+                    tool.def.function.name.as_str(),
+                    "persistent_finish"
+                        | "persistent_wait"
+                        | "persistent_pause"
+                        | "persistent_update"
+                )
+            });
+            run_loop.tools.extend(crate::persistent::tools());
+        }
+
         // Auto is an approval reviewer, never a new OS sandbox tier. A failed
         // sandbox probe always retains the existing human Manual flow.
         let mut review_initializer = None;
@@ -1597,6 +1610,65 @@ impl ServerSession {
                     drop(previous);
                 }
             });
+        let persistent_prompt_manager = self.session_manager.clone();
+        let persistent_prompt_session = self.session_id.clone();
+        let persistent_prompt_run = run_lease.run_id.clone();
+        let persistent_tools_manager = persistent_prompt_manager.clone();
+        let persistent_tools_session = persistent_prompt_session.clone();
+        let persistent_tools_run = persistent_prompt_run.clone();
+        let persistent_credit_manager = persistent_prompt_manager.clone();
+        let persistent_credit_session = persistent_prompt_session.clone();
+        let persistent_credit_run = persistent_prompt_run.clone();
+        let persistent_credits = self.cumulative_cost.clone();
+        let dynamic_system_prompt: Option<crate::agent::DynamicSystemPromptCallback> =
+            (!fusion_inner).then(|| {
+                Arc::new(move || {
+                    crate::persistent::active_context(
+                        &persistent_prompt_manager,
+                        &persistent_prompt_session,
+                        &persistent_prompt_run,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|(_, context)| context)
+                    .unwrap_or_default()
+                }) as crate::agent::DynamicSystemPromptCallback
+            });
+        let tool_filter: Option<crate::agent::ToolFilterCallback> = (!fusion_inner).then(|| {
+            Arc::new(move || {
+                if crate::persistent::active_context(
+                    &persistent_tools_manager,
+                    &persistent_tools_session,
+                    &persistent_tools_run,
+                )
+                .ok()
+                .flatten()
+                .is_some()
+                {
+                    Vec::new()
+                } else {
+                    vec![
+                        "persistent_finish".into(),
+                        "persistent_wait".into(),
+                        "persistent_pause".into(),
+                        "persistent_update".into(),
+                    ]
+                }
+            }) as crate::agent::ToolFilterCallback
+        });
+        let before_model_request: Option<crate::agent::ModelPreflightCallback> = (!fusion_inner)
+            .then(|| {
+                Arc::new(move || {
+                    let cost = (*persistent_credits.lock() * 1_000_000.0).round().max(0.0) as i64;
+                    crate::persistent::preflight(
+                        &persistent_credit_manager,
+                        &persistent_credit_session,
+                        &persistent_credit_run,
+                        cost,
+                    )
+                }) as crate::agent::ModelPreflightCallback
+            });
+
         let stream_ctx = crate::agent::StreamContext {
             segmented_storage: broadcaster.uses_segmented_storage(),
             on_failure_messages:broadcaster.uses_segmented_storage().then_some(on_failure_messages),
@@ -1615,6 +1687,9 @@ impl ServerSession {
             cua_observation: Default::default(),
             view_image: Default::default(),
             cua_program: self.cua_program.clone(),
+            dynamic_system_prompt,
+            tool_filter,
+            before_model_request,
             compaction_journal: (!is_ephemeral).then(|| crate::compaction::CompactionJournal::new(
                 self.session_manager.clone(),self.persistence.clone(),self.session_id.clone(),
                 serde_json::json!({"model":run_model,"thinking":run_thinking_level,"cwd":session_cwd,
@@ -1856,6 +1931,10 @@ impl ServerSession {
         // the run cannot return to Idle before that durable boundary succeeds.
         let perm = run_permission_level;
         let scope_sandbox = sandbox.clone();
+        let persistent_manager = session_manager.clone();
+        let persistent_session_id = session_id.clone();
+        let persistent_run_id = run_lease.run_id.clone();
+        let persistent_broadcaster = broadcaster.clone();
         let run_task = async move {
             // Anchors for per-reply metadata written at the save site: wall-clock
             // start and the session-cumulative output-token count before this
@@ -1863,56 +1942,66 @@ impl ServerSession {
             // entry so the GUI can show "time · N tokens" when reloading history.
             let run_start = std::time::Instant::now();
             let out_start = tokens_out.load(std::sync::atomic::Ordering::Relaxed);
-            let result = crate::tools::with_tool_scope(
-                crate::tools::ScopeOptions {
-                    workspace: session_cwd.clone(),
-                    permission_level: perm,
-                    interrupt_flag: shared_interrupt_flag,
-                    sandbox: scope_sandbox,
-                    escalation: Some(escalation),
-                    on_sandboxed: Some(on_sandboxed),
-                },
-                async {
-                    // The accepted input's identity is frozen above, but its
-                    // owned model snapshot is prepared after releasing the
-                    // ServerSession command lock and off Tokio's worker threads.
-                    let source = messages_arc.clone();
-                    let interrupt = run_loop.interrupt_flag();
-                    let child_work = crate::service::work::process_child_work();
-                    let initial_messages = tokio::task::spawn_blocking(move || {
-                        let _child_work = child_work;
-                        let messages = input_boundary.snapshot(&source.read(), &interrupt)?;
-                        if let Some(gate) = review_initializer {
-                            gate.initialize_review_history(
-                                &messages[..messages.len().saturating_sub(1)],
-                            );
-                        }
-                        anyhow::Ok(messages)
-                    })
-                    .await
-                    .map_err(|error| anyhow::anyhow!("run input preparation failed: {error}"))??;
-                    let be = broadcaster.clone();
-                    let segmented = be.uses_segmented_storage();
-                    run_loop
-                        .run_streaming_with_messages(
-                            initial_messages,
-                            &stream_ctx,
-                            |_| {},
-                            move |event| {
-                                if let Some(event) = run_event_to_sse_for_storage(event, segmented)
-                                {
-                                    if segmented {
-                                        be.broadcast_deferred(event);
-                                    } else {
-                                        be.broadcast(event);
-                                    }
-                                }
-                            },
-                            Some(interrupt_rx),
-                        )
+            let result = crate::persistent::with_tool_context(
+                persistent_manager,
+                persistent_session_id,
+                persistent_run_id,
+                persistent_broadcaster,
+                session_cwd.clone().into(),
+                crate::tools::with_tool_scope(
+                    crate::tools::ScopeOptions {
+                        workspace: session_cwd.clone(),
+                        permission_level: perm,
+                        interrupt_flag: shared_interrupt_flag,
+                        sandbox: scope_sandbox,
+                        escalation: Some(escalation),
+                        on_sandboxed: Some(on_sandboxed),
+                    },
+                    async {
+                        // The accepted input's identity is frozen above, but its
+                        // owned model snapshot is prepared after releasing the
+                        // ServerSession command lock and off Tokio's worker threads.
+                        let source = messages_arc.clone();
+                        let interrupt = run_loop.interrupt_flag();
+                        let child_work = crate::service::work::process_child_work();
+                        let initial_messages = tokio::task::spawn_blocking(move || {
+                            let _child_work = child_work;
+                            let messages = input_boundary.snapshot(&source.read(), &interrupt)?;
+                            if let Some(gate) = review_initializer {
+                                gate.initialize_review_history(
+                                    &messages[..messages.len().saturating_sub(1)],
+                                );
+                            }
+                            anyhow::Ok(messages)
+                        })
                         .await
-                        .map(|(_, final_messages)| final_messages)
-                },
+                        .map_err(|error| {
+                            anyhow::anyhow!("run input preparation failed: {error}")
+                        })??;
+                        let be = broadcaster.clone();
+                        let segmented = be.uses_segmented_storage();
+                        run_loop
+                            .run_streaming_with_messages(
+                                initial_messages,
+                                &stream_ctx,
+                                |_| {},
+                                move |event| {
+                                    if let Some(event) =
+                                        run_event_to_sse_for_storage(event, segmented)
+                                    {
+                                        if segmented {
+                                            be.broadcast_deferred(event);
+                                        } else {
+                                            be.broadcast(event);
+                                        }
+                                    }
+                                },
+                                Some(interrupt_rx),
+                            )
+                            .await
+                            .map(|(_, final_messages)| final_messages)
+                    },
+                ),
             )
             .await;
 
