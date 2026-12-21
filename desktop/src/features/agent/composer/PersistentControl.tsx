@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Infinity as InfinityIcon, Pause, Play, Square } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -28,10 +29,13 @@ export function PersistentControl({
   sessionId,
   disabled,
   getDraft,
+  companion,
 }: {
   sessionId: string;
   disabled?: boolean;
   getDraft?: () => string;
+  /** Optional session-level control rendered in the same composer row. */
+  companion?: ReactNode;
 }) {
   const { i18n } = useTranslation("agent");
   const zh = i18n.language.startsWith("zh");
@@ -132,6 +136,7 @@ export function PersistentControl({
             {" Credits"}
           </button>
         )}
+        {companion}
         {on
           ? (
               <button

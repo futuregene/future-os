@@ -196,6 +196,10 @@ export function ComputerUsePage() {
               onChange={(next) => {
                 void run(async () => {
                   const updated = await invokeCommand<ComputerUseStatus>("set_computer_use_enabled", { enabled: next });
+                  // Other open surfaces (notably the composer's per-session
+                  // control) must reflect whether the master switch still
+                  // makes their opt-in effective.
+                  window.dispatchEvent(new CustomEvent("future:computer-use-changed", { detail: { enabled: next } }));
                   // Turning the switch on is the user's authorization to start
                   // the capability: trigger the OS permission prompts right
                   // away when the helper is installed and a permission is still

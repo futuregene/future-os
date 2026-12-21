@@ -181,10 +181,13 @@ fn computer_run_code_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<
         if !computer_use::settings_enabled() {
             return Err(anyhow!("Computer Use is unavailable in this build."));
         }
-        tracing::debug!(target: "future_agent::computer_use", elapsed_ms = handler_start.elapsed().as_millis() as u64, "computer_run_code settings checked");
         let program = PROGRAM_SESSION
             .try_with(Clone::clone)
             .unwrap_or_else(|_| Arc::new(ProgramSession::default()));
+        if !program.is_enabled() {
+            return Err(anyhow!("Computer Use is turned off for this session."));
+        }
+        tracing::debug!(target: "future_agent::computer_use", elapsed_ms = handler_start.elapsed().as_millis() as u64, "computer_run_code settings checked");
         let inline = args
             .get("code")
             .and_then(Value::as_str)
@@ -714,6 +717,14 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
             .try_with(|program| program.session_id().to_string())
             .ok()
             .filter(|session| !session.is_empty());
+        // The session opt-in is live, like the global setting: toggling it off
+        // during a run fences off any later direct or replayed tool call.
+        if PROGRAM_SESSION
+            .try_with(|program| program.is_enabled())
+            .is_ok_and(|enabled| !enabled)
+        {
+            return Err(anyhow!("Computer Use is turned off for this session."));
+        }
         // Accessibility actions return text (tree/invoke/select, and an
         // AX-only batch refreshes the tree) and deliberately do not capture a
         // screenshot: they are the cheap background path. Every platform now
