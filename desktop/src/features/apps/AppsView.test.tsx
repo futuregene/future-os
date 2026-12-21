@@ -890,7 +890,18 @@ describe("opening a app", () => {
       return appFrame();
     }
     async function loadedFrame(frame: HTMLIFrameElement) {
-      const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+      // The injected runtime acknowledges a state flush synchronously. Test
+      // frames must do the same before their page may be discarded.
+      const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
       await act(async () => {
         frame.dispatchEvent(new Event("load"));
         await Promise.resolve();
@@ -921,9 +932,12 @@ describe("opening a app", () => {
     expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(3);
     await click(backButton());
 
-    // Opening D evicts B (least recently used), not A (oldest mounted):
-    // activation order was A, B, C, then A -> LRU is B.
+    // Opening D flushes and evicts B (least recently used), not A (oldest
+    // mounted): activation order was A, B, C, then A -> LRU is B.
     const frameD = await openFromList("Notes");
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(frameD).not.toBe(frameA);
     expect(container.contains(frameB)).toBe(false);
     expect(container.contains(frameA)).toBe(true);
@@ -1703,6 +1717,101 @@ describe("live app updates", () => {
     expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(1);
     expect(appFrame()).toBe(frame);
     expect(post.mock.calls.map(call => call[0])).toContainEqual({ type: "future-app:theme", theme: "light" });
+  });
+
+  it("keeps a hidden frame mounted when its state flush is unacknowledged or fails", async () => {
+    const fourth: AppsSnapshot["apps"][number] = {
+      id: "notes",
+      title: "Notes",
+      description: "Scratch notes",
+      icon: "notebook",
+      hasBackend: false,
+      pinned: false,
+      status: "ok",
+      lastOpened: null,
+    };
+    view(snapshot([...APPS, fourth]));
+    const origin = new URL(SESSION_URL).origin;
+    async function openAndLoad(title: string, answer: { registered: boolean; ok: boolean }) {
+      await click(openButton(title));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, ...answer },
+          origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      return frame;
+    }
+
+    const frameA = await openAndLoad("System monitor", { registered: true, ok: true });
+    await click(backButton());
+    await openAndLoad("Trade OS", { registered: false, ok: false });
+    await click(backButton());
+    await openAndLoad("Nebula", { registered: true, ok: true });
+    await click(backButton());
+    // Reactivate A, so the least recently used hidden frame is Trade OS.
+    await click(openButton("System monitor"));
+    expect(appFrame()).toBe(frameA);
+    await click(backButton());
+
+    await openAndLoad("Notes", { registered: true, ok: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Trade OS never confirmed its flush. It stays mounted instead of losing
+    // whatever was in the page; the other acknowledged frames remain intact.
+    expect(container.querySelectorAll("iframe[data-testid='app-frame']")).toHaveLength(4);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(4);
+  });
+
+  it("releases a hidden frame after its grace period only when the flush succeeds", async () => {
+    vi.useFakeTimers();
+    try {
+      view(snapshot(APPS));
+      await click(openButton("Trade OS"));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      // Switch to another backend app: the hidden heavy page gets its short
+      // grace period, and the visible page remains warm.
+      await act(async () => {
+        openButton("System monitor").click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const visible = appFrame();
+      expect(container.contains(frame)).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(21_000);
+      });
+      expect(container.contains(frame)).toBe(false);
+      expect(container.contains(visible)).toBe(true);
+    }
+    finally {
+      vi.useRealTimers();
+    }
   });
 
   it("tells a kept-alive frame when it leaves the screen and when it returns", async () => {

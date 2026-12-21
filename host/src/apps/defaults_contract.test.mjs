@@ -171,6 +171,17 @@ function addFixtureRun(dbPath, session, now) {
   });
 }
 
+function mutateFixtureDb(dbPath, change) {
+  return import("node:sqlite").then(({ DatabaseSync }) => {
+    const db = new DatabaseSync(dbPath);
+    try {
+      change(db);
+    } finally {
+      db.close();
+    }
+  });
+}
+
 async function startHost(home, appsRoot) {
   const token = "host-token-test";
   const child = spawn(process.execPath, [...runtimeArgs, mainTs, "--port", "0", "--home", appsRoot, "--token", token], {
@@ -304,6 +315,64 @@ test("isolated token-usage keeps SQLite reads, route cache and health working", 
     assert.equal(refreshed.available, true, JSON.stringify(refreshed));
     assert.equal(refreshed.totals.tokens, 300, "refresh bypasses the route cache and re-reads SQLite");
     assert.equal(refreshed.totals.requests, 3);
+
+    // A long-running run settles after newer runs moved the scan watermark
+    // past its start. Its history is older than the cursor, but it is new and
+    // must still be included rather than waiting for the 10-minute rebuild.
+    const lateRun = Buffer.from("00000000000000000000000000000033", "hex");
+    await mutateFixtureDb(dbPath, (db) => {
+      db.prepare(`INSERT INTO runs
+        (session_id, run_id, started_at_ms, duration_ms, input_tokens, cache_read_tokens, output_tokens, cache_write_tokens)
+        VALUES (?, ?, ?, 300, 40, 5, 10, 0)`).run(session, lateRun, now - 3000);
+      db.prepare("INSERT INTO entries (session_id, run_id, entry_type, timestamp_ms) VALUES (?, ?, 'assistant', ?)")
+        .run(session, lateRun, now - 2900);
+    });
+    const late = await api(host, token, "/refresh", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ range: "30d" }),
+    });
+    assert.equal(late.status, 200, host.stderr());
+    const lateBody = await late.json();
+    assert.equal(lateBody.totals.tokens, 350, "a run that settles behind the cursor is included");
+    assert.equal(lateBody.totals.requests, 4);
+
+    // Editing an already-covered run keeps count and max timestamp identical.
+    // A count/max-only watermark would reuse the stale totals here.
+    const firstRun = Buffer.from("00000000000000000000000000000011", "hex");
+    await mutateFixtureDb(dbPath, (db) => {
+      db.prepare("UPDATE runs SET input_tokens = 120 WHERE run_id = ?").run(firstRun);
+    });
+    const edited = await api(host, token, "/refresh", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ range: "30d" }),
+    });
+    assert.equal(edited.status, 200, host.stderr());
+    const editedBody = await edited.json();
+    assert.equal(editedBody.totals.tokens, 370, "an edited old run invalidates the incremental bundle");
+    assert.equal(editedBody.totals.prompt, 260);
+
+    // Deleting an old run while adding a newer one keeps the row count equal
+    // and still advances the cursor; the deleted run must not remain merged.
+    const replacement = Buffer.from("00000000000000000000000000000044", "hex");
+    await mutateFixtureDb(dbPath, (db) => {
+      db.prepare("DELETE FROM runs WHERE run_id = ?").run(firstRun);
+      db.prepare(`INSERT INTO runs
+        (session_id, run_id, started_at_ms, duration_ms, input_tokens, cache_read_tokens, output_tokens, cache_write_tokens)
+        VALUES (?, ?, ?, 300, 100, 0, 50, 0)`).run(session, replacement, now - 500);
+      db.prepare("INSERT INTO entries (session_id, run_id, entry_type, timestamp_ms) VALUES (?, ?, 'assistant', ?)")
+        .run(session, replacement, now - 400);
+    });
+    const replaced = await api(host, token, "/refresh", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ range: "30d" }),
+    });
+    assert.equal(replaced.status, 200, host.stderr());
+    const replacedBody = await replaced.json();
+    assert.equal(replacedBody.totals.tokens, 350, "a deletion paired with an append cannot hide stale rows");
+    assert.equal(replacedBody.totals.requests, 3);
 
     const isolation = (await control(host, "/__apps/health")).isolation;
     assert.equal(isolation.enabled, true, JSON.stringify(isolation));

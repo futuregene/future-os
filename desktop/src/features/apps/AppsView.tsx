@@ -3,6 +3,7 @@ import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
 import type { PendingAppAction } from "./AppActionConfirmDialog";
 import type { AppDiagnosticsAdapter } from "./AppDiagnosticsDialog";
+import type { AppFrameHandle } from "./AppFrame";
 import type { AppActionCallResult, AppsSnapshot, AppSummary } from "./appsClient";
 import type { KeptAliveFrames } from "./keptAlive";
 import type { AppWidgetMap, AppWidgetOptions } from "./useAppWidgets";
@@ -38,12 +39,14 @@ import { appWidgetSummaries, callAppAction, matchApps, moveApp, orderApps, remov
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 import { AppWidgetCard } from "./AppWidgetCard";
-import { activateKeptAlive, forgetKeptAlive, keptAliveLimit, keptAliveSuspendMs, readKeptAliveEnvironment, suspendKeptAlive } from "./keptAlive";
+import { activateKeptAlive, forgetKeptAlive, keptAliveLimit, keptAliveSuspendMs, readKeptAliveEnvironment } from "./keptAlive";
 import { LiteAppFrame } from "./LiteAppFrame";
 import { RemoteAppFrame } from "./RemoteAppFrame";
 import { fetchRemoteApps } from "./remoteAppsCache";
 import { useAppWidgets } from "./useAppWidgets";
 import { cycleWidgetSize, loadWidgetSizes, saveWidgetSizes, widgetSizeClass } from "./widgetLayout";
+
+const NO_KEPT_ALIVE_LIMIT = Number.POSITIVE_INFINITY;
 
 /** Absent snapshot: the same empty list every render. */
 const NO_APPS: AppSummary[] = [];
@@ -229,6 +232,10 @@ function AppsViewInner({
     const stored = readStoredOpenId();
     return stored ? { mounted: [stored], recent: [stored] } : { mounted: [], recent: [] };
   });
+  const frameHandlesRef = useRef(new Map<string, AppFrameHandle>());
+  const releasingRef = useRef(new Set<string>());
+  const unreleasableRef = useRef(new Set<string>());
+  const releaseKeepRef = useRef<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   /** Whether we put the window into native fullscreen (so leaving only undoes ours). */
   const enteredNativeRef = useRef(false);
@@ -529,7 +536,7 @@ function AppsViewInner({
       const requested = snapshot?.apps.find(app => app.id === openRequest.id);
       // A lite app is rendered natively and never takes a kept-alive slot.
       if (!requested?.lite)
-        setKept(prev => activateKeptAlive(prev, openRequest.id, keptLimit));
+        setKept(prev => activateKeptAlive(prev, openRequest.id, NO_KEPT_ALIVE_LIMIT));
       return;
     }
     // A remote request first switches the view to the host that owns the app;
@@ -559,25 +566,86 @@ function AppsViewInner({
     lastOpenRequestRef.current = openRequest.nonce;
     setSelectedRemoteId(openRequest.id);
     setRemoteOpenId(openRequest.id);
-  }, [openRequest, snapshot, capablePeers, desktopId, remoteSnapshot, remoteSnapshotFor, loadRemote, keptLimit]);
+  }, [openRequest, snapshot, capablePeers, desktopId, remoteSnapshot, remoteSnapshotFor, loadRemote]);
 
   // Release hidden warm frames after a minute so an app opened earlier does
   // not hold its DOM and JS heap forever. Reopening it restores the state its
   // lifecycle helper saved; the visible frame is kept for instant switching.
   const visibleLocalFrame = !remoteTarget && open && !open.lite ? open.id : null;
+  releaseKeepRef.current = active ? visibleLocalFrame : null;
+  const releaseFrames = useCallback(async (ids: string[]) => {
+    const pending = [...new Set(ids)].filter(id => !releasingRef.current.has(id));
+    if (pending.length === 0)
+      return;
+    for (const id of pending) releasingRef.current.add(id);
+    const outcomes = await Promise.all(pending.map(async (id) => {
+      const handle = frameHandlesRef.current.get(id);
+      let safe = false;
+      try {
+        safe = handle ? await handle.flushState() : false;
+      }
+      catch {
+        safe = false;
+      }
+      return { id, safe };
+    }));
+    for (const { id, safe } of outcomes) {
+      releasingRef.current.delete(id);
+      if (safe)
+        unreleasableRef.current.delete(id);
+      else
+        unreleasableRef.current.add(id);
+    }
+    const released = new Set(outcomes.filter(outcome => outcome.safe).map(outcome => outcome.id));
+    if (released.size === 0)
+      return;
+    setKept((prev) => {
+      const keepNow = releaseKeepRef.current;
+      const removable = (id: string) => released.has(id) && id !== keepNow;
+      if (!prev.mounted.some(removable) && !prev.recent.some(removable))
+        return prev;
+      return {
+        mounted: prev.mounted.filter(id => !removable(id)),
+        recent: prev.recent.filter(id => !removable(id)),
+      };
+    });
+  }, []);
+
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setKept(prev => suspendKeptAlive(prev, active ? visibleLocalFrame : null));
-    }, suspendDelay);
+    if (visibleLocalFrame)
+      unreleasableRef.current.delete(visibleLocalFrame);
+  }, [visibleLocalFrame]);
+
+  // Release hidden frames after the grace period only once the page confirms
+  // its state is persisted. Legacy pages without the lifecycle SDK stay warm.
+  useEffect(() => {
+    const keep = active ? visibleLocalFrame : null;
+    const hidden = kept.recent.filter(id => id !== keep
+      && !unreleasableRef.current.has(id)
+      && !releasingRef.current.has(id));
+    if (hidden.length === 0)
+      return;
+    const timer = window.setTimeout(() => void releaseFrames(hidden), suspendDelay);
     return () => window.clearTimeout(timer);
-  }, [active, suspendDelay, visibleLocalFrame, remoteTarget]);
+  }, [active, suspendDelay, visibleLocalFrame, kept.recent, releaseFrames]);
+
+  // Keep the warm pool bounded, but only evict a page that acknowledged its
+  // flush. More than `keptLimit` mounted pages are allowed while waiting.
+  useEffect(() => {
+    const excess = kept.recent.slice(0, Math.max(0, kept.recent.length - keptLimit));
+    const candidates = excess.filter(id => id !== visibleLocalFrame
+      && !unreleasableRef.current.has(id)
+      && !releasingRef.current.has(id));
+    if (candidates.length > 0)
+      void releaseFrames(candidates);
+  }, [kept.recent, keptLimit, visibleLocalFrame, releaseFrames]);
   // If the section was suspended while this app stayed open, returning to
   // the section mounts it again (the lifecycle helper restores saved state).
   useEffect(() => {
     if (!active || !visibleLocalFrame)
       return;
-    setKept(prev => activateKeptAlive(prev, visibleLocalFrame, keptLimit));
-  }, [active, visibleLocalFrame, keptLimit]);
+    setKept(prev => activateKeptAlive(prev, visibleLocalFrame, NO_KEPT_ALIVE_LIMIT));
+  }, [active, visibleLocalFrame]);
 
   // Frames of removed apps (and lite apps, which have no iframe) go away
   // with their cards.
@@ -1029,13 +1097,12 @@ function AppsViewInner({
     setSelectedId(id);
     setOpenId(id);
     writeStoredOpenId(id);
-    // Refresh LRU recency; a fourth distinct app evicts the least recently
-    // activated frame, its state going with it. A mounted app is never
-    // remounted on reactivation. Lite apps render natively and never occupy a
-    // kept-alive iframe slot.
+    // Refresh LRU recency. The effect above trims past-limit frames after
+    // their state is flushed. A mounted app is never remounted on reactivation.
+    // Lite apps render natively and never occupy a kept-alive iframe slot.
     if (apps.find(app => app.id === id)?.lite)
       return;
-    setKept(prev => activateKeptAlive(prev, id, keptLimit));
+    setKept(prev => activateKeptAlive(prev, id, NO_KEPT_ALIVE_LIMIT));
   }
 
   // While dragging, keep both groups visible as drop zones: an empty pinned
@@ -1475,6 +1542,12 @@ function AppsViewInner({
             <AppFrame
               active={isActive}
               fullscreen={isActive && fullscreen}
+              ref={(handle) => {
+                if (handle)
+                  frameHandlesRef.current.set(id, handle);
+                else
+                  frameHandlesRef.current.delete(id);
+              }}
               onBack={() => {
                 setOpenId(null);
                 writeStoredOpenId(null);

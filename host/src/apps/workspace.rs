@@ -22,6 +22,7 @@ const SHARED_RENDER_BUDGET_JS: &str = include_str!("workspace_render_budget.js")
 const SHARED_CHUNKED_RESPONSE_TS: &str = include_str!("workspace_chunked_response.ts");
 const SHARED_CHUNKED_FETCH_JS: &str = include_str!("workspace_chunked_fetch.js");
 const SHARED_APP_LIFECYCLE_JS: &str = include_str!("workspace_app_lifecycle.js");
+const SHARED_APP_LIFECYCLE_V1_JS: &str = include_str!("workspace_app_lifecycle_v1.js");
 const SHARED_APP_QUERY_JS: &str = include_str!("workspace_app_query.js");
 const SHARED_APP_UI_JS: &str = include_str!("workspace_app_ui.js");
 const SHARED_APP_CHART_JS: &str = include_str!("workspace_app_chart.js");
@@ -40,6 +41,30 @@ fn write_if_missing(path: &Path, contents: &str) -> Result<(), String> {
             .map_err(|error| format!("{}: {error}", parent.display()))?;
     }
     std::fs::write(path, contents).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Install a shared file, upgrading only copies that are byte-for-byte one of
+/// the versions FutureOS previously shipped. User edits stay untouched.
+fn write_if_missing_or_shipped(
+    path: &Path,
+    contents: &str,
+    previous: &[&str],
+) -> Result<(), String> {
+    if path.is_file() {
+        let Ok(existing) = std::fs::read_to_string(path) else {
+            return Ok(());
+        };
+        let existing = existing.replace("\r\n", "\n");
+        if previous
+            .iter()
+            .any(|old| old.replace("\r\n", "\n") == existing)
+        {
+            std::fs::write(path, contents)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        return Ok(());
+    }
+    write_if_missing(path, contents)
 }
 
 /// The single workspace directory for all apps under `root`.
@@ -65,9 +90,10 @@ pub fn prepare_root(root: &Path) -> Result<bool, String> {
         &root.join("shared").join("chunked-fetch.js"),
         SHARED_CHUNKED_FETCH_JS,
     )?;
-    write_if_missing(
+    write_if_missing_or_shipped(
         &root.join("shared").join("app-lifecycle.js"),
         SHARED_APP_LIFECYCLE_JS,
+        &[SHARED_APP_LIFECYCLE_V1_JS],
     )?;
     write_if_missing(
         &root.join("shared").join("app-query.js"),
@@ -278,12 +304,34 @@ mod tests {
     }
 
     #[test]
+    fn shipped_lifecycle_sdk_upgrades_without_overwriting_custom_edits() {
+        let _home = HomeGuard::new("apps-shared-lifecycle-upgrade");
+        crate::store::initialize_app_store().expect("init store");
+        let root = manifest::root();
+        prepare_root(&root).expect("prepare");
+        let lifecycle = root.join("shared").join("app-lifecycle.js");
+
+        std::fs::write(&lifecycle, SHARED_APP_LIFECYCLE_V1_JS).expect("install shipped v1");
+        prepare_root(&root).expect("upgrade shipped copy");
+        assert_eq!(
+            std::fs::read_to_string(&lifecycle).unwrap(),
+            SHARED_APP_LIFECYCLE_JS,
+            "an unedited copy from the previous release receives state-flush support"
+        );
+
+        let customized = "// user changed the shared lifecycle helper\n";
+        std::fs::write(&lifecycle, customized).expect("customize lifecycle");
+        prepare_root(&root).expect("preserve custom copy");
+        assert_eq!(std::fs::read_to_string(&lifecycle).unwrap(), customized);
+    }
+
+    #[test]
     fn shared_query_sdk_contract_tests_pass() {
-        let script =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/apps/workspace_app_query.test.mjs");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/apps");
         let output = std::process::Command::new("node")
             .arg("--test")
-            .arg(&script)
+            .arg(root.join("workspace_app_query.test.mjs"))
+            .arg(root.join("workspace_app_lifecycle_host.test.mjs"))
             .stdin(std::process::Stdio::null())
             .output();
         let output = match output {
