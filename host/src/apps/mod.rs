@@ -149,6 +149,12 @@ pub fn rollback(id: &str, commit: &str, apply: bool) -> Result<RollbackReport, S
     git::rollback(&manifest::root(), id, commit, apply)
 }
 
+/// Render an app page at a historical commit for the live preview in the
+/// history dialog (local styles and scripts are inlined; the tree is untouched).
+pub fn preview_document(id: &str, commit: &str) -> Result<String, String> {
+    git::preview_document(&manifest::root(), id, commit)
+}
+
 /// Edit a app's display name and description in `app.json`, keeping the
 /// other manifest fields untouched. The app repository records the change
 /// (best effort) so a UI edit sits in the history like an Agent edit.

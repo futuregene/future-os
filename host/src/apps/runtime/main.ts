@@ -80,6 +80,8 @@ const WORKER_ISOLATION_ENABLED = !["0", "false", "off", "no"].includes(
 );
 const WORKER_IDLE_MS = nonNegativeEnv("FUTURE_APP_WORKER_IDLE_MS", 60_000);
 const WORKER_COOLDOWN_MS = positiveIntEnv("FUTURE_APP_WORKER_COOLDOWN_MS", 10_000);
+/** Global warm-worker budget; the least recently used idle worker is retired. */
+const WORKER_MAX = positiveIntEnv("FUTURE_APP_WORKER_MAX", 4);
 
 const MAX_REMOTE_BUNDLE_CACHE_ENTRIES = positiveIntEnv("FUTURE_APP_REMOTE_CACHE_ENTRIES", 16);
 const MAX_REMOTE_BUNDLE_CACHE_BYTES = positiveIntEnv("FUTURE_APP_REMOTE_CACHE_BYTES", 8 * 1024 * 1024);
@@ -497,7 +499,7 @@ let idleSweepTimer: ReturnType<typeof setInterval> | null = null;
 // that keeps a crashing worker from being respawned on every request.
 const workers = new Map<string, WorkerEntry>();
 const workerCooldowns = new Map<string, number>();
-const workerStats = { spawns: 0, requests: 0, crashes: 0, idleExits: 0, fallbacks: 0 };
+const workerStats = { spawns: 0, requests: 0, crashes: 0, idleExits: 0, capacityEvictions: 0, fallbacks: 0 };
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -848,6 +850,15 @@ async function ensureWorker(id: string, manifest: AppManifest): Promise<WorkerEn
     entry = undefined;
   }
   if (entry) return entry;
+  if (workers.size >= WORKER_MAX) {
+    const idle = Array.from(workers.values())
+      .filter(candidate => candidate.id !== id && candidate.inflight === 0 && !candidate.retiring)
+      .sort((left, right) => left.lastUsed - right.lastUsed)[0];
+    if (idle) {
+      workerStats.capacityEvictions += 1;
+      retireWorker(idle.id, "idle");
+    }
+  }
   return spawnWorker(id, backend, info.mtimeMs);
 }
 
@@ -3440,12 +3451,19 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
       isolation: {
         enabled: WORKER_ISOLATION_ENABLED,
         idleMs: WORKER_IDLE_MS,
+        maxWorkers: WORKER_MAX,
         workers: Array.from(workers.keys()).sort(),
         spawns: workerStats.spawns,
         requests: workerStats.requests,
         crashes: workerStats.crashes,
         idleExits: workerStats.idleExits,
+        capacityEvictions: workerStats.capacityEvictions,
         fallbacks: workerStats.fallbacks,
+      },
+      memory: {
+        rssBytes: process.memoryUsage().rss,
+        heapUsedBytes: process.memoryUsage().heapUsed,
+        externalBytes: process.memoryUsage().external,
       },
     });
     return true;

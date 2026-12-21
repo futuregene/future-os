@@ -1,10 +1,12 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
+import type { PendingAppAction } from "./AppActionConfirmDialog";
 import type { AppDiagnosticsAdapter } from "./AppDiagnosticsDialog";
-import type { AppsSnapshot, AppSummary } from "./appsClient";
+import type { AppActionCallResult, AppsSnapshot, AppSummary } from "./appsClient";
 import type { KeptAliveFrames } from "./keptAlive";
 import type { AppWidgetMap, AppWidgetOptions } from "./useAppWidgets";
+import type { WidgetSize } from "./widgetLayout";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Activity, ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -17,6 +19,7 @@ import { noteModule } from "../../lib/telemetry";
 import { useCommand } from "../keyboard/commands";
 import { useShortcutScope } from "../keyboard/scopes";
 import {
+  callRemoteAppAction,
   deleteRemoteApp,
   getRemoteAppStatus,
   listRemoteWidgetSummaries,
@@ -25,21 +28,27 @@ import {
   takeoverRemotePeer,
   updateRemoteAppMeta,
 } from "../remote-peer/remotePeerClient";
+import { actionNeedsConfirmation } from "./appActionConfirm";
+import { AppActionConfirmDialog } from "./AppActionConfirmDialog";
+import { AppActionResultDialog } from "./AppActionResultDialog";
 import { AppDiagnosticsDialog } from "./AppDiagnosticsDialog";
 import { AppFrame } from "./AppFrame";
 import { APP_ICONS, appIconKey } from "./appIcons";
-import { appWidgetSummaries, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
+import { appWidgetSummaries, callAppAction, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 import { AppWidgetCard } from "./AppWidgetCard";
-import { activateKeptAlive, forgetKeptAlive, KEPT_ALIVE_SUSPEND_MS, suspendKeptAlive } from "./keptAlive";
+import { activateKeptAlive, forgetKeptAlive, keptAliveLimit, keptAliveSuspendMs, readKeptAliveEnvironment, suspendKeptAlive } from "./keptAlive";
 import { LiteAppFrame } from "./LiteAppFrame";
 import { RemoteAppFrame } from "./RemoteAppFrame";
 import { fetchRemoteApps } from "./remoteAppsCache";
 import { useAppWidgets } from "./useAppWidgets";
+import { cycleWidgetSize, loadWidgetSizes, saveWidgetSizes, widgetSizeClass } from "./widgetLayout";
 
 /** Absent snapshot: the same empty list every render. */
 const NO_APPS: AppSummary[] = [];
+/** Cards rendered per section before "show more"; keeps 1,000-app lists responsive. */
+const CARD_RENDER_WINDOW = 48;
 
 type DropTarget
   = | { kind: "card"; id: string; pinned: boolean }
@@ -191,6 +200,8 @@ function AppsViewInner({
       noteModule("apps");
   }, [active]);
   const [query, setQuery] = useState("");
+  /** Card ids currently near the viewport; null means no IntersectionObserver support. */
+  const [viewportIds, setViewportIds] = useState<Set<string> | null>(null);
   const capablePeers = useMemo(
     () => remotePeers.filter(peer => peer.features.includes("apps_v1")),
     [remotePeers],
@@ -221,6 +232,9 @@ function AppsViewInner({
   const [fullscreen, setFullscreen] = useState(false);
   /** Whether we put the window into native fullscreen (so leaving only undoes ours). */
   const enteredNativeRef = useRef(false);
+  const [widgetSizes, setWidgetSizes] = useState<Record<string, WidgetSize>>(() => loadWidgetSizes());
+  const [widgetActionResult, setWidgetActionResult] = useState<AppActionCallResult | null>(null);
+  const [pendingWidgetAction, setPendingWidgetAction] = useState<PendingAppAction | null>(null);
   const [pinBusy, setPinBusy] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   /** The app whose delete confirmation is open. */
@@ -311,6 +325,9 @@ function AppsViewInner({
   const activeApps = remoteTarget ? remoteApps : apps;
   const activeOpen = remoteTarget ? remoteOpen : open;
   const visibleActive = remoteTarget ? visibleRemote : visible;
+  const keptEnvironment = { ...readKeptAliveEnvironment(), hasBackend: open?.hasBackend === true };
+  const keptLimit = keptAliveLimit(keptEnvironment);
+  const suspendDelay = keptAliveSuspendMs(keptEnvironment);
   const activeSelectedId = remoteTarget ? selectedRemoteId : selectedId;
   const setActiveSelectedId = remoteTarget ? setSelectedRemoteId : setSelectedId;
   const currentLoading = remoteTarget ? remoteLoading : loading;
@@ -325,10 +342,11 @@ function AppsViewInner({
   const widgetIds = useMemo(
     () => (active && !activeOpen
       ? visibleActive
-          .filter(app => app.hasWidget === true && app.status === "ok" && app.draft !== true)
+          .filter(app => app.hasWidget === true && app.status === "ok" && app.draft !== true
+            && (viewportIds === null || viewportIds.has(app.id)))
           .map(app => app.id)
       : []),
-    [active, activeOpen, visibleActive],
+    [active, activeOpen, viewportIds, visibleActive],
   );
   const widgetOptions = useMemo<AppWidgetOptions>(
     () => ({
@@ -340,6 +358,53 @@ function AppsViewInner({
     [remoteTarget],
   );
   const widgetState = useAppWidgets(active && !activeOpen, active, widgetIds, widgetOptions);
+  // Only widgets whose cards are near the scroll viewport poll their summaries.
+  useEffect(() => {
+    if (!active || activeOpen || typeof IntersectionObserver === "undefined") {
+      setViewportIds(null);
+      return;
+    }
+    const root = listScrollRef.current;
+    if (!root) {
+      setViewportIds(null);
+      return;
+    }
+    setViewportIds(null);
+    const observer = new IntersectionObserver((entries) => {
+      setViewportIds((previous) => {
+        const next = new Set(previous ?? []);
+        for (const entry of entries) {
+          const id = (entry.target as HTMLElement).getAttribute("data-app-card-id");
+          if (!id)
+            continue;
+          if (entry.isIntersecting)
+            next.add(id);
+          else
+            next.delete(id);
+        }
+        return next;
+      });
+    }, { root, rootMargin: "200px" });
+    const observed = new WeakSet<HTMLElement>();
+    const observeCard = (card: HTMLElement) => {
+      if (observed.has(card))
+        return;
+      observed.add(card);
+      observer.observe(card);
+    };
+    for (const card of Array.from(root.querySelectorAll<HTMLElement>("[data-app-card-id]")))
+      observeCard(card);
+    // "Show more" appends cards after this effect ran; observe the new ones too.
+    const mutations = new MutationObserver(() => {
+      for (const card of Array.from(root.querySelectorAll<HTMLElement>("[data-app-card-id]")))
+        observeCard(card);
+    });
+    mutations.observe(root, { childList: true, subtree: true });
+    return () => {
+      mutations.disconnect();
+      observer.disconnect();
+    };
+  }, [active, activeOpen, remoteTarget, visibleActive]);
   // Stable per desktop so opening the diagnostics dialog does not refetch on
   // every render; local uses the dialog's built-in `apps_status` adapter.
   const remoteDiagnosticsAdapter = useMemo<AppDiagnosticsAdapter | undefined>(
@@ -464,7 +529,7 @@ function AppsViewInner({
       const requested = snapshot?.apps.find(app => app.id === openRequest.id);
       // A lite app is rendered natively and never takes a kept-alive slot.
       if (!requested?.lite)
-        setKept(prev => activateKeptAlive(prev, openRequest.id));
+        setKept(prev => activateKeptAlive(prev, openRequest.id, keptLimit));
       return;
     }
     // A remote request first switches the view to the host that owns the app;
@@ -494,7 +559,7 @@ function AppsViewInner({
     lastOpenRequestRef.current = openRequest.nonce;
     setSelectedRemoteId(openRequest.id);
     setRemoteOpenId(openRequest.id);
-  }, [openRequest, snapshot, capablePeers, desktopId, remoteSnapshot, remoteSnapshotFor, loadRemote]);
+  }, [openRequest, snapshot, capablePeers, desktopId, remoteSnapshot, remoteSnapshotFor, loadRemote, keptLimit]);
 
   // Release hidden warm frames after a minute so an app opened earlier does
   // not hold its DOM and JS heap forever. Reopening it restores the state its
@@ -503,16 +568,16 @@ function AppsViewInner({
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setKept(prev => suspendKeptAlive(prev, active ? visibleLocalFrame : null));
-    }, KEPT_ALIVE_SUSPEND_MS);
+    }, suspendDelay);
     return () => window.clearTimeout(timer);
-  }, [active, visibleLocalFrame, remoteTarget]);
+  }, [active, suspendDelay, visibleLocalFrame, remoteTarget]);
   // If the section was suspended while this app stayed open, returning to
   // the section mounts it again (the lifecycle helper restores saved state).
   useEffect(() => {
     if (!active || !visibleLocalFrame)
       return;
-    setKept(prev => activateKeptAlive(prev, visibleLocalFrame));
-  }, [active, visibleLocalFrame]);
+    setKept(prev => activateKeptAlive(prev, visibleLocalFrame, keptLimit));
+  }, [active, visibleLocalFrame, keptLimit]);
 
   // Frames of removed apps (and lite apps, which have no iframe) go away
   // with their cards.
@@ -970,7 +1035,7 @@ function AppsViewInner({
     // kept-alive iframe slot.
     if (apps.find(app => app.id === id)?.lite)
       return;
-    setKept(prev => activateKeptAlive(prev, id));
+    setKept(prev => activateKeptAlive(prev, id, keptLimit));
   }
 
   // While dragging, keep both groups visible as drop zones: an empty pinned
@@ -1051,6 +1116,40 @@ function AppsViewInner({
     return steps;
   }, [activeApps.length, canEditActive, canManageActive, t]);
 
+  const resizeWidget = useCallback((id: string) => {
+    setWidgetSizes((previous) => {
+      const next = { ...previous, [id]: cycleWidgetSize(previous[id] ?? "regular") };
+      saveWidgetSizes(next);
+      return next;
+    });
+  }, []);
+  const executeWidgetAction = useCallback(async (app: AppSummary, action: NonNullable<AppSummary["actions"]>[number]) => {
+    try {
+      const result = remoteTarget
+        ? await callRemoteAppAction(remoteTarget, app.id, action.id)
+        : await callAppAction(app.id, action.id);
+      setWidgetActionResult(result);
+    }
+    catch (caught) {
+      setWidgetActionResult({
+        app: app.id,
+        action,
+        status: 0,
+        ok: false,
+        body: caught instanceof Error ? caught.message : String(caught),
+      });
+    }
+  }, [remoteTarget]);
+  const runWidgetAction = useCallback((app: AppSummary, actionId: string) => {
+    const action = app.actions?.find(entry => entry.id === actionId);
+    if (!action)
+      return;
+    if (actionNeedsConfirmation(action))
+      setPendingWidgetAction({ app: app.id, appTitle: app.title, action, run: () => void executeWidgetAction(app, action) });
+    else
+      void executeWidgetAction(app, action);
+  }, [executeWidgetAction]);
+
   const shared = {
     busy: pinBusy,
     canDrag,
@@ -1076,6 +1175,9 @@ function AppsViewInner({
     },
     showWidgets: true,
     widgets: widgetState.widgets,
+    widgetSizes,
+    onWidgetResize: resizeWidget,
+    onWidgetAction: (app: AppSummary, actionId: string) => void runWidgetAction(app, actionId),
     editing: edit,
     onEditStart: beginEdit,
     onEditCancel: cancelEdit,
@@ -1311,6 +1413,14 @@ function AppsViewInner({
             />
           )
         : null}
+      <AppActionResultDialog
+        onClose={() => setWidgetActionResult(null)}
+        result={widgetActionResult}
+      />
+      <AppActionConfirmDialog
+        onClose={() => setPendingWidgetAction(null)}
+        pending={pendingWidgetAction}
+      />
       <AppDiagnosticsDialog
         adapter={remoteDiagnosticsAdapter}
         onClose={() => setDiagnosticsOpen(false)}
@@ -1397,6 +1507,9 @@ interface SharedSectionProps {
   canManage: boolean;
   showWidgets: boolean;
   widgets: AppWidgetMap;
+  widgetSizes: Record<string, WidgetSize>;
+  onWidgetResize: (id: string) => void;
+  onWidgetAction: (app: AppSummary, actionId: string) => void;
   guideActive?: boolean;
   dragId: string | null;
   dragApp: AppSummary | undefined;
@@ -1456,6 +1569,9 @@ function AppSection({
   canManage,
   showWidgets,
   widgets,
+  widgetSizes,
+  onWidgetResize,
+  onWidgetAction,
   dragId,
   dragApp,
   dropHint,
@@ -1491,6 +1607,11 @@ function AppSection({
   const flipRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const flipAnimationsRef = useRef<WeakMap<HTMLElement, Animation>>(new WeakMap());
   const preview = previewOrder(apps, dragApp, dragId, dropTarget, pinned);
+  const [renderLimit, setRenderLimit] = useState(CARD_RENDER_WINDOW);
+  useEffect(() => {
+    setRenderLimit(CARD_RENDER_WINDOW);
+  }, [apps.length]);
+  const shown = preview.length > renderLimit ? preview.slice(0, renderLimit) : preview;
   const sectionActive = dragId !== null
     && dropTarget?.kind === "end"
     && dropTarget.pinned === pinned;
@@ -1544,7 +1665,7 @@ function AppSection({
         : null}
       <div className="flex flex-wrap items-stretch gap-3">
         {leading}
-        {preview.map((app) => {
+        {shown.map((app) => {
           const Icon = APP_ICONS[appIconKey(app.icon)] ?? Puzzle;
           const broken = app.status !== "ok";
           const draft = app.draft === true;
@@ -1552,13 +1673,16 @@ function AppSection({
           const cardDragging = dragId === app.id;
           const selected = selectedId === app.id;
           const editingThis = editing?.id === app.id;
+          const widgetSize = widgetSizes[app.id] ?? "regular";
+          const widgetCard = app.hasWidget === true && !broken && !draft;
           return (
             <div
               className={cn(
                 // A fixed width rather than a stretched grid track: three apps
                 // should read as three cards, not as a row that is 75% empty
                 // because the grid reserved a fourth column.
-                "group relative flex w-76 shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left",
+                "group relative flex shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left",
+                widgetCard ? widgetSizeClass(widgetSize) : "w-76",
                 "transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150",
                 !editingThis && "hover:border-line hover:bg-surface-subtle",
                 canDrag && !editingThis && (dragId ? "cursor-grabbing" : "cursor-grab active:cursor-grabbing"),
@@ -1571,6 +1695,7 @@ function AppSection({
               data-editing={editingThis ? "true" : undefined}
               data-flip-id={app.id}
               data-app-card-id={app.id}
+              data-widget-size={widgetCard ? widgetSize : undefined}
               data-selected={selected ? "true" : undefined}
               data-testid="app-card"
               key={app.id}
@@ -1692,7 +1817,15 @@ function AppSection({
                         </span>
                       </button>
                       {showWidgets && app.hasWidget === true && !broken && !draft
-                        ? <AppWidgetCard state={widgets[app.id]} />
+                        ? (
+                            <AppWidgetCard
+                              actions={app.actions}
+                              onResize={() => onWidgetResize(app.id)}
+                              onRunAction={actionId => onWidgetAction(app, actionId)}
+                              size={widgetSize}
+                              state={widgets[app.id]}
+                            />
+                          )
                         : null}
                       {canManage
                         ? (
@@ -1757,6 +1890,18 @@ function AppSection({
             </div>
           );
         })}
+        {preview.length > shown.length
+          ? (
+              <button
+                className="flex min-h-24 w-76 shrink-0 items-center justify-center rounded-lg border border-dashed border-line px-3 text-xs text-ink-muted transition-colors hover:border-accent hover:text-accent"
+                data-testid="app-show-more"
+                onClick={() => setRenderLimit(value => value + CARD_RENDER_WINDOW)}
+                type="button"
+              >
+                {t("showMore", { count: preview.length - shown.length })}
+              </button>
+            )
+          : null}
         {dragId !== null
           ? (
               <div

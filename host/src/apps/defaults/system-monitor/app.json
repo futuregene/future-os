@@ -5,11 +5,12 @@
   "icon": "gauge",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 5,
+  "version": 6,
   "widget": {
     "path": "/api/summary",
     "ttlSeconds": 60,
     "updatedAt": "at",
+    "series": "cpuHistory",
     "fields": [
       {
         "label": "CPU",

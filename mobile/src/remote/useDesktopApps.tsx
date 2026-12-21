@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { loadAppsCatalogCache, saveAppsCatalogCache } from "./appsCatalogCache";
 import { DesktopScope, useRemoteControls } from "./RemoteContext";
 import type { RemoteAppSnapshot, RemoteAppSummary } from "./appTypes";
 import type { PairedDesktop } from "./types";
@@ -9,6 +10,8 @@ export interface DeviceAppsState {
   supported: boolean;
   apps: RemoteAppSummary[];
   error: string | null;
+  /** True when these rows came from the last known offline catalogue. */
+  offline?: boolean;
 }
 
 /**
@@ -29,28 +32,43 @@ export function AppsProbe({ desktopId, reload, onResult }: {
   const supported = capabilities?.has("apps_v1") ?? false;
   useEffect(() => {
     let alive = true;
-    if (!supported || !desktopOnline) {
+    const fallback = (error: string | null) => loadAppsCatalogCache(desktopId).then((cached) => {
+      if (!alive) return;
+      if (cached) {
+        onResult(desktopId, {
+          ready: true,
+          supported,
+          apps: cached.snapshot.apps,
+          error: null,
+          offline: true,
+        });
+      } else {
+        onResult(desktopId, { ready: true, supported, apps: [], error });
+      }
+    });
+    if (!supported) {
       onResult(desktopId, { ready: true, supported, apps: [], error: null });
+      return () => { alive = false; };
+    }
+    if (!desktopOnline) {
+      void fallback(null);
       return () => { alive = false; };
     }
     listApps()
       .then((snapshot: RemoteAppSnapshot) => {
         if (!alive) return;
+        void saveAppsCatalogCache(desktopId, snapshot);
         onResult(desktopId, {
           ready: true,
           supported: true,
           apps: snapshot.apps,
           error: snapshot.error ?? null,
+          offline: false,
         });
       })
       .catch((caught: unknown) => {
         if (!alive) return;
-        onResult(desktopId, {
-          ready: true,
-          supported,
-          apps: [],
-          error: caught instanceof Error ? caught.message : String(caught),
-        });
+        void fallback(caught instanceof Error ? caught.message : String(caught));
       });
     return () => { alive = false; };
   }, [desktopId, supported, desktopOnline, listApps, reload, onResult]);
@@ -95,6 +113,7 @@ export function useDesktopAppsCatalog() {
         && previous.ready === state.ready
         && previous.supported === state.supported
         && previous.error === state.error
+        && previous.offline === state.offline
         && previous.apps === state.apps
       ) return current;
       return { ...current, [desktopId]: state };

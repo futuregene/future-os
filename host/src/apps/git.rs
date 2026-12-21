@@ -535,9 +535,165 @@ pub fn rollback(dir: &Path, id: &str, commit: &str, apply: bool) -> Result<Rollb
     Ok(report)
 }
 
+fn git_blob(dir: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
+    let output = git(dir, &["show", &format!("{commit}:{path}")]).ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+fn inline_attribute_assets(html: &str, files: &[(String, String)]) -> String {
+    fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let lower = tag.to_ascii_lowercase();
+        let needle = format!("{name}=\"");
+        let start = lower.find(&needle)? + needle.len();
+        tag[start..].find('"').map(|end| &tag[start..start + end])
+    }
+    fn lookup<'a>(files: &'a [(String, String)], path: &str) -> Option<&'a str> {
+        let path = path.trim_start_matches("./").trim_start_matches('/');
+        files
+            .iter()
+            .find(|(name, _)| name == path)
+            .map(|(_, content)| content.as_str())
+    }
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0;
+    while let Some(offset) = lower[cursor..].find('<') {
+        let start = cursor + offset;
+        out.push_str(&html[cursor..start]);
+        if lower[start..].starts_with("<link") {
+            if let Some(rel_end) = lower[start..].find('>') {
+                let end = start + rel_end + 1;
+                let tag = &html[start..end];
+                if lower[start..end].contains("stylesheet") {
+                    if let Some(href) = attr(tag, "href") {
+                        if let Some(content) = lookup(files, href) {
+                            out.push_str(&format!(
+                                "<style data-preview-source=\"{href}\">{content}</style>"
+                            ));
+                            cursor = end;
+                            continue;
+                        }
+                    }
+                }
+                out.push_str(tag);
+                cursor = end;
+                continue;
+            }
+        }
+        if lower[start..].starts_with("<script") {
+            if let Some(open_rel) = lower[start..].find('>') {
+                let open_end = start + open_rel + 1;
+                if let Some(close_rel) = lower[open_end..].find("</script>") {
+                    let close_end = open_end + close_rel + "</script>".len();
+                    let open = &html[start..open_end];
+                    if let Some(src) = attr(open, "src") {
+                        if let Some(content) = lookup(files, src) {
+                            let is_module = lower[start..open_end].contains("module");
+                            out.push_str(&format!(
+                                "<script{} data-preview-source=\"{src}\">{content}</script>",
+                                if is_module { " type=\"module\"" } else { "" }
+                            ));
+                            cursor = close_end;
+                            continue;
+                        }
+                    }
+                    out.push_str(&html[start..close_end]);
+                    cursor = close_end;
+                    continue;
+                }
+            }
+        }
+        out.push('<');
+        cursor = start + 1;
+    }
+    out.push_str(&html[cursor..]);
+    out
+}
+
+/// Render an app's page at a historical commit as one self-contained HTML
+/// document for the history dialog's live preview. Local stylesheets and
+/// scripts are inlined; images and other binary assets keep their paths and
+/// are best-effort. The working tree is never touched.
+pub fn preview_document(dir: &Path, id: &str, commit: &str) -> Result<String, String> {
+    check_app_workspace(dir, id)?;
+    let target = resolve_commit(dir, commit)?;
+    let manifest_raw = git_blob(dir, &target, &format!("{id}/app.json")).ok_or_else(|| {
+        format!(
+            "commit {} has no app.json for {id}",
+            &target[..target.len().min(7)]
+        )
+    })?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_raw)
+        .map_err(|error| format!("historical app.json is invalid: {error}"))?;
+    let entry = manifest
+        .get("entry")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("index.html")
+        .trim_start_matches("./")
+        .to_string();
+    let html_bytes = git_blob(dir, &target, &format!("{id}/{entry}"))
+        .ok_or_else(|| format!("entry {entry:?} is missing at that commit"))?;
+    let html = String::from_utf8_lossy(&html_bytes).into_owned();
+    let paths = tree_paths(dir, &target, &format!("{id}/"))?;
+    let mut files: Vec<(String, String)> = Vec::new();
+    for path in paths {
+        let relative = path
+            .strip_prefix(&format!("{id}/"))
+            .unwrap_or(&path)
+            .to_string();
+        let is_asset = [".css", ".js", ".mjs", ".html"]
+            .iter()
+            .any(|ext| relative.ends_with(ext));
+        if !is_asset {
+            continue;
+        }
+        if let Some(bytes) = git_blob(dir, &target, &path) {
+            files.push((relative, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+    }
+    // `_shared/...` assets live at the workspace root, not inside the app.
+    let shared_paths = tree_paths(dir, &target, "shared/").unwrap_or_default();
+    for path in shared_paths {
+        if !path.ends_with(".js") && !path.ends_with(".css") {
+            continue;
+        }
+        if let Some(bytes) = git_blob(dir, &target, &path) {
+            files.push((
+                format!("_shared/{}", path.trim_start_matches("shared/")),
+                String::from_utf8_lossy(&bytes).into_owned(),
+            ));
+        }
+    }
+    Ok(inline_attribute_assets(&html, &files))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_document_inlines_historical_styles_and_scripts() {
+        let dir = temp_repo("preview-doc");
+        let app = dir.join("demo");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("app.json"), r#"{"id":"demo","title":"Demo"}"#).unwrap();
+        std::fs::write(
+            app.join("index.html"),
+            r#"<html><head><link rel="stylesheet" href="./style.css"></head><body><script src="./app.js"></script></body></html>"#,
+        )
+        .unwrap();
+        std::fs::write(app.join("style.css"), "body{color:red}").unwrap();
+        std::fs::write(app.join("app.js"), "console.log('v1')").unwrap();
+        assert!(ensure_repo(&dir).unwrap());
+        std::fs::write(app.join("style.css"), "body{color:blue}").unwrap();
+        assert!(commit_paths(&dir, &["demo"], "Change colour").unwrap());
+        let html = preview_document(&dir, "demo", "HEAD").unwrap();
+        assert!(html.contains("body{color:blue}"));
+        assert!(html.contains("console.log('v1')"));
+        assert!(!html.contains("<link"));
+        assert!(!html.contains("<script src"));
+        assert!(html.contains("data-preview-source=\"./style.css\""));
+    }
 
     #[test]
     fn initialises_once_and_keeps_data_out_of_history() {

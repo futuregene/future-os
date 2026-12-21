@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
-import { appHistory, rollbackApp } from "./appsClient";
+import { appHistory, previewAppDocument, rollbackApp } from "./appsClient";
 
 /**
  * Where an app's history and rollback come from.
@@ -18,11 +18,14 @@ import { appHistory, rollbackApp } from "./appsClient";
 export interface AppHistoryAdapter {
   load: (appId: string, limit?: number) => Promise<AppCommit[]>;
   rollback: (appId: string, commit: string, apply?: boolean) => Promise<RollbackReport>;
+  /** Optional self-contained HTML of a commit for side-by-side live preview. */
+  preview?: (appId: string, commit: string) => Promise<string>;
 }
 
 const LOCAL_APP_HISTORY_ADAPTER: AppHistoryAdapter = {
   load: appHistory,
   rollback: rollbackApp,
+  preview: previewAppDocument,
 };
 
 interface AppHistoryDialogProps {
@@ -112,6 +115,8 @@ export function AppHistoryDialog({
   const [preview, setPreview] = useState<RollbackReport | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewDocs, setPreviewDocs] = useState<{ current: string; target: string } | null>(null);
+  const [previewDocsLoading, setPreviewDocsLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [rollbackError, setRollbackError] = useState<string | null>(null);
   const [success, setSuccess] = useState<RollbackReport | null>(null);
@@ -156,12 +161,32 @@ export function AppHistoryDialog({
     previewSeqRef.current = seq;
     setPreview(null);
     setPreviewError(null);
+    setPreviewDocs(null);
+    setPreviewDocsLoading(false);
     setPreviewLoading(true);
     try {
       const report = await adapter.rollback(app.id, commit.sha, false);
       if (seq !== previewSeqRef.current)
         return;
       setPreview(report);
+      if (adapter.preview && report.files.length > 0) {
+        setPreviewDocsLoading(true);
+        try {
+          const [current, target] = await Promise.all([
+            adapter.preview(app.id, report.current),
+            adapter.preview(app.id, commit.sha),
+          ]);
+          if (seq === previewSeqRef.current)
+            setPreviewDocs({ current, target });
+        }
+        catch {
+          // The file list still explains the change when a page cannot render.
+        }
+        finally {
+          if (seq === previewSeqRef.current)
+            setPreviewDocsLoading(false);
+        }
+      }
     }
     catch (caught) {
       if (seq !== previewSeqRef.current)
@@ -206,6 +231,8 @@ export function AppHistoryDialog({
     setPreview(null);
     setPreviewLoading(false);
     setPreviewError(null);
+    setPreviewDocs(null);
+    setPreviewDocsLoading(false);
     setRollbackError(null);
   }
 
@@ -374,6 +401,29 @@ export function AppHistoryDialog({
                     )
                   : null}
               </div>
+              {previewDocsLoading
+                ? <p className="text-xs text-ink-muted" data-testid="app-history-live-loading">{t("history.liveLoading")}</p>
+                : null}
+              {previewDocs
+                ? (
+                    <div className="grid grid-cols-2 gap-2" data-testid="app-history-live-preview">
+                      {(["current", "target"] as const).map(side => (
+                        <div className="min-w-0 rounded-md border border-line-soft" key={side}>
+                          <div className="border-b border-line-soft px-2 py-1 text-[10px] font-medium text-ink-muted">
+                            {t(side === "current" ? "history.liveCurrent" : "history.liveTarget")}
+                          </div>
+                          <iframe
+                            className="h-48 w-full rounded-b-md bg-white"
+                            data-testid={`app-history-live-${side}`}
+                            sandbox="allow-scripts"
+                            srcDoc={previewDocs[side]}
+                            title={t(side === "current" ? "history.liveCurrent" : "history.liveTarget")}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )
+                : null}
               <p className="text-xs leading-5 text-ink-muted">{t("history.confirmNote")}</p>
               {rollbackError
                 ? (

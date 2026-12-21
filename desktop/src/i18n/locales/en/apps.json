@@ -3,6 +3,7 @@
   "count_one": "{{count}} app",
   "count_other": "{{count}} apps",
   "search": "Search apps",
+  "showMore": "{{count}} more apps",
   "refresh": "Refresh",
   "desktopSwitcher": {
     "label": "Desktop",
@@ -53,6 +54,7 @@
     "backendError": "Backend error"
   },
   "widget": {
+    "resize": "Resize widget",
     "loading": "Loading summary…",
     "updated": "Updated {{time}}",
     "unavailable": "Summary unavailable"
@@ -78,6 +80,9 @@
     "confirmTitle": "Roll back to {{sha}}?",
     "confirmDescription": "Restore “{{title}}” to an earlier version",
     "confirmBody": "“{{sha}}” — {{subject}}",
+    "liveLoading": "Rendering live preview…",
+    "liveCurrent": "Current",
+    "liveTarget": "Selected version",
     "previewTitle": "Changes preview",
     "previewLoading": "Checking what will change…",
     "previewFailed": "Could not preview the rollback: {{error}}",
@@ -146,6 +151,8 @@
     "title": "App diagnostics",
     "description": "Live status of the app service, its caches and workers, and every app's health and data usage.",
     "refresh": "Refresh",
+    "release": "Release loaded apps",
+    "releasing": "Releasing…",
     "close": "Close",
     "retry": "Retry",
     "loading": "Reading app service status…",
@@ -170,7 +177,9 @@
       "stopped": "Stopped",
       "pid": "PID",
       "port": "Port",
-      "startedAt": "Started"
+      "startedAt": "Started",
+      "memory": "Memory",
+      "memoryUsage": "{{rss}} RSS · {{heap}} heap"
     },
     "caches": {
       "title": "Caches",
@@ -195,6 +204,8 @@
       "idle": "Worker idle",
       "workers": "Running workers",
       "spawns": "Spawns",
+      "maxWorkers": "Worker budget",
+      "capacityEvictions": "Capacity evictions",
       "requests": "Requests",
       "crashes": "Crashes",
       "idleExits": "Idle exits",
@@ -272,6 +283,11 @@
     "empty": "(empty response)",
     "copy": "Copy",
     "copied": "Copied",
-    "close": "Close"
+    "close": "Close",
+    "confirmTitle": "Run {{title}}?",
+    "confirmTitleFallback": "Confirm action",
+    "confirmBody": "This action may change the app's data.",
+    "confirm": "Run action",
+    "cancel": "Cancel"
   }
 }

@@ -263,7 +263,15 @@ test("isolated token-usage keeps SQLite reads, route cache and health working", 
     assert.equal(health.health?.ok, true, JSON.stringify(health));
     assert.ok(health.health.db.endsWith(join("agent", "agent.db")), JSON.stringify(health.health));
     assert.ok(health.routes.includes("GET /overview"), JSON.stringify(health.routes));
+    assert.ok(health.routes.includes("GET /summary"), JSON.stringify(health.routes));
     assert.ok(health.routes.includes("POST /refresh"), JSON.stringify(health.routes));
+
+    const summary = await api(host, token, "/summary");
+    assert.equal(summary.status, 200, host.stderr());
+    const summaryBody = await summary.json();
+    assert.equal(summaryBody.tokens, 150, JSON.stringify(summaryBody));
+    assert.equal(summaryBody.dailyCredits.length, 7, "widget sparkline keeps a week of daily credits");
+    assert.ok(summaryBody.dailyCredits.every(value => typeof value === "number"), JSON.stringify(summaryBody.dailyCredits));
 
     const first = await api(host, token, "/overview?range=30d&tz=0");
     assert.equal(first.status, 200, host.stderr());

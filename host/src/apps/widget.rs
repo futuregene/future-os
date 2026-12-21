@@ -21,6 +21,8 @@ pub const WIDGET_VALUE_MAX_CHARS: usize = 48;
 pub const WIDGET_TEXT_MAX_CHARS: usize = 160;
 /// A summary body larger than this is refused instead of parsed.
 const WIDGET_BODY_MAX_BYTES: usize = 64 * 1024;
+/// At most this many trend points are kept for the card sparkline.
+pub const WIDGET_MAX_SERIES: usize = 24;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,7 +31,7 @@ pub struct WidgetMetric {
     pub value: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppWidgetSummary {
     pub app_id: String,
@@ -39,6 +41,9 @@ pub struct AppWidgetSummary {
     /// Epoch ms reported by the backend, when the widget declares `updatedAt`.
     #[serde(default)]
     pub updated_at: Option<i64>,
+    /// Last few numeric points for a compact trend sparkline, when declared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub series: Vec<f64>,
     /// Epoch ms when the host fetched this summary.
     pub fetched_at: u64,
 }
@@ -220,11 +225,26 @@ pub fn extract_summary(
         .as_ref()
         .and_then(|key| lookup(value, key))
         .and_then(parse_timestamp);
+    let series = widget
+        .series
+        .as_ref()
+        .and_then(|key| lookup(value, key))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_f64)
+                .filter(|number| number.is_finite())
+                .take(WIDGET_MAX_SERIES)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     AppWidgetSummary {
         app_id: app_id.to_string(),
         metrics,
         text,
         updated_at,
+        series,
         fetched_at,
     }
 }
@@ -352,6 +372,7 @@ mod tests {
             ttl_seconds: WIDGET_DEFAULT_TTL_SECONDS,
             text: Some("note".to_string()),
             updated_at: Some("at".to_string()),
+            series: Some("trend".to_string()),
             fields: vec![
                 AppWidgetField {
                     label: " CPU ".to_string(),
@@ -385,6 +406,7 @@ mod tests {
                 "stats": { "today": 42 },
                 "note": "  All good  ",
                 "at": "2026-12-21T08:00:00Z",
+                "trend": [1, 2, 3, "ignored", null],
                 "secret": "hidden",
             }),
             1_000,
@@ -412,6 +434,7 @@ mod tests {
                     .timestamp_millis()
             )
         );
+        assert_eq!(summary.series, vec![1.0, 2.0, 3.0]);
         assert_eq!(summary.fetched_at, 1_000);
 
         let long = extract_summary(
@@ -421,6 +444,7 @@ mod tests {
                 ttl_seconds: 60,
                 text: Some("note".to_string()),
                 updated_at: Some("at".to_string()),
+                series: None,
                 fields: vec![AppWidgetField {
                     label: "Big".to_string(),
                     key: "big".to_string(),
@@ -468,6 +492,7 @@ mod tests {
                 text: None,
                 updated_at: Some("at".to_string()),
                 fields: vec![],
+                series: None,
             },
             &serde_json::json!({"at": 1_700_000_000i64}),
             5,

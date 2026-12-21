@@ -938,6 +938,7 @@ mod tests {
                 }],
                 text: Some("Warm".to_string()),
                 updated_at: None,
+                series: Vec::new(),
                 fetched_at: 1_000,
             },
         );

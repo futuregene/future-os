@@ -1,7 +1,8 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ChoiceAnswer, ChoiceCardQuestion } from "../../features/agent/composer/choiceAnswer";
 import type { ApprovalChipTier } from "../../features/agent/composer/ComposerControls";
-import type { AppActionCallResult } from "../../features/apps/appsClient";
+import type { PendingAppAction } from "../../features/apps/AppActionConfirmDialog";
+import type { AppActionCallResult, AppActionSummary } from "../../features/apps/appsClient";
 import type { PaletteCommand, PaletteTarget } from "../../features/palette/paletteItems";
 import type { DeviceFilter, MergedConversation, RemoteWorkspaceTarget } from "../../features/remote-peer/mergeConversations";
 import type { RemoteComposerHandle } from "../../features/remote-peer/RemoteComposer";
@@ -22,6 +23,8 @@ import { saveComposerDraft } from "../../features/agent/composerDraft";
 import { NewConversation } from "../../features/agent/NewConversation";
 import { sessionMentionOptions } from "../../features/agent/sessionMention";
 import { useSkillRecommendation } from "../../features/agent/useSkillRecommendation";
+import { actionNeedsConfirmation } from "../../features/apps/appActionConfirm";
+import { AppActionConfirmDialog } from "../../features/apps/AppActionConfirmDialog";
 import { AppActionResultDialog } from "../../features/apps/AppActionResultDialog";
 import { appThreadContext, callAppAction, ensureAppWorkspace, warmApps } from "../../features/apps/appsClient";
 import { useApps } from "../../features/apps/useApps";
@@ -372,6 +375,7 @@ function ReadyAppShell({
   const [appOpenRequest, setAppOpenRequest] = useState<{ desktopId: string; id: string; nonce: number } | null>(null);
   /** Result of an app action run from the palette, shown in a dialog. */
   const [appActionResult, setAppActionResult] = useState<AppActionCallResult | null>(null);
+  const [pendingAppAction, setPendingAppAction] = useState<PendingAppAction | null>(null);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
 
@@ -1197,6 +1201,14 @@ function ReadyAppShell({
     void callRemoteAppAction(desktopId, appId, actionId)
       .then(result => setAppActionResult(result))
       .catch(error => emitFutureEvent("toast", { message: errorMessage(error), tone: "error" }));
+  }, []);
+
+  /** Confirm a write action before running it; read-only actions run directly. */
+  const requestAppAction = useCallback((appTitle: string, action: AppActionSummary, run: () => void) => {
+    if (actionNeedsConfirmation(action))
+      setPendingAppAction({ app: action.id, appTitle, action, run });
+    else
+      run();
   }, []);
 
   function handleSectionChange(nextSection: ActivitySection) {
@@ -2256,7 +2268,7 @@ function ReadyAppShell({
               icon: app.icon ?? undefined,
               key: `app-action:${app.id}:${action.id}`,
               kind: "app",
-              run: () => handleRunAppAction(app.id, action.id),
+              run: () => requestAppAction(app.title, action, () => handleRunAppAction(app.id, action.id)),
               subtitle: [tPalette("sources.action", { app: app.title }), action.description]
                 .filter((value): value is string => Boolean(value))
                 .join(" · "),
@@ -2292,7 +2304,7 @@ function ReadyAppShell({
                 icon: app.icon ?? undefined,
                 key: `remote-app-action:${peer.desktopId}:${app.id}:${action.id}`,
                 kind: "app",
-                run: () => handleRunRemoteAppAction(peer.desktopId, app.id, action.id),
+                run: () => requestAppAction(`${app.title} · ${desktop}`, action, () => handleRunRemoteAppAction(peer.desktopId, app.id, action.id)),
                 subtitle: [source, action.description]
                   .filter((value): value is string => Boolean(value))
                   .join(" · "),
@@ -2315,6 +2327,7 @@ function ReadyAppShell({
     handleOpenAppFromPalette,
     handleRunAppAction,
     handleRunRemoteAppAction,
+    requestAppAction,
     remoteApps.snapshots,
     remoteCatalogs,
     remotePeers,
@@ -2942,6 +2955,7 @@ function ReadyAppShell({
                             onResizeNudge={nudgeRightPanel}
                             onTabChange={setContextTab}
                             onToggleExpanded={handleToggleRightPanel}
+                            onOpenApp={handleOpenAppFromPalette}
                           />
                         )}
                     {activeRemote && activeRemote.sessionId !== "" && !hideRightPanel
@@ -3129,6 +3143,10 @@ function ReadyAppShell({
         <AppActionResultDialog
           onClose={() => setAppActionResult(null)}
           result={appActionResult}
+        />
+        <AppActionConfirmDialog
+          onClose={() => setPendingAppAction(null)}
+          pending={pendingAppAction}
         />
         <ShortcutCheatSheet
           onClose={() => setCheatSheetOpen(false)}
