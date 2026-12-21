@@ -7,6 +7,7 @@
 
 use crate::app::App;
 use crate::backend::Backend;
+use crate::transport::TransportError;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::ptr::null_mut;
@@ -360,13 +361,17 @@ pub fn request_once(payload: &str) -> Result<String, String> {
 }
 
 pub fn request_once_timeout(payload: &str, wait_ms: u32) -> Result<String, String> {
+    request_once_detailed(payload, wait_ms).map_err(|error| error.message)
+}
+
+pub fn request_once_detailed(payload: &str, wait_ms: u32) -> Result<String, TransportError> {
     let name = pipe_name();
-    let handle = connect_pipe(&name, wait_ms)?;
+    let handle = connect_pipe(&name, wait_ms).map_err(TransportError::not_connected)?;
     let result = send_request_handle(handle, payload);
     unsafe {
         CloseHandle(handle);
     }
-    result
+    result.map_err(TransportError::after_connect)
 }
 
 #[cfg(test)]

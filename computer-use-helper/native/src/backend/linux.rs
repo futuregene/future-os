@@ -5,11 +5,14 @@ use image::imageops::crop_imm;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write;
+use std::os::fd::{AsRawFd, RawFd};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
+use x11rb::protocol::damage;
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as XprotoExt, EventMask, ImageFormat};
 use x11rb::protocol::xtest;
+use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperExt;
 
@@ -22,6 +25,10 @@ pub struct X11Backend {
     connection: Option<(RustConnection, usize)>,
     init_error: Option<String>,
     ax_elements: HashMap<String, LinuxAxTarget>,
+    /// XDamage resource id on the root window when the DAMAGE extension is
+    /// available. `None` keeps the legacy sleep/no-generation behaviour.
+    damage: Option<u32>,
+    damage_tracker: X11DamageTracker,
 }
 
 impl Default for X11Backend {
@@ -33,11 +40,20 @@ impl Default for X11Backend {
 impl X11Backend {
     pub fn new() -> Self {
         match RustConnection::connect(None) {
-            Ok((conn, screen_num)) => Self {
-                connection: Some((conn, screen_num)),
-                init_error: None,
-                ax_elements: HashMap::new(),
-            },
+            Ok((conn, screen_num)) => {
+                let root = conn.setup().roots[screen_num].root;
+                let (damage, damage_tracker) = match Self::subscribe_damage(&conn, root) {
+                    Some(id) => (Some(id), X11DamageTracker::enabled()),
+                    None => (None, X11DamageTracker::disabled()),
+                };
+                Self {
+                    connection: Some((conn, screen_num)),
+                    init_error: None,
+                    ax_elements: HashMap::new(),
+                    damage,
+                    damage_tracker,
+                }
+            }
             Err(error) => {
                 let display = std::env::var("DISPLAY").unwrap_or_default();
                 let wayland = std::env::var("WAYLAND_DISPLAY").ok();
@@ -56,9 +72,92 @@ impl X11Backend {
                     connection: None,
                     init_error: Some(message),
                     ax_elements: HashMap::new(),
+                    damage: None,
+                    damage_tracker: X11DamageTracker::disabled(),
                 }
             }
         }
+    }
+
+    /// Subscribe to XDamage notifications on the root window. Returns `None`
+    /// when the extension is missing or rejects the request so callers can keep
+    /// the fixed-sleep fallback.
+    fn subscribe_damage(conn: &RustConnection, root: xproto::Window) -> Option<u32> {
+        let version = damage::ConnectionExt::damage_query_version(conn, 1, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        if version.major_version < 1 {
+            return None;
+        }
+        let damage_id = conn.generate_id().ok()?;
+        damage::ConnectionExt::damage_create(conn, damage_id, root, damage::ReportLevel::NON_EMPTY)
+            .ok()?
+            .check()
+            .ok()?;
+        conn.flush().ok()?;
+        Some(damage_id)
+    }
+
+    /// Stop observing damage and release the XDamage resource. Safe to call on
+    /// drop and after a connection error; subsequent frame observation falls
+    /// back to the legacy sleep/no-generation behaviour.
+    fn disable_damage(&mut self) {
+        let id = self.damage.take();
+        if let Some(id) = id {
+            if let Some((conn, _)) = self.connection.as_ref() {
+                let _ = damage::ConnectionExt::damage_destroy(conn, id);
+                let _ = conn.flush();
+            }
+        }
+        self.damage_tracker.disable();
+    }
+
+    /// Drain all queued X events and coalesce the damage notifications for our
+    /// root subscription. Returns `Ok(true)` when at least one non-empty
+    /// damage rectangle was observed and committed as a new generation.
+    fn drain_damage_events(
+        conn: &RustConnection,
+        damage_id: u32,
+        tracker: &mut X11DamageTracker,
+    ) -> Result<bool, ()> {
+        loop {
+            match conn.poll_for_event() {
+                Ok(Some(Event::DamageNotify(event))) => {
+                    if event.damage == damage_id {
+                        tracker.record(DamageRect::from_area(event.area));
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => return Err(()),
+            }
+        }
+        Ok(tracker.commit().is_some())
+    }
+
+    fn drain_damage(&mut self) -> Result<bool, ()> {
+        let Self {
+            connection,
+            damage,
+            damage_tracker,
+            ..
+        } = self;
+        let Some(damage_id) = *damage else {
+            return Ok(false);
+        };
+        let Some((conn, _)) = connection.as_ref() else {
+            return Ok(false);
+        };
+        Self::drain_damage_events(conn, damage_id, damage_tracker)
+    }
+
+    fn sleep_remaining(deadline: Instant) -> bool {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            std::thread::sleep(remaining);
+        }
+        false
     }
 
     fn connection(&self) -> Result<&(RustConnection, usize), HelperError> {
@@ -789,7 +888,79 @@ impl Backend for X11Backend {
         }))
     }
 
+    fn wait_for_new_frame(&mut self, timeout_ms: u32) -> bool {
+        if self.damage.is_none() {
+            if timeout_ms > 0 {
+                std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+            }
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+        loop {
+            match self.drain_damage() {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(()) => {
+                    self.disable_damage();
+                    return Self::sleep_remaining(deadline);
+                }
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let remaining_ms = deadline
+                .saturating_duration_since(now)
+                .as_micros()
+                .div_ceil(1000)
+                .min(i32::MAX as u128) as i32;
+            let fd = match self.connection.as_ref() {
+                Some((conn, _)) => conn.stream().as_raw_fd(),
+                None => {
+                    self.disable_damage();
+                    return Self::sleep_remaining(deadline);
+                }
+            };
+            match poll_fd_readable(fd, remaining_ms) {
+                PollOutcome::Readable | PollOutcome::Interrupted => continue,
+                PollOutcome::Timeout => match self.drain_damage() {
+                    Ok(true) => return true,
+                    Ok(false) => {
+                        if Instant::now() >= deadline {
+                            return false;
+                        }
+                    }
+                    Err(()) => {
+                        self.disable_damage();
+                        return Self::sleep_remaining(deadline);
+                    }
+                },
+                PollOutcome::Error => {
+                    self.disable_damage();
+                    return Self::sleep_remaining(deadline);
+                }
+            }
+        }
+    }
+
+    fn poll_frame(&mut self) {
+        if self.drain_damage().is_err() {
+            self.disable_damage();
+        }
+    }
+
+    fn frame_generation(&self) -> Option<u64> {
+        if self.damage.is_some() {
+            self.damage_tracker.generation()
+        } else {
+            None
+        }
+    }
+
     fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
+        // Commit any queued damage before reading pixels so the generation
+        // stored with the cached screenshot matches the frame just captured.
+        self.poll_frame();
         let (conn, screen_idx) = self.connection()?;
         let screen_idx = *screen_idx;
         let root = self.root()?;
@@ -1468,6 +1639,154 @@ fn mask_channel(pixel: u32, mask: u32) -> u8 {
     ((value as u64 * 255 + (max as u64 / 2)) / max as u64) as u8
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DamageRect {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+impl DamageRect {
+    fn from_area(area: xproto::Rectangle) -> Self {
+        Self {
+            x: area.x as i32,
+            y: area.y as i32,
+            width: area.width as i32,
+            height: area.height as i32,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.width <= 0 || self.height <= 0
+    }
+
+    fn union(&self, other: &Self) -> Self {
+        let x1 = self.x.min(other.x);
+        let y1 = self.y.min(other.y);
+        let x2 = (self.x + self.width).max(other.x + other.width);
+        let y2 = (self.y + self.height).max(other.y + other.height);
+        Self {
+            x: x1,
+            y: y1,
+            width: x2 - x1,
+            height: y2 - y1,
+        }
+    }
+}
+
+/// Coalesces XDamage notifications into frame generations. Any number of
+/// damage rectangles drained in one batch advances the generation once, and
+/// empty rectangles (no pixel change) are ignored.
+#[derive(Debug, Clone)]
+struct X11DamageTracker {
+    enabled: bool,
+    generation: Option<u64>,
+    next_generation: u64,
+    pending: bool,
+    pending_bounds: Option<DamageRect>,
+}
+
+impl X11DamageTracker {
+    fn enabled() -> Self {
+        Self {
+            enabled: true,
+            generation: Some(0),
+            next_generation: 1,
+            pending: false,
+            pending_bounds: None,
+        }
+    }
+
+    fn disabled() -> Self {
+        Self {
+            enabled: false,
+            generation: None,
+            next_generation: 1,
+            pending: false,
+            pending_bounds: None,
+        }
+    }
+
+    fn record(&mut self, rect: DamageRect) -> bool {
+        if !self.enabled || rect.is_empty() {
+            return false;
+        }
+        self.pending = true;
+        self.pending_bounds = Some(match self.pending_bounds {
+            Some(bounds) => bounds.union(&rect),
+            None => rect,
+        });
+        true
+    }
+
+    fn commit(&mut self) -> Option<u64> {
+        if !self.enabled || !self.pending {
+            return None;
+        }
+        self.pending = false;
+        self.pending_bounds = None;
+        let generation = self.next_generation;
+        self.next_generation = self.next_generation.saturating_add(1);
+        self.generation = Some(generation);
+        Some(generation)
+    }
+
+    fn generation(&self) -> Option<u64> {
+        if self.enabled {
+            self.generation
+        } else {
+            None
+        }
+    }
+
+    fn disable(&mut self) {
+        self.enabled = false;
+        self.generation = None;
+        self.pending = false;
+        self.pending_bounds = None;
+    }
+
+    #[cfg(test)]
+    fn pending_bounds(&self) -> Option<DamageRect> {
+        self.pending_bounds
+    }
+}
+
+impl Drop for X11Backend {
+    fn drop(&mut self) {
+        self.disable_damage();
+    }
+}
+
+enum PollOutcome {
+    Readable,
+    Timeout,
+    Interrupted,
+    Error,
+}
+
+fn poll_fd_readable(fd: RawFd, timeout_ms: i32) -> PollOutcome {
+    let mut poll_fd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let result = unsafe { libc::poll(&mut poll_fd, 1, timeout_ms) };
+    if result > 0 {
+        PollOutcome::Readable
+    } else if result == 0 {
+        PollOutcome::Timeout
+    } else {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            PollOutcome::Interrupted
+        } else {
+            PollOutcome::Error
+        }
+    }
+}
+
 /// Linux backend wrapper: X11/XWayland first, then a best-effort Wayland
 /// native fallback driven by `grim`/`gnome-screenshot`, `wtype` and `ydotool`.
 pub enum LinuxBackend {
@@ -1514,6 +1833,27 @@ impl Backend for LinuxBackend {
         match self {
             Self::X11(b) => b.frontmost(),
             Self::Wayland(b) => b.frontmost(),
+        }
+    }
+
+    fn wait_for_new_frame(&mut self, timeout_ms: u32) -> bool {
+        match self {
+            Self::X11(b) => b.wait_for_new_frame(timeout_ms),
+            Self::Wayland(b) => b.wait_for_new_frame(timeout_ms),
+        }
+    }
+
+    fn poll_frame(&mut self) {
+        match self {
+            Self::X11(b) => b.poll_frame(),
+            Self::Wayland(b) => b.poll_frame(),
+        }
+    }
+
+    fn frame_generation(&self) -> Option<u64> {
+        match self {
+            Self::X11(b) => b.frame_generation(),
+            Self::Wayland(b) => b.frame_generation(),
         }
     }
 
@@ -1781,6 +2121,43 @@ impl WaylandBackend {
         };
         Self::ydotool(&["click".to_string(), code.to_string()])
     }
+
+    /// Legacy Wayland screenshot tools kept as the portal fallback.
+    fn capture_with_tools() -> Result<Vec<u8>, HelperError> {
+        Self::run_tool("grim", &["-t", "png", "-"])
+            .or_else(|_| Self::run_tool("gnome-screenshot", &["-f", "-"]))
+            .or_else(|_| Self::run_tool("spectacle", &["-b", "-n", "-o", "-"]))
+    }
+
+    /// Capture PNG bytes through the xdg-desktop-portal ScreenCast path,
+    /// falling back to the legacy `grim`/`gnome-screenshot`/`spectacle` tools
+    /// and reporting why the portal was skipped.
+    fn capture_png() -> Result<Vec<u8>, HelperError> {
+        use crate::backend::linux_wayland_portal::{
+            capture_screen, portal_with_fallback, CaptureSource, PortalError,
+        };
+        let portal_result = capture_screen();
+        let fallback = || {
+            Self::capture_with_tools().map_err(|error| PortalError::new(error.code, error.message))
+        };
+        match portal_with_fallback(|| portal_result.map(|capture| capture.png), fallback) {
+            Ok(CaptureSource::Portal(png)) => Ok(png),
+            Ok(CaptureSource::Fallback {
+                value,
+                portal_error,
+            }) => {
+                eprintln!(
+                    "future-computer-use-helper: Wayland portal ScreenCast unavailable ({}); used fallback screenshot tool",
+                    portal_error.summary()
+                );
+                Ok(value)
+            }
+            Err(failure) => Err(HelperError::new(
+                failure.fallback.code,
+                format!("Wayland capture failed: {}", failure.summary()),
+            )),
+        }
+    }
 }
 
 impl Backend for WaylandBackend {
@@ -1813,9 +2190,7 @@ impl Backend for WaylandBackend {
     }
 
     fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
-        let bytes = Self::run_tool("grim", &["-t", "png", "-"])
-            .or_else(|_| Self::run_tool("gnome-screenshot", &["-f", "-"]))
-            .or_else(|_| Self::run_tool("spectacle", &["-b", "-n", "-o", "-"]))?;
+        let bytes = Self::capture_png()?;
         let image = image::load_from_memory(&bytes)
             .map_err(|e| {
                 HelperError::new("capture_failed", format!("decode Wayland capture: {e}"))
@@ -2211,6 +2586,122 @@ mod tests {
         assert_eq!(
             clip_capture_region(4000, 3000, 100, 100, 1920, 1080),
             (1919, 1079, 1, 1)
+        );
+    }
+
+    #[test]
+    fn coalesces_x11_damage_rects_and_bumps_generation_once() {
+        let mut tracker = X11DamageTracker::enabled();
+        assert_eq!(tracker.generation(), Some(0));
+        assert_eq!(tracker.commit(), None);
+        assert!(tracker.record(DamageRect {
+            x: 10,
+            y: 10,
+            width: 20,
+            height: 10,
+        }));
+        assert!(tracker.record(DamageRect {
+            x: 50,
+            y: 40,
+            width: 10,
+            height: 10,
+        }));
+        assert_eq!(
+            tracker.pending_bounds(),
+            Some(DamageRect {
+                x: 10,
+                y: 10,
+                width: 50,
+                height: 40,
+            })
+        );
+        assert_eq!(tracker.commit(), Some(1));
+        assert_eq!(tracker.generation(), Some(1));
+        assert!(tracker.pending_bounds().is_none());
+        assert_eq!(tracker.commit(), None);
+        assert_eq!(tracker.generation(), Some(1));
+        assert!(tracker.record(DamageRect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        }));
+        assert_eq!(tracker.commit(), Some(2));
+        assert_eq!(tracker.generation(), Some(2));
+    }
+
+    #[test]
+    fn ignores_empty_damage_and_disabled_tracker_has_no_generation() {
+        let mut tracker = X11DamageTracker::enabled();
+        assert!(!tracker.record(DamageRect {
+            x: 5,
+            y: 5,
+            width: 0,
+            height: 10,
+        }));
+        assert!(!tracker.record(DamageRect {
+            x: 5,
+            y: 5,
+            width: 10,
+            height: 0,
+        }));
+        assert_eq!(tracker.commit(), None);
+        assert_eq!(tracker.generation(), Some(0));
+
+        let mut disabled = X11DamageTracker::disabled();
+        assert_eq!(disabled.generation(), None);
+        assert!(!disabled.record(DamageRect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        }));
+        assert_eq!(disabled.commit(), None);
+
+        tracker.disable();
+        assert_eq!(tracker.generation(), None);
+        assert!(!tracker.record(DamageRect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        }));
+        assert_eq!(tracker.commit(), None);
+    }
+
+    #[test]
+    fn builds_damage_rect_from_x11_area_and_unions() {
+        let area = xproto::Rectangle {
+            x: -4,
+            y: 8,
+            width: 12,
+            height: 6,
+        };
+        let rect = DamageRect::from_area(area);
+        assert_eq!(
+            rect,
+            DamageRect {
+                x: -4,
+                y: 8,
+                width: 12,
+                height: 6,
+            }
+        );
+        assert!(!rect.is_empty());
+        let union = rect.union(&DamageRect {
+            x: 20,
+            y: -2,
+            width: 4,
+            height: 3,
+        });
+        assert_eq!(
+            union,
+            DamageRect {
+                x: -4,
+                y: -2,
+                width: 28,
+                height: 16,
+            }
         );
     }
 }

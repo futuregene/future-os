@@ -1,0 +1,430 @@
+{
+  "benchmark": "computer-use-helper-native",
+  "checks": [
+    {
+      "detail": "first diff observation shows the full tree",
+      "name": "ax_diff_initial_full_tree",
+      "ok": true
+    },
+    {
+      "detail": "lines=2, removed_ok=true, added_ok=true, untouched_absent=true",
+      "name": "ax_diff_reports_only_changed_lines",
+      "ok": true
+    },
+    {
+      "detail": "identical re-observation reports changed=false",
+      "name": "ax_diff_unchanged_detection",
+      "ok": true
+    },
+    {
+      "detail": "two App instances render byte-identical tree responses",
+      "name": "ax_tree_identical_output",
+      "ok": true
+    },
+    {
+      "detail": "two App instances produce byte-identical JPEG/base64 responses",
+      "name": "screenshot_identical_output",
+      "ok": true
+    },
+    {
+      "detail": "got \"no_screenshot\"",
+      "name": "failure_click_without_screenshot",
+      "ok": true
+    },
+    {
+      "detail": "reference screenshot for bounds checks",
+      "name": "failure_baseline_screenshot_succeeds",
+      "ok": true
+    },
+    {
+      "detail": "got \"coords_out_of_bounds\"",
+      "name": "failure_out_of_bounds_click",
+      "ok": true
+    },
+    {
+      "detail": "got \"Action=batch item 2: `screenshot` is not allowed inside a batch\"",
+      "name": "failure_batch_names_failing_step",
+      "ok": true
+    },
+    {
+      "detail": "got \"Action=batch accepts at most 32 actions\"",
+      "name": "failure_batch_too_many_actions",
+      "ok": true
+    },
+    {
+      "detail": "got \"bad_json\"",
+      "name": "failure_bad_json_line",
+      "ok": true
+    },
+    {
+      "detail": "got \"capture_failed\"",
+      "name": "failure_backend_capture_error",
+      "ok": true
+    }
+  ],
+  "checks_ok": true,
+  "failures": [],
+  "generated_at": "2026-12-21T06:00:57.997109+00:00",
+  "host": {
+    "machine": "arm64",
+    "python": "3.15.3",
+    "release": "25.6.0",
+    "system": "Darwin"
+  },
+  "iterations": 20,
+  "ok": true,
+  "process": {
+    "cpu_seconds": 2.350782,
+    "exit_code": 0,
+    "peak_rss_bytes": 154697728,
+    "timed_out": false,
+    "wall_seconds": 2.5316734169609845
+  },
+  "scenarios": [
+    {
+      "category": "ax_tree_render",
+      "detail": "ok",
+      "metadata": {
+        "nodes": 300,
+        "showDiff": false
+      },
+      "name": "ax_tree_300_render",
+      "ok": true,
+      "samples_ns": [
+        114250,
+        114250,
+        116042,
+        113208,
+        112833,
+        114000,
+        113584,
+        112958,
+        112583,
+        113417,
+        112958,
+        112417,
+        112625,
+        111792,
+        109708,
+        109500,
+        110750,
+        108750,
+        108458,
+        119000
+      ],
+      "summary": {
+        "max_ms": 0.119,
+        "mean_ms": 0.11265415,
+        "min_ms": 0.108458,
+        "n": 20,
+        "p50_ms": 0.1128955,
+        "p95_ms": 0.11618990000000001
+      }
+    },
+    {
+      "category": "ax_tree_render",
+      "detail": "ok",
+      "metadata": {
+        "nodes": 1000,
+        "showDiff": false
+      },
+      "name": "ax_tree_1000_render",
+      "ok": true,
+      "samples_ns": [
+        340500,
+        334792,
+        333500,
+        333708,
+        333166,
+        331917,
+        333458,
+        333666,
+        335208,
+        335041,
+        330292,
+        330792,
+        331125,
+        335833,
+        333750,
+        329875,
+        335584,
+        338875,
+        332041,
+        334875
+      ],
+      "summary": {
+        "max_ms": 0.3405,
+        "mean_ms": 0.3338999,
+        "min_ms": 0.329875,
+        "n": 20,
+        "p50_ms": 0.333687,
+        "p95_ms": 0.33895625
+      }
+    },
+    {
+      "category": "ax_tree_diff",
+      "detail": "ok",
+      "metadata": {
+        "nodes": 300,
+        "showDiff": true
+      },
+      "name": "ax_tree_300_diff",
+      "ok": true,
+      "samples_ns": [
+        331583,
+        331459,
+        330167,
+        330333,
+        336084,
+        340333,
+        332000,
+        332000,
+        331375,
+        332458,
+        331542,
+        332333,
+        334625,
+        336542,
+        334583,
+        332500,
+        337875,
+        333334,
+        333000,
+        333333
+      ],
+      "summary": {
+        "max_ms": 0.340333,
+        "mean_ms": 0.33337295,
+        "min_ms": 0.330167,
+        "n": 20,
+        "p50_ms": 0.332479,
+        "p95_ms": 0.3379979
+      }
+    },
+    {
+      "category": "ax_tree_diff",
+      "detail": "ok",
+      "metadata": {
+        "nodes": 1000,
+        "showDiff": true
+      },
+      "name": "ax_tree_1000_diff",
+      "ok": true,
+      "samples_ns": [
+        2582000,
+        2576459,
+        2577209,
+        2579500,
+        2576333,
+        2561042,
+        2560875,
+        2570625,
+        2585000,
+        2585292,
+        2591458,
+        2571666,
+        2563083,
+        2573542,
+        2575791,
+        2563625,
+        2562083,
+        2565208,
+        2568334,
+        2565084
+      ],
+      "summary": {
+        "max_ms": 2.591458,
+        "mean_ms": 2.57271045,
+        "min_ms": 2.560875,
+        "n": 20,
+        "p50_ms": 2.572604,
+        "p95_ms": 2.5856003
+      }
+    },
+    {
+      "category": "screenshot_persist_off",
+      "detail": "ok",
+      "metadata": {
+        "maxWidth": 2048,
+        "outputHeight": 1152,
+        "outputWidth": 2048,
+        "persist": false,
+        "sourceHeight": 2160,
+        "sourceWidth": 3840
+      },
+      "name": "screenshot_4k_persist_off",
+      "ok": true,
+      "samples_ns": [
+        24741208,
+        24388458,
+        24733042,
+        25134417,
+        23447334,
+        24790500,
+        24710000,
+        24886084,
+        25044167,
+        24499209,
+        24841750,
+        24298083,
+        24911459,
+        23844541,
+        24896916,
+        24669500,
+        24514000,
+        24401667,
+        24384500,
+        24987917
+      ],
+      "summary": {
+        "max_ms": 25.134417,
+        "mean_ms": 24.6062376,
+        "min_ms": 23.447334,
+        "n": 20,
+        "p50_ms": 24.721521,
+        "p95_ms": 25.0486795
+      }
+    },
+    {
+      "category": "screenshot_persist_on",
+      "detail": "ok",
+      "metadata": {
+        "maxWidth": 2048,
+        "outputHeight": 1152,
+        "outputWidth": 2048,
+        "persist": true,
+        "sourceHeight": 2160,
+        "sourceWidth": 3840
+      },
+      "name": "screenshot_4k_persist_on",
+      "ok": true,
+      "samples_ns": [
+        25259416,
+        23660833,
+        25161875,
+        24585417,
+        25449416,
+        24485542,
+        25102666,
+        25274584,
+        25226709,
+        25388292,
+        24830625,
+        25376333,
+        25468291,
+        25376250,
+        25081334,
+        23990833,
+        25153458,
+        24497750,
+        24785417,
+        25447000
+      ],
+      "summary": {
+        "max_ms": 25.468291,
+        "mean_ms": 24.98010205,
+        "min_ms": 23.660833,
+        "n": 20,
+        "p50_ms": 25.1576665,
+        "p95_ms": 25.45035975
+      }
+    },
+    {
+      "category": "screenshot_persist_off",
+      "detail": "ok",
+      "metadata": {
+        "maxWidth": 3840,
+        "outputHeight": 2160,
+        "outputWidth": 3840,
+        "persist": false,
+        "sourceHeight": 2160,
+        "sourceWidth": 3840
+      },
+      "name": "screenshot_4k_native_persist_off",
+      "ok": true,
+      "samples_ns": [
+        37566000,
+        37253834,
+        36968792,
+        37508250,
+        37860750,
+        38613125,
+        47352958,
+        45879417,
+        37351250,
+        40237375,
+        37451666,
+        36348291,
+        36975833,
+        37032500,
+        37287000,
+        37084792,
+        36736500,
+        37411708,
+        37170125,
+        37107917
+      ],
+      "summary": {
+        "max_ms": 47.352958,
+        "mean_ms": 38.35990415,
+        "min_ms": 36.348291,
+        "n": 20,
+        "p50_ms": 37.319125,
+        "p95_ms": 45.953094050000004
+      }
+    },
+    {
+      "category": "batch",
+      "detail": "ok",
+      "metadata": {
+        "actions": 32,
+        "backendCalls": 30
+      },
+      "name": "batch_32_actions",
+      "ok": true,
+      "samples_ns": [
+        27667,
+        30291,
+        28125,
+        27875,
+        28250,
+        28042,
+        28250,
+        28042,
+        28042,
+        28375,
+        28416,
+        28333,
+        28250,
+        28083,
+        28125,
+        28541,
+        28041,
+        28125,
+        28208,
+        28375
+      ],
+      "summary": {
+        "max_ms": 0.030291,
+        "mean_ms": 0.0282728,
+        "min_ms": 0.027667,
+        "n": 20,
+        "p50_ms": 0.0281665,
+        "p95_ms": 0.0286285
+      }
+    }
+  ],
+  "schema": "future.cua.report.v1",
+  "source": {
+    "commit": "857f70266ed8d79347ed14c8b9077f456ad31b89",
+    "dirty": false,
+    "ref_requested": "857f70266",
+    "source_kind": "ref"
+  },
+  "success_rate": 1.0,
+  "toolchain": {
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27)",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+  },
+  "warmup": 5
+}

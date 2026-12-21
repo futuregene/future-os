@@ -1,3 +1,6 @@
+use crate::backend::android_service::{
+    select_android_route, AndroidRoute, AndroidServiceClient, AndroidServiceEndpoint,
+};
 use crate::backend::{
     ax_line, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo,
 };
@@ -34,6 +37,11 @@ pub struct AndroidBackend {
     dumpsys_cache: HashMap<String, String>,
     /// Per-observation package -> pid cache, cleared with `dumpsys_cache`.
     pid_cache: HashMap<String, i64>,
+    /// Optional accessibility companion service (`FUTURE_CUA_ANDROID_SERVICE`).
+    service: Option<AndroidServiceClient>,
+    /// Cached service probe: `None` retries on the next operation,
+    /// `Some(true)` uses the native service until an operation fails.
+    service_reachable: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +49,9 @@ struct AndroidAxTarget {
     center_x: i64,
     center_y: i64,
     role: String,
+    /// Node id in the companion service's latest tree, when the tree came from
+    /// the native accessibility service. `None` for the shell/uiautomator path.
+    service_id: Option<String>,
 }
 
 impl Default for AndroidBackend {
@@ -60,6 +71,28 @@ impl AndroidBackend {
             pointer: None,
             dumpsys_cache: HashMap::new(),
             pid_cache: HashMap::new(),
+            service: AndroidServiceEndpoint::from_env().map(AndroidServiceClient::new),
+            service_reachable: None,
+        }
+    }
+
+    /// Returns a ready service client: probes once with a bounded ping and
+    /// selects the native route only when configured and reachable. Any later
+    /// operation error resets the probe so the next call can retry or fall
+    /// back to the shell path.
+    fn service_client(&mut self) -> Option<AndroidServiceClient> {
+        let client = self.service.clone()?;
+        match self.service_reachable {
+            Some(true) => Some(client),
+            Some(false) => None,
+            None => {
+                let endpoint = client.endpoint().address();
+                let reachable = client.ping().is_ok();
+                let route = select_android_route(Some(&endpoint), reachable);
+                let active = route == AndroidRoute::NativeService;
+                self.service_reachable = active.then_some(true);
+                active.then_some(client)
+            }
         }
     }
 
@@ -196,6 +229,25 @@ impl Backend for AndroidBackend {
     }
 
     fn status(&mut self) -> Result<StatusInfo, HelperError> {
+        if let Some(client) = self.service_client() {
+            match client.status() {
+                Ok(service_status) => {
+                    let width = service_status.screen_width.max(0) as u32;
+                    let height = service_status.screen_height.max(0) as u32;
+                    self.probe = Some(Ok((width, height)));
+                    return Ok(StatusInfo {
+                        permissions: Permissions {
+                            screen_recording: true,
+                            accessibility: true,
+                            secure_input: false,
+                        },
+                        screen_width: width as i32,
+                        screen_height: height as i32,
+                    });
+                }
+                Err(_) => self.service_reachable = None,
+            }
+        }
         let (w, h) = self.probe_display()?;
         Ok(StatusInfo {
             permissions: Permissions {
@@ -209,6 +261,27 @@ impl Backend for AndroidBackend {
     }
 
     fn frontmost(&mut self) -> Result<Value, HelperError> {
+        if let Some(client) = self.service_client() {
+            match client.frontmost() {
+                Ok(front) => {
+                    let package = front
+                        .app
+                        .get("app")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let mut app = front.app;
+                    let pid = app.get("pid").and_then(Value::as_i64).unwrap_or(0);
+                    if pid <= 0 {
+                        let resolved = self.pid_for_package(&package);
+                        app["pid"] = json!(resolved);
+                    }
+                    self.window_title = front.window_title;
+                    return Ok(app);
+                }
+                Err(_) => self.service_reachable = None,
+            }
+        }
         let mut component = None;
         let mut package = String::new();
         for attempt in 0..5 {
@@ -547,6 +620,27 @@ impl Backend for AndroidBackend {
         if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
             self.ensure_android_app(selector)?;
         }
+        if let Some(client) = self.service_client() {
+            match client.tree(max_elements, max_depth) {
+                Ok(parsed) => {
+                    let mut targets = HashMap::new();
+                    for (id, target) in parsed.targets {
+                        targets.insert(
+                            id,
+                            AndroidAxTarget {
+                                center_x: target.center_x,
+                                center_y: target.center_y,
+                                role: target.role,
+                                service_id: Some(target.service_id),
+                            },
+                        );
+                    }
+                    self.ax_elements = targets;
+                    return Ok(parsed.tree);
+                }
+                Err(_) => self.service_reachable = None,
+            }
+        }
         // Dump first: uiautomator waits for the UI to settle after input/navigation, so
         // asking for the foreground app afterwards avoids empty transition metadata.
         let xml = self.dump_ui_xml()?;
@@ -609,6 +703,7 @@ impl Backend for AndroidBackend {
                                         center_x: cx,
                                         center_y: cy,
                                         role,
+                                        service_id: None,
                                     },
                                 );
                                 node.node.id = Some(id);
@@ -643,6 +738,7 @@ impl Backend for AndroidBackend {
                                         center_x: cx,
                                         center_y: cy,
                                         role,
+                                        service_id: None,
                                     },
                                 );
                                 node.node.id = Some(id);
@@ -679,6 +775,17 @@ impl Backend for AndroidBackend {
 
     fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
         let target = self.android_ax_target(id)?;
+        if let Some(service_id) = target.service_id.clone() {
+            if let Some(client) = self.service_client() {
+                match client.invoke(&service_id) {
+                    Ok(message) => {
+                        self.invalidate_observation_cache();
+                        return Ok(format!("{} [{}] {}", target.role, id, message));
+                    }
+                    Err(_) => self.service_reachable = None,
+                }
+            }
+        }
         self.invalidate_observation_cache();
         // uiautomator only gives us node bounds; there is no accessibility
         // node action, so activation is a foreground `input tap` at its center.
@@ -696,6 +803,17 @@ impl Backend for AndroidBackend {
 
     fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
         let target = self.android_ax_target(id)?;
+        if let Some(service_id) = target.service_id.clone() {
+            if let Some(client) = self.service_client() {
+                match client.select(&service_id) {
+                    Ok(message) => {
+                        self.invalidate_observation_cache();
+                        return Ok(format!("{} [{}] {}", target.role, id, message));
+                    }
+                    Err(_) => self.service_reachable = None,
+                }
+            }
+        }
         self.invalidate_observation_cache();
         // Selection is also a foreground `input tap` at the node center, not a
         // background accessibility selection.
@@ -744,6 +862,17 @@ impl Backend for AndroidBackend {
             Value::Null => String::new(),
             other => other.to_string(),
         };
+        if let Some(service_id) = target.service_id.clone() {
+            if let Some(client) = self.service_client() {
+                match client.set_value(&service_id, &text) {
+                    Ok(message) => {
+                        self.invalidate_observation_cache();
+                        return Ok(format!("{} [{}] {}", target.role, id, message));
+                    }
+                    Err(_) => self.service_reachable = None,
+                }
+            }
+        }
         self.invalidate_observation_cache();
         run_android_command(
             "input",
