@@ -13,6 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 base64.workspace = true
+fast_image_resize = { version = "5", features = ["only_u8x4"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 serde.workspace = true
