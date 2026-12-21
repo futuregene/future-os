@@ -3448,4 +3448,77 @@ describe("useTimelineController", () => {
       } finally { jest.useRealTimers(); }
     });
   });
+
+  test("D5 preview is readable but not caught up until replay settles", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    options.selectedSessionId = "s1";
+    options.selectedRef.current = "s1";
+    request.mockImplementation(async (cmd: { type: string }) => {
+      if (cmd.type === "get_state")
+        return { data: { activeRun: { runId: "r" } } };
+      if (isHistoryRead(cmd.type))
+        return { data: { entries: [userEntry("u", "history")], hasMore: false } };
+      await gate;
+      return { data: { events: [
+        { type: "agent_start", data: "{}", runId: "r", idx: 0 },
+        { type: "text_chunk", data: JSON.stringify({ text: "done" }), runId: "r", idx: 1 },
+        { type: "agent_end", data: "{}", runId: "r", idx: 2 },
+      ], hasMore: false, watermark: 2 } };
+    });
+    render();
+    await establish();
+    expect(result.current.timelineReadable).toBe(true);
+    expect(result.current.timelineCaughtUp).toBe(false);
+    expect(result.current.timelineSyncState).toMatchObject({
+      readable: true,
+      preview: true,
+      syncing: true,
+      caughtUp: false,
+    });
+    await act(async () => {
+      release();
+      await flush();
+    });
+    expect(result.current.timelineCaughtUp).toBe(true);
+    expect(result.current.timelineSyncState).toMatchObject({
+      readable: true,
+      preview: false,
+      caughtUp: true,
+    });
+  });
+
+  test("D5 scopeKey switch fences the previous host's late replay", async () => {
+    let release!: (value: unknown) => void;
+    const late = new Promise(resolve => { release = resolve; });
+    options.selectedSessionId = "s1";
+    options.selectedRef.current = "s1";
+    options.scopeKey = "desktop-a";
+    request.mockImplementation(async (cmd: { type: string }) => {
+      if (cmd.type === "get_state")
+        return { data: { activeRun: { runId: "r" } } };
+      if (isHistoryRead(cmd.type))
+        return { data: { entries: [userEntry("u", "history")], hasMore: false } };
+      return late;
+    });
+    render();
+    await establish();
+    const engine = result.current.syncEngineRef.current!;
+    expect(engine.scopeKey()).toBe("desktop-a");
+    result.current.ensureDraftTimeline();
+    options.scopeKey = "desktop-b";
+    act(() => renderer!.update(createElement(Harness)));
+    await flush();
+    expect(engine.scopeKey()).toBe("desktop-b");
+    expect(engine.timelineFor("s1")).toBeNull();
+    act(() => {
+      release({ data: { events: [
+        { type: "agent_start", data: "{}", runId: "r", idx: 0 },
+        { type: "text_chunk", data: JSON.stringify({ text: "old-host" }), runId: "r", idx: 1 },
+      ], hasMore: false, watermark: 1 } });
+    });
+    await flush();
+    expect(engine.timelineFor("s1")).toBeNull();
+    expect(result.current.timelineSyncState.caughtUp).toBe(false);
+  });
 });

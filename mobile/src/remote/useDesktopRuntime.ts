@@ -221,6 +221,7 @@ export function useDesktopRuntime({
     refreshSessions,
     setTitleOverrides,
     onSessionState,
+    scopeKey: desktopId,
     // Built before the connection (the controller owns the sync engine the
     // connection drives), so the runtime's recovery reaches it through a ref:
     // a retry on a fatal client must be able to replace that client, which

@@ -49,6 +49,7 @@ export function useOlderHistory({ clientRef, selectedRef, syncEngineRef, history
       !sessionId ||
       !client ||
       !engine ||
+      engine.isBackpressured(sessionId) ||
       !current?.hasMore ||
       current.loading
     )
