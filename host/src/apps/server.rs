@@ -1233,6 +1233,14 @@ mod tests {
 
     impl IsolatedHost {
         fn start(name: &str) -> Self {
+            Self::start_with(name, &[], false)
+        }
+
+        fn start_with_env(name: &str, env: &[(&str, &str)]) -> Self {
+            Self::start_with(name, env, false)
+        }
+
+        fn start_with(name: &str, env: &[(&str, &str)], watch_parent: bool) -> Self {
             let root = std::env::temp_dir()
                 .join(format!("futureos-app-cache-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
@@ -1252,8 +1260,18 @@ mod tests {
                 .arg(&token)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
-                .stdin(Stdio::null())
+                .stdin(if watch_parent {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
                 .no_window();
+            for (key, value) in env {
+                command.env(key, value);
+            }
+            if watch_parent {
+                command.arg("--watch-parent");
+            }
             let mut child = command.spawn().expect("start app host");
             let stdout = child.stdout.take().expect("piped stdout");
             let mut line = String::new();
@@ -1343,6 +1361,28 @@ mod tests {
         fn unload(&self, id: &str) {
             let response = self.post("/__apps/unload", &json!({ "app": id }));
             assert_eq!(response.status, 200, "unload {id}");
+        }
+
+        fn idle(&self) -> Value {
+            self.health()
+                .get("idle")
+                .cloned()
+                .expect("idle stats in health")
+        }
+
+        fn wait_for_idle_unloaded(&self, at_least: u64) -> Value {
+            let started = std::time::Instant::now();
+            loop {
+                let idle = self.idle();
+                if idle["unloaded"].as_u64().unwrap_or(0) >= at_least {
+                    return idle;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "idle unload did not reach {at_least}: {idle}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 
@@ -1562,5 +1602,176 @@ export { routes };
         assert_eq!(host.cache_stats(), (0, 0, 0, 0));
         assert_eq!(fetch(0).body.len(), rendered[0]);
         assert_eq!(host.cache_stats(), (0, 0, 1, rendered[0] as u64));
+    }
+
+    fn logged_backend(log: &Path) -> String {
+        let log_json = serde_json::to_string(&log.display().to_string()).unwrap();
+        format!(
+            r#"
+import {{ appendFileSync }} from "node:fs";
+const logFile = {log_json};
+appendFileSync(logFile, "import\n");
+export function dispose() {{ appendFileSync(logFile, "dispose\n"); }}
+let db = null;
+export const routes = {{
+  "GET /ping": async (req) => {{
+    if (!db) db = await req.openDb("app");
+    db.run("CREATE TABLE IF NOT EXISTS hits (x INTEGER)");
+    db.run("INSERT INTO hits (x) VALUES (1)");
+    return {{ ok: true, rows: db.get("SELECT COUNT(*) AS n FROM hits").n }};
+  }},
+}};
+"#
+        )
+    }
+
+    fn loaded_contains(idle: &Value, id: &str) -> bool {
+        idle["loadedApps"]
+            .as_array()
+            .map(|apps| apps.iter().any(|value| value == id))
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn idle_reclaims_backend_module_closes_db_and_reloads_with_same_session() {
+        let host =
+            IsolatedHost::start_with_env("idle-reclaim", &[("FUTURE_APP_IDLE_UNLOAD_MS", "150")]);
+        let log = host.root.join("events.log");
+        host.write_app("idleapp", &logged_backend(&log));
+        let token = host.session("idleapp");
+        let first = host.api("idleapp", &token, "/ping");
+        assert_eq!(first.status, 200);
+        assert_eq!(first.json().unwrap()["rows"], 1);
+        let idle = host.idle();
+        assert_eq!(idle["thresholdMs"], 150);
+        assert_eq!(idle["unloaded"], 0);
+        assert_eq!(idle["dbsClosed"], 0);
+        assert!(loaded_contains(&idle, "idleapp"), "{idle}");
+
+        let idle = host.wait_for_idle_unloaded(1);
+        assert_eq!(idle["dbsClosed"], 1, "{idle}");
+        assert!(!loaded_contains(&idle, "idleapp"), "{idle}");
+        let events = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(events.matches("import").count(), 1, "{events}");
+        assert_eq!(events.matches("dispose").count(), 1, "{events}");
+
+        // The session survives idle reclaim; the next request re-imports the
+        // backend transparently and the persisted rows are still there.
+        let second = host.api("idleapp", &token, "/ping");
+        assert_eq!(second.status, 200);
+        assert_eq!(second.json().unwrap()["rows"], 2);
+        let events = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(events.matches("import").count(), 2, "{events}");
+        let idle = host.idle();
+        assert_eq!(idle["unloaded"], 1);
+        assert!(loaded_contains(&idle, "idleapp"), "{idle}");
+    }
+
+    #[test]
+    fn an_active_request_is_not_reclaimed_until_it_finishes() {
+        let host =
+            IsolatedHost::start_with_env("idle-active", &[("FUTURE_APP_IDLE_UNLOAD_MS", "120")]);
+        host.write_app(
+            "slowapp",
+            r#"
+export const routes = {
+  "GET /slow": async () => {
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    return { ok: true };
+  },
+};
+"#,
+        );
+        let token = host.session("slowapp");
+        let base = host.base();
+        let auth = format!("Bearer {token}");
+        let request_thread = std::thread::spawn(move || {
+            let url = format!("{base}/a/slowapp/api/slow");
+            request("GET", &url, &[("authorization", &auth)], None).expect("slow request")
+        });
+        // Well past the 120 ms threshold while the request is still running.
+        std::thread::sleep(Duration::from_millis(250));
+        let idle = host.idle();
+        assert_eq!(idle["unloaded"], 0, "in-flight request protected: {idle}");
+        assert!(loaded_contains(&idle, "slowapp"), "{idle}");
+        let response = request_thread.join().unwrap();
+        assert_eq!(response.status, 200);
+
+        let idle = host.wait_for_idle_unloaded(1);
+        assert!(!loaded_contains(&idle, "slowapp"), "{idle}");
+    }
+
+    #[test]
+    fn page_and_remote_bundle_requests_refresh_activity_and_unload_interoperates() {
+        let host =
+            IsolatedHost::start_with_env("idle-touch", &[("FUTURE_APP_IDLE_UNLOAD_MS", "180")]);
+        let log = host.root.join("events.log");
+        host.write_app("touchapp", &logged_backend(&log));
+        host.write_file(
+            "touchapp",
+            "index.html",
+            b"<!doctype html><html><head></head><body>hi</body></html>",
+        );
+        host.session("touchapp");
+        // Static page reads every 70 ms stretch past the 180 ms idle window.
+        for _ in 0..4 {
+            let page = host.get("/a/touchapp/");
+            assert_eq!(page.status, 200);
+            std::thread::sleep(Duration::from_millis(70));
+        }
+        let idle = host.idle();
+        assert_eq!(
+            idle["unloaded"], 0,
+            "static reads refreshed activity: {idle}"
+        );
+        // A remote bundle request also refreshes activity.
+        let remote = host.get("/a/touchapp/__future_remote?token=x");
+        assert_eq!(remote.status, 200);
+        std::thread::sleep(Duration::from_millis(90));
+        let idle = host.idle();
+        assert_eq!(
+            idle["unloaded"], 0,
+            "remote bundle refreshed activity: {idle}"
+        );
+        // Stop touching the app: it is reclaimed once the threshold passes.
+        host.wait_for_idle_unloaded(1);
+        // Manual control-plane unload after idle reclaim, then reload; the
+        // reloaded app is itself reclaimed again — the two paths do not break
+        // each other.
+        host.unload("touchapp");
+        let fresh = host.session("touchapp");
+        assert_eq!(host.api("touchapp", &fresh, "/ping").status, 200);
+        let idle = host.wait_for_idle_unloaded(2);
+        assert!(!loaded_contains(&idle, "touchapp"), "{idle}");
+        let events = std::fs::read_to_string(&log).unwrap();
+        assert!(events.matches("dispose").count() >= 2, "{events}");
+    }
+
+    #[test]
+    fn idle_sweeper_does_not_block_stdin_shutdown() {
+        let mut host = IsolatedHost::start_with(
+            "idle-shutdown",
+            &[("FUTURE_APP_IDLE_UNLOAD_MS", "100")],
+            true,
+        );
+        host.write_app(
+            "shutdownapp",
+            "export const routes = { \"GET /ping\": () => \"ok\" };\n",
+        );
+        let token = host.session("shutdownapp");
+        assert_eq!(host.api("shutdownapp", &token, "/ping").status, 200);
+        drop(host.child.stdin.take());
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = host.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(4),
+                "app host stayed alive after stdin closed"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(status.success(), "exit status {status}");
     }
 }
