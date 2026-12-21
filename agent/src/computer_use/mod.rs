@@ -973,7 +973,25 @@ fn ensure_helper_ok(value: Value) -> Result<Value> {
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("Computer Use helper request failed");
-        return Err(anyhow!("[{}] {}", code, message));
+        let structured: serde_json::Map<String, Value> = [
+            "completedSteps",
+            "failedStep",
+            "dispatch",
+            "observation",
+            "verification",
+            "requestId",
+        ]
+        .into_iter()
+        .filter_map(|key| value.get(key).map(|v| (key.to_string(), v.clone())))
+        .collect();
+        if structured.is_empty() {
+            return Err(anyhow!("[{}] {}", code, message));
+        }
+        // Keep action receipts attached to failures: callers need to know
+        // which step failed and what was already dispatched instead of
+        // receiving only a flattened error string.
+        let receipt = Value::Object(structured);
+        return Err(anyhow!("[{}] {} | receipt: {}", code, message, receipt));
     }
     Ok(value)
 }
@@ -1742,6 +1760,26 @@ mod tests {
             slot.stats().omitted_total,
             1,
             "clear keeps cumulative omitted stats"
+        );
+    }
+    #[test]
+    fn helper_failure_keeps_structured_action_receipt() {
+        let error = ensure_helper_ok(json!({
+            "ok": false,
+            "code": "batch_failed",
+            "error": "action 1 failed",
+            "requestId": "b-1",
+            "completedSteps": 1,
+            "failedStep": 1,
+            "dispatch": {"dispatched": true}
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("[batch_failed] action 1 failed"), "{error}");
+        assert!(error.contains("\"completedSteps\":1"), "{error}");
+        assert!(
+            error.contains("\"dispatch\":{\"dispatched\":true}"),
+            "{error}"
         );
     }
 }

@@ -655,12 +655,13 @@ impl<B: Backend> App<B> {
         let session_key = session_id.clone().unwrap_or_default();
         self.switch_session(&session_key);
         self.release_expired_held();
-        let normalized = normalize_request_target(req);
-        let deadline_ms = parse_deadline_ms(&normalized);
+        let normalized_owned = normalize_request_target(req);
+        let normalized = normalized_owned.as_ref().unwrap_or(req);
+        let deadline_ms = parse_deadline_ms(normalized);
         let previous_deadline = self.request_deadline;
         self.request_deadline =
             deadline_ms.map(|ms| request_deadline_instant(ms, started, SystemTime::now()));
-        let mut response = self.handle_request_inner(&normalized, session_id.as_deref());
+        let mut response = self.handle_request_inner(normalized, session_id.as_deref());
         self.request_deadline = previous_deadline;
         apply_structured_defaults(&mut response);
         if let Some(object) = response.as_object_mut() {
@@ -3148,14 +3149,10 @@ pub(crate) fn request_deadline_instant(ms: u64, started: Instant, now: SystemTim
 
 /// Copy `target.app` / `target.windowId` into the legacy top-level request
 /// fields when the caller only provided the structured target object.
-fn normalize_request_target(req: &Value) -> Value {
-    let Some(target) = req.get("target").and_then(Value::as_object) else {
-        return req.clone();
-    };
+fn normalize_request_target(req: &Value) -> Option<Value> {
+    let target = req.get("target").and_then(Value::as_object)?;
     let mut normalized = req.clone();
-    let Some(object) = normalized.as_object_mut() else {
-        return normalized;
-    };
+    let object = normalized.as_object_mut()?;
     if object.get("app").is_none() {
         if let Some(app) = target.get("app") {
             if let Some(name) = app
@@ -3186,7 +3183,7 @@ fn normalize_request_target(req: &Value) -> Value {
             object.insert("windowId".into(), json!(window_id));
         }
     }
-    normalized
+    Some(normalized)
 }
 
 fn request_owner(req: &Value) -> Option<String> {
@@ -5395,6 +5392,28 @@ mod tests {
                 .count(),
             1,
             "releasing the last session lifts the button once: {:?}",
+            app.backend.mouse_toggles
+        );
+    }
+
+    #[test]
+    fn idle_tick_releases_expired_input_in_parked_session() {
+        let mut app = App::new(FakeBackend::new());
+        let down = app.handle_request(&json!({
+            "command": "toggle_mouse", "down": true, "button": "middle",
+            "sessionId": "parked", "requestId": "parked-hold", "leaseMs": 2
+        }));
+        assert_eq!(down["heldInput"]["mouse"], json!(["middle"]), "{down}");
+        let other = app.handle_request(&json!({"command": "status", "sessionId": "other"}));
+        assert_eq!(other["ok"], true, "{other}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.tick_idle();
+        assert!(
+            app.backend
+                .mouse_toggles
+                .iter()
+                .any(|(down, button)| !down && *button == MouseButton::Middle),
+            "idle maintenance must lift an expired parked-session hold: {:?}",
             app.backend.mouse_toggles
         );
     }
