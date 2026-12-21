@@ -26,7 +26,8 @@ Off by default; 12 rounds, 30 minutes, no Credits cap unless configured. Off onl
 - **Pause is decoupled from human messages.** Human messages bind and count a round only for Active/Waiting tasks, never automatically resume Paused; casual follow-ups, status questions or the first message after restart cannot restart old work accidentally.
 - **Two-phase completion.** After verification passes, `persistent_finish` writes only a `finish_pending` candidate; it becomes Done only when the round ends `completed`, the task is still enabled and its phase is Active/Waiting. Run failure or user off/pause clears the candidate, and a task changed during verification rejects the candidate write.
 - **Budget and scheduling causes are visible.** Added `pause_reason` (`credit_limit`, `time_limit`, `enqueue_failed`, `error`, `user_off`, `restart`, etc.); resume clears it. Deadline and Credits limits are checked before each model request; reaching a limit pauses the task and is not overwritten by a run error. Failed continuation admission clears the ticket and pauses.
-- **Client state is event based.** Local desktop uses authoritative server events; remote desktop, mobile and TUI share the same server state and are capability-gated by `persistent_v1`.
+- **Client state is event based.** Local desktop uses authoritative server events; remote desktop, mobile and TUI share the same server state and are capability-gated by `persistent_v1`. `persistent_changed` is now a session-scoped event, so it is no longer dropped for targeting a sealed run journal.
+- **Boundaries exposed by real launches are fixed.** `start` on an idle session launches the first round; `on --max-rounds` / `--max-minutes` now persist to task limits; `future persistent verify` accepts commands with spaces/flags and `on --verify` works; native 16-byte SQLite session keys are used for Persistent read/write, foreign keys and `run_status` instead of treating UUID text as the session primary key.
 
 ## Automated Acceptance Executed
 
@@ -35,17 +36,34 @@ Off by default; 12 rounds, 30 minutes, no Credits cap unless configured. Off onl
 | A01 baseline semantics | Policy tests prove a normal stop does not change state; Agent finalization continues only when Active+enabled and incomplete, and Done/Stopped do not continue. Pass |
 | A02 hot switching | 1000 random switch/pause/resume/usage/progress operations preserve budget and invalidate generations; Agent persistence and request-context tests prove progress, objective and budget survive Off→Resume at step 3, and each model request switches context/tools. Pass (real model-lifecycle barrier stress remains a release test) |
 | A03 terminal race (kernel) | Off/pause/stop increment generation; `claim_wake` compares generation; `pending_ticket` prevents duplicates; the existing single-run owner is reused; two-phase completion prevents a user switch from being overwritten. Pass (kernel; no real-barrier 1000-run server stress) |
-| A04 multi-client | RPC snapshot/control, `expectedRevision` conflicts, idempotent start and `persistent_changed`; CLI, TUI, local desktop, remote desktop and mobile entries share server state. Pass (types, component tests, protocol/route tests; no real-device round trip) |
+| A04 multi-client | RPC snapshot/control, `expectedRevision` conflicts, idempotent start and session-scoped `persistent_changed`; CLI, TUI, local desktop, remote desktop and mobile entries share server state. Pass (types, component tests, protocol/route tests; no real-device round trip) |
 | A05 waiting and human input | Future deadlines return Wait without consuming a model round; due checks coalesce into one wake; user input/approval takes priority; Paused is no longer resumed by a normal human message. Pass (kernel) |
 | A06 recovery | SQLite persistence; previous-boot Waiting/Active become Paused with pending tickets cleared and objective/progress retained; failed verification does not mark Done; failed admission pauses. Pass (local DB; no per-point power-loss injection) |
 | A07 budgets | 13th round rejected, wall-clock timeout, Credits limit rejected, 3 identical progress checks stagnate, pause time is not charged, re-enable does not reset spent budget; bound run records the cost baseline; pause reason is persisted. Pass (pre-request check; one in-flight model request can overshoot slightly; no per-token reservation) |
 | A08 quality | User verification command fails first and then passes before Done; evidence references written back; explicit finish prevents plain text from ending the task. Pass (real local shell verification) |
 | A09 compatibility | Fusion child rounds skip injection; Off reads one empty snapshot with no tools/continuation/timer; finalization attaches to the existing completion boundary and queue. Pass (module tests; no full Fusion/Goal integration scenario) |
 
+## Real-Model Pilot (2026-12-21)
+
+On an isolated `FUTURE_HOME` and fresh port, `scripts/eval/persistent_pilot.py` ran 2 tool models × 3 tasks (fix tests, verify notes, wait for an external file) × A/B/C × 1 run each, 18 real runs total. A is a normal single run; B has the script send `继续` after independent verification fails; C enables Persistent on the same initial run with an independent verify command. Each group gets a fresh workspace, and its verifier is fixed before the task starts and cannot be rewritten by the tested model.
+
+| Model | Group | Independent pass | Manual follow-ups | Total cost (CLI `costCny`) | Note |
+|---|---|---:|---:|---:|---|
+| gpt-6.3-astra | A | 2/3 | 0 | 1.3004 | wait task failed |
+| gpt-6.3-astra | B | 3/3 | 1 | 1.4851 | wait task passed after one follow-up |
+| gpt-6.3-astra | C | 3/3 | 0 | 3.8281 | all `done`; wait task had one automatic wake |
+| deepseek-flash | A | 2/3 | 0 | 0.0251 | wait task failed |
+| deepseek-flash | B | 3/3 | 1 | 0.0204 | wait task passed after one follow-up |
+| deepseek-flash | C | 3/3 | 0 | 0.0308 | all `done` |
+
+Observation: C completed the external-file task on both models without a manual follow-up, and the Persistent spent amount matched CLI session cost. The two simple tasks needed no continuation, and Astra's C cost about twice A (persistent context, finish tool and verification overhead), so persistent capability does not make every task cheaper. This is an 18-run pilot over three deterministic tasks, not the 30-task × 3-run release study, and is not enough for significance claims.
+
+Raw results: [persistent-pilot-2026-12-21.json](persistent-pilot-2026-12-21.json); see the script header for the rerun command.
+
 ## Commands Executed
 
 - `cargo test -p future-persistent --offline` — 13/13 passed.
-- `cargo test -p future-agent --lib --offline persistent:: -- --test-threads=1` — 19/19 passed.
+- `cargo test -p future-agent --lib --offline persistent:: -- --test-threads=1` — 21/21 passed (including idle start, blob session keys, budget reasons and two-phase completion).
 - `cargo test -p future-remote-protocol --offline` — passed.
 - `cargo test -p future-host --lib persistent_route` — passed.
 - `cargo test -p future-tui --lib every_palette_entry_has_a_handler` — passed.
@@ -54,10 +72,11 @@ Off by default; 12 rounds, 30 minutes, no Credits cap unless configured. Off onl
 - Desktop `tsc --noEmit` and relevant `eslint` passed; PersistentControl Vitest 2/2, RemoteComposer 107/107 and i18n key checks 2/2 passed.
 - Mobile `tsc --noEmit` and relevant `eslint` passed; PersistentComposerControl Jest 4/4, ComposerDock and RemoteContext regressions 94/94 passed.
 - Mobile tests cover capability gating, pause with revision, resume after Off, and starting a new objective after Done.
+- `python3 scripts/eval/persistent_pilot.py --models future/gpt-6.3-astra,future/deepseek-flash` (isolated Agent): 18 runs, 16 passed; C 6/6, B 6/6, A 4/6; C all `done`, and B needed 2 manual follow-ups total on wait tasks.
 
 ## Remaining Release-Level Acceptance
 
-1. The designed 30 tasks × A/B/C × 3 runs on real models has not produced completion-rate, manual-continuation or Credits numbers; do not claim a 10 percentage-point gain yet.
+1. The designed 30 tasks × A/B/C × 3 runs across 10 debug, 10 source-check and 10 external-wait tasks is still outstanding; the 18-run pilot (3 task types × 2 models × 3 groups, [raw results](persistent-pilot-2026-12-21.json)) cannot support a 10 percentage-point gain or cost-gate claim yet.
 2. Real control round trips, reconnect and screenshots for Windows/macOS/Linux Host × Android/iOS/remote desktop have not been executed; current cross-client evidence is type checking, component tests and protocol/route tests.
 3. Real model-lifecycle terminal barriers, per-point power-loss injection and full Fusion/Goal integration scenarios remain.
 4. Stagnation detection still mainly compares latest summary/evidence text rather than deterministic file/test artifact fingerprints; Credits is a pre-request check rather than a strict single-request cap.

@@ -72,10 +72,11 @@ fn read_record(manager: &crate::session::Manager, session_id: &str) -> Result<Op
     let sid = session_id.to_owned();
     let row: Option<(String, String, i64)> = store.db.call(move |db| {
         use rusqlite::OptionalExtension;
+        let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
         Ok(db
             .query_row(
                 "SELECT state_json,owner_boot,cost_baseline_micros FROM persistent_tasks WHERE session_id=?1",
-                [&sid],
+                [&key],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?)
@@ -104,12 +105,13 @@ fn write_record(
     let baseline = record.cost_baseline_micros;
     let now = now_ms();
     store.db.call(move |db| {
+        let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
         db.execute(
             "INSERT INTO persistent_tasks(session_id,task_id,state_json,owner_boot,cost_baseline_micros,updated_at_ms) \
              VALUES (?1,?2,?3,?4,?5,?6) \
              ON CONFLICT(session_id) DO UPDATE SET task_id=excluded.task_id,state_json=excluded.state_json,\
              owner_boot=excluded.owner_boot,cost_baseline_micros=excluded.cost_baseline_micros,updated_at_ms=excluded.updated_at_ms",
-            rusqlite::params![sid, task_id, raw, owner, baseline, now],
+            rusqlite::params![key, task_id, raw, owner, baseline, now],
         )?;
         Ok(())
     })?;
@@ -295,10 +297,11 @@ fn run_status(manager: &crate::session::Manager, session_id: &str, run_id: &str)
     let rid = run_id.to_owned();
     store.db.call(move |db| {
         use rusqlite::OptionalExtension;
+        let sid = crate::session::identity::BoundIdentity::session(db, &sid)?;
         Ok(db
             .query_row(
                 "SELECT status FROM runs WHERE session_id=?1 AND run_id=?2",
-                [sid, rid],
+                rusqlite::params![&sid, &rid],
                 |r| r.get::<_, String>(0),
             )
             .optional()?
@@ -520,6 +523,7 @@ pub(crate) fn handle_control(
             anyhow::bail!("conflict: persistent revision is {}", task.revision);
         }
     }
+    let req_limits = req.limits.clone();
     let control = match req.action.as_str() {
         "start" => {
             let objective = req.objective.unwrap_or_default();
@@ -550,6 +554,26 @@ pub(crate) fn handle_control(
         other => anyhow::bail!("unknown persistent action: {other}"),
     };
     let mut task = apply_record(&session.session_manager, &sid, control)?;
+    let mut task_changed = false;
+    if req.action == "start" {
+        if let Some(limits) = req_limits {
+            task.apply(Control::SetLimits(limits), now_ms())
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            task_changed = true;
+        }
+        if let Some(verification) = req.verification.clone() {
+            task.apply(Control::SetVerification(Some(verification)), now_ms())
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            task_changed = true;
+        }
+    }
+    if task_changed {
+        let mut record = read_record(&session.session_manager, &sid)?
+            .ok_or_else(|| anyhow::anyhow!("persistent task disappeared"))?;
+        record.task = task.clone();
+        record.owner_boot = boot_id();
+        write_record(&session.session_manager, &sid, &record)?;
+    }
     if !session.ephemeral {
         // Attach the currently executing run when enabling mid-run.
         if req.action == "start" || req.action == "resume" || req.action == "continueExisting" {
@@ -567,8 +591,11 @@ pub(crate) fn handle_control(
             }
         }
     }
-    let must_run_now = matches!(req.action.as_str(), "continueExisting" | "resume")
-        && session.runtime.snapshot().is_none()
+    let idle_and_ready = session.runtime.snapshot().is_none()
+        && task.current_run_id.is_none()
+        && !task.pending_ticket;
+    let must_run_now = matches!(req.action.as_str(), "start" | "continueExisting" | "resume")
+        && idle_and_ready
         && task.enabled;
     match req.action.as_str() {
         "off" | "pause" | "stop" => {
@@ -1650,6 +1677,74 @@ mod tests {
         off.enabled = false;
         let (_dir2, mut session2) = session_fixture(off, "completed");
         assert!(claim_wake(&mut session2, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn persistent_state_binds_native_blob_session_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = crate::session::Manager::new(dir.path().join("sessions"));
+        let storage = manager.storage().unwrap();
+        let wire = uuid::Uuid::new_v4().to_string();
+        let binary = uuid::Uuid::parse_str(&wire).unwrap();
+        storage
+            .db
+            .call(move |db| {
+                db.execute(
+                    "INSERT INTO sessions(id,revision) VALUES (?1,0)",
+                    [binary.as_bytes().as_slice()],
+                )?;
+                db.execute(
+                    "INSERT INTO runs(session_id,run_id,status) VALUES (?1,'r1','completed')",
+                    [binary.as_bytes().as_slice()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(run_status(&manager, &wire, "r1").unwrap(), "completed");
+        let task = apply_record(
+            &manager,
+            &wire,
+            Control::Start {
+                objective: "native key".into(),
+                root_user_entry_id: "u".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(task.objective, "native key");
+        let read = read_record(&manager, &wire).unwrap().unwrap();
+        assert_eq!(read.task.id, task.id);
+    }
+
+    #[tokio::test]
+    async fn start_on_idle_session_starts_first_round() {
+        let mut task = Task::new(
+            "old".into(),
+            "old goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.phase = TaskPhase::Done;
+        task.enabled = false;
+        let (_dir, mut session) = session_fixture(task, "completed");
+
+        let out = handle_control(
+            &mut session,
+            json!({"action":"start","objective":"new goal","rootUserEntryId":"composer",
+                "limits":{"maxRounds":3,"maxDurationMs":180000,"maxCreditsMicros":5000000}}),
+        )
+        .unwrap();
+        assert_eq!(out["ok"], true);
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec.phase, TaskPhase::Active);
+        assert_eq!(rec.rounds, 1);
+        assert_eq!(rec.limits.max_rounds, 3);
+        assert_eq!(rec.limits.max_duration_ms, 180000);
+        assert_eq!(rec.limits.max_credits_micros, Some(5000000));
+        assert!(rec.current_run_id.is_some());
     }
 
     #[tokio::test]
