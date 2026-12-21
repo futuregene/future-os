@@ -180,7 +180,13 @@ function renderForm() {{
     grid.append(wrap);
   }}
   const submit = el('button', {{id: 'submit', type: 'button'}}, 'Submit');
-  submit.addEventListener('click', () => update({{submitted: true}}));
+  const readback = () => 'Readback: ' + Object.keys(fields).sort().map(key => key + '=' + fields[key]).join('; ');
+  statusEl.textContent = state.submitted ? 'Submitted. ' + readback() : 'Not submitted yet.';
+  submit.addEventListener('click', async () => {{
+    statusEl.textContent = 'Submitting…';
+    await update({{submitted: true}});
+    statusEl.textContent = 'Submitted. ' + readback();
+  }});
   panel.append(submit);
 }}
 function renderInput() {{
