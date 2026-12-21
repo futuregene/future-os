@@ -5,5 +5,21 @@
   "icon": "gauge",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 3
+  "version": 4,
+  "actions": [
+    {
+      "id": "refresh",
+      "title": "刷新资源快照",
+      "description": "重新采样 CPU、内存、GPU、磁盘与网络并返回摘要",
+      "method": "POST",
+      "path": "/api/refresh"
+    },
+    {
+      "id": "summary",
+      "title": "读取资源摘要",
+      "description": "读取当前 CPU、内存、GPU 与磁盘占用摘要",
+      "method": "GET",
+      "path": "/api/summary"
+    }
+  ]
 }

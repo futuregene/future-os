@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createQuery } from "./workspace_app_query.js";
-import { createPoller } from "./workspace_app_lifecycle.js";
+import { createLifecycle, createPoller } from "./workspace_app_lifecycle.js";
 
 function deferred() {
   let resolve;
@@ -76,6 +76,9 @@ function fakeVisibility() {
     show() {
       win.futureApp.active = true;
       fire(winListeners, "futureapp:visibilitychange");
+    },
+    emitWin(type, event) {
+      for (const fn of [...(winListeners.get(type) || [])]) fn(event);
     },
   };
 }
@@ -523,4 +526,81 @@ test("query.load pairs with createPoller for visibility paused polling", async (
   assert.equal(calls, 2, "showing the app refreshes once through the existing poller");
   poller.dispose();
   query.dispose();
+});
+
+test("createLifecycle restores state, saves on hide and pagehide, and cleans listeners", () => {
+  const vis = fakeVisibility();
+  const storage = memoryStorage();
+  const key = "futureapp:lifecycle:life-demo:view";
+  let restored = null;
+  const first = createLifecycle({
+    storageKey: "view",
+    appId: "life-demo",
+    storage,
+    window: vis.win,
+    document: vis.doc,
+    saveState: () => ({ range: "7d" }),
+    restoreState: (state) => {
+      restored = state;
+    },
+  });
+  assert.equal(first.active, true);
+  assert.equal(restored, null, "nothing persisted yet");
+  first.save();
+  assert.deepEqual(JSON.parse(storage.getItem(key)), { range: "7d" });
+
+  let restoredSecond = null;
+  const second = createLifecycle({
+    storageKey: "view",
+    appId: "life-demo",
+    storage,
+    window: vis.win,
+    document: vis.doc,
+    restoreState: (state) => {
+      restoredSecond = state;
+    },
+  });
+  assert.deepEqual(restoredSecond, { range: "7d" });
+
+  const events = [];
+  const third = createLifecycle({
+    storageKey: "view",
+    appId: "life-demo",
+    storage,
+    window: vis.win,
+    document: vis.doc,
+    saveState: () => ({ range: "today" }),
+    onSuspend: () => events.push("suspend"),
+    onResume: () => events.push("resume"),
+  });
+  vis.hide();
+  assert.deepEqual(events, ["suspend"]);
+  assert.deepEqual(JSON.parse(storage.getItem(key)), { range: "today" });
+  vis.show();
+  assert.deepEqual(events, ["suspend", "resume"]);
+  first.dispose();
+  second.dispose();
+  third.dispose();
+
+  let current = "pagehide-state";
+  const fourth = createLifecycle({
+    storageKey: "view",
+    appId: "life-demo",
+    storage,
+    window: vis.win,
+    document: vis.doc,
+    saveState: () => ({ range: current }),
+  });
+  vis.emitWin("pagehide");
+  assert.deepEqual(JSON.parse(storage.getItem(key)), { range: "pagehide-state" });
+  vis.emitWin("beforeunload");
+  assert.deepEqual(JSON.parse(storage.getItem(key)), { range: "pagehide-state" });
+  fourth.dispose();
+  current = "after-dispose";
+  vis.emitWin("pagehide");
+  assert.deepEqual(
+    JSON.parse(storage.getItem(key)),
+    { range: "pagehide-state" },
+    "dispose removes pagehide/beforeunload listeners",
+  );
 });

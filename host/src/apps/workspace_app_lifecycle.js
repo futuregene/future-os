@@ -137,8 +137,15 @@ export function createLifecycle(options = {}) {
 
   const onDocumentVisibility = () => sync();
   const onHostVisibility = () => sync();
+  // A reload or navigation can happen while the app is still visible, so
+  // persist on pagehide/beforeunload as well as on hide.
+  const onPageHide = () => save();
   if (doc && doc.addEventListener) doc.addEventListener("visibilitychange", onDocumentVisibility);
-  if (win && win.addEventListener) win.addEventListener("futureapp:visibilitychange", onHostVisibility);
+  if (win && win.addEventListener) {
+    win.addEventListener("futureapp:visibilitychange", onHostVisibility);
+    win.addEventListener("pagehide", onPageHide);
+    win.addEventListener("beforeunload", onPageHide);
+  }
 
   // Restore any persisted state as soon as the app boots.
   load();
@@ -147,7 +154,11 @@ export function createLifecycle(options = {}) {
     if (disposed) return;
     disposed = true;
     if (doc && doc.removeEventListener) doc.removeEventListener("visibilitychange", onDocumentVisibility);
-    if (win && win.removeEventListener) win.removeEventListener("futureapp:visibilitychange", onHostVisibility);
+    if (win && win.removeEventListener) {
+      win.removeEventListener("futureapp:visibilitychange", onHostVisibility);
+      win.removeEventListener("pagehide", onPageHide);
+      win.removeEventListener("beforeunload", onPageHide);
+    }
   }
 
   return {

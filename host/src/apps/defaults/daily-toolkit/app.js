@@ -1,5 +1,16 @@
 // 常用小工具 app: calculator, notes and pomodoro timer. No inline script (app CSP).
 
+import { createLifecycle } from "./_shared/app-lifecycle.js";
+import { detectRenderBudget } from "./_shared/render-budget.js";
+
+const renderBudget = detectRenderBudget();
+document.documentElement.dataset.renderTier = renderBudget.coarse
+  ? "coarse"
+  : renderBudget.narrow
+    ? "narrow"
+    : "fine";
+let lifecycle = null;
+
 const pad2 = (n) => String(n).padStart(2, "0");
 const CACHE_KEY = "daily-toolkit:cache";
 
@@ -454,7 +465,7 @@ if (calcHistoryClearEl) {
 
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (window.futureApp && window.futureApp.active === false) return;
+  if (lifecycle && !lifecycle.isActive()) return;
   const target = e.target;
   if (target && typeof target.closest === "function" && target.closest("input, textarea, select, button, a, [contenteditable]")) return;
   const key = e.key;
@@ -840,7 +851,7 @@ function stopTicker() {
 
 function timerTick() {
   if (!timer.running) return;
-  if (window.futureApp && window.futureApp.active === false) {
+  if (lifecycle && !lifecycle.isActive()) {
     pauseTimer();
     return;
   }
@@ -962,17 +973,93 @@ function setActive(active) {
     stopClock();
     if (timer.running) pauseTimer();
   }
+  if (lifecycle) lifecycle.save();
 }
 
-window.addEventListener("futureapp:visibilitychange", (e) => {
-  const active = e && e.detail ? Boolean(e.detail.active) : !(window.futureApp && window.futureApp.active === false);
-  setActive(active);
-});
+function snapshotState() {
+  let remaining = timer.remaining;
+  if (timer.running && timer.deadline) {
+    remaining = Math.max(0, Math.ceil((timer.deadline - Date.now()) / 1000));
+  }
+  return {
+    calc: {
+      expr: calcState.expr,
+      lastExpr: calcState.lastExpr,
+      preview: calcState.preview,
+      evaluated: calcState.evaluated,
+      error: calcState.error,
+      history: calcState.history.slice(0, 20),
+    },
+    timer: {
+      mode: timer.mode,
+      total: timer.total,
+      remaining,
+      running: timer.running,
+      paused: timer.paused,
+      finished: timer.finished,
+    },
+  };
+}
+
+function applyState(state) {
+  if (!state || typeof state !== "object") return false;
+  let restored = false;
+  const calc = state.calc;
+  if (calc && typeof calc === "object") {
+    if (typeof calc.expr === "string") {
+      calcState.expr = calc.expr;
+      restored = true;
+    }
+    if (typeof calc.lastExpr === "string") calcState.lastExpr = calc.lastExpr;
+    if (Number.isFinite(calc.preview)) calcState.preview = calc.preview;
+    calcState.evaluated = Boolean(calc.evaluated);
+    calcState.error = typeof calc.error === "string" ? calc.error : "";
+    if (Array.isArray(calc.history)) {
+      calcState.history = calc.history
+        .filter((item) => item
+          && typeof item.expr === "string"
+          && typeof item.result === "string"
+          && Number.isFinite(item.value))
+        .slice(0, 20);
+    }
+  }
+  const saved = state.timer;
+  if (saved && typeof saved === "object" && TIMER_MODES[saved.mode]) {
+    const mode = TIMER_MODES[saved.mode];
+    timer.mode = saved.mode;
+    timer.total = Number.isFinite(saved.total) && saved.total > 0 ? saved.total : mode.minutes * 60;
+    timer.remaining = Number.isFinite(saved.remaining)
+      ? Math.max(0, Math.min(timer.total, saved.remaining))
+      : timer.total;
+    timer.finished = Boolean(saved.finished);
+    timer.paused = Boolean(saved.paused);
+    timer.running = false;
+    stopTicker();
+    if (Boolean(saved.running) && !timer.finished && !timer.paused && timer.remaining > 0) {
+      timer.running = true;
+      timer.deadline = Date.now() + timer.remaining * 1000;
+      timer.tickId = setInterval(timerTick, 250);
+    } else if (timer.remaining < timer.total && !timer.finished) {
+      timer.paused = true;
+    }
+    restored = true;
+  }
+  return restored;
+}
 
 // ── Init ─────────────────────────────────────────────────────────────────
 
 function init() {
   hydrateFromCache();
+  lifecycle = createLifecycle({
+    storageKey: "workspace",
+    saveState: snapshotState,
+    restoreState: (state) => {
+      applyState(state);
+    },
+    onSuspend: () => setActive(false),
+    onResume: () => setActive(true),
+  });
   renderCalc();
   renderCalcHistory();
   renderNotesError();
@@ -981,7 +1068,7 @@ function init() {
   renderTimer();
   startClock();
   refreshNotes();
-  if (window.futureApp && window.futureApp.active === false) {
+  if (!lifecycle.isActive()) {
     setActive(false);
   }
 }
