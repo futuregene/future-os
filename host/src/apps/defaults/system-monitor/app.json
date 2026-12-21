@@ -5,5 +5,5 @@
   "icon": "gauge",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 2
+  "version": 3
 }

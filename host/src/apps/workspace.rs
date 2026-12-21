@@ -21,6 +21,7 @@ const SHARED_README: &str = include_str!("workspace_shared_readme.md");
 const SHARED_RENDER_BUDGET_JS: &str = include_str!("workspace_render_budget.js");
 const SHARED_CHUNKED_RESPONSE_TS: &str = include_str!("workspace_chunked_response.ts");
 const SHARED_CHUNKED_FETCH_JS: &str = include_str!("workspace_chunked_fetch.js");
+const SHARED_APP_LIFECYCLE_JS: &str = include_str!("workspace_app_lifecycle.js");
 
 fn write_if_missing(path: &Path, contents: &str) -> Result<(), String> {
     if path.is_file() {
@@ -55,6 +56,10 @@ pub fn prepare_root(root: &Path) -> Result<bool, String> {
     write_if_missing(
         &root.join("shared").join("chunked-fetch.js"),
         SHARED_CHUNKED_FETCH_JS,
+    )?;
+    write_if_missing(
+        &root.join("shared").join("app-lifecycle.js"),
+        SHARED_APP_LIFECYCLE_JS,
     )?;
     git::ensure_repo(root)
 }
@@ -181,6 +186,12 @@ mod tests {
         assert!(root.join("shared").join("render-budget.js").is_file());
         assert!(root.join("shared").join("chunked-response.ts").is_file());
         assert!(root.join("shared").join("chunked-fetch.js").is_file());
+        assert!(root.join("shared").join("app-lifecycle.js").is_file());
+        let readme = std::fs::read_to_string(root.join("shared").join("README.md")).unwrap();
+        assert!(
+            readme.contains("app-lifecycle.js"),
+            "shared README lists app-lifecycle.js"
+        );
         assert!(root.join(".git").exists(), "one root Git repository");
         assert!(!root.join("first-app").join(".git").exists());
         assert!(!root.join("second-app").join(".git").exists());
@@ -195,8 +206,23 @@ mod tests {
         assert!(tracked.contains("shared/render-budget.js"), "{tracked}");
         assert!(tracked.contains("shared/chunked-response.ts"), "{tracked}");
         assert!(tracked.contains("shared/chunked-fetch.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-lifecycle.js"), "{tracked}");
         assert!(tracked.contains("first-app/app.json"), "{tracked}");
         assert!(tracked.contains("second-app/app.json"), "{tracked}");
+    }
+
+    #[test]
+    fn shared_files_do_not_overwrite_user_edits() {
+        let _home = HomeGuard::new("apps-shared-preserve");
+        crate::store::initialize_app_store().expect("init store");
+        let root = manifest::root();
+        prepare_root(&root).expect("prepare");
+        let lifecycle = root.join("shared").join("app-lifecycle.js");
+        assert!(lifecycle.is_file());
+        let customized = "// user customized lifecycle\n";
+        std::fs::write(&lifecycle, customized).expect("edit shared file");
+        prepare_root(&root).expect("prepare again");
+        assert_eq!(std::fs::read_to_string(&lifecycle).unwrap(), customized);
     }
 
     #[test]

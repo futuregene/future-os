@@ -1,6 +1,8 @@
 // System resources: poll the backend every two seconds and paint the board.
 // No framework — a app is a page, and this one only ever redraws its numbers.
 
+import { createPoller } from "./_shared/app-lifecycle.js";
+
 const POLL_MS = 2000;
 const RING_C = 326.73; // 2πr for the 120-viewBox rings (r = 52)
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -424,21 +426,7 @@ async function tick() {
   if (Date.now() - lastAt > 8000 && lastAt !== 0) setStatus("stale");
 }
 
-// The app keeps opened apps mounted while another app or the list is on
-// screen, so `document.hidden` alone is not enough: `futureApp.active` (and
-// `futureapp:visibilitychange`) says whether this page is actually visible.
-function appActive() {
-  return !document.hidden && !(window.futureApp && window.futureApp.active === false);
-}
-
-tick();
-setInterval(() => {
-  if (!appActive()) return;
-  tick();
-}, POLL_MS);
-document.addEventListener("visibilitychange", () => {
-  if (appActive()) tick();
-});
-window.addEventListener("futureapp:visibilitychange", () => {
-  if (appActive()) tick();
-});
+// Pause polling while the app is off screen and refresh once when shown again
+// (the shared helper tracks both document.hidden and futureApp.active).
+const poller = createPoller(() => tick(), { intervalMs: POLL_MS });
+poller.start();

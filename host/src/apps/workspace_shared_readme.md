@@ -67,6 +67,40 @@ Import paths:
 5. **Verify.** Run `future app check <id>`, test at ~375 px and in touch
    emulation, and confirm the committed bundle contains the latest source.
 
+## `app-lifecycle.js` — visibility, state persistence and polling
+
+Kept-alive app frames stay mounted while another app or the list is on screen,
+so `document.hidden` alone is not enough: FutureOS sets `window.futureApp.active`
+and dispatches `futureapp:visibilitychange`. This dependency-free ES module
+handles both that event and `document`'s `visibilitychange`:
+
+- `createLifecycle({ saveState, restoreState, storageKey, appId, onSuspend, onResume })`
+  restores persisted state at startup, saves `JSON.stringify(saveState())` to
+  `localStorage` under `futureapp:lifecycle:<appId>:<storageKey>` when the app
+  hides, and calls `onSuspend` / `onResume` on visibility changes. Storage and
+  serialization errors are caught. Returns `{ key, active, isActive, save, load,
+  clear, dispose }`.
+- `createPoller(fn, { intervalMs, immediate, onError })` runs `fn` on an
+  interval, pauses while hidden, refreshes once immediately on show, and never
+  runs two calls concurrently (a trigger during a call is coalesced into one
+  follow-up). Returns `{ start, stop, dispose, run, pause, resume, active,
+  isRunning }`.
+
+```js
+// app.js (loaded as an ES module)
+import { createLifecycle, createPoller } from "./_shared/app-lifecycle.js";
+
+const lifecycle = createLifecycle({
+  storageKey: "view",
+  saveState: () => ({ range, selectedDay }),
+  restoreState: (state) => { /* apply saved state */ },
+});
+const poller = createPoller(() => load(), { intervalMs: 60_000 });
+poller.start();
+```
+
+`appId` defaults to `window.futureApp.id`, so persisted keys stay scoped per app.
+
 ## `chunked-response.ts` + `chunked-fetch.js` — large responses over remote
 
 The remote bridge carries one app HTTP response in a single message and caps it

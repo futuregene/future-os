@@ -197,6 +197,19 @@ mod tests {
             assert!(manifest.backend.is_some(), "{} has a backend", app.id);
             assert!(manifest::app_dir(&root, app.id).join("data").is_dir());
         }
+        // The lifecycle-aware starter apps load the shared helper as an ES module.
+        for id in ["system-monitor", "token-usage"] {
+            let app = DEFAULT_APPS.iter().find(|app| app.id == id).unwrap();
+            let file = |name: &str| app.files.iter().find(|(file, _)| *file == name).unwrap().1;
+            assert!(
+                file("app.js").contains("./_shared/app-lifecycle.js"),
+                "{id} imports the shared lifecycle helper"
+            );
+            assert!(
+                file("index.html").contains(r#"<script type="module" src="./app.js"></script>"#),
+                "{id} loads app.js as a module"
+            );
+        }
         // A second pass writes nothing: a starter app a user altered stays theirs.
         let edited = manifest::app_dir(&root, DEFAULT_APPS[0].id).join("index.html");
         std::fs::write(&edited, "edited").unwrap();
