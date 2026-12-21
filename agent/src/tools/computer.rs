@@ -67,7 +67,7 @@ pub fn computer_schema() -> Value {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": MAX_BATCH_ACTIONS,
-                "description": "For action=batch only: ordered actions executed in one call against the same coordinate frame. Each item has the shape of a single action (action plus its fields). Only click, double_click, right_click, drag, type, key, scroll, wait, invoke and select are allowed inside; screenshot, zoom, tree and batch are not. Total wait may not exceed 15000 ms. With observe=auto (default), a batch of only AX-like items (invoke, select, type, key, wait) returns a refreshed accessibility tree with no screenshot, while any pixel batch (click/double_click/right_click/drag/scroll) returns one fresh screenshot after the whole batch. Pass app/input on items when targeting a specific app or forcing system input.",
+                "description": "For action=batch only: ordered actions executed in one call against the same coordinate frame. Each item has the shape of a single action (action plus its fields). Only click, double_click, right_click, drag, type, key, scroll, wait, invoke and select are allowed inside; screenshot, zoom, tree and batch are not. Total wait may not exceed 15000 ms. With observe=auto (default), a batch of only AX-like items (invoke, select, type, key, wait) returns a refreshed accessibility tree with no screenshot, while any pixel batch (click/double_click/right_click/drag/scroll) returns one fresh screenshot after the whole batch. Pass app/windowId/input at the top level (applied to every item that does not override it) or on items when targeting a specific app/window or forcing system input.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -85,6 +85,7 @@ pub fn computer_schema() -> Value {
                         "key": { "type": "string" },
                         "id": { "type": "string" },
                         "app": { "type": "string" },
+                        "windowId": { "type": "string" },
                         "input": { "type": "string", "enum": ["auto", "app", "system"] },
                         "dy": { "type": "integer" },
                         "dx": { "type": "integer" },
@@ -95,6 +96,7 @@ pub fn computer_schema() -> Value {
             },
             "observe": { "type": "string", "enum": ["auto", "ax", "screenshot"], "description": "For action=batch only: how to observe after the batch. auto (default) = refreshed accessibility tree when every item is AX-like (invoke, select, type, key, wait), otherwise one fresh screenshot; ax = refreshed tree and no image; screenshot = force one fresh screenshot (prefer a window screenshot via action=screenshot app=... when you need visuals)." },
             "app": { "type": "string", "description": "Optional app selector: an application name (e.g. Calculator / 计算器), bundle id (com.apple.calculator), running PID, .app path (macOS), executable/app name or Windows UWP AUMID such as Microsoft.WindowsCalculator_8wekyb3d8bbwe!App; accessible app name on Linux; package name or installed application/package name fragment (e.g. Chrome, settings) on Android. For action=tree/screenshot it selects the inspected/captured app (a stopped app matching a bundle id/.app path is launched in the background on macOS; on Android a non-active matching package is launched and polled). For click/type/key/drag/scroll it is the target app for app-directed input, so the action reaches that app even when another app is frontmost. Omit to use the frontmost app (tree) or the full screen (screenshot)." },
+            "windowId": { "type": "string", "description": "Optional exact window target, using the windowId reported by the helper's list_windows / JS getState or listWindows (for example when one app has two windows with the same or similar titles). Forwarded for screenshot, tree, click/double_click/right_click, drag, scroll, type, key, invoke/select refresh, and batch (top-level or per item); it takes precedence over app so the helper addresses that specific window instead of silently choosing another one. Omit to keep the helper's normal app/frontmost window selection." },
             "input": { "type": "string", "enum": ["auto", "app", "system"], "description": "Input delivery mode for click/double_click/right_click/drag/type/key/scroll: auto/app (default) = window-directed events when the target supports them; on Windows, WPF/UWP/WinUI pointer targets and clicks/drags with modifiers automatically fall back to real system input so the action takes effect. system = force real system-level pointer/keyboard events. The structured receipt reports route=background|system and foregroundChanged." },
             "id": { "type": "string", "description": "Element id from the latest action=tree result, for action=invoke, action=select, action=set_value, action=perform_action, action=select_text, action=list_actions, and inside a batch. Accepts the positional [id] or a unique automationId shown on a Windows element line (for example WpfButton). select sets AXSelected on a selectable row/cell/list item; invoke performs the platform's default action (AXPress, UIA Invoke/Toggle, AT-SPI action); set_value writes a control value (including RangeValue and numeric spinner commit); perform_action runs an advertised accessibility action; select_text selects or places the caret beside literal text; list_actions returns the element's advertised action names." },
             "maxElements": { "type": "integer", "description": "For action=tree: maximum accessibility elements to return (default 300, max 1000)." },
@@ -225,14 +227,49 @@ pub fn computer_run_code_tool() -> AgentTool {
     )
 }
 
-fn copy_target_options(args: &Value, request: &mut serde_json::Map<String, Value>) {
-    for key in ["app", "input"] {
-        if let Some(value) = args.get(key).and_then(Value::as_str).map(str::trim) {
-            if !value.is_empty() {
-                request.insert(key.into(), json!(value));
-            }
+fn copy_app_option(args: &Value, request: &mut serde_json::Map<String, Value>) {
+    if let Some(value) = args.get("app").and_then(Value::as_str).map(str::trim) {
+        if !value.is_empty() {
+            request.insert("app".into(), json!(value));
         }
     }
+}
+
+fn copy_window_id_option(args: &Value, request: &mut serde_json::Map<String, Value>) -> Result<()> {
+    match args.get("windowId") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(value)) => {
+            let value = value.trim();
+            if value.is_empty() {
+                return Err(anyhow!("`windowId` must not be empty"));
+            }
+            request.insert("windowId".into(), json!(value));
+            Ok(())
+        }
+        Some(Value::Number(number)) => {
+            request.insert("windowId".into(), json!(number.to_string()));
+            Ok(())
+        }
+        Some(_) => Err(anyhow!("`windowId` must be a string or integer")),
+    }
+}
+
+fn copy_app_window_options(
+    args: &Value,
+    request: &mut serde_json::Map<String, Value>,
+) -> Result<()> {
+    copy_app_option(args, request);
+    copy_window_id_option(args, request)
+}
+
+fn copy_target_options(args: &Value, request: &mut serde_json::Map<String, Value>) -> Result<()> {
+    copy_app_option(args, request);
+    if let Some(value) = args.get("input").and_then(Value::as_str).map(str::trim) {
+        if !value.is_empty() {
+            request.insert("input".into(), json!(value));
+        }
+    }
+    copy_window_id_option(args, request)
 }
 
 fn copy_relative_option(args: &Value, request: &mut serde_json::Map<String, Value>) {
@@ -262,6 +299,10 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                         request.insert("app".into(), json!(app));
                     }
                 }
+                copy_window_id_option(args, &mut request)?;
+            }
+            if let Some(persist) = args.get("persist").and_then(Value::as_bool) {
+                request.insert("persist".into(), json!(persist));
             }
             if action == "zoom" {
                 for key in ["x", "y", "w", "h"] {
@@ -278,6 +319,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                     request.insert(key.into(), v.clone());
                 }
             }
+            copy_window_id_option(args, &mut request)?;
             if let Some(include) = args.get("includeScreenshot").and_then(Value::as_bool) {
                 request.insert("includeScreenshot".into(), json!(include));
             }
@@ -294,6 +336,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow!("`id` is required for action=invoke"))?;
             request.insert("id".into(), json!(id));
+            copy_app_window_options(args, &mut request)?;
         }
         "select" => {
             request.insert("command".into(), json!("select"));
@@ -304,6 +347,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow!("`id` is required for action=select"))?;
             request.insert("id".into(), json!(id));
+            copy_app_window_options(args, &mut request)?;
         }
         "set_value" => {
             request.insert("command".into(), json!("set_value"));
@@ -394,7 +438,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                     .ok_or_else(|| anyhow!("`{key}` is required for action={action}"))?;
                 request.insert(key.into(), value.clone());
             }
-            copy_target_options(args, &mut request);
+            copy_target_options(args, &mut request)?;
             copy_relative_option(args, &mut request);
         }
         "drag" => {
@@ -405,7 +449,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                     .ok_or_else(|| anyhow!("`{key}` is required for action=drag"))?;
                 request.insert(key.into(), value.clone());
             }
-            copy_target_options(args, &mut request);
+            copy_target_options(args, &mut request)?;
             copy_relative_option(args, &mut request);
         }
         "type" => {
@@ -417,7 +461,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
             request.insert("text".into(), json!(text));
             // Typing is verified from the AX value text, not an image.
             request.insert("refreshTree".into(), json!(true));
-            copy_target_options(args, &mut request);
+            copy_target_options(args, &mut request)?;
         }
         "key" => {
             request.insert("command".into(), json!("key"));
@@ -427,7 +471,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                 .ok_or_else(|| anyhow!("`key` is required for action=key"))?;
             request.insert("key".into(), json!(key));
             request.insert("refreshTree".into(), json!(true));
-            copy_target_options(args, &mut request);
+            copy_target_options(args, &mut request)?;
         }
         "scroll" => {
             request.insert("command".into(), json!("scroll"));
@@ -436,7 +480,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                     request.insert(key.into(), v.clone());
                 }
             }
-            copy_target_options(args, &mut request);
+            copy_target_options(args, &mut request)?;
             copy_relative_option(args, &mut request);
             if args.get("dy").is_none() && args.get("dx").is_none() {
                 return Err(anyhow!("`dy` or `dx` is required for action=scroll"));
@@ -519,6 +563,9 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
             request.insert("actions".into(), Value::Array(requests));
             request.insert("observe".into(), json!(observe));
             request.insert("refreshTree".into(), json!(refresh_tree));
+            // Top-level app/windowId/input apply to every item that does not
+            // carry its own target (the helper inherits request-level target).
+            copy_target_options(args, &mut request)?;
         }
         other => return Err(anyhow!("unknown computer action: {other}")),
     }
@@ -535,13 +582,16 @@ const POST_ACTION_NEW_FRAME_WAIT_MS: u64 = 50;
 const MAX_BATCH_ACTIONS: usize = 32;
 
 fn post_action_screenshot_request(action: &str) -> Value {
+    // Internal post-action refresh: the observation is ephemeral, so skip
+    // writing the JPEG file (explicit screenshot/zoom calls still persist).
     if action == "wait" {
-        json!({"command": "screenshot", "followApp": true})
+        json!({"command": "screenshot", "followApp": true, "persist": false})
     } else {
         json!({
             "command": "screenshot",
             "waitForNewFrameMs": POST_ACTION_NEW_FRAME_WAIT_MS,
-            "followApp": true
+            "followApp": true,
+            "persist": false
         })
     }
 }
@@ -643,9 +693,13 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
                 // 50ms. Explicit wait already slept for its requested time
                 // and refreshes immediately.
                 let shot_request = post_action_screenshot_request(&action);
-                if let Ok(shot) = computer_use::call(&shot_request) {
-                    response = shot;
-                }
+                response = match computer_use::call(&shot_request) {
+                    Ok(shot) => computer_use::merge_action_observation(&response, &shot),
+                    Err(error) => computer_use::action_receipt_with_observation_error(
+                        &response,
+                        &error.to_string(),
+                    ),
+                };
             }
             Ok((action, response))
         })
@@ -885,6 +939,213 @@ mod tests {
         assert!(waited.get("waitForNewFrameMs").is_none());
         assert_eq!(click["followApp"], true);
         assert_eq!(waited["followApp"], true);
+        assert_eq!(click["persist"], false);
+        assert_eq!(waited["persist"], false);
+    }
+
+    #[test]
+    fn explicit_screenshot_persists_by_default_and_honors_explicit_true() {
+        let (_, explicit) = parse_action(&json!({"action": "screenshot"})).unwrap();
+        assert_eq!(explicit["command"], "screenshot");
+        // No persist:false on explicit user screenshots; helper default persists.
+        assert!(explicit.get("persist").is_none(), "{explicit}");
+        let (_, zoom) = parse_action(&json!({
+            "action": "zoom", "x": 0, "y": 0, "w": 10, "h": 10
+        }))
+        .unwrap();
+        assert!(zoom.get("persist").is_none(), "{zoom}");
+        let (_, forced) = parse_action(&json!({
+            "action": "screenshot", "persist": true
+        }))
+        .unwrap();
+        assert_eq!(forced["persist"], true);
+        let (_, opted_out) = parse_action(&json!({
+            "action": "screenshot", "persist": false
+        }))
+        .unwrap();
+        assert_eq!(opted_out["persist"], false);
+    }
+
+    #[test]
+    fn window_id_target_passes_through_for_actions_and_batch() {
+        let schema = computer_schema();
+        assert!(schema["properties"].get("windowId").is_some());
+        let batch_props = schema["properties"]["actions"]["items"]["properties"]
+            .as_object()
+            .unwrap();
+        assert!(batch_props.contains_key("windowId"));
+
+        for (action, args) in [
+            (
+                "screenshot",
+                json!({"action": "screenshot", "app": "Notes", "windowId": "42"}),
+            ),
+            (
+                "tree",
+                json!({"action": "tree", "app": "Notes", "windowId": "42"}),
+            ),
+            (
+                "click",
+                json!({"action": "click", "x": 1, "y": 2, "app": "Notes", "windowId": "42"}),
+            ),
+            (
+                "drag",
+                json!({"action": "drag", "x1": 1, "y1": 2, "x2": 3, "y2": 4, "windowId": "42"}),
+            ),
+            (
+                "scroll",
+                json!({"action": "scroll", "dy": -1, "x": 5, "y": 6, "windowId": "42"}),
+            ),
+            (
+                "type",
+                json!({"action": "type", "text": "hi", "app": "Notes", "windowId": "42"}),
+            ),
+            (
+                "key",
+                json!({"action": "key", "key": "return", "windowId": "42"}),
+            ),
+            (
+                "invoke",
+                json!({"action": "invoke", "id": "4", "app": "Notes", "windowId": "42"}),
+            ),
+            (
+                "select",
+                json!({"action": "select", "id": "5", "windowId": "42"}),
+            ),
+        ] {
+            let (parsed, request) = parse_action(&args).unwrap();
+            assert_eq!(parsed, action);
+            assert_eq!(request["windowId"], "42", "{action}: {request}");
+            if args.get("app").is_some() {
+                assert_eq!(request["app"], "Notes", "{action}: {request}");
+            }
+        }
+
+        // Numeric window ids are normalized to the helper's string form.
+        let (_, numeric) = parse_action(&json!({
+            "action": "screenshot", "windowId": 15604
+        }))
+        .unwrap();
+        assert_eq!(numeric["windowId"], "15604");
+
+        // Batch top-level target and per-item target both survive parsing.
+        let (action, batch) = parse_action(&json!({
+            "action": "batch",
+            "app": "Notes",
+            "windowId": "42",
+            "input": "auto",
+            "actions": [
+                {"action": "click", "x": 1, "y": 2},
+                {"action": "type", "text": "hi", "windowId": "43", "app": "Calc"},
+                {"action": "invoke", "id": "4", "windowId": "44"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(action, "batch");
+        assert_eq!(batch["app"], "Notes");
+        assert_eq!(batch["windowId"], "42");
+        assert_eq!(batch["input"], "auto");
+        assert_eq!(batch["actions"][0]["command"], "click");
+        assert!(batch["actions"][0].get("windowId").is_none());
+        assert_eq!(batch["actions"][1]["windowId"], "43");
+        assert_eq!(batch["actions"][1]["app"], "Calc");
+        assert_eq!(batch["actions"][2]["windowId"], "44");
+
+        // Malformed explicit window ids are rejected instead of silently
+        // falling back to another window.
+        assert!(parse_action(&json!({"action": "screenshot", "windowId": ""})).is_err());
+        assert!(parse_action(&json!({"action": "tree", "windowId": true})).is_err());
+        assert!(parse_action(&json!({
+            "action": "batch",
+            "actions": [{"action": "click", "x": 1, "y": 2, "windowId": []}]
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn action_receipts_survive_screenshot_merge_and_failure() {
+        let action = json!({
+            "ok": true,
+            "text": "Clicked at (10, 20).",
+            "dispatched": true,
+            "route": "background",
+            "foregroundChanged": false,
+            "heldInput": {"mouse": ["left"], "keys": []}
+        });
+        let shot = json!({
+            "ok": true,
+            "text": "Screenshot attached: 200x100 pixels.",
+            "image": "aGVsbG8=",
+            "imageWidth": 200,
+            "imageHeight": 100,
+            "windowId": "42",
+            "path": "/tmp/shot.jpg",
+            "frontmost": {"app": "Fake"}
+        });
+        let merged = computer_use::merge_action_observation(&action, &shot);
+        assert_eq!(merged["ok"], true);
+        assert_eq!(merged["dispatched"], true);
+        assert_eq!(merged["route"], "background");
+        assert_eq!(merged["foregroundChanged"], false);
+        assert_eq!(merged["heldInput"]["mouse"][0], "left");
+        assert_eq!(merged["image"], "aGVsbG8=");
+        assert_eq!(merged["imageWidth"], 200);
+        assert_eq!(merged["windowId"], "42");
+        let text = merged["text"].as_str().unwrap();
+        assert!(text.contains("Clicked at (10, 20)."), "{text}");
+        assert!(
+            text.contains("Screenshot attached: 200x100 pixels."),
+            "{text}"
+        );
+        assert_eq!(
+            computer_use::observation_from_response(0, &merged)
+                .unwrap()
+                .image_data_urls
+                .len(),
+            1
+        );
+
+        let batch = json!({
+            "ok": true,
+            "text": "ok",
+            "actionsRun": 3,
+            "heldInput": {"mouse": [], "keys": ["shift"]}
+        });
+        let merged_batch = computer_use::merge_action_observation(&batch, &shot);
+        assert_eq!(merged_batch["actionsRun"], 3);
+        assert_eq!(merged_batch["heldInput"]["keys"][0], "shift");
+        assert!(merged_batch["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("ok\nScreenshot attached"));
+
+        let failed = computer_use::action_receipt_with_observation_error(
+            &action,
+            "[capture_failed] display lost",
+        );
+        assert_eq!(failed["ok"], true);
+        assert_eq!(failed["dispatched"], true);
+        assert_eq!(failed["route"], "background");
+        assert_eq!(failed["observationFailed"], true);
+        assert_eq!(failed["observationError"], "[capture_failed] display lost");
+        assert!(failed.get("image").is_none());
+        let failed_text = failed["text"].as_str().unwrap();
+        assert!(
+            failed_text.contains("Clicked at (10, 20)."),
+            "{failed_text}"
+        );
+        assert!(
+            failed_text.contains("follow-up screenshot failed"),
+            "{failed_text}"
+        );
+        assert!(
+            failed_text.contains("[capture_failed] display lost"),
+            "{failed_text}"
+        );
+        assert!(
+            computer_use::observation_from_response(0, &failed).is_none(),
+            "failed observation must not attach an image"
+        );
     }
 
     #[test]
