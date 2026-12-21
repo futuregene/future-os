@@ -1171,6 +1171,29 @@ mod tests {
     }
 
     #[test]
+    fn remote_bundle_cache_contract() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let script = manifest_dir.join("src/apps/runtime/remote_bundle_cache.test.mjs");
+        let main = manifest_dir.join("src/apps/runtime/main.ts");
+        let interpreter = discover().expect("app runtime interpreter");
+        let args = serde_json::to_string(&interpreter.extra_args).expect("runtime args serialize");
+        let output = std::process::Command::new(&interpreter.program)
+            .args(&interpreter.extra_args)
+            .arg(&script)
+            .arg(&main)
+            .env("FUTURE_REMOTE_TEST_RUNTIME_ARGS", args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run remote bundle cache test");
+        assert!(
+            output.status.success(),
+            "remote bundle cache test failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn versions_compare_like_versions() {
         assert_eq!(parse_version("v26.3.0"), Some((26, 3, 0)));
         assert_eq!(parse_version("22.6.0"), Some((22, 6, 0)));
