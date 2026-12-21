@@ -142,7 +142,15 @@ JavaScript). The field is optional, so ordinary HTML/JS apps are unchanged:
 - The desktop renders lite apps in `LiteAppFrame`: semantic light/dark theme
   tokens, a responsive 1/2/3-column grid, loading/empty/error states, a refresh
   button and optional active-only auto-refresh. Lite apps never use the iframe
-  path or a kept-alive slot.
+  path or a kept-alive slot. Its toolbar also carries Modify and the history /
+  undo controls when the frame is given `onSendModify` and a history adapter
+  (local apps use the shared apps repository by default): Modify opens a
+  plain-text composer with optional pasted-image attachments, sends the same
+  `Modify the app …` message through `onSendModify`, and closes; History reuses
+  `AppHistoryButton`/`AppHistoryDialog`/`AppUndoButton` with the same dry-run
+  preview, forward-commit rollback and undo-last-change flow, then refreshes the
+  lite data and list snapshot. Both entries are hidden while the app is still
+  building/draft, and lite cards in the list carry a `Lite` badge.
 - On the **mobile**, a paired desktop's lite app is rendered natively by
   `LiteAppView` with React Native views (no WebView): inline components paint
   immediately, while sourced components mint an app session through
@@ -621,12 +629,19 @@ backend session, extracts only the listed fields, and caches the result:
   semantic theme tokens and a mobile-first grid (1 column, 2 from `sm`, 3 from
   `lg`), show loading, empty, invalid-data and per-source error states, refresh
   on demand and auto-refresh only while the frame is active, and support back
-  and fullscreen. A lite app is not put in the kept-alive iframe pool, so it
-  neither occupies nor evicts one of the three iframe slots, and opening it in
-  the list or from the shell palette never mints an `apps_open` session unless
-  it has a backend `source` to read. A draft lite app shows the same Building
-  state as any draft. Lite apps on a paired desktop open the same way in the
-  remote view (see Remote access).
+  and fullscreen. With `onSendModify` the toolbar shows Modify, which opens a
+  plain-text change composer (optional pasted screenshot attachments) and sends
+  the normal app-modify message; with a history adapter (this computer's
+  repository by default) it also shows version history and undo-last-change,
+  probing a dry-run preview before a rollback and refreshing the lite data and
+  list snapshot afterwards. Both controls are hidden while building, and lite
+  cards show a `Lite` badge. A lite app is not put in the kept-alive iframe
+  pool, so it neither occupies nor evicts one of the three iframe slots, and
+  opening it in the list or from the shell palette never mints an `apps_open`
+  session unless it has a backend `source` to read. A draft lite app shows the
+  same Building state as any draft. Lite apps on a paired desktop open the same
+  way in the remote view (see Remote access), with Modify/history hidden unless
+  the host supplies them.
 - Opening fills the main column with the app and a thin toolbar (Modify,
   close, title, reload, fullscreen, open in browser). The app page fills that
   column edge to edge. The list keeps its query and scroll position behind it.
@@ -801,7 +816,8 @@ host open/token command at all (the host runtime is not started), while a lite
 app with `source` routes mints an app session through `renew_app_token`
 (falling back to `open_app` on older hosts) and reads each distinct route
 through `app_http`, with loading, empty, invalid-data and per-source error
-states. Remote cards whose app declares `hasWidget` also show the widget
+states. Remote lite frames hide Modify and history unless the host supplies an
+adapter (no remote modify/history lane yet). Remote cards whose app declares `hasWidget` also show the widget
 summary block, fetched from that host with `app_widget_summaries` without
 opening its bundle or starting a page session.
 
@@ -907,9 +923,12 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   frame's sandbox attributes. Lite apps add `liteData.test.ts`
   (source collection, session/path resolution, fetch/error isolation),
   `LiteAppFrame.test.tsx` (all component types, theme tokens, grid, loading,
-  empty/invalid/error, refresh, auto-refresh, draft), and AppsView coverage
-  that lite apps open natively without `apps_open`/iframe and never take a
-  kept-alive slot. Remote lite coverage adds `remotePeerClient.test.ts` for
+  empty/invalid/error, refresh, auto-refresh, draft, Modify composer text and
+  pasted-image send, history open/rollback and undo-last-change with data
+  refresh, controls hidden when the host supplies no adapter/`onSendModify`),
+  and AppsView coverage that lite apps open natively without `apps_open`/iframe,
+  never take a kept-alive slot, carry the `Lite` badge, send a lite Modify
+  request, and roll back/undo a lite app through the shared apps repository. Remote lite coverage adds `remotePeerClient.test.ts` for
   keeping `lite` in `listRemoteApps`, `remoteLiteData.test.ts` (session mint,
   `app_http` decoding, token fallback, per-route errors), and remote lite cases
   in `RemoteAppFrame.test.tsx` and `AppsView.test.tsx` (static and sourced

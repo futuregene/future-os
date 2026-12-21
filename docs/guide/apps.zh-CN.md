@@ -112,7 +112,12 @@ http://127.0.0.1:<临时端口>/__apps/*         应用监督器控制面
   端声明的 `GET` 路由，并逐个请求，必须是 2xx 且返回 JSON。
 - 桌面用 `LiteAppFrame` 原生渲染：跟随浅/深色语义主题 token、移动端优先的 1/2/3 列
   响应式网格、加载/空/错误状态、手动刷新和仅在应用激活时运行的自动刷新。lite 应用
-  不走 iframe，也不占用 kept-alive 槽位。
+  不走 iframe，也不占用 kept-alive 槽位。传入 `onSendModify` 与历史适配器（本机默认
+  用共享应用仓库）时，顶栏还提供「修改」以及历史/撤销按钮：「修改」打开纯文本修改框，
+  可粘贴图片附件，发送同样的 `Modify the app …` 消息后关闭；历史按钮复用
+  `AppHistoryButton`/`AppHistoryDialog`/`AppUndoButton` 的 dry-run 预览、前向提交
+  回滚与撤销上次修改，完成后刷新 lite 数据和列表快照。制作中/草稿状态会隐藏这些入口；
+  列表中的 lite 应用卡片带「轻量」标签。
 - **手机端**用 `LiteAppView` 以 React Native 原生组件渲染配对桌面上的 lite 应用
   （不用 WebView）：内联组件立即绘制；带 `source` 的组件通过 `renew_app_token` 签发
   应用会话，再经 `app_http` 读取每个 `source.api`，并显示加载/空/数据格式非法/单源
@@ -458,10 +463,15 @@ iframe、不开页面会话、也不进入常驻帧。宿主用应用正常的�
 - **Lite 应用原生渲染。** `app.json` 里有 `lite` 块时，桌面打开 `LiteAppFrame` 而不是
   iframe：组件使用当前语义主题 token 和移动端优先网格（窄屏 1 列、`sm` 起 2 列、
   `lg` 起 3 列），显示加载、空数据、数据形状不对和单个数据源错误等状态，支持手动
-  刷新、仅在激活时自动刷新、返回和全屏。lite 应用不进入 kept-alive iframe 池，既不
+  刷新、仅在激活时自动刷新、返回和全屏。传入 `onSendModify` 时顶栏显示「修改」，
+  打开纯文本修改框（可粘贴截图附件），发送与普通应用相同的修改消息；传入历史适配器
+  （本机默认用共享应用仓库）时还显示版本历史和「撤销上次修改」，回滚前先做 dry-run
+  预览，回滚后刷新 lite 数据和列表快照。制作中/草稿状态隐藏这些入口，列表中 lite
+  卡片带「轻量」标签。lite 应用不进入 kept-alive iframe 池，既不
   占用也不淘汰三个 iframe 槽位；从列表或命令面板打开时，没有后端 `source` 就不签发
   `apps_open` 会话。草稿状态的 lite 应用同样显示「制作中」。配对桌面上的 lite 应用在
-  远程视图里也以相同方式原生渲染（见「远程使用」）。
+  远程视图里也以相同方式原生渲染（见「远程使用」）；远程 lite 默认隐藏修改和历史，
+  除非宿主提供相应适配器。
 - 打开后主区域整块换成应用，顶部一条细工具栏（修改、关闭、标题、重载、全屏、在
   浏览器中打开）。应用页面铺满这一整列。列表在背后保留查询与滚动位置。
 - **状态保留。** 打开过的应用页面不会被卸载：返回列表、切到别的应用、或暂时切到别的
@@ -663,7 +673,10 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
   （跟随设置开关）、置顶、以及 frame 的 sandbox 属性。Lite 应用新增
   `liteData.test.ts`（source 收集、会话/路径解析、请求与错误隔离）、
   `LiteAppFrame.test.tsx`（全部组件、主题 token、网格、加载/空/非法/错误、刷新、
-  自动刷新、草稿）和 AppsView 覆盖（lite 不走 `apps_open`/iframe，也不占 kept-alive 槽位）。
+  自动刷新、草稿、修改框文本与粘贴图片发送、历史打开/回滚/撤销与数据刷新、宿主未
+  提供适配器/`onSendModify` 时隐藏入口）和 AppsView 覆盖（lite 不走
+  `apps_open`/iframe，也不占 kept-alive 槽位，带「轻量」标签，能发送 lite 修改请求，
+  并通过共享应用仓库回滚/撤销 lite 应用）。
   远程 lite 覆盖新增 `remotePeerClient.test.ts` 的 `listRemoteApps` 保留 `lite` 映射、
   `remoteLiteData.test.ts`（会话签发、`app_http` 解码、token 回退、逐路由错误），以及
   `RemoteAppFrame.test.tsx` / `AppsView.test.tsx` 的远程 lite 用例（静态与 source 远程 lite

@@ -104,6 +104,9 @@
   "exitFullscreen": "退出全屏",
   "modifyFailed": "无法开始修改：{{error}}",
   "lite": {
+    "badge": "轻量",
+    "modifyHint": "写下你想怎么改，Agent 会更新这个 lite 应用；也可以直接粘贴图片。",
+    "modifyPlaceholder": "描述对这个 lite 应用的修改，或直接粘贴图片…",
     "loading": "正在加载应用数据…",
     "loadingShort": "加载中…",
     "empty": "暂无数据",

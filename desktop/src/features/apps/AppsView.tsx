@@ -1259,6 +1259,7 @@ function AppsViewInner({
               active={active}
               app={open}
               fullscreen={fullscreen}
+              onAfterRollback={onReload}
               onBack={() => {
                 setOpenId(null);
                 writeStoredOpenId(null);
@@ -1266,6 +1267,7 @@ function AppsViewInner({
                 onReload();
               }}
               onFullscreenChange={changeFullscreen}
+              onSendModify={onSendModify}
             />
           )
         : null}
@@ -1634,6 +1636,16 @@ function AppSection({
                               : null}
                             {draft
                               ? <span className="shrink-0 rounded border border-accent/40 bg-accent-soft px-1 py-px text-[10px] font-medium text-accent">{t("building.badge")}</span>
+                              : null}
+                            {app.lite
+                              ? (
+                                  <span
+                                    className="shrink-0 rounded border border-line-soft bg-surface-subtle px-1 py-px text-[10px] font-medium text-ink-muted"
+                                    data-testid="lite-badge"
+                                  >
+                                    {t("lite.badge")}
+                                  </span>
+                                )
                               : null}
                           </span>
                           <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">

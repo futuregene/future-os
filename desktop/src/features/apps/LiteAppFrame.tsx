@@ -1,14 +1,20 @@
+import type { MessageAttachment } from "@future-os/thread-projection";
 import type { TFunction } from "i18next";
-import type { ReactNode } from "react";
+import type { ClipboardEvent, ReactNode } from "react";
+import type { AppHistoryAdapter } from "./AppHistoryDialog";
 import type { AppSummary, LiteComponent } from "./appsClient";
 import type { LiteSourceResults, LiteSourceState } from "./liteData";
-import { Loader2, Maximize2, RefreshCw, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
+import { deleteTempAttachment, readNativeClipboardImage, savePastedImage } from "../../integrations/storage/files";
 import { cn } from "../../lib/cn";
 import { useResolvedTheme } from "../../lib/theme";
+import { imageExtensionFromMime, MAX_IMAGES_PER_TURN, READ_SOURCE_MAX_BYTES } from "../agent/attachments";
 import { useCommand } from "../keyboard/commands";
+import { AppHistoryButton, AppHistoryDialog, AppUndoButton } from "./AppHistoryDialog";
 import { componentSource, fetchLiteSources, liteSources, resolveLitePath } from "./liteData";
 
 /**
@@ -34,6 +40,16 @@ interface LiteAppFrameProps {
    * session; a remote frame supplies the paired host's token/http lane.
    */
   fetchSources?: (app: AppSummary, theme: "dark" | "light") => Promise<LiteSourceResults>;
+  /** Send a modification request to the agent as one message. */
+  onSendModify?: (appId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
+  /**
+   * Where history/rollback comes from. Omitted means this computer's apps
+   * repository; `null` hides the history controls (a paired host without the
+   * operations).
+   */
+  historyAdapter?: AppHistoryAdapter | null;
+  /** Ask the host to refresh the list snapshot after a rollback changed the manifest. */
+  onAfterRollback?: () => void;
 }
 
 type ComponentInput
@@ -395,7 +411,17 @@ function LiteComponentCard({ component, input }: { component: LiteComponent; inp
   );
 }
 
-export function LiteAppFrame({ app, active, fullscreen, onFullscreenChange, onBack, fetchSources }: LiteAppFrameProps) {
+export function LiteAppFrame({
+  app,
+  active,
+  fullscreen,
+  onFullscreenChange,
+  onBack,
+  fetchSources,
+  onSendModify,
+  historyAdapter,
+  onAfterRollback,
+}: LiteAppFrameProps) {
   const { t } = useTranslation("apps");
   const theme = useResolvedTheme();
   const themeRef = useRef(theme);
@@ -414,6 +440,17 @@ export function LiteAppFrame({ app, active, fullscreen, onFullscreenChange, onBa
   const [loading, setLoading] = useState(hasSources && !building);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
+  const [modifyOpen, setModifyOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyUndo, setHistoryUndo] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const attachmentsRef = useRef<MessageAttachment[]>([]);
+  attachmentsRef.current = attachments;
+  const history = historyAdapter === null ? null : historyAdapter;
+  const canModify = onSendModify !== undefined;
   const refreshSeconds = typeof lite?.refreshSeconds === "number" && lite.refreshSeconds >= 5
     ? lite.refreshSeconds
     : null;
@@ -455,6 +492,39 @@ export function LiteAppFrame({ app, active, fullscreen, onFullscreenChange, onBa
     return () => window.clearInterval(timer);
   }, [active, building, refreshSeconds]);
 
+  function removeTempAttachments(list: MessageAttachment[]) {
+    for (const attachment of list) {
+      if (attachment.temporary)
+        void deleteTempAttachment(attachment.path).catch(() => {});
+    }
+  }
+
+  const closeModify = useCallback(() => {
+    setModifyOpen(false);
+    setDraft("");
+    setAttachError(null);
+    setAttachments((current) => {
+      removeTempAttachments(current);
+      return [];
+    });
+  }, []);
+
+  // Switching apps or leaving the frame closes the modify composer and clears
+  // the history dialog, just like the iframe frame.
+  useEffect(() => {
+    closeModify();
+    setHistoryOpen(false);
+    setHistoryUndo(false);
+  }, [app.id, closeModify]);
+
+  useEffect(() => {
+    if (!active) {
+      closeModify();
+      setHistoryOpen(false);
+      setHistoryUndo(false);
+    }
+  }, [active, closeModify]);
+
   const leaveFullscreen = () => onFullscreenChange(false);
   const toggleFullscreen = () => onFullscreenChange(!fullscreen);
   useCommand("apps.fullscreen", toggleFullscreen, active);
@@ -463,8 +533,120 @@ export function LiteAppFrame({ app, active, fullscreen, onFullscreenChange, onBa
       leaveFullscreen();
       return;
     }
+    if (modifyOpen) {
+      closeModify();
+      return;
+    }
     onBack();
   }, active);
+
+  function openModify() {
+    setModifyOpen(true);
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
+  async function addSavedImages(saved: Array<{ name: string; path: string }>) {
+    const accepted: Array<{ name: string; path: string }> = [];
+    let limitError: string | null = null;
+    let imageCount = attachmentsRef.current.filter(item => item.kind === "image").length;
+    for (const item of saved) {
+      if (imageCount >= MAX_IMAGES_PER_TURN) {
+        limitError = t("annotateAttachLimit", { max: MAX_IMAGES_PER_TURN });
+        await deleteTempAttachment(item.path).catch(() => {});
+        continue;
+      }
+      imageCount += 1;
+      accepted.push(item);
+    }
+    if (accepted.length > 0) {
+      const next: MessageAttachment[] = accepted.map(item => ({
+        kind: "image",
+        name: item.name,
+        path: item.path,
+        temporary: true,
+      }));
+      attachmentsRef.current = [...attachmentsRef.current, ...next];
+      setAttachments(attachmentsRef.current);
+    }
+    setAttachError(limitError);
+  }
+
+  async function addImageFiles(files: File[]) {
+    const saved: Array<{ name: string; path: string }> = [];
+    let failure: string | null = null;
+    for (const file of files) {
+      if (file.size > READ_SOURCE_MAX_BYTES) {
+        failure = t("annotateAttachTooLarge");
+        continue;
+      }
+      try {
+        const buffer = await file.arrayBuffer();
+        const result = await savePastedImage({
+          bytes: Array.from(new Uint8Array(buffer)),
+          extension: imageExtensionFromMime(file.type) ?? "png",
+        });
+        saved.push(result);
+      }
+      catch {
+        failure = t("annotateAttachFailed");
+      }
+    }
+    if (saved.length > 0)
+      await addSavedImages(saved);
+    if (failure)
+      setAttachError(failure);
+  }
+
+  async function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    const images = Array.from(event.clipboardData?.items ?? [])
+      .filter(item => item.kind === "file")
+      .map(item => item.getAsFile())
+      .filter((file): file is File => file !== null && file.type.startsWith("image/"));
+    if (text.length === 0 && images.length > 0) {
+      event.preventDefault();
+      await addImageFiles(images);
+      return;
+    }
+    if (text.length === 0) {
+      const saved = await readNativeClipboardImage().catch(() => null);
+      if (saved) {
+        event.preventDefault();
+        await addSavedImages([saved]);
+      }
+    }
+  }
+
+  function removeAttachment(path: string) {
+    const removed = attachmentsRef.current.find(item => item.path === path);
+    const next = attachmentsRef.current.filter(item => item.path !== path);
+    attachmentsRef.current = next;
+    setAttachments(next);
+    if (removed?.temporary)
+      void deleteTempAttachment(path).catch(() => {});
+  }
+
+  function sendModify() {
+    if (!onSendModify)
+      return;
+    const comment = draft.trim();
+    const files = attachmentsRef.current;
+    if (!comment && files.length === 0)
+      return;
+    const lines = [t("modifyPromptTitle", { title: app.title, id: app.id })];
+    if (comment) {
+      lines.push("", `1. ${t("modifyGeneralLine")}`, comment);
+    }
+    else {
+      lines.push("", t("modifyImageOnly"));
+    }
+    setModifyOpen(false);
+    setDraft("");
+    setAttachError(null);
+    attachmentsRef.current = [];
+    setAttachments([]);
+    void onSendModify(app.id, lines.join("\n"), files.length > 0 ? files : undefined);
+  }
 
   const back = () => {
     leaveFullscreen();
@@ -500,6 +682,44 @@ export function LiteAppFrame({ app, active, fullscreen, onFullscreenChange, onBa
                 ? null
                 : (
                     <>
+                      {canModify
+                        ? (
+                            <Button
+                              aria-label={t("modify")}
+                              data-testid="lite-modify-button"
+                              leftIcon={<Pencil className="size-3.5" />}
+                              size="xs"
+                              title={t("modifyNamed", { title: app.title })}
+                              variant={modifyOpen ? "primary" : "ghost"}
+                              onClick={() => {
+                                if (modifyOpen)
+                                  closeModify();
+                                else
+                                  openModify();
+                              }}
+                            >
+                              {t("modify")}
+                            </Button>
+                          )
+                        : null}
+                      {history !== null
+                        ? (
+                            <>
+                              <AppHistoryButton
+                                onClick={() => {
+                                  setHistoryUndo(false);
+                                  setHistoryOpen(true);
+                                }}
+                              />
+                              <AppUndoButton
+                                onClick={() => {
+                                  setHistoryUndo(true);
+                                  setHistoryOpen(true);
+                                }}
+                              />
+                            </>
+                          )
+                        : null}
                       <Button
                         aria-label={t("reload")}
                         data-testid="lite-refresh"
@@ -524,70 +744,158 @@ export function LiteAppFrame({ app, active, fullscreen, onFullscreenChange, onBa
                   )}
             </header>
           )}
-      <div className="relative min-h-0 flex-1 overflow-y-auto" data-testid="lite-app-body">
-        {building
-          ? (
-              <div
-                className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center"
-                data-testid="lite-building"
-              >
-                <span className="inline-flex size-12 items-center justify-center rounded-full border border-line-soft bg-surface-subtle text-accent">
-                  <Loader2 className="size-5 animate-spin" />
-                </span>
-                <p className="text-sm font-medium text-ink">{t("building.title")}</p>
-                <p className="max-w-sm text-xs leading-5 text-ink-muted">{t("building.body")}</p>
-              </div>
-            )
-          : null}
-        {!building && error
-          ? (
-              <div className="flex h-full items-center justify-center p-8" data-testid="lite-error">
-                <div className="max-w-md space-y-2 text-center">
-                  <p className="text-sm font-medium text-ink">{t("frameError")}</p>
-                  <p className="text-xs text-ink-muted">{error}</p>
-                  <Button size="sm" variant="secondary" onClick={() => setNonce(value => value + 1)}>
-                    {t("retry")}
-                  </Button>
+      <div className="relative min-h-0 flex-1" data-testid="lite-app-body">
+        <div className="h-full overflow-y-auto">
+          {building
+            ? (
+                <div
+                  className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center"
+                  data-testid="lite-building"
+                >
+                  <span className="inline-flex size-12 items-center justify-center rounded-full border border-line-soft bg-surface-subtle text-accent">
+                    <Loader2 className="size-5 animate-spin" />
+                  </span>
+                  <p className="text-sm font-medium text-ink">{t("building.title")}</p>
+                  <p className="max-w-sm text-xs leading-5 text-ink-muted">{t("building.body")}</p>
                 </div>
-              </div>
-            )
-          : null}
-        {!building && !error && initialLoading
-          ? (
-              <div className="absolute inset-0 flex items-center justify-center" data-testid="lite-loading">
-                <div className="flex items-center gap-2 text-xs text-ink-muted">
-                  <Loader2 className="size-4 animate-spin" />
-                  <span>{t("lite.loading")}</span>
+              )
+            : null}
+          {!building && error
+            ? (
+                <div className="flex h-full items-center justify-center p-8" data-testid="lite-error">
+                  <div className="max-w-md space-y-2 text-center">
+                    <p className="text-sm font-medium text-ink">{t("frameError")}</p>
+                    <p className="text-xs text-ink-muted">{error}</p>
+                    <Button size="sm" variant="secondary" onClick={() => setNonce(value => value + 1)}>
+                      {t("retry")}
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            )
-          : null}
-        {!building && !error && !initialLoading
+              )
+            : null}
+          {!building && !error && initialLoading
+            ? (
+                <div className="absolute inset-0 flex items-center justify-center" data-testid="lite-loading">
+                  <div className="flex items-center gap-2 text-xs text-ink-muted">
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>{t("lite.loading")}</span>
+                  </div>
+                </div>
+              )
+            : null}
+          {!building && !error && !initialLoading
+            ? (
+                <div className="px-4 py-4 sm:px-6 sm:py-5">
+                  {lite?.title
+                    ? <h2 className="mb-4 text-base font-semibold text-ink">{lite.title}</h2>
+                    : null}
+                  {components.length === 0
+                    ? <EmptyData t={t} />
+                    : (
+                        <div
+                          className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-3"
+                          data-testid="lite-grid"
+                        >
+                          {components.map((component, index) => (
+                            <LiteComponentCard
+                              component={component}
+                              input={componentInput(component, results)}
+                              key={index}
+                            />
+                          ))}
+                        </div>
+                      )}
+                </div>
+              )
+            : null}
+        </div>
+        {modifyOpen && !building && canModify
           ? (
-              <div className="px-4 py-4 sm:px-6 sm:py-5">
-                {lite?.title
-                  ? <h2 className="mb-4 text-base font-semibold text-ink">{lite.title}</h2>
-                  : null}
-                {components.length === 0
-                  ? <EmptyData t={t} />
-                  : (
-                      <div
-                        className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-3"
-                        data-testid="lite-grid"
-                      >
-                        {components.map((component, index) => (
-                          <LiteComponentCard
-                            component={component}
-                            input={componentInput(component, results)}
-                            key={index}
-                          />
-                        ))}
-                      </div>
-                    )}
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center p-3">
+                <div
+                  className="pointer-events-auto w-full max-w-3xl rounded-xl border border-line bg-surface/95 p-3 shadow-lg backdrop-blur-sm"
+                  data-testid="lite-modify-app"
+                >
+                  <div className="flex items-start gap-2">
+                    <p className="min-w-0 flex-1 text-xs text-ink-muted">{t("lite.modifyHint")}</p>
+                    <Button aria-label={t("annotateClose")} size="xs" variant="ghost" onClick={closeModify}>
+                      <X className="size-3.5" />
+                    </Button>
+                  </div>
+                  {attachments.length > 0
+                    ? (
+                        <ul className="mt-2 flex flex-wrap gap-2" data-testid="lite-attachment-list">
+                          {attachments.map(item => (
+                            <li
+                              className="relative overflow-hidden rounded-md border border-line-soft bg-surface-subtle"
+                              data-testid="lite-attachment"
+                              key={item.path}
+                            >
+                              <img
+                                alt={item.name}
+                                className="size-14 object-cover"
+                                src={convertFileSrc(item.path)}
+                              />
+                              <button
+                                aria-label={t("annotateRemoveAttachment")}
+                                className="absolute right-0.5 top-0.5 inline-flex size-4 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+                                onClick={() => removeAttachment(item.path)}
+                                type="button"
+                              >
+                                <X className="size-2.5" />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )
+                    : null}
+                  {attachError
+                    ? <p className="mt-1 text-[11px] text-warning">{attachError}</p>
+                    : null}
+                  <div className="mt-2 flex items-end gap-2">
+                    <textarea
+                      className="min-h-9 flex-1 resize-none rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      data-testid="lite-modify-input"
+                      onChange={event => setDraft(event.target.value)}
+                      onPaste={event => void handlePaste(event)}
+                      placeholder={t("lite.modifyPlaceholder")}
+                      ref={textareaRef}
+                      rows={2}
+                      value={draft}
+                    />
+                    <Button
+                      data-testid="lite-modify-send"
+                      disabled={!draft.trim() && attachments.length === 0}
+                      size="sm"
+                      variant="primary"
+                      onClick={sendModify}
+                    >
+                      {t("annotateSend")}
+                    </Button>
+                  </div>
+                </div>
               </div>
             )
           : null}
       </div>
+      {history !== null
+        ? (
+            <AppHistoryDialog
+              adapter={history}
+              app={app}
+              open={active && historyOpen && !building}
+              startWithPrevious={historyUndo}
+              onClose={() => {
+                setHistoryOpen(false);
+                setHistoryUndo(false);
+              }}
+              onRolledBack={() => {
+                setNonce(value => value + 1);
+                onAfterRollback?.();
+              }}
+            />
+          )
+        : null}
     </section>
   );
 }
