@@ -2121,6 +2121,43 @@ impl WaylandBackend {
         };
         Self::ydotool(&["click".to_string(), code.to_string()])
     }
+
+    /// Legacy Wayland screenshot tools kept as the portal fallback.
+    fn capture_with_tools() -> Result<Vec<u8>, HelperError> {
+        Self::run_tool("grim", &["-t", "png", "-"])
+            .or_else(|_| Self::run_tool("gnome-screenshot", &["-f", "-"]))
+            .or_else(|_| Self::run_tool("spectacle", &["-b", "-n", "-o", "-"]))
+    }
+
+    /// Capture PNG bytes through the xdg-desktop-portal ScreenCast path,
+    /// falling back to the legacy `grim`/`gnome-screenshot`/`spectacle` tools
+    /// and reporting why the portal was skipped.
+    fn capture_png() -> Result<Vec<u8>, HelperError> {
+        use crate::backend::linux_wayland_portal::{
+            capture_screen, portal_with_fallback, CaptureSource, PortalError,
+        };
+        let portal_result = capture_screen();
+        let fallback = || {
+            Self::capture_with_tools().map_err(|error| PortalError::new(error.code, error.message))
+        };
+        match portal_with_fallback(|| portal_result.map(|capture| capture.png), fallback) {
+            Ok(CaptureSource::Portal(png)) => Ok(png),
+            Ok(CaptureSource::Fallback {
+                value,
+                portal_error,
+            }) => {
+                eprintln!(
+                    "future-computer-use-helper: Wayland portal ScreenCast unavailable ({}); used fallback screenshot tool",
+                    portal_error.summary()
+                );
+                Ok(value)
+            }
+            Err(failure) => Err(HelperError::new(
+                failure.fallback.code,
+                format!("Wayland capture failed: {}", failure.summary()),
+            )),
+        }
+    }
 }
 
 impl Backend for WaylandBackend {
@@ -2153,9 +2190,7 @@ impl Backend for WaylandBackend {
     }
 
     fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
-        let bytes = Self::run_tool("grim", &["-t", "png", "-"])
-            .or_else(|_| Self::run_tool("gnome-screenshot", &["-f", "-"]))
-            .or_else(|_| Self::run_tool("spectacle", &["-b", "-n", "-o", "-"]))?;
+        let bytes = Self::capture_png()?;
         let image = image::load_from_memory(&bytes)
             .map_err(|e| {
                 HelperError::new("capture_failed", format!("decode Wayland capture: {e}"))

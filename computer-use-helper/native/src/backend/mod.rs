@@ -10,6 +10,8 @@ pub mod dxgi;
 pub mod linux;
 #[cfg(target_os = "linux")]
 pub mod linux_ax;
+#[cfg(target_os = "linux")]
+pub mod linux_wayland_portal;
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
 pub mod stub;
 #[cfg(target_os = "windows")]
