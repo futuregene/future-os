@@ -2152,14 +2152,14 @@ fn parse_wait_options(options: Option<Map<String, Value>>, method: &str) -> JsRe
         }
     };
     let max_elements = wait_option_number(&options, "maxElements", method)?
-        .map(|value| value.trunc().max(1.0).min(2000.0) as u64);
+        .map(|value| value.trunc().clamp(1.0, 2000.0) as u64);
     let max_depth = wait_option_number(&options, "maxDepth", method)?
-        .map(|value| value.trunc().max(0.0).min(64.0) as u64);
+        .map(|value| value.trunc().clamp(0.0, 64.0) as u64);
     let timeout_ms = wait_option_number(&options, "timeoutMs", method)?
-        .map(|value| value.trunc().max(0.0).min(MAX_WAIT_UNTIL_TIMEOUT_MS as f64) as u64)
+        .map(|value| value.trunc().clamp(0.0, MAX_WAIT_UNTIL_TIMEOUT_MS as f64) as u64)
         .unwrap_or(DEFAULT_WAIT_UNTIL_TIMEOUT_MS);
     let interval_ms = wait_option_number(&options, "intervalMs", method)?
-        .map(|value| value.trunc().max(1.0).min(10_000.0) as u64)
+        .map(|value| value.trunc().clamp(1.0, 10_000.0) as u64)
         .unwrap_or(DEFAULT_WAIT_UNTIL_INTERVAL_MS);
     Ok(WaitOptions {
         app,
@@ -2178,9 +2178,7 @@ fn extract_tree_value(tree_text: &str, id: &str) -> Option<String> {
             continue;
         };
         let rest = &line[position + needle.len()..];
-        let Some(eq) = rest.find(" = \"") else {
-            return None;
-        };
+        let eq = rest.find(" = \"")?;
         let after = &rest[eq + 4..];
         let mut out = String::new();
         let mut chars = after.chars();
@@ -5380,7 +5378,7 @@ mod tests {
         huge.push_image_with_limits("x".repeat(11), 2, 10);
         assert!(huge.images.is_empty());
         assert_eq!(huge.images_omitted, 1);
-        assert!(MAX_PROGRAM_IMAGE_BYTES > 0);
+        const { assert!(MAX_PROGRAM_IMAGE_BYTES > 0) };
     }
 
     #[test]

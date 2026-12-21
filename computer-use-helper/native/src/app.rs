@@ -67,6 +67,13 @@ struct ReceiptEntry {
     created: Instant,
 }
 
+struct CaptureResponseArgs {
+    zoom: bool,
+    scope_key: Option<String>,
+    persist: bool,
+    frame_id: u64,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ActionReceipt {
     route: &'static str,
@@ -167,16 +174,32 @@ impl<B: Backend> App<B> {
     }
 
     pub fn handle_request(&mut self, req: &Value) -> Value {
-        let command = string_value(req, "command")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let command_is_receipt = req
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| command.eq_ignore_ascii_case("receipt"));
+        if !command_is_receipt
+            && req.get("requestId").is_none()
+            && req.get("expectedFrameId").is_none()
+            && req.get("expectedTreeRevision").is_none()
+        {
+            return match self.dispatch(req) {
+                Ok(value) => value,
+                Err(error) => json!({
+                    "ok": false,
+                    "code": error.code,
+                    "error": error.message,
+                }),
+            };
+        }
+        let command = string_value(req, "command").unwrap_or_default();
         let request_id = req
             .get("requestId")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|id| !id.is_empty())
             .map(str::to_string);
-        if command == "receipt" {
+        if command_is_receipt {
             let Some(request_id) = request_id.as_deref() else {
                 return json!({
                     "ok": false,
@@ -199,7 +222,14 @@ impl<B: Backend> App<B> {
                 return cached;
             }
         }
-        let mut response = match self.validate_expected_versions(req, &command) {
+        let has_version_guard =
+            req.get("expectedFrameId").is_some() || req.get("expectedTreeRevision").is_some();
+        let validation = if has_version_guard {
+            self.validate_expected_versions(req, &command)
+        } else {
+            Ok(())
+        };
+        let mut response = match validation {
             Ok(()) => match self.dispatch(req) {
                 Ok(value) => value,
                 Err(error) => json!({
@@ -252,7 +282,7 @@ impl<B: Backend> App<B> {
 
     fn validate_expected_versions(&self, req: &Value, command: &str) -> Result<(), HelperError> {
         if let Some(expected) = expected_version(req, "expectedFrameId")? {
-            let base = command == "zoom";
+            let base = command.eq_ignore_ascii_case("zoom");
             let current = self.current_frame_id_for_request(req, base);
             if current != Some(expected) {
                 return Err(HelperError::new(
@@ -267,7 +297,7 @@ impl<B: Backend> App<B> {
             }
         }
         if let Some(expected) = expected_version(req, "expectedTreeRevision")? {
-            let target = if command == "tree" {
+            let target = if command.eq_ignore_ascii_case("tree") {
                 tree_target_key(
                     string_value(req, "app").as_deref(),
                     request_window_id(req).as_deref(),
@@ -729,28 +759,35 @@ impl<B: Backend> App<B> {
             .unwrap_or(all_ax_like);
         for (index, action) in actions.iter().enumerate() {
             let step = index + 1;
-            let mut step_action = action.clone();
-            if let Some(obj) = step_action.as_object_mut() {
-                let command = string_value(action, "command")
-                    .unwrap_or_default()
-                    .to_lowercase();
-                if matches!(command.as_str(), "invoke" | "select" | "type" | "key")
-                    && obj.get("refreshTree").is_none()
-                {
+            let command = string_value(action, "command")
+                .unwrap_or_default()
+                .to_lowercase();
+            let needs_refresh_flag =
+                matches!(command.as_str(), "invoke" | "select" | "type" | "key")
+                    && action.get("refreshTree").is_none();
+            // Request-level targeting applies to every step unless the step
+            // overrides it, so a window-scoped batch keeps acting on that
+            // window even for background windows of an app.
+            let needs_target = ["app", "windowId", "input"]
+                .iter()
+                .any(|key| req.get(*key).is_some() && action.get(*key).is_none());
+            let mut step_action = (needs_refresh_flag || needs_target).then(|| action.clone());
+            if let Some(obj) = step_action.as_mut().and_then(Value::as_object_mut) {
+                if needs_refresh_flag {
                     obj.insert("refreshTree".into(), Value::Bool(false));
                 }
-                // Request-level targeting applies to every step unless the
-                // step overrides it, so a window-scoped batch keeps acting
-                // on that window even for background windows of an app.
-                for key in ["app", "windowId", "input"] {
-                    if obj.get(key).is_none() {
-                        if let Some(value) = req.get(key) {
-                            obj.insert(key.into(), value.clone());
+                if needs_target {
+                    for key in ["app", "windowId", "input"] {
+                        if obj.get(key).is_none() {
+                            if let Some(value) = req.get(key) {
+                                obj.insert(key.into(), value.clone());
+                            }
                         }
                     }
                 }
             }
-            if let Err(error) = self.dispatch(&step_action) {
+            let step_request = step_action.as_ref().unwrap_or(action);
+            if let Err(error) = self.dispatch(step_request) {
                 return Err(HelperError::new(
                     error.code,
                     format!("Action=batch item {step}: {}", error.message),
@@ -1160,14 +1197,18 @@ impl<B: Backend> App<B> {
             tree.element_count,
             tree.truncated,
         ));
-        let key = format!(
-            "{}|{}",
-            target_key,
-            tree_comparison_key(tree, self.ax_max_elements, self.ax_max_depth)
-        );
+        let comparison_key = tree_comparison_key(tree, self.ax_max_elements, self.ax_max_depth);
+        let mut key = String::with_capacity(target_key.len() + 1 + comparison_key.len());
+        key.push_str(target_key);
+        key.push('|');
+        key.push_str(&comparison_key);
         self.tree_revision = self.tree_revision.saturating_add(1);
         let revision = self.tree_revision;
-        self.tree_revisions.insert(target_key.to_string(), revision);
+        if let Some(slot) = self.tree_revisions.get_mut(target_key) {
+            *slot = revision;
+        } else {
+            self.tree_revisions.insert(target_key.to_string(), revision);
+        }
         let mut changed = true;
         let mut previous_revision = None;
         let body = if show_diff {
@@ -1205,7 +1246,7 @@ impl<B: Backend> App<B> {
             text.push('\n');
             text.push_str(&body);
         }
-        text.push_str(&format!("\ntreeRevision: {revision}"));
+        let _ = std::fmt::Write::write_fmt(&mut text, format_args!("\ntreeRevision: {revision}"));
         let mut payload = json!({
             "ok": true,
             "text": text,
@@ -1472,9 +1513,17 @@ impl<B: Backend> App<B> {
             let jpeg = encode_jpeg(&zoomed)?;
             let image_b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
             let frame_id = self.next_frame_id();
-            return Ok(
-                self.capture_response(true, frame, &jpeg, image_b64, scope_key, persist, frame_id)
-            );
+            return Ok(self.capture_response(
+                CaptureResponseArgs {
+                    zoom: true,
+                    scope_key,
+                    persist,
+                    frame_id,
+                },
+                frame,
+                &jpeg,
+                image_b64,
+            ));
         }
 
         let wait_ms = number_value(req, "waitForNewFrameMs")
@@ -1510,9 +1559,17 @@ impl<B: Backend> App<B> {
                 self.ax_window = requested_window;
             }
             let frame_id = self.next_frame_id();
-            return Ok(
-                self.capture_response(false, frame, &jpeg, image_b64, scope_key, persist, frame_id)
-            );
+            return Ok(self.capture_response(
+                CaptureResponseArgs {
+                    zoom: false,
+                    scope_key,
+                    persist,
+                    frame_id,
+                },
+                frame,
+                &jpeg,
+                image_b64,
+            ));
         }
 
         if let Some(generation) = self.backend.frame_generation() {
@@ -1526,7 +1583,15 @@ impl<B: Backend> App<B> {
                     self.frame_window = None;
                     self.frame_window_title = None;
                     return Ok(self.capture_response(
-                        false, frame, &jpeg, image_b64, None, persist, frame_id,
+                        CaptureResponseArgs {
+                            zoom: false,
+                            scope_key: None,
+                            persist,
+                            frame_id,
+                        },
+                        frame,
+                        &jpeg,
+                        image_b64,
                     ));
                 }
             }
@@ -1575,7 +1640,17 @@ impl<B: Backend> App<B> {
         self.frame_app = None;
         self.frame_window = None;
         self.frame_window_title = None;
-        Ok(self.capture_response(false, frame, &jpeg, image_b64, None, persist, frame_id))
+        Ok(self.capture_response(
+            CaptureResponseArgs {
+                zoom: false,
+                scope_key: None,
+                persist,
+                frame_id,
+            },
+            frame,
+            &jpeg,
+            image_b64,
+        ))
     }
 
     fn wants_directed_input(&self, req: &Value) -> bool {
@@ -1868,14 +1943,17 @@ impl<B: Backend> App<B> {
 
     fn capture_response(
         &mut self,
-        zoom: bool,
+        args: CaptureResponseArgs,
         frame: Frame,
         jpeg: &[u8],
         image_b64: String,
-        scope_key: Option<String>,
-        persist: bool,
-        frame_id: u64,
     ) -> Value {
+        let CaptureResponseArgs {
+            zoom,
+            scope_key,
+            persist,
+            frame_id,
+        } = args;
         self.frame = Some(frame);
         self.current_frame_id = Some(frame_id);
         if let Some(key) = scope_key.as_deref() {

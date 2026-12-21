@@ -916,7 +916,7 @@ mod tests {
         let observation = slot.latest().expect("observation");
         assert!(observation.image_data_urls.is_empty());
         assert!(observation.caption.contains("1 screenshot(s) omitted"));
-        assert!(MAX_OBSERVATION_IMAGE_BYTES > 0);
+        const { assert!(MAX_OBSERVATION_IMAGE_BYTES > 0) };
     }
 
     #[test]
