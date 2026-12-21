@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { AgentModelOption } from "../../../integrations/agent/agentClient";
 import type { ApprovalTier } from "../../../integrations/storage/appSettings";
 import { ArrowUp, ChevronDown, Loader2, Paperclip, Settings2, ShieldCheck, ShieldKeyhole, ShieldOff, ShieldQuestion, Square } from "lucide-react";
@@ -92,6 +93,8 @@ interface Props {
    */
   subscriptionActive?: boolean | null;
   onChangeApprovalTier?: (tier: ApprovalTier) => void;
+  /** Session-level modes (Persistent Mode + Computer Use), on the controls row. */
+  sessionModes?: ReactNode;
   sending?: boolean;
   onAbort?: () => void;
   handleAttachFiles: () => Promise<void>;
@@ -125,7 +128,7 @@ interface Props {
   };
 }
 
-export function ComposerControls({ disabled, preparing, sendBlocked, modelId, modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
+export function ComposerControls({ disabled, preparing, sendBlocked, modelId, modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sessionModes, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
   const { t, i18n } = useTranslation("agent");
   const sandboxAvailability = useSandboxAvailability();
   const writeOnlySandbox = isWriteOnlySandbox(sandboxAvailability);
@@ -323,6 +326,7 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
                 </SelectMenu>
               )
             : null}
+          {sessionModes}
         </div>
         <div className="ms-auto flex min-w-0 items-center gap-2">
           {/* Widened for the platform's blurb (and for two lines of an English
