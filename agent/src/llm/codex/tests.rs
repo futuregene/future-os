@@ -72,6 +72,44 @@ fn gpt_thread_requests_the_full_window_without_applying_the_discount_twice() {
     assert_eq!(start["config"]["model_context_window"], 872_000);
 }
 
+fn assert_window(model: &Model, effective: i32, raw: i64) {
+    assert_eq!(model.context_window, effective);
+    let target = ResolvedModelTarget::from_model(model, String::new(), None, None).unwrap();
+    let start = thread_params(&target, &request()).unwrap();
+    assert_eq!(start["config"]["model_context_window"], raw);
+}
+
+#[test]
+fn gpt_uses_the_advertised_maximum_and_percentage_independently() {
+    for (metadata, effective, raw) in [
+        (
+            json!({"maxContextWindow":2000001,"effectiveContextWindowPercent":90}),
+            1_800_000,
+            2_000_001,
+        ),
+        (json!({"maxContextWindow":2000000}), 1_900_000, 2_000_000),
+        (
+            json!({"effectiveContextWindowPercent":80}),
+            697_600,
+            872_000,
+        ),
+        (
+            json!({"maxContextWindow":500000,"effectiveContextWindowPercent":100}),
+            500_000,
+            500_000,
+        ),
+        (
+            json!({"maxContextWindow":i64::MAX,"effectiveContextWindowPercent":0}),
+            828_400,
+            872_000,
+        ),
+    ] {
+        let mut row = metadata;
+        row["model"] = json!("gpt-test");
+        assert_window(&model(&row).unwrap(), effective, raw);
+    }
+}
+
 #[test]
 fn starts_only_with_host_tools_and_passes_effort_verbatim() {
     let m = model(&json!({"model":"test"})).unwrap();
@@ -237,8 +275,35 @@ fn models_json_overrides_codex_limits_without_suppressing_discovery() {
 
     let target = ResolvedModelTarget::from_model(&configured, String::new(), None, None).unwrap();
     let start = thread_params(&target, &request()).unwrap();
-    assert_eq!(thread_context_window(524_288), 551_883);
+    assert_eq!(GPT_FALLBACK.thread_window(524_288), 551_883);
     assert_eq!(start["config"]["model_context_window"], 551_883);
+}
+
+#[test]
+fn custom_window_tracks_discovered_percentage_and_omitted_window_tracks_rediscovery() {
+    let home = crate::test_support::TestHome::new();
+    let id = "codex-cli/gpt-test";
+    write_codex_models(&home, json!([{"id":"gpt-test","maxTokens":32768}]));
+    let mut registry = Registry::new();
+    let discover = |percent| {
+        model(&json!({"model":"gpt-test", "maxContextWindow":2000000,
+        "effectiveContextWindowPercent":percent}))
+        .unwrap()
+    };
+    assert!(registry.replace_codex_models(vec![discover(80)]));
+    assert_window(&registry.resolve(id).unwrap(), 1_600_000, 2_000_000);
+    assert!(registry.replace_codex_models(vec![discover(90)]));
+    assert_window(&registry.resolve(id).unwrap(), 1_800_000, 2_000_000);
+
+    // Even the old fallback is a real override if explicitly configured.
+    write_codex_models(&home, json!([{"id":"gpt-test","contextWindow":828400}]));
+    registry.reload();
+    assert_window(&registry.resolve(id).unwrap(), 828_400, 920_445);
+    assert!(registry.replace_codex_models(vec![discover(80)]));
+    assert_window(&registry.resolve(id).unwrap(), 828_400, 1_035_500);
+    write_codex_models(&home, json!([]));
+    registry.reload();
+    assert_window(&registry.resolve(id).unwrap(), 1_600_000, 2_000_000);
 }
 
 #[test]
@@ -250,7 +315,7 @@ fn codex_models_json_omitted_limits_keep_discovery_defaults() {
     assert!(registry.replace_codex_models(vec![discovered_gpt_astra()]));
 
     let configured = registry.resolve("codex-cli/gpt-6.3-astra").unwrap();
-    assert_eq!(configured.context_window, GPT_EFFECTIVE_WINDOW);
+    assert_eq!(configured.context_window, GPT_FALLBACK.effective());
     assert_eq!(configured.max_tokens, crate::models::MAX_OUTPUT_TOKENS);
     assert_eq!(crate::models::effective_max_tokens(&configured), 65_536);
     assert_eq!(configured.name, "Codex · GPT-6.3-Astra");
@@ -290,7 +355,7 @@ fn reload_picks_up_and_clears_codex_models_json_limits() {
     write_codex_models(&home, json!([]));
     registry.reload();
     let reverted = registry.resolve("codex-cli/gpt-6.3-astra").unwrap();
-    assert_eq!(reverted.context_window, GPT_EFFECTIVE_WINDOW);
+    assert_eq!(reverted.context_window, GPT_FALLBACK.effective());
     assert_eq!(reverted.max_tokens, crate::models::MAX_OUTPUT_TOKENS);
     assert_eq!(reverted.base_url, ENDPOINT);
 }

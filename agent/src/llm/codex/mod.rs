@@ -9,7 +9,7 @@ mod events;
 mod tests;
 
 use super::schema::{ModelRequest, ModelStreamEvent, ResolvedModelTarget};
-use crate::models::Model;
+use crate::models::{CodexWindow, Model};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Stdio, time::Duration};
@@ -24,29 +24,36 @@ use tokio_stream::wrappers::ReceiverStream;
 pub(crate) const PROVIDER: &str = "codex-cli";
 pub(crate) const ENDPOINT: &str = "stdio://codex";
 
-// Codex applies its 95% effective-window factor to the raw thread setting.
-// Budget the reported usable window in FutureOS, not the pre-discount size.
-const GPT_THREAD_WINDOW: i32 = 872_000;
-const GPT_EFFECTIVE_WINDOW: i32 = GPT_THREAD_WINDOW * 95 / 100;
+// Only used when neither model/list nor the matching CLI cache supplies the field.
+const GPT_FALLBACK: CodexWindow = CodexWindow {
+    raw: 872_000,
+    percent: 95,
+    explicit: false,
+};
 
-/// Fallback token budgets for Codex CLI models. Codex's `model/list` does not
-/// report limits, so these apply until `models.json` overrides them.
-pub(crate) fn default_limits(model_id: &str) -> (i32, i32) {
-    if model_id.starts_with("gpt-") {
-        (GPT_EFFECTIVE_WINDOW, crate::models::MAX_OUTPUT_TOKENS)
-    } else {
-        (128_000, 0)
+impl CodexWindow {
+    fn effective(self) -> i32 {
+        (i64::from(self.raw) * i64::from(self.percent) / 100) as i32
+    }
+
+    fn thread_window(self, effective: i32) -> i64 {
+        let window = if self.percent > 0 { self } else { GPT_FALLBACK };
+        // Keep the exact advertised size even if the discount rounded down.
+        if effective <= 0 || effective == window.effective() {
+            return i64::from(window.raw);
+        }
+        // Round an effective override up to avoid a second discount.
+        let pct = i64::from(window.percent);
+        (i64::from(effective) * 100 + pct - 1) / pct
     }
 }
 
-/// Codex discounts the raw thread window to its usable budget. Reverse that
-/// factor so a configured/reported window reaches Codex as the same usable
-/// budget; round up rather than shave a token off the configured value.
-fn thread_context_window(effective: i32) -> i32 {
-    if effective <= 0 {
-        return GPT_THREAD_WINDOW;
+pub(crate) fn default_limits(model_id: &str) -> (i32, i32) {
+    if model_id.starts_with("gpt-") {
+        (GPT_FALLBACK.effective(), crate::models::MAX_OUTPUT_TOKENS)
+    } else {
+        (128_000, 0)
     }
-    (((effective as i64) * 100 + 94) / 95) as i32
 }
 
 fn executable() -> Option<PathBuf> {
@@ -193,12 +200,7 @@ impl Server {
                 .context("missing Codex model list")?
                 .iter()
                 .filter_map(|row| {
-                    let mut m = model(row)?;
-                    if let Some(&limit) = cache.get(&m.id) {
-                        if discovery::window(row, &m.id).is_none() {
-                            m.context_window = limit;
-                        }
-                    }
+                    let m = model_with_cache(row, &cache)?;
                     Some((row["isDefault"] == true, m))
                 });
             for (default, entry) in page_models {
@@ -216,7 +218,12 @@ impl Server {
     }
 }
 
+#[cfg(test)]
 fn model(row: &Value) -> Option<Model> {
+    model_with_cache(row, &Default::default())
+}
+
+fn model_with_cache(row: &Value, cache: &discovery::Windows) -> Option<Model> {
     let id = row["model"].as_str()?.trim();
     if id.is_empty() || row["hidden"] == true {
         return None;
@@ -243,9 +250,8 @@ fn model(row: &Value) -> Option<Model> {
     {
         input.push("image".into());
     }
-    // model/list omits token limits. Keep the conservative fallback for non-GPT models;
-    // models.json overrides for a matching model are merged in by the registry.
-    let (context_window, max_tokens) = default_limits(id);
+    let (fallback, max_tokens) = default_limits(id);
+    let codex_window = discovery::window(row, id, cache.get(id).copied().unwrap_or_default());
     Some(Model {
         id: id.into(),
         name: format!(
@@ -264,7 +270,8 @@ fn model(row: &Value) -> Option<Model> {
         default_thinking_level: default.map(str::to_owned),
         input,
         output: vec!["text".into()],
-        context_window: discovery::window(row, id).unwrap_or(context_window),
+        context_window: codex_window.map_or(fallback, CodexWindow::effective),
+        codex_window: codex_window.unwrap_or_default(),
         max_tokens,
         ..Default::default()
     })
@@ -404,7 +411,10 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
         // Scope the override to this ephemeral thread, not the user's Codex config.
         // Use the effective window (which may come from models.json), converted
         // back to the raw setting Codex expects.
-        let window = thread_context_window(target.capabilities.context_window);
+        let window = target
+            .capabilities
+            .codex_window
+            .thread_window(target.capabilities.context_window);
         params["config"] = json!({"model_context_window": window});
     }
     Ok(params)

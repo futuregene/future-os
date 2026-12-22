@@ -23,6 +23,14 @@ use future::{
 };
 use std::collections::HashMap;
 
+/// Local Codex thread settings, retained separately from the usable token budget.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CodexWindow {
+    pub(crate) raw: i32,
+    pub(crate) percent: i32,
+    pub(crate) explicit: bool,
+}
+
 /// Model represents a single model in the catalog.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Model {
@@ -50,6 +58,8 @@ pub struct Model {
     pub output: Vec<String>,
     #[serde(rename = "ContextWindow")]
     pub context_window: i32,
+    #[serde(skip)]
+    pub codex_window: CodexWindow,
     #[serde(rename = "MaxTokens", default)]
     pub max_tokens: i32,
     #[serde(rename = "Cost", default)]
@@ -403,6 +413,7 @@ fn model_from_builtin(m: builtin::Model) -> Model {
         input: m.input,
         output: m.output,
         context_window: m.context_window,
+        codex_window: Default::default(),
         max_tokens: m.max_tokens,
         cost,
         compat: serde_json::from_str(&m.compat_json).unwrap_or_default(),
@@ -990,7 +1001,9 @@ fn enrich_user_models(user_models: &mut [Model], builtins: &[Model]) {
             // to share its id (for example the Future platform's same-named
             // GPT); the Codex discovery merge supplies these when available.
             let (context_window, max_tokens) = codex::default_limits(&user_model.id);
-            if user_model.context_window == 0 {
+            // An explicit value equal to the fallback must survive rediscovery too.
+            user_model.codex_window.explicit = user_model.context_window > 0;
+            if !user_model.codex_window.explicit {
                 user_model.context_window = context_window;
             }
             if user_model.max_tokens == 0 {
@@ -1153,7 +1166,11 @@ fn merge_codex_config(configured: &mut Model, discovered: &Model) {
     if configured.output.is_empty() {
         configured.output = discovered.output.clone();
     }
-    if configured.context_window <= 0 {
+    configured.codex_window = CodexWindow {
+        explicit: configured.codex_window.explicit,
+        ..discovered.codex_window
+    };
+    if !configured.codex_window.explicit {
         configured.context_window = discovered.context_window;
     }
     if configured.max_tokens <= 0 {

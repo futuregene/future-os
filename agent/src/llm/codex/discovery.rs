@@ -56,36 +56,69 @@ pub(super) fn version(hello: &Value) -> Option<String> {
     .then(|| version.to_owned())
 }
 
-// GPT threads explicitly request an extended window. Apply Codex's limit and
-// effective percentage once; other models still use the default window.
-pub(super) fn window(row: &Value, id: &str) -> Option<i32> {
-    let default = row
-        .get("contextWindow")
-        .or_else(|| row.get("context_window"));
-    let n = if id.starts_with("gpt-") {
-        row.get("maxContextWindow")
-            .or_else(|| row.get("max_context_window"))
-            .filter(|v| !v.is_null())
-            .or(default)?
-            .as_i64()?
-            .min(i64::from(super::GPT_THREAD_WINDOW))
-    } else {
-        default?.as_i64()?
-    };
-    let pct = match row
-        .get("effectiveContextWindowPercent")
-        .or_else(|| row.get("effective_context_window_percent"))
-    {
-        Some(p) => p.as_i64()?,
-        None => 100,
-    };
-    if !(1..=100).contains(&pct) || !(1..=i64::from(i32::MAX)).contains(&n) {
-        return None;
-    }
-    i32::try_from(n * pct / 100).ok().filter(|w| *w > 0)
+// Keep partial rows: e.g. model/list may provide only a default window while
+// the version-matched cache also advertises a maximum and a usable percentage.
+#[derive(Clone, Copy, Default)]
+pub(super) struct WindowFields {
+    default: Option<i32>,
+    max: Option<i32>,
+    percent: Option<i32>,
 }
 
-fn windows(cache: &Value, version: &str) -> HashMap<String, i32> {
+impl WindowFields {
+    fn parse(row: &Value, id: &str) -> Self {
+        let positive = |camel: &str, snake: &str| {
+            [&row[camel], &row[snake]]
+                .into_iter()
+                .find_map(|v| i32::try_from(v.as_i64()?).ok().filter(|n| *n > 0))
+        };
+        let percent = row
+            .get("effectiveContextWindowPercent")
+            .or_else(|| row.get("effective_context_window_percent"));
+        let valid_percent = percent
+            .and_then(Value::as_i64)
+            .filter(|n| (1..=100).contains(n));
+        // Non-GPT rows are used as-is, not combined with extended GPT settings.
+        if !id.starts_with("gpt-") && percent.is_some() && valid_percent.is_none() {
+            return Self::default();
+        }
+        Self {
+            default: positive("contextWindow", "context_window"),
+            max: positive("maxContextWindow", "max_context_window"),
+            percent: valid_percent.map(|n| n as i32),
+        }
+    }
+}
+
+pub(super) type Windows = HashMap<String, WindowFields>;
+
+pub(super) fn window(row: &Value, id: &str, cached: WindowFields) -> Option<super::CodexWindow> {
+    let live = WindowFields::parse(row, id);
+    let (raw, percent) = if id.starts_with("gpt-") {
+        (
+            live.max
+                .or(cached.max)
+                .or(live.default)
+                .or(cached.default)
+                .unwrap_or(super::GPT_FALLBACK.raw),
+            live.percent
+                .or(cached.percent)
+                .unwrap_or(super::GPT_FALLBACK.percent),
+        )
+    } else {
+        // Non-GPT threads do not request an extended window.
+        let fields = if live.default.is_some() { live } else { cached };
+        (fields.default?, fields.percent.unwrap_or(100))
+    };
+    let window = super::CodexWindow {
+        raw,
+        percent,
+        explicit: false,
+    };
+    (window.effective() > 0).then_some(window)
+}
+
+fn windows(cache: &Value, version: &str) -> Windows {
     if cache["client_version"] != version {
         return HashMap::new();
     }
@@ -95,12 +128,12 @@ fn windows(cache: &Value, version: &str) -> HashMap<String, i32> {
         .flatten()
         .filter_map(|row| {
             let id = row["slug"].as_str()?;
-            Some((id.to_owned(), window(row, id)?))
+            Some((id.to_owned(), WindowFields::parse(row, id)))
         })
         .collect()
 }
 
-pub(super) async fn cached_windows(version: &str) -> Option<HashMap<String, i32>> {
+pub(super) async fn cached_windows(version: &str) -> Option<Windows> {
     let dir = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -213,33 +246,57 @@ mod tests {
     }
 
     #[test]
-    fn uses_effective_default_not_extended_max_and_rejects_bad_metadata() {
-        let cache = json!({"client_version":"0.179.0","models":[{"slug":"a","context_window":272000,"max_context_window":872000,"effective_context_window_percent":95}]});
+    fn cache_merges_per_field_and_requires_a_matching_version() {
+        let cache = json!({"client_version":"0.179.0","models":[{
+            "slug":"gpt-test","context_window":272000,"max_context_window":2000000,
+            "effective_context_window_percent":90
+        }]});
         let v = version(&json!({"userAgent":"future_os/0.179.0 (Mac OS)"})).unwrap();
-        assert_eq!(windows(&cache, &v)["a"], 258400);
-        assert_eq!(window(&cache["models"][0], "gpt-6.3-astra"), Some(828400));
-        assert_eq!(
-            window(
-                &json!({"maxContextWindow":2000000,"effectiveContextWindowPercent":95}),
-                "gpt-test"
-            ),
-            Some(828400)
-        );
+        let cached = windows(&cache, &v);
         assert!(windows(&cache, "0.180.0").is_empty());
-        assert_eq!(
-            window(
-                &json!({"contextWindow":500000,"effectiveContextWindowPercent":95}),
-                "a"
+        for (row, expected) in [
+            (
+                json!({"model":"gpt-test","contextWindow":500000}),
+                1_800_000,
             ),
-            Some(475000)
+            (
+                json!({"model":"gpt-test","maxContextWindow":1500000}),
+                1_350_000,
+            ),
+            (
+                json!({"model":"gpt-test","effectiveContextWindowPercent":80}),
+                1_600_000,
+            ),
+            (
+                json!({"model":"gpt-test","maxContextWindow":-1,"effectiveContextWindowPercent":101}),
+                1_800_000,
+            ),
+            (json!({"model":"gpt-other","contextWindow":500000}), 475_000),
+        ] {
+            let model = super::super::model_with_cache(&row, &cached).unwrap();
+            assert_eq!(model.context_window, expected);
+        }
+    }
+
+    #[test]
+    fn non_gpt_uses_default_and_rejects_invalid_windows() {
+        let effective = |row: Value| {
+            window(&row, "a", WindowFields::default()).map(super::super::CodexWindow::effective)
+        };
+        assert_eq!(
+            effective(
+                json!({"context_window":272000,"max_context_window":872000,"effective_context_window_percent":95})
+            ),
+            Some(258400)
         );
+        assert_eq!(effective(json!({"contextWindow":500000})), Some(500000));
         for row in [
             json!({"max_context_window":900000}),
             json!({"context_window":-1}),
             json!({"contextWindow":i64::MAX}),
             json!({"context_window":1000,"effective_context_window_percent":101}),
         ] {
-            assert_eq!(window(&row, "a"), None);
+            assert_eq!(effective(row), None);
         }
     }
 }
