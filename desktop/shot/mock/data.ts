@@ -2021,6 +2021,7 @@ export const remotePeers: MockPeer[] = [
       "skills_v1",
       "persistent_v1",
       "computer_use_v1",
+      "computer_use_settings_v1",
     ],
     agentAvailable: true,
   },

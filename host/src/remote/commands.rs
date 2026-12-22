@@ -678,6 +678,7 @@ mod bridge_tests {
                 "fusion_settings_v1",
                 "persistent_v1",
                 "computer_use_v1",
+                "computer_use_settings_v1",
                 "provider_management_v1",
                 "codex_adapter_v1",
                 "fork_v1",

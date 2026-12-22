@@ -47,7 +47,7 @@ pub struct IncomingCmd {
     pub task: serde_json::Value,
     pub task_id: String,
     pub revision_id: String,
-    /// set_task_enabled
+    /// set_task_enabled / set_computer_use_enabled
     pub enabled: bool,
     /// set_task_dep: the upstream a task waits for, and the condition it fires on. `remove_task_dep` needs only the id pair.
     pub upstream_task_id: String,

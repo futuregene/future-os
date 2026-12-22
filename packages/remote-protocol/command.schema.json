@@ -249,7 +249,7 @@
       "default": false,
       "x-ts-type": "boolean",
       "type": "boolean",
-      "description": "set_task_enabled"
+      "description": "set_task_enabled / set_computer_use_enabled"
     },
     "upstreamTaskId": {
       "x-rust-name": "upstream_task_id",

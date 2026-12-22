@@ -42,6 +42,7 @@ export const DEVICE_SETTINGS_ENTRIES: readonly MobileSettingsEntry[] = [
   { scope: "device", page: "storage", labelKey: "desktopSettings.archiveRunLogCleanup" },
   { scope: "device", page: "storage", labelKey: "desktopSettings.autoArchive" },
   { scope: "device", page: "storage", labelKey: "desktopSettings.autoArchiveIdleDays" },
+  { scope: "device", page: "computerUse", labelKey: "desktopSettings.computerUse" },
   // The pages below are reached as a whole: their rows are a machine's own
   // data (models, skills, providers, tasks), so the page name is the entry.
   { scope: "device", page: "models", labelKey: "desktopSettings.models" },

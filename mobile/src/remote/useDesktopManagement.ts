@@ -30,6 +30,7 @@ import {
 import type {
   AvailableSkill,
   BuiltinProviderUpdate,
+  ComputerUseStatus,
   CustomProviderUpsert,
   DesktopSettings,
   InstalledSkill,
@@ -278,6 +279,15 @@ export function useDesktopManagement(
       request<void>({ type: "record_skill_reco", skillId, messageHash }, true),
     codexAdapter: (action: NonNullable<RemoteCommand["action"]>) =>
       request<CodexAdapterStatus>({ type: "codex_adapter", action }, true),
+    getComputerUseStatus: () => request<ComputerUseStatus>({ type: "get_computer_use_status" }),
+    setComputerUseEnabled: (enabled: boolean) =>
+      request<ComputerUseStatus>({ type: "set_computer_use_enabled", enabled }, true),
+    requestComputerUsePermissions: () =>
+      request<ComputerUseStatus>({ type: "request_computer_use_permissions" }, true),
+    openComputerUseSettings: async (pane: "screen_recording" | "accessibility") => {
+      await request<void>({ type: "open_computer_use_settings", mode: pane }, true);
+      return request<ComputerUseStatus>({ type: "get_computer_use_status" });
+    },
     listProviders: () => request<ProvidersView>({ type: "list_providers" }),
     // One atomic built-in write: the key (set or cleared) and the Base URL
     // override are applied together, exactly like the desktop dialog.

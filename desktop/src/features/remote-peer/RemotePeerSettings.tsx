@@ -1,8 +1,10 @@
 import type { ApprovalTier } from "../../integrations/storage/appSettings";
+import type { ComputerUseRequest, ComputerUseStatus } from "../settings/ComputerUsePage";
 import type { RemoteApprovalSettings, RemotePeer } from "./remotePeerClient";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Select } from "../../components/ui/Select";
+import { ComputerUseSettings } from "../settings/ComputerUsePage";
 import { RemoteFusionSettingsPage } from "../settings/FusionSettingsPage";
 import { SettingsLinkRow, SettingsList, SettingsPage, SettingsRow, SettingsSection, Switch } from "../settings/SettingsPrimitives";
 import { useUnsavedGuardHost } from "../settings/unsavedGuard";
@@ -23,7 +25,7 @@ import { RemoteWorkspacesPanel } from "./RemoteWorkspacesPanel";
  * later setting below a scroll. They are pages of their own instead, reached
  * from a row that says what is behind it.
  */
-type SettingsSectionPage = "root" | "skills" | "fusion" | "models" | "providers" | "workspaces";
+type SettingsSectionPage = "root" | "skills" | "fusion" | "models" | "providers" | "workspaces" | "computerUse";
 
 /**
  * Settings for *another* machine, mirroring the phone's settings rows.
@@ -76,6 +78,7 @@ export function RemotePeerSettings({
   const supportsApprovalTier = peer.features.includes("approval_tier_v1");
   const supportsAutoApproval = peer.features.includes("auto_approval_v1");
   const providersSupported = peer.features.includes("provider_management_v1");
+  const computerUseSettingsSupported = peer.features.includes("computer_use_settings_v1");
 
   const [revision, setRevision] = useState(0);
   const generationRef = useRef(0);
@@ -196,6 +199,15 @@ export function RemotePeerSettings({
     content: React.ReactNode;
     title: string;
   }> = {
+    computerUse: {
+      title: t("computerUse"),
+      content: (
+        <RemoteComputerUseSettings
+          desktopId={peer.desktopId}
+          disabled={!available || !computerUseSettingsSupported}
+        />
+      ),
+    },
     fusion: { title: "Fusion", content: <RemoteFusionSettingsPage guard={guard.api} peer={peer} /> },
     models: {
       title: t("models"),
@@ -345,6 +357,15 @@ export function RemotePeerSettings({
       <SettingsSection description={t("settingsHostContentHint")} title={t("settingsHostContent")}>
         <SettingsList>
           <SettingsLinkRow
+            ariaLabel={`${t("computerUse")} · ${machine}`}
+            description={computerUseSettingsSupported
+              ? t("computerUseSettingsHint")
+              : t("computerUseSettingsUnsupported")}
+            disabled={!available || !computerUseSettingsSupported}
+            onClick={() => setPage("computerUse")}
+            title={t("computerUse")}
+          />
+          <SettingsLinkRow
             ariaLabel={`${t("models")} · ${machine}`}
             description={t("modelsHint")}
             disabled={!available}
@@ -397,4 +418,26 @@ export function RemotePeerSettings({
       </SettingsSection>
     </SettingsPage>
   );
+}
+
+/** The paired desktop's global Computer Use switch, status and permission prompts. */
+function RemoteComputerUseSettings({ desktopId, disabled }: { desktopId: string; disabled: boolean }) {
+  const request = useMemo<ComputerUseRequest>(() => ({
+    getStatus: () => requestRemotePeer<ComputerUseStatus>(desktopId, { type: "get_computer_use_status" }, "list"),
+    setEnabled: enabled => requestRemotePeer<ComputerUseStatus>(
+      desktopId,
+      { type: "set_computer_use_enabled", enabled },
+      "list",
+    ),
+    requestPermissions: () => requestRemotePeer<ComputerUseStatus>(
+      desktopId,
+      { type: "request_computer_use_permissions" },
+      "list",
+    ),
+    openSettings: async (pane) => {
+      await requestRemotePeer(desktopId, { type: "open_computer_use_settings", mode: pane }, "list");
+      return requestRemotePeer<ComputerUseStatus>(desktopId, { type: "get_computer_use_status" }, "list");
+    },
+  }), [desktopId]);
+  return <ComputerUseSettings disabled={disabled} request={request} />;
 }

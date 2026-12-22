@@ -15,6 +15,7 @@ import { VERSION } from "../../version.generated";
 import { openPrivacyPolicy } from "../../config/legal";
 import { layout, radius, spacing } from "../../theme/tokens";
 import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
+import { ComputerUseSettingsPage } from "./ComputerUseSettingsPage";
 import { CustomProviderPage } from "./CustomProviderPage";
 import { FollowAccountPage } from "./FollowAccountPage";
 import { FusionSettingsPage } from "./FusionSettingsPage";
@@ -55,7 +56,7 @@ type SettingsRoute =
  * what is being configured and no longer which device: the levels below the
  * device home are the only place the two are separated.
  */
-const DEVICE_LEVELS = new Set(["permission", "reply", "storage", "models", "fusion", "skills", "tasks", "providers"]);
+const DEVICE_LEVELS = new Set(["permission", "reply", "storage", "computerUse", "models", "fusion", "skills", "tasks", "providers"]);
 
 /** A refused write, as the key of what failed. Held rather than a boolean
  * because the two surfaces fail differently and say so on screen. */
@@ -206,6 +207,8 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
     switch (page) {
       case "models":
         return enabled;
+      case "computerUse":
+        return remote.capabilities?.has("computer_use_settings_v1") === true;
       case "providers":
         return providersSupported;
       case "skills":
@@ -290,6 +293,10 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
     if (deviceMode && standby && page.name !== "home")
       return null;
     switch (page.name) {
+      case "computerUse":
+        return remote.desktopOnline && remote.capabilities?.has("computer_use_settings_v1")
+          ? <ComputerUseSettingsPage />
+          : null;
       case "providers":
         return <ProvidersSettingsPage
           onOpenBuiltin={provider => push({ name: "providerKey", provider })}
@@ -502,6 +509,7 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
               <SettingsLink disabled={!remote.desktopOnline} label={t("desktopSettings.permission")} onPress={() => push({ name: "permission" })} />
               <SettingsLink disabled={!remote.desktopOnline} label={t("desktopSettings.reply")} onPress={() => push({ name: "reply" })} />
               <SettingsLink disabled={!remote.desktopOnline} label={t("desktopSettings.storage")} onPress={() => push({ name: "storage" })} />
+              <SettingsLink disabled={!remote.desktopOnline || !remote.capabilities.has("computer_use_settings_v1")} label={t("desktopSettings.computerUse")} description={!remote.capabilities.has("computer_use_settings_v1") ? t("desktopSettings.updateDesktop") : undefined} onPress={() => push({ name: "computerUse" })} />
               <SettingsLink disabled={!enabled} label={t("desktopSettings.models")} onPress={() => push({ name: "models" })} />
               <SettingsLink disabled={!remote.desktopOnline || !remote.capabilities.has("fusion_settings_v1")} label={t("desktopSettings.fusion")} description={!remote.capabilities.has("fusion_settings_v1") ? t("desktopSettings.updateDesktop") : undefined} onPress={() => push({ name: "fusion" })} />
               <SettingsLink disabled={!remote.desktopOnline || !providersSupported} label={t("desktopSettings.providers")} onPress={() => push({ name: "providers" })} />

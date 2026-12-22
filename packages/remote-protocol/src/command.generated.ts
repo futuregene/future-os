@@ -45,7 +45,7 @@ export interface RemoteCommand {
   task?: Record<string, unknown>;
   taskId?: string;
   revisionId?: string;
-  /** set_task_enabled */
+  /** set_task_enabled / set_computer_use_enabled */
   enabled?: boolean;
   /** set_task_dep: the upstream a task waits for, and the condition it fires on. `remove_task_dep` needs only the id pair. */
   upstreamTaskId?: string;

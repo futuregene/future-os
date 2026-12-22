@@ -75,6 +75,10 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         | "persistent_control"
         | "get_session_computer_use"
         | "set_session_computer_use"
+        | "get_computer_use_status"
+        | "set_computer_use_enabled"
+        | "request_computer_use_permissions"
+        | "open_computer_use_settings"
         | "get_desktop_settings"
         | "update_desktop_settings"
         | "list_settings_models"
@@ -383,6 +387,10 @@ mod tests {
         "persistent_control",
         "get_session_computer_use",
         "set_session_computer_use",
+        "get_computer_use_status",
+        "set_computer_use_enabled",
+        "request_computer_use_permissions",
+        "open_computer_use_settings",
         "get_desktop_settings",
         "get_events_since",
         "get_prompt_receipt",

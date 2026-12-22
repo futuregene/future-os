@@ -126,6 +126,8 @@
   "settingsHostContentHint": "Read-only summary here; manage them on the desktop itself.",
   "countModels": "on that desktop",
   "models": "Models",
+  "computerUseSettingsHint": "That computer's global Computer Use switch, helper status and system permissions.",
+  "computerUseSettingsUnsupported": "Update FutureOS on that computer to manage Computer Use from here.",
   "providers": "Model providers",
   "skills": "Skills",
   "skillsHint": "Installed on that computer.",

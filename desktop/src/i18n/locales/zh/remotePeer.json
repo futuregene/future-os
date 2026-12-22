@@ -126,6 +126,8 @@
   "settingsHostContentHint": "这里只做只读汇总；请在那台电脑上管理。",
   "countModels": "个模型",
   "models": "模型",
+  "computerUseSettingsHint": "那台电脑的全局 Computer Use 开关、辅助服务状态与系统权限。",
+  "computerUseSettingsUnsupported": "请更新那台电脑上的 FutureOS 后，再从这里管理 Computer Use。",
   "providers": "模型提供方",
   "skills": "技能",
   "skillsHint": "在那台电脑上安装的技能。",

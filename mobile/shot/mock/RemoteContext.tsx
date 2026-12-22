@@ -490,6 +490,19 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     globalEnabled: true,
     effective: computerUseEnabled,
   });
+  const computerUseStatus = () => ({
+    enabled: computerUseEnabled,
+    platformSupported: true,
+    permissionsRequired: true,
+    helperInstalled: true,
+    helperPath: "/Applications/FutureOS Computer Use.app",
+    socketPath: "/Users/me/.future/run/computer-use.sock",
+    running: computerUseEnabled,
+    permissions: { screenRecording: true, accessibility: true, secureInput: false },
+    helperVersion: "1.0.0",
+    frontmost: null,
+    error: null,
+  });
 
   const value = withFallback({
     // Connection
@@ -658,6 +671,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       "tasks_v1",
       "persistent_v1",
       "computer_use_v1",
+      "computer_use_settings_v1",
       // What the shipping client declares (src/remote/client.ts); the lean
       // fixtures are the feed a desktop serves a client that asked for it.
       "lean_events_v1",
@@ -674,6 +688,13 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       setComputerUseEnabled(enabled);
       return { enabled, globalEnabled: true, effective: enabled };
     },
+    getComputerUseStatus: async () => computerUseStatus(),
+    setComputerUseEnabled: async (enabled: boolean) => {
+      setComputerUseEnabled(enabled);
+      return { ...computerUseStatus(), enabled };
+    },
+    requestComputerUsePermissions: async () => computerUseStatus(),
+    openComputerUseSettings: async () => computerUseStatus(),
 
     // Actions the harness drives for real
     selectSession: async (sessionId: string) => {

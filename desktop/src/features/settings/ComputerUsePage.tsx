@@ -30,7 +30,7 @@ type ComputerUseDegradation
     | { active?: boolean; degraded?: boolean; reason?: string; reasons?: string[]; detail?: string }
     | null;
 
-interface ComputerUseStatus {
+export interface ComputerUseStatus {
   enabled: boolean;
   platformSupported: boolean;
   permissionsRequired?: boolean;
@@ -48,6 +48,14 @@ interface ComputerUseStatus {
   features?: ComputerUseCapabilities;
   degradation?: ComputerUseDegradation;
   lastRequestMs?: number | null;
+}
+
+/** How a Computer Use settings surface talks to the Agent that owns the state. */
+export interface ComputerUseRequest {
+  getStatus: () => Promise<ComputerUseStatus>;
+  setEnabled: (enabled: boolean) => Promise<ComputerUseStatus>;
+  requestPermissions: () => Promise<ComputerUseStatus>;
+  openSettings: (pane: "screen_recording" | "accessibility") => Promise<ComputerUseStatus>;
 }
 
 function formatBackend(backend: ComputerUseBackend | undefined): string | null {
@@ -132,7 +140,15 @@ function formatLastRequestMs(value: number | null | undefined): string | null {
  * this page only drives the sessionless RPCs so every client and the CLI read
  * the same switch.
  */
-export function ComputerUsePage() {
+export function ComputerUseSettings({
+  disabled = false,
+  onEnabledChanged,
+  request,
+}: {
+  disabled?: boolean;
+  onEnabledChanged?: (enabled: boolean) => void;
+  request: ComputerUseRequest;
+}) {
   const { t } = useTranslation("settings");
   const [status, setStatus] = useState<ComputerUseStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -141,16 +157,17 @@ export function ComputerUsePage() {
   const load = useCallback(async () => {
     setError(null);
     try {
-      setStatus(await invokeCommand<ComputerUseStatus>("get_computer_use_status"));
+      setStatus(await request.getStatus());
     }
     catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
-  }, []);
+  }, [request]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!disabled)
+      void load();
+  }, [disabled, load]);
 
   const run = useCallback(async (work: () => Promise<ComputerUseStatus>) => {
     setBusy(true);
@@ -167,6 +184,7 @@ export function ComputerUsePage() {
   }, []);
 
   const enabled = status?.enabled ?? false;
+  const controlsDisabled = disabled || busy;
   const permissions = status?.permissions ?? { screenRecording: false, accessibility: false };
   const unsupported = status !== null && !status.platformSupported;
   // Older agents did not send this field; keep the macOS-style permission
@@ -191,15 +209,15 @@ export function ComputerUsePage() {
           >
             <Switch
               checked={enabled}
-              disabled={busy}
+              disabled={controlsDisabled}
               label={t("computerUse.title")}
               onChange={(next) => {
                 void run(async () => {
-                  const updated = await invokeCommand<ComputerUseStatus>("set_computer_use_enabled", { enabled: next });
+                  const updated = await request.setEnabled(next);
                   // Other open surfaces (notably the composer's per-session
                   // control) must reflect whether the master switch still
                   // makes their opt-in effective.
-                  window.dispatchEvent(new CustomEvent("future:computer-use-changed", { detail: { enabled: next } }));
+                  onEnabledChanged?.(next);
                   // Turning the switch on is the user's authorization to start
                   // the capability: trigger the OS permission prompts right
                   // away when the helper is installed and a permission is still
@@ -212,7 +230,7 @@ export function ComputerUsePage() {
                     && updated.helperInstalled
                     && (!updated.permissions.screenRecording || !updated.permissions.accessibility)
                   ) {
-                    return invokeCommand<ComputerUseStatus>("request_computer_use_permissions");
+                    return request.requestPermissions();
                   }
                   return updated;
                 });
@@ -264,9 +282,9 @@ export function ComputerUsePage() {
                           description={permissions.screenRecording ? t("computerUse.granted") : t("computerUse.notGranted")}
                         >
                           <Button
-                            disabled={busy}
+                            disabled={controlsDisabled}
                             onClick={() => {
-                              void run(() => invokeCommand<ComputerUseStatus>("open_computer_use_settings", { pane: "screen_recording" }).then(() => invokeCommand<ComputerUseStatus>("get_computer_use_status")));
+                              void run(() => request.openSettings("screen_recording"));
                             }}
                             size="xs"
                             variant="secondary"
@@ -279,9 +297,9 @@ export function ComputerUsePage() {
                           description={permissions.accessibility ? t("computerUse.granted") : t("computerUse.notGranted")}
                         >
                           <Button
-                            disabled={busy}
+                            disabled={controlsDisabled}
                             onClick={() => {
-                              void run(() => invokeCommand<ComputerUseStatus>("open_computer_use_settings", { pane: "accessibility" }).then(() => invokeCommand<ComputerUseStatus>("get_computer_use_status")));
+                              void run(() => request.openSettings("accessibility"));
                             }}
                             size="xs"
                             variant="secondary"
@@ -294,9 +312,9 @@ export function ComputerUsePage() {
                           description={t("computerUse.requestPermissionsDescription")}
                         >
                           <Button
-                            disabled={busy}
+                            disabled={controlsDisabled}
                             onClick={() => {
-                              void run(() => invokeCommand<ComputerUseStatus>("request_computer_use_permissions"));
+                              void run(() => request.requestPermissions());
                             }}
                             size="xs"
                             variant="secondary"
@@ -312,7 +330,7 @@ export function ComputerUsePage() {
               <SettingsSection
                 title={t("computerUse.statusTitle")}
                 action={(
-                  <Button disabled={busy} onClick={() => void load()} size="xs" variant="secondary">
+                  <Button disabled={controlsDisabled} onClick={() => void load()} size="xs" variant="secondary">
                     {t("computerUse.recheck")}
                   </Button>
                 )}
@@ -364,7 +382,7 @@ export function ComputerUsePage() {
             <SettingsSection
               title={t("computerUse.diagnosticsTitle")}
               action={(
-                <Button disabled={busy} onClick={() => void load()} size="xs" variant="secondary">
+                <Button disabled={controlsDisabled} onClick={() => void load()} size="xs" variant="secondary">
                   {t("computerUse.refresh")}
                 </Button>
               )}
@@ -393,5 +411,27 @@ export function ComputerUsePage() {
           )
         : null}
     </div>
+  );
+}
+
+const LOCAL_COMPUTER_USE_REQUEST: ComputerUseRequest = {
+  getStatus: () => invokeCommand<ComputerUseStatus>("get_computer_use_status"),
+  setEnabled: enabled => invokeCommand<ComputerUseStatus>("set_computer_use_enabled", { enabled }),
+  requestPermissions: () => invokeCommand<ComputerUseStatus>("request_computer_use_permissions"),
+  openSettings: async (pane) => {
+    await invokeCommand<ComputerUseStatus>("open_computer_use_settings", { pane });
+    return invokeCommand<ComputerUseStatus>("get_computer_use_status");
+  },
+};
+
+/** This computer's Computer Use page; a paired desktop passes its own request. */
+export function ComputerUsePage() {
+  return (
+    <ComputerUseSettings
+      onEnabledChanged={(enabled) => {
+        window.dispatchEvent(new CustomEvent("future:computer-use-changed", { detail: { enabled } }));
+      }}
+      request={LOCAL_COMPUTER_USE_REQUEST}
+    />
   );
 }
