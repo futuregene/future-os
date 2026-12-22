@@ -49,11 +49,11 @@ fn discovery_preserves_the_model_specific_vocabulary_and_identity() {
 fn gpt_budgets_apply_to_discovery_and_each_ephemeral_thread() {
     for id in ["gpt-5.6-luna", "gpt-6.3-astra"] {
         let m = model(&json!({"model":id})).unwrap();
-        assert_eq!(m.context_window, 1_000_000);
+        assert_eq!(m.context_window, 828_400);
         assert_eq!(crate::models::effective_max_tokens(&m), 65_536);
         let target = ResolvedModelTarget::from_model(&m, String::new(), None, None).unwrap();
         let start = thread_params(&target, &request()).unwrap();
-        assert_eq!(start["config"]["model_context_window"], 1_000_000);
+        assert_eq!(start["config"]["model_context_window"], 872_000);
     }
 }
 
