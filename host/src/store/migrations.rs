@@ -19,6 +19,7 @@ const STEPS: &[(i64, &str)] = &[
     (7, include_str!("runs_offers_choice.sql")),
     (8, include_str!("run_log_cleanup.sql")),
     (9, include_str!("thread_restore_activity.sql")),
+    (10, include_str!("thread_app_id.sql")),
 ];
 
 /// Contract steps that add exactly one column. A fresh database already has
@@ -32,6 +33,7 @@ const ADDITIVE_COLUMN_STEPS: &[(i64, &str, &str)] = &[
     (7, "runs", "offers_choice"),
     (8, "runs", "logs_purged_at"),
     (9, "threads", "restored_at"),
+    (10, "threads", "app_id"),
 ];
 
 fn checksum(version: i64) -> String {
@@ -1096,6 +1098,61 @@ mod tests {
             )
             .unwrap();
         assert_eq!(restored, 0);
+    }
+
+    /// Version 9 is the last contract without `threads.app_id`: developer
+    /// databases written before the app-binding feature lack it, while fresh
+    /// version-9 installs already carry the column from the base schema. Both
+    /// must upgrade instead of failing core validation on startup.
+    #[test]
+    fn contract_nine_layouts_without_thread_app_id_upgrade() {
+        for wrote_the_column_early in [false, true] {
+            let conn = Connection::open_in_memory().unwrap();
+            legacy(&conn);
+            initialize(&conn).unwrap();
+            conn.execute_batch(
+                "DELETE FROM app_schema_migrations WHERE version>=10;
+                 PRAGMA user_version=9;",
+            )
+            .unwrap();
+            if wrote_the_column_early {
+                conn.execute("UPDATE threads SET app_id='app-a' WHERE id='t'", [])
+                    .unwrap();
+                validate_core(&conn).unwrap();
+            } else {
+                conn.execute_batch("ALTER TABLE threads DROP COLUMN app_id;")
+                    .unwrap();
+                // The reported failure: startup validated against the base
+                // schema before any migration could add the missing column.
+                let error = validate_core(&conn).unwrap_err().to_string();
+                assert!(error.contains("threads.app_id is missing"), "{error}");
+            }
+            initialize(&conn).unwrap();
+            initialize(&conn).unwrap();
+            validate_core(&conn).unwrap();
+            assert_eq!(
+                admit(&conn).unwrap(),
+                future_app_settings::APP_DB_SCHEMA_VERSION
+            );
+            // Existing conversations stay unbound unless a build already
+            // bound them, and history is preserved across the upgrade.
+            assert_eq!(
+                conn.query_row("SELECT app_id FROM threads WHERE id='t'", [], |row| {
+                    row.get::<_, Option<String>>(0)
+                })
+                .unwrap(),
+                wrote_the_column_early.then(|| "app-a".into())
+            );
+            assert_eq!(
+                conn.query_row(
+                    "SELECT content FROM legacy_messages WHERE id='u'",
+                    [],
+                    |row| { row.get::<_, String>(0) }
+                )
+                .unwrap(),
+                "保留历史"
+            );
+        }
     }
 
     /// The shape a developer database got from the build that shipped the
