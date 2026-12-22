@@ -242,6 +242,43 @@ async fn a_request_timeout_over_a_live_socket_keeps_the_connection() {
     fixture.broker.shutdown();
 }
 
+/// The NATS default timeout must not preempt a provider's longer budget.
+#[tokio::test]
+async fn a_provider_command_can_outwait_the_default_request_timeout() {
+    let fixture = Fixture::start().await;
+    let client = crate::broker_fixture::connected(&fixture).await.client;
+    fixture
+        .desktop
+        .silent
+        .lock()
+        .unwrap()
+        .push("codex_adapter".into());
+
+    // Only the deadline needs a virtual clock; connect over the real broker first.
+    tokio::time::pause();
+    let budget = crate::session::COMMAND_TIMEOUT + Duration::from_secs(5);
+    let started = tokio::time::Instant::now();
+    let error = client
+        .request_within(
+            DESKTOP,
+            json!({ "type": "codex_adapter", "action": "recheck" }),
+            "list",
+            budget,
+        )
+        .await
+        .expect_err("the host deliberately never answers");
+    let elapsed = started.elapsed();
+    tokio::time::resume();
+    assert!(crate::runtime::is_request_timeout(&error), "{error}");
+    assert!(
+        elapsed >= budget,
+        "the request stopped early at {elapsed:?}"
+    );
+    assert_eq!(client.live_count().await, 1);
+    client.shutdown(Duration::from_secs(2)).await.ok();
+    fixture.broker.shutdown();
+}
+
 /// A fault the transport reports that is not the command's own deadline is
 /// evidence about the socket, so the runtime acts on it at once: the session is
 /// dropped and the retry loop installed, instead of the caller learning now and

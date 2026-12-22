@@ -3,6 +3,58 @@
 use crate::rpc::{AppState, RpcCommand, RpcResponse};
 use future_rpc::payloads_ext::{SkillCandidatePayload, SuggestSkillPayload};
 
+/// Keep status reads and disable responsive while a CLI is slow. Only the
+/// generation which started a check may publish its models.
+pub(crate) fn codex_adapter(state: &AppState, id: &str, action: &str) -> String {
+    use crate::llm::codex;
+    const COMMAND: &str = "codex_adapter";
+    let control = &state.control_plane;
+    let mut status = control.codex.lock();
+    let reply = |s: &codex::Status| RpcResponse::ok(id, COMMAND, serde_json::json!(s));
+    match action {
+        "status" => return reply(&status),
+        "recheck" if !status.enabled => return reply(&status),
+        "enable" | "recheck" if status.state == "checking" => return reply(&status),
+        "enable" | "disable" => {
+            if let Err(error) = crate::config::providers::set_codex_enabled(action == "enable") {
+                return RpcResponse::build_fail(id, COMMAND, &error);
+            }
+        }
+        "recheck" => (),
+        _ => return RpcResponse::build_fail(id, COMMAND, "invalid Codex adapter action"),
+    }
+    let generation = status.generation.wrapping_add(1);
+    *status = codex::Status::default();
+    status.generation = generation;
+    state.model_registry.write().replace_codex_models(vec![]);
+    codex::reset_runtime();
+    if action == "disable" {
+        control.publish_provider_config_changed(codex::PROVIDER, COMMAND, false, true);
+        return reply(&status);
+    }
+    status.enabled = true;
+    status.state = "checking";
+    drop(status);
+    // This synchronous handler runs on a blocking RPC worker, like the
+    // provider thinking probe. No registry or provider lock spans I/O.
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map(|runtime| runtime.block_on(codex::discover()));
+    let mut status = control.codex.lock();
+    if status.generation == generation {
+        if let Ok((mut checked, models)) = result {
+            checked.generation = generation;
+            checked.install(&mut state.model_registry.write(), models);
+            *status = checked;
+        } else {
+            status.state = "failed";
+        }
+        control.publish_provider_config_changed(codex::PROVIDER, COMMAND, false, true);
+    }
+    reply(&status)
+}
+
 /// Serializes provider snapshots with config mutations through the registry
 /// refresh. The lower config lock protects file RMWs; this command-level lock
 /// additionally prevents readers from observing committed files before the
@@ -93,6 +145,7 @@ pub(crate) fn handle_set_default_model(state: &AppState, cmd: &RpcCommand, id: &
             &format!("model `{model_id}` is not in the catalog"),
         );
     }
+    let _adapter = state.control_plane.codex.lock(); // Serialize settings read/modify/write with enable and disable.
     let settings_path = std::path::PathBuf::from(crate::models::settings_path());
     let mut settings = match crate::config::load_settings(&settings_path) {
         Ok(s) => s,
@@ -654,6 +707,26 @@ pub(crate) fn cmd_probe_thinking_level(state: &AppState, id: &str, cmd: &RpcComm
             id,
             "probe_thinking_level",
             "thinking_probe needs api and base_url for a model that is not configured yet",
+        );
+    }
+    if spec.base_url.trim() == crate::llm::codex::ENDPOINT
+        && !state
+            .model_registry
+            .read()
+            .resolve_for_request(&format!(
+                "{}/{}",
+                spec.provider_id.trim(),
+                spec.model_id.trim()
+            ))
+            .is_some_and(|(model, _)| {
+                model.provider == crate::llm::codex::PROVIDER
+                    && model.base_url == crate::llm::codex::ENDPOINT
+            })
+    {
+        return RpcResponse::build_fail(
+            id,
+            "probe_thinking_level",
+            "Codex adapter is not ready for this model",
         );
     }
     let model = crate::llm::probe::probe_model(&spec, inherited.as_ref());

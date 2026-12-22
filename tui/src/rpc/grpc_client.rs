@@ -1168,6 +1168,17 @@ impl GrpcClient {
         Ok(())
     }
 
+    pub async fn codex_adapter(&self, action: &str) -> Result<Value, String> {
+        self.call(
+            "codex_adapter",
+            RpcCommand {
+                message: action.into(),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
     /// `syncFutureModels()` — fetch the Future catalogue; returns
     /// `{synced, modelCount, revision}`.
     pub async fn sync_future_models(&self) -> Result<Value, String> {

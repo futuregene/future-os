@@ -198,6 +198,10 @@
     }
   },
   "composer": {
+    "thinkingLevelLabels": {
+      "ultra": "Ultra",
+      "persistent": "Persistent"
+    },
     "placeholder": "Describe the task, @ to add files, / for tools and skills",
     "placeholderPlain": "Say it — press Return to send",
     "skillRecommend": {

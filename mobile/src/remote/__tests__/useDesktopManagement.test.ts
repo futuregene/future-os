@@ -413,3 +413,15 @@ test("the fusion editor reads and writes on the settings lane", async () => {
     );
   } finally { act(() => h.tree.unmount()); }
 });
+
+test("Codex actions go to the desktop on the settings lane, with the raw status as the reply", async () => {
+  const h = mount();
+  try {
+    const status = { enabled: true, state: "ready", version: "0.179.0", modelCount: 2, checkedAtMs: 123 };
+    for (const action of ["status", "enable", "recheck", "disable"] as const) {
+      h.request.mockResolvedValueOnce({ data: status });
+      await expect(h.api.codexAdapter(action)).resolves.toEqual(status);
+      expect(h.request).toHaveBeenCalledWith({ type: "codex_adapter", action }, "settings", 60_000);
+    }
+  } finally { act(() => h.tree.unmount()); }
+});

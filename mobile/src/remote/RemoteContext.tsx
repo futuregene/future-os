@@ -599,6 +599,7 @@ const NO_MANAGEMENT = {
   suggestSkill: noop as never,
   skillRecoToday: noop as never,
   recordSkillReco: noop as never,
+  codexAdapter: noop as never,
   listProviders: noop as never,
   updateBuiltinProvider: noop as never,
   upsertCustomProvider: noop as never,

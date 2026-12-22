@@ -368,6 +368,19 @@ pub enum Key {
     EffortHigh,
     EffortXhigh,
     EffortMax,
+    EffortUltra,
+    EffortPersistent,
+    CmdCodex,
+    CodexDisabled,
+    CodexChecking,
+    CodexReady,
+    CodexMissing,
+    CodexLogin,
+    CodexIncompatible,
+    CodexEmpty,
+    CodexConflict,
+    CodexTimeout,
+    CodexFailed,
     HintBackToChat,
     HintSidebar,
     HintSessions,
@@ -839,6 +852,19 @@ fn pair(key: Key) -> (&'static str, &'static str) {
         EffortHigh => ("高", "High"),
         EffortXhigh => ("很高", "XHigh"),
         EffortMax => ("最高", "Max"),
+        EffortUltra => ("超强", "Ultra"),
+        EffortPersistent => ("持续执行", "Persistent"),
+        CmdCodex => ("管理 Codex CLI 转接器", "Manage the Codex CLI adapter"),
+        CodexDisabled => ("已关闭", "Disabled"),
+        CodexChecking => ("检测中", "Checking"),
+        CodexReady => ("已就绪 · {} 个模型", "Ready · {} models"),
+        CodexMissing => ("主机未安装 Codex CLI", "Codex CLI not installed on host"),
+        CodexLogin => ("请在主机上运行 codex login", "Run codex login on the host"),
+        CodexIncompatible => ("协议不兼容，请更新 Codex CLI", "Incompatible protocol; update Codex CLI"),
+        CodexEmpty => ("没有可用模型", "No models available"),
+        CodexConflict => ("提供商名称 codex-cli 已被占用", "Provider name codex-cli is in use"),
+        CodexTimeout => ("检测超时", "Check timed out"),
+        CodexFailed => ("检测失败", "Check failed"),
         // `esc` walks back one level — a preview to the panel it was opened
         // from, a panel to the chat — so the hint names the walk, not one of
         // its stops.
@@ -1367,6 +1393,8 @@ pub fn effort_label(lang: Language, level: &str) -> Option<&'static str> {
         "high" => Key::EffortHigh,
         "xhigh" => Key::EffortXhigh,
         "max" => Key::EffortMax,
+        "ultra" => Key::EffortUltra,
+        "persistent" => Key::EffortPersistent,
         _ => return None,
     };
     Some(t(lang, key))
@@ -1601,7 +1629,7 @@ mod tests {
     /// Every key, in the order [`pair`] lists them. Kept beside the match so a
     /// new key is an obvious addition in two places rather than a silent gap in
     /// the tests above.
-    const ALL_KEYS: [Key; 388] = {
+    const ALL_KEYS: [Key; 401] = {
         use Key::*;
         [
             TabTodo,
@@ -1697,6 +1725,19 @@ mod tests {
             EffortHigh,
             EffortXhigh,
             EffortMax,
+            EffortUltra,
+            EffortPersistent,
+            CmdCodex,
+            CodexDisabled,
+            CodexChecking,
+            CodexReady,
+            CodexMissing,
+            CodexLogin,
+            CodexIncompatible,
+            CodexEmpty,
+            CodexConflict,
+            CodexTimeout,
+            CodexFailed,
             HintBackToChat,
             HintSidebar,
             HintSessions,

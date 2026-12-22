@@ -426,6 +426,19 @@ impl RunClient {
             .await
     }
 
+    pub async fn codex_adapter(&self, action: &str) -> Result<Value, String> {
+        self.execute_command(
+            "codex_adapter",
+            RpcCommand {
+                message: action.into(),
+                ..Default::default()
+            },
+            None,
+            20,
+        )
+        .await
+    }
+
     /// Pull the Future platform catalogue into the agent: it fetches, warms the
     /// cache, rebuilds the registry and publishes `provider_config_changed`, so
     /// the next `list_models` and every connected GUI see the new catalogue.

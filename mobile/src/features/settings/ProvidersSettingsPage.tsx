@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
 import { Button } from "../../components/Button";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import type { RemoteBuiltinProvider, RemoteCustomProvider } from "../../remote/types";
-import { ResourceStatus, SettingsLink, SettingsSection, useSettingsStyles } from "./SettingsPrimitives";
+import { ResourceStatus, SettingsLink, SettingsSection, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
 import { useDesktopResource } from "./useDesktopResource";
 
 /** The account provider is signed in from the desktop; never editable here. */
@@ -52,6 +52,9 @@ export function ProvidersSettingsPage({ onOpenBuiltin, onOpenCustom }: {
     {!remote.desktopOnline || !supported
       ? <Text style={settingsStyles.description}>{t("desktopSettings.updateDesktop")}</Text>
       : null}
+    {enabled && remote.desktopReadable && remote.capabilities.has("codex_adapter_v1")
+      ? <CodexAdapterSettings key={remote.activeDesktopId} />
+      : null}
     {/* Custom providers first, so the user's own entries stay above the built-in catalog. */}
     <SettingsSection title={t("desktopSettings.customProviders")}>
       {custom.length === 0
@@ -92,4 +95,59 @@ export function ProvidersSettingsPage({ onOpenBuiltin, onOpenCustom }: {
       <ResourceStatus loading={resource.loading} failed={resource.failed} onReload={() => void resource.reload()} />
     </SettingsSection>
   </ScrollView>;
+}
+
+/** Always use the settings page's desktop scope, not the phone's current chat. */
+function CodexAdapterSettings() {
+  const { t, i18n } = useTranslation();
+  const styles = useSettingsStyles();
+  const { codexAdapter, desktopSettingsRevision, refreshModels } = useRemoteControls();
+  const load = useCallback(() => codexAdapter("status"), [codexAdapter]);
+  const { data, failed, loading, reload } = useDesktopResource(load, desktopSettingsRevision, true);
+  const [pending, setPending] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    if (failed || pending || data?.state !== "checking") return;
+    const timer = setTimeout(() => void reload(), 1500);
+    return () => clearTimeout(timer);
+  }, [data, failed, pending, reload]);
+
+  async function change(action: "enable" | "disable" | "recheck") {
+    setPending(true);
+    setSaveFailed(false);
+    try {
+      await codexAdapter(action);
+      void refreshModels();
+    } catch {
+      setSaveFailed(true);
+    } finally {
+      // A lost reply need not mean the setting was left unchanged.
+      await reload();
+      setPending(false);
+    }
+  }
+
+  const state = pending || !data ? "checking" : data.state;
+  const message = t(`desktopSettings.codex.state.${state}`, { defaultValue: t("desktopSettings.codex.state.failed") });
+  const details = data?.enabled && state !== "checking" && !failed
+    ? [
+      data.version,
+      t("desktopSettings.providerModelCount", { count: data.modelCount }),
+      data.checkedAtMs != null && t("desktopSettings.codex.checked", { time: new Date(data.checkedAtMs).toLocaleString(i18n.language) }),
+    ].filter(Boolean).join(" · ")
+    : null;
+  return <SettingsSection>
+    <SettingsSwitch
+      label={t("desktopSettings.codex.title")}
+      description={t("desktopSettings.codex.hint")}
+      value={data?.enabled ?? false}
+      disabled={!data || failed || pending}
+      onChange={value => void change(value ? "enable" : "disable")}
+    />
+    {!failed && !loading ? <Text accessibilityLiveRegion="polite" style={styles.description}>{[message, details].filter(Boolean).join(" · ")}</Text> : null}
+    {saveFailed ? <Text accessibilityRole="alert" style={styles.error}>{t("desktopSettings.codex.saveFailed")}</Text> : null}
+    {data?.enabled && !failed ? <Button compact variant="secondary" disabled={state === "checking"}
+      label={t("desktopSettings.codex.recheck")} onPress={() => void change("recheck")} /> : null}
+    <ResourceStatus loading={loading} failed={failed} onReload={() => void reload()} />
+  </SettingsSection>;
 }

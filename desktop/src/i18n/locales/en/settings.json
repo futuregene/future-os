@@ -304,6 +304,26 @@
     }
   },
   "providers": {
+    "codex": {
+      "title": "Codex CLI",
+      "hint": "Use the host’s Codex login. Shared by all clients and off by default. Codex CLI determines how Ultra and Persistent work.",
+      "checked": "Checked {{time}}",
+      "recheck": "Recheck",
+      "unavailable": "Could not read the host’s Codex settings. Try again.",
+      "saveFailed": "Could not apply the change. Check the host connection and try again.",
+      "state": {
+        "disabled": "Off",
+        "checking": "Checking…",
+        "ready": "Ready",
+        "not_installed": "Install Codex CLI on the host, then recheck.",
+        "login_required": "Run codex login on the host, then recheck.",
+        "incompatible": "Update Codex CLI on the host, then recheck.",
+        "no_models": "Codex returned no models. Check the account on the host.",
+        "timeout": "Codex timed out. Check the host’s connection and retry.",
+        "failed": "Could not start Codex. Check the CLI on the host and retry.",
+        "conflict": "Another provider uses the ID codex-cli. Resolve the conflict on the host."
+      }
+    },
     "loading": "Loading providers…",
     "builtinTitle": "Built-in",
     "customTitle": "Custom",

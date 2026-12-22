@@ -1269,6 +1269,25 @@ export const resources = {
         providers: "Providers",
         providerKey: "Provider",
         providerForm: "Custom provider",
+        codex: {
+          title: "Codex CLI",
+          hint: "Use the host’s Codex login. Shared by all clients and off by default. Codex CLI determines how Ultra and Persistent work.",
+          checked: "Checked {{time}}",
+          recheck: "Recheck",
+          saveFailed: "Could not apply the change. Check the host connection and try again.",
+          state: {
+            disabled: "Off",
+            checking: "Checking…",
+            ready: "Ready",
+            not_installed: "Install Codex CLI on the host, then recheck.",
+            login_required: "Run codex login on the host, then recheck.",
+            incompatible: "Update Codex CLI on the host, then recheck.",
+            no_models: "Codex returned no models. Check the account on the host.",
+            timeout: "Codex timed out. Check the host’s connection and retry.",
+            failed: "Could not start Codex. Check the CLI on the host and retry.",
+            conflict: "Another provider uses the ID codex-cli. Resolve the conflict on the host."
+          }
+        },
         providersHint: "Set up the providers and models this desktop uses. The phone keeps no copy: every change is written to the desktop.",
         builtinProviders: "Built-in providers",
         customProviders: "Custom providers",
@@ -1377,6 +1396,8 @@ export const resources = {
         high: "High",
         xhigh: "XHigh",
         max: "Max",
+        ultra: "Ultra",
+        persistent: "Persistent",
       },
       update: {
         check: "Check for updates",
@@ -1420,7 +1441,7 @@ export const resources = {
         confidence: "confidence {{value}}%",
         colModel: "Model",
         colThinking: "Thinking",
-        thinkingLabels: { default: "Default", off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max" },
+        thinkingLabels: { default: "Default", off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max", ultra: "Ultra", persistent: "Persistent" },
         trigger: {
           manual: "Manual",
 
@@ -2656,6 +2677,25 @@ export const resources = {
         providers: "提供商",
         providerKey: "提供商设置",
         providerForm: "自定义提供商",
+        codex: {
+          title: "Codex CLI",
+          hint: "使用主机上的 Codex 账号，所有客户端共享，默认关闭。「超强」和「持续」的实际行为由 Codex CLI 决定。",
+          checked: "上次检查：{{time}}",
+          recheck: "重新检查",
+          saveFailed: "未能应用更改，请检查与主机的连接后重试。",
+          state: {
+            disabled: "已关闭",
+            checking: "检查中…",
+            ready: "可用",
+            not_installed: "请在主机上安装 Codex CLI 后重新检查。",
+            login_required: "请在主机上运行 codex login 登录后重新检查。",
+            incompatible: "请更新主机上的 Codex CLI 后重新检查。",
+            no_models: "Codex 未返回可用模型，请检查主机上的登录账号。",
+            timeout: "Codex 检查超时，请检查主机网络后重试。",
+            failed: "无法启动 Codex，请检查主机上的 CLI 后重试。",
+            conflict: "其他提供商已使用 codex-cli 标识，请在主机上解决冲突。"
+          }
+        },
         providersHint: "配置该桌面端使用的提供商与模型。手机不保留副本，每次修改都写入桌面端。",
         builtinProviders: "内置提供商",
         customProviders: "自定义提供商",
@@ -2763,6 +2803,8 @@ export const resources = {
         high: "高",
         xhigh: "极高",
         max: "最高",
+        ultra: "超强",
+        persistent: "持续",
       },
       update: {
         check: "检查更新",
@@ -2806,7 +2848,7 @@ export const resources = {
         confidence: "置信度 {{value}}%",
         colModel: "模型",
         colThinking: "思考等级",
-        thinkingLabels: { default: "默认", off: "关闭", minimal: "最简", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" },
+        thinkingLabels: { default: "默认", off: "关闭", minimal: "最简", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高", ultra: "超强", persistent: "持续" },
         trigger: {
           manual: "手动",
 

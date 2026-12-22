@@ -1088,16 +1088,23 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub(crate) fn add_codex_models(&mut self, models: Vec<Model>) {
-        if !models.is_empty() && !self.provider_is_configured(codex::PROVIDER) {
+    pub(crate) fn replace_codex_models(&mut self, models: Vec<Model>) -> bool {
+        if self.builtin.iter().any(Model::is_codex) {
+            std::sync::Arc::make_mut(&mut self.builtin).retain(|m| !m.is_codex());
+        }
+        if !models.is_empty() {
+            if self.provider_is_configured(codex::PROVIDER) {
+                return false;
+            }
             std::sync::Arc::make_mut(&mut self.builtin).extend(models);
         }
+        true
     }
 
     // Auth and Future catalogue rebuilds must preserve the host CLI snapshot.
     pub(crate) fn reload(&mut self) {
         let mut fresh = Self::new();
-        fresh.add_codex_models(
+        fresh.replace_codex_models(
             self.builtin
                 .iter()
                 .filter(|m| m.is_codex())
@@ -1180,7 +1187,12 @@ impl Registry {
     pub fn resolve_for_request(&self, id: &str) -> Option<(Model, String)> {
         let mut model = self.resolve(id)?;
         if model.is_codex() {
-            return Some((model, String::new()));
+            // A user-defined models.json route is not a successful CLI check.
+            return self
+                .builtin
+                .iter()
+                .any(|m| m.is_codex() && m.id == model.id)
+                .then_some((model, String::new()));
         }
         // Future auth stores the platform API root (`{platform}/api`), not an
         // OpenAI-compatible model route. Registry construction has already

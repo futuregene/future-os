@@ -123,6 +123,9 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         return providers::cmd_delete_provider(state, id, &cmd);
     }
 
+    if cmd_type == "codex_adapter" {
+        return providers::codex_adapter(state, id, &cmd.message);
+    }
     // One ad-hoc provider round trip for the custom-provider editor's
     // thinking-level detection. Sessionless: it touches no stored config and
     // no conversation, only the provider/model the caller is editing.

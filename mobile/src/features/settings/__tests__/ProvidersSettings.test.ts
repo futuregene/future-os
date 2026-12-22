@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { Text, TextInput } from "react-native";
 import { Button } from "../../../components/Button";
-import { SettingsLink, SettingsSection } from "../SettingsPrimitives";
+import { SettingsLink, SettingsSection, SettingsSwitch } from "../SettingsPrimitives";
 import { SettingsScreen } from "../SettingsScreen";
 import { ActionMenu } from "../../../components/ActionMenu";
 import type { ProvidersView } from "../../../remote/types";
@@ -40,6 +40,8 @@ const mockRemote = {
   listAvailableSkills: jest.fn(async () => []),
   installSkill: jest.fn(async () => {}),
   uninstallSkill: jest.fn(async () => true),
+  refreshModels: jest.fn(async () => {}),
+  codexAdapter: jest.fn(async (_action: string) => ({ enabled: false, state: "disabled", modelCount: 0 })),
   listProviders: jest.fn(async () => providers),
   updateBuiltinProvider: jest.fn(async () => providers),
   upsertCustomProvider: jest.fn(async () => providers),
@@ -130,6 +132,7 @@ afterEach(() => act(() => tree.unmount()));
 test("lists the desktop's built-in and custom providers, with the account provider read-only", async () => {
   await openProviders();
   expect(mockRemote.listProviders).toHaveBeenCalledTimes(1);
+  expect(mockRemote.codexAdapter).not.toHaveBeenCalled();
   expect(link("DeepSeek").props.description).toContain("desktopSettings.providerKeySet");
   expect(link("Acme Gateway").props.description).toContain("desktopSettings.providerKeySet");
   // The sign-in provider has no editor: it renders as a plain, unpressable row.
@@ -752,4 +755,24 @@ test("a level probe that fails mid-run keeps the levels already accepted", async
   // the seeded `low`/`high` are replaced by the measured list.
   expect(levelToggle("off")!.props.accessibilityState.checked).toBe(true);
   expect(levelToggle("low")!.props.accessibilityState.checked).toBe(false);
+});
+
+test("the paired desktop owns Codex status and a successful change refreshes the model list", async () => {
+  mockRemote.capabilities.add("codex_adapter_v1");
+  let state = "disabled";
+  mockRemote.codexAdapter.mockImplementation(async action => {
+    if (action !== "status") state = action === "enable" ? "login_required" : action === "disable" ? "disabled" : "ready";
+    return { enabled: state !== "disabled", state, modelCount: state === "ready" ? 3 : 0 };
+  });
+  await openProviders();
+  const toggle = () => tree.root.findByType(SettingsSwitch);
+  expect(toggle().props.value).toBe(false);
+  await act(async () => toggle().props.onChange(true));
+  expect(toggle().props.value).toBe(true);
+  expect(rendered().join(" ")).toContain("desktopSettings.codex.state.login_required");
+  await act(async () => button("desktopSettings.codex.recheck").props.onPress());
+  expect(rendered().join(" ")).toContain("desktopSettings.codex.state.ready");
+  await act(async () => toggle().props.onChange(false));
+  expect(toggle().props.value).toBe(false);
+  expect(mockRemote.refreshModels).toHaveBeenCalledTimes(3);
 });

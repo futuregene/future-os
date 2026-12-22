@@ -35,7 +35,7 @@ fn discovery_preserves_the_model_specific_vocabulary_and_identity() {
     assert!(plain.default_thinking_level.is_none());
     let mut reg = Registry::from_models_and_auth(vec![], "{}");
     assert!(!reg.reference_is_stale("codex-cli/test"));
-    reg.add_codex_models(vec![m, plain]);
+    reg.replace_codex_models(vec![m, plain]);
     assert!(reg.request_model_accepts_images("codex-cli/test"));
     assert!(!reg.request_model_accepts_images("codex-cli/plain"));
     assert!(reg.resolve_request_target("codex-cli/missing").is_none());
@@ -43,6 +43,9 @@ fn discovery_preserves_the_model_specific_vocabulary_and_identity() {
     assert!(key.is_empty());
     assert_eq!(name, "codex-cli/test");
     assert_eq!(entry.base_url, ENDPOINT);
+    reg.replace_codex_models(vec![]);
+    assert!(reg.resolve_request_target("codex-cli/test").is_none());
+    assert!(!reg.reference_is_stale("codex-cli/test"));
 }
 
 #[test]
@@ -58,6 +61,15 @@ fn gpt_budgets_apply_to_discovery_and_each_ephemeral_thread() {
 }
 
 #[test]
+fn gpt_thread_requests_the_full_window_without_applying_the_discount_twice() {
+    let m = model(&json!({"model":"gpt-6.3-astra", "contextWindow":272000, "maxContextWindow":872000, "effectiveContextWindowPercent":95})).unwrap();
+    assert_eq!(m.context_window, 828400);
+    let target = ResolvedModelTarget::from_model(&m, String::new(), None, None).unwrap();
+    let start = thread_params(&target, &request()).unwrap();
+    assert_eq!(start["config"]["model_context_window"], 872_000);
+}
+
+#[test]
 fn starts_only_with_host_tools_and_passes_effort_verbatim() {
     let m = model(&json!({"model":"test"})).unwrap();
     let target = ResolvedModelTarget::from_model(&m, String::new(), None, None).unwrap();
@@ -70,6 +82,7 @@ fn starts_only_with_host_tools_and_passes_effort_verbatim() {
     assert_eq!(start["environments"], json!([]));
     assert_eq!(start["baseInstructions"], "Host rules");
     assert_eq!(start["dynamicTools"][0]["name"], "read");
+    assert_eq!(turn_params("t", "persistent")["effort"], "persistent");
     assert_eq!(turn_params("t", "ultra")["effort"], "ultra");
     assert_eq!(
         turn_params("t", "default"),

@@ -266,6 +266,18 @@
       }
     },
     {
+      "id": "protocol.command.codex-adapter",
+      "kind": "command",
+      "input": {
+        "type": "codex_adapter",
+        "action": "recheck"
+      },
+      "expected": {
+        "type": "codex_adapter",
+        "action": "recheck"
+      }
+    },
+    {
       "id": "protocol.command.nullable-cursors",
       "kind": "command",
       "input": {
@@ -401,6 +413,7 @@
           "persistent_v1",
           "computer_use_v1",
           "provider_management_v1",
+          "codex_adapter_v1",
           "fork_v1",
           "tasks_v1",
           "task_deps_v1",

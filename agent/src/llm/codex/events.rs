@@ -4,13 +4,88 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::HashMap;
 
+pub(super) fn usage(u: &Value) -> Option<Usage> {
+    u.is_object().then(|| Usage {
+        prompt_tokens: u["inputTokens"].as_i64().unwrap_or_default(),
+        completion_tokens: u["outputTokens"].as_i64().unwrap_or_default(),
+        total_tokens: u["totalTokens"].as_i64().unwrap_or_default(),
+        cache_read_tokens: u["cachedInputTokens"].as_i64(),
+        cache_write_tokens: u["cacheWriteInputTokens"].as_i64(),
+        reasoning_tokens: u["reasoningOutputTokens"].as_i64(),
+        ..Default::default()
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Turn {
     streamed: HashMap<String, String>,
     usage: Option<Usage>,
+    id: Option<String>,
+    expected: Vec<String>,
+    calls: Vec<(String, String, Value)>,
+    response_complete: bool,
 }
 
 impl Turn {
+    pub(super) fn new(id: String) -> Self {
+        Self {
+            id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn pending_calls(&self) -> usize {
+        self.calls.len()
+    }
+
+    pub(super) fn has_raw_calls(&self) -> bool {
+        !self.expected.is_empty()
+    }
+
+    pub(super) fn awaiting_requests(&self) -> bool {
+        self.response_complete && self.has_raw_calls() && self.calls.is_empty()
+    }
+
+    // The raw stream tells us *which* requests to await, never what to run.
+    // Only validated dynamic-tool requests can become FutureOS tool events.
+    pub(super) fn finish_calls(&mut self) -> Result<Vec<Event>> {
+        ensure!(!self.calls.is_empty(), "missing Codex tool requests");
+        if !self.expected.is_empty() {
+            ensure!(
+                self.expected.len() == self.calls.len(),
+                "incomplete Codex tool batch"
+            );
+            self.calls
+                .sort_by_key(|(id, _, _)| self.expected.iter().position(|s| s == id));
+            ensure!(
+                self.calls.iter().map(|c| &c.0).eq(&self.expected),
+                "mismatched Codex tool batch"
+            );
+        }
+        let mut events = Vec::new();
+        for (index, (id, name, arguments)) in self.calls.drain(..).enumerate() {
+            events.push(Event::ToolInputStart {
+                index,
+                id: id.clone(),
+                name: name.clone(),
+                arguments: None,
+                provider_metadata: Default::default(),
+            });
+            events.push(Event::ToolInputEnd {
+                index,
+                id,
+                name,
+                arguments,
+                provider_metadata: Default::default(),
+            });
+        }
+        events.push(Event::Finish {
+            reason: FinishReason::ToolCalls,
+            usage: self.usage.take(),
+        });
+        Ok(events)
+    }
+
     pub(super) fn decode(
         &mut self,
         frame: &Value,
@@ -20,6 +95,17 @@ impl Turn {
         let method = frame["method"].as_str().unwrap_or_default();
         let p = &frame["params"];
         let mut events = Vec::new();
+        if let Some(turn) = self.id.as_deref() {
+            // Injection can echo historical function calls under auto-compact-0.
+            let id = p["turnId"].as_str().or_else(|| p["turn"]["id"].as_str());
+            if id != Some(turn) {
+                ensure!(
+                    frame.get("id").is_none(),
+                    "unexpected Codex request from another turn"
+                );
+                return Ok(events);
+            }
+        }
         // Never approve native tools, permission changes or elicitation.
         if frame.get("id").is_some() {
             ensure!(
@@ -36,32 +122,41 @@ impl Turn {
                 p["namespace"].is_null() && request.tools.iter().any(|t| t.function.name == name),
                 "unavailable Codex tool: {name}"
             );
-            // Stop this inference at the first call. The normal run loop
-            // reviews and executes it, then includes its result in history.
-            events.push(Event::ToolInputStart {
-                index: 0,
-                id: id.clone(),
-                name: name.clone(),
-                arguments: None,
-                provider_metadata: Default::default(),
-            });
-            events.push(Event::ToolInputEnd {
-                index: 0,
-                id,
-                name,
-                arguments: p["arguments"].clone(),
-                provider_metadata: Default::default(),
-            });
-            events.push(Event::Finish {
-                reason: FinishReason::ToolCalls,
-                usage: self.usage.take(),
-            });
+            ensure!(self.calls.len() < 128, "too many Codex tool calls");
+            ensure!(
+                !self.calls.iter().any(|call| call.0 == id),
+                "duplicate Codex tool call"
+            );
+            ensure!(p["arguments"].is_object(), "invalid Codex tool arguments");
+            self.calls.push((id, name, p["arguments"].clone()));
+            // A standalone request without a turn has no batch boundary.
+            if self.id.is_none()
+                || (self.response_complete && self.expected.len() == self.calls.len())
+            {
+                return self.finish_calls();
+            }
             return Ok(events);
         }
         if p["threadId"] != thread {
             return Ok(events);
         }
         match method {
+            "rawResponseItem/completed" if p["item"]["type"] == "function_call" => {
+                let id = p["item"]["call_id"]
+                    .as_str()
+                    .context("missing raw tool call ID")?;
+                ensure!(self.expected.len() < 128, "too many Codex tool calls");
+                self.expected.push(id.to_owned());
+            }
+            "rawResponse/completed" => {
+                self.response_complete = true;
+                if let Some(usage) = usage(&p["usage"]) {
+                    self.usage = Some(usage);
+                }
+                if !self.calls.is_empty() && self.expected.len() == self.calls.len() {
+                    return self.finish_calls();
+                }
+            }
             "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" => {
                 let id = p["itemId"].as_str().context("missing Codex item ID")?;
                 let text = p["delta"].as_str().context("missing Codex delta")?;
@@ -100,16 +195,9 @@ impl Turn {
                 }
             }
             "thread/tokenUsage/updated" => {
-                let u = &p["tokenUsage"]["total"];
-                self.usage = Some(Usage {
-                    prompt_tokens: u["inputTokens"].as_i64().unwrap_or_default(),
-                    completion_tokens: u["outputTokens"].as_i64().unwrap_or_default(),
-                    total_tokens: u["totalTokens"].as_i64().unwrap_or_default(),
-                    cache_read_tokens: u["cachedInputTokens"].as_i64(),
-                    cache_write_tokens: u["cacheWriteInputTokens"].as_i64(),
-                    reasoning_tokens: u["reasoningOutputTokens"].as_i64(),
-                    ..Default::default()
-                });
+                if let Some(usage) = usage(&p["tokenUsage"]["total"]) {
+                    self.usage = Some(usage);
+                }
             }
             "error" if p["willRetry"] != true => bail!(
                 "{}",
@@ -118,6 +206,9 @@ impl Turn {
             "turn/completed" => {
                 let turn = &p["turn"];
                 let reason = match turn["status"].as_str() {
+                    Some("completed") if !self.calls.is_empty() || self.has_raw_calls() => {
+                        return self.finish_calls();
+                    }
                     Some("completed") => FinishReason::Stop,
                     Some("interrupted") => FinishReason::Cancelled,
                     _ => bail!(
@@ -161,5 +252,43 @@ impl Turn {
                 text: text.into(),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn raw_calls_are_not_authority_to_run_tools_or_finish_a_partial_batch() {
+        let request = ModelRequest {
+            model: "test".into(),
+            system_prompt: String::new(),
+            messages: vec![],
+            tools: vec![],
+        };
+        let mut turn = Turn::new("current".into());
+        let raw = json!({"method":"rawResponseItem/completed", "params":{
+            "threadId":"t", "turnId":"current", "item":{"type":"function_call","call_id":"a"}
+        }});
+        let done = json!({"method":"rawResponse/completed", "params":{
+            "threadId":"t", "turnId":"current", "usage":{"totalTokens":63,"reasoningOutputTokens":11}
+        }});
+        for frame in [raw, done] {
+            assert!(turn.decode(&frame, "t", &request).unwrap().is_empty());
+        }
+        assert!(turn.awaiting_requests());
+        assert!(
+            matches!(&turn.usage, Some(u) if u.total_tokens == 63 && u.reasoning_tokens == Some(11))
+        );
+        let other = json!({"id":1,"method":"item/tool/call","params":{
+            "threadId":"t", "turnId":"previous", "callId":"a", "tool":"read", "arguments":{}
+        }});
+        assert!(turn.decode(&other, "t", &request).is_err());
+        let completed = json!({"method":"turn/completed","params":{
+            "threadId":"t", "turn":{"id":"current","status":"completed"}
+        }});
+        assert!(turn.decode(&completed, "t", &request).is_err());
     }
 }

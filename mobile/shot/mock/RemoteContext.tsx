@@ -277,6 +277,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   const [usageOverride, setUsageOverride] = useState<RemoteSessionUsage | null>(null);
   const [fusionSettings, setFusionSettings] = useState(initialFusionSettings);
   const [providers, setProviders] = useState(demoProviders);
+  const codexEnabled = useRef(new URLSearchParams(window.location.search).has("codex"));
   /**
    * The paired desktop's tasks.
    *
@@ -648,6 +649,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       "desktop_settings_v1",
       "skill_management_v1",
       "provider_management_v1",
+      "codex_adapter_v1",
       "workspace_pinning_v1",
       "compaction_v1",
       "fusion_v1",
@@ -737,6 +739,12 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     listSettingsModels: async (): Promise<RemoteModel[]> => new URLSearchParams(window.location.search).has("fusionSettings") ? [...demoModels, ...fusionSettingsModels] : demoModels,
     // Providers and models, as the desktop reports them. Mutations are applied
     // locally so the harness shows the same list a real write would produce.
+    codexAdapter: async (action: string) => {
+      if (action === "enable" || action === "disable") codexEnabled.current = action === "enable";
+      return codexEnabled.current
+        ? { enabled: true, state: "ready", version: "0.179.0", modelCount: 6, checkedAtMs: BOOT_TIME }
+        : { enabled: false, state: "disabled", version: null, modelCount: 0, checkedAtMs: null };
+    },
     listProviders: async () => providers,
     updateBuiltinProvider: async (provider: any) => {
       setProviders(current => ({

@@ -1,5 +1,7 @@
 import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import type {
+  CodexAdapterAction,
+  CodexAdapterStatus,
   ProvidersView,
   ThinkingLevelProbeInput,
   ThinkingLevelProbeOutcome,
@@ -1496,6 +1498,10 @@ export async function generateRemoteTitle(
  */
 export async function listRemoteProviders(desktopId: string): Promise<ProvidersView> {
   return await requestRemotePeer<ProvidersView>(desktopId, { type: "list_providers" }, "list");
+}
+
+export function remoteCodexAdapter(desktopId: string, action: CodexAdapterAction) {
+  return invokeCommand<CodexAdapterStatus>("remote_peer_codex_adapter", { desktopId, action });
 }
 
 /**

@@ -79,7 +79,8 @@ struct Paging {
 /// ([`super::Workbench::surface_command`]) and this list have to account for
 /// every entry exactly once. That is the check whose absence let five entries
 /// advertise themselves and then answer `Unknown command`.
-pub const APP_COMMANDS: [&str; 21] = [
+pub const APP_COMMANDS: [&str; 22] = [
+    "/codex",
     "/fusion",
     "/persistent",
     "/fusion-log",
@@ -2507,6 +2508,40 @@ impl Live {
             .to_string();
         let arg = parts.next().unwrap_or("").trim().to_string();
         match name.as_str() {
+            "codex" => {
+                let action = if arg.is_empty() {
+                    "status"
+                } else {
+                    arg.as_str()
+                };
+                let usage = "/codex enable | disable | recheck";
+                self.notice = Some(
+                    if !matches!(action, "enable" | "disable" | "status" | "recheck") {
+                        usage.to_owned()
+                    } else {
+                        match self.client.codex_adapter(action).await {
+                            Err(error) => i18n::render(self.lang, Key::WorkflowFailed, &[&error]),
+                            Ok(data) => {
+                                self.refresh_models().await;
+                                let key = match data["state"].as_str().unwrap_or_default() {
+                                    "disabled" => Key::CodexDisabled,
+                                    "checking" => Key::CodexChecking,
+                                    "ready" => Key::CodexReady,
+                                    "not_installed" => Key::CodexMissing,
+                                    "login_required" => Key::CodexLogin,
+                                    "incompatible" => Key::CodexIncompatible,
+                                    "no_models" => Key::CodexEmpty,
+                                    "timeout" => Key::CodexTimeout,
+                                    "conflict" => Key::CodexConflict,
+                                    _ => Key::CodexFailed,
+                                };
+                                let state = i18n::render(self.lang, key, &[&data["modelCount"]]);
+                                format!("Codex: {state} · {usage}")
+                            }
+                        }
+                    },
+                );
+            }
             "fusion" => {
                 self.fusion_enabled = self
                     .client
@@ -11376,6 +11411,28 @@ mod tests {
             "{notice:?}"
         );
         live.client.disconnect();
+    }
+
+    #[tokio::test]
+    async fn codex_command_checks_input_and_refreshes_the_catalogue() {
+        let (mut live, seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("codex_adapter", r#"{"state":"ready","modelCount":9}"#),
+            ("list_models", r#"{"models":[]}"#),
+        ])
+        .await;
+        seen.lock().unwrap().clear();
+        live.command("/codex bad").await;
+        assert!(live.notice.as_deref().unwrap().contains("/codex"));
+        live.command("/codex enable").await;
+        assert!(
+            live.notice.as_deref().unwrap().contains('9'),
+            "{:?}",
+            live.notice
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.iter().filter(|c| *c == "codex_adapter").count(), 1);
+        assert!(seen.iter().any(|c| c == "list_models"));
     }
 
     /// `/fusion-log` walks the pages the agent hands out and prints them as one

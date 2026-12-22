@@ -295,6 +295,14 @@
       "x-ts-type": "CustomProviderUpsert | BuiltinProviderUpdate",
       "description": "Provider configuration: one whole provider write (see `list_providers` in `remote_host::business`)."
     },
+    "action": {
+      "x-rust-name": "action",
+      "x-rust-type": "String",
+      "default": "",
+      "x-ts-type": "\"status\" | \"enable\" | \"disable\" | \"recheck\"",
+      "type": "string",
+      "description": "codex_adapter: read or change the host Agent's Codex CLI adapter (codex_adapter_v1)."
+    },
     "probe": {
       "x-rust-name": "probe",
       "x-rust-type": "serde_json::Value",

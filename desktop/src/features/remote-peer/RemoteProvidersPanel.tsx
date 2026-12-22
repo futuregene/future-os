@@ -1,16 +1,19 @@
-import type { BuiltinProvider, CustomProvider, ProvidersView } from "../../integrations/agent/providers";
+import type { BuiltinProvider, CodexAdapterAction, CustomProvider, ProvidersView } from "../../integrations/agent/providers";
 import type { CustomProviderSubmit } from "../settings/CustomProviderDialog";
 import type { RemotePeer } from "./remotePeerClient";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { BuiltinProviderKeyDialog } from "../settings/BuiltinProviderKeyDialog";
+import { CodexAdapterSettings } from "../settings/CodexAdapterSettings";
 import { CustomProviderDialog } from "../settings/CustomProviderDialog";
 import { SettingsList, SettingsRow, SettingsSection } from "../settings/SettingsPrimitives";
+import { forgetHostCatalogue, hostModels } from "./remoteHostCatalog";
 import {
   deleteRemoteCustomProvider,
   listRemoteProviders,
   probeRemoteThinkingLevel,
+  remoteCodexAdapter,
   updateRemoteBuiltinProvider,
   upsertRemoteCustomProvider,
 } from "./remotePeerClient";
@@ -47,6 +50,7 @@ export function RemoteProvidersPanel({
   const [editingBuiltin, setEditingBuiltin] = useState<BuiltinProvider | null>(null);
   const [removing, setRemoving] = useState<CustomProvider | null>(null);
 
+  const adapter = useCallback((action: CodexAdapterAction) => remoteCodexAdapter(peer.desktopId, action), [peer.desktopId]);
   const load = useCallback(async () => {
     setError(null);
     try {
@@ -116,6 +120,19 @@ export function RemoteProvidersPanel({
       {error ? <p className="text-xs text-danger">{error}</p> : null}
       {hint ? <p className="text-xs text-ink-muted">{hint}</p> : null}
 
+      {available && peer.features.includes("codex_adapter_v1")
+        ? (
+            <CodexAdapterSettings
+              key={peer.desktopId}
+              desktopId={peer.desktopId}
+              request={adapter}
+              onChanged={() => {
+                forgetHostCatalogue(peer.desktopId, "models");
+                void hostModels(peer.desktopId).catch(() => undefined);
+              }}
+            />
+          )
+        : null}
       <SettingsList>
         {custom.map(provider => (
           <SettingsRow

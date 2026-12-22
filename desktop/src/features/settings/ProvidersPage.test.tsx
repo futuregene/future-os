@@ -9,6 +9,7 @@ import { ProvidersPage } from "./ProvidersPage";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mocks = vi.hoisted(() => ({
+  codexAdapter: vi.fn(),
   deleteCustomProvider: vi.fn(),
   listAgentProviders: vi.fn(),
   logoutFutureProvider: vi.fn(),
@@ -20,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../integrations/agent/providers", () => ({
+  codexAdapter: mocks.codexAdapter,
   deleteCustomProvider: mocks.deleteCustomProvider,
   listAgentProviders: mocks.listAgentProviders,
   logoutFutureProvider: mocks.logoutFutureProvider,
@@ -108,6 +110,7 @@ const roots: { root: ReturnType<typeof createRoot>; container: HTMLElement }[] =
 
 beforeEach(() => {
   for (const key of Object.keys(mocks) as (keyof typeof mocks)[]) mocks[key].mockReset();
+  mocks.codexAdapter.mockResolvedValue({ state: "disabled", enabled: false });
   mocks.peekAgentProviders.mockReturnValue(VIEW);
   mocks.listAgentProviders.mockResolvedValue(VIEW);
 });
@@ -595,4 +598,35 @@ describe("providersPage catalogue reloads", () => {
     expect(mocks.listAgentProviders).toHaveBeenCalledTimes(2);
     expect(container.textContent).not.toContain("Anthropic");
   });
+});
+
+it("keeps an enabled but signed-out adapter switchable, rechecks and refreshes the model picker", async () => {
+  let state = "disabled";
+  mocks.codexAdapter.mockImplementation(async (action) => {
+    if (action !== "status")
+      state = action === "enable" ? "login_required" : action === "disable" ? "disabled" : "ready";
+    return { enabled: state !== "disabled", state, modelCount: state === "ready" ? 2 : 0, version: "0.179.0", checkedAtMs: 1234567890 };
+  });
+  const changed = vi.fn();
+  const container = await renderPage({ onProvidersChanged: changed });
+  const toggle = container.querySelector<HTMLButtonElement>("[role=\"switch\"][aria-label=\"Codex CLI\"]")!;
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(button(container, "Recheck")).toBeUndefined();
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(container.textContent).toContain("codex login");
+  await act(async () => button(container, "Recheck")!.click());
+  expect(container.textContent).toContain("0.179.0 · 2 models");
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(changed).toHaveBeenCalledTimes(3);
+});
+
+it("reports a rejected adapter read without leaking the host error or enabling a blind write", async () => {
+  mocks.codexAdapter.mockRejectedValueOnce(new Error("host private details"));
+  const container = await renderPage();
+  expect(container.textContent).not.toContain("host private details");
+  expect(container.querySelector<HTMLButtonElement>("[role=\"switch\"]")!.disabled).toBe(true);
+  await act(async () => button(container, "Retry")!.click());
+  expect(container.querySelector<HTMLButtonElement>("[role=\"switch\"]")!.disabled).toBe(false);
 });

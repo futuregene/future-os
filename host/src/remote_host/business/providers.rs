@@ -17,8 +17,8 @@
 //! shape the desktop forms send.
 
 use crate::agent_providers::{
-    delete_custom_provider, list_agent_providers, probe_thinking_level, update_builtin_provider,
-    upsert_custom_provider, ProvidersView, ThinkingLevelProbeInput,
+    codex_adapter, delete_custom_provider, list_agent_providers, probe_thinking_level,
+    update_builtin_provider, upsert_custom_provider, ProvidersView, ThinkingLevelProbeInput,
 };
 use future_remote_protocol::IncomingCmd;
 use future_remote_server::services::ReplySink;
@@ -40,6 +40,10 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
         "delete_custom_provider" => {
             reply_view(sink, delete_custom_provider(cmd.provider_id.clone()).await).await;
         }
+        "codex_adapter" => match codex_adapter(&cmd.action).await {
+            Ok(data) => reply(sink, true, data, None).await,
+            Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+        },
         // One level of a provider the peer is still editing: nothing is saved,
         // and a refused level is a *reply* (`ok: false`) rather than an error.
         // The caller treats a failed reply as "stop detecting" and an `ok: false`
