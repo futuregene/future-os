@@ -65,6 +65,8 @@
     "tasks": "Scheduled tasks",
     "openSearch": "Search conversations",
     "closeSearch": "Close search",
+    "searchShort": "Search",
+    "searchHint": "Try another title or workspace name.",
     "searchConversations": "Search conversations",
     "clearSearch": "Clear search",
     "noMatches": "No matching conversations",

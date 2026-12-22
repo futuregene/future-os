@@ -45,6 +45,7 @@ import { RemoteConversationRow } from "./RemoteConversationRow";
  */
 export function MergedRows({
   activeKey,
+  searching = false,
   ageLabels,
   chatSectionCollapsed,
   collapsedWorkspaces,
@@ -84,6 +85,7 @@ export function MergedRows({
   onToggleWorkspaceSection,
   workspaces: hostWorkspaces,
 }: {
+  searching?: boolean;
   activeKey: string | null;
   /** The age label to draw on a row, by row key (the recent view only). */
   ageLabels?: ReadonlyMap<string, string>;
@@ -384,8 +386,8 @@ export function MergedRows({
     );
   }
 
-  if (rows.length === 0 && workspaceGroups.length === 0) {
-    return <div className="px-2 py-1 text-xs text-ink-muted">{t("activityRail.noChats")}</div>;
+  if (rows.length === 0 && workspaceGroups.length === 0 && !remoteMore) {
+    return searching ? null : <div className="px-2 py-1 text-xs text-ink-muted">{t("activityRail.noChats")}</div>;
   }
 
   if (view === "recent" && recentSections) {
@@ -511,9 +513,9 @@ export function MergedRows({
         </RailSectionHeader>
         {workspaceSectionCollapsed
           ? null
-          : workspaceGroups.length === 0
-            ? <div className="px-2 py-1 text-xs text-ink-muted">{t("activityRail.noWorkspaceThreads")}</div>
-            : null}
+          : !searching && workspaceGroups.length === 0
+              ? <div className="px-2 py-1 text-xs text-ink-muted">{t("activityRail.noWorkspaceThreads")}</div>
+              : null}
         {workspaceSectionCollapsed
           ? null
           : workspaceGroups.map((group) => {
@@ -642,7 +644,7 @@ export function MergedRows({
         >
           {t("activityRail.chatHeader")}
         </RailSectionHeader>
-        {!chatSectionCollapsed && chats.length === 0
+        {!searching && !chatSectionCollapsed && chats.length === 0
           ? <div className="px-2 py-1 text-xs text-ink-muted">{t("activityRail.noChats")}</div>
           : null}
         <div className="shrink-0 space-y-0.5" data-testid="merged-conversations">

@@ -162,13 +162,13 @@ describe("useWorkspaceForm", () => {
     harness.unmount();
   });
 
-  it("falls back to the most recent workspace on cancel, or to chat when there is none", () => {
+  it("keeps the original mode and workspace on cancel", () => {
     const list = [workspace("recent", "/work/recent"), workspace("older", "/work/older")];
     const withWorkspaces = setup({ workspaces: list });
     act(() => withWorkspaces.harness.current.begin());
     act(() => withWorkspaces.harness.current.cancel());
-    expect(withWorkspaces.calls.selected).toEqual(["recent"]);
-    expect(withWorkspaces.calls.modes).toEqual(["workspace"]);
+    expect(withWorkspaces.calls.selected).toEqual([]);
+    expect(withWorkspaces.calls.modes).toEqual([]);
     expect(withWorkspaces.harness.current.mode).toBeNull();
     withWorkspaces.harness.unmount();
 
@@ -177,7 +177,7 @@ describe("useWorkspaceForm", () => {
     act(() => empty.harness.current.begin());
     act(() => empty.harness.current.cancel());
     expect(empty.calls.selected).toEqual([]);
-    expect(empty.calls.modes).toEqual(["chat"]);
+    expect(empty.calls.modes).toEqual([]);
     empty.harness.unmount();
   });
 
@@ -238,6 +238,16 @@ describe("useWorkspaceForm", () => {
     await pick("/");
     expect(harness.current.path).toBe("/");
     expect(harness.current.displayName).toBe("Workspace");
+    harness.unmount();
+  });
+
+  it("keeps the previous directory and reports a native picker failure", async () => {
+    const { harness, pick } = setup();
+    await pick("/work/project");
+    dialog.open.mockRejectedValueOnce(new Error("picker unavailable"));
+    await act(async () => harness.current.pickFolder());
+    expect(harness.current.error).toBe("picker unavailable");
+    expect(harness.current.path).toBe("/work/project");
     harness.unmount();
   });
 

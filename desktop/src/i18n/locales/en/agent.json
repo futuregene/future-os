@@ -359,8 +359,11 @@
   "newConversation": {
     "headerTitle": "New conversation",
     "chatSubtitle": "Chat",
-    "welcome": "Welcome",
-    "placeholder": "Describe the task, @ to add files, / to use skills, # to reference a conversation",
+    "welcome": "What would you like to work on?",
+    "placeholder": "Describe your task or ask a question",
+    "files": "Add a file",
+    "skills": "Tools and skills",
+    "sessions": "Reference a conversation",
     "workspace": "Workspace",
     "noWorkspaces": "No workspaces yet.",
     "openExisting": "Open workspace",
