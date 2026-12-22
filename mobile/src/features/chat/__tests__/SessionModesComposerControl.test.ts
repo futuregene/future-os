@@ -96,6 +96,32 @@ test("capability gating hides the control from an older host", async () => {
   act(() => tree.unmount());
 });
 
+test("a draft only offers first-turn Persistent Mode, without contacting a session", async () => {
+  const remote = controls(jest.fn(), jest.fn());
+  remote.selectedSessionId = "";
+  remote.draft = true;
+  remote.setDraftPersistent = jest.fn();
+  const legacy = await render(remote);
+  expect(legacy.root.findAllByType(Pressable)).toHaveLength(0);
+  act(() => legacy.unmount());
+
+  remote.capabilities = new Set([...remote.capabilities, "persistent_prompt_v1"]);
+  for (const enabled of [false, true]) {
+    const tree = await render({ ...remote, draftPersistent: enabled });
+    const status = enabled ? "chat.persistentAwaitingGoal" : "chat.persistentOffStatus";
+    act(() => press(tree, `chat.persistentTitle: ${status}`).props.onPress());
+    const toggle = press(tree, enabled ? "chat.persistentDraftOff" : "chat.persistentStart");
+    expect(toggle.props["aria-checked"]).toBe(enabled);
+    expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseTitle")).toBe(false);
+    act(() => toggle.props.onPress());
+    expect(remote.setDraftPersistent).toHaveBeenLastCalledWith(!enabled);
+    act(() => tree.unmount());
+  }
+  expect(remote.getPersistent).not.toHaveBeenCalled();
+  expect(remote.controlPersistent).not.toHaveBeenCalled();
+  expect(remote.getSessionComputerUse).not.toHaveBeenCalled();
+});
+
 test("one icon opens a menu containing both execution modes", async () => {
   const tree = await render(controls(jest.fn(async () => snapshot({})), jest.fn()));
   const triggers = tree.root.findAll(item => item.props.accessibilityLabel === "chat.sessionModesTrigger" && typeof item.props.onPress === "function");

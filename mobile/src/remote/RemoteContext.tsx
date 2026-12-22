@@ -111,6 +111,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   draft: boolean;
   draftMode: "chat" | "workspace";
   draftWorkspaceId: string;
+  draftPersistent: boolean;
+  setDraftPersistent(enabled: boolean): void;
   timeline: TimelineState;
   timelinePending: boolean;
   timelineSyncStatus: import("@future-os/remote-client/syncEngine").TimelineSyncStatus;
@@ -476,6 +478,7 @@ function samePublishedData(previous: RuntimeEntry | undefined, next: RuntimeEntr
     && previous.catalog.approvalTier === next.catalog.approvalTier
     && previous.catalog.sandboxAvailable === next.catalog.sandboxAvailable
     && previous.catalog.sandboxCode === next.catalog.sandboxCode
+    && previous.conversation.draftPersistent === next.conversation.draftPersistent
     && previous.conversation.modelId === next.conversation.modelId
     && previous.conversation.thinkingLevel === next.conversation.thinkingLevel
     && previous.conversation.sessionUsage === next.conversation.sessionUsage;
@@ -686,6 +689,8 @@ function machineSurface(
     draft: runtime?.draft ?? false,
     draftMode: runtime?.draftMode ?? "chat",
     draftWorkspaceId: runtime?.draftWorkspaceId ?? "",
+    draftPersistent: runtime?.draft === true && runtime.conversation.draftPersistent,
+    setDraftPersistent: runtime?.conversation.setDraftPersistent ?? noop,
     streaming: runtime?.streaming ?? false,
     compacting: runtime?.compacting ?? false,
     modelId: runtime?.conversation.modelId ?? "",
@@ -1388,6 +1393,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     activeRuntime?.conversation.probeGitRepo,
     activeRuntime?.conversation.getGitCommit,
     activeRuntime?.conversation.listSkills,
+    activeRuntime?.conversation.draftPersistent,
     activeRuntime?.conversation.modelId,
     activeRuntime?.conversation.newConversation,
     activeRuntime?.conversation.prepareAttachment,
