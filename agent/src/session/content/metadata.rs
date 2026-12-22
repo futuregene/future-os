@@ -114,7 +114,7 @@ impl SqliteStore {
         session: &str,
         fields: Map<String, Value>,
     ) -> Result<()> {
-        self.publish_segmented_metadata(session, fields, Vec::new(), false)
+        self.publish_segmented_metadata(session, fields, Vec::new(), false, None)
     }
 
     pub(crate) fn commit_segmented_run_metadata(
@@ -122,8 +122,9 @@ impl SqliteStore {
         session: &str,
         fields: Map<String, Value>,
         terminals: Vec<Value>,
+        persistent: Option<crate::persistent::TerminalWrite>,
     ) -> Result<()> {
-        self.publish_segmented_metadata(session, fields, terminals, true)
+        self.publish_segmented_metadata(session, fields, terminals, true, persistent)
     }
 
     fn publish_segmented_metadata(
@@ -132,6 +133,7 @@ impl SqliteStore {
         fields: Map<String, Value>,
         following: Vec<Value>,
         run_boundary: bool,
+        persistent: Option<crate::persistent::TerminalWrite>,
     ) -> Result<()> {
         validate_object(&fields)?;
         ensure!(
@@ -171,6 +173,7 @@ impl SqliteStore {
                 "run boundary exceeds its header byte budget"
             );
             let (s, op, p) = (session.to_owned(), operation.clone(), prefix.clone());
+            let persistent_for_commit = persistent.clone();
             self.db.call_as("content_metadata", move |db| {
                 let tx=database::begin_write_transaction(db)?;
             let s=crate::session::identity::BoundIdentity::session(&tx,&s)?;
@@ -190,6 +193,9 @@ impl SqliteStore {
                         // not apply an older run's counters over a newer run.
                         crate::session::sqlite_store::insert_transcript_entries(&tx,&s,following.clone())?;
                         for terminal in &following {super::terminal::publish(&tx,&s,terminal)?;}
+                        if let Some(write) = persistent_for_commit.as_ref() {
+                            crate::persistent::apply_terminal_write(&tx,&s,write)?;
+                        }
                         tx.commit()?;return Ok(());
                     }
                 }
@@ -242,6 +248,9 @@ impl SqliteStore {
                 crate::session::sqlite_store::insert_transcript_entries(&tx,&s,headers)?;
                 for terminal in terminals {super::terminal::publish(&tx,&s,&terminal)?;}
                 tx.execute("UPDATE sessions SET revision=revision+1 WHERE id=?1",[&s])?;
+                if let Some(write) = persistent_for_commit.as_ref() {
+                    crate::persistent::apply_terminal_write(&tx,&s,write)?;
+                }
                 tx.commit()?;Ok(())
             })
         })();

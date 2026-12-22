@@ -92,13 +92,19 @@ impl SqliteStore {
     /// Commit transcript changes, derived run state and terminal events as a
     /// single durability boundary. All values are owned by the writer job.
     pub fn commit(&self, session: &str, entries: Vec<Value>, events: Vec<Value>) -> Result<()> {
-        self.commit_entries(session, entries, events, false)
+        self.commit_entries_with_persistent(session, entries, events, false, None)
     }
 
-    pub(crate) fn commit_terminal_entries(
+    #[cfg(test)]
+    pub(crate) fn commit_terminal_entries(&self, session: &str, entries: Vec<Value>) -> Result<()> {
+        self.commit_terminal_entries_with_persistent(session, entries, None)
+    }
+
+    pub(crate) fn commit_terminal_entries_with_persistent(
         &self,
         session: &str,
         mut entries: Vec<Value>,
+        persistent: Option<crate::persistent::TerminalWrite>,
     ) -> Result<()> {
         if self.storage_format(session)? == crate::session::content::FORMAT_VERSION {
             if let Some(info) = entries
@@ -108,18 +114,19 @@ impl SqliteStore {
             {
                 let fields = crate::session::content::metadata::run_fields(&info["content"])?;
                 entries.retain(|entry| entry["type"] != "session_info");
-                return self.commit_segmented_run_metadata(session, fields, entries);
+                return self.commit_segmented_run_metadata(session, fields, entries, persistent);
             }
         }
-        self.commit_entries(session, entries, Vec::new(), true)
+        self.commit_entries_with_persistent(session, entries, Vec::new(), true, persistent)
     }
 
-    fn commit_entries(
+    fn commit_entries_with_persistent(
         &self,
         session: &str,
         entries: Vec<Value>,
         events: Vec<Value>,
         terminal: bool,
+        persistent: Option<crate::persistent::TerminalWrite>,
     ) -> Result<()> {
         let canonical_terminal =
             terminal && self.storage_format(session)? == crate::session::content::FORMAT_VERSION;
@@ -151,6 +158,9 @@ impl SqliteStore {
             }
             for event in events {
                 insert_event_record(&tx, &session, event)?;
+            }
+            if let Some(write) = persistent.as_ref() {
+                crate::persistent::apply_terminal_write(&tx, &session, write)?;
             }
             tx.commit()?;
             Ok(())

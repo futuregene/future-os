@@ -8,6 +8,9 @@ pub struct PersistentLimits {
     pub max_duration_ms: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_credits_micros: Option<u64>,
+    /// Optional warning-only threshold. Crossing it never pauses the task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_credit_limit_micros: Option<u64>,
 }
 impl Default for PersistentLimits {
     fn default() -> Self {
@@ -17,6 +20,7 @@ impl Default for PersistentLimits {
             // Credits are an explicit opt-in cap; round and time limits still
             // bound unattended work by default.
             max_credits_micros: None,
+            soft_credit_limit_micros: None,
         }
     }
 }
@@ -46,13 +50,18 @@ pub struct Task {
     pub rounds: u32,
     pub limits: PersistentLimits,
     pub spent_micros: u64,
+    /// Amount reserved for the model request currently in flight.
+    pub reserved_micros: u64,
+    pub soft_limit_warned: bool,
     pub pending_ticket: bool,
+    pub ticket_id: Option<String>,
     pub wake_at_ms: Option<i64>,
     pub wake_condition: Option<String>,
     pub progress: String,
     pub evidence_refs: Vec<String>,
     pub stagnation: u32,
     pub last_progress_fingerprint: Option<String>,
+    pub last_round_fingerprint: Option<String>,
     pub verification: Option<String>,
     pub finish_summary: Option<String>,
     pub finish_pending: bool,
@@ -90,6 +99,19 @@ pub enum Control {
         root_user_entry_id: String,
     },
     Charge {
+        micros: u64,
+    },
+    /// Host-side round settlement. Progress is judged once per round from
+    /// verifiable evidence, independently of model-authored progress wording.
+    RoundSettled {
+        fingerprint: String,
+    },
+    /// Hold an estimated amount before a paid model request.
+    Reserve {
+        micros: u64,
+    },
+    /// Settle the current reservation with the actual charge and release it.
+    Settle {
         micros: u64,
     },
 }
@@ -130,6 +152,15 @@ impl Task {
     fn terminal(&self) -> bool {
         matches!(self.phase, TaskPhase::Done | TaskPhase::Stopped)
     }
+    fn mark_soft_limit(&mut self) {
+        if self
+            .limits
+            .soft_credit_limit_micros
+            .is_some_and(|limit| self.spent_micros.saturating_add(self.reserved_micros) >= limit)
+        {
+            self.soft_limit_warned = true;
+        }
+    }
     pub fn apply(&mut self, c: Control, now_ms: i64) -> Result<(), &'static str> {
         match c {
             Control::Off => {
@@ -139,6 +170,7 @@ impl Task {
                     self.pause_reason = Some("user_off".into());
                     self.enabled = false;
                     self.pending_ticket = false;
+                    self.ticket_id = None;
                     self.wake_at_ms = None;
                     self.generation = self.generation.saturating_add(1);
                     if matches!(self.phase, TaskPhase::Active | TaskPhase::Waiting) {
@@ -156,6 +188,7 @@ impl Task {
                     self.pause_reason = Some(reason);
                     self.phase = TaskPhase::Paused;
                     self.pending_ticket = false;
+                    self.ticket_id = None;
                     self.wake_at_ms = None;
                     self.generation = self.generation.saturating_add(1);
                     self.bump();
@@ -185,6 +218,7 @@ impl Task {
                     self.pending_ticket = false;
                     self.wake_at_ms = None;
                     self.phase = TaskPhase::Stopped;
+                    self.ticket_id = None;
                     self.generation = self.generation.saturating_add(1);
                     self.bump();
                 }
@@ -200,6 +234,10 @@ impl Task {
                     .saturating_sub(self.started_at_ms)
                     .saturating_sub(self.human_wait_ms);
                 self.limits = l;
+                self.soft_limit_warned =
+                    self.limits.soft_credit_limit_micros.is_some_and(|limit| {
+                        self.spent_micros.saturating_add(self.reserved_micros) >= limit
+                    });
                 self.deadline_ms = self
                     .started_at_ms
                     .saturating_add(self.human_wait_ms)
@@ -215,6 +253,7 @@ impl Task {
                     self.phase = TaskPhase::Paused;
                     self.pause_reason = Some("restart".into());
                     self.pending_ticket = false;
+                    self.ticket_id = None;
                     self.current_run_id = None;
                     self.paused_at_ms = Some(now_ms);
                     self.generation = self.generation.saturating_add(1);
@@ -226,15 +265,13 @@ impl Task {
                 evidence_refs,
                 artifact_fingerprint,
             } => {
-                let fp = artifact_fingerprint
-                    .map(|fingerprint| format!("artifact:{fingerprint}"))
-                    .unwrap_or_else(|| format!("{}|{}", summary.trim(), evidence_refs.join(",")));
-                if self.last_progress_fingerprint.as_deref() == Some(fp.as_str()) {
-                    self.stagnation = self.stagnation.saturating_add(1);
-                } else {
-                    self.stagnation = 0;
-                    self.last_progress_fingerprint = Some(fp);
-                }
+                self.last_progress_fingerprint = Some(
+                    artifact_fingerprint
+                        .map(|fingerprint| format!("artifact:{fingerprint}"))
+                        .unwrap_or_else(|| {
+                            format!("{}|{}", summary.trim(), evidence_refs.join(","))
+                        }),
+                );
                 self.progress = summary;
                 self.evidence_refs = evidence_refs;
                 self.bump();
@@ -256,12 +293,50 @@ impl Task {
                 self.evidence_refs.clear();
                 self.stagnation = 0;
                 self.last_progress_fingerprint = None;
+                self.last_round_fingerprint = None;
+                self.finish_pending = false;
+                self.finish_summary = None;
                 self.pending_ticket = false;
+                self.ticket_id = None;
+                self.wake_at_ms = None;
+                self.wake_condition = None;
+                self.current_run_id = None;
+                self.enabled = true;
+                self.phase = TaskPhase::Active;
+                self.pause_reason = None;
+                self.paused_at_ms = None;
                 self.generation = self.generation.saturating_add(1);
                 self.bump();
             }
             Control::Charge { micros } => {
                 self.spent_micros = self.spent_micros.saturating_add(micros);
+                self.mark_soft_limit();
+                self.bump();
+            }
+            Control::RoundSettled { fingerprint } => {
+                if self.last_round_fingerprint.as_deref() == Some(fingerprint.as_str()) {
+                    self.stagnation = self.stagnation.saturating_add(1);
+                } else {
+                    self.stagnation = 0;
+                    self.last_round_fingerprint = Some(fingerprint);
+                }
+                self.bump();
+            }
+            Control::Reserve { micros } => {
+                if let Some(limit) = self.limits.max_credits_micros {
+                    let committed = self.spent_micros.saturating_add(self.reserved_micros);
+                    if committed.saturating_add(micros) > limit {
+                        return Err("credit_limit");
+                    }
+                }
+                self.reserved_micros = self.reserved_micros.saturating_add(micros);
+                self.mark_soft_limit();
+                self.bump();
+            }
+            Control::Settle { micros } => {
+                self.reserved_micros = 0;
+                self.spent_micros = self.spent_micros.saturating_add(micros);
+                self.mark_soft_limit();
                 self.bump();
             }
             Control::Start { .. } => return Err("Start creates a task"),
@@ -281,7 +356,7 @@ impl Task {
         if self
             .limits
             .max_credits_micros
-            .is_some_and(|l| self.spent_micros >= l)
+            .is_some_and(|l| self.spent_micros.saturating_add(self.reserved_micros) >= l)
         {
             return Err("credit_limit");
         }
@@ -366,10 +441,8 @@ mod tests {
         let mut t = task();
         for _ in 0..4 {
             t.apply(
-                Control::UpdateProgress {
-                    summary: "same".into(),
-                    evidence_refs: vec![],
-                    artifact_fingerprint: None,
+                Control::RoundSettled {
+                    fingerprint: "host:same".into(),
                 },
                 2,
             )
@@ -380,12 +453,19 @@ mod tests {
     #[test]
     fn artifact_fingerprint_overrides_rewording_but_changed_artifact_progresses() {
         let mut t = task();
-        for n in 0..4 {
+        for _ in 0..4 {
             t.apply(
                 Control::UpdateProgress {
-                    summary: format!("rewording {n}"),
+                    summary: "rewording".into(),
                     evidence_refs: vec!["answer.txt".into()],
                     artifact_fingerprint: Some("answer.txt:1:aaa".into()),
+                },
+                2,
+            )
+            .unwrap();
+            t.apply(
+                Control::RoundSettled {
+                    fingerprint: "host:answer.txt:1:aaa".into(),
                 },
                 2,
             )
@@ -393,10 +473,8 @@ mod tests {
         }
         assert_eq!(t.can_continue(10), Err("no_progress"));
         t.apply(
-            Control::UpdateProgress {
-                summary: "rewording".into(),
-                evidence_refs: vec!["answer.txt".into()],
-                artifact_fingerprint: Some("answer.txt:2:bbb".into()),
+            Control::RoundSettled {
+                fingerprint: "host:answer.txt:2:bbb".into(),
             },
             2,
         )
@@ -404,6 +482,38 @@ mod tests {
         assert_eq!(t.stagnation, 0);
         assert_eq!(t.can_continue(10), Ok(()));
     }
+
+    #[test]
+    fn reservation_holds_cap_and_soft_threshold_is_warning_only() {
+        let mut t = task();
+        t.limits.max_credits_micros = Some(100);
+        t.limits.soft_credit_limit_micros = Some(50);
+        t.apply(Control::Reserve { micros: 60 }, 2).unwrap();
+        assert_eq!((t.spent_micros, t.reserved_micros), (0, 60));
+        assert!(t.soft_limit_warned);
+        assert_eq!(
+            t.apply(Control::Reserve { micros: 41 }, 2),
+            Err("credit_limit")
+        );
+        t.apply(Control::Settle { micros: 40 }, 2).unwrap();
+        assert_eq!((t.spent_micros, t.reserved_micros), (40, 0));
+        t.apply(Control::Reserve { micros: 60 }, 2).unwrap();
+        assert_eq!(t.spent_micros + t.reserved_micros, 100);
+        t.apply(Control::Settle { micros: 65 }, 2).unwrap();
+        assert_eq!(t.spent_micros, 105);
+        assert_eq!(t.can_continue(2), Err("credit_limit"));
+    }
+
+    #[test]
+    fn reservation_without_hard_cap_never_blocks() {
+        let mut t = task();
+        t.limits.soft_credit_limit_micros = Some(10);
+        t.apply(Control::Reserve { micros: 20 }, 2).unwrap();
+        assert_eq!(t.reserved_micros, 20);
+        assert!(t.soft_limit_warned);
+        assert_eq!(t.can_continue(2), Ok(()));
+    }
+
     #[test]
     fn default_budget_has_no_credit_cap() {
         let limits = PersistentLimits::default();
@@ -477,6 +587,7 @@ mod tests {
                             max_rounds: 100,
                             max_duration_ms: 10_000_000,
                             max_credits_micros: None,
+                            soft_credit_limit_micros: None,
                         }),
                         i,
                     );
