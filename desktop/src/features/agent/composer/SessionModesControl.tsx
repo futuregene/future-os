@@ -31,6 +31,8 @@ export interface SessionComputerUseState {
   globalEnabled: boolean;
   /** True only when both switches are on. */
   effective: boolean;
+  /** Whether the session's model declares image input; absent on older agents. */
+  modelSupportsImages?: boolean;
 }
 
 /**
@@ -86,6 +88,7 @@ export function SessionModesControl({
           enabled: !!payload.enabled,
           globalEnabled: !!payload.globalEnabled,
           effective: !!payload.effective,
+          modelSupportsImages: payload.modelSupportsImages,
         });
       }
     };
@@ -163,27 +166,35 @@ export function SessionModesControl({
       ? (zh ? "已完成" : "complete")
       : (zh ? "未开启" : "off");
 
-  const computerUseOn = computerUse?.effective === true;
+  const computerUseSwitchesOn = computerUse?.effective === true;
+  const computerUseModelBlocked = computerUseSwitchesOn && computerUse?.modelSupportsImages === false;
+  const computerUseOn = computerUseSwitchesOn && !computerUseModelBlocked;
   const computerUsePendingGlobal = computerUse?.enabled === true && computerUse.globalEnabled === false;
   const computerUseStatus = !computerUse
     ? (zh ? "不可用" : "unavailable")
     : computerUseOn
       ? (zh ? "已开启" : "on")
-      : computerUsePendingGlobal
-        ? (zh ? "待全局开启" : "global off")
-        : (zh ? "已关闭" : "off");
+      : computerUseModelBlocked
+        ? (zh ? "模型不支持图像" : "model needs image input")
+        : computerUsePendingGlobal
+          ? (zh ? "待全局开启" : "global off")
+          : (zh ? "已关闭" : "off");
   const computerUseTitle = !computerUse
     ? (zh ? "此会话的 Computer Use 开关" : "Computer Use for this session")
     : computerUseOn
       ? (zh ? "此会话已启用 Computer Use；点击关闭" : "Computer Use is enabled for this session; click to turn off")
-      : computerUsePendingGlobal
-        ? (zh ? "此会话已开启，但全局 Computer Use 开关未开启，当前不会生效" : "Enabled for this session, but the global Computer Use switch is off, so it is not active yet")
-        : (zh ? "为此会话开启 Computer Use（还需全局开关也开启）" : "Turn on Computer Use for this session (the global switch must also be on)");
+      : computerUseModelBlocked
+        ? (zh ? "开关已开启，但当前模型不支持图像输入，Computer Use 工具不会注入" : "Switches are on, but this model has no image input, so Computer Use tools are not injected")
+        : computerUsePendingGlobal
+          ? (zh ? "此会话已开启，但全局 Computer Use 开关未开启，当前不会生效" : "Enabled for this session, but the global Computer Use switch is off, so it is not active yet")
+          : (zh ? "为此会话开启 Computer Use（还需全局开关也开启）" : "Turn on Computer Use for this session (the global switch must also be on)");
   const computerUseHint = computerUseOn
     ? (zh ? "仅对当前会话生效，全局开关已开启。" : "Applies to this conversation only; the global switch is on.")
-    : computerUsePendingGlobal
-      ? (zh ? "请在设置中开启全局 Computer Use 开关后生效。" : "Turn on the global Computer Use switch in Settings to activate it.")
-      : (zh ? "仅对当前会话生效，还需要全局 Computer Use 开关开启。" : "Applies to this conversation only and also needs the global Computer Use switch on.");
+    : computerUseModelBlocked
+      ? (zh ? "当前模型不支持图像输入，请切换到支持图像输入的模型。" : "Switch to a model that accepts image input to activate it.")
+      : computerUsePendingGlobal
+        ? (zh ? "请在设置中开启全局 Computer Use 开关后生效。" : "Turn on the global Computer Use switch in Settings to activate it.")
+        : (zh ? "仅对当前会话生效，还需要全局 Computer Use 开关开启。" : "Applies to this conversation only and also needs the global Computer Use switch on.");
 
   return (
     <span data-testid="session-modes">

@@ -143,20 +143,26 @@ export function SessionModesComposerControl({
               ? t("chat.persistentActive")
               : t("chat.persistentOffStatus");
   const persistentStatus = persistentSupported ? label : t("chat.persistentUnavailable");
-  const computerUseOn = computerUse?.effective === true;
+  const switchesOn = computerUse?.effective === true;
+  const modelBlocked = switchesOn && computerUse?.modelSupportsImages === false;
+  const computerUseOn = switchesOn && !modelBlocked;
   const pendingGlobal = computerUse?.enabled === true && computerUse.globalEnabled === false;
   const computerUseStatus = !computerUse
     ? t("chat.computerUseUnavailable")
     : computerUseOn
       ? t("chat.computerUseOn")
-      : pendingGlobal
-        ? t("chat.computerUseGlobalOff")
-        : t("chat.computerUseOff");
+      : modelBlocked
+        ? t("chat.computerUseModelNeedsImages")
+        : pendingGlobal
+          ? t("chat.computerUseGlobalOff")
+          : t("chat.computerUseOff");
   const computerUseHint = computerUseOn
     ? t("chat.computerUseHintOn")
-    : pendingGlobal
-      ? t("chat.computerUseHintPending")
-      : t("chat.computerUseHintOff");
+    : modelBlocked
+      ? t("chat.computerUseHintModel")
+      : pendingGlobal
+        ? t("chat.computerUseHintPending")
+        : t("chat.computerUseHintOff");
   const lit = enabled || (computerUseSupported && computerUse?.enabled === true);
 
   return (

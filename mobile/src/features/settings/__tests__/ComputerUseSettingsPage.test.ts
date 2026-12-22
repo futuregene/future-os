@@ -123,4 +123,25 @@ describe("ComputerUseSettingsPage", () => {
     expect(strings()).toContain("desktopSettings.computerUsePlatformUnsupported");
     expect(strings()).toContain("no backend");
   });
+
+  test("shows prerequisite checks with required and optional gaps", async () => {
+    jest.clearAllMocks();
+    act(() => tree!.unmount());
+    snapshot = status({
+      prerequisites: [
+        { id: "helper", ok: false, required: true, detail: "helper not installed" },
+        { id: "future_cli", ok: false, required: false, detail: "not found on PATH" },
+      ],
+    });
+    await act(async () => {
+      tree = create(createElement(ComputerUseSettingsPage));
+    });
+    await flush();
+    expect(strings()).toContain("desktopSettings.computerUsePrerequisitesTitle");
+    expect(strings()).toContain("desktopSettings.computerUsePrerequisiteHelper");
+    expect(strings()).toContain("helper not installed");
+    expect(strings()).toContain("desktopSettings.computerUsePrerequisiteMissing");
+    expect(strings()).toContain("desktopSettings.computerUsePrerequisiteFutureCli");
+    expect(strings()).toContain("desktopSettings.computerUsePrerequisiteOptionalMissing");
+  });
 });

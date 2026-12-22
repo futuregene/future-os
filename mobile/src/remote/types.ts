@@ -176,6 +176,14 @@ export interface SessionComputerUseState {
   enabled: boolean;
   globalEnabled: boolean;
   effective: boolean;
+  modelSupportsImages?: boolean;
+}
+
+export interface ComputerUsePrerequisite {
+  id: string;
+  ok: boolean;
+  required: boolean;
+  detail: string;
 }
 
 /** Global Computer Use switch, helper and OS permission status on the desktop. */
@@ -196,4 +204,5 @@ export interface ComputerUseStatus {
   features?: Record<string, boolean | string | number | string[] | null | undefined> | string[] | null;
   degradation?: string | string[] | { active?: boolean; degraded?: boolean; reason?: string; reasons?: string[]; detail?: string } | null;
   lastRequestMs?: number | null;
+  prerequisites?: ComputerUsePrerequisite[];
 }

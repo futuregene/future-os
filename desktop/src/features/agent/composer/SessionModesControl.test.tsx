@@ -30,7 +30,7 @@ function snapshot(phase: "active" | "paused" | "done", enabled: boolean) {
   };
 }
 
-interface CuaState { enabled: boolean; globalEnabled: boolean; effective: boolean }
+interface CuaState { enabled: boolean; globalEnabled: boolean; effective: boolean; modelSupportsImages?: boolean }
 const cuaOff: CuaState = { enabled: false, globalEnabled: true, effective: false };
 
 let container: HTMLDivElement;
@@ -121,6 +121,16 @@ it("shows a session that is enabled while the global Computer Use switch is off"
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(container.textContent).toContain("待全局开启");
   expect(container.textContent).toContain("全局 Computer Use 开关");
+});
+
+it("marks Computer Use inactive when the model does not accept images", async () => {
+  await render({ cua: { enabled: true, globalEnabled: true, effective: true, modelSupportsImages: false } });
+  expect(trigger().getAttribute("aria-label")).toContain("模型不支持图像");
+  await openMenu();
+  const toggle = container.querySelector<HTMLButtonElement>("button[role='switch'][aria-label*='Computer Use']")!;
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(container.textContent).toContain("模型不支持图像");
+  expect(container.textContent).toContain("切换到支持图像输入的模型");
 });
 
 it("keeps the persistent menu to a switch with no pause or stop-task actions", async () => {

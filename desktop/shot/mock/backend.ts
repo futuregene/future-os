@@ -916,6 +916,19 @@ function globalComputerUseStatus() {
     helperVersion: "1.0.0",
     frontmost: null,
     error: null,
+    backend: "macos-swift",
+    features: ["session-isolation", "helper-epoch", "target", "deadline", "image-handle"],
+    degradation: [],
+    lastRequestMs: 0.7,
+    prerequisites: [
+      { id: "platform", ok: true, required: true, detail: "macos" },
+      { id: "helper", ok: true, required: true, detail: "/Applications/FutureOS Computer Use.app" },
+      { id: "helper_running", ok: globalComputerUseEnabled, required: false, detail: globalComputerUseEnabled ? "running v1.0.0" : "not running; starts on demand" },
+      { id: "helper_version", ok: true, required: false, detail: "matches installed v1.0.0" },
+      { id: "permissions", ok: true, required: true, detail: "screenRecording, accessibility granted" },
+      { id: "environment", ok: true, required: true, detail: "/usr/bin/open, /usr/sbin/screencapture available" },
+      { id: "future_cli", ok: true, required: false, detail: "/opt/homebrew/bin/future" },
+    ],
   };
 }
 

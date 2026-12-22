@@ -170,8 +170,10 @@ pub struct ComputerUseHelperStatus {
     pub backend: Option<String>,
     #[serde(default)]
     pub degradation: Value,
+    /// The macOS helper reports a fractional duration while the native
+    /// helpers report milliseconds; accept both shapes.
     #[serde(default)]
-    pub last_request_ms: Option<u64>,
+    pub last_request_ms: Option<f64>,
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -197,6 +199,15 @@ impl Default for ComputerUseHelperStatus {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUsePrerequisite {
+    pub id: String,
+    pub ok: bool,
+    pub required: bool,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComputerUseStatus {
@@ -216,6 +227,18 @@ pub struct ComputerUseStatus {
     pub helper_pid: Option<u32>,
     pub frontmost: Value,
     pub error: Option<String>,
+    #[serde(default)]
+    pub backend: Option<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub degradation: Value,
+    #[serde(default)]
+    pub last_request_ms: Option<f64>,
+    /// Structured preflight checks shared by the settings UI, the remote
+    /// desktop UI and `future computer-use status`.
+    #[serde(default)]
+    pub prerequisites: Vec<ComputerUsePrerequisite>,
 }
 
 /// Identifier of the helper app bundle. Shared with the desktop and CLI
@@ -868,6 +891,271 @@ pub fn request(request: &Value) -> Result<Value> {
     request_with_launch(request, true)
 }
 
+struct PrerequisiteInput {
+    os: &'static str,
+    platform_supported: bool,
+    helper_installed: bool,
+    helper_path: String,
+    running: bool,
+    helper_version: String,
+    installed_helper_version: Option<String>,
+    permissions_required: bool,
+    permissions: ComputerUsePermissions,
+    environment_ok: bool,
+    environment_detail: String,
+    future_cli: Option<String>,
+}
+
+fn executable_names(program: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let mut names = vec![program.to_string()];
+        let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
+        for extension in extensions.split(';').filter(|ext| !ext.trim().is_empty()) {
+            names.push(format!("{program}{}", extension.trim()));
+        }
+        names
+    }
+    #[cfg(not(windows))]
+    {
+        vec![program.to_string()]
+    }
+}
+
+fn find_on_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let names = executable_names(program);
+    for directory in std::env::split_paths(&path) {
+        if directory.as_os_str().is_empty() || !directory.is_absolute() {
+            continue;
+        }
+        for name in &names {
+            let candidate = directory.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn first_on_path(programs: &[&str]) -> Option<String> {
+    programs
+        .iter()
+        .find(|program| find_on_path(program).is_some())
+        .map(|program| (*program).to_string())
+}
+
+/// The helper itself is the execution environment; these are the external
+/// commands it shells out to, per platform. Native paths need none beyond the
+/// OS-provided binaries listed here.
+fn environment_prerequisite() -> (bool, String) {
+    #[cfg(target_os = "macos")]
+    {
+        let required = ["/usr/bin/open", "/usr/sbin/screencapture"];
+        let missing: Vec<&str> = required
+            .iter()
+            .copied()
+            .filter(|path| !Path::new(path).is_file())
+            .collect();
+        if missing.is_empty() {
+            (
+                true,
+                "/usr/bin/open, /usr/sbin/screencapture available".into(),
+            )
+        } else {
+            (false, format!("missing: {}", missing.join(", ")))
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        (true, "native backend; no external tools required".into())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let has_display = std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty());
+        if has_display {
+            return (true, "X11/XWayland display (DISPLAY set)".into());
+        }
+        let has_wayland =
+            std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
+        if !has_wayland {
+            return (false, "DISPLAY and WAYLAND_DISPLAY are both unset".into());
+        }
+        let capture = first_on_path(&["grim", "gnome-screenshot", "spectacle"]);
+        let input = first_on_path(&["wtype", "ydotool"]);
+        let mut missing = Vec::new();
+        if capture.is_none() {
+            missing.push("capture: grim/gnome-screenshot/spectacle".to_string());
+        }
+        if input.is_none() {
+            missing.push("input: wtype/ydotool".to_string());
+        }
+        if missing.is_empty() {
+            (
+                true,
+                format!(
+                    "Wayland display; capture={}, input={}",
+                    capture.unwrap_or_default(),
+                    input.unwrap_or_default()
+                ),
+            )
+        } else {
+            (false, missing.join("; "))
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let required = ["screencap", "input"];
+        let missing: Vec<&str> = required
+            .iter()
+            .copied()
+            .filter(|program| find_on_path(program).is_none())
+            .collect();
+        if missing.is_empty() {
+            (true, "screencap, input available".into())
+        } else {
+            (false, format!("missing: {}", missing.join(", ")))
+        }
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        (false, "no Computer Use backend for this platform".into())
+    }
+}
+
+fn installed_helper_version(helper_path: &str) -> Option<String> {
+    let plist = Path::new(helper_path).join("Contents").join("Info.plist");
+    let text = std::fs::read_to_string(plist).ok()?;
+    let after_key = text.split_once("<key>CFBundleShortVersionString</key>")?.1;
+    let start = after_key.find("<string>")? + "<string>".len();
+    let end = after_key[start..].find("</string>")?;
+    let version = after_key[start..start + end].trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+fn build_prerequisites(input: &PrerequisiteInput) -> Vec<ComputerUsePrerequisite> {
+    let mut checks = vec![ComputerUsePrerequisite {
+        id: "platform".into(),
+        ok: input.platform_supported,
+        required: true,
+        detail: if input.platform_supported {
+            input.os.to_string()
+        } else {
+            format!("unsupported platform: {}", input.os)
+        },
+    }];
+    checks.push(ComputerUsePrerequisite {
+        id: "helper".into(),
+        ok: input.helper_installed,
+        required: true,
+        detail: if input.helper_installed {
+            input.helper_path.clone()
+        } else {
+            "helper not installed".into()
+        },
+    });
+    checks.push(ComputerUsePrerequisite {
+        id: "helper_running".into(),
+        ok: input.running,
+        required: false,
+        detail: if input.running {
+            if input.helper_version.is_empty() {
+                "running".into()
+            } else {
+                format!("running v{}", input.helper_version)
+            }
+        } else {
+            "not running; starts on demand".into()
+        },
+    });
+    if let Some(installed) = input
+        .installed_helper_version
+        .as_deref()
+        .filter(|version| !version.is_empty())
+    {
+        if input.running && !input.helper_version.is_empty() {
+            let matches = installed == input.helper_version;
+            checks.push(ComputerUsePrerequisite {
+                id: "helper_version".into(),
+                ok: matches,
+                required: false,
+                detail: if matches {
+                    format!("matches installed v{installed}")
+                } else {
+                    format!(
+                        "running v{}, installed v{installed}; restart the helper",
+                        input.helper_version
+                    )
+                },
+            });
+        }
+    }
+    let missing_permissions: Vec<&str> = if input.permissions_required {
+        let mut missing = Vec::new();
+        if !input.permissions.screen_recording {
+            missing.push("screenRecording");
+        }
+        if !input.permissions.accessibility {
+            missing.push("accessibility");
+        }
+        missing
+    } else {
+        Vec::new()
+    };
+    checks.push(ComputerUsePrerequisite {
+        id: "permissions".into(),
+        ok: missing_permissions.is_empty(),
+        required: input.permissions_required,
+        detail: if !input.permissions_required {
+            "not required on this platform".into()
+        } else if missing_permissions.is_empty() {
+            "screenRecording, accessibility granted".into()
+        } else {
+            format!("missing: {}", missing_permissions.join(", "))
+        },
+    });
+    checks.push(ComputerUsePrerequisite {
+        id: "environment".into(),
+        ok: input.environment_ok,
+        required: true,
+        detail: input.environment_detail.clone(),
+    });
+    checks.push(ComputerUsePrerequisite {
+        id: "future_cli".into(),
+        ok: input.future_cli.is_some(),
+        required: false,
+        detail: input.future_cli.clone().unwrap_or_else(|| {
+            "not found on PATH (optional; runtime starts the helper directly)".into()
+        }),
+    });
+    checks
+}
+
+fn collect_prerequisites(status: &ComputerUseStatus) -> Vec<ComputerUsePrerequisite> {
+    let (environment_ok, environment_detail) = environment_prerequisite();
+    build_prerequisites(&PrerequisiteInput {
+        os: std::env::consts::OS,
+        platform_supported: status.platform_supported,
+        helper_installed: status.helper_installed,
+        helper_path: status.helper_path.clone(),
+        running: status.running,
+        helper_version: status.helper_version.clone(),
+        installed_helper_version: installed_helper_version(&status.helper_path),
+        permissions_required: status.permissions_required,
+        permissions: status.permissions.clone(),
+        environment_ok,
+        environment_detail,
+        future_cli: find_on_path("future").map(|path| path.display().to_string()),
+    })
+}
+
 pub fn status(launch: bool) -> ComputerUseStatus {
     if !AVAILABLE {
         return ComputerUseStatus {
@@ -883,6 +1171,11 @@ pub fn status(launch: bool) -> ComputerUseStatus {
             helper_pid: None,
             frontmost: Value::Null,
             error: Some("Computer Use is unavailable in this build".to_string()),
+            backend: None,
+            features: Vec::new(),
+            degradation: Value::Null,
+            last_request_ms: None,
+            prerequisites: Vec::new(),
         };
     }
     let enabled = settings_enabled();
@@ -902,21 +1195,36 @@ pub fn status(launch: bool) -> ComputerUseStatus {
         helper_pid: None,
         frontmost: Value::Null,
         error: None,
+        backend: None,
+        features: Vec::new(),
+        degradation: Value::Null,
+        last_request_ms: None,
+        prerequisites: Vec::new(),
     };
     if !platform_supported() {
         status.error = Some("Computer Use is not implemented on this platform.".to_string());
+        status.prerequisites = collect_prerequisites(&status);
         return status;
     }
     match request_with_launch(&json!({"command": "status"}), launch) {
         Ok(value) => {
             status.running = true;
-            if let Ok(parsed) = serde_json::from_value::<ComputerUseHelperStatus>(value.clone()) {
-                status.permissions = parsed.permissions;
-                status.helper_version = parsed.version;
-                status.helper_pid = parsed.pid;
-                status.frontmost = parsed.frontmost;
-                if !parsed.ok {
-                    status.error = parsed.error;
+            match serde_json::from_value::<ComputerUseHelperStatus>(value.clone()) {
+                Ok(parsed) => {
+                    status.permissions = parsed.permissions;
+                    status.helper_version = parsed.version;
+                    status.helper_pid = parsed.pid;
+                    status.frontmost = parsed.frontmost;
+                    status.backend = parsed.backend;
+                    status.features = parsed.features;
+                    status.degradation = parsed.degradation;
+                    status.last_request_ms = parsed.last_request_ms;
+                    if !parsed.ok {
+                        status.error = parsed.error;
+                    }
+                }
+                Err(error) => {
+                    status.error = Some(format!("helper returned unreadable status: {error}"));
                 }
             }
         }
@@ -924,6 +1232,7 @@ pub fn status(launch: bool) -> ComputerUseStatus {
             status.error = Some(error.to_string());
         }
     }
+    status.prerequisites = collect_prerequisites(&status);
     status
 }
 
@@ -1196,6 +1505,129 @@ mod tests {
         // the machine's settings and is deliberately not asserted here.
         let status = super::status(false);
         assert!(status.platform_supported);
+    }
+
+    #[test]
+    fn helper_status_accepts_fractional_last_request_ms() {
+        let parsed: ComputerUseHelperStatus = serde_json::from_value(json!({
+            "ok": true,
+            "protocol": 1,
+            "version": "1.5.0",
+            "platform": "macos",
+            "permissions": {
+                "accessibility": true,
+                "screenRecording": true,
+                "secureInput": false
+            },
+            "lastRequestMs": 0.66
+        }))
+        .expect("fractional macOS timing must not discard the whole status");
+        assert!(parsed.permissions.accessibility);
+        assert!(parsed.permissions.screen_recording);
+        assert_eq!(parsed.last_request_ms, Some(0.66));
+    }
+
+    #[test]
+    fn prerequisites_report_required_and_optional_gaps() {
+        let input = PrerequisiteInput {
+            os: "macos",
+            platform_supported: true,
+            helper_installed: false,
+            helper_path: "/missing/helper".into(),
+            running: false,
+            helper_version: String::new(),
+            installed_helper_version: None,
+            permissions_required: true,
+            permissions: ComputerUsePermissions::default(),
+            environment_ok: false,
+            environment_detail: "missing: open".into(),
+            future_cli: None,
+        };
+        let checks = build_prerequisites(&input);
+        let check = |id: &str| {
+            checks
+                .iter()
+                .find(|check| check.id == id)
+                .unwrap_or_else(|| panic!("missing prerequisite {id}: {checks:?}"))
+        };
+        assert!(check("platform").ok && check("platform").required);
+        assert!(!check("platform").detail.is_empty());
+        assert!(!check("helper").ok && check("helper").required);
+        assert!(!check("helper_running").ok && !check("helper_running").required);
+        assert!(!check("permissions").ok && check("permissions").required);
+        assert!(check("permissions").detail.contains("screenRecording"));
+        assert!(!check("environment").ok && check("environment").required);
+        assert!(!check("future_cli").ok && !check("future_cli").required);
+
+        let ready = PrerequisiteInput {
+            platform_supported: true,
+            helper_installed: true,
+            helper_path: "/installed/helper".into(),
+            running: true,
+            helper_version: "1.5.1".into(),
+            installed_helper_version: Some("1.5.1".into()),
+            permissions_required: true,
+            permissions: ComputerUsePermissions {
+                screen_recording: true,
+                accessibility: true,
+                secure_input: false,
+            },
+            environment_ok: true,
+            environment_detail: "ok".into(),
+            future_cli: Some("/usr/local/bin/future".into()),
+            ..input
+        };
+        let checks = build_prerequisites(&ready);
+        assert!(
+            checks.iter().all(|check| check.ok),
+            "ready prerequisites should all pass: {checks:?}"
+        );
+    }
+
+    #[test]
+    fn prerequisites_flag_a_stale_running_helper_version() {
+        let input = PrerequisiteInput {
+            os: "macos",
+            platform_supported: true,
+            helper_installed: true,
+            helper_path: "/installed/helper".into(),
+            running: true,
+            helper_version: "1.5.0".into(),
+            installed_helper_version: Some("1.5.1".into()),
+            permissions_required: true,
+            permissions: ComputerUsePermissions {
+                screen_recording: true,
+                accessibility: true,
+                secure_input: false,
+            },
+            environment_ok: true,
+            environment_detail: "ok".into(),
+            future_cli: Some("/usr/local/bin/future".into()),
+        };
+        let checks = build_prerequisites(&input);
+        let version = checks
+            .iter()
+            .find(|check| check.id == "helper_version")
+            .expect("version check");
+        assert!(!version.ok);
+        assert!(!version.required);
+        assert!(version.detail.contains("restart the helper"));
+    }
+
+    #[test]
+    fn installed_helper_version_reads_the_bundle_plist() {
+        let dir = tempfile::tempdir().unwrap();
+        let contents = dir.path().join("Contents");
+        std::fs::create_dir_all(&contents).unwrap();
+        std::fs::write(
+            contents.join("Info.plist"),
+            "<plist><dict><key>CFBundleShortVersionString</key><string>1.5.1</string></dict></plist>",
+        )
+        .unwrap();
+        assert_eq!(
+            installed_helper_version(&dir.path().display().to_string()),
+            Some("1.5.1".into())
+        );
     }
 
     #[test]

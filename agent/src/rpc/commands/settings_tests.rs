@@ -270,6 +270,7 @@ fn session_computer_use_requires_both_global_and_session_switches() {
     ));
     assert_eq!(get["data"]["globalEnabled"], true);
     assert_eq!(get["data"]["effective"], true);
+    assert!(get["data"]["modelSupportsImages"].is_boolean());
 
     let mut set = make_cmd("set_session_computer_use");
     set.enabled = false;
@@ -319,6 +320,34 @@ fn session_computer_use_persists_and_restores_with_the_conversation() {
     session.write().switch_session("default").unwrap();
     assert!(session.read().computer_use_enabled);
     assert!(session.read().cua_program.is_enabled());
+}
+
+#[test]
+fn session_computer_use_reports_model_image_support() {
+    let (_home, state) = state_from_models(serde_json::json!({
+        "vision": {
+            "api": "openai-completions",
+            "baseUrl": "https://example.test/v1",
+            "apiKey": "k",
+            "models": [
+                {"id": "eyes", "modalities": ["text", "image"]},
+                {"id": "plain", "modalities": ["text"]}
+            ]
+        }
+    }));
+    select_model(&state, "vision/eyes");
+    let get = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_session_computer_use"),
+    ));
+    assert_eq!(get["data"]["modelSupportsImages"], true, "{get}");
+
+    select_model(&state, "vision/plain");
+    let get = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_session_computer_use"),
+    ));
+    assert_eq!(get["data"]["modelSupportsImages"], false, "{get}");
 }
 
 #[test]

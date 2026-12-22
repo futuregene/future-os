@@ -27,10 +27,15 @@ const SESSION_COMPUTER_USE_EVENT: &str = "session_computer_use_changed";
 fn session_computer_use_state(session: &ServerSession) -> serde_json::Value {
     let global = crate::computer_use::settings_enabled();
     let enabled = session.computer_use_enabled;
+    let model_supports_images = session
+        .model_registry
+        .read()
+        .request_model_accepts_images(&session.model);
     serde_json::json!({
         "enabled": enabled,
         "globalEnabled": global,
         "effective": global && enabled,
+        "modelSupportsImages": model_supports_images,
     })
 }
 
@@ -59,6 +64,7 @@ pub(crate) fn handle_set_session_computer_use(
             "enabled": value["enabled"],
             "globalEnabled": value["globalEnabled"],
             "effective": value["effective"],
+            "modelSupportsImages": value["modelSupportsImages"],
         })
         .to_string(),
         ..Default::default()

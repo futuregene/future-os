@@ -7,6 +7,16 @@ import { useRemoteControls } from "../../remote/RemoteContext";
 import { ResourceStatus, SettingsSection, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
 import { useDesktopResource } from "./useDesktopResource";
 
+const PREREQUISITE_LABEL_KEYS: Record<string, string> = {
+  platform: "desktopSettings.computerUsePrerequisitePlatform",
+  helper: "desktopSettings.computerUsePrerequisiteHelper",
+  helper_running: "desktopSettings.computerUsePrerequisiteHelperRunning",
+  helper_version: "desktopSettings.computerUsePrerequisiteHelperVersion",
+  permissions: "desktopSettings.computerUsePrerequisitePermissions",
+  environment: "desktopSettings.computerUsePrerequisiteEnvironment",
+  future_cli: "desktopSettings.computerUsePrerequisiteFutureCli",
+};
+
 /**
  * The paired desktop's global Computer Use switch, helper status and OS
  * permission prompts. A conversation still needs its own opt-in beside the
@@ -65,6 +75,7 @@ export function ComputerUseSettingsPage() {
   const permissions = status?.permissions ?? { screenRecording: false, accessibility: false };
   const controlsDisabled = !status || pending || !desktopReadable;
   const permissionsRequired = status?.permissionsRequired ?? true;
+  const prerequisites = status?.prerequisites ?? [];
 
   return <ScrollView contentContainerStyle={settingsStyles.content} keyboardShouldPersistTaps="handled">
     <SettingsSection>
@@ -83,6 +94,27 @@ export function ComputerUseSettingsPage() {
     {status && !status.platformSupported
       ? <SettingsSection title={t("desktopSettings.computerUsePlatformUnsupported")}>
         {status.error ? <Text style={settingsStyles.description}>{status.error}</Text> : null}
+      </SettingsSection>
+      : null}
+
+    {status && prerequisites.length > 0
+      ? <SettingsSection title={t("desktopSettings.computerUsePrerequisitesTitle")}>
+        <Text style={settingsStyles.description}>{t("desktopSettings.computerUsePrerequisitesDescription")}</Text>
+        {prerequisites.map((check) => {
+          const labelKey = PREREQUISITE_LABEL_KEYS[check.id];
+          const stateKey = check.ok
+            ? (check.required ? "desktopSettings.computerUsePrerequisiteReady" : "desktopSettings.computerUsePrerequisiteOptionalReady")
+            : (check.required ? "desktopSettings.computerUsePrerequisiteMissing" : "desktopSettings.computerUsePrerequisiteOptionalMissing");
+          return (
+            <View key={check.id} style={settingsStyles.row}>
+              <View style={settingsStyles.labelContainer}>
+                <Text style={settingsStyles.label}>{labelKey ? t(labelKey) : check.id}</Text>
+                <Text style={settingsStyles.description}>{check.detail}</Text>
+              </View>
+              <Text style={settingsStyles.description}>{t(stateKey)}</Text>
+            </View>
+          );
+        })}
       </SettingsSection>
       : null}
 

@@ -234,3 +234,13 @@ test("an enabled conversation stays checked while the global Computer Use switch
   expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseGlobalOff")).toBe(true);
   act(() => tree.unmount());
 });
+
+test("explains that a model without image input blocks Computer Use", async () => {
+  const tree = await render(controls(jest.fn(async () => snapshot({})), jest.fn(), {
+    cua: { enabled: true, globalEnabled: true, effective: true, modelSupportsImages: false },
+  }));
+  openMenu(tree);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseModelNeedsImages")).toBe(true);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseHintModel")).toBe(true);
+  act(() => tree.unmount());
+});

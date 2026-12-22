@@ -30,6 +30,13 @@ type ComputerUseDegradation
     | { active?: boolean; degraded?: boolean; reason?: string; reasons?: string[]; detail?: string }
     | null;
 
+export interface ComputerUsePrerequisite {
+  id: string;
+  ok: boolean;
+  required: boolean;
+  detail: string;
+}
+
 export interface ComputerUseStatus {
   enabled: boolean;
   platformSupported: boolean;
@@ -48,6 +55,7 @@ export interface ComputerUseStatus {
   features?: ComputerUseCapabilities;
   degradation?: ComputerUseDegradation;
   lastRequestMs?: number | null;
+  prerequisites?: ComputerUsePrerequisite[];
 }
 
 /** How a Computer Use settings surface talks to the Agent that owns the state. */
@@ -125,6 +133,16 @@ function formatDegradation(degradation: ComputerUseDegradation | undefined): str
   return [];
 }
 
+const PREREQUISITE_LABEL_KEYS: Record<string, string> = {
+  platform: "computerUse.prerequisitePlatform",
+  helper: "computerUse.prerequisiteHelper",
+  helper_running: "computerUse.prerequisiteHelperRunning",
+  helper_version: "computerUse.prerequisiteHelperVersion",
+  permissions: "computerUse.prerequisitePermissions",
+  environment: "computerUse.prerequisiteEnvironment",
+  future_cli: "computerUse.prerequisiteFutureCli",
+};
+
 function formatLastRequestMs(value: number | null | undefined): string | null {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
     return null;
@@ -195,6 +213,7 @@ export function ComputerUseSettings({
   const capabilityLabels = formatCapabilities(status?.capabilities ?? status?.features);
   const degradationReasons = formatDegradation(status?.degradation);
   const lastRequestLabel = formatLastRequestMs(status?.lastRequestMs);
+  const prerequisites = status?.prerequisites ?? [];
   const hasDiagnostics = Boolean(
     status && (status.backend || status.capabilities || status.features || status.degradation || status.lastRequestMs !== undefined),
   );
@@ -262,6 +281,37 @@ export function ComputerUseSettings({
                   title={t("computerUse.platformUnsupported.title")}
                   description={status?.error || t("computerUse.platformUnsupported.description")}
                 />
+              </SettingsList>
+            </SettingsSection>
+          )
+        : null}
+
+      {status !== null && prerequisites.length > 0
+        ? (
+            <SettingsSection
+              title={t("computerUse.prerequisitesTitle")}
+              description={t("computerUse.prerequisitesDescription")}
+            >
+              <SettingsList>
+                {prerequisites.map((check) => {
+                  const labelKey = PREREQUISITE_LABEL_KEYS[check.id];
+                  const label = labelKey ? t(labelKey) : check.id;
+                  const stateKey = check.ok
+                    ? (check.required ? "computerUse.prerequisiteReady" : "computerUse.prerequisiteOptionalReady")
+                    : (check.required ? "computerUse.prerequisiteMissing" : "computerUse.prerequisiteOptionalMissing");
+                  const tone = !check.ok && check.required
+                    ? "text-danger"
+                    : check.ok ? "text-success" : "text-ink-muted";
+                  return (
+                    <SettingsRow
+                      key={check.id}
+                      title={label}
+                      description={check.detail}
+                    >
+                      <span className={`text-xs ${tone}`}>{t(stateKey)}</span>
+                    </SettingsRow>
+                  );
+                })}
               </SettingsList>
             </SettingsSection>
           )
