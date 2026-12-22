@@ -986,10 +986,11 @@ even if its app list is empty. It probes every paired desktop that advertises
 `apps_v1` and the device dropdown lists all of them; a desktop that currently
 has apps is selected automatically (the active one first), while no desktop
 is selected when all are empty or disconnected, showing a blank no-apps page
-instead of an error. Selecting an empty desktop shows its empty state with a
-**Create app with Agent** action, which opens a new draft conversation on that
-desktop with the create-app prompt; a non-empty desktop's app list starts with
-a dashed **Create app** card that does the same. `list_apps` keeps each app's
+instead of an error. Tap **Create app with Agent** on an empty desktop or the
+dashed **Create app** card above an existing list. Both open a new conversation
+in the selected desktop's shared Git workspace for apps (`~/.future/apps` by
+default). The create-app prompt stays in the composer until you send it.
+`list_apps` returns the shared `workspaceId` and keeps each app's
 `lite` block, so tapping a lite app opens the native `LiteAppView` instead —
 no WebView, manifest download, asset cache or `open_app` bundle: inline
 components render directly and sourced components use `renew_app_token` plus

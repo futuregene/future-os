@@ -321,6 +321,7 @@ test("list_apps carries hasWidget and widget summaries parse entries with per-en
     h.requestRetry.mockResolvedValueOnce({
       data: {
         serverRunning: true,
+        workspaceId: "ws-apps",
         apps: [
           { id: "monitor", title: "Monitor", hasBackend: true, hasWidget: true, pinned: false, status: "ok" },
           { id: "plain", title: "Plain", hasBackend: false, pinned: false, status: "ok" },
@@ -328,6 +329,7 @@ test("list_apps carries hasWidget and widget summaries parse entries with per-en
       },
     });
     const snapshot = await h.api.listApps();
+    expect(snapshot.workspaceId).toBe("ws-apps");
     expect(snapshot.apps[0]!.hasWidget).toBe(true);
     expect(snapshot.apps[1]!.hasWidget).toBe(false);
 

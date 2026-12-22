@@ -112,6 +112,8 @@ export interface LiteApp {
 }
 
 export interface RemoteAppSnapshot {
+  /** Shared apps repository. Older hosts omit this; null means setup failed. */
+  workspaceId?: string | null;
   apps: RemoteAppSummary[];
   serverRunning: boolean;
   error?: string | null;

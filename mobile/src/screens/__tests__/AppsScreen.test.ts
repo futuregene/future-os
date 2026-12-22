@@ -4,7 +4,9 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { BackHandler, StyleSheet, Text } from "react-native";
 import { AppsScreen } from "../AppsScreen";
 import { ActionMenu } from "../../components/ActionMenu";
-import type { AppWidgetEntry, RemoteAppSummary, LiteApp } from "../../remote/appTypes";
+import type { AppWidgetEntry, RemoteAppSnapshot, RemoteAppSummary, LiteApp } from "../../remote/appTypes";
+import { desktopDraftKey } from "../../remote/desktopDraftKey";
+import { loadSessionDraft, saveSessionDraft } from "../../remote/draftStorage";
 import { saveAppsCatalogCache } from "../../remote/appsCatalogCache";
 import { clearAppWidgetCache } from "../../remote/useAppWidgets";
 
@@ -28,7 +30,9 @@ function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "ap
     capabilities: new Set(capabilities),
     desktopOnline: true,
     readable: true,
-    listApps: jest.fn(async () => ({ apps, serverRunning: true })),
+    workspaces: [{ id: "other", name: "应用", path: "/projects/apps", description: "" }],
+    refreshWorkspaces: jest.fn(async () => undefined),
+    listApps: jest.fn(async (): Promise<RemoteAppSnapshot> => ({ apps, serverRunning: true, workspaceId: "ws-apps" })),
     callAppAction: jest.fn(async () => ({ status: 200, headers: {}, body: "{}" })),
     listAppWidgetSummaries: jest.fn(async (_ids: string[]): Promise<AppWidgetEntry[]> => []),
     openApp: jest.fn(async (appId: string) => ({
@@ -270,15 +274,20 @@ test("shows a blank no-apps page when every app-capable desktop is empty", async
 
   await act(async () => button("apps.createApp").props.onPress());
   await flush();
-  expect(mockScoped.get("d1")!.newConversationOn).toHaveBeenCalledWith("d1", "chat", "");
+  const remote = mockScoped.get("d1")!;
+  expect(remote.newConversationOn).toHaveBeenCalledWith("d1", "workspace", "ws-apps");
+  expect(remote.refreshWorkspaces).toHaveBeenCalledTimes(1);
+  expect(remote.sendMessage).not.toHaveBeenCalled();
   expect(onBack).toHaveBeenCalledTimes(1);
 });
 
-test("offers a create-app card above a non-empty remote app list", async () => {
-  mockScoped = new Map([
-    ["d1", remoteWithApps([app("watchlist", "Watchlist")])],
-    ["d2", remoteWithApps([])],
-  ]);
+test("the create card opens an unsent draft in the selected desktop's shared repo", async () => {
+  const remote = remoteWithApps([app("watchlist", "Watchlist")]);
+  remote.listApps.mockResolvedValueOnce({
+    apps: [app("watchlist", "Watchlist")], serverRunning: true, workspaceId: "ws-company",
+  });
+  remote.workspaces.push({ id: "ws-company", name: "Tools", path: "/custom/apps", description: "" });
+  mockScoped = new Map([["d1", remoteWithApps([])], ["d2", remote]]);
   await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
   await flush();
 
@@ -289,8 +298,41 @@ test("offers a create-app card above a non-empty remote app list", async () => {
 
   await act(async () => createCard.props.onPress());
   await flush();
-  expect(mockScoped.get("d1")!.newConversationOn).toHaveBeenCalledWith("d1", "chat", "");
+  expect(remote.newConversationOn).toHaveBeenCalledWith("d2", "workspace", "ws-company");
+  expect(mockScoped.get("d1")!.newConversationOn).not.toHaveBeenCalled();
+  expect(remote.refreshWorkspaces).not.toHaveBeenCalled();
+  expect(remote.prepareAppModify).not.toHaveBeenCalled();
+  expect(remote.sendMessage).not.toHaveBeenCalled();
+  expect(await loadSessionDraft(desktopDraftKey("d2"))).toMatchObject({ text: "apps.createPrompt", attachments: [] });
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("older hosts can identify the shared apps root, not a legacy per-app workspace", async () => {
+  const remote = mockScoped.get("d1")!;
+  remote.listApps.mockResolvedValueOnce({ apps: [app("notes", "Notes")], serverRunning: true });
+  remote.workspaces.push(
+    { id: "old", name: "Notes", path: "C:\\Future\\apps\\notes", description: "FutureOS 应用" },
+    { id: "root", name: "应用", path: "C:\\Future\\apps", description: "FutureOS 应用" },
+  );
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button("apps.createAppCard").props.onPress());
+  await flush();
+  expect(remote.newConversationOn).toHaveBeenCalledWith("d1", "workspace", "root");
+});
+
+test("a missing apps workspace preserves the draft instead of falling back to chat", async () => {
+  const remote = mockScoped.get("d1")!;
+  remote.listApps.mockResolvedValueOnce({ apps: [app("notes", "Notes")], serverRunning: true, workspaceId: null });
+  await saveSessionDraft(desktopDraftKey("d1"), { text: "prior", attachments: [] });
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button("apps.createAppCard").props.onPress());
+  await flush();
+  expect(paintedTexts()).toContain("apps.workspaceUnavailable");
+  expect(remote.newConversationOn).not.toHaveBeenCalled();
+  expect(await loadSessionDraft(desktopDraftKey("d1"))).toMatchObject({ text: "prior" });
+  expect(onBack).not.toHaveBeenCalled();
 });
 
 test("shows the blank no-apps page when the app-capable desktop went offline", async () => {

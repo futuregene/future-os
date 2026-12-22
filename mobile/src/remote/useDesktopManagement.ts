@@ -344,6 +344,8 @@ export function useDesktopManagement(
       await pruneRemoteAppResourceCache(desktopId, apps.map(app => app.id));
       return {
         apps,
+        workspaceId: raw.workspaceId === undefined ? undefined
+          : typeof raw.workspaceId === "string" && raw.workspaceId.trim() ? raw.workspaceId : null,
         serverRunning: raw.serverRunning === true,
         error: typeof raw.error === "string" ? raw.error : null,
       };

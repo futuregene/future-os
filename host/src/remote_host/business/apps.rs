@@ -35,7 +35,17 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
     match cmd.cmd_type.as_str() {
         "list_apps" => {
             let result = crate::runtime::run_blocking(|| {
-                serde_json::to_value(crate::apps::list()).map_err(|error| error.to_string())
+                let mut data =
+                    serde_json::to_value(crate::apps::list()).map_err(|error| error.to_string())?;
+                // Creation has no app id yet. Resolve the shared repository on
+                // this host, even for an empty catalogue or a renamed workspace.
+                let root = crate::apps::manifest::root();
+                let workspace = crate::store::find_workspace_by_path(&root)
+                    .ok()
+                    .flatten()
+                    .or_else(|| crate::apps::workspace::ensure_workspace_root(&root).ok());
+                data["workspaceId"] = json!(workspace.map(|row| row.id));
+                Ok::<_, String>(data)
             })
             .await;
             match result {
@@ -1340,6 +1350,10 @@ mod tests {
         );
 
         let root = crate::apps::manifest::root();
+        let workspace = crate::store::find_workspace_by_path(&root)
+            .unwrap()
+            .unwrap();
+        assert_eq!(data["workspaceId"], workspace.id);
         let edited =
             crate::apps::manifest::app_dir(&root, crate::apps::defaults::DEFAULT_APPS[0].id)
                 .join("index.html");
