@@ -160,7 +160,7 @@ export interface PersistentTask {
   spentMicros: number;
   wakeAtMs?: number;
   pauseReason?: string;
-  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number };
+  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number | null };
   finishSummary?: string;
 }
 export interface PersistentSnapshot {

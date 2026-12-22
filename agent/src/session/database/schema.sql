@@ -294,3 +294,12 @@ CREATE TABLE IF NOT EXISTS persistent_tasks (
     cost_baseline_micros INTEGER NOT NULL DEFAULT 0,
     updated_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS persistent_control_receipts (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    request_fingerprint TEXT NOT NULL,
+    response_json TEXT NOT NULL CHECK(json_valid(response_json)),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(session_id, request_id)
+);

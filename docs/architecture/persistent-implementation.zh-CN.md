@@ -13,12 +13,12 @@
 | RPC | `persistent_get`, `persistent_control` | 快照与 start/continueExisting/off/pause/resume/stop/setLimits/setVerification；expectedRevision 冲突、流事件 `persistent_changed` |
 | Host / 远程协议 | `host/src/persistent.rs`, `host/src/remote_host/business/{mod,settings}.rs`, `packages/remote-protocol/` | 能力 `persistent_v1`；`get_persistent` / `persistent_control` 走远端设置路由并转发 Agent；协议 schema、生成类型和固定 features 同步 |
 | CLI / TUI | `cli/src/commands/persistent.rs`, `tui/src/rpc/grpc_client.rs`, `tui/src/workbench/{live,mod,i18n}.rs` | `future persistent` 完整生命周期命令；TUI `/persistent [status|on <目标>|off|pause|resume|stop|verify <命令>]` |
-| 本地桌面 | `desktop/src/features/agent/composer/PersistentControl.tsx` | 会话工具栏 `∞`；事件与窗口聚焦刷新，无固定轮询；轮次/Credits/暂停原因详情、目标启动、暂停/恢复/关闭/停止、`expectedRevision` |
+| 本地桌面 | `desktop/src/features/agent/composer/SessionModesControl.tsx` | 会话工具栏 `∞`；事件与窗口聚焦刷新，无固定轮询；轮次/Credits/暂停原因详情、目标启动、暂停/恢复/关闭/停止、`expectedRevision` |
 | 远程桌面 | `desktop/src/features/remote-peer/RemotePersistentControl.tsx` | 能力门控的 `∞` 与详情面板，调用远端 `get_persistent` / `persistent_control` |
 | 移动端 | `mobile/src/features/chat/composer/PersistentComposerControl.tsx`, `ComposerToolbar.tsx`, `mobile/src/remote/RemoteContext.tsx` | 能力门控的 `∞` 与状态 Modal；启动目标输入、预算/进展/暂停原因、暂停/恢复/关闭/停止；回到应用时刷新 |
 | 实现文档 | 本文件 | 实现与验收证据；真实模型成本/质量对照和真机验收仍保留为发布门槛 |
 
-默认关闭；12 轮、30 分钟、5 Credits 上限（可覆盖）。关闭只取消后续自动续跑，暂停/停止才会中断当前运行。目标完成自动退出持续模式。Agent 重启把 Active/Waiting 转为 Paused，保留目标和进度，必须显式 Resume 才继续；普通人工消息不会恢复已暂停任务。
+默认关闭；12 轮、30 分钟，Credits 默认不设上限，可按任务显式设置。关闭只取消后续自动续跑，暂停/停止才会中断当前运行。目标完成自动退出持续模式。Agent 重启把 Active/Waiting 转为 Paused，保留目标和进度，必须显式 Resume 才继续；普通人工消息不会恢复已暂停任务。
 
 ## 本轮补齐的正确性边界
 
@@ -46,12 +46,15 @@
 
 ## 成本与前缀缓存补强（2026-12-22）
 
-- **有验收命令时首轮走轻量路径。** 首轮只收到简短正常工作说明，仅暴露 `persistent_wait`，按普通答复收尾。宿主在本轮正常提交后直接运行固定验收：退出 0 即标记 Done 与证据，不再调用模型；失败才写入错误并安排首个带完成工具的完整续跑。验收期间用户变更会被保留，同时结清本轮归属和费用。真实模型节省尚未测量；离线测试覆盖通过、失败和上下文/工具选择。
+- **有验收命令时首轮走轻量路径。** 首轮只收到简短正常工作说明，仅暴露 `persistent_wait`，按普通答复收尾。宿主在本轮正常提交后直接运行固定验收：退出 0 即标记 Done 与证据，不再调用模型；失败才写入错误和输出末尾（最多 1200 字符）并安排首个带完成工具的完整续跑，避免模型盲猜失败原因多跑一轮。验收期间用户变更会被保留，同时结清本轮归属和费用。真实模型节省尚未测量；离线测试覆盖通过、失败诊断和上下文/工具选择。
 - **一轮内系统前缀稳定。** 系统上下文只保留固定规则、目标和验收命令；进展与轮次只出现在续跑消息末尾。调用 `persistent_update` 或进入下一轮不会重写系统缓存前缀。回归测试断言两种变化前后字节一致。
-- **默认限额、评测显式限额。** `PersistentLimits::default()` 的 `max_credits_micros = 5_000_000`（界面显示 5 Credits），控制仍可覆盖。CLI 新增 `future persistent on … --max-credits N`，试点脚本传入 `--max-credits`（默认 5.0）。已发出的单次请求仍可能超限；这是准入上限，不是费用预留。
+- **Credits 是可选的显式上限。** `PersistentLimits::default()` 的 `max_credits_micros = None`；默认仍由轮次和运行时间控制无人值守开销，用户可通过控制或 CLI `future persistent on … --max-credits N` 指定任务上限。试点脚本显式传入 `--max-credits`（默认 5.0，仅用于评测）。已发出的单次请求仍可能超限；这是准入上限，不是费用预留。
 - **附着初始运行计入轮次。** 中途开启现在把在途运行记为第 1 轮；此前 `rounds` 保持 0 到首次续跑，可能多跑一个免费轮次。`hidden_tools` 每次请求只读一次状态，关闭路径不再额外读快照。
+- **控制命令可幂等重放。** `persistent_control` 接受可选 `requestId`，按会话保存请求指纹和回执；相同请求重放返回原回执且不重复改状态，同 ID 不同载荷返回冲突。可选 `taskId` / `targetRunId` 用于拒绝作用到错误任务或旧运行的控制。
 
-补强验证：`future-persistent` 15/15、Agent `persistent::` 25/25、`future-cli` 按 `persistent` 过滤的 lib 测试（无直接匹配用例）、`future-persistent`/`future-agent`/`future-cli` 离线全目标 clippy 零警告、试点脚本语法检查通过。下列 2026-12-21 试点数据早于这些优化。
+2026-12-22 低成本复核（DeepSeek Flash，debug/report 两任务的 B/C 组各 1 次）：C 两组均 `done`、`rounds=1`，费用分别为 0.00682 / 0.00811 元，B 为 0.00434 / 0.00486 元，约 1.57× / 1.67×，仍未达到 ≤1.10× 的设计目标；说明首轮确实没有再发起第二个模型轮次，但上下文和输出侧开销仍需继续优化。wait 任务 C 15.43s 完成，B 在 120s 超时；单次样本，仅作回归信号。
+
+补强验证：`future-persistent` 15/15、Agent `persistent::` 26/26、Agent 数据库基础与历史升级测试 27/27（另 1 项原有 ignored）、`future-cli` 按 `persistent` 过滤的 lib 测试（无直接匹配用例）、`future-persistent`/`future-agent`/`future-cli` 离线全目标 clippy 零警告、文档 `--scope docs` 检查通过。下列 2026-12-21 试点数据早于这些优化。
 
 ## 真实模型试点（2026-12-21）
 
