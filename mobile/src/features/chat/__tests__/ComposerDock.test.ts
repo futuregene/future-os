@@ -69,9 +69,13 @@ test("streaming allows drafting while one stop press sends a request and exposes
   act(() => { tree = create(createElement(ComposerDock, props)); });
   const button = (label: string) => tree.root.findAll(node => node.props.accessibilityLabel === label && typeof node.props.onPress === "function")[0]!;
   try {
+    const statusLines = () => tree.root.findByProps({ testID: "composer-execution-status" })
+      .findAllByType(Text).map(node => node.props.children);
+    expect(statusLines()).toEqual(["chat.executionPreview"]);
     expect(tree.root.findByType(TextInput).props.editable).toBe(true);
     expect(button("chat.stop").props.disabled).toBe(false);
     act(() => button("chat.stop").props.onPress());
+    expect(statusLines()).toEqual(["chat.stopping"]);
     expect(abort).toHaveBeenCalledTimes(1);
     expect(button("chat.stopping").props.disabled).toBe(true);
     expect(button("chat.stopping").props.accessibilityState.busy).toBe(true);
@@ -81,13 +85,13 @@ test("streaming allows drafting while one stop press sends a request and exposes
     expect(abort).toHaveBeenCalledTimes(1);
     await act(async () => resolve());
     expect(button("chat.stop").props.disabled).toBe(false);
-    expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.stopRequested")).toBe(true);
+    expect(statusLines()).toEqual(["chat.executionStopping"]);
     abort.mockRejectedValueOnce(new Error("not_connected"));
     await act(async () => button("chat.stop").props.onPress());
-    expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.stopFailed")).toBe(true);
+    expect(statusLines()).toEqual(["chat.executionStopFailed"]);
     expect(button("chat.stop").props.disabled).toBe(false);
     act(() => tree.update(createElement(ComposerDock, { ...props, remote: { ...props.remote, streaming: false } })));
-    expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.stopFailed")).toBe(false);
+    expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.executionStopFailed")).toBe(false);
   } finally {
     act(() => tree.unmount());
     info.mockRestore();
@@ -1623,6 +1627,7 @@ test("D6: an unconfirmed delivery offers a status check and does not look like a
     message: "hello",
     send,
     delivery: { status: "unknown", commandId: "cmd-1" },
+    timelineError: "timeout",
     onCheckDelivery,
     remote: {
       draft: false, selectedSessionId: "s1", desktopOnline: true,
@@ -1632,6 +1637,7 @@ test("D6: an unconfirmed delivery offers a status check and does not look like a
   });
   try {
     expect(tree.root.findAll(node => node.props.testID === "composer-delivery-unknown").length).toBeGreaterThan(0);
+    expect(tree.root.findAllByType(Text).filter(node => node.props.children === "chat.executionDeliveryUnknown")).toHaveLength(1);
     const check = pressable("chat.checkDelivery");
     expect(check).toBeDefined();
     act(() => check!.props.onPress());
