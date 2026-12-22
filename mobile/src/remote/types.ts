@@ -167,3 +167,10 @@ export interface PersistentSnapshot {
   enabled: boolean;
   task?: PersistentTask | null;
 }
+
+/** Per-conversation Computer Use opt-in, as answered by `get_session_computer_use`. */
+export interface SessionComputerUseState {
+  enabled: boolean;
+  globalEnabled: boolean;
+  effective: boolean;
+}

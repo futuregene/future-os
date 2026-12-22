@@ -32,7 +32,6 @@ import { RemoteChoiceChip } from "./RemoteChoiceChip";
 import { buildRemoteSlashMenu, insertRemoteSkill, remoteSlashItems, slashQuery, withoutSlashWord } from "./remoteCommands";
 import { clearRemoteComposerDraft, loadRemoteComposerDraft, saveRemoteComposerDraft } from "./remoteComposerDraft";
 import { abortRemoteRun, listRemoteInstalledSkills, previewRemoteFile, uploadRemoteFile } from "./remotePeerClient";
-import { RemotePersistentControl } from "./RemotePersistentControl";
 import { getRemoteOutbox, isRecoverableSendError, recoverRemoteOutbox, sendRemotePrompt } from "./remotePromptOutbox";
 import {
   cancelRemoteQueuedRun,
@@ -44,6 +43,7 @@ import {
   useRemoteQueue,
 } from "./remoteQueue";
 import { RemoteSessionMenu } from "./RemoteSessionMenu";
+import { RemoteSessionModesControl } from "./RemoteSessionModesControl";
 import {
   completeRemoteReference,
   expandRemoteReferences,
@@ -1664,7 +1664,7 @@ export function RemoteComposer({
           >
             <Paperclip className="size-3.5" />
           </button>
-          <RemotePersistentControl
+          <RemoteSessionModesControl
             desktopId={desktopId}
             disabled={locked || archived}
             getDraft={() => text}

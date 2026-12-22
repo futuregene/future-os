@@ -1750,6 +1750,16 @@ const handlers: Record<string, (args: any) => unknown> = {
         return fusionSettings;
       case "update_fusion_settings":
         return saveFusionSettings(command.fusionSettings as FusionSettingsPatch);
+      case "get_persistent":
+        return persistentSnapshot();
+      case "persistent_control":
+        persistentActive = false;
+        return { task: persistentSnapshot().task };
+      case "get_session_computer_use":
+        return sessionComputerUseState();
+      case "set_session_computer_use":
+        sessionComputerUseEnabled = command.enabled === true;
+        return sessionComputerUseState();
       case "get_session_entries":
         return {
           entries: sessionEntries(String(command.sessionId)),

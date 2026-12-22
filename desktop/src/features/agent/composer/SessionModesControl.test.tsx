@@ -80,38 +80,55 @@ async function render({
   return { setCua, persistentAction };
 }
 
-it("renders Persistent Mode and Computer Use in one session-mode group", async () => {
+function trigger() {
+  return container.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']")!;
+}
+
+async function openMenu() {
+  await act(async () => trigger().click());
+}
+
+it("keeps both execution modes behind one compact icon menu", async () => {
   await render();
   const group = container.querySelector("[data-testid='session-modes']")!;
-  expect(group).toBeTruthy();
-  expect(group.querySelector("button[aria-label='暂停']")).toBeTruthy();
-  const cua = group.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-  expect(cua.getAttribute("aria-pressed")).toBe("false");
-  expect(cua.textContent).toContain("已关闭");
+  expect(group.querySelectorAll("button[aria-haspopup='menu']")).toHaveLength(1);
+  expect(group.querySelector("button[role='switch']")).toBeNull();
+  await openMenu();
+  expect(container.textContent).toContain("会话模式");
+  expect(container.querySelector("button[role='switch']")).toBeTruthy();
+  expect(container.textContent).toContain("持续执行");
+  expect(container.textContent).toContain("Computer Use");
 });
 
-it("turns Computer Use on explicitly and reads it once", async () => {
+it("turns Computer Use on explicitly from the menu and keeps it open", async () => {
   const { setCua } = await render();
   expect(invoke).toHaveBeenCalledWith("get_session_computer_use", { sessionId: "s1" });
-  const button = container.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-  await act(async () => button.click());
+  await openMenu();
+  const toggle = container.querySelector<HTMLButtonElement>("button[role='switch']")!;
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle.click());
   expect(setCua).toHaveBeenCalledWith("set_session_computer_use", { sessionId: "s1", enabled: true });
-  expect(button.getAttribute("aria-pressed")).toBe("true");
-  expect(button.textContent).toContain("已开启");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(container.textContent).toContain("已开启");
+  expect(container.querySelector("button[role='switch']")).toBeTruthy();
 });
 
 it("shows a session that is enabled while the global Computer Use switch is off", async () => {
   await render({ cua: { enabled: true, globalEnabled: false, effective: false } });
-  const button = container.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-  expect(button.getAttribute("aria-pressed")).toBe("true");
-  expect(button.textContent).toContain("待全局开启");
-  expect(button.title).toContain("全局 Computer Use 开关未开启");
+  expect(trigger().getAttribute("aria-label")).toContain("待全局开启");
+  await openMenu();
+  const toggle = container.querySelector<HTMLButtonElement>("button[role='switch']")!;
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(container.textContent).toContain("待全局开启");
+  expect(container.textContent).toContain("全局 Computer Use 开关");
 });
 
-it("pauses the authoritative persistent revision", async () => {
+it("pauses the authoritative persistent revision from the menu", async () => {
   const { persistentAction } = await render();
   expect(invoke).toHaveBeenCalledWith("persistent_get", { sessionId: "s1" });
-  const pause = container.querySelector<HTMLButtonElement>("button[aria-label='暂停']")!;
+  await openMenu();
+  const pause = [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .find(button => button.textContent?.trim() === "暂停")!;
   await act(async () => pause.click());
   expect(persistentAction).toHaveBeenCalledWith({
     sessionId: "s1",
@@ -133,8 +150,8 @@ it("updates both modes from events without polling", async () => {
       },
     }));
   });
-  expect(container.querySelector("button[aria-label='暂停']")).toBeNull();
-  expect(container.querySelector<HTMLButtonElement>("button[aria-pressed]")!.getAttribute("aria-pressed")).toBe("false");
+  expect(trigger().getAttribute("aria-label")).toContain("已暂停");
+  expect(trigger().getAttribute("aria-label")).toContain("Computer Use 已关闭");
   act(() => {
     window.dispatchEvent(new CustomEvent("future:agent-event", {
       detail: {
@@ -144,7 +161,7 @@ it("updates both modes from events without polling", async () => {
       },
     }));
   });
-  expect(container.querySelector<HTMLButtonElement>("button[aria-pressed]")!.getAttribute("aria-pressed")).toBe("true");
+  expect(trigger().getAttribute("aria-label")).toContain("Computer Use 已开启");
   expect(invoke.mock.calls.filter(([command]) => command === "persistent_get")).toHaveLength(1);
   expect(invoke.mock.calls.filter(([command]) => command === "get_session_computer_use")).toHaveLength(1);
 });
@@ -162,11 +179,10 @@ it("refreshes Computer Use when the global master switch changes", async () => {
   expect(reads()).toBe(2);
 });
 
-it("opens task details from the same group and can turn persistent mode off", async () => {
+it("opens task details in the menu and can turn persistent mode off", async () => {
   const action = vi.fn(async () => snapshot("paused", true));
   await render({ persistentAction: action });
-  const detailsToggle = container.querySelector<HTMLButtonElement>("button[title='查看持续任务详情']")!;
-  await act(async () => detailsToggle.click());
+  await openMenu();
   expect(container.textContent).toContain("修复测试");
   expect(container.textContent).toContain("已修复 2 个");
   const off = [...container.querySelectorAll<HTMLButtonElement>("button")]

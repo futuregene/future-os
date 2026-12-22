@@ -1,6 +1,6 @@
-import { Infinity as InfinityIcon, MousePointer2, Pause, Play, Square } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { SessionModesMenu } from "../../../components/ui/SessionModesMenu";
 import { invokeCommand } from "../../../integrations/tauri/invoke";
 
 type Phase = "active" | "waiting" | "paused" | "done" | "stopped";
@@ -15,6 +15,7 @@ interface Task {
   rounds: number;
   spentMicros: number;
   wakeAtMs?: number;
+  pauseReason?: string;
   limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number | null };
   finishSummary?: string;
 }
@@ -30,10 +31,9 @@ export interface SessionComputerUseState {
 }
 
 /**
- * The session's two execution modes in one composer control: Persistent Mode
- * and Computer Use. They live together so the row stays compact and the
- * per-conversation toggles are read as one place; the global Computer Use
- * setting remains the outer gate.
+ * One compact icon for the conversation's execution modes: Persistent Mode and
+ * Computer Use. The menu owns both switches and the persistent task's controls;
+ * the global Computer Use setting remains the outer gate.
  */
 export function SessionModesControl({
   sessionId,
@@ -48,7 +48,6 @@ export function SessionModesControl({
   const zh = i18n.language.startsWith("zh");
   const [persistent, setPersistent] = useState<PersistentSnapshot | null>(null);
   const [persistentBusy, setPersistentBusy] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const [computerUse, setComputerUse] = useState<SessionComputerUseState | null>(null);
   const [computerUseBusy, setComputerUseBusy] = useState(false);
 
@@ -152,16 +151,27 @@ export function SessionModesControl({
       expectedRevision: task?.revision,
     });
   };
+  const resumePersistent = () => {
+    if (paused)
+      void controlPersistent({ action: "resume", expectedRevision: task?.revision });
+    else
+      startPersistent();
+  };
   const phaseLabel = task?.phase === "waiting"
     ? (zh ? "等待中" : "waiting")
     : task?.phase === "paused"
       ? (zh ? "已暂停" : "paused")
       : (zh ? "持续执行中" : "persistent");
+  const persistentStatus = taskShowing
+    ? `${phaseLabel} · ${task?.rounds}/${task?.limits.maxRounds}`
+    : task?.phase === "done"
+      ? (zh ? "已完成" : "complete")
+      : (zh ? "未开启" : "off");
 
   const computerUseOn = computerUse?.effective === true;
   const computerUsePendingGlobal = computerUse?.enabled === true && computerUse.globalEnabled === false;
   const computerUseStatus = !computerUse
-    ? ""
+    ? (zh ? "不可用" : "unavailable")
     : computerUseOn
       ? (zh ? "已开启" : "on")
       : computerUsePendingGlobal
@@ -174,143 +184,58 @@ export function SessionModesControl({
       : computerUsePendingGlobal
         ? (zh ? "此会话已开启，但全局 Computer Use 开关未开启，当前不会生效" : "Enabled for this session, but the global Computer Use switch is off, so it is not active yet")
         : (zh ? "为此会话开启 Computer Use（还需全局开关也开启）" : "Turn on Computer Use for this session (the global switch must also be on)");
-
-  const iconButton = "inline-flex size-6 shrink-0 items-center justify-center rounded text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-40";
+  const computerUseHint = computerUseOn
+    ? (zh ? "仅对当前会话生效，全局开关已开启。" : "Applies to this conversation only; the global switch is on.")
+    : computerUsePendingGlobal
+      ? (zh ? "请在设置中开启全局 Computer Use 开关后生效。" : "Turn on the global Computer Use switch in Settings to activate it.")
+      : (zh ? "仅对当前会话生效，还需要全局 Computer Use 开关开启。" : "Applies to this conversation only and also needs the global Computer Use switch on.");
 
   return (
-    <div
-      className="relative inline-flex h-7 min-w-0 shrink-0 items-center gap-0.5 rounded-md border border-line-soft bg-surface p-0.5 text-xs text-ink-soft"
-      data-testid="session-modes"
-    >
-      {expanded && task && (
-        <div className="absolute bottom-full left-0 z-40 mb-1.5 w-72 rounded-lg border border-line-soft bg-surface p-2 text-xs text-ink-muted shadow-panel">
-          <div className="truncate font-medium text-ink" title={task.objective}>{task.objective}</div>
-          {task.progress && <div className="mt-1 whitespace-pre-wrap">{task.progress}</div>}
-          <div className="mt-1">
-            {(task.spentMicros / 1_000_000).toFixed(2)}
-            {" "}
-            Credits
-            {typeof task.limits.maxCreditsMicros === "number" && ` / ${(task.limits.maxCreditsMicros / 1_000_000).toFixed(2)}`}
-            {task.wakeAtMs !== undefined && ` · ${new Date(task.wakeAtMs).toLocaleTimeString()}`}
-          </div>
-          {taskShowing && (
-            <button
-              type="button"
-              disabled={persistentBusy}
-              className="mt-2 rounded px-1.5 py-0.5 text-ink-soft hover:bg-surface-subtle hover:text-ink disabled:opacity-40"
-              onClick={() => void controlPersistent({ action: "off", expectedRevision: task.revision })}
-              title={zh ? "关闭持续模式（本轮正常结束）" : "Turn mode off after this round"}
-            >
-              {zh ? "关闭持续模式（本轮正常结束）" : "Turn off Persistent Mode after this round"}
-            </button>
-          )}
-        </div>
-      )}
-
-      {taskShowing
-        ? (
-            <>
-              <button
-                type="button"
-                className="inline-flex h-6 min-w-0 items-center gap-1 rounded px-1.5 font-medium whitespace-nowrap transition-colors hover:bg-surface-subtle hover:text-ink"
-                onClick={() => setExpanded(value => !value)}
-                title={zh ? "查看持续任务详情" : "Show persistent task details"}
-              >
-                <InfinityIcon className={`size-3.5 shrink-0 ${persistentOn ? "text-primary" : ""}`} />
-                <span className={persistentOn ? "text-primary" : ""}>{phaseLabel}</span>
-                <span className="hidden lg:inline text-ink-muted">
-                  ·
-                  {" "}
-                  {task.rounds}
-                  /
-                  {task.limits.maxRounds}
-                </span>
-              </button>
-              {persistentOn
-                ? (
-                    <button
-                      type="button"
-                      disabled={persistentBusy}
-                      aria-label={zh ? "暂停" : "Pause"}
-                      className={iconButton}
-                      onClick={() => void controlPersistent({ action: "pause", reason: "user_pause", expectedRevision: task?.revision })}
-                      title={zh ? "暂停" : "Pause"}
-                    >
-                      <Pause className="size-3.5" />
-                    </button>
-                  )
-                : paused
-                  ? (
-                      <button
-                        type="button"
-                        disabled={persistentBusy}
-                        aria-label={zh ? "恢复" : "Resume"}
-                        className={iconButton}
-                        onClick={() => void controlPersistent({ action: "resume", expectedRevision: task.revision })}
-                        title={zh ? "恢复" : "Resume"}
-                      >
-                        <Play className="size-3.5" />
-                      </button>
-                    )
-                  : resumable
-                    ? (
-                        <button
-                          type="button"
-                          disabled={persistentBusy}
-                          aria-label={zh ? "恢复" : "Resume"}
-                          className={iconButton}
-                          onClick={startPersistent}
-                          title={zh ? "恢复" : "Resume"}
-                        >
-                          <Play className="size-3.5" />
-                        </button>
-                      )
-                    : null}
-              <button
-                type="button"
-                disabled={persistentBusy}
-                aria-label={zh ? "停止任务" : "Stop task"}
-                className={iconButton}
-                onClick={() => void controlPersistent({ action: "stop", expectedRevision: task.revision })}
-                title={zh ? "停止任务" : "Stop task"}
-              >
-                <Square className="size-3" />
-              </button>
-            </>
-          )
-        : (
-            <>
-              <button
-                type="button"
-                disabled={disabled || persistentBusy}
-                aria-label={zh ? "开启持续执行" : "Start Persistent Mode"}
-                className="inline-flex h-6 min-w-0 items-center gap-1 rounded px-1.5 whitespace-nowrap transition-colors hover:bg-surface-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
-                onClick={startPersistent}
-                title={zh ? "开启持续执行" : "Start Persistent Mode"}
-              >
-                <InfinityIcon className="size-3.5 shrink-0" />
-                {task?.phase === "done"
-                  ? <span className="hidden sm:inline">{zh ? "持续任务已完成" : "Persistent complete"}</span>
-                  : <span className="hidden sm:inline">{zh ? "持续执行" : "Persistent"}</span>}
-              </button>
-            </>
-          )}
-
-      <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-line-soft" />
-
-      <button
-        type="button"
-        disabled={!computerUse || disabled || computerUseBusy}
-        aria-pressed={computerUse?.enabled === true}
-        aria-label={computerUseTitle}
-        title={computerUseTitle}
-        onClick={() => void toggleComputerUse()}
-        className={`inline-flex h-6 min-w-0 items-center gap-1 rounded px-1.5 whitespace-nowrap transition-colors hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-40 ${computerUseOn ? "text-primary" : ""}`}
-      >
-        <MousePointer2 className="size-3.5 shrink-0" />
-        <span>Computer Use</span>
-        {computerUseStatus && <span className="hidden md:inline">{computerUseStatus}</span>}
-      </button>
-    </div>
+    <span data-testid="session-modes">
+      <SessionModesMenu
+        disabled={disabled}
+        label={zh ? "会话模式" : "Session modes"}
+        triggerLabel={zh
+          ? `会话模式：持续执行${persistentStatus}，Computer Use ${computerUseStatus}`
+          : `Session modes: Persistent ${persistentStatus}, Computer Use ${computerUseStatus}`}
+        persistent={{
+          title: zh ? "持续执行" : "Persistent Mode",
+          status: persistentStatus,
+          active: persistentOn,
+          paused,
+          resumable,
+          running: taskShowing,
+          busy: persistentBusy,
+          objective: task?.objective,
+          progress: task?.progress,
+          meta: taskShowing
+            ? `${(task.spentMicros / 1_000_000).toFixed(2)} Credits${typeof task.limits.maxCreditsMicros === "number" ? ` / ${(task.limits.maxCreditsMicros / 1_000_000).toFixed(2)}` : ""}${task.wakeAtMs !== undefined ? ` · ${new Date(task.wakeAtMs).toLocaleTimeString()}` : ""}`
+            : undefined,
+          pauseReason: task?.pauseReason ? (zh ? `暂停原因：${task.pauseReason}` : `Paused: ${task.pauseReason}`) : undefined,
+          startLabel: zh ? "开启持续执行" : "Start Persistent Mode",
+          pauseLabel: zh ? "暂停" : "Pause",
+          resumeLabel: zh ? "恢复" : "Resume",
+          offLabel: zh ? "关闭持续模式（本轮正常结束）" : "Turn mode off after this round",
+          stopLabel: zh ? "停止任务" : "Stop task",
+          startDisabled: disabled,
+          onStart: startPersistent,
+          onPause: () => void controlPersistent({ action: "pause", reason: "user_pause", expectedRevision: task?.revision }),
+          onResume: resumePersistent,
+          onOff: () => void controlPersistent({ action: "off", expectedRevision: task?.revision }),
+          onStop: () => void controlPersistent({ action: "stop", expectedRevision: task?.revision }),
+        }}
+        computerUse={{
+          title: "Computer Use",
+          status: computerUseStatus,
+          hint: computerUseHint,
+          enabled: computerUse?.enabled === true,
+          effective: computerUseOn,
+          busy: computerUseBusy,
+          disabled: !computerUse || disabled,
+          toggleLabel: computerUseTitle,
+          onToggle: () => void toggleComputerUse(),
+        }}
+      />
+    </span>
   );
 }

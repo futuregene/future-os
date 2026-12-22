@@ -2007,6 +2007,8 @@ export const remotePeers: MockPeer[] = [
       // that decides whether they are asked for at all (the real host declares
       // it; a host that did not would have a commands-only menu).
       "skills_v1",
+      "persistent_v1",
+      "computer_use_v1",
     ],
     agentAvailable: true,
   },
