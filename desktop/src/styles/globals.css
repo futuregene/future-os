@@ -1707,6 +1707,15 @@ body {
   scrollbar-width: none;
 }
 
+/* Isolate each transcript row's painting on its own. Without this, WebKit
+   keeps the tiles of rows the virtualizer has already unmounted on the
+   scroller's layer: a 10k session scrolling through 30 older pages retained
+   ~1.1 GiB of graphics backing store in WebContent. Paint containment lets
+   those tiles be dropped as rows leave the window. */
+[data-message-id] {
+  contain: paint;
+}
+
 .floating-scrollbar::-webkit-scrollbar {
   width: 0;
   height: 0;
