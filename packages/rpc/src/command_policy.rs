@@ -67,6 +67,7 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "approval_decision",
     "cancel_queued_run",
     "clone",
+    "codex_adapter",
     "compact",
     "cycle_model",
     "cycle_thinking_level",
@@ -219,7 +220,9 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
             RetryPolicy::SameRequestId,
             ExecutionKind::Bounded,
         ),
-        "sync_future_models" => policy(NETWORK_TIMEOUT, RetryPolicy::Never, ExecutionKind::Bounded),
+        "codex_adapter" | "sync_future_models" => {
+            policy(NETWORK_TIMEOUT, RetryPolicy::Never, ExecutionKind::Bounded)
+        }
         // Non-blocking catalogue refresh: it only starts a background fetch, so
         // it answers immediately and a timeout has nothing to retry.
         "request_future_models_refresh" => policy(

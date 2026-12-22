@@ -304,6 +304,26 @@
     }
   },
   "providers": {
+    "codex": {
+      "title": "Codex CLI",
+      "hint": "使用主机上的 Codex 账号，所有客户端共享，默认关闭。「超强」和「持续」的实际行为由 Codex CLI 决定。",
+      "checked": "上次检查：{{time}}",
+      "recheck": "重新检查",
+      "unavailable": "无法读取主机的 Codex 设置，请重试。",
+      "saveFailed": "未能应用更改，请检查与主机的连接后重试。",
+      "state": {
+        "disabled": "已关闭",
+        "checking": "检查中…",
+        "ready": "可用",
+        "not_installed": "请在主机上安装 Codex CLI 后重新检查。",
+        "login_required": "请在主机上运行 codex login 登录后重新检查。",
+        "incompatible": "请更新主机上的 Codex CLI 后重新检查。",
+        "no_models": "Codex 未返回可用模型，请检查主机上的登录账号。",
+        "timeout": "Codex 检查超时，请检查主机网络后重试。",
+        "failed": "无法启动 Codex，请检查主机上的 CLI 后重试。",
+        "conflict": "其他提供商已使用 codex-cli 标识，请在主机上解决冲突。"
+      }
+    },
     "loading": "加载提供商…",
     "builtinTitle": "内置",
     "customTitle": "自定义",

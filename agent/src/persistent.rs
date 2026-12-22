@@ -501,9 +501,18 @@ pub(crate) fn emit_for_session(
 }
 
 fn emit(broadcaster: &crate::rpc::SseBroadcaster, session_id: &str, task: Option<&Task>) {
+    emit_change(broadcaster, session_id, task, None);
+}
+
+fn emit_change(
+    broadcaster: &crate::rpc::SseBroadcaster,
+    session_id: &str,
+    task: Option<&Task>,
+    question_id: Option<String>,
+) {
     broadcaster.broadcast(crate::rpc::SseEvent {
         event_type: EVENT_CHANGED.to_string(),
-        data: json!({"type": EVENT_CHANGED, "sessionId": session_id, "enabled": task.is_some_and(|t| t.enabled), "task": task}).to_string(),
+        data: json!({"type": EVENT_CHANGED, "sessionId": session_id, "enabled": task.is_some_and(|t| t.enabled), "task": task, "clarificationEntryId": question_id}).to_string(),
         ..Default::default()
     });
 }
@@ -687,7 +696,9 @@ fn commit_control(
         {
             if let Some((run, cost)) = input.running {
                 task.current_run_id = Some(run);
-                task.rounds = task.rounds.saturating_add(1);
+                if !task.objective.trim().is_empty() {
+                    task.rounds = task.rounds.saturating_add(1);
+                }
                 task.revision = task.revision.saturating_add(1);
                 record.cost_baseline_micros = cost;
             }
@@ -708,12 +719,12 @@ pub(crate) fn activate(
     run_id: &str,
     prompt: &str,
     automatic_ticket: Option<&str>,
-) -> Result<()> {
+) -> Result<bool> {
     let manager = &session.session_manager;
     let sid = &session.session_id;
     let Some(task) = load(manager, sid)? else {
         anyhow::ensure!(automatic_ticket.is_none(), "persistent task disappeared");
-        return Ok(());
+        return Ok(false);
     };
     if let Some(ticket) = automatic_ticket {
         anyhow::ensure!(
@@ -726,7 +737,7 @@ pub(crate) fn activate(
         );
     }
     if !task.enabled || !matches!(task.phase, TaskPhase::Active | TaskPhase::Waiting) {
-        return Ok(());
+        return Ok(false);
     }
     let cost = session_cost_micros(session);
     let bound = if automatic_ticket.is_some() {
@@ -734,13 +745,61 @@ pub(crate) fn activate(
     } else {
         bind_human_run(manager, sid, run_id, cost, prompt)?
     };
+    let needs_goal = automatic_ticket.is_none()
+        && bound
+            .as_ref()
+            .is_some_and(|t| t.objective.trim().is_empty());
     if let Some(t) = bound {
         emit(&session.broadcaster, sid, Some(&t));
     } else {
         emit(&session.broadcaster, sid, load(manager, sid)?.as_ref());
         anyhow::ensure!(automatic_ticket.is_none(), "persistent budget exhausted");
     }
-    Ok(())
+    Ok(needs_goal)
+}
+
+/// Called on the input preparation worker, outside the session command lock.
+/// A short answer (e.g. “the second one”) must never become a standalone goal.
+pub(crate) fn resolve_chat_goal(
+    manager: &crate::session::Manager,
+    sid: &str,
+    run_id: &str,
+    proposal: crate::rpc::commands::persistent_objective::Proposal,
+) -> Result<bool> {
+    use crate::rpc::commands::persistent_objective::Proposal;
+    let Some(mut record) = read_record(manager, sid)? else {
+        return Ok(false);
+    };
+    let task = &mut record.task;
+    if !task.enabled
+        || task.phase != TaskPhase::Active
+        || task.current_run_id.as_deref() != Some(run_id)
+        || !task.objective.trim().is_empty()
+    {
+        return Ok(false);
+    }
+    let ready = match proposal {
+        Proposal::Ready { objective } => {
+            task.apply(
+                Control::Rebind {
+                    objective,
+                    root_user_entry_id: format!("run:{run_id}"),
+                },
+                now_ms(),
+            )
+            .map_err(anyhow::Error::msg)?;
+            task.current_run_id = Some(run_id.into());
+            task.rounds = task.rounds.saturating_add(1);
+            true
+        }
+        Proposal::Clarify { question } => {
+            task.clarification = Some(question);
+            task.revision = task.revision.saturating_add(1);
+            false
+        }
+    };
+    write_record(manager, sid, &record)?;
+    Ok(ready)
 }
 
 fn bind_run(
@@ -775,8 +834,9 @@ fn bind_prompt(
     if let Some(prompt) = human.filter(|p| {
         let p = p.trim();
         !p.is_empty()
-            && (task.objective.trim().is_empty()
-                || (!is_plain_continue(p) && task.objective.trim() != p))
+            && !task.objective.trim().is_empty()
+            && !is_plain_continue(p)
+            && task.objective.trim() != p
     }) {
         task.apply(
             Control::Rebind {
@@ -797,7 +857,7 @@ fn bind_prompt(
     task.current_run_id = Some(run_id.into());
     task.pending_ticket = false;
     task.ticket_id = None;
-    if count_round {
+    if count_round && !task.objective.trim().is_empty() {
         task.rounds = task.rounds.saturating_add(1);
     }
     task.revision = task.revision.saturating_add(1);
@@ -968,6 +1028,21 @@ fn plan_after_run(
         ticket,
         settled_delta_micros: settled,
     };
+    // Stopping the conversation's run ends Persistent Mode too. The user's
+    // ordinary Stop button is the only stop control; leaving the switch on
+    // would silently start another round.
+    if status == "cancelled" {
+        record
+            .task
+            .apply(Control::Stop, now)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        return Ok(Some(base(record, None, delta)));
+    }
+    // An armed task waiting for the user's answer has no goal to continue.
+    if record.task.objective.trim().is_empty() || record.task.clarification.is_some() {
+        record.task.revision = record.task.revision.saturating_add(1);
+        return Ok(Some(base(record, None, delta)));
+    }
     if record.task.phase == TaskPhase::Done || record.task.phase == TaskPhase::Stopped {
         record.task.revision = record.task.revision.saturating_add(1);
         return Ok(Some(base(record, None, delta)));
@@ -1030,7 +1105,6 @@ fn plan_after_run(
     }
     if !matches!(status, "completed") {
         let reason = match status {
-            "cancelled" => "cancelled",
             "interrupted" | "interrupted_by_restart" => "interrupted",
             _ => "error",
         };
@@ -1173,7 +1247,7 @@ pub(crate) fn after_run(session: &mut crate::rpc::ServerSession, run_id: &str) -
     };
     if record.task.current_run_id.as_deref() != Some(run_id) {
         let outcome = precommitted_outcome(&session.session_manager, &sid, &record.task)?;
-        emit(&session.broadcaster, &sid, Some(&record.task));
+        publish_settled_task(session, &record.task)?;
         return Ok(outcome);
     }
     let status = run_status(&session.session_manager, &sid, run_id)?;
@@ -1202,7 +1276,7 @@ pub(crate) fn after_run(session: &mut crate::rpc::ServerSession, run_id: &str) -
     let Some(committed) = read_record(&session.session_manager, &sid)? else {
         return Ok(AfterRun::Idle);
     };
-    emit(&session.broadcaster, &sid, Some(&committed.task));
+    publish_settled_task(session, &committed.task)?;
     precommitted_outcome(&session.session_manager, &sid, &committed.task)
 }
 
@@ -1431,6 +1505,52 @@ pub(crate) fn handle_control(
     handle_control_with(session, payload, None)
 }
 
+/// Never insert an assistant question into a streaming turn. The terminal
+/// commit restores the shared history before we publish the pending question.
+fn publish_settled_task(session: &crate::rpc::ServerSession, task: &Task) -> Result<()> {
+    let mut question_id = None;
+    if task.enabled && task.phase == TaskPhase::Active && task.current_run_id.is_none() {
+        if let Some(question) = task.clarification.as_deref() {
+            let key = format!(
+                "{}:{}:{}",
+                task.id, task.generation, task.root_user_entry_id
+            );
+            let already_posted = session.messages.read().last().is_some_and(|m| {
+                m.metadata
+                    .as_ref()
+                    .and_then(|meta| meta.get("persistentQuestionKey"))
+                    .and_then(Value::as_str)
+                    == Some(key.as_str())
+                    && m.display_text() == question
+            });
+            if !already_posted {
+                let mut entry = crate::session::SessionEntry::new_assistant(
+                    json!([{"type":"text","text":question}]),
+                    vec![],
+                );
+                entry.meta =
+                    Some(json!({"persistentClarification":true,"persistentQuestionKey":key}));
+                let entries = std::slice::from_ref(&entry);
+                session
+                    .session_manager
+                    .append_entries(&session.session_id, entries)?;
+                session
+                    .messages
+                    .write()
+                    .extend(crate::session::entries_to_agent_messages(entries, false));
+                question_id = Some(entry.id);
+            }
+        }
+    }
+    emit_change(
+        &session.broadcaster,
+        &session.session_id,
+        Some(task),
+        question_id,
+    );
+    Ok(())
+}
+
 pub(crate) fn handle_control_with(
     session: &mut crate::rpc::ServerSession,
     payload: Value,
@@ -1594,7 +1714,11 @@ pub(crate) fn handle_control_with(
         }
         task = load(&session.session_manager, &sid)?.context("persistent task disappeared")?;
     }
-    emit(&session.broadcaster, &sid, Some(&task));
+    if starting && idle_and_ready {
+        publish_settled_task(session, &task)?;
+    } else {
+        emit(&session.broadcaster, &sid, Some(&task));
+    }
     let response = json!({"ok": true, "enabled": task.enabled, "task": task});
     if let Some(request_id) = req.request_id.as_deref() {
         write_receipt(
@@ -2114,7 +2238,8 @@ pub(crate) fn active_context(
         return Ok(None);
     };
     let task = record.task;
-    if !task.enabled
+    if task.objective.trim().is_empty()
+        || !task.enabled
         || task.current_run_id.as_deref() != Some(run_id)
         || !matches!(task.phase, TaskPhase::Active | TaskPhase::Waiting)
     {
@@ -2153,7 +2278,8 @@ pub(crate) fn hidden_tools(
             "persistent_update".into(),
         ]);
     };
-    if !record.task.enabled
+    if record.task.objective.trim().is_empty()
+        || !record.task.enabled
         || record.task.current_run_id.as_deref() != Some(run_id)
         || !matches!(record.task.phase, TaskPhase::Active | TaskPhase::Waiting)
     {
@@ -2502,6 +2628,31 @@ mod tests {
         assert_eq!(rec2.phase, TaskPhase::Paused);
         assert!(!rec2.finish_pending);
         assert_eq!(rec2.finish_summary, None);
+    }
+
+    #[test]
+    fn stopping_the_session_run_turns_persistent_mode_off() {
+        let mut task = Task::new(
+            "stop-session".into(),
+            "ship the change".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r1".into());
+        task.rounds = 1;
+        let (_dir, mut session) = session_fixture(task, "cancelled");
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec.phase, TaskPhase::Stopped);
+        assert!(!rec.enabled);
+        assert_eq!(rec.current_run_id, None);
     }
 
     #[test]
@@ -3258,6 +3409,17 @@ mod tests {
 
         let bound = bind_human_run(&session.session_manager, "s", "r9", 0, "修复登录测试").unwrap();
         let bound = bound.unwrap();
+        assert_eq!(bound.rounds, 0);
+        assert!(resolve_chat_goal(
+            &session.session_manager,
+            "s",
+            "r9",
+            crate::rpc::commands::persistent_objective::Proposal::Ready {
+                objective: "修复登录测试".into()
+            }
+        )
+        .unwrap());
+        let bound = load(&session.session_manager, "s").unwrap().unwrap();
         assert_eq!(bound.objective, "修复登录测试");
         assert_eq!(bound.current_run_id.as_deref(), Some("r9"));
         assert_eq!(bound.rounds, 1);
@@ -3289,10 +3451,63 @@ mod tests {
             .unwrap()
             .task;
         assert_eq!(rec.current_run_id, None);
+        let entries = session
+            .session_manager
+            .load_unrepaired_entries("s")
+            .unwrap();
+        let question = entries
+            .iter()
+            .find(|entry| {
+                entry
+                    .meta
+                    .as_ref()
+                    .is_some_and(|meta| meta["persistentClarification"] == true)
+            })
+            .expect("clarification question entry");
+        assert_eq!(question.role, "assistant");
+        let content = serde_json::to_string(question.content.as_ref().unwrap()).unwrap();
+        assert!(content.contains("你想先修哪个模块？"));
 
         let bound = bind_human_run(&session.session_manager, "s", "r2", 0, "桌面设置页").unwrap();
         let bound = bound.unwrap();
-        assert_eq!(bound.objective, "桌面设置页");
+        assert!(bound.objective.is_empty());
+        assert_eq!(bound.rounds, 0);
+        use crate::rpc::commands::persistent_objective::Proposal;
+        assert!(!resolve_chat_goal(
+            &session.session_manager,
+            "s",
+            "r2",
+            Proposal::Clarify {
+                question: "哪个控件？".into()
+            }
+        )
+        .unwrap());
+        assert!(matches!(
+            after_run(&mut session, "r2").unwrap(),
+            AfterRun::Idle
+        ));
+        let waiting = load(&session.session_manager, "s").unwrap().unwrap();
+        assert!(!waiting.pending_ticket);
+        assert_eq!(waiting.rounds, 0);
+        let count = session.messages.read().len();
+        publish_settled_task(&session, &waiting).unwrap();
+        assert_eq!(session.messages.read().len(), count);
+        assert_eq!(
+            session.messages.read().last().unwrap().display_text(),
+            "哪个控件？"
+        );
+        bind_human_run(&session.session_manager, "s", "r3", 0, "第二个").unwrap();
+        assert!(resolve_chat_goal(
+            &session.session_manager,
+            "s",
+            "r3",
+            Proposal::Ready {
+                objective: "修复桌面设置页第二个控件".into()
+            }
+        )
+        .unwrap());
+        let bound = load(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(bound.objective, "修复桌面设置页第二个控件");
         assert_eq!(bound.clarification, None);
         assert_eq!(bound.clarification_context, None);
     }

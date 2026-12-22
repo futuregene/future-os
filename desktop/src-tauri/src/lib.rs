@@ -1312,6 +1312,7 @@ mod gui {
                 update_builtin_provider,
                 set_builtin_provider_base_url,
                 delete_custom_provider,
+                codex_adapter,
                 probe_thinking_level,
                 start_future_login,
                 poll_future_login,
@@ -1491,6 +1492,7 @@ mod gui {
                 remote_peer_preview_file,
                 remote_peer_upload_file,
                 remote_peer_request,
+                remote_peer_codex_adapter,
                 remote_peer_probe_thinking_level,
                 terminal_server_info,
                 open_url

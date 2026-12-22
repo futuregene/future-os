@@ -679,6 +679,7 @@ mod bridge_tests {
                 "persistent_v1",
                 "computer_use_v1",
                 "provider_management_v1",
+                "codex_adapter_v1",
                 "fork_v1",
                 "tasks_v1",
                 "task_deps_v1",
@@ -2721,6 +2722,49 @@ mod bridge_tests {
             .await;
         assert_eq!(reply["success"], true, "{reply}");
         assert_eq!(writes("delete_provider"), deletes + 1);
+        bridge.stop().await;
+    }
+
+    #[tokio::test]
+    async fn codex_adapter_forwards_only_explicit_actions_and_returns_the_agent_snapshot() {
+        let _lock = mock_agent_lock();
+        let (_home, bridge) = active_bridge("cmd-codex-adapter").await;
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+        agent.clear_requests();
+        for command in [
+            json!({"type": "codex_adapter"}),
+            json!({"type": "codex_adapter", "action": "toggle"}),
+        ] {
+            let reply = bridge.call(command).await;
+            assert_eq!(reply["success"], false, "{reply}");
+            assert_eq!(reply["error"], "Invalid Codex adapter action.");
+        }
+        assert!(agent.last_full_request("codex_adapter").is_none());
+
+        for action in ["status", "enable", "recheck", "disable"] {
+            let enabled = action != "disable";
+            let snapshot = json!({
+                "enabled": enabled, "state": if enabled { "not_installed" } else { "disabled" },
+                "version": null, "modelCount": 0, "checkedAtMs": 1234,
+            });
+            agent.script("codex_adapter", true, snapshot.clone(), "");
+            let reply = bridge
+                .call(json!({"type": "codex_adapter", "action": action}))
+                .await;
+            assert_eq!(reply["success"], true, "{reply}");
+            assert_eq!(reply["data"], snapshot);
+            let sent = agent.last_full_request("codex_adapter").unwrap();
+            assert_eq!(sent.message, action);
+            assert!(sent.session_id.is_empty());
+        }
+
+        agent.script("codex_adapter", false, Value::Null, "agent refused");
+        let reply = bridge
+            .call(json!({"type": "codex_adapter", "action": "enable"}))
+            .await;
+        assert_eq!(reply["success"], false, "{reply}");
+        assert_eq!(reply["error"], "agent refused");
         bridge.stop().await;
     }
 

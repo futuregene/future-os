@@ -289,6 +289,16 @@ fn read_json_object(path: &Path) -> Result<Map<String, Value>, String> {
     }
 }
 
+/// Patch only the adapter switch: the desktop owns additional settings keys.
+pub(crate) fn set_codex_enabled(enabled: bool) -> Result<(), String> {
+    with_config_lock(|| {
+        let path = PathBuf::from(crate::models::settings_path());
+        let mut doc = read_json_object(&path)?;
+        doc.insert("codexAdapterEnabled".into(), Value::Bool(enabled));
+        write_json_atomic(&path, &doc, true)
+    })
+}
+
 /// Atomic write: serialize pretty (+ trailing newline, matching the GUI's
 /// config files) to a uniquely-named sibling temp file, set permissions, then
 /// `rename` over the target. Owner-only (0600) for `auth.json`, which holds

@@ -803,3 +803,26 @@ fn tenx_followup_measures_folded_first_paint() {
         folded10["entries"].as_array().unwrap().len());
     assert!(folded10_bytes < full_bytes);
 }
+
+#[test]
+fn folded_history_keeps_a_standalone_question_after_the_previous_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Manager::new(dir.path().join("sessions"));
+    let store = manager.storage().unwrap();
+    store.reserve_segmented("s").unwrap();
+    store.replace("s",vec![
+        json!({"id":"u","type":"user","role":"user","content":[{"type":"text","text":"help"}]}),
+        json!({"id":"a","type":"assistant","role":"assistant","content":[{"type":"text","text":"previous answer"}]}),
+        json!({"id":"q","type":"assistant","role":"assistant","meta":{"persistentClarification":true},"content":[{"type":"text","text":"which one?"}]}),
+    ]).unwrap();
+    let page = manager
+        .read_folded_history_page("s", None, Some(1))
+        .unwrap();
+    assert_eq!(page["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(page["entries"][1]["blocks"][0]["text"], "previous answer");
+    assert_eq!(page["entries"][2]["blocks"][0]["text"], "which one?");
+    assert_eq!(
+        page["entries"][2]["metadata"]["persistentClarification"],
+        true
+    );
+}

@@ -699,7 +699,6 @@ function ComposerDockView({
             remote={remote}
             t={t}
             compactToolbar={compactToolbar}
-            draft={message}
             compacting={compacting}
             activeModelLabel={activeModelLabel}
             selectorOpen={selectorOpen}

@@ -285,7 +285,7 @@ pub async fn request_within(
     timeout: Duration,
 ) -> Result<Value, crate::Error> {
     client()
-        .request_at(desktop_id, command, lane, timeout)
+        .request_within(desktop_id, command, lane, timeout)
         .await
         .map_err(Into::into)
 }

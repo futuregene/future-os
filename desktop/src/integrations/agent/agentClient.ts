@@ -1,5 +1,6 @@
 import type { ChoiceAnswer } from "../../features/agent/composer/choiceAnswer";
 import { Channel } from "@tauri-apps/api/core";
+import { t } from "i18next";
 import { reportUserMessage } from "../../lib/telemetry";
 import { invokeCommand } from "../tauri/invoke";
 
@@ -635,18 +636,12 @@ export function normalizeThinkingLevel(level?: string | null): ThinkingLevel {
   return trimmed || defaultThinkingLevel;
 }
 
-/**
- * How a thinking level is named on screen: its wire value, verbatim.
- *
- * The names are the provider's own tokens — `off`, `minimal`, `xhigh`, `max`,
- * and whatever a custom endpoint declares — so every picker shows the string
- * that will actually be sent, in English, rather than a translated name: what a
- * reader ticks in Settings is what they see in the composer, and both match the
- * provider's documentation. The implicit level (no thinking parameter on the
- * wire at all) is shown under its own name, `default`.
- */
+/** Translate display labels only. Other provider-defined levels keep their wire spelling. */
 export function thinkingLevelName(level?: string | null): string {
-  return normalizeThinkingLevel(level);
+  const value = normalizeThinkingLevel(level);
+  return value === "ultra" || value === "persistent"
+    ? t(`agent:composer.thinkingLevelLabels.${value}`, { defaultValue: value })
+    : value;
 }
 
 export function modelOption(modelId: string, models: AgentModelOption[]) {

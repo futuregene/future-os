@@ -17,7 +17,16 @@ use std::path::Path;
 /// pickers send the declared values verbatim — these are just the names a user
 /// can type on the command line.
 pub(crate) const VALID_THINKING_LEVELS: &[&str] = &[
-    "default", "off", "minimal", "low", "medium", "high", "xhigh", "max",
+    "default",
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
 ];
 pub(crate) const VALID_PERMISSION_LEVELS: &[&str] = &["all", "workspace", "none"];
 /// Product approval modes; auto maps to tier sandbox plus reviewer model. The OS probe is the agent's job, not ours — a tier
@@ -94,7 +103,8 @@ Model & behavior:
                            Supports model:thinking shorthand, e.g. "sonnet:high" or
                            "sonnet:max".
   --thinking <level>       Thinking/reasoning level: default (send no thinking
-                           parameter), off, minimal, low, medium, high, xhigh, max
+                           parameter), off, minimal, low, medium, high, xhigh, max,
+                           ultra, persistent (where supported by the model)
   --permission <level>     Tool permission: all (unrestricted; fresh-session default),
                            workspace (approval-gated access), none (deny all tools).
                            Separate from the desktop OS sandbox policy.
@@ -636,7 +646,11 @@ mod tests {
     fn parse_valid_thinking_and_permission_levels() {
         let parsed = parse(&["--thinking", "high", "hi"]).unwrap();
         assert_eq!(parsed.thinking.as_deref(), Some("high"));
-        for level in ["default", "max"] {
+        for level in ["default", "max", "ultra", "persistent"] {
+            let shorthand = format!("codex-cli/test:{level}");
+            let parsed = parse(&["--model", &shorthand, "hi"]).unwrap();
+            assert_eq!(parsed.model.as_deref(), Some("codex-cli/test"));
+            assert_eq!(parsed.thinking.as_deref(), Some(level));
             let parsed = parse(&["--thinking", level, "hi"]).unwrap();
             assert_eq!(parsed.thinking.as_deref(), Some(level));
         }

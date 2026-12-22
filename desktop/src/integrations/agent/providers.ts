@@ -4,6 +4,20 @@ import { invokeCommand } from "../tauri/invoke";
 /** The FutureOS builtin provider id — its key backs the signed-in account. */
 export const FUTURE_PROVIDER_ID = "future";
 
+export type CodexAdapterAction = "status" | "enable" | "disable" | "recheck";
+
+export interface CodexAdapterStatus {
+  enabled: boolean;
+  state: string;
+  version: string | null;
+  modelCount: number;
+  checkedAtMs: number | null;
+}
+
+export function codexAdapter(action: CodexAdapterAction) {
+  return invokeCommand<CodexAdapterStatus>("codex_adapter", { action });
+}
+
 export interface BuiltinProvider {
   id: string;
   name: string;

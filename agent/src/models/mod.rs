@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod builtin;
 mod future;
+pub(crate) mod gpt;
 #[cfg(test)]
 mod reasoning_tests;
 pub use future::set_future_models_sync_callback;
@@ -381,6 +382,15 @@ pub fn builtin_models() -> Vec<Model> {
 }
 
 fn model_from_builtin(m: builtin::Model) -> Model {
+    let cost = gpt::catalogue(
+        &m.id,
+        Cost {
+            input: m.cost_input,
+            output: m.cost_output,
+            cache_read: m.cost_cache_read,
+            cache_write: m.cost_cache_write,
+        },
+    );
     Model {
         id: m.id,
         name: m.name,
@@ -394,12 +404,7 @@ fn model_from_builtin(m: builtin::Model) -> Model {
         output: m.output,
         context_window: m.context_window,
         max_tokens: m.max_tokens,
-        cost: Cost {
-            input: m.cost_input,
-            output: m.cost_output,
-            cache_read: m.cost_cache_read,
-            cache_write: m.cost_cache_write,
-        },
+        cost,
         compat: serde_json::from_str(&m.compat_json).unwrap_or_default(),
         // The generated catalog declares the wire values the access path
         // accepts; an empty list means the model offers only `default`.
@@ -686,8 +691,21 @@ fn load_user_models_with_overrides(
 
         // Use provider-level api_key if present, otherwise models will rely on auth.json
         let api_key = provider.api_key.clone().unwrap_or_default();
-        let provider_api = provider.api.unwrap_or_else(|| "openai".to_string());
-        let provider_base_url = provider.base_url.clone().unwrap_or_default();
+        let is_codex_provider = provider_name == codex::PROVIDER;
+        let provider_api = provider.api.unwrap_or_else(|| {
+            if is_codex_provider {
+                "openai-responses".to_string()
+            } else {
+                "openai".to_string()
+            }
+        });
+        let provider_base_url = provider.base_url.clone().unwrap_or_else(|| {
+            if is_codex_provider {
+                codex::ENDPOINT.to_string()
+            } else {
+                String::new()
+            }
+        });
 
         // Load explicit models
         for model in provider.models.unwrap_or_default() {
@@ -710,20 +728,7 @@ fn load_user_models_with_overrides(
                     .max_tokens
                     .or_else(|| model.limit.as_ref().and_then(|l| l.output))
                     .unwrap_or(0),
-                cost: Cost {
-                    input: model.cost.as_ref().and_then(|c| c.input).unwrap_or(0.0),
-                    output: model.cost.as_ref().and_then(|c| c.output).unwrap_or(0.0),
-                    cache_read: model
-                        .cost
-                        .as_ref()
-                        .and_then(|c| c.cache_read)
-                        .unwrap_or(0.0),
-                    cache_write: model
-                        .cost
-                        .as_ref()
-                        .and_then(|c| c.cache_write)
-                        .unwrap_or(0.0),
-                },
+                cost: model.cost.unwrap_or_default().resolve(&model.id),
                 hide: model.hide,
                 ..Default::default()
             };
@@ -752,6 +757,17 @@ fn load_user_models_with_overrides(
             if let Some(ref model_compat) = model.compat {
                 for (k, v) in model_compat {
                     m.compat.insert(k.clone(), v.clone());
+                }
+            }
+            if is_codex_provider {
+                // A codex-cli override entry only needs to name the model and
+                // the fields it wants to change. Keep the stdio transport when
+                // the entry omits or blanks the provider address/protocol.
+                if m.base_url.is_empty() {
+                    m.base_url = codex::ENDPOINT.to_string();
+                }
+                if m.api.is_empty() {
+                    m.api = "openai-responses".to_string();
                 }
             }
             // A generation whose endpoint fixes the effort vocabulary does not
@@ -842,16 +858,28 @@ struct ModelLimit {
     output: Option<i32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct ModelCost {
     #[serde(rename = "input", default)]
     input: Option<f64>,
     #[serde(rename = "output", default)]
     output: Option<f64>,
-    #[serde(rename = "cache_read", default)]
+    #[serde(rename = "cache_read", alias = "cacheRead", default)]
     cache_read: Option<f64>,
-    #[serde(rename = "cache_write", default)]
+    #[serde(rename = "cache_write", alias = "cacheWrite", default)]
     cache_write: Option<f64>,
+}
+
+impl ModelCost {
+    fn resolve(self, id: &str) -> Cost {
+        let default = gpt::standard(id).unwrap_or_default();
+        Cost {
+            input: self.input.unwrap_or(default.input),
+            output: self.output.unwrap_or(default.output),
+            cache_read: self.cache_read.unwrap_or(default.cache_read),
+            cache_write: self.cache_write.unwrap_or(default.cache_write),
+        }
+    }
 }
 
 /// Provider-level override from user models.json (no models needed — just baseUrl/apiKey/compat etc.)
@@ -955,6 +983,21 @@ fn find_best_builtin_match<'a>(user_model: &Model, builtins: &'a [Model]) -> Opt
 /// - `headers` — merge from builtin
 fn enrich_user_models(user_models: &mut [Model], builtins: &[Model]) {
     for user_model in user_models.iter_mut() {
+        if user_model.provider == codex::PROVIDER {
+            // Codex CLI models are discovered dynamically; a matching
+            // models.json entry is an override, not a separate catalog entry.
+            // Do not backfill it from an unrelated builtin model that happens
+            // to share its id (for example the Future platform's same-named
+            // GPT); the Codex discovery merge supplies these when available.
+            let (context_window, max_tokens) = codex::default_limits(&user_model.id);
+            if user_model.context_window == 0 {
+                user_model.context_window = context_window;
+            }
+            if user_model.max_tokens == 0 {
+                user_model.max_tokens = max_tokens;
+            }
+            continue;
+        }
         let best = match find_best_builtin_match(user_model, builtins) {
             Some(b) => b,
             None => {
@@ -984,18 +1027,22 @@ fn enrich_user_models(user_models: &mut [Model], builtins: &[Model]) {
             user_model.max_tokens = best.max_tokens;
         }
 
-        // cost: per-field fill
-        if user_model.cost.input == 0.0 {
-            user_model.cost.input = best.cost.input;
-        }
-        if user_model.cost.output == 0.0 {
-            user_model.cost.output = best.cost.output;
-        }
-        if user_model.cost.cache_read == 0.0 {
-            user_model.cost.cache_read = best.cost.cache_read;
-        }
-        if user_model.cost.cache_write == 0.0 {
-            user_model.cost.cache_write = best.cost.cache_write;
+        // GPT defaults were applied before deserialization lost the distinction
+        // between an absent price and an explicit zero (including a free route).
+        if gpt::standard(&user_model.id).is_none() {
+            // cost: per-field fill
+            if user_model.cost.input == 0.0 {
+                user_model.cost.input = best.cost.input;
+            }
+            if user_model.cost.output == 0.0 {
+                user_model.cost.output = best.cost.output;
+            }
+            if user_model.cost.cache_read == 0.0 {
+                user_model.cost.cache_read = best.cost.cache_read;
+            }
+            if user_model.cost.cache_write == 0.0 {
+                user_model.cost.cache_write = best.cost.cache_write;
+            }
         }
 
         // compat: empty → full takeover; non-empty → merge missing keys
@@ -1087,17 +1134,104 @@ pub struct Registry {
     auth_store: crate::AuthStore,
 }
 
+/// Apply a `models.json` codex-cli entry on top of the model discovered from
+/// Codex. Explicit configured values win; omitted fields keep the discovered
+/// model's transport, thinking vocabulary, input modalities and limits.
+fn merge_codex_config(configured: &mut Model, discovered: &Model) {
+    if configured.name == configured.id && !discovered.name.is_empty() {
+        configured.name = discovered.name.clone();
+    }
+    if configured.base_url.is_empty() {
+        configured.base_url = discovered.base_url.clone();
+    }
+    if configured.api.is_empty() {
+        configured.api = discovered.api.clone();
+    }
+    if configured.input.is_empty() {
+        configured.input = discovered.input.clone();
+    }
+    if configured.output.is_empty() {
+        configured.output = discovered.output.clone();
+    }
+    if configured.context_window <= 0 {
+        configured.context_window = discovered.context_window;
+    }
+    if configured.max_tokens <= 0 {
+        configured.max_tokens = discovered.max_tokens;
+    }
+    if configured.thinking_levels.is_empty() {
+        configured.thinking_levels = discovered.thinking_levels.clone();
+        configured.default_thinking_level = discovered.default_thinking_level.clone();
+    } else if configured.default_thinking_level.is_none() {
+        configured.default_thinking_level = discovered
+            .default_thinking_level
+            .clone()
+            .filter(|level| configured.thinking_levels.contains(level));
+    }
+    if configured.cost.input == 0.0 {
+        configured.cost.input = discovered.cost.input;
+    }
+    if configured.cost.output == 0.0 {
+        configured.cost.output = discovered.cost.output;
+    }
+    if configured.cost.cache_read == 0.0 {
+        configured.cost.cache_read = discovered.cost.cache_read;
+    }
+    if configured.cost.cache_write == 0.0 {
+        configured.cost.cache_write = discovered.cost.cache_write;
+    }
+    for (key, value) in &discovered.compat {
+        configured
+            .compat
+            .entry(key.clone())
+            .or_insert_with(|| value.clone());
+    }
+    for (key, value) in &discovered.headers {
+        configured
+            .headers
+            .entry(key.clone())
+            .or_insert_with(|| value.clone());
+    }
+}
+
 impl Registry {
-    pub(crate) fn add_codex_models(&mut self, models: Vec<Model>) {
-        if !models.is_empty() && !self.provider_is_configured(codex::PROVIDER) {
-            std::sync::Arc::make_mut(&mut self.builtin).extend(models);
+    /// Register Codex CLI's discovered models. A codex-cli auth entry still
+    /// owns that provider (and conflicts with discovery), but a codex-cli entry
+    /// in models.json no longer suppresses discovery: it overlays the matching
+    /// discovered model (notably its contextWindow/maxTokens). `reload()`
+    /// replays the base Codex snapshot onto freshly loaded user config, so a
+    /// changed or removed override takes effect without re-running discovery.
+    pub(crate) fn replace_codex_models(&mut self, models: Vec<Model>) -> bool {
+        if self.builtin.iter().any(Model::is_codex) {
+            std::sync::Arc::make_mut(&mut self.builtin).retain(|m| !m.is_codex());
         }
+        if !models.is_empty() {
+            if self.auth_store.has_entry(codex::PROVIDER) {
+                return false;
+            }
+            for discovered in models {
+                if let Some(configured) = self.user.iter_mut().find(|model| {
+                    model.provider == discovered.provider && model.id == discovered.id
+                }) {
+                    merge_codex_config(configured, &discovered);
+                }
+                let builtin = std::sync::Arc::make_mut(&mut self.builtin);
+                if let Some(existing) = builtin.iter_mut().find(|model| {
+                    model.provider == discovered.provider && model.id == discovered.id
+                }) {
+                    *existing = discovered;
+                } else {
+                    builtin.push(discovered);
+                }
+            }
+        }
+        true
     }
 
     // Auth and Future catalogue rebuilds must preserve the host CLI snapshot.
     pub(crate) fn reload(&mut self) {
         let mut fresh = Self::new();
-        fresh.add_codex_models(
+        fresh.replace_codex_models(
             self.builtin
                 .iter()
                 .filter(|m| m.is_codex())
@@ -1180,7 +1314,12 @@ impl Registry {
     pub fn resolve_for_request(&self, id: &str) -> Option<(Model, String)> {
         let mut model = self.resolve(id)?;
         if model.is_codex() {
-            return Some((model, String::new()));
+            // A user-defined models.json route is not a successful CLI check.
+            return self
+                .builtin
+                .iter()
+                .any(|m| m.is_codex() && m.id == model.id)
+                .then_some((model, String::new()));
         }
         // Future auth stores the platform API root (`{platform}/api`), not an
         // OpenAI-compatible model route. Registry construction has already

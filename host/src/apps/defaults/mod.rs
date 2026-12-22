@@ -31,6 +31,8 @@ pub const DEFAULT_APPS: &[DefaultApp] = &[
             ("server.ts", include_str!("system-monitor/server.ts")),
             ("index.html", include_str!("system-monitor/index.html")),
             ("app.js", include_str!("system-monitor/app.js")),
+            ("build.mjs", include_str!("build.mjs")),
+            ("dist/app.js", include_str!("system-monitor/dist/app.js")),
             ("style.css", include_str!("system-monitor/style.css")),
         ],
     },
@@ -41,6 +43,8 @@ pub const DEFAULT_APPS: &[DefaultApp] = &[
             ("server.ts", include_str!("token-usage/server.ts")),
             ("index.html", include_str!("token-usage/index.html")),
             ("app.js", include_str!("token-usage/app.js")),
+            ("build.mjs", include_str!("build.mjs")),
+            ("dist/app.js", include_str!("token-usage/dist/app.js")),
             ("style.css", include_str!("token-usage/style.css")),
         ],
     },
@@ -51,6 +55,8 @@ pub const DEFAULT_APPS: &[DefaultApp] = &[
             ("server.ts", include_str!("minesweeper/server.ts")),
             ("index.html", include_str!("minesweeper/index.html")),
             ("app.js", include_str!("minesweeper/app.js")),
+            ("build.mjs", include_str!("build.mjs")),
+            ("dist/app.js", include_str!("minesweeper/dist/app.js")),
             ("style.css", include_str!("minesweeper/style.css")),
         ],
     },
@@ -61,6 +67,8 @@ pub const DEFAULT_APPS: &[DefaultApp] = &[
             ("server.ts", include_str!("daily-toolkit/server.ts")),
             ("index.html", include_str!("daily-toolkit/index.html")),
             ("app.js", include_str!("daily-toolkit/app.js")),
+            ("build.mjs", include_str!("build.mjs")),
+            ("dist/app.js", include_str!("daily-toolkit/dist/app.js")),
             ("style.css", include_str!("daily-toolkit/style.css")),
         ],
     },
@@ -360,7 +368,7 @@ mod tests {
             }
             assert!(manifest::app_dir(&root, app.id).join("data").is_dir());
         }
-        // Every starter page loads the shared lifecycle helper as an ES module.
+        // Each HTML starter ships both editable source and its self-contained entry.
         for id in [
             "system-monitor",
             "token-usage",
@@ -370,13 +378,17 @@ mod tests {
             let app = DEFAULT_APPS.iter().find(|app| app.id == id).unwrap();
             let file = |name: &str| app.files.iter().find(|(file, _)| *file == name).unwrap().1;
             assert!(
-                file("app.js").contains("./_shared/app-lifecycle.js"),
+                file("app.js").contains("../shared/app-lifecycle.js"),
                 "{id} imports the shared lifecycle helper"
             );
             assert!(
-                file("index.html").contains(r#"<script type="module" src="./app.js"></script>"#),
-                "{id} loads app.js as a module"
+                file("index.html").contains(r#"<script src="./dist/app.js"></script>"#),
+                "{id} loads the remote-ready bundle"
             );
+            let dir = manifest::app_dir(&root, id);
+            for name in ["dist/app.js", "build.mjs"] {
+                assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), file(name));
+            }
             assert!(
                 file("index.html").contains(r#"name="viewport""#),
                 "{id} keeps the mobile viewport"
@@ -395,7 +407,7 @@ mod tests {
             let app = DEFAULT_APPS.iter().find(|app| app.id == id).unwrap();
             let file = |name: &str| app.files.iter().find(|(file, _)| *file == name).unwrap().1;
             assert!(
-                file("app.js").contains("./_shared/render-budget.js")
+                file("app.js").contains("../shared/render-budget.js")
                     && file("app.js").contains("detectRenderBudget("),
                 "{id} uses the shared render budget"
             );
@@ -438,7 +450,7 @@ mod tests {
             .unwrap()
             .1;
         assert!(
-            token_usage_js.contains("./_shared/app-query.js")
+            token_usage_js.contains("../shared/app-query.js")
                 && token_usage_js.contains("createQuery("),
             "token-usage uses the shared query cache"
         );

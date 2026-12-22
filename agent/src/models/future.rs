@@ -846,7 +846,10 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
                 parse_price_string(&cache_write, price_unit),
             )
         })
-        .unwrap_or((0.0, 0.0, 0.0, 0.0));
+        .unwrap_or_else(|| {
+            let rate = super::gpt::standard(&entry.id).unwrap_or_default();
+            (rate.input, rate.output, rate.cache_read, rate.cache_write)
+        });
 
     let name = entry.name.unwrap_or_else(|| entry.id.clone());
 
@@ -1620,6 +1623,25 @@ mod tests {
         assert!(model.input.iter().any(|i| i == "image"));
         assert_eq!(model.context_window, 128000); // default
         assert_eq!(model.max_tokens, 0); // runtime fallback applies when omitted
+    }
+
+    #[test]
+    fn gpt_estimates_only_fill_missing_platform_pricing() {
+        for (pricing, expected) in [
+            (serde_json::Value::Null, 56.),
+            (serde_json::json!({"prices":[{"input":"0"}]}), 0.),
+        ] {
+            let entry = serde_json::from_value(
+                serde_json::json!({"id":"gpt-6.3-astra", "pricing":pricing}),
+            )
+            .unwrap();
+            assert_eq!(
+                convert_future_model(entry, "https://example.invalid")
+                    .cost
+                    .input,
+                expected
+            );
+        }
     }
 
     #[test]

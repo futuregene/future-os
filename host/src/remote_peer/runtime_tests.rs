@@ -718,11 +718,10 @@ async fn a_command_connects_on_demand_and_returns_the_payload() {
     let (_home, fx) = start("peer-rt-command").await;
     let desktop_id = fx.paired.creds.desktop_id.clone();
 
-    let subject = format!("p.{}.cmd.list", fx.pair_id);
     let data = request_within(
         &desktop_id,
         serde_json::json!({ "type": "list_workspaces" }),
-        &subject,
+        "list",
         std::time::Duration::from_secs(30),
     )
     .await

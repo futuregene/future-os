@@ -1,15 +1,16 @@
-//! Local Codex app-server transport. FutureOS owns the durable transcript and
-//! all tool execution. A fresh, isolated thread receives the same Responses
-//! items as an HTTP model on each inference, including prior tool results.
-//! This also makes retries, forks, compaction and model switches independent
-//! of any possibly stale Codex thread.
+//! Local Codex app-server transport. FutureOS owns the transcript and all tool
+//! execution. Only resume a live thread for an exact extension of that session.
+mod continuation;
+tokio::task_local! { pub(crate) static SESSION: String; }
+mod discovery;
+pub(crate) use discovery::{discover, Status};
 mod events;
 #[cfg(test)]
 mod tests;
 
 use super::schema::{ModelRequest, ModelStreamEvent, ResolvedModelTarget};
 use crate::models::Model;
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -27,6 +28,26 @@ pub(crate) const ENDPOINT: &str = "stdio://codex";
 // Budget the reported usable window in FutureOS, not the pre-discount size.
 const GPT_THREAD_WINDOW: i32 = 872_000;
 const GPT_EFFECTIVE_WINDOW: i32 = GPT_THREAD_WINDOW * 95 / 100;
+
+/// Fallback token budgets for Codex CLI models. Codex's `model/list` does not
+/// report limits, so these apply until `models.json` overrides them.
+pub(crate) fn default_limits(model_id: &str) -> (i32, i32) {
+    if model_id.starts_with("gpt-") {
+        (GPT_EFFECTIVE_WINDOW, crate::models::MAX_OUTPUT_TOKENS)
+    } else {
+        (128_000, 0)
+    }
+}
+
+/// Codex discounts the raw thread window to its usable budget. Reverse that
+/// factor so a configured/reported window reaches Codex as the same usable
+/// budget; round up rather than shave a token off the configured value.
+fn thread_context_window(effective: i32) -> i32 {
+    if effective <= 0 {
+        return GPT_THREAD_WINDOW;
+    }
+    (((effective as i64) * 100 + 94) / 95) as i32
+}
 
 fn executable() -> Option<PathBuf> {
     let name = if cfg!(windows) { "codex.exe" } else { "codex" };
@@ -51,6 +72,7 @@ struct Server {
     input: ChildStdin,
     output: Lines<BufReader<ChildStdout>>,
     seq: u64,
+    version: Option<String>,
 }
 
 impl Server {
@@ -72,8 +94,9 @@ impl Server {
             output: BufReader::new(child.stdout.take().context("Codex stdout")?).lines(),
             _child: child,
             seq: 0,
+            version: None,
         };
-        server
+        let hello = server
             .call(
                 "initialize",
                 json!({
@@ -82,6 +105,7 @@ impl Server {
                 }),
             )
             .await?;
+        server.version = discovery::version(&hello);
         server
             .send(json!({"method":"initialized","params":{}}))
             .await?;
@@ -109,16 +133,36 @@ impl Server {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_with(method, params, |frame| {
+            ensure!(
+                frame.get("id").is_none(),
+                "unexpected Codex request during {method}"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    async fn call_with(
+        &mut self,
+        method: &str,
+        params: Value,
+        mut on_event: impl FnMut(Value) -> Result<()>,
+    ) -> Result<Value> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         self.seq += 1;
         self.send(json!({"method":method,"params":params,"id":self.seq}))
             .await?;
         loop {
-            let frame = self.next().await?;
+            ensure!(
+                tokio::time::Instant::now() < deadline,
+                "Codex {method} timed out"
+            );
+            let frame = tokio::time::timeout_at(deadline, self.next())
+                .await
+                .with_context(|| format!("Codex {method} timed out"))??;
             if frame.get("method").is_some() {
-                ensure!(
-                    frame.get("id").is_none(),
-                    "unexpected Codex request during {method}"
-                );
+                on_event(frame)?;
                 continue;
             }
             ensure!(
@@ -135,13 +179,11 @@ impl Server {
         }
     }
 
-    async fn models(mut self) -> Result<Vec<Model>> {
-        let account = self
-            .call("account/read", json!({"refreshToken":false}))
-            .await?;
-        if account["requiresOpenaiAuth"] == true && account["account"].is_null() {
-            return Ok(Vec::new());
-        }
+    async fn models(&mut self) -> Result<Vec<Model>> {
+        let cache = match self.version.as_deref() {
+            Some(v) => discovery::cached_windows(v).await.unwrap_or_default(),
+            None => Default::default(),
+        };
         let mut models = Vec::new();
         let mut cursor = Value::Null;
         loop {
@@ -150,7 +192,15 @@ impl Server {
                 .as_array()
                 .context("missing Codex model list")?
                 .iter()
-                .filter_map(|row| model(row).map(|m| (row["isDefault"] == true, m)));
+                .filter_map(|row| {
+                    let mut m = model(row)?;
+                    if let Some(&limit) = cache.get(&m.id) {
+                        if discovery::window(row, &m.id).is_none() {
+                            m.context_window = limit;
+                        }
+                    }
+                    Some((row["isDefault"] == true, m))
+                });
             for (default, entry) in page_models {
                 if default {
                     models.insert(0, entry);
@@ -193,12 +243,9 @@ fn model(row: &Value) -> Option<Model> {
     {
         input.push("image".into());
     }
-    // model/list omits token limits. Keep the conservative fallback for non-GPT models.
-    let (context_window, max_tokens) = if id.starts_with("gpt-") {
-        (GPT_EFFECTIVE_WINDOW, crate::models::MAX_OUTPUT_TOKENS)
-    } else {
-        (128_000, 0)
-    };
+    // model/list omits token limits. Keep the conservative fallback for non-GPT models;
+    // models.json overrides for a matching model are merged in by the registry.
+    let (context_window, max_tokens) = default_limits(id);
     Some(Model {
         id: id.into(),
         name: format!(
@@ -209,6 +256,7 @@ fn model(row: &Value) -> Option<Model> {
                 .unwrap_or(id)
         ),
         provider: PROVIDER.into(),
+        cost: crate::models::gpt::standard(id).unwrap_or_default(),
         api: "openai-responses".into(),
         base_url: ENDPOINT.into(),
         reasoning: !levels.is_empty(),
@@ -216,38 +264,16 @@ fn model(row: &Value) -> Option<Model> {
         default_thinking_level: default.map(str::to_owned),
         input,
         output: vec!["text".into()],
-        context_window,
+        context_window: discovery::window(row, id).unwrap_or(context_window),
         max_tokens,
         ..Default::default()
     })
 }
 
-/// Bound discovery so a broken optional CLI cannot prevent agent startup.
-pub(crate) async fn discover() -> Vec<Model> {
-    let Some(binary) = executable() else {
-        return Vec::new();
-    };
-    let home = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::utils::home_dir().join(".codex"));
-    if !home.is_dir() {
-        return Vec::new();
-    }
-    match timeout(Duration::from_secs(4), async {
-        Server::connect(binary).await?.models().await
-    })
-    .await
-    {
-        Ok(Ok(models)) => models,
-        Ok(Err(error)) => {
-            tracing::warn!("Codex discovery: {error:#}");
-            Vec::new()
-        }
-        Err(_) => {
-            tracing::warn!("Codex discovery timed out");
-            Vec::new()
-        }
-    }
+mod runtime;
+
+pub(crate) fn reset_runtime() {
+    runtime::reset();
 }
 
 pub(super) fn stream(
@@ -256,12 +282,15 @@ pub(super) fn stream(
 ) -> ReceiverStream<ModelStreamEvent> {
     let (tx, rx) = mpsc::channel(64);
     let work = crate::service::work::process_child_work();
+    let generation = runtime::generation();
+    let session = SESSION.try_with(Clone::clone).unwrap_or_default();
     tokio::spawn(async move {
         let _work = work;
         tokio::select! {
-            _ = tx.closed() => {} // Dropping the future also terminates the private server.
-            result = run(&target, &request, &tx) => if let Err(error) = result {
-                let _ = tx.send(ModelStreamEvent::Error { message: format!("Codex: {error:#}") }).await;
+            biased;
+            _ = tx.closed() => {} // Cancellation drops the exclusively leased child.
+            result = run(&target, &request, &tx, generation, session) => if let Err(error) = result {
+                let _ = timeout(Duration::from_secs(30), tx.send(ModelStreamEvent::Error { message: format!("Codex: {error:#}") })).await;
             }
         }
     });
@@ -272,6 +301,8 @@ async fn run(
     target: &ResolvedModelTarget,
     request: &ModelRequest,
     tx: &mpsc::Sender<ModelStreamEvent>,
+    generation: u64,
+    session: String,
 ) -> Result<()> {
     let mut history = Vec::new();
     for message in &request.messages {
@@ -279,12 +310,49 @@ async fn run(
     }
     // Reasoning metadata from a different account/provider is not portable.
     history.retain(|item| item["type"] != "reasoning");
-    let mut server =
-        Server::connect(executable().context("install Codex CLI on the host and run codex login")?)
-            .await?;
-    let started = server
-        .call("thread/start", thread_params(target, request)?)
-        .await?;
+    let params = thread_params(target, request)?;
+    let binary = executable().context("install Codex CLI on the host and run codex login")?;
+    let effort = &target.generation.thinking_level;
+    let mut lease = runtime::acquire(binary.clone(), generation, session.clone()).await?;
+    if let Some(previous) = lease.continuation.take() {
+        if let Some((resume, prefix)) = previous.resume(&params, effort, &history, request) {
+            lease.prefix = Some(prefix);
+            lease.resumed = true;
+            return match resume {
+                continuation::Resume::Answer(answers) => {
+                    // The dynamic requests are still pending on this exact turn.
+                    for answer in answers {
+                        lease.server.send(answer).await?;
+                    }
+                    lease
+                        .infer(
+                            &previous.thread,
+                            runtime::Start::Continue(previous.turn),
+                            request,
+                            tx,
+                        )
+                        .await
+                }
+                continuation::Resume::Inject(skip) => {
+                    lease
+                        .inject(
+                            &previous.thread,
+                            history.split_off(skip),
+                            effort,
+                            request,
+                            tx,
+                        )
+                        .await
+                }
+            };
+        }
+        drop(lease);
+        lease = runtime::fresh(binary, generation, session).await?;
+    }
+    if !lease.session.is_empty() {
+        lease.prefix = Some(continuation::Prefix::new(&params, effort, &history));
+    }
+    let started = lease.server.call("thread/start", params).await?;
     ensure!(
         started["isolatedDynamicTools"] == true,
         "update Codex CLI: isolated dynamic tools are required"
@@ -294,29 +362,16 @@ async fn run(
         "Codex did not select {}",
         target.model_id
     );
+    ensure!(
+        started["thread"]["ephemeral"] == true,
+        "Codex did not create an ephemeral thread"
+    );
     let thread = started["thread"]["id"]
         .as_str()
+        .filter(|id| !id.is_empty())
         .context("missing Codex thread ID")?;
-    server
-        .call(
-            "thread/inject_items",
-            json!({"threadId":thread,"items":Value::Array(history)}),
-        )
-        .await?;
-    let params = turn_params(thread, &target.generation.thinking_level);
-    server.call("turn/start", params).await?;
-    let mut state = events::Turn::default();
-    loop {
-        let frame = server.next().await?;
-        let output = state.decode(&frame, thread, request)?;
-        for event in output {
-            let done = matches!(event, ModelStreamEvent::Finish { .. });
-            tx.send(event).await.map_err(|_| anyhow!("stream closed"))?;
-            if done {
-                return Ok(());
-            }
-        }
-    }
+    lease.check_thread(thread)?;
+    lease.inject(thread, history, effort, request, tx).await
 }
 
 fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result<Value> {
@@ -341,12 +396,16 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
     };
     let mut params = json!({
         "ephemeral": true, "isolatedDynamicTools": true, "environments": [],
+        "experimentalRawEvents": true,
         "model": target.model_id, "dynamicTools": tools,
         "baseInstructions": instructions, "developerInstructions": developer
     });
     if target.model_id.starts_with("gpt-") {
         // Scope the override to this ephemeral thread, not the user's Codex config.
-        params["config"] = json!({"model_context_window": GPT_THREAD_WINDOW});
+        // Use the effective window (which may come from models.json), converted
+        // back to the raw setting Codex expects.
+        let window = thread_context_window(target.capabilities.context_window);
+        params["config"] = json!({"model_context_window": window});
     }
     Ok(params)
 }

@@ -68,7 +68,8 @@ Recorded with the session:
                           not exist is reported as a note, after the change.
   --model <id>            Model ID
   --thinking <level>      Thinking level: default (provider default), off, minimal,
-                          low, medium, high, xhigh, max
+                          low, medium, high, xhigh, max, ultra, persistent
+                          (where supported by the model)
   --system-prompt <text>  Replace this session's system prompt: the text
                           becomes the prompt's opening section instead of the
                           built-in identity. Stored with the session, so it

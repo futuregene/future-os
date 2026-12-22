@@ -199,6 +199,8 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
     renewAppToken: renewRemoteAppToken,
     requestAppHttp,
     prepareAppModify,
+    workspaces,
+    refreshWorkspaces,
     setAppPinned,
     moveApp: moveRemoteApp,
     openSessionOnDesktop,
@@ -551,17 +553,30 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
   const createApp = useCallback(async () => {
     setCreateError(null);
     try {
+      let workspaceId = state?.workspaceId;
+      if (workspaceId === undefined) {
+        // Older hosts only identify the shared root in the workspace catalogue.
+        // Never guess from its display name or reuse an individual app's thread.
+        const roots = workspaces.filter(row => row.description === "FutureOS 应用"
+          && /[\\/]apps[\\/]?$/.test(row.path));
+        if (roots.length === 1) workspaceId = roots[0]?.id;
+      }
+      if (!workspaceId) {
+        setCreateError(t("apps.workspaceUnavailable"));
+        return;
+      }
+      if (!workspaces.some(row => row.id === workspaceId)) void refreshWorkspaces();
       await saveSessionDraft(desktopDraftKey(desktopId), {
         text: t("apps.createPrompt"),
         attachments: [],
       });
-      await newConversationOn(desktopId, "chat", "");
+      await newConversationOn(desktopId, "workspace", workspaceId);
       onModifySent();
     }
     catch (caught) {
       setCreateError(caught instanceof Error ? caught.message : String(caught));
     }
-  }, [desktopId, newConversationOn, onModifySent, t]);
+  }, [desktopId, newConversationOn, onModifySent, refreshWorkspaces, state, t, workspaces]);
 
   const pinApp = useCallback(async (target: RemoteAppSummary) => {
     if (managingId) return;

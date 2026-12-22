@@ -8,6 +8,7 @@ export interface DeviceAppsState {
   ready: boolean;
   /** Whether that desktop advertises remote apps (`apps_v1`). */
   supported: boolean;
+  workspaceId?: string | null;
   apps: RemoteAppSummary[];
   error: string | null;
   /** True when these rows came from the last known offline catalogue. */
@@ -39,6 +40,7 @@ export function AppsProbe({ desktopId, reload, onResult }: {
           ready: true,
           supported,
           apps: cached.snapshot.apps,
+          workspaceId: cached.snapshot.workspaceId,
           error: null,
           offline: true,
         });
@@ -62,6 +64,7 @@ export function AppsProbe({ desktopId, reload, onResult }: {
           ready: true,
           supported: true,
           apps: snapshot.apps,
+          workspaceId: snapshot.workspaceId,
           error: snapshot.error ?? null,
           offline: false,
         });
@@ -114,6 +117,7 @@ export function useDesktopAppsCatalog() {
         && previous.supported === state.supported
         && previous.error === state.error
         && previous.offline === state.offline
+        && previous.workspaceId === state.workspaceId
         && previous.apps === state.apps
       ) return current;
       return { ...current, [desktopId]: state };

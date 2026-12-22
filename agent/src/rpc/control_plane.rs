@@ -9,6 +9,7 @@ pub struct ControlPlane {
     broadcaster: Arc<SseBroadcaster>,
     revision: AtomicI64,
     streaming: parking_lot::RwLock<std::collections::HashMap<String, std::sync::Weak<AtomicBool>>>,
+    pub(crate) codex: parking_lot::Mutex<crate::llm::codex::Status>,
     pub(crate) provider_command_lock: std::sync::Mutex<()>,
 }
 impl Default for ControlPlane {
@@ -17,6 +18,7 @@ impl Default for ControlPlane {
             broadcaster: Arc::new(SseBroadcaster::new()),
             revision: AtomicI64::new(0),
             streaming: Default::default(),
+            codex: Default::default(),
             provider_command_lock: std::sync::Mutex::new(()),
         }
     }

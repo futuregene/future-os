@@ -119,6 +119,7 @@ const FORWARDED_EVENTS: &[&str] = &[
     // stop advertising a tier the session does not have.
     "sandbox_policy_changed",
     "session_name_changed",
+    "persistent_changed",
     "cwd_changed",
     "config_reloaded",
 ];
@@ -2893,6 +2894,7 @@ mod tests {
             "model_changed",
             "thinking_level_changed",
             "session_name_changed",
+            "persistent_changed",
             "cwd_changed",
             "config_reloaded",
             // The approval tier is a value on the session, and the composer
@@ -2900,6 +2902,7 @@ mod tests {
             // badge agree with the agent after a reconnect.
             "sandbox_policy_changed",
         ] {
+            assert!(forwards_to_webview(event_type, EventOrigin::Live));
             assert!(
                 forwards_to_webview(event_type, EventOrigin::Replay),
                 "{event_type} states a value, so a replay may repeat it"

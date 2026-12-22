@@ -35,23 +35,20 @@ export interface SessionComputerUseState {
 
 /**
  * One compact icon for the conversation's execution modes: Persistent Mode and
- * Computer Use. The menu owns both switches and the persistent task's controls;
- * the global Computer Use setting remains the outer gate.
+ * Computer Use. Both are plain switches; stopping the session turns Persistent
+ * Mode off server-side. The global Computer Use setting remains the outer gate.
  */
 export function SessionModesControl({
   sessionId,
   disabled,
-  getDraft,
 }: {
   sessionId: string;
   disabled?: boolean;
-  getDraft?: () => string;
 }) {
   const { i18n } = useTranslation("agent");
   const zh = i18n.language.startsWith("zh");
   const [persistent, setPersistent] = useState<PersistentSnapshot | null>(null);
   const [persistentBusy, setPersistentBusy] = useState(false);
-  const [clarificationDraft, setClarificationDraft] = useState<{ question: string; answer: string } | null>(null);
   const [computerUse, setComputerUse] = useState<SessionComputerUseState | null>(null);
   const [computerUseBusy, setComputerUseBusy] = useState(false);
 
@@ -143,50 +140,17 @@ export function SessionModesControl({
   const paused = task?.phase === "paused" && task.enabled;
   const resumable = task?.phase === "paused" && !task.enabled;
   const taskShowing = !!task && task.phase !== "done" && task.phase !== "stopped";
-  const awaitingObjective = taskShowing && !task?.objective?.trim();
+  const awaitingObjective = persistentOn && !task?.objective?.trim();
   const clarification = task?.clarification;
-  const clarificationAnswer = clarification && clarificationDraft?.question === clarification
-    ? clarificationDraft.answer
-    : "";
-  const setClarificationAnswer = (answer: string) => {
-    if (clarification)
-      setClarificationDraft({ question: clarification, answer });
-  };
-  const startPersistent = async () => {
-    const draft = getDraft?.().trim() ?? "";
-    // Resume an existing paused task with its old objective; a fresh start with
-    // no draft lets the server derive the objective from the conversation.
-    const objective = draft || (resumable ? task?.objective.trim() ?? "" : "");
-    const action = resumable && objective && objective === task?.objective.trim() ? "resume" : "start";
-    setClarificationDraft(null);
-    const started = await controlPersistent({
-      action,
-      ...(action === "start" ? { ...(objective ? { objective } : {}), rootUserEntryId: "composer" } : {}),
-      expectedRevision: task?.revision,
-    });
-    return !started?.clarification;
-  };
-  const submitClarification = async () => {
-    const answer = clarificationAnswer.trim();
-    if (!answer || !task)
-      return;
-    setClarificationDraft(null);
-    await controlPersistent({
-      action: "start",
-      answer,
-      rootUserEntryId: "composer",
-      expectedRevision: task.revision,
-    });
-  };
-  const resumePersistent = () => {
-    if (paused)
-      void controlPersistent({ action: "resume", expectedRevision: task?.revision });
-    else
-      void startPersistent();
-  };
+  const startPersistent = () => void controlPersistent({
+    action: "start",
+    rootUserEntryId: "composer",
+    expectedRevision: task?.revision,
+  });
+  const resumePersistent = () => void controlPersistent({ action: "resume", expectedRevision: task?.revision });
   const phaseLabel = awaitingObjective
     ? clarification
-      ? (zh ? "需要补充目标" : "needs input")
+      ? (zh ? "等待回答" : "needs answer")
       : (zh ? "等待目标" : "awaiting goal")
     : task?.phase === "waiting"
       ? (zh ? "等待中" : "waiting")
@@ -238,14 +202,10 @@ export function SessionModesControl({
           running: taskShowing,
           busy: persistentBusy,
           objective: task?.objective,
-          clarification,
-          answer: clarificationAnswer,
-          answerPlaceholder: zh ? "你的回答" : "Your answer",
-          answerSubmitLabel: zh ? "确定目标" : "Set goal",
-          onAnswerChange: setClarificationAnswer,
-          onAnswerSubmit: () => void submitClarification(),
-          hint: awaitingObjective && !clarification
-            ? (zh ? "发送下一条消息作为持续执行的目标" : "Send your next message to set the persistent goal")
+          hint: awaitingObjective
+            ? clarification
+              ? (zh ? "在对话中回答澄清问题" : "Answer the clarification in the chat")
+              : (zh ? "发消息后，助手会根据对话自动确定目标" : "After you send a message, the assistant will infer the goal from the conversation.")
             : undefined,
           progress: task?.progress,
           meta: taskShowing
@@ -253,16 +213,12 @@ export function SessionModesControl({
             : undefined,
           pauseReason: task?.pauseReason ? (zh ? `暂停原因：${task.pauseReason}` : `Paused: ${task.pauseReason}`) : undefined,
           startLabel: zh ? "开启持续执行" : "Start Persistent Mode",
-          pauseLabel: zh ? "暂停" : "Pause",
           resumeLabel: zh ? "恢复" : "Resume",
           offLabel: zh ? "关闭持续模式（本轮正常结束）" : "Turn mode off after this round",
-          stopLabel: zh ? "停止任务" : "Stop task",
           startDisabled: disabled,
           onStart: startPersistent,
-          onPause: () => void controlPersistent({ action: "pause", reason: "user_pause", expectedRevision: task?.revision }),
           onResume: resumePersistent,
           onOff: () => void controlPersistent({ action: "off", expectedRevision: task?.revision }),
-          onStop: () => void controlPersistent({ action: "stop", expectedRevision: task?.revision }),
         }}
         computerUse={{
           title: "Computer Use",

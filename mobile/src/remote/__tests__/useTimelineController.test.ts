@@ -603,6 +603,16 @@ describe("useTimelineController", () => {
       expect(reconcile).toHaveBeenCalledWith("s1", "resend", "run-1");
     });
 
+    test("only a newly posted clarification refreshes the conversation", () => {
+      render();
+      options.selectedRef.current = "s1";
+      const reconcile = jest.spyOn(result.current.syncEngineRef.current!, "reconcile");
+      result.current.handleEvent(evt("persistent_changed", "{}"), "s1");
+      expect(reconcile).not.toHaveBeenCalled();
+      result.current.handleEvent(evt("persistent_changed", JSON.stringify({ clarificationEntryId: "q" })), "s1");
+      expect(reconcile).toHaveBeenCalledWith("s1", "resend", undefined);
+    });
+
     test("session_name_changed updates the title override and refreshes sessions", () => {
       render();
       result.current.handleEvent(

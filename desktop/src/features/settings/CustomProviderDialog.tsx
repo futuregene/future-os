@@ -14,7 +14,7 @@ import { IconButton } from "../../components/ui/IconButton";
 import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
 import { TextInput } from "../../components/ui/TextInput";
-import { knownThinkingLevels, thinkingLevelName } from "../../integrations/agent/agentClient";
+import { knownThinkingLevels, normalizeThinkingLevel } from "../../integrations/agent/agentClient";
 import { errorMessage } from "../../lib/errors";
 
 const API_OPTIONS = [
@@ -188,13 +188,12 @@ export function CustomProviderDialog({
    * A chip label: the level's **wire** value, untranslated.
    *
    * These chips configure the model's wire vocabulary — the exact strings the
-   * agent sends — so they read as `off`, `xhigh`, `max` (see
-   * {@link thinkingLevelName}); the point of this row is to match the
+   * agent sends — so they read as `off`, `xhigh`, `max`; the point of this row is to match the
    * endpoint's documentation and the saved config, and a translated name would
    * hide the string being configured.
    */
   function levelLabel(level: string) {
-    return thinkingLevelName(level);
+    return normalizeThinkingLevel(level);
   }
 
   /** A result describes one probe's inputs; editing them makes it stale. */

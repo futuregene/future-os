@@ -21,6 +21,17 @@ app id (for example `system-monitor/`).
   app service — do not edit them by hand.
 - Validate with `future app check <id>` and commit with an `app(<id>): ...`
   message. Do not rewrite earlier commits.
+- **Remote pages can show the shell without running the app.** `future app check`
+  checks the entry and backend, not browser execution. Remote loading follows
+  HTML asset links, not JavaScript imports (including `./_shared/...`). Bundle
+  dependencies from `../shared/` into one script linked from `index.html`. For
+  bundled starters, edit `app.js`, run `bun build.mjs` in the app directory and
+  commit `dist/app.js` with the source. Reload alone does not rebuild it.
+- **Verify the remote page**, not just localhost. Check the console, the first
+  populated value and one interaction at desktop and phone widths. For known
+  JSON routes use `response.json()` on success even if the bridge omits
+  `Content-Type`. For wide boards, test both scroll edges: use `margin: auto`
+  on a non-shrinking flex child so centering cannot hide the first column.
 - **Heavy canvas / 3D apps** have no runtime build step: keep large libraries
   in `vendor/` (the CSP blocks CDNs), bundle `src/` into one committed ESM file
   (for example `dist/app.js` via `build.sh` + esbuild), and link it with

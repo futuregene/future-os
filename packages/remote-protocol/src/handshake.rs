@@ -59,6 +59,7 @@ pub fn advertised_features(terminal: bool) -> Vec<&'static str> {
         "persistent_v1",
         "computer_use_v1",
         "provider_management_v1",
+        "codex_adapter_v1",
         "fork_v1",
         "tasks_v1",
         "task_deps_v1",

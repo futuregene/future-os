@@ -217,6 +217,14 @@ pub async fn list_agent_providers() -> Result<ProvidersView, crate::Error> {
     crate::agent_bridge::config::list_providers().await
 }
 
+/// Accept the same explicit actions from local Settings and paired clients.
+pub async fn codex_adapter(action: &str) -> Result<serde_json::Value, crate::Error> {
+    if !matches!(action, "status" | "enable" | "disable" | "recheck") {
+        return Err("Invalid Codex adapter action.".into());
+    }
+    crate::agent_bridge::config::codex_adapter(action).await
+}
+
 /// Re-read the config files and rebuild the view with an already-fetched
 /// catalog. Used by the write paths so each command fetches the catalog once
 /// (for validation and for the view) instead of twice.

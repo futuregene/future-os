@@ -5,6 +5,7 @@ import {
   clearFutureBalanceCache,
   clearFutureProfileCache,
   clearFutureTokenPlanCache,
+  codexAdapter,
   deleteCustomProvider,
   FUTURE_PROVIDER_ID,
   getFutureAuthState,
@@ -376,4 +377,11 @@ describe("account caches", () => {
     await expect(getFutureTokenPlan()).rejects.toThrow("signed out");
     expect(peekFutureTokenPlan()).toBeNull();
   });
+});
+
+it("calls the local Codex adapter with an explicit action and returns raw status", async () => {
+  const status = { enabled: true, state: "ready", version: "0.179.0", modelCount: 3, checkedAtMs: 123 };
+  invokeMock.mockResolvedValueOnce(status);
+  await expect(codexAdapter("recheck")).resolves.toEqual(status);
+  expect(invokeMock).toHaveBeenCalledWith("codex_adapter", { action: "recheck" });
 });

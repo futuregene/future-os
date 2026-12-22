@@ -90,6 +90,9 @@ pub struct Settings {
     /// Maximum LLM + tool turns per prompt (0 = unlimited).
     #[serde(default)]
     pub max_turns: i32,
+    /// The local CLI is never launched without explicit opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_adapter_enabled: bool,
     /// Whether a run whose model reply hits the output limit keeps writing
     /// inside the same run instead of ending `incomplete`.
     ///
@@ -235,6 +238,7 @@ impl Default for Settings {
             compaction: default_compaction(),
             retry: default_retry(),
             max_turns: 0,
+            codex_adapter_enabled: false,
             default_permission_level: default_permission_level(),
             default_model: String::new(),
             output_continuation: default_output_continuation(),

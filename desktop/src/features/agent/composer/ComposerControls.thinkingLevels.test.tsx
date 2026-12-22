@@ -102,10 +102,10 @@ it("lists only the levels the model declares", async () => {
   expect(menuRows()).toEqual(["default", "off", "low", "high"]);
 });
 
-it("offers arbitrary wire values verbatim, with a raw label fallback", async () => {
-  await mount([{ ...narrowModel, thinkingLevels: ["default", "max", "ultra"], defaultThinkingLevel: "default" }], "max");
+it("localizes known effort labels and preserves arbitrary wire values", async () => {
+  await mount([{ ...narrowModel, thinkingLevels: ["default", "max", "ultra", "persistent", "turbo"], defaultThinkingLevel: "default" }], "max");
   await openThinkingMenu();
-  expect(menuRows()).toEqual(["default", "max", "ultra"]);
+  expect(menuRows()).toEqual(["default", "max", "Ultra", "Persistent", "turbo"]);
 });
 
 it("shows the stored level only while the model offers it", async () => {

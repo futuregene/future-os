@@ -258,7 +258,6 @@ interface ComposerProps {
    * message is taken away from the reader.
    */
   persistentSessionId?: string;
-  getPersistentDraft?: () => string;
   onQueue?: (payload: ComposerSendPayload) => boolean;
   /**
    * This conversation's send queue — the other answer to "a send while the run is
@@ -318,7 +317,6 @@ function ComposerImpl({
   triggers = true,
   controls = "full",
   persistentSessionId,
-  getPersistentDraft,
   onQueue,
   onEnqueue,
   queueCount = 0,
@@ -1200,7 +1198,7 @@ function ComposerImpl({
                 subscriptionActive={subscriptionActive}
                 onChangeApprovalTier={onChangeApprovalTier}
                 sessionModes={persistentSessionId
-                  ? <SessionModesControl sessionId={persistentSessionId} disabled={disabled} getDraft={getPersistentDraft} />
+                  ? <SessionModesControl sessionId={persistentSessionId} disabled={disabled} />
                   : undefined}
                 sending={sending}
                 onAbort={onAbort}

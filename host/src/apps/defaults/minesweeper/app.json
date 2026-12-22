@@ -5,7 +5,7 @@
   "icon": "bomb",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 3,
+  "version": 4,
   "draft": false,
   "actions": [
     {

@@ -40,6 +40,14 @@ import type {
   ThinkingLevelProbeOutcome,
 } from "./types";
 
+export interface CodexAdapterStatus {
+  enabled: boolean;
+  state: string;
+  version: string | null;
+  modelCount: number;
+  checkedAtMs: number | null;
+}
+
 /** Skill catalogues change only on install/uninstall; every draft send used to
  * re-read both lists from the desktop. Cache them per connection and drop the
  * cached promises when a write lands. */
@@ -268,6 +276,8 @@ export function useDesktopManagement(
     /** Record one recommendation the phone has shown; only shown ones count. */
     recordSkillReco: (skillId: string, messageHash: string) =>
       request<void>({ type: "record_skill_reco", skillId, messageHash }, true),
+    codexAdapter: (action: NonNullable<RemoteCommand["action"]>) =>
+      request<CodexAdapterStatus>({ type: "codex_adapter", action }, true),
     listProviders: () => request<ProvidersView>({ type: "list_providers" }),
     // One atomic built-in write: the key (set or cleared) and the Base URL
     // override are applied together, exactly like the desktop dialog.
@@ -344,6 +354,8 @@ export function useDesktopManagement(
       await pruneRemoteAppResourceCache(desktopId, apps.map(app => app.id));
       return {
         apps,
+        workspaceId: raw.workspaceId === undefined ? undefined
+          : typeof raw.workspaceId === "string" && raw.workspaceId.trim() ? raw.workspaceId : null,
         serverRunning: raw.serverRunning === true,
         error: typeof raw.error === "string" ? raw.error : null,
       };

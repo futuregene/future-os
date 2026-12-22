@@ -892,10 +892,14 @@ impl PeerSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .seal(subject, plaintext)
             .map_err(|_| crate::Error::Message("remote_secure_channel_invalid".into()))?;
+        // The NATS client's default would otherwise cut a longer provider
+        // check short even when the outer round-trip budget allows it.
+        let request = async_nats::Request::new()
+            .payload(wire.clone().into())
+            .timeout(Some(timeout));
         let response = tokio::time::timeout(
             timeout,
-            self.client
-                .request(subject.to_string(), wire.clone().into()),
+            self.client.send_request(subject.to_string(), request),
         )
         .await
         .map_err(|_| crate::Error::RemoteTransport("Remote request timed out".into()))?

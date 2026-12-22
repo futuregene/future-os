@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { Script } from "node:vm";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const defaultsDir = join(root, "defaults");
@@ -41,10 +42,10 @@ function manifest(id) {
 
 test("starter manifests carry bumped versions, safe actions and matching routes", () => {
   const minimumVersions = {
-    "system-monitor": 7,
-    "token-usage": 5,
-    minesweeper: 3,
-    "daily-toolkit": 2,
+    "system-monitor": 8,
+    "token-usage": 8,
+    minesweeper: 4,
+    "daily-toolkit": 3,
   };
   const isolated = { "token-usage": true };
   for (const [id, minimum] of Object.entries(minimumVersions)) {
@@ -113,14 +114,13 @@ test("daily-toolkit and minesweeper adopt shared lifecycle and render-budget con
     const js = appFile(id, "app.js");
     const html = appFile(id, "index.html");
     const css = appFile(id, "style.css");
-    assert.ok(js.includes('from "./_shared/app-lifecycle.js"'), `${id} imports app-lifecycle`);
-    assert.ok(js.includes('from "./_shared/render-budget.js"'), `${id} imports render-budget`);
+    assert.ok(js.includes('from "../shared/app-lifecycle.js"'), `${id} imports app-lifecycle`);
+    assert.ok(js.includes('from "../shared/render-budget.js"'), `${id} imports render-budget`);
     assert.ok(js.includes("createLifecycle("), `${id} creates lifecycle`);
     assert.ok(js.includes("saveState"), `${id} saves state`);
     assert.ok(js.includes("restoreState"), `${id} restores state`);
     assert.ok(js.includes("detectRenderBudget("), `${id} detects render budget`);
     assert.ok(!js.includes('window.addEventListener("futureapp:visibilitychange"'), `${id} drops manual visibility listener`);
-    assert.ok(html.includes('<script type="module" src="./app.js"></script>'), `${id} loads app as module`);
     assert.ok(html.includes('name="viewport"'), `${id} keeps mobile viewport`);
     assert.ok(css.includes("@media (max-width:"), `${id} keeps narrow-screen layout`);
     assert.ok(css.includes("prefers-reduced-motion"), `${id} honours reduced motion`);
@@ -250,6 +250,35 @@ async function api(host, token, path, init = {}) {
     headers: { authorization: `Bearer ${token}`, ...(init.headers || {}) },
   });
 }
+
+test("both remote loading paths deliver self-contained starter scripts", async () => {
+  const home = mkdtempSync(join(tmpdir(), "future-starters-remote-"));
+  const appsRoot = join(home, "apps");
+  const ids = ["system-monitor", "token-usage", "minesweeper", "daily-toolkit"];
+  let host;
+  try {
+    for (const id of ids) cpSync(join(defaultsDir, id), join(appsRoot, id), { recursive: true });
+    host = await startHost(home, appsRoot);
+    for (const id of ids) {
+      const base = `${host.url}/a/${id}`;
+      const { resources } = await (await fetch(`${base}/__future_remote_manifest?token=test`)).json();
+      const script = resources.find((asset) => asset.path === "dist/app.js");
+      assert.ok(script, `${id}: bundle is in the incremental manifest`);
+      const response = await fetch(host.url + script.url);
+      assert.equal(response.status, 200);
+      const js = await response.text();
+      assert.equal(js, appFile(id, "dist/app.js"));
+      // Inlined classic scripts cannot resolve module imports or shared URLs.
+      new Script(js, { filename: `${id}/dist/app.js` });
+      assert.doesNotMatch(js, /\bimport\s*\(|_shared\//);
+      const { html } = await (await fetch(`${base}/__future_remote?token=test`)).json();
+      assert.ok(html.includes(`<script>${js}</script>`), `${id}: full bundle inlines the same script`);
+    }
+  } finally {
+    if (host) await stopHost(host);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("isolated token-usage keeps SQLite reads, route cache and health working", async () => {
   if (typeof import.meta.resolve !== "function") return;

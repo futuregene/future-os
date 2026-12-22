@@ -1,7 +1,8 @@
 // System resources: poll the backend every two seconds and paint the board.
 // No framework — a app is a page, and this one only ever redraws its numbers.
 
-import { createLifecycle, createPoller } from "./_shared/app-lifecycle.js";
+// Run `bun build.mjs` after edits. Remote pages cannot resolve nested JS imports.
+import { createLifecycle, createPoller } from "../shared/app-lifecycle.js";
 
 const POLL_MS = 2000;
 const RING_C = 326.73; // 2πr for the 120-viewBox rings (r = 52)
