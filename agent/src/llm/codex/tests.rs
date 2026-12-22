@@ -46,10 +46,24 @@ fn discovery_preserves_the_model_specific_vocabulary_and_identity() {
 }
 
 #[test]
+fn gpt_budgets_apply_to_discovery_and_each_ephemeral_thread() {
+    for id in ["gpt-5.6-luna", "gpt-6.3-astra"] {
+        let m = model(&json!({"model":id})).unwrap();
+        assert_eq!(m.context_window, 828_400);
+        assert_eq!(crate::models::effective_max_tokens(&m), 65_536);
+        let target = ResolvedModelTarget::from_model(&m, String::new(), None, None).unwrap();
+        let start = thread_params(&target, &request()).unwrap();
+        assert_eq!(start["config"]["model_context_window"], 872_000);
+    }
+}
+
+#[test]
 fn starts_only_with_host_tools_and_passes_effort_verbatim() {
     let m = model(&json!({"model":"test"})).unwrap();
     let target = ResolvedModelTarget::from_model(&m, String::new(), None, None).unwrap();
     let start = thread_params(&target, &request()).unwrap();
+    assert_eq!((m.context_window, m.max_tokens), (128_000, 0));
+    assert!(start.get("config").is_none());
     assert_eq!(start["model"], "test");
     assert_eq!(start["ephemeral"], true);
     assert_eq!(start["isolatedDynamicTools"], true);

@@ -4,15 +4,8 @@ import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn";
 
 /**
- * The activity rail's conversation search: a glyph that opens into a field.
- *
- * **A magnifier, until it is clicked.** The rail is a narrow column and the list
- * below it is the point; a field that is always drawn spends a row on a control
- * most sessions never touch. So the row holds one small glyph, and clicking it
- * expands the field in place — the glyph's own place, so nothing moves.
- *
- * Escape closes and clears the query, because a closed field must not leave a
- * filter behind that the reader cannot see.
+ * The search expands in place so the conversation list stays put.
+ * Escape closes and clears the filter while the field owns focus.
  *
  * There is **one** `×`, and what it does follows the state of the field: with a
  * query it clears it, with an empty field it closes the search. Two `×` sat side
@@ -23,12 +16,14 @@ export function ConversationSearch({
   className,
   onClose,
   onQueryChange,
+  onOpenResult,
   open,
   onToggleOpen,
   query,
 }: {
   className?: string;
   onClose: () => void;
+  onOpenResult?: () => void;
   onQueryChange: (query: string) => void;
   open: boolean;
   onToggleOpen: () => void;
@@ -42,32 +37,20 @@ export function ConversationSearch({
       inputRef.current?.focus();
   }, [open]);
 
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && open) {
-        event.stopPropagation();
-        onClose();
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, open]);
-
   if (!open) {
     return (
       <button
         aria-label={t("activityRail.openSearch")}
         className={cn(
-          // Sized and placed like the compact controls beside it, so the closed
-          // state is one more glyph in the row rather than a gap.
-          "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-surface-subtle hover:text-ink-soft",
+          "inline-flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line-soft px-2 text-13 text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink-soft",
           className,
         )}
         onClick={onToggleOpen}
         title={t("activityRail.openSearch")}
         type="button"
       >
-        <Search className="size-3.5" />
+        <Search className="size-3.5 shrink-0" />
+        <span className="truncate">{t("activityRail.searchShort")}</span>
       </button>
     );
   }
@@ -89,7 +72,7 @@ export function ConversationSearch({
         // down — read as the row jittering at the moment of the click. The rail
         // draws this band, the switch's band under it and the compact picker at
         // 28px, so a field taking the glyph's place takes its height too.
-        "flex h-7 min-w-0 flex-1 items-center gap-1 rounded-md border border-line-soft bg-surface px-2",
+        "flex h-7 min-w-0 flex-1 items-center gap-1 rounded-md border border-line-soft bg-surface px-2 focus-within:border-focus focus-within:ring-1 focus-within:ring-focus",
         className,
       )}
     >
@@ -106,7 +89,19 @@ export function ConversationSearch({
         // aligned rather than as two different kinds of control.
         className="min-w-0 flex-1 bg-transparent text-13 text-ink placeholder:text-ink-muted focus:outline-none"
         onChange={event => onQueryChange(event.target.value)}
-        placeholder={t("activityRail.searchConversations")}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+            return;
+          if (event.key === "Escape" || (event.key === "Enter" && onOpenResult)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.key === "Escape")
+              onClose();
+            else
+              onOpenResult?.();
+          }
+        }}
+        placeholder={t("activityRail.searchShort")}
         spellCheck={false}
         type="text"
         value={query}
@@ -114,7 +109,12 @@ export function ConversationSearch({
       <button
         aria-label={clearing ? t("activityRail.clearSearch") : t("activityRail.closeSearch")}
         className="inline-flex size-5 shrink-0 items-center justify-center rounded text-ink-muted hover:bg-surface-subtle hover:text-ink-soft"
-        onClick={clearing ? () => onQueryChange("") : onClose}
+        onClick={clearing
+          ? () => {
+              onQueryChange("");
+              inputRef.current?.focus();
+            }
+          : onClose}
         title={clearing ? t("activityRail.clearSearch") : t("activityRail.closeSearch")}
         type="button"
       >

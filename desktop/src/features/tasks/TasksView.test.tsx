@@ -533,12 +533,8 @@ describe("tasksView", () => {
 
     await click(buttonByText(container, "Delete"));
 
-    // The failure closes the confirmation (it has to leave *something* usable) and
-    // the task survives: nothing was removed from the list, and the delete control
-    // can be opened again rather than staying busy for ever.
     expect(container.textContent).toContain("daily report");
-    expect(buttonByText(container, "Delete")).toBeUndefined();
-    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Delete scheduled task']")!);
+    expect(container.querySelector("[role=alert]")?.textContent).toContain("task is running");
     const again = buttonByText(container, "Delete");
     expect(again).not.toBeNull();
     expect((again as HTMLButtonElement).disabled).toBe(false);
@@ -1051,6 +1047,21 @@ describe("tasksView", () => {
     expect(card?.querySelector("h2, li, strong")).toBeNull();
   });
 
+  it("prevents an empty weekly schedule and missing recurring times", async () => {
+    const { container } = await renderView();
+    await click(rows(container)[0]);
+    await click(buttonByText(container, "Edit"));
+    await setValue(triggerModeSelect(container), "weekly");
+    act(() => container.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    await click(buttonByText(container, "Save"));
+    expect(container.querySelector("[role=alert]")?.textContent).toContain("at least one weekday");
+    await setValue(triggerModeSelect(container), "daily");
+    await setValue(field(container, "Time") as HTMLInputElement, "");
+    await click(buttonByText(container, "Save"));
+    expect(container.querySelector("[role=alert]")?.textContent).toContain("Pick the time");
+    expect(mocks.invokeCommand).not.toHaveBeenCalledWith("update_task", expect.anything());
+  });
+
   it("adds and removes weekdays on a weekly trigger", async () => {
     const { container } = await renderView([]);
     await click(buttonByText(container, "New scheduled task"));
@@ -1066,6 +1077,7 @@ describe("tasksView", () => {
     });
     mocks.invokeCommand.mockClear();
     backend([task()]);
+    await setValue(field(container, "Time") as HTMLInputElement, "09:00");
     await setValue(field(container, "Name") as HTMLInputElement, "w");
     await setValue(field(container, "Prompt") as HTMLTextAreaElement, "p");
     await chooseModelAndThinking(container);
@@ -1386,6 +1398,39 @@ describe("tasksView", () => {
     expect(call?.[1]).toMatchObject({
       input: { trigger: { mode: "interval", every_seconds: 30 } },
     });
+  });
+
+  it("ignores the previous task's response when switching tasks", async () => {
+    const tasks = [task(), task({ id: "tsk_2", name: "second" })];
+    const { container } = await renderView(tasks);
+    let finish!: (value: TaskRunView[]) => void;
+    const pending = new Promise<TaskRunView[]>((resolve) => {
+      finish = resolve;
+    });
+    mocks.invokeCommand.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_task_runs")
+        return args?.id === "tsk_1" ? pending : [run({ resultSummary: "second result" })];
+      return backendFor(tasks, command, args);
+    });
+    await click(rows(container)[0]);
+    await click(rows(container)[1]);
+    await act(async () => finish([run({ resultSummary: "stale result" })]));
+    expect(container.textContent).toContain("second result");
+    expect(container.textContent).not.toContain("stale result");
+  });
+
+  it("shows run history and enable errors instead of reporting an empty history", async () => {
+    const { container } = await renderView();
+    mocks.invokeCommand.mockImplementation(async (command: string) => {
+      if (command === "list_task_runs" || command === "set_task_enabled")
+        throw new Error(`failed: ${command}`);
+      return [task()];
+    });
+    await click(rows(container)[0]);
+    expect(container.textContent).toContain("failed: list_task_runs");
+    await click(buttonByText(container, "Disable"));
+    expect(container.textContent).toContain("failed: set_task_enabled");
+    expect(buttonByText(container, "Disable")?.disabled).toBe(false);
   });
 
   it("says so when a run recorded no summary", async () => {

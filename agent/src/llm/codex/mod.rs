@@ -23,6 +23,11 @@ use tokio_stream::wrappers::ReceiverStream;
 pub(crate) const PROVIDER: &str = "codex-cli";
 pub(crate) const ENDPOINT: &str = "stdio://codex";
 
+// Codex applies its 95% effective-window factor to the raw thread setting.
+// Budget the reported usable window in FutureOS, not the pre-discount size.
+const GPT_THREAD_WINDOW: i32 = 872_000;
+const GPT_EFFECTIVE_WINDOW: i32 = GPT_THREAD_WINDOW * 95 / 100;
+
 fn executable() -> Option<PathBuf> {
     let name = if cfg!(windows) { "codex.exe" } else { "codex" };
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -188,6 +193,12 @@ fn model(row: &Value) -> Option<Model> {
     {
         input.push("image".into());
     }
+    // model/list omits token limits. Keep the conservative fallback for non-GPT models.
+    let (context_window, max_tokens) = if id.starts_with("gpt-") {
+        (GPT_EFFECTIVE_WINDOW, crate::models::MAX_OUTPUT_TOKENS)
+    } else {
+        (128_000, 0)
+    };
     Some(Model {
         id: id.into(),
         name: format!(
@@ -205,8 +216,8 @@ fn model(row: &Value) -> Option<Model> {
         default_thinking_level: default.map(str::to_owned),
         input,
         output: vec!["text".into()],
-        // model/list doesn't advertise a window. Reserve room for Codex's own instructions.
-        context_window: 128_000,
+        context_window,
+        max_tokens,
         ..Default::default()
     })
 }
@@ -328,11 +339,16 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
     } else {
         &request.system_prompt
     };
-    Ok(json!({
+    let mut params = json!({
         "ephemeral": true, "isolatedDynamicTools": true, "environments": [],
         "model": target.model_id, "dynamicTools": tools,
         "baseInstructions": instructions, "developerInstructions": developer
-    }))
+    });
+    if target.model_id.starts_with("gpt-") {
+        // Scope the override to this ephemeral thread, not the user's Codex config.
+        params["config"] = json!({"model_context_window": GPT_THREAD_WINDOW});
+    }
+    Ok(params)
 }
 
 fn turn_params(thread: &str, effort: &str) -> Value {

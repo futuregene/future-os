@@ -447,16 +447,18 @@ function ComposerDockView({
             {t(execution.statusTitleKey, { count: execution.failedItemCount })}
           </Text>
           {execution.statusDetailKey ? (
-            <Text style={styles.executionDetail}>{t(execution.statusDetailKey)}</Text>
-          ) : null}
-          {!execution.canSend && execution.sendDisabledReasonKey ? (
-            <Text style={styles.executionDetail} testID="composer-disabled-reason">
-              {t(execution.sendDisabledReasonKey)}
+            <Text
+              style={styles.executionDetail}
+              testID={execution.partial ? "composer-partial-summary" : undefined}
+              accessibilityLiveRegion="polite"
+            >
+              {t(execution.statusDetailKey, { count: execution.failedItemCount })}
             </Text>
           ) : null}
-          {execution.partial ? (
-            <Text style={styles.executionDetail} testID="composer-partial-summary">
-              {t("chat.executionPartial", { count: execution.failedItemCount })}
+          {/* Archive and delivery notices already have their own actions. */}
+          {!archived && execution.receipt !== "unknown" && execution.sendDisabledReasonKey ? (
+            <Text style={styles.executionDetail} testID="composer-disabled-reason">
+              {t(execution.sendDisabledReasonKey)}
             </Text>
           ) : null}
         </View>
@@ -712,17 +714,6 @@ function ComposerDockView({
             hasDraft={hasDraft}
             onOpenQueueChoice={() => setQueueChoiceOpen(true)}
           />
-          {remote.streaming && stopRequest.status !== "idle" && (
-            <Text accessibilityLiveRegion="polite" style={styles.stopStatus}>
-              {t(
-                stopRequest.status === "failed"
-                  ? "chat.stopFailed"
-                  : stopRequest.status === "requesting"
-                    ? "chat.stopping"
-                    : "chat.stopRequested",
-              )}
-            </Text>
-          )}
         </View>
       </View>
       <SkillDetailsDialog onClose={() => setSkillDetails(null)} skill={skillDetails} />

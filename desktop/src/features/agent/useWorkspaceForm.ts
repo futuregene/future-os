@@ -102,31 +102,30 @@ export function useWorkspaceForm({
     setWorkspacePath("");
   }
 
-  // Cancelling the create-workspace dialog: fall back to the most-recently-used
-  // workspace when one exists (the list is ordered by the most recent activity
-  // first), otherwise there's nothing to land on, so switch to plain chat.
+  // Opening the picker is provisional. Only a successful submit changes
+  // which directory the pending message will run in.
   function cancel() {
     setWorkspaceFormMode(null);
     setWorkspaceError(null);
     setWorkspaceNotice(null);
     setWorkspaceDisplayName("");
     setWorkspacePath("");
-    const mostRecent = workspaces[0];
-    if (mostRecent) {
-      onSelectWorkspace(mostRecent.id);
-      onModeChange("workspace");
-    }
-    else {
-      onModeChange("chat");
-    }
   }
 
   async function pickFolder() {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: t("newConversation.openWorkspaceDialog"),
-    });
+    setWorkspaceError(null);
+    let selected;
+    try {
+      selected = await open({
+        directory: true,
+        multiple: false,
+        title: t("newConversation.openWorkspaceDialog"),
+      });
+    }
+    catch (error) {
+      setWorkspaceError(errorMessage(error));
+      return;
+    }
 
     if (typeof selected === "string") {
       setWorkspacePath(selected);

@@ -358,8 +358,11 @@
   "newConversation": {
     "headerTitle": "新对话",
     "chatSubtitle": "普通对话",
-    "welcome": "欢迎使用",
-    "placeholder": "描述任务，@文件 添加到上下文，按 / 使用技能，按 # 引用会话",
+    "welcome": "今天想完成什么？",
+    "placeholder": "描述任务，或直接提问",
+    "files": "添加文件",
+    "skills": "工具与技能",
+    "sessions": "引用会话",
     "workspace": "工作区",
     "noWorkspaces": "还没有工作区。",
     "openExisting": "打开工作区",

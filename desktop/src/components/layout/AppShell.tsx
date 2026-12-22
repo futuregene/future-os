@@ -2343,7 +2343,7 @@ function ReadyAppShell({
 
   const activityRailProps = {
     active: section,
-    activeThreadId,
+    activeThreadId: centerMode === "new-chat" ? null : activeThreadId,
     appsEnabled: appSettings.appsEnabled,
     remotePeers,
     remoteCatalogs,

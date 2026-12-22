@@ -7,6 +7,7 @@ import type { SessionMentionOption } from "./sessionMention";
 import type { WorkspaceCreateRequest, WorkspaceFormMode } from "./useWorkspaceForm";
 import {
   Check,
+  ChevronDown,
   CircleCheck,
   Folder,
   FolderOpen,
@@ -174,14 +175,15 @@ export function NewConversation({
 
   const activeWorkspace
     = workspaceOptions.find(workspace => workspace.id === selectedWorkspace) ?? workspaceOptions[0];
+  const inWorkspace = mode === "workspace" && Boolean(activeWorkspace);
 
   useEffect(() => {
     const first = workspaceOptions[0];
-    if (activeWorkspace || !first)
+    if (!first || activeWorkspace?.id === selectedWorkspace)
       return;
 
     setSelectedWorkspace(first.id);
-  }, [activeWorkspace, workspaceOptions]);
+  }, [activeWorkspace, selectedWorkspace, workspaceOptions]);
 
   // Adopt the caller-requested workspace exactly once (when it appears in the
   // options, which may lag the mount). Without the ref guard this effect
@@ -331,18 +333,18 @@ export function NewConversation({
           </div>
         </div>
       </header>
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-8">
-        <div className="flex w-full max-w-4xl flex-col items-center">
-          <h1 className="mb-8 text-center text-3xl font-semibold tracking-normal text-ink">{t("newConversation.welcome")}</h1>
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto px-6 py-8">
+        <div className="m-auto flex w-full max-w-3xl shrink-0 flex-col items-center">
+          <h1 className="mb-6 text-center text-3xl font-semibold tracking-tight text-ink">{t("newConversation.welcome")}</h1>
           <div
             className={cn(
-              "w-full max-w-3xl rounded-lg",
+              "w-full rounded-xl border border-line bg-surface shadow-panel",
               dragState === "accept" && "ring-2 ring-focus",
               dragState === "reject" && "ring-2 ring-danger-line",
             )}
           >
             <Composer
-              className="w-full rounded-b-none bg-surface"
+              className="w-full rounded-t-xl rounded-b-none border-0 bg-surface shadow-none"
               onDragStateChange={setDragState}
               modelId={modelId}
               sessionMentions={sessionMentions}
@@ -378,28 +380,28 @@ export function NewConversation({
                 unpainted, so the toggle looked like two labels. The tinted token
                 carries the palette's own accent (20% in dark, 14% in light), so
                 the same class marks the chosen side in every palette. */}
-            <div className="relative flex flex-wrap items-center gap-1.5 rounded-b-lg bg-surface-subtle/80 p-1.5">
+            <div className="relative flex flex-wrap items-center gap-1.5 rounded-b-xl border-t border-line-soft bg-surface-subtle/80 p-2">
               <div className="relative" ref={workspaceMenuRef}>
                 <button
                   className={cn(
                     "inline-flex h-8 max-w-64 items-center gap-2 rounded-md px-2.5 text-sm font-medium transition-colors",
-                    mode === "workspace"
+                    inWorkspace
                       ? "bg-surface-selected text-ink shadow-xs"
                       : "text-ink-soft hover:bg-surface/70 hover:text-ink",
                   )}
-                  onClick={() => {
-                    setMode("workspace");
-                    setWorkspaceMenuOpen(open => !open);
-                  }}
+                  aria-expanded={workspaceMenuOpen}
+                  aria-pressed={inWorkspace}
+                  onClick={() => setWorkspaceMenuOpen(open => !open)}
                   title={activeWorkspace?.label ?? t("newConversation.workspace")}
                   type="button"
                 >
                   <Folder className="size-4 shrink-0" />
                   <span className="truncate">{activeWorkspace?.label ?? t("newConversation.workspace")}</span>
+                  <ChevronDown aria-hidden className="size-3.5 shrink-0 text-ink-soft" />
                 </button>
                 {workspaceMenuOpen
                   ? (
-                      <div className="absolute left-0 top-9 z-30 w-72 rounded-lg border border-line-soft bg-surface p-1.5 shadow-panel">
+                      <div className="absolute bottom-full left-0 z-30 mb-1.5 w-80 rounded-lg border border-line-soft bg-surface p-1.5 shadow-panel">
                         <div className="max-h-36 space-y-0.5 overflow-auto">
                           {workspaceOptions.length === 0
                             ? (
@@ -409,7 +411,9 @@ export function NewConversation({
                           {workspaceOptions.map(workspace => (
                             <button
                               key={workspace.id}
-                              className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left transition-colors hover:bg-surface-subtle"
+                              aria-pressed={inWorkspace && activeWorkspace?.id === workspace.id}
+                              title={workspace.path}
+                              className="flex h-11 w-full items-center gap-2 rounded-md px-2 text-left transition-colors hover:bg-surface-subtle"
                               onClick={() => {
                                 setSelectedWorkspace(workspace.id);
                                 setMode("workspace");
@@ -422,7 +426,7 @@ export function NewConversation({
                                 <span className="block truncate text-sm font-medium text-ink">{workspace.label}</span>
                                 <span className="block truncate text-xs text-ink-muted">{workspace.path}</span>
                               </span>
-                              {selectedWorkspace === workspace.id ? <Check className="size-4 text-ink-soft" /> : null}
+                              {inWorkspace && activeWorkspace?.id === workspace.id ? <Check className="size-4 text-ink-soft" /> : null}
                             </button>
                           ))}
                         </div>
@@ -452,9 +456,10 @@ export function NewConversation({
                   : null}
               </div>
               <button
+                aria-pressed={!inWorkspace}
                 className={cn(
                   "inline-flex h-8 items-center gap-2 rounded-md px-3 text-sm font-medium transition-colors",
-                  mode === "chat"
+                  !inWorkspace
                     ? "bg-surface-selected text-ink shadow-xs"
                     : "text-ink-soft hover:bg-surface/70 hover:text-ink",
                 )}
@@ -473,6 +478,11 @@ export function NewConversation({
                   : t("newConversation.chatHint")}
               </div>
             </div>
+          </div>
+          <div className="mt-5 flex flex-wrap justify-center gap-x-5 gap-y-2 text-xs text-ink-soft">
+            {inWorkspace && <ShortcutHint shortcut="@" label={t("newConversation.files")} />}
+            <ShortcutHint shortcut="/" label={t("newConversation.skills")} />
+            {Boolean(sessionMentions?.length) && <ShortcutHint shortcut="#" label={t("newConversation.sessions")} />}
           </div>
           {skillGuideDismissed
             ? (guideDismissNotice
@@ -508,5 +518,14 @@ export function NewConversation({
           )
         : null}
     </div>
+  );
+}
+
+function ShortcutHint({ shortcut, label }: { shortcut: string; label: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <kbd className="inline-flex size-5 items-center justify-center rounded border border-line bg-surface-subtle font-mono text-xs text-ink">{shortcut}</kbd>
+      {label}
+    </span>
   );
 }
