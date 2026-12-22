@@ -188,6 +188,12 @@ fn model(row: &Value) -> Option<Model> {
     {
         input.push("image".into());
     }
+    // model/list omits token limits. Keep the conservative fallback for non-GPT models.
+    let (context_window, max_tokens) = if id.starts_with("gpt-") {
+        (1_000_000, crate::models::MAX_OUTPUT_TOKENS)
+    } else {
+        (128_000, 0)
+    };
     Some(Model {
         id: id.into(),
         name: format!(
@@ -205,8 +211,8 @@ fn model(row: &Value) -> Option<Model> {
         default_thinking_level: default.map(str::to_owned),
         input,
         output: vec!["text".into()],
-        // model/list doesn't advertise a window. Reserve room for Codex's own instructions.
-        context_window: 128_000,
+        context_window,
+        max_tokens,
         ..Default::default()
     })
 }
@@ -328,11 +334,16 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
     } else {
         &request.system_prompt
     };
-    Ok(json!({
+    let mut params = json!({
         "ephemeral": true, "isolatedDynamicTools": true, "environments": [],
         "model": target.model_id, "dynamicTools": tools,
         "baseInstructions": instructions, "developerInstructions": developer
-    }))
+    });
+    if target.model_id.starts_with("gpt-") {
+        // Scope the override to this ephemeral thread, not the user's Codex config.
+        params["config"] = json!({"model_context_window": target.capabilities.context_window});
+    }
+    Ok(params)
 }
 
 fn turn_params(thread: &str, effort: &str) -> Value {
