@@ -4,7 +4,10 @@
 //! Discovery is a scan, never a registry, so an agent that writes a new directory
 //! is picked up without a second bookkeeping step.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -834,38 +837,180 @@ pub fn scan(root: &Path) -> Result<Vec<AppSummary>, Error> {
             continue;
         }
         match load(root, &id) {
-            Ok(manifest) => apps.push(AppSummary {
-                id,
-                title: manifest.title,
-                description: manifest.description,
-                icon: manifest.icon,
-                has_backend: manifest.backend.is_some(),
-                pinned: false,
-                status: AppStatus::Ok,
-                error: None,
-                created_at: manifest.created_at,
-                draft: manifest.draft,
-                has_widget: manifest.widget.is_some(),
-                actions: manifest.actions,
-                lite: manifest.lite,
-            }),
-            Err(error) => apps.push(AppSummary {
-                id: id.clone(),
-                title: id,
-                description: None,
-                icon: None,
-                has_backend: false,
-                pinned: false,
-                status: AppStatus::Invalid,
-                error: Some(error),
-                created_at: None,
-                draft: false,
-                has_widget: false,
-                actions: Vec::new(),
-                lite: None,
-            }),
+            Ok(manifest) => apps.push(summarize(id, manifest)),
+            Err(error) => apps.push(invalid_summary(id, error)),
         }
     }
+    apps.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(apps)
+}
+
+fn summarize(id: String, manifest: AppManifest) -> AppSummary {
+    AppSummary {
+        id,
+        title: manifest.title,
+        description: manifest.description,
+        icon: manifest.icon,
+        has_backend: manifest.backend.is_some(),
+        pinned: false,
+        status: AppStatus::Ok,
+        error: None,
+        created_at: manifest.created_at,
+        draft: manifest.draft,
+        has_widget: manifest.widget.is_some(),
+        actions: manifest.actions,
+        lite: manifest.lite,
+    }
+}
+
+fn invalid_summary(id: String, error: String) -> AppSummary {
+    AppSummary {
+        id: id.clone(),
+        title: id,
+        description: None,
+        icon: None,
+        has_backend: false,
+        pinned: false,
+        status: AppStatus::Invalid,
+        error: Some(error),
+        created_at: None,
+        draft: false,
+        has_widget: false,
+        actions: Vec::new(),
+        lite: None,
+    }
+}
+
+/// Files whose existence `validate` checked. A cached valid app is only valid
+/// while they still exist; edits to their contents do not change the summary.
+fn manifest_dependencies(root: &Path, id: &str, manifest: &AppManifest) -> Vec<PathBuf> {
+    let dir = app_dir(root, id);
+    let mut files = Vec::new();
+    if manifest.lite.is_none() {
+        files.push(dir.join(&manifest.entry));
+    }
+    if let Some(backend) = &manifest.backend {
+        files.push(dir.join(backend));
+    }
+    files
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    fn of(metadata: &std::fs::Metadata) -> Option<Self> {
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct CachedApp {
+    manifest: FileStamp,
+    dependencies: Vec<PathBuf>,
+    summary: AppSummary,
+}
+
+#[derive(Default)]
+struct RootScanCache {
+    apps: HashMap<String, CachedApp>,
+}
+
+static SCAN_CACHE: OnceLock<Mutex<HashMap<PathBuf, RootScanCache>>> = OnceLock::new();
+
+fn scan_cache() -> &'static Mutex<HashMap<PathBuf, RootScanCache>> {
+    SCAN_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The catalogue snapshot used by the desktop's five-second list poll.
+///
+/// `scan` reads and validates every manifest on every call. For a thousand
+/// apps that repeats the same JSON parsing and entry/backend checks every few
+/// seconds even when nothing changed. This incremental variant keeps only the
+/// derived summary and revalidates `app.json` by size + modification time plus
+/// whether the declared entry/backend files still exist. Invalid manifests are
+/// never cached, so fixing a missing file is picked up immediately; edits,
+/// adds and removals invalidate the affected summary on the next scan.
+pub fn scan_cached(root: &Path) -> Result<Vec<AppSummary>, Error> {
+    let mut cache = scan_cache()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let entry = cache.entry(root.to_path_buf()).or_default();
+    scan_with_cache(root, &mut entry.apps)
+}
+
+fn scan_with_cache(
+    root: &Path,
+    cached: &mut HashMap<String, CachedApp>,
+) -> Result<Vec<AppSummary>, Error> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            cached.clear();
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut apps = Vec::new();
+    let mut next = HashMap::new();
+    for entry in entries.flatten() {
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => continue,
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if id.starts_with('.') || !valid_id(&id) {
+            continue;
+        }
+        let manifest_path = app_dir(root, &id).join("app.json");
+        let Ok(metadata) = std::fs::metadata(&manifest_path) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let stamp = FileStamp::of(&metadata);
+        let reusable = stamp.and_then(|stamp| {
+            let saved = cached.get(&id)?;
+            (saved.manifest == stamp && saved.dependencies.iter().all(|path| path.is_file()))
+                .then(|| saved.clone())
+        });
+        if let Some(saved) = reusable {
+            apps.push(saved.summary.clone());
+            next.insert(id, saved);
+            continue;
+        }
+        match load(root, &id) {
+            Ok(manifest) => {
+                let dependencies = manifest_dependencies(root, &id, &manifest);
+                let summary = summarize(id.clone(), manifest);
+                // Without a modification time there is no reliable cheap
+                // invalidation, so keep the fresh summary out of the cache.
+                if let Some(stamp) = stamp.filter(|stamp| stamp.modified.is_some()) {
+                    next.insert(
+                        id,
+                        CachedApp {
+                            manifest: stamp,
+                            dependencies,
+                            summary: summary.clone(),
+                        },
+                    );
+                }
+                apps.push(summary);
+            }
+            Err(error) => apps.push(invalid_summary(id, error)),
+        }
+    }
+    *cached = next;
     apps.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(apps)
 }
@@ -1456,6 +1601,64 @@ mod tests {
             serde_json::json!({"id": "demo", "title": "Demo", "lite": {"components": [{"type": "bar", "items": [{"label": "X", "value": "high"}]}]}}),
             "invalid",
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn incremental_scan_reuses_summaries_and_revalidates_manifest_and_dependencies() {
+        let root = std::env::temp_dir().join(format!("futureos-scan-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = app_dir(&root, "demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html>").unwrap();
+        std::fs::write(dir.join("server.ts"), "export const routes = {};").unwrap();
+        let write_manifest = |title: &str| {
+            let manifest = serde_json::json!({
+                "id": "demo",
+                "title": title,
+                "backend": "server.ts"
+            });
+            std::fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
+        };
+        write_manifest("Alpha");
+
+        let mut cache = HashMap::new();
+        let first = scan_with_cache(&root, &mut cache).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].status, AppStatus::Ok);
+        assert_eq!(first[0].title, "Alpha");
+        assert!(cache.contains_key("demo"));
+
+        // Mutate the cached summary: a second scan must clone it rather than
+        // re-read app.json while its size/mtime and dependencies are unchanged.
+        cache.get_mut("demo").unwrap().summary.title = "From cache".into();
+        let second = scan_with_cache(&root, &mut cache).unwrap();
+        assert_eq!(second[0].title, "From cache");
+
+        // Editing app.json invalidates only that summary.
+        write_manifest("Beta updated");
+        let third = scan_with_cache(&root, &mut cache).unwrap();
+        assert_eq!(third[0].title, "Beta updated");
+
+        // Deleting a declared entry/backend file invalidates a cached valid
+        // summary even though app.json itself did not change...
+        std::fs::remove_file(dir.join("server.ts")).unwrap();
+        let broken = scan_with_cache(&root, &mut cache).unwrap();
+        assert_eq!(broken[0].status, AppStatus::Invalid);
+        assert!(
+            !cache.contains_key("demo"),
+            "invalid summaries are not cached"
+        );
+
+        // ...and restoring the file recovers immediately, without a cache TTL.
+        std::fs::write(dir.join("server.ts"), "export const routes = {};").unwrap();
+        let recovered = scan_with_cache(&root, &mut cache).unwrap();
+        assert_eq!(recovered[0].status, AppStatus::Ok);
+        assert_eq!(recovered[0].title, "Beta updated");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(scan_with_cache(&root, &mut cache).unwrap().is_empty());
+        assert!(cache.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
