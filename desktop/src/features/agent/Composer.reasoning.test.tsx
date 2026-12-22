@@ -39,6 +39,10 @@ it("disables the picker for a single-level model, and enables it once the agent 
     expect(button.disabled).toBe(false);
     expect(button.textContent).toContain("default");
     act(() => button.click());
+    const trigger = container.querySelector<HTMLButtonElement>("[data-thinking-trigger]")!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    act(() => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
     const thinkingRows = () => [...container.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button")];
     expect(thinkingRows()).toHaveLength(1);
     expect(thinkingRows()[0]!.disabled).toBe(true);
