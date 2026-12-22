@@ -170,8 +170,10 @@ export function createContentEventLane<T extends { type: string; data: string; r
         const currentRead = () => valid() && captured === version;
         let event = next.event;
         if (!hasEventPayload(event) && (event.data.includes('"content_refs"') || event.data.length > 32 * 1024)) {
-          const data = await parseJsonText<Record<string, unknown>>(event.data, { isCurrent: currentRead });
           try {
+            // A superseded decode can reject before hydration starts. It must
+            // not reset the new queue or request a second durable replay.
+            const data = await parseJsonText<Record<string, unknown>>(event.data, { isCurrent: currentRead });
             const hydrated = await hydrateRequiredContent(event.type, data, request => options.read(event, request), currentRead);
             if (!currentRead()) continue;
             event = withEventPayload(event, hydrated);

@@ -249,10 +249,11 @@ it("picks a model and a thinking level from their menus", async () => {
   await click(modelItems[1]);
   expect(onModelChange).toHaveBeenCalledWith("openai/m2");
 
-  await click(trigger("Model and thinking level"));
+  await click(container.querySelector<HTMLButtonElement>("[data-thinking-trigger]"));
   const thinkingItems = [...container.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button")];
-  await click(thinkingItems[0]);
-  expect(onThinkingLevelChange).toHaveBeenCalled();
+  expect(thinkingItems).toHaveLength(MODELS[0]!.thinkingLevels!.length);
+  await click(thinkingItems[1]);
+  expect(onThinkingLevelChange).toHaveBeenCalledWith("off");
 });
 
 describe("models the platform reserves for subscribers", () => {

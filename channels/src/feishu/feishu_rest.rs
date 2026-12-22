@@ -6,7 +6,7 @@ use base64::Engine;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::RwLock;
+use tokio::sync::Mutex;
 
 #[derive(Clone)]
 pub struct FeishuRestClient {
@@ -14,7 +14,7 @@ pub struct FeishuRestClient {
     api_base: String,
     app_id: String,
     app_secret: String,
-    token: Arc<RwLock<CachedToken>>,
+    token: Arc<Mutex<CachedToken>>,
 }
 
 struct CachedToken {
@@ -25,17 +25,14 @@ struct CachedToken {
 impl FeishuRestClient {
     pub fn new(api_base: &str, app_id: &str, app_secret: &str) -> Self {
         Self {
-            // unwrap_or (not unwrap_or_else) keeps this line free of an
-            // uncalled closure: the fallback client builds eagerly, which is
-            // fine on this once-per-process constructor path.
             http: crate::tls::http_client_builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
-                .unwrap_or(crate::tls::http_client()),
+                .unwrap_or_else(|_| crate::tls::http_client()),
             api_base: api_base.to_string(),
             app_id: app_id.to_string(),
             app_secret: app_secret.to_string(),
-            token: Arc::new(RwLock::new(CachedToken {
+            token: Arc::new(Mutex::new(CachedToken {
                 value: String::new(),
                 expires_at: Instant::now(),
             })),
@@ -44,11 +41,11 @@ impl FeishuRestClient {
 
     /// Get tenant access token, with caching and auto-refresh.
     pub async fn get_token(&self) -> Result<String> {
-        {
-            let cached = self.token.read().await;
-            if cached.expires_at > Instant::now() + std::time::Duration::from_secs(60) {
-                return Ok(cached.value.clone());
-            }
+        // Hold only the token cache during refresh. Concurrent callers reuse
+        // the result, while cancellation or an error releases the lock.
+        let mut cached = self.token.lock().await;
+        if cached.expires_at > Instant::now() + std::time::Duration::from_secs(60) {
+            return Ok(cached.value.clone());
         }
 
         let url = format!("{}/auth/v3/tenant_access_token/internal", self.api_base);
@@ -61,6 +58,8 @@ impl FeishuRestClient {
             }))
             .send()
             .await?
+            .error_for_status()
+            .map_err(|err| anyhow!("Failed to get tenant token: {err}"))?
             .json()
             .await?;
 
@@ -79,7 +78,6 @@ impl FeishuRestClient {
             .to_string();
         let expire = resp["expire"].as_i64().unwrap_or(7200);
 
-        let mut cached = self.token.write().await;
         *cached = CachedToken {
             value: token.clone(),
             expires_at: Instant::now()
@@ -779,7 +777,7 @@ mod tests {
             socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n").await.unwrap();
         });
         let c = client(&format!("http://{addr}"));
-        *c.token.write().await = CachedToken {
+        *c.token.lock().await = CachedToken {
             value: "test-token".into(),
             expires_at: Instant::now() + std::time::Duration::from_secs(3600),
         };
@@ -1270,5 +1268,20 @@ mod tests {
         let c = FeishuRestClient::new("http://127.0.0.1:1", "a", "s");
         let cloned = c.clone();
         let _ = format!("{:?}", cloned.app_id);
+    }
+
+    #[tokio::test]
+    async fn concurrent_replies_share_one_refresh() {
+        let (base, recorded) = crate::test_support::spawn_http(vec![token_ok()]).await;
+        let first = client(&base);
+        let second = first.clone();
+        let (a, b, c) = tokio::join!(first.get_token(), second.get_token(), first.get_token());
+        let value = a.unwrap();
+        assert_eq!(b.unwrap(), value);
+        assert_eq!(c.unwrap(), value);
+        assert_eq!(
+            crate::test_support::requests_to(&recorded, TOKEN_ROUTE).len(),
+            1
+        );
     }
 }
