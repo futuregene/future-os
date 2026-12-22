@@ -24,6 +24,16 @@ it.each([
   });
 });
 
+it.each([
+  ["zh", "正在生成回复…", "回复不完整", "2 个步骤失败"],
+  ["en", "Generating a reply…", "The reply is incomplete.", "2 steps failed"],
+])("describes a streaming or incomplete reply without inventing failed steps in %s", (lng, streaming, partial, failed) => {
+  const { default: i18n } = jest.requireActual<typeof import("../index")>("../index");
+  expect(i18n.t("chat.executionPreview", { lng })).toBe(streaming);
+  expect(i18n.t("chat.executionPartial", { lng, count: 0 })).toBe(partial);
+  expect(i18n.t("chat.executionPartial", { lng, count: 2 })).toContain(failed);
+});
+
 function translationKeys(value: object, prefix = ""): string[] {
   return Object.entries(value).flatMap(([key, text]) => {
     const path = prefix ? `${prefix}.${key}` : key;

@@ -265,12 +265,6 @@ export const useStyles = createThemedStyles(theme => StyleSheet.create({
     backgroundColor: theme.colors.accent,
   },
   stopButton: { backgroundColor: theme.colors.danger, overflow: "hidden" },
-  stopStatus: {
-    color: theme.colors.inkSoft,
-    fontSize: theme.font(12),
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.sm,
-  },
   executionStatus: {
     gap: 2,
     marginHorizontal: spacing.md,

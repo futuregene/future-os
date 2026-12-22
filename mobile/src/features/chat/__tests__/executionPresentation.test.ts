@@ -48,6 +48,8 @@ describe("mobile execution presentation", () => {
     const syncing = base({ timelineSyncStatus: "syncing" });
     expect(syncing.freshness).toBe("syncing");
     expect(syncing.caughtUp).toBe(false);
+    expect(syncing.statusTitleKey).toBe("chat.executionSyncing");
+    expect(syncing.statusDetailKey).toBeNull();
 
     const connecting = base({ connectionLevel: "connecting" });
     expect(connecting.connection).toBe("connecting");
@@ -65,6 +67,10 @@ describe("mobile execution presentation", () => {
     expect(failed.run).toBe("running");
     expect(failed.stopFailed).toBe(true);
     expect(failed.statusTitleKey).toBe("chat.executionStopFailed");
+    expect(failed.statusDetailKey).toBeNull();
+    const disconnected = base({ streaming: true, stopStatus: "failed", desktopOnline: false });
+    expect(disconnected.statusTitleKey).toBe("chat.executionOfflineCached");
+    expect(disconnected.statusDetailKey).toBe("chat.executionStopFailed");
   });
 
   test("partial completion counts failed tool rows and scopes retry", () => {
@@ -83,6 +89,8 @@ describe("mobile execution presentation", () => {
     expect(partial.run).toBe("partial");
     expect(partial.partial).toBe(true);
     expect(partial.failedItemCount).toBe(2);
+    expect(partial.statusTitleKey).toBe("chat.executionPartial");
+    expect(partial.statusDetailKey).toBeNull();
     expect(partial.retryScope).toBe("detailsOnly");
 
     const confirmed = base({
@@ -102,6 +110,7 @@ describe("mobile execution presentation", () => {
     expect(base({ archived: true }).sendDisabledReasonKey).toBe("chat.archivedReadOnly");
     expect(base({ busy: true }).sendDisabledReasonKey).toBe("chat.executionBusy");
     expect(base({ skillEvaluating: true }).sendDisabledReasonKey).toBe("chat.executionSkillWait");
+    expect(base({ skillInstalling: true }).sendDisabledReasonKey).toBe("chat.executionSkillInstalling");
     expect(base({ hasDraft: false }).canSend).toBe(false);
   });
 });

@@ -155,7 +155,9 @@ export function mobileExecutionPresentation(input: MobileExecutionInput): Mobile
       sendDisabledReasonKey = "chat.archivedReadOnly";
     else if (input.draftRestoring)
       sendDisabledReasonKey = "chat.executionRestoring";
-    else if (input.skillInstalling || input.skillEvaluating)
+    else if (input.skillInstalling)
+      sendDisabledReasonKey = "chat.executionSkillInstalling";
+    else if (input.skillEvaluating)
       sendDisabledReasonKey = "chat.executionSkillWait";
     else if (input.busy)
       sendDisabledReasonKey = "chat.executionBusy";
@@ -165,53 +167,36 @@ export function mobileExecutionPresentation(input: MobileExecutionInput): Mobile
       sendDisabledReasonKey = "chat.executionSendConnecting";
   }
 
+  // Keep the stop outcome visible even if the connection drops mid-request.
+  const stopKey = stopFailed ? "chat.executionStopFailed"
+    : run === "stopping" ? (input.stopStatus === "requesting" ? "chat.stopping" : "chat.executionStopping")
+    : null;
   let statusTitleKey = "chat.executionReady";
-  let statusDetailKey: string | null = null;
-  if (connection === "disconnected") {
+  if (connection === "disconnected")
     statusTitleKey = hasContent ? "chat.executionOfflineCached" : "chat.executionOffline";
-    statusDetailKey = hasContent ? "chat.executionOfflineCachedDetail" : "chat.executionOfflineDetail";
-  }
-  else if (connection === "connecting") {
+  else if (connection === "connecting")
     statusTitleKey = hasContent ? "chat.executionConnectingCached" : "chat.executionConnecting";
-    statusDetailKey = "chat.executionConnectingDetail";
-  }
-  else if (run === "stopping") {
-    statusTitleKey = "chat.executionStopping";
-    statusDetailKey = "chat.executionStoppingDetail";
-  }
-  else if (stopFailed) {
-    statusTitleKey = "chat.executionStopFailed";
-    statusDetailKey = "chat.executionStopFailedDetail";
-  }
-  else if (freshness === "preview") {
+  else if (stopKey)
+    statusTitleKey = stopKey;
+  else if (freshness === "preview")
     statusTitleKey = "chat.executionPreview";
-    statusDetailKey = "chat.executionPreviewDetail";
-  }
-  else if (freshness === "loading") {
+  else if (freshness === "loading")
     statusTitleKey = "chat.executionLoading";
-  }
-  else if (freshness === "error") {
+  else if (freshness === "error")
     statusTitleKey = "chat.executionError";
-  }
-  else if (freshness === "syncing") {
+  else if (freshness === "syncing")
     statusTitleKey = "chat.executionSyncing";
-    statusDetailKey = "chat.executionSyncingDetail";
-  }
-  else if (run === "partial") {
+  else if (run === "partial")
     statusTitleKey = "chat.executionPartial";
-    statusDetailKey = "chat.executionPartialDetail";
-  }
-  else if (run === "failed") {
+  else if (run === "failed")
     statusTitleKey = "chat.executionFailed";
-    statusDetailKey = "chat.executionFailedDetail";
-  }
-  else if (run === "stopped") {
+  else if (run === "stopped")
     statusTitleKey = "chat.executionStopped";
-    statusDetailKey = "chat.executionStoppedDetail";
-  }
-  else if (freshness === "caughtUp") {
+  else if (freshness === "caughtUp")
     statusTitleKey = "chat.executionCaughtUp";
-  }
+
+  const outcomeKey = partial ? "chat.executionPartial" : stopKey;
+  const statusDetailKey = outcomeKey !== statusTitleKey ? outcomeKey : null;
 
   const retryScope: MobileExecutionPresentation["retryScope"] = last
     && !input.streaming
