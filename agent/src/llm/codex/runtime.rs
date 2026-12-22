@@ -1,10 +1,12 @@
-//! An exclusive lease, never a shared reader or a conversation cache. A child
-//! must leave its last thread successfully before it can serve another request.
+//! Exclusive leases: at most one reader per child. A parked live thread can
+//! only be checked out by its own FutureOS session on the owning runtime.
+use super::continuation::{Continuation, Prefix, Reply};
 use super::{events, ModelRequest, ModelStreamEvent as Event, Server};
 use crate::llm::schema::FinishReason;
 use anyhow::{ensure, Context, Result};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
@@ -15,7 +17,9 @@ use tokio::{
     time::{timeout, timeout_at, Instant},
 };
 
-const IDLE: Duration = Duration::from_secs(45);
+const IDLE: Duration = Duration::from_secs(600);
+const MAX_IDLE: usize = 4;
+type Checkout = oneshot::Sender<oneshot::Sender<Lease>>;
 const MAX_THREADS: usize = 32;
 const CLEANUP: Duration = Duration::from_secs(2);
 
@@ -23,11 +27,11 @@ const CLEANUP: Duration = Duration::from_secs(2);
 // parked child on shutdown; reset/eviction closes the rendezvous immediately.
 struct Pool {
     generation: u64,
-    idle: Option<oneshot::Sender<oneshot::Sender<Lease>>>,
+    idle: VecDeque<(String, Checkout)>,
 }
 static POOL: Mutex<Pool> = Mutex::new(Pool {
     generation: 0,
-    idle: None,
+    idle: VecDeque::new(),
 });
 
 pub(super) fn generation() -> u64 {
@@ -37,7 +41,7 @@ pub(super) fn generation() -> u64 {
 pub(super) fn reset() {
     let mut pool = POOL.lock();
     pool.generation = pool.generation.wrapping_add(1);
-    pool.idle = None;
+    pool.idle.clear();
 }
 
 // File metadata is a change detector, not an identity. Additionally compare
@@ -90,6 +94,15 @@ pub(super) struct Lease {
     stamp: Option<Stamp>,
     account: Value,
     threads: Vec<String>,
+    pub(super) session: String,
+    pub(super) continuation: Option<Continuation>,
+    pub(super) prefix: Option<Prefix>,
+    pub(super) resumed: bool,
+}
+
+pub(super) enum Start {
+    New(Value),
+    Continue(String),
 }
 
 async fn account(server: &mut Server) -> Result<Value> {
@@ -103,9 +116,9 @@ async fn account(server: &mut Server) -> Result<Value> {
     Ok(value)
 }
 
-pub(super) async fn acquire(binary: PathBuf, epoch: u64) -> Result<Lease> {
+pub(super) async fn acquire(binary: PathBuf, epoch: u64, session: String) -> Result<Lease> {
     let stamp = Stamp::read(&binary);
-    if let Some(mut lease) = take_idle().await {
+    if let Some(mut lease) = take_idle(&session).await {
         if lease.generation == epoch
             && lease.stamp == stamp
             && matches!(lease.server._child.try_wait(), Ok(None))
@@ -116,6 +129,11 @@ pub(super) async fn acquire(binary: PathBuf, epoch: u64) -> Result<Lease> {
             return Ok(lease);
         }
     }
+    fresh(binary, epoch, session).await
+}
+
+pub(super) async fn fresh(binary: PathBuf, epoch: u64, session: String) -> Result<Lease> {
+    let stamp = Stamp::read(&binary);
     // Never replay a turn on failure. A stale or dead process can be replaced
     // here because it has not yet received any of this inference's input.
     ensure!(generation() == epoch, "Codex adapter was reset");
@@ -127,11 +145,19 @@ pub(super) async fn acquire(binary: PathBuf, epoch: u64) -> Result<Lease> {
         stamp,
         account,
         threads: Vec::new(),
+        resumed: false,
+        session,
+        prefix: None,
+        continuation: None,
     })
 }
 
-async fn take_idle() -> Option<Lease> {
-    let idle = POOL.lock().idle.take()?;
+async fn take_idle(session: &str) -> Option<Lease> {
+    let idle = {
+        let mut pool = POOL.lock();
+        let pos = pool.idle.iter().position(|(key, _)| key == session)?;
+        pool.idle.remove(pos)?.1
+    };
     let (tx, rx) = oneshot::channel();
     idle.send(tx).ok()?;
     timeout(Duration::from_secs(1), rx).await.ok()?.ok()
@@ -154,16 +180,19 @@ impl Lease {
         Ok(())
     }
 
-    fn park(mut self) {
+    fn reusable(&self) -> bool {
         // API keys, custom providers and opaque credential stores have no
         // reliable portable identity/change signal. Keep them one-shot.
-        if self.stamp.is_none()
+        !(self.stamp.is_none()
             || self.threads.len() >= MAX_THREADS
             || self.account["account"]["type"] != "chatgpt"
             || ![&self.account["userId"], &self.account["account"]["email"]]
                 .iter()
-                .any(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-        {
+                .any(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+    }
+
+    fn park(mut self) {
+        if !self.reusable() {
             return;
         }
         let (tx, rx) = oneshot::channel();
@@ -171,7 +200,12 @@ impl Lease {
         if pool.generation != self.generation {
             return;
         }
-        pool.idle = Some(tx);
+        pool.idle
+            .retain(|(key, idle)| key != &self.session && !idle.is_closed());
+        if pool.idle.len() >= MAX_IDLE {
+            pool.idle.pop_front();
+        }
+        pool.idle.push_back((self.session.clone(), tx));
         tokio::spawn(async move {
             tokio::select! {
                 _ = self.server._child.wait() => (),
@@ -181,10 +215,33 @@ impl Lease {
         });
     }
 
+    pub(super) async fn inject(
+        mut self,
+        thread: &str,
+        history: Vec<Value>,
+        effort: &str,
+        request: &ModelRequest,
+        tx: &mpsc::Sender<Event>,
+    ) -> Result<()> {
+        self.server
+            .call(
+                "thread/inject_items",
+                json!({"threadId":thread,"items":Value::Array(history)}),
+            )
+            .await?;
+        self.infer(
+            thread,
+            Start::New(super::turn_params(thread, effort)),
+            request,
+            tx,
+        )
+        .await
+    }
+
     pub(super) async fn infer(
         mut self,
         thread: &str,
-        params: Value,
+        start: Start,
         request: &ModelRequest,
         tx: &mpsc::Sender<Event>,
     ) -> Result<()> {
@@ -193,25 +250,34 @@ impl Lease {
         // emits raw copies of the history; never replay those as live calls.
         ensure!(generation() == self.generation, "Codex adapter was reset");
         let mut early = std::collections::VecDeque::new();
-        let started = self
-            .server
-            .call_with("turn/start", params, |frame| {
-                if frame["method"] == "rawResponseItem/completed"
-                    && (frame["params"]["item"]["type"] != "function_call"
-                        || frame["params"]["turnId"] == "auto-compact-0")
-                {
-                    return Ok(());
-                }
-                ensure!(early.len() < 512, "too many events before Codex turn/start");
-                early.push_back(frame);
-                Ok(())
-            })
-            .await?;
-        let turn = started["turn"]["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .context("missing Codex turn ID")?;
+        let turn = match start {
+            Start::Continue(turn) => turn,
+            Start::New(params) => {
+                let started = self
+                    .server
+                    .call_with("turn/start", params, |frame| {
+                        if frame["method"] == "rawResponseItem/completed"
+                            && (frame["params"]["item"]["type"] != "function_call"
+                                || frame["params"]["turnId"] == "auto-compact-0")
+                        {
+                            return Ok(());
+                        }
+                        ensure!(early.len() < 512, "too many events before Codex turn/start");
+                        early.push_back(frame);
+                        Ok(())
+                    })
+                    .await?;
+                started["turn"]["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .context("missing Codex turn ID")?
+                    .to_owned()
+            }
+        };
+        let turn = turn.as_str();
         let mut state = events::Turn::new(turn.to_owned());
+        state.resumed = self.resumed;
+        let mut reply = Reply::default();
         let content_idle = Duration::from_secs(super::super::llm_idle_timeout_secs());
         let mut deadline = Instant::now() + content_idle;
         let mut batch_end = None;
@@ -228,10 +294,28 @@ impl Lease {
             };
             let before = state.pending_calls();
             let mut output = match frame {
-                Some(frame) => state.decode(&frame, thread, request)?,
+                Some(frame) => {
+                    let output = state.decode(&frame, thread, request)?;
+                    reply.request(&frame)?;
+                    output
+                }
                 None => state.finish_calls()?,
             };
-            if matches!(output.last(), Some(Event::Finish { .. })) {
+            reply.record(&output);
+            if let Some(Event::Finish { reason, .. }) = output.last() {
+                // Without raw response accounting the only available number
+                // may be cumulative. Keep such servers on fresh threads.
+                if matches!(reason, FinishReason::Stop | FinishReason::ToolCalls)
+                    && self.reusable()
+                    && state.can_resume()
+                {
+                    if let Some(prefix) = self.prefix.take() {
+                        self.continuation = Some(reply.finish(prefix, thread, turn)?);
+                        self.park();
+                        return publish(tx, output).await;
+                    }
+                }
+                self.prefix = None;
                 // Interrupt instead of acknowledging any calls. This also
                 // flushes usage on servers that send it only at turn end.
                 if matches!(
@@ -277,8 +361,8 @@ impl Lease {
                 && p["threadId"] == thread
                 && p["turnId"] == turn
             {
-                if let Some(total) = events::usage(&p["tokenUsage"]["total"]) {
-                    *usage = Some(total);
+                if let Some(current) = events::reported_usage(p, self.resumed) {
+                    usage.get_or_insert_default().merge_later_chunk(&current);
                 }
             }
             Ok(())
@@ -317,6 +401,8 @@ async fn publish(tx: &mpsc::Sender<Event>, events: Vec<Event>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The idle pool and its generation are process-wide.
+    static TEST_POOL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn change_detection_requires_file_backed_auth_and_tracks_config_and_binary() {
@@ -342,7 +428,397 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn resumes_the_same_process_and_thread_with_only_the_new_response_usage() {
+        let _serial = TEST_POOL.lock().await;
+        reset();
+        use crate::types::{AgentMessage, ContentBlock, FunctionDef, ToolDef};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("fake-codex");
+        std::fs::write(&binary, r#"#!/bin/sh
+set -eu
+read_msg() { IFS= read -r line || [ -n "$line" ]; printf '%s\n' "$line" >> "$0.log"; }
+read_msg
+echo '{"id":1,"result":{}}'
+read_msg
+read_msg
+cat <<'JSON'
+{"method":"rawResponseItem/completed","params":{"threadId":"t","turnId":"u","item":{"type":"function_call","call_id":"c1"}}}
+{"method":"rawResponse/completed","params":{"threadId":"t","turnId":"u","responseId":"r1","usage":{"inputTokens":100,"cachedInputTokens":50,"cacheWriteInputTokens":20,"outputTokens":10,"totalTokens":110}}}
+{"id":2,"result":{"turn":{"id":"u"}}}
+{"method":"item/tool/call","id":7,"params":{"threadId":"t","turnId":"u","callId":"c1","tool":"read","arguments":{}}}
+JSON
+read_msg
+cat <<'JSON'
+{"method":"rawResponse/completed","params":{"threadId":"t","turnId":"u","responseId":"r2","usage":{"inputTokens":200,"cachedInputTokens":100,"cacheWriteInputTokens":20,"outputTokens":10,"totalTokens":210}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":"u","tokenUsage":{"last":{"inputTokens":200,"cachedInputTokens":100,"cacheWriteInputTokens":20,"outputTokens":10,"totalTokens":210},"total":{"inputTokens":300,"cachedInputTokens":150,"cacheWriteInputTokens":40,"outputTokens":20,"totalTokens":630}}}}
+{"method":"item/completed","params":{"threadId":"t","turnId":"u","item":{"type":"agentMessage","id":"m2","text":"done"}}}
+{"method":"turn/completed","params":{"threadId":"t","turnId":"u","turn":{"id":"u","status":"completed"}}}
+JSON
+read_msg
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.path().join("auth.json"), "fixture").unwrap();
+        let server = Server::connect(binary.clone()).await.unwrap();
+        let pid = server._child.id().unwrap();
+        let request = ModelRequest {
+            model: "test".into(),
+            system_prompt: String::new(),
+            messages: vec![],
+            tools: vec![ToolDef {
+                tool_type: "function".into(),
+                function: FunctionDef {
+                    name: "read".into(),
+                    description: String::new(),
+                    parameters: json!({}),
+                },
+            }],
+        };
+        let user =
+            json!({"type":"message","role":"user","content":[{"type":"input_text","text":"go"}]});
+        let lease = Lease {
+            generation: generation(),
+            server,
+            threads: vec!["t".into()],
+            resumed: false,
+            session: "s".into(),
+            prefix: Some(Prefix::new(&json!({}), "", std::slice::from_ref(&user))),
+            continuation: None,
+            stamp: Stamp::at(&binary, dir.path().to_owned()),
+            account: json!({"account":{"type":"chatgpt"}, "userId":"fixture"}),
+        };
+        let (tx, mut rx) = mpsc::channel(32);
+        timeout(
+            Duration::from_secs(4),
+            lease.infer("t", Start::New(json!({})), &request, &tx),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert!(
+            matches!(events.last(), Some(Event::Finish { reason: FinishReason::ToolCalls, usage: Some(u) }) if u.prompt_tokens == 100 && u.total_tokens == 110)
+        );
+        assert!(take_idle("other").await.is_none());
+        let mut lease = take_idle("s").await.unwrap();
+        assert_eq!(lease.server._child.id(), Some(pid));
+        let previous = lease.continuation.take().unwrap();
+        assert_eq!(
+            (previous.thread.as_str(), previous.turn.as_str()),
+            ("t", "u")
+        );
+        let request2 = ModelRequest {
+            messages: vec![AgentMessage {
+                role: "tool".into(),
+                content: vec![ContentBlock::tool_result("c1", "ok", false)],
+                ..Default::default()
+            }],
+            ..request.clone()
+        };
+        let history = vec![
+            user,
+            json!({"type":"function_call","name":"read","call_id":"c1","arguments":"{}"}),
+            json!({"type":"function_call_output","call_id":"c1","output":"ok"}),
+        ];
+        let (super::super::continuation::Resume::Answer(answers), prefix) = previous
+            .resume(&json!({}), "", &history, &request2)
+            .unwrap()
+        else {
+            panic!("expected a tool answer");
+        };
+        assert_eq!(answers.len(), 1);
+        for answer in answers {
+            lease.server.send(answer).await.unwrap();
+        }
+        lease.prefix = Some(prefix);
+        lease.resumed = true;
+        timeout(
+            Duration::from_secs(4),
+            lease.infer("t", Start::Continue("u".into()), &request2, &tx),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::TextDelta { text, .. } if text == "done")));
+        assert!(
+            matches!(events.last(), Some(Event::Finish { reason: FinishReason::Stop, usage: Some(u) }) if u.prompt_tokens == 200 && u.completion_tokens == 10 && u.total_tokens == 210 && u.cache_read_tokens == Some(100) && u.cache_write_tokens == Some(20))
+        );
+        assert!(take_idle("other").await.is_none());
+        let mut parked = take_idle("s").await.unwrap();
+        assert_eq!(parked.server._child.id(), Some(pid));
+        let next = parked.continuation.take().unwrap();
+        let mut history = history;
+        history.push(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}));
+        parked.park();
+        let reused = take_idle("s").await.unwrap();
+        assert_eq!(reused.server._child.id(), Some(pid));
+        drop(reused);
+        history.push(
+            json!({"type":"message","role":"user","content":[{"type":"input_text","text":"next"}]}),
+        );
+        let next_request = request2;
+        let resumed = next.resume(&json!({}), "", &history, &next_request);
+        assert!(matches!(
+            resumed,
+            Some((super::super::continuation::Resume::Inject(4), _))
+        ));
+        let log = std::fs::read_to_string(binary.with_extension("log")).unwrap();
+        let methods: Vec<_> = log
+            .lines()
+            .filter_map(|line| {
+                let frame: Value = serde_json::from_str(line).unwrap();
+                frame["method"].as_str().map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(methods, ["initialize", "initialized", "turn/start"]);
+        reset();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_resumes_a_session_and_accounts_each_response_once() {
+        use crate::types::{AgentMessage, ContentBlock, FunctionDef, ToolDef};
+        use std::os::unix::fs::PermissionsExt;
+        let _serial = TEST_POOL.lock().await;
+        reset();
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("codex");
+        std::fs::write(&binary, r#"#!/bin/sh
+set -eu
+read_msg() { IFS= read -r line || [ -n "$line" ]; printf '%s\n' "$line" >> "$0.log"; }
+read_msg
+echo '{"id":1,"result":{}}'
+read_msg
+read_msg
+echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"t@example.com"},"userId":"user","requiresOpenaiAuth":true}}'
+read_msg
+echo '{"id":3,"result":{"isolatedDynamicTools":true,"model":"test-model","thread":{"ephemeral":true,"id":"t1"}}}'
+read_msg
+echo '{"id":4,"result":{}}'
+read_msg
+cat <<'JSON'
+{"method":"rawResponseItem/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"function_call","call_id":"c1"}}}
+{"method":"rawResponse/completed","params":{"threadId":"t1","turnId":"u1","responseId":"r1","usage":{"inputTokens":100,"cachedInputTokens":50,"cacheWriteInputTokens":20,"outputTokens":10,"totalTokens":110}}}
+{"id":5,"result":{"turn":{"id":"u1"}}}
+{"method":"item/tool/call","id":7,"params":{"threadId":"t1","turnId":"u1","callId":"c1","tool":"read","arguments":{}}}
+JSON
+read_msg
+echo '{"id":6,"result":{"account":{"type":"chatgpt","email":"t@example.com"},"userId":"user","requiresOpenaiAuth":true}}'
+read_msg
+cat <<'JSON'
+{"method":"rawResponse/completed","params":{"threadId":"t1","turnId":"u1","responseId":"r2","usage":{"inputTokens":200,"cachedInputTokens":100,"cacheWriteInputTokens":20,"outputTokens":10,"totalTokens":210}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"t1","turnId":"u1","tokenUsage":{"last":{"inputTokens":200,"cachedInputTokens":100,"cacheWriteInputTokens":20,"outputTokens":10,"totalTokens":210},"total":{"inputTokens":300,"cachedInputTokens":150,"cacheWriteInputTokens":40,"outputTokens":20,"totalTokens":630}}}}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"agentMessage","id":"m2","text":"done"}}}
+{"method":"turn/completed","params":{"threadId":"t1","turnId":"u1","turn":{"id":"u1","status":"completed"}}}
+JSON
+read_msg
+echo '{"id":7,"result":{"account":{"type":"chatgpt","email":"t@example.com"},"userId":"user","requiresOpenaiAuth":true}}'
+read_msg
+echo '{"id":8,"result":{}}'
+read_msg
+cat <<'JSON'
+{"id":9,"result":{"turn":{"id":"u2"}}}
+{"method":"rawResponse/completed","params":{"threadId":"t1","turnId":"u2","responseId":"r3","usage":{"inputTokens":300,"cachedInputTokens":150,"cacheWriteInputTokens":20,"outputTokens":10,"totalTokens":310}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"t1","turnId":"u2","tokenUsage":{"last":{"inputTokens":300,"cachedInputTokens":150,"cacheWriteInputTokens":20,"outputTokens":10,"totalTokens":310},"total":{"inputTokens":600,"cachedInputTokens":300,"cacheWriteInputTokens":60,"outputTokens":30,"totalTokens":940}}}}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"u2","item":{"type":"agentMessage","id":"m3","text":"again"}}}
+{"method":"turn/completed","params":{"threadId":"t1","turnId":"u2","turn":{"id":"u2","status":"completed"}}}
+JSON
+read_msg
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.path().join("auth.json"), "fixture").unwrap();
+        struct Restore {
+            path: Option<std::ffi::OsString>,
+            codex: Option<std::ffi::OsString>,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match &self.path {
+                    Some(v) => std::env::set_var("PATH", v),
+                    None => std::env::remove_var("PATH"),
+                }
+                match &self.codex {
+                    Some(v) => std::env::set_var("CODEX_HOME", v),
+                    None => std::env::remove_var("CODEX_HOME"),
+                }
+            }
+        }
+        let restore = Restore {
+            path: std::env::var_os("PATH"),
+            codex: std::env::var_os("CODEX_HOME"),
+        };
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            restore.path.clone().unwrap_or_default().to_string_lossy()
+        );
+        std::env::set_var("PATH", &path);
+        std::env::set_var("CODEX_HOME", dir.path());
+        let row = super::super::model(&json!({"model":"test-model"})).unwrap();
+        let target =
+            super::super::ResolvedModelTarget::from_model(&row, String::new(), None, None).unwrap();
+        let tool = ToolDef {
+            tool_type: "function".into(),
+            function: FunctionDef {
+                name: "read".into(),
+                description: String::new(),
+                parameters: json!({}),
+            },
+        };
+        let user = AgentMessage {
+            role: "user".into(),
+            content: vec![ContentBlock::text("hello")],
+            ..Default::default()
+        };
+        let first = ModelRequest {
+            model: "test-model".into(),
+            system_prompt: "sys".into(),
+            messages: vec![user.clone()],
+            tools: vec![tool.clone()],
+        };
+        let (tx, mut rx) = mpsc::channel(64);
+        timeout(
+            Duration::from_secs(4),
+            super::super::run(&target, &first, &tx, generation(), "s".into()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::ToolInputEnd { id, .. } if id == "c1")));
+        assert!(
+            matches!(events.last(), Some(Event::Finish { reason: FinishReason::ToolCalls, usage: Some(u) }) if u.total_tokens == 110)
+        );
+        let second = ModelRequest {
+            messages: vec![
+                user,
+                AgentMessage {
+                    role: "assistant".into(),
+                    content: vec![ContentBlock::tool_call(
+                        "c1",
+                        "read",
+                        json!({}),
+                        Default::default(),
+                    )],
+                    ..Default::default()
+                },
+                AgentMessage {
+                    role: "tool".into(),
+                    content: vec![ContentBlock::tool_result("c1", "ok", false)],
+                    ..Default::default()
+                },
+            ],
+            ..first.clone()
+        };
+        let (tx, mut rx) = mpsc::channel(64);
+        timeout(
+            Duration::from_secs(4),
+            super::super::run(&target, &second, &tx, generation(), "s".into()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::TextDelta { text, .. } if text == "done")));
+        assert!(
+            matches!(events.last(), Some(Event::Finish { reason: FinishReason::Stop, usage: Some(u) }) if u.total_tokens == 210 && u.cache_read_tokens == Some(100) && u.cache_write_tokens == Some(20))
+        );
+        let next = ModelRequest {
+            messages: vec![
+                second.messages[0].clone(),
+                second.messages[1].clone(),
+                second.messages[2].clone(),
+                AgentMessage {
+                    role: "assistant".into(),
+                    content: vec![ContentBlock::text("done")],
+                    ..Default::default()
+                },
+                AgentMessage {
+                    role: "user".into(),
+                    content: vec![ContentBlock::text("next")],
+                    ..Default::default()
+                },
+            ],
+            ..first.clone()
+        };
+        let (tx, mut rx) = mpsc::channel(64);
+        timeout(
+            Duration::from_secs(4),
+            super::super::run(&target, &next, &tx, generation(), "s".into()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::TextDelta { text, .. } if text == "again")));
+        assert!(
+            matches!(events.last(), Some(Event::Finish { reason: FinishReason::Stop, usage: Some(u) }) if u.total_tokens == 310)
+        );
+        let log = std::fs::read_to_string(binary.with_extension("log")).unwrap();
+        let injects: Vec<_> = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|frame| frame["method"] == "thread/inject_items")
+            .collect();
+        assert_eq!(injects.len(), 2);
+        assert_eq!(
+            injects[1]["params"]["items"],
+            json!([{"type":"message","role":"user","content":[{"type":"input_text","text":"next"}]}])
+        );
+        let methods: Vec<_> = log
+            .lines()
+            .filter_map(|line| {
+                let frame: Value = serde_json::from_str(line).unwrap();
+                frame["method"].as_str().map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "initialized",
+                "account/read",
+                "thread/start",
+                "thread/inject_items",
+                "turn/start",
+                "account/read",
+                "account/read",
+                "thread/inject_items",
+                "turn/start"
+            ]
+        );
+        drop(restore);
+        reset();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn early_calls_are_grouped_in_model_order_and_interrupted_not_answered() {
+        let _serial = TEST_POOL.lock().await;
         use crate::types::{FunctionDef, ToolDef};
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -378,6 +854,10 @@ read_msg
             generation: generation(),
             server,
             threads: vec!["t".into()],
+            resumed: false,
+            session: String::new(),
+            prefix: None,
+            continuation: None,
             stamp: Stamp::at(&binary, dir.path().to_owned()),
             account: json!({"account":{"type":"chatgpt"}, "userId":"fixture"}),
         };
@@ -397,17 +877,17 @@ read_msg
         let (tx, mut rx) = mpsc::channel(8);
         timeout(
             Duration::from_secs(4),
-            lease.infer("t", json!({}), &request, &tx),
+            lease.infer("t", Start::New(json!({})), &request, &tx),
         )
         .await
         .unwrap()
         .unwrap();
-        let mut reused = take_idle().await.unwrap();
+        let mut reused = take_idle("").await.unwrap();
         assert_eq!(reused.server._child.id(), Some(pid));
         assert!(reused.check_thread("t").is_err());
         reused.park();
         reset();
-        assert!(take_idle().await.is_none());
+        assert!(take_idle("").await.is_none());
         for (i, expected) in ["a", "b"].into_iter().enumerate() {
             assert!(matches!(rx.try_recv(), Ok(Event::ToolInputStart { index, .. }) if index == i));
             assert!(

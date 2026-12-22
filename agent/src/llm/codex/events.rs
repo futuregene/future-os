@@ -16,6 +16,14 @@ pub(super) fn usage(u: &Value) -> Option<Usage> {
     })
 }
 
+pub(super) fn reported_usage(p: &Value, resumed: bool) -> Option<Usage> {
+    if resumed {
+        return None;
+    }
+    let u = &p["tokenUsage"];
+    usage(&u["last"]).or_else(|| usage(&u["total"]))
+}
+
 #[derive(Default)]
 pub(super) struct Turn {
     streamed: HashMap<String, String>,
@@ -24,6 +32,8 @@ pub(super) struct Turn {
     expected: Vec<String>,
     calls: Vec<(String, String, Value)>,
     response_complete: bool,
+    raw_usage: bool,
+    pub(super) resumed: bool,
 }
 
 impl Turn {
@@ -32,6 +42,10 @@ impl Turn {
             id: Some(id),
             ..Self::default()
         }
+    }
+
+    pub(super) fn can_resume(&self) -> bool {
+        self.raw_usage && self.response_complete
     }
 
     pub(super) fn pending_calls(&self) -> usize {
@@ -151,6 +165,7 @@ impl Turn {
             "rawResponse/completed" => {
                 self.response_complete = true;
                 if let Some(usage) = usage(&p["usage"]) {
+                    self.raw_usage = true;
                     self.usage = Some(usage);
                 }
                 if !self.calls.is_empty() && self.expected.len() == self.calls.len() {
@@ -195,8 +210,13 @@ impl Turn {
                 }
             }
             "thread/tokenUsage/updated" => {
-                if let Some(usage) = usage(&p["tokenUsage"]["total"]) {
-                    self.usage = Some(usage);
+                // After answering a pending tool the previous inference's update
+                // can arrive on this very same turn. Only raw completions are
+                // unambiguous on reused threads. Legacy servers start fresh.
+                if !self.resumed && !self.raw_usage {
+                    if let Some(current) = reported_usage(p, false) {
+                        self.usage = Some(current);
+                    }
                 }
             }
             "error" if p["willRetry"] != true => bail!(
@@ -259,6 +279,36 @@ impl Turn {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_usage_prefers_last_and_resumed_threads_ignore_cumulative_totals() {
+        let update = json!({"tokenUsage":{
+            "last":{"inputTokens":200,"cachedInputTokens":100,"outputTokens":10,"totalTokens":210},
+            "total":{"inputTokens":300,"cachedInputTokens":150,"outputTokens":20,"totalTokens":630}
+        }});
+        assert_eq!(reported_usage(&update, false).unwrap().total_tokens, 210);
+        let legacy = json!({"tokenUsage":{"total":{"inputTokens":42,"cachedInputTokens":7}}});
+        assert_eq!(reported_usage(&legacy, false).unwrap().prompt_tokens, 42);
+        assert!(reported_usage(&update, true).is_none());
+        let request = ModelRequest {
+            model: "test".into(),
+            system_prompt: String::new(),
+            messages: vec![],
+            tools: vec![],
+        };
+        let mut turn = Turn::new("u".into());
+        turn.resumed = true;
+        let raw = json!({"method":"rawResponse/completed","params":{"threadId":"t","turnId":"u","usage":{"inputTokens":200,"cachedInputTokens":100,"outputTokens":10,"totalTokens":210}}});
+        assert!(turn.decode(&raw, "t", &request).unwrap().is_empty());
+        let update = json!({"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":"u",
+            "tokenUsage": update["tokenUsage"]}});
+        assert!(turn.decode(&update, "t", &request).unwrap().is_empty());
+        let done = json!({"method":"turn/completed","params":{"threadId":"t","turnId":"u","turn":{"id":"u","status":"completed"}}});
+        assert!(
+            matches!(turn.decode(&done, "t", &request).unwrap().as_slice(),
+            [Event::Finish { usage: Some(u), .. }] if u.total_tokens == 210)
+        );
+    }
 
     #[test]
     fn raw_calls_are_not_authority_to_run_tools_or_finish_a_partial_batch() {

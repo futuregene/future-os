@@ -945,6 +945,10 @@ impl Loop {
                     stream.await
                 }
             };
+            // Scope only the actual inference: summaries and standalone requests
+            // must never take over a conversation's pending Codex tool calls.
+            let stage_request =
+                crate::llm::codex::SESSION.scope(self.session_id.clone(), stage_request);
             let stream_result = match self
                 .await_or_interrupt(stage_request, interrupt_rx.as_mut())
                 .await

@@ -1,8 +1,7 @@
-//! Local Codex app-server transport. FutureOS owns the durable transcript and
-//! all tool execution. A fresh, isolated thread receives the same Responses
-//! items as an HTTP model on each inference, including prior tool results.
-//! This also makes retries, forks, compaction and model switches independent
-//! of any possibly stale Codex thread.
+//! Local Codex app-server transport. FutureOS owns the transcript and all tool
+//! execution. Only resume a live thread for an exact extension of that session.
+mod continuation;
+tokio::task_local! { pub(crate) static SESSION: String; }
 mod discovery;
 pub(crate) use discovery::{discover, Status};
 mod events;
@@ -267,12 +266,13 @@ pub(super) fn stream(
     let (tx, rx) = mpsc::channel(64);
     let work = crate::service::work::process_child_work();
     let generation = runtime::generation();
+    let session = SESSION.try_with(Clone::clone).unwrap_or_default();
     tokio::spawn(async move {
         let _work = work;
         tokio::select! {
             biased;
             _ = tx.closed() => {} // Cancellation drops the exclusively leased child.
-            result = run(&target, &request, &tx, generation) => if let Err(error) = result {
+            result = run(&target, &request, &tx, generation, session) => if let Err(error) = result {
                 let _ = timeout(Duration::from_secs(30), tx.send(ModelStreamEvent::Error { message: format!("Codex: {error:#}") })).await;
             }
         }
@@ -285,6 +285,7 @@ async fn run(
     request: &ModelRequest,
     tx: &mpsc::Sender<ModelStreamEvent>,
     generation: u64,
+    session: String,
 ) -> Result<()> {
     let mut history = Vec::new();
     for message in &request.messages {
@@ -294,7 +295,46 @@ async fn run(
     history.retain(|item| item["type"] != "reasoning");
     let params = thread_params(target, request)?;
     let binary = executable().context("install Codex CLI on the host and run codex login")?;
-    let mut lease = runtime::acquire(binary, generation).await?;
+    let effort = &target.generation.thinking_level;
+    let mut lease = runtime::acquire(binary.clone(), generation, session.clone()).await?;
+    if let Some(previous) = lease.continuation.take() {
+        if let Some((resume, prefix)) = previous.resume(&params, effort, &history, request) {
+            lease.prefix = Some(prefix);
+            lease.resumed = true;
+            return match resume {
+                continuation::Resume::Answer(answers) => {
+                    // The dynamic requests are still pending on this exact turn.
+                    for answer in answers {
+                        lease.server.send(answer).await?;
+                    }
+                    lease
+                        .infer(
+                            &previous.thread,
+                            runtime::Start::Continue(previous.turn),
+                            request,
+                            tx,
+                        )
+                        .await
+                }
+                continuation::Resume::Inject(skip) => {
+                    lease
+                        .inject(
+                            &previous.thread,
+                            history.split_off(skip),
+                            effort,
+                            request,
+                            tx,
+                        )
+                        .await
+                }
+            };
+        }
+        drop(lease);
+        lease = runtime::fresh(binary, generation, session).await?;
+    }
+    if !lease.session.is_empty() {
+        lease.prefix = Some(continuation::Prefix::new(&params, effort, &history));
+    }
     let started = lease.server.call("thread/start", params).await?;
     ensure!(
         started["isolatedDynamicTools"] == true,
@@ -314,15 +354,7 @@ async fn run(
         .filter(|id| !id.is_empty())
         .context("missing Codex thread ID")?;
     lease.check_thread(thread)?;
-    lease
-        .server
-        .call(
-            "thread/inject_items",
-            json!({"threadId":thread,"items":Value::Array(history)}),
-        )
-        .await?;
-    let params = turn_params(thread, &target.generation.thinking_level);
-    lease.infer(thread, params, request, tx).await
+    lease.inject(thread, history, effort, request, tx).await
 }
 
 fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result<Value> {
