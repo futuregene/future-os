@@ -112,7 +112,7 @@ pub struct IncomingCmd {
     pub content_request: Option<serde_json::Value>,
     /// Host-owned Fusion settings patch with expected_revision.
     pub fusion_settings: serde_json::Value,
-    /// Persistent Mode control payload (`get_persistent` / `persistent_control`).
+    /// Persistent Mode control payload. On a new-session `prompt`, `{ action: "start" }` arms the first turn (persistent_prompt_v1).
     pub persistent: serde_json::Value,
     /// Embedded terminal: the session's id on the host that owns it (`terminal_list` / `terminal_read` / `terminal_write` / `terminal_update` / `terminal_delete`).
     pub terminal_id: String,

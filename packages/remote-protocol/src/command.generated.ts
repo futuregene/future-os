@@ -110,7 +110,7 @@ export interface RemoteCommand {
   contentRequest?: { databaseId: string; restoreGeneration: string; epoch: number; cursor: number; field: string; offset?: number; maxBytes?: number };
   /** Host-owned Fusion settings patch with expected_revision. */
   fusionSettings?: Record<string, unknown>;
-  /** Persistent Mode control payload (`get_persistent` / `persistent_control`). */
+  /** Persistent Mode control payload. On a new-session `prompt`, `{ action: "start" }` arms the first turn (persistent_prompt_v1). */
   persistent?: Record<string, unknown>;
   /** Embedded terminal: the session's id on the host that owns it (`terminal_list` / `terminal_read` / `terminal_write` / `terminal_update` / `terminal_delete`). */
   terminalId?: string;

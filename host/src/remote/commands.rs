@@ -677,6 +677,7 @@ mod bridge_tests {
                 "fusion_v1",
                 "fusion_settings_v1",
                 "persistent_v1",
+                "persistent_prompt_v1",
                 "computer_use_v1",
                 "computer_use_settings_v1",
                 "provider_management_v1",
@@ -2354,6 +2355,66 @@ mod bridge_tests {
             .starts_with(crate::remote_host::business::SESSION_BUSY_CODE));
         assert!(reply["error"].as_str().unwrap().contains("still running"));
 
+        bridge.stop().await;
+    }
+
+    #[tokio::test]
+    async fn persistent_draft_arms_the_new_session_before_the_first_prompt() {
+        let _lock = mock_agent_lock();
+        let (_home, bridge) = active_bridge("cmd-persistent-draft").await;
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+        agent.clear_requests();
+        let draft = json!({"id": unique("cmd"), "type": "prompt", "message": "ship it",
+                           "persistent": {"action": "start"}});
+        agent.complete_next_run_stream();
+        let reply = bridge.call(draft.clone()).await;
+        assert_eq!(reply["success"], true, "{reply}");
+        let session = reply["data"]["sessionId"].as_str().unwrap();
+        wait_until("first prompt", Duration::from_secs(5), || {
+            agent.served("prompt", session)
+        })
+        .await;
+        let replay = bridge.call(draft).await;
+        assert_eq!(reply["data"]["runId"], replay["data"]["runId"]);
+        let actions: Vec<_> = agent
+            .requests()
+            .into_iter()
+            .filter(|(kind, sid)| {
+                sid == session && matches!(kind.as_str(), "persistent_control" | "prompt")
+            })
+            .map(|(kind, _)| kind)
+            .collect();
+        assert_eq!(actions, ["persistent_control", "prompt"]);
+        let control = agent.last_full_request("persistent_control").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&control.message).unwrap(),
+            json!({"action":"start", "rootUserEntryId":"composer"})
+        );
+
+        // A rejected start must not silently run a normal prompt or leave a receipt.
+        let before = crate::store::list_threads().unwrap().len();
+        let refused = unique("refused");
+        agent.script("new_session", true, json!({"sessionId": refused}), "");
+        agent.script_for(
+            "persistent_control",
+            &refused,
+            false,
+            Value::Null,
+            "start refused",
+        );
+        let id = unique("cmd");
+        let reply = bridge
+            .call(json!({"id": id, "type":"prompt", "message":"try again",
+            "persistent":{"action":"start"}}))
+            .await;
+        assert_eq!(reply["success"], false, "{reply}");
+        assert!(reply["error"].as_str().unwrap().contains("start refused"));
+        assert_eq!(crate::store::list_threads().unwrap().len(), before);
+        let receipt = bridge
+            .call(json!({"id": unique("cmd"), "type":"get_prompt_receipt", "promptId":id}))
+            .await;
+        assert_eq!(receipt["data"], Value::Null);
         bridge.stop().await;
     }
 
