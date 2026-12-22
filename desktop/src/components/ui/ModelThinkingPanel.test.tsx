@@ -127,3 +127,18 @@ it("leaves a short catalogue without a search box", async () => {
   expect(container.querySelector("input")).toBeNull();
   expect(modelRows()).toHaveLength(6);
 });
+
+it("keeps an explicit done action outside both scrolling lists", async () => {
+  const onDone = vi.fn();
+  await mount({ doneLabel: "Done", onDone, footer: <span>Settings</span> });
+  const done = container.querySelector<HTMLButtonElement>("[data-thinking-done]")!;
+  expect(done.textContent).toBe("Done");
+  expect(container.querySelector("[data-model-options]")?.contains(done)).toBe(false);
+  expect(container.querySelector("[data-model-thinking-actions]")?.textContent).toContain("Settings");
+
+  await act(async () => thinkingTrigger().click());
+  const thinkingDone = container.querySelector<HTMLButtonElement>("[data-thinking-done]")!;
+  expect(thinkingDone).not.toBeNull();
+  await act(async () => thinkingDone.click());
+  expect(onDone).toHaveBeenCalledTimes(1);
+});

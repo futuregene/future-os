@@ -36,6 +36,9 @@ interface ModelThinkingPanelProps {
   /** The model list gets a search box once it carries more rows than this. */
   searchThreshold?: number;
   footer?: ReactNode;
+  /** Explicit way to close the menu; the strip stays pinned under the list. */
+  doneLabel?: string;
+  onDone?: () => void;
 }
 
 /**
@@ -64,6 +67,8 @@ export function ModelThinkingPanel({
   noMatchesLabel,
   searchThreshold = 6,
   footer,
+  doneLabel,
+  onDone,
 }: ModelThinkingPanelProps) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -106,7 +111,7 @@ export function ModelThinkingPanel({
       </div>
       {thinkingOpen
         ? (
-            <div className="max-h-[calc(60vh-7rem)] overflow-y-auto py-1" data-thinking-options>
+            <div className="min-h-0 flex-1 overflow-y-auto py-1" data-thinking-options>
               {thinkingLevels.map(level => (
                 <SelectMenuItem
                   disabled={!thinkingChoice || thinkingDisabled}
@@ -140,7 +145,7 @@ export function ModelThinkingPanel({
                     </div>
                   )
                 : null}
-              <div className="max-h-[calc(60vh-11rem)] overflow-y-auto py-1" data-model-options>
+              <div className="min-h-0 flex-1 overflow-y-auto py-1" data-model-options>
                 {models.length === 0
                   ? modelsEmptyState
                   : filtered.length === 0
@@ -181,9 +186,27 @@ export function ModelThinkingPanel({
                         );
                       })}
               </div>
-              {footer ? <div className="shrink-0 py-1">{footer}</div> : null}
             </>
           )}
+      {footer || onDone
+        ? (
+            <div className="flex shrink-0 items-center gap-1 px-2 py-1.5" data-model-thinking-actions>
+              {footer ? <div className="min-w-0 flex-1">{footer}</div> : null}
+              {onDone
+                ? (
+                    <button
+                      className="ml-auto inline-flex h-7 shrink-0 items-center rounded-md bg-ink px-3 text-xs font-medium text-surface transition-colors hover:bg-ink-soft disabled:cursor-not-allowed disabled:opacity-50"
+                      data-thinking-done
+                      onClick={onDone}
+                      type="button"
+                    >
+                      {doneLabel}
+                    </button>
+                  )
+                : null}
+            </div>
+          )
+        : null}
     </>
   );
 }
