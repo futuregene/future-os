@@ -334,6 +334,12 @@ pub(super) fn validate_custom_provider(
         if model.supports_images {
             modalities.push("image".to_string());
         }
+        if model.supports_audio {
+            modalities.push("audio".to_string());
+        }
+        if model.supports_video {
+            modalities.push("video".to_string());
+        }
         // Prices are optional; when given they must be finite and non-negative
         // (a negative or NaN rate would corrupt the running total the GUI
         // displays).

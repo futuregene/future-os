@@ -396,7 +396,9 @@ pub(super) fn projected_message_token_costs(message: &AgentMessage) -> (u64, u64
     for block in &message.content {
         match block {
             ContentBlock::Text { text } => body = body.saturating_add(estimate_text_tokens(text)),
-            ContentBlock::Image { .. } => images += 1,
+            ContentBlock::Image { .. }
+            | ContentBlock::Audio { .. }
+            | ContentBlock::Video { .. } => images += 1,
             ContentBlock::ToolResult { content, .. } => {
                 body = body.saturating_add(estimate_text_tokens(content))
             }
@@ -423,7 +425,20 @@ pub(super) fn projected_message_token_costs(message: &AgentMessage) -> (u64, u64
             .map(|items| {
                 items
                     .iter()
-                    .filter(|a| a.get("kind").and_then(serde_json::Value::as_str) == Some("image"))
+                    .filter(|a| {
+                        let kind = a
+                            .get("kind")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("file");
+                        let path = a
+                            .get("path")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        matches!(
+                            crate::utils::attachment_media_kind(kind, path),
+                            "image" | "audio" | "video"
+                        )
+                    })
                     .count() as u64
             })
             .unwrap_or(0)

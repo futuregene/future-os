@@ -170,6 +170,108 @@ pub fn image_data_url_for_model_sized(path: &str) -> Option<ModelImage> {
     model_image_data_url(&std::fs::read(path).ok()?)
 }
 
+// ── Audio / video attachments ────────────────────────────────────────────
+
+/// Raw audio bytes are base64-inlined into the request; keep the encoded URL
+/// under the providers' 50 MiB inline media ceiling.
+const MAX_AUDIO_SOURCE_BYTES: usize = 30 * 1024 * 1024;
+/// Same idea for video. Inline video is a stopgap until the provider accepts a
+/// Files API reference, so cap it tightly and let larger files fall back to the
+/// path manifest.
+const MAX_VIDEO_SOURCE_BYTES: usize = 32 * 1024 * 1024;
+
+pub fn detect_audio_mime_type_from_extension(path: &Path) -> Option<String> {
+    let mime = match path.extension()?.to_str()?.to_lowercase().as_str() {
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" | "aac" => "audio/mp4",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "webm" => "audio/webm",
+        "flac" => "audio/flac",
+        "pcm" => "audio/pcm",
+        _ => return None,
+    };
+    Some(mime.to_string())
+}
+
+pub fn detect_video_mime_type_from_extension(path: &Path) -> Option<String> {
+    let mime = match path.extension()?.to_str()?.to_lowercase().as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "mpg" | "mpeg" => "video/mpeg",
+        "3gp" => "video/3gpp",
+        _ => return None,
+    };
+    Some(mime.to_string())
+}
+
+/// Classify an attachment path by extension when its declared kind is a
+/// generic `"file"`. Explicit `image`/`audio`/`video` kinds always win.
+pub fn attachment_media_kind<'a>(kind: &'a str, path: &str) -> &'a str {
+    if matches!(kind, "image" | "audio" | "video") {
+        return kind;
+    }
+    let path = Path::new(path);
+    if detect_audio_mime_type_from_extension(path).is_some() {
+        "audio"
+    } else if detect_video_mime_type_from_extension(path).is_some() {
+        "video"
+    } else {
+        kind
+    }
+}
+
+fn media_data_url_for_model(
+    path: &str,
+    max_bytes: usize,
+    mime_for: fn(&Path) -> Option<String>,
+) -> Option<String> {
+    use base64::Engine as _;
+    let path_ref = Path::new(path);
+    let mime = mime_for(path_ref)?;
+    if std::fs::metadata(path_ref).ok()?.len() > max_bytes as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(path_ref).ok()?;
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+/// Read a user-attached audio file and return a `data:audio/...;base64,...`
+/// URL for an audio_url content block. Returns `None` when the extension is
+/// not a known audio format, the file cannot be read, or it is too large.
+pub fn audio_data_url_for_model(path: &str) -> Option<String> {
+    media_data_url_for_model(
+        path,
+        MAX_AUDIO_SOURCE_BYTES,
+        detect_audio_mime_type_from_extension,
+    )
+}
+
+/// Read a user-attached video file and return a `data:video/...;base64,...`
+/// URL for a video_url content block.
+pub fn video_data_url_for_model(path: &str) -> Option<String> {
+    media_data_url_for_model(
+        path,
+        MAX_VIDEO_SOURCE_BYTES,
+        detect_video_mime_type_from_extension,
+    )
+}
+
+/// Split a `data:<mime>;base64,<payload>` URL into `(mime, payload)`. Returns
+/// `None` for remote URLs or non-base64 data URLs.
+pub fn split_base64_data_url(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("data:")?;
+    let (header, data) = rest.split_once(',')?;
+    let mime = header.strip_suffix(";base64")?;
+    Some((mime.to_string(), data.to_string()))
+}
+
 /// Like [`image_data_url_for_model`], but first crops the image to the given
 /// pixel rectangle so a model can inspect small details at full resolution.
 /// The region is clamped to the image bounds; an empty or fully out-of-bounds
@@ -1283,6 +1385,41 @@ mod util_tests {
         // test runs) must not change the answer, so this cannot be replaced by
         // `stdout().is_terminal()`. A discriminating test needs a pty.
         assert_eq!(is_tty(), std::io::stdin().is_terminal());
+    }
+
+    #[test]
+    fn audio_and_video_data_urls_use_extension_mime_and_classify_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("clip.mp3");
+        std::fs::write(&audio, b"ID3data").unwrap();
+        let audio_url = super::audio_data_url_for_model(audio.to_str().unwrap()).unwrap();
+        assert!(audio_url.starts_with("data:audio/mpeg;base64,"));
+        assert_eq!(
+            super::split_base64_data_url(&audio_url).unwrap().0,
+            "audio/mpeg"
+        );
+
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&video, b"mp4data").unwrap();
+        let video_url = super::video_data_url_for_model(video.to_str().unwrap()).unwrap();
+        assert!(video_url.starts_with("data:video/mp4;base64,"));
+
+        let unknown = dir.path().join("notes.txt");
+        std::fs::write(&unknown, b"text").unwrap();
+        assert!(super::audio_data_url_for_model(unknown.to_str().unwrap()).is_none());
+        assert!(super::video_data_url_for_model(unknown.to_str().unwrap()).is_none());
+        assert_eq!(
+            super::attachment_media_kind("file", audio.to_str().unwrap()),
+            "audio"
+        );
+        assert_eq!(
+            super::attachment_media_kind("file", video.to_str().unwrap()),
+            "video"
+        );
+        assert_eq!(
+            super::attachment_media_kind("image", "whatever.mp4"),
+            "image"
+        );
     }
 
     #[test]

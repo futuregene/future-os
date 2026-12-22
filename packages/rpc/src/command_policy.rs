@@ -89,6 +89,7 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "get_agent_readiness",
     "get_commands",
     "get_computer_use_status",
+    "get_session_computer_use",
     "get_events_since",
     "get_event_content_range",
     "get_run_snapshot",
@@ -149,6 +150,7 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "set_auto_retry",
     "set_choice_cards",
     "set_computer_use_enabled",
+    "set_session_computer_use",
     "set_context_files",
     "set_cwd",
     "set_default_model",
@@ -189,6 +191,7 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
             ExecutionKind::AsyncAck,
         ),
         "persistent_get"
+        | "get_session_computer_use"
         | "get_fusion_settings"
         | "get_fusion_status"
         | "get_agent_info"
@@ -340,6 +343,7 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
         | "set_auth"
         | "set_auto_compaction"
         | "set_auto_retry"
+        | "set_session_computer_use"
         | "set_choice_cards"
         | "set_computer_use_enabled"
         | "set_context_files"

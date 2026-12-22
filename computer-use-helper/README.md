@@ -2,9 +2,15 @@
 
 Computer Use is enabled in FutureOS. Its settings page, CLI command, RPC/Tauri
 commands, `computer` and `computer_run_code` tools, and prompt section are
-available, although the feature stays off until `computerUse.enabled` is turned
-on. When disabled, no helper is launched, no OS permission is queried, and the
-tool list and system prompt are unchanged.
+available. There are two independent gates: the global `computerUse.enabled`
+master switch, and a per-conversation switch (off by default, exposed beside
+Persistent Mode in the desktop composer through `get_session_computer_use` /
+`set_session_computer_use` and persisted as `computer_use_enabled` in
+`session_info`). Both must be on for a vision-capable session to receive the
+Computer Use tool schemas and prompt. Turning on the global switch alone never
+injects them into unrelated conversations. When either switch is off for a
+session, its prompt and tool list stay unchanged; while globally off, no helper
+is launched and no OS permission is queried.
 
 The helper is a **separate process with its own OS identity** on macOS, and a
 separate native binary on Windows, Linux and Android. It is never compiled into

@@ -296,6 +296,23 @@ do {
     let batchTreeWait = handleRequest(["command": "batch", "actions": [["command": "wait", "ms": 1, "app": "Demo"]], "expectedTreeRevision": 777])
     cuaAssert(batchTreeWait["ok"] as? Bool == true, "batch guard resolves a shared explicit item target: \(batchTreeWait)")
 
+    // Screenshot edge contract matches the Agent schema and native helper.
+    cuaAssert(screenshotMaxEdge([:]) == 2048, "default screenshot edge must be 2048")
+    cuaAssert(screenshotMaxEdge(["maxWidth": 1600]) == 1600, "explicit maxWidth respected")
+    cuaAssert(screenshotMaxEdge(["maxWidth": 5000]) == 3840, "maxWidth capped at 3840")
+    cuaAssert(screenshotMaxEdge(["maxWidth": 100]) == 320, "maxWidth floored at 320")
+    cuaAssert(screenshotMaxEdge(["maxWidth": "1200"]) == 1200, "numeric string maxWidth accepted")
+
+    // A tree observed on an explicit window keeps post-action refreshes on
+    // that window; explicit app/default actions do not inherit the pin.
+    axTargetWindowId = 123; axTargetWindowExplicit = true
+    cuaAssert(axRefreshWindowID(for: [:]) == 123 && axRefreshTargetKey(for: [:]) == "w:123", "pinned window refresh")
+    cuaAssert(axRefreshWindowID(for: ["windowId": "456", "app": "Other"]) == 456, "explicit window request wins")
+    cuaAssert(axRefreshWindowID(for: ["app": "Other"]) == nil && axRefreshTargetKey(for: ["app": "Other"]) == "a:Other", "explicit app does not inherit window pin")
+    axTargetWindowExplicit = false
+    cuaAssert(axRefreshWindowID(for: [:]) == nil, "focused-window observation does not pin")
+    axTargetWindowId = nil
+
     let firstReceipt = handleRequest(["command": "wait", "ms": 25, "requestId": "req-swift-1"])
     cuaAssert(firstReceipt["ok"] as? Bool == true && firstReceipt["requestId"] as? String == "req-swift-1", "requestId echoed: \(firstReceipt)")
     let replayReceipt = handleRequest(["command": "wait", "ms": 500, "requestId": "req-swift-1"])
@@ -511,7 +528,7 @@ do {
     func makeAXObservation(pid: pid_t, requestKey: String, generation: UInt64, createdAt: TimeInterval, truncated: Bool = false) -> AXTreeObservation {
         AXTreeObservation(
             pid: pid, requestKey: requestKey, diffKey: "diff", header: "Accessibility tree:", fullText: "button", lines: ["button"],
-            windowTitle: "", elementCount: 1, actionableCount: 0, truncated: truncated, elements: [:], appInfo: [:],
+            windowTitle: "", windowId: nil, elementCount: 1, actionableCount: 0, truncated: truncated, elements: [:], appInfo: [:],
             revision: 1, observerGeneration: generation, createdAt: createdAt
         )
     }

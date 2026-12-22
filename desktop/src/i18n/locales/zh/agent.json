@@ -218,6 +218,7 @@
     "attachCopiedCountLimit": "每次最多粘贴 {{count}} 个需复制的文件",
     "attachCopiedFileLimit": "需复制的文件超过 {{max}}",
     "attachCopiedTotalLimit": "需复制的文件合计超过 {{max}}",
+    "modelAndThinking": "模型与思考强度",
     "model": "模型",
     "subscriptionRequired": "需订阅套餐后才能使用",
     "startAgentForModels": "请重新打开 FutureOS 以加载模型。",
@@ -317,6 +318,8 @@
       "autoChecking": "正在检查登录状态…"
     },
     "attachImageUnsupportedHint": "当前模型不支持图片，可能无法正确理解图片内容",
+    "attachAudioUnsupportedHint": "当前模型不支持音频输入，可能无法正确理解声音内容",
+    "attachVideoUnsupportedHint": "当前模型不支持视频输入，可能无法正确理解视频内容",
     "attachDialogFilterNoImage": "支持的文件（PDF、文本）",
     "dropReject": "不支持此文件类型"
   },

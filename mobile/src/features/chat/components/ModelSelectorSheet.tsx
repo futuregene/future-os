@@ -5,11 +5,14 @@ import type { useRemote } from "../../../remote/RemoteContext";
 import { localizedModelDescription, modelReference, modelThinkingLevels, resolveModelReference, resolveModelThinkingLevel } from "../../../remote/types";
 
 type Remote = ReturnType<typeof useRemote>;
+const MODEL_PREFIX = "model:";
+const THINKING_PREFIX = "thinking:";
+const NO_MODELS = "model:__none__";
 
-/** Chat adapter for the same sheet used by Fusion's independent role settings. */
-export function ModelSelectorSheet({ selector, setSelector, remote, t, language }: {
-  selector: "model" | "thinking" | null;
-  setSelector: (value: "model" | "thinking" | null) => void;
+/** One sheet for how a turn runs: which model, and how hard that model thinks. */
+export function ModelSelectorSheet({ open, onOpenChange, remote, t, language }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   remote: Remote;
   t: TFunction;
   /** UI language, so a catalogue blurb is read in the reader's own language. */
@@ -19,38 +22,58 @@ export function ModelSelectorSheet({ selector, setSelector, remote, t, language 
   const thinkingLevels = modelThinkingLevels(selectedModel);
   const thinkingLevel = resolveModelThinkingLevel(remote.thinkingLevel, selectedModel);
   // Two runs, the way the desktop's picker reads: the platform's models first,
-  // the reader's own after them. Headings appear only when both exist, so a
-  // reader who has configured nothing still sees the short list it always was.
-  // The order inside each run is the host's — it ranks the tiers (default,
-  // recommended, plan, turned on) where the visibility lists actually live.
+  // the reader's own after them. The model section always has a heading so the
+  // thinking section below it has a clear boundary, while the two runs inside
+  // the model section are titled only when both exist.
   const platformModels = remote.models.filter(model => model.provider === "future");
   const customModels = remote.models.filter(model => model.provider !== "future");
   const showGroups = platformModels.length > 0 && customModels.length > 0;
   const platformGroup = t("chat.platformModels");
   const myModelsGroup = t("chat.myModels");
+  const modelGroup = (model: typeof remote.models[number]) => showGroups
+    ? (model.provider === "future" ? `${t("chat.model")} · ${platformGroup}` : `${t("chat.model")} · ${myModelsGroup}`)
+    : t("chat.model");
+  const modelOptions = [...platformModels, ...customModels].map(model => ({
+    value: `${MODEL_PREFIX}${modelReference(model)}`,
+    label: model.label || model.id,
+    description: localizedModelDescription(model, language) ?? model.provider,
+    group: modelGroup(model),
+  }));
+  const thinkingChoice = thinkingLevels.length > 1;
+  const options = [
+    ...(modelOptions.length > 0
+      ? modelOptions
+      : [{
+        value: NO_MODELS,
+        label: t("connection.noModels"),
+        group: t("chat.model"),
+        disabled: true,
+      }]),
+    ...thinkingLevels.map(level => ({
+      value: `${THINKING_PREFIX}${level}`,
+      label: thinkingLevelLabel(t, level),
+      group: t("chat.thinkingLevel"),
+      disabled: !thinkingChoice,
+    })),
+  ];
+  const selectedValues = [
+    `${MODEL_PREFIX}${selectedModel ? modelReference(selectedModel) : remote.modelId ?? ""}`,
+    ...(thinkingLevel != null ? [`${THINKING_PREFIX}${thinkingLevel}`] : []),
+  ];
   return <SelectionSheet
-    visible={selector !== null}
-    title={t(selector === "model" ? "chat.model" : "chat.thinkingLevel")}
+    visible={open}
+    title={`${t("chat.model")} · ${t("chat.thinkingLevel")}`}
     closeLabel={t("common.close")}
     emptyLabel={t("connection.noModels")}
-    // The platform's own one-line reason for the model, which is what tells a
-    // reader which of two similar names to pick. The provider stays as the
-    // fallback for a model no catalogue describes (a user-configured endpoint).
-    options={selector === "model"
-      ? [...platformModels, ...customModels].map(model => ({
-        value: modelReference(model),
-        label: model.label || model.id,
-        description: localizedModelDescription(model, language) ?? model.provider,
-        group: showGroups
-          ? (model.provider === "future" ? platformGroup : myModelsGroup)
-          : undefined,
-      }))
-      : thinkingLevels.map(level => ({ value: level, label: thinkingLevelLabel(t, level) }))}
-    selectedValue={selector === "model" ? (selectedModel ? modelReference(selectedModel) : remote.modelId) : thinkingLevel ?? null}
-    onClose={() => setSelector(null)}
+    options={options}
+    selectedValue={null}
+    selectedValues={selectedValues}
+    onClose={() => onOpenChange(false)}
     onSelect={value => {
-      if (selector === "model") void remote.setModel(value);
-      else if (selector === "thinking") void remote.setThinkingLevel(value);
+      if (value.startsWith(MODEL_PREFIX))
+        void remote.setModel(value.slice(MODEL_PREFIX.length));
+      else if (value.startsWith(THINKING_PREFIX))
+        void remote.setThinkingLevel(value.slice(THINKING_PREFIX.length));
     }}
   />;
 }

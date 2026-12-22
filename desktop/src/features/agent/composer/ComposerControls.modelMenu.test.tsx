@@ -46,11 +46,11 @@ const models = [
   { id: "two", provider: "custom", label: "Two" },
 ];
 
-/** The model trigger, found the way a reader finds it: its title. */
+/** The combined model-and-thinking trigger, found by its title. */
 function modelTrigger(): HTMLElement {
   const button = [...container.querySelectorAll<HTMLElement>("button")]
-    .find(candidate => candidate.getAttribute("title") === "Model");
-  expect(button, "the model trigger").not.toBeNull();
+    .find(candidate => candidate.getAttribute("title") === "Model and thinking level");
+  expect(button, "the model-and-thinking trigger").not.toBeNull();
   return button!;
 }
 

@@ -62,6 +62,7 @@ mod menu;
 mod native_dialog;
 mod remote;
 mod remote_peer;
+mod renderer_recycle;
 mod runtime;
 mod scheduler;
 #[cfg_attr(not(feature = "gui"), allow(unused_imports))]
@@ -86,6 +87,8 @@ pub use commands::dispatch_update_helper;
 #[cfg(feature = "gui")]
 use commands::*;
 use error::AppError;
+#[cfg(feature = "gui")]
+use renderer_recycle::recycle_renderer;
 #[cfg(all(test, feature = "gui"))]
 fn install_rustls_provider() {
     future_host::install_rustls_provider();
@@ -1265,6 +1268,8 @@ mod gui {
                 update_fusion_settings,
                 persistent_get,
                 persistent_control,
+                get_session_computer_use,
+                set_session_computer_use,
                 check_app_update,
                 app_maintenance_status,
                 acknowledge_update_repair,
@@ -1295,6 +1300,7 @@ mod gui {
                 telemetry_upgrade_prompt_clicked,
                 telemetry_upgrade_target,
                 telemetry_webview_error,
+                recycle_renderer,
                 generate_thread_title,
                 clear_app_data,
                 organize_agent_database,

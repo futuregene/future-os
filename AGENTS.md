@@ -1,134 +1,121 @@
 # AGENTS.md
 
-This file provides guidance to coding agents working with code in this repository.
+Guidance for coding agents in this repository.
 
-FutureOS: one AI agent everywhere — terminal (TUI), desktop (GUI), mobile (Android/iOS), CLI, and IM bots. The core is Rust: a gRPC agent backend plus a channel bridge, goal control plane, CLI, and TUI that all connect to it. The desktop app is Tauri + React (TypeScript) and mobile is React Native (Expo). For architecture and module breakdown read `docs/README.md` (the docs index), `docs/guide/directory-layout.md` (what lives under `~/.future/`), and the code directly.
+FutureOS: one AI agent everywhere — TUI, desktop (Tauri + React), mobile (React Native / Expo), CLI, and IM bots. Core is Rust: gRPC agent backend, channel bridge, goal control plane, CLI, TUI. Architecture: `docs/README.md`, `docs/guide/directory-layout.md`, and the code.
 
 ## Workspace layout
 
-The Rust workspace (`Cargo.toml`) members and their slice of `~/.future/` (see `docs/guide/directory-layout.md`):
+Rust workspace (`Cargo.toml`) members and their `~/.future/` slice:
 
-- `host/` — `future-host`, the GUI-free shared application backend under extraction (final acceptance in progress): the non-GUI half of the desktop app — store/migrations, credentials and OAuth/account, identity/lock, files/review, agent client/hosting, application bridge, task execution and conversation lifetime, maintenance, request ownership, remote host/Peer services. Entry points install runtimes and adapt GUI resources; CLI owns the unified `future host` entry. See `docs/architecture/headless-package-development.zh-CN.md`.
-- `agent/` — `future-agent`, the gRPC backend. Owns `~/.future/agent/` (settings, models, auth, JSONL sessions, skills).
-- `channels/` — `future-channel`, the Feishu / DingTalk IM bridge. Owns `~/.future/channels/config.json`.
-- `orchestration/goal/` — `future-goal`, the goal control plane (durable goals/todos/gates, deterministic should-run kernel, event-sourced state). Owns project-local `<cwd>/.future/goal/` by default (`FUTURE_GOAL_ROOT` overrides it); see `docs/architecture/goal-control-plane.md`.
-- `orchestration/tasks/` — `future-tasks`, the scheduled-task control plane (reusable prompt + trigger + run ledger; pure `next_due` kernel, host-agnostic executor driven by desktop, host mode and TUI). Owns `<home>/.future/tasks/tasks.db`; see `docs/architecture/tasks.md`.
-- `tui/` — `future-tui`, the terminal UI (`future tui`): a full-screen workbench that is a gRPC client of the agent. Owns `~/.future/tui/`. See `docs/guide/tui.md`.
-- `cli/` — `future-cli`, builds the unified `future` binary that embeds host/agent/tui/channel/goal.
-- `packages/rpc/` — `future-rpc`, the protobuf wire-contract crate (single source of truth; see proto notes below).
+- `host/` — `future-host`, GUI-free shared application backend under extraction: store/migrations, credentials/OAuth/account, identity/lock, files/review, agent client/hosting, application bridge, task execution/conversation lifetime, maintenance, request ownership, remote host/Peer services. CLI owns `future host`. See `docs/architecture/headless-package-development.zh-CN.md`.
+- `agent/` — `future-agent`, gRPC backend; owns `~/.future/agent/` (settings, models, auth, JSONL sessions, skills).
+- `channels/` — `future-channel`, Feishu/DingTalk bridge; owns `~/.future/channels/config.json`.
+- `orchestration/goal/` — `future-goal` goal control plane (durable goals/todos/gates, deterministic should-run kernel, event-sourced state). Owns `<cwd>/.future/goal/` (`FUTURE_GOAL_ROOT` overrides); see `docs/architecture/goal-control-plane.md`.
+- `orchestration/tasks/` — `future-tasks` scheduled tasks (prompt + trigger + run ledger; pure `next_due` kernel, executor driven by desktop/host/TUI). Owns `<home>/.future/tasks/tasks.db`; see `docs/architecture/tasks.md`.
+- `tui/` — `future-tui` terminal UI (`future tui`), gRPC client; owns `~/.future/tui/`. See `docs/guide/tui.md`.
+- `cli/` — `future-cli`, unified `future` binary embedding host/agent/tui/channel/goal.
+- `packages/rpc/` — `future-rpc`, protobuf wire-contract crate (single source of truth).
 
-`desktop/src-tauri` (`futureos`) is a workspace member: every Rust entry point shares the root `Cargo.lock`, `target/` and release profile (Thin LTO). `default-members` keeps GUI dependencies out of ordinary root builds; select `-p futureos` explicitly for Desktop, or `--workspace --exclude futureos` for all CLI/server crates. `packages/` also holds the remote-stack crates (`remote-crypto`, `remote-protocol`, `remote-client`, `remote-server`) and shared npm packages (`markdown`, `thread-projection`, `json-preview`) consumed by desktop/mobile; the repo-root `package.json` declares npm workspaces `["packages/*", "desktop", "mobile", "tests/remote-interop"]`, so one `npm install` at the root hoists all deps.
-
-## Project memory
-
-`FUTURE.md` is the workspace memory index → `.future/memory/*.md` (institutional gotchas: testing on Linux CI vs macOS, Rust toolchain quirks, GitHub CI/PR flow, `future goal` CLI operation, llvm-cov coverage). Read the relevant entries before working in those areas — they encode hard-won constraints not visible in the code.
+`desktop/src-tauri` (`futureos`) shares root `Cargo.lock`, `target/`, Thin-LTO release profile. `default-members` excludes GUI deps: use `-p futureos` for Desktop, or `--workspace --exclude futureos` for CLI/server crates. `packages/` holds remote crates (`remote-crypto`, `remote-protocol`, `remote-client`, `remote-server`) and shared npm packages (`markdown`, `thread-projection`, `json-preview`). Root `package.json` workspaces: `["packages/*", "desktop", "mobile", "tests/remote-interop"]`; one root `npm install` hoists all deps.
 
 ## Development workflow
 
-Work happens in an isolated git worktree at `.worktrees/<name>` on its **own task branch** `<type>/<name>`, cut from the per-developer integration branch `dev-<github username>`. `<name>` is the short slug of the worktree directory; `<type>` is the Conventional Commit type the work will carry (`fix/`, `feat/`, `docs/`, `refactor/`, …). Derive the username at runtime — `GH_USER=$(gh api user --jq .login)` — the value is never written into this file. `dev-<username>` is checked out in the **main worktree only**; a task worktree never checks it out. A task's branch is merged into `dev-<username>` as soon as the task is done (*Finishing a task* below) — finished work must never sit on an unmerged task branch. Never work in the local `main` branch: it is the user's checkout for local integration testing and may hold unrelated changes.
+Work in `.worktrees/<name>` on task branch `<type>/<name>`, cut from `dev-<github username>` (`<type>` = Conventional Commit type). Derive `GH_USER=$(gh api user --jq .login)` at runtime — never write the value here. `dev-<username>` is checked out in the **main worktree only**; a task worktree never checks it out. Merge the task branch into `dev-<username>` as soon as done; never work in local `main` (user's checkout; may hold unrelated changes).
 
-- **One branch per developer, many tasks.** Each task works on its own `<type>/<name>` branch and merges it into `dev-<username>`, which outlives every task and its worktree: never delete the remote branch after a merge, and never drop it as "cleanup".
-- **`dev-<username>` carries its owner's work and nothing else.** Never merge another author's branch, PR or commits into it — not to "help it land", not because it touches the same files, not even when the merge is clean: their review, PR timeline and authorship move onto someone else's branch (2026-10-20: two commits by another author rode in that way and could only be removed by rewriting the branch). If a branch looks ready, say so and let its owner (or the sweep) take it through `main`.
-- **The main worktree holds `dev-<username>` and is for finishing only.** The user keeps that checkout on their dev branch so they always see real work; `main` is kept current in the background. Never `git checkout`/`switch` that worktree, never `git branch -f` the branch it holds, and never update `main` by checking it out — `git fetch origin main:main` writes the ref without touching the checkout. Never edit a tracked file there either: a `write`/`edit` aimed at the main worktree is the signal to create a worktree instead, including for work already half-done (while untouched it can still be moved). Dirty tracked files block **every other session's** merge, because `git merge` refuses a dirty tree (2026-10-21: one task's 19 unstaged files parked two other sessions, one in a polling loop), and that work has no branch to land on — only a direct commit that skips every check below, or a hand-migration. Untracked scratch files are the one exception. The writes allowed there are *Finishing a task* (fast-forward, merge a finished task branch, push) and the guarded collapse reset (*Collapse a stranded branch*); if the worktree is dirty, stop and say so rather than stashing, resetting or merging around the user's changes.
-- **The PR belongs to the scheduled task, not the session.** `dev 分支 PR 合并` (`future task list --json`) owns the whole PR lifecycle for `dev-<username>` (*The PR sweep* below). A task session's last step is **push `dev-<username>` and stop**: never `gh pr create`, never `gh pr merge --auto`, never touch `pr/dev-<username>`.
-- **The local `dev-<username>` should track `origin/dev-<username>`** (and `origin/main` right after a merge). Fetch and reconcile before cutting a task branch:
+- **One branch per developer.** Each task gets `<type>/<name>` merged into `dev-<username>`; never delete remote `dev-<username>`.
+- **`dev-<username>` carries only its owner's work.** Never merge another author's branch/PR/commits into it; if it looks ready, let its owner or the sweep land it.
+- **Main worktree is for finishing only.** It holds `dev-<username>`. Never checkout/switch it, `git branch -f` its branch, or update `main` by checking it out (use `git fetch origin main:main`). Never edit a tracked file there (create a worktree instead); untracked scratch files are the exception. Dirty tracked files block every session's merge. Only finishing writes are allowed (fast-forward, merge, push, guarded collapse reset); if dirty, stop and report — don't stash/reset around the user's changes.
+- **PRs belong to the scheduled task**: `dev 分支 PR 合并` (`future task list --json`) owns the lifecycle. A task session ends with **`git push origin dev-$GH_USER` and stop** — never `gh pr create`, `gh pr merge --auto`, or touch `pr/dev-<username>`.
+- **Keep local `dev-<username>` tracking `origin/dev-<username>`** (and `origin/main` right after merges). Before cutting:
 
   ```bash
   GH_USER=$(gh api user --jq .login)
   git fetch origin --prune
-  git rev-parse dev-$GH_USER origin/dev-$GH_USER   # if both exist and differ, see below
+  git rev-parse dev-$GH_USER origin/dev-$GH_USER
   ```
 
-  Fast-forward it whenever it is behind and nothing holds it: `git branch -f dev-$GH_USER origin/dev-$GH_USER` (or `origin/main` right after a merge). A *checked-out* branch cannot be updated that way — the main worktree normally holds it, so update it there with `git merge --ff-only origin/dev-$GH_USER`, and never yank it out from under a running session.
-
-  If the local branch is **ahead**, those commits are unpushed work — usually a finished task merged but not pushed: push them from the main worktree, or report them. Never reset or force such a branch to "make it current", with one exception: **a branch whose content is already on `main`** is a squash merge's leftover, not work — collapse **both** copies before cutting, because the cut below takes `origin/dev-<username>` and a local-only collapse leaves the drift exactly where the cut reads it (*Collapse a stranded branch*).
-- Create the worktree on a **fresh task branch** cut from that tip:
+  Behind: fast-forward (`git branch -f dev-$GH_USER origin/dev-$GH_USER`); if checked out, update in main worktree with `git merge --ff-only origin/dev-$GH_USER`. Ahead = unpushed work: push from main or report. Never reset/force it, except content already on `main` (squash leftover) — collapse **both** copies first (*Collapse a stranded branch*).
+- **Create the worktree on a fresh task branch** from `origin/dev-$GH_USER`:
 
   ```bash
   git worktree add --no-track .worktrees/<name> -b <type>/<name> origin/dev-$GH_USER
   ```
 
-  `--no-track` matters: without it the branch tracks `origin/main` and a bare `git push` would target `main`. First task ever (no `dev-<username>` anywhere): cut from `origin/main` the same way and create the integration branch in the main worktree (`git branch dev-$GH_USER origin/main`).
-
-  **Never check out `dev-<username>` in a task worktree.** A branch lives in one worktree at a time, so that locks the integration branch for the worktree's lifetime: the next task cannot create its worktree, the user's own `git checkout dev-<username>` in the main worktree fails, and the post-merge fast-forward waits (2026-10-20: `.worktrees/standby-rows` held `dev-huichen` and the user's checkout died with "already used by worktree"). That is why the task branch exists — cutting and merging one costs nothing. If `git worktree list` shows `dev-<username>` held by a worktree, that is a session running the old flow: leave it alone, create your own worktree on a task branch, and merge when theirs is finished.
-- All code changes, including fmt / clippy / lint fixes, are made and committed in the worktree on `<type>/<name>`, with Conventional Commit messages (a squash-merged PR title uses the same type).
-- **Task branches stay local**: do not push them, do not open a PR from one, never add an upstream. The one branch this developer pushes is `dev-<username>`, once at the end of the task (*Finishing a task*). **Never force-push** from a task session.
-- **Remove the worktree only after its work is merged** — the task branch lives nowhere else until then:
+  `--no-track` keeps bare `git push` from targeting `main`. First task ever (no `dev-<username>`): cut from `origin/main` the same way and create `dev-$GH_USER` in main worktree (`git branch dev-$GH_USER origin/main`). **Never check out `dev-<username>` in a task worktree** (locks the branch for the worktree's lifetime); if another worktree holds it, leave it alone and cut your own task branch.
+- All changes (including fmt/clippy fixes) are committed in the worktree with Conventional Commit messages.
+- **Task branches stay local** (no push/PR/upstream); only push `dev-<username>` at the end. **Never force-push** from a task session.
+- **Remove the worktree only after its work is merged**:
 
   ```bash
-  git -C .worktrees/<name> status --short                              # must be clean
-  git -C .worktrees/<name> merge-base --is-ancestor HEAD dev-$GH_USER  # must succeed
+  git -C .worktrees/<name> status --short
+  git -C .worktrees/<name> merge-base --is-ancestor HEAD dev-$GH_USER
   git worktree remove .worktrees/<name>
   git branch -d <type>/<name>
   ```
 
-  Keep the *integration branch* `dev-<username>` — only a deliberately abandoned branch gets `git branch -D`. Never remove another session's worktree. Removing the worktree frees `dev-<username>`'s checkout so the scheduled task (or the next task) can fast-forward the local copy.
-- **Never commit to `main`, and never merge a worktree branch into it.** PRs are squash-merged, so a branch commit fast-forwarded into local `main` gets a different SHA than the commit that lands on `origin/main`; that local commit then blocks `git merge --ff-only origin/main` permanently, and the only way out is a manual `git reset --hard origin/main` (measured: 12 such fast-forwards against 8 manual resets). To let the user test a change, point them at the worktree (`cd .worktrees/<name> && make run-mobile-android`, …); if they explicitly want it on `main` first, do it in a scratch worktree (`git worktree add /tmp/x origin/main`).
-- Do not merge the local `main` into the worktree; if `main` has user changes you need, ask the user.
-- **Other sessions work in this repo at the same time**, each in its own worktree and task branch (`git worktree list` shows the live ones; `main` and `origin/dev-<username>` may have moved since you looked). Stay inside your own worktree and branch: never remove or prune someone else's worktree, never commit, reset, rebase or force on their behalf, and report a commit on `main` you did not make instead of cleaning it up. The merge into `dev-<username>` is the one place tasks serialize: take the finish lock (*Finishing a task* step 2), fetch first, merge onto whatever it is now, and resolve conflicts in the main worktree without rewriting commits that already landed.
+  Keep `dev-<username>` (only abandoned branches get `-D`). Never remove another session's worktree.
+- **Never commit to `main` or merge a branch into it** (squash PRs give different SHAs, blocking `--ff-only` on local `main`). Test via the worktree, or a scratch worktree (`git worktree add /tmp/x origin/main`). Do not merge local `main` into the worktree; ask for user changes.
+- **Other sessions work concurrently.** Stay inside your worktree/branch; never remove, prune, or rewrite another session's work. Report a commit on `main` you did not make. Merging into `dev-<username>` is serialized by the finish lock (*Finishing a task*): fetch first, merge onto current tip, resolve in main worktree without rewriting landed commits.
 
 ### Before committing and pushing
 
-Run the self-test pass in the worktree on the CI toolchain (the repo pins `rust-toolchain.toml`; `make lint-rust` uses the same clippy flags CI uses). It runs before the task branch is **merged into `dev-<username>` and pushed** — whoever opens the PR takes what is on `dev-<username>` without running tests for you. Iterate with targeted checks (`cargo check`, one test, `tsc`) during development; the scoped pass below is mandatory before the final merge, because skipping steps or narrowing flags (e.g. clippy without `--all-targets`, which misses test code) is how a green local run still fails the PR.
+Run the scoped self-test pass in the worktree on the CI toolchain (`rust-toolchain.toml`; `make lint-rust` uses CI clippy flags) before merging. Iterate with targeted checks, but never narrow the final pass (clippy needs `--all-targets`).
 
-1. `git fetch origin --prune`, then look at `origin/dev-<username>` before touching anything: `git log --oneline HEAD..origin/dev-$GH_USER` lists what you are missing. If it prints anything, `git rebase origin/dev-$GH_USER` first (resolve conflicts and re-run the checks those commits touch), then `git merge origin/main` (resolve here too).
-2. **Scope checks to the modules the PR touches** — targeted beats exhaustive:
-   - Rust: `cargo fmt -p <crate> --check` + `cargo clippy -p <crate> --all-targets -- -D warnings` + `cargo test -p <crate>` for each crate with code changes (that includes integration tests under `tests/`). Cross-crate public-API changes: also test the direct consumers of the changed API.
-   - Desktop TS: `tsc --noEmit`, `eslint`, `vitest run` only when `desktop/` changed; `cargo fmt --check` / `cargo clippy` under `desktop/src-tauri` only when it changed.
-   - Docs / `AGENTS.md` only: `make check-docs` (if it already fails on `origin/main` for an unrelated file, say so instead of fixing it here).
-   - Do NOT run workspace-wide `make test` / `make lint-rust` for a module-scoped PR — CI runs the full matrix as the backstop. Escalate to a full local pass only when a change cuts across many crates (e.g. `packages/rpc` wire-contract changes) or to reproduce a CI failure.
-3. Commit fmt/clippy fixes together with the work. Do **not** push, open a PR or arm auto-merge here — the push happens in *Finishing a task* and the PR belongs to the sweep.
+1. `git fetch origin --prune`; check `git log --oneline HEAD..origin/dev-$GH_USER`. If non-empty, `git rebase origin/dev-$GH_USER` (resolve, re-run affected checks), then `git merge origin/main` (resolve here too).
+2. **Scope checks to touched modules**:
+   - Rust: `cargo fmt -p <crate> --check` + `cargo clippy -p <crate> --all-targets -- -D warnings` + `cargo test -p <crate>` for each changed crate (includes `tests/`). Cross-crate public API: also test direct consumers.
+   - Desktop TS: `tsc --noEmit`, `eslint`, `vitest run` if `desktop/` changed; `cargo fmt --check` / `cargo clippy` in `desktop/src-tauri` if it changed.
+   - Docs / `AGENTS.md` only: `make check-docs` (if it already fails on `origin/main` for an unrelated file, say so).
+   - Don't run workspace-wide `make test`/`make lint-rust` for a module-scoped PR — CI is the backstop. Full pass only for cross-crate changes (e.g. `packages/rpc`) or reproducing CI.
+3. Commit fmt/clippy fixes with the work. Do **not** push or open a PR here.
 
-**Re-sync with `origin/main` right before merging into `dev-<username>`**, not just at the start of the pass: `git fetch origin main`, and if main moved while you were running checks, merge it into the task branch again and re-run the checks it affects. Branch protection requires the PR head to be up to date with main, and a stale branch bounces between BEHIND and re-queued CI.
+**Re-sync with `origin/main` right before merging**: `git fetch origin main`; if main moved, merge it into the task branch again and re-run affected checks.
 
 ### Finishing a task
 
-A task is **not finished** while its work exists only on the task branch: merge it into the integration branch — always, even when the user did not say so, and before the session ends or its worktree is removed.
+A task is **not finished** while its work exists only on the task branch — always merge into `dev-<username>` before the session ends or worktree removal.
 
-1. **In the task worktree**: `git fetch origin --prune`, then `git rebase origin/dev-$GH_USER` (and `git merge origin/main` when main moved); resolve conflicts here and re-run the scoped checks they touch. Leave the worktree clean (`git status --short` empty) and make sure the checks from *Before committing and pushing* pass.
-2. **In the main worktree**, which holds `dev-<username>`: `git merge --ff-only origin/dev-$GH_USER` to bring the local branch current, then **collapse it onto `origin/main` first if its content is already there** (*Collapse a stranded branch*) — otherwise the merge drags a previous PR's landed commits into this one — and only then `git merge --no-ff <type>/<name>`, so main's latest comes in with it and the task reads as one unit. Resolve conflicts here and re-run the checks the resolution touches. If the main worktree has uncommitted changes (the user is working in it), stop and report that the merge is waiting — do not stash or reset them.
+1. **Task worktree**: `git fetch origin --prune`, `git rebase origin/dev-$GH_USER` (and `git merge origin/main` if main moved); resolve and re-run affected checks. Leave `git status --short` empty and checks passing.
+2. **Main worktree**: `git merge --ff-only origin/dev-$GH_USER`, **collapse first if content is already on `origin/main`** (*Collapse a stranded branch*), then `git merge --no-ff <type>/<name>`. Resolve conflicts and re-run checks they touch. If dirty, stop and report — do not stash/reset.
 
-   **Hold the finish lock across the merge and the push.** Every session merges into this one worktree and nothing serializes them: 2026-10-20, six rounds of two simultaneous `git merge --no-ff` gave zero clean rounds, and a loser's staged entry left the winner's file staged as deleted — the next `git commit` records that deletion and the file silently leaves `dev-<username>`. Take a create-new lock file first and release it after the push:
+   **Hold the finish lock across merge and push** (create-new, release after push):
 
    ```bash
-   LOCK="$(git rev-parse --git-dir)/finish.lock"
+   LOCK="$(git rev-parse --path-format=absolute --git-common-dir)/finish.lock"
    while ! ( set -o noclobber; : > "$LOCK" ) 2>/dev/null; do sleep 0.5; done
    # PowerShell: [System.IO.File]::Open("$gitdir\finish.lock", 'CreateNew', 'Write', 'None')
    ```
 
-   Wait in steps and give up after ten minutes, reporting the lock instead of merging around it; a lock older than that is a session that died — delete it, say so, carry on. Before pushing, check the postcondition: `git status --porcelain` prints nothing **and** `git merge-base --is-ancestor <type>/<name> HEAD` succeeds. When it does not, repair with `git reset --hard HEAD` (keeps the merge that won, restores the tree, drops staged junk) and merge again — never `git reset --hard origin/dev-<username>` here, which throws away a merge another session has not pushed yet.
-3. **Push from the main worktree**: `git push origin dev-$GH_USER`. If rejected, `git fetch origin`, rebase onto `origin/dev-$GH_USER`, re-run the affected checks, push again. Never force-push.
-4. **Then remove the worktree** with the guards in *Development workflow* above.
+   Wait in steps; give up after ten minutes and report the lock instead of merging around it (older lock = dead session: delete it, say so, carry on). Before pushing check `git status --porcelain` is empty **and** `git merge-base --is-ancestor <type>/<name> HEAD` succeeds. If not, repair with `git reset --hard HEAD` and merge again — never `git reset --hard origin/dev-<username>` (it discards unpushed merges).
+3. **Push from main worktree**: `git push origin dev-$GH_USER`. If rejected: fetch, rebase onto `origin/dev-$GH_USER`, re-run affected checks, push again. Never force-push.
+4. **Remove the worktree** with the guards above.
 
-If a task must stop before it is merged — the user paused it, or it is blocked — keep the worktree and say plainly that `<type>/<name>` is unmerged, with its SHA and where it lives, so the next session (or the user) can finish it.
+If stopping before merge, keep the worktree and report `<type>/<name>` as unmerged with its SHA and location.
 
 ### Collapse a stranded branch
 
-A squash merge puts the branch's *content* on `main` and leaves its commits where they were, so after a merge `dev-<username>` reads "N commits ahead" while `git diff --stat origin/main dev-<username>` prints nothing. (Two-dot is the form that goes empty; `origin/main...dev-<username>` is a merge-base diff and prints the landed changes themselves, so it says nothing about being stranded.) **A PR must carry the difference from `main`, not the history that produced it**: cut a task from a stranded branch, or merge a task into it before collapsing, and the PR page lists commits already on `main` — the review claims work the PR does not contain, and every further task compounds it (2026-10-20: PR #1268 showed 16 commits for a two-file diff, seven of them in `main` since #1267).
-
-The drift is collapsible only while the branch's content still equals `main`; once a task lands on it the diff is real. Collapse at the first moment you are in the main worktree after a merge, and again before merging a finished task branch if it is still stranded. Both guards must pass, then reset — and **push the collapse too**, because the next task cuts from `origin/dev-<username>` and a local-only collapse leaves the drift where the cut reads it:
+After a squash merge `dev-<username>` can show commits "ahead" while `git diff --stat origin/main dev-<username>` prints nothing (two-dot is the empty form; `origin/main...dev-<username>` is merge-base diff, not the check). A PR must carry the difference from `main`, not landed history. Drift is collapsible only while branch content equals `main`; collapse after a merge and again before merging a task branch if still stranded. Both guards must pass, then reset and **push the collapse**:
 
 ```bash
-git -C <main worktree> status --porcelain -uno   # must print nothing: no tracked edit to discard
-git diff --quiet origin/main dev-$GH_USER        # must succeed: the branch content is already in main
+git -C <main worktree> status --porcelain -uno   # must print nothing
+git diff --quiet origin/main dev-$GH_USER        # must succeed: content already in main
 git -C <main worktree> reset --hard origin/main
-git push --force-with-lease origin dev-$GH_USER  # the lease, not a bare --force
+git push --force-with-lease origin dev-$GH_USER  # lease, never bare --force
 ```
 
-`--porcelain -uno` ignores untracked files, so a session's leftover scratch file does not stall the collapse, and the branch-versus-`main` diff is the form that still holds when the tree has untracked files. If nothing holds the branch (the main worktree is parked elsewhere), `git branch -f dev-$GH_USER origin/main` and the same push. A bare `--force` on a stale view of the remote deletes whatever another machine pushed after your fetch — the one loss this repo cannot recover by re-running.
-
-If either guard fails, leave the branch alone and say so in the summary: a dirty worktree is someone's work in progress, and a non-empty diff is work that has not landed — that content belongs in the PR. Never `reset --hard` a worktree whose tracked files are modified. This post-merge reset is the **only** sanctioned force-push in this repo; task sessions never force-push otherwise.
+`--porcelain -uno` ignores untracked scratch files. If nothing holds the branch (main worktree parked elsewhere), use `git branch -f dev-$GH_USER origin/main` and the same push. Bare `--force` on a stale view deletes other machines' pushes. If either guard fails, leave the branch alone and report why; never `reset --hard` modified tracked files. This is the **only** sanctioned force-push; task sessions never force-push otherwise.
 
 ### The PR sweep (freeze, open, merge)
 
-**A scheduled task owns the PR.** `dev 分支 PR 合并` runs on a timer in this repo, on whichever machine has it, and does the whole lifecycle **for the branch of the account it runs as** (`dev-<that login>`) — never for another author's branch, never by folding other branches in. There is no session-side fallback: without that task, or when its runs look broken, a task session still ends with `git push origin dev-$GH_USER` and nothing else, and says in the summary that the PR is not open yet — another machine submits it. The cadence lives in the task's trigger; a number written in three places will be wrong in two.
+**A scheduled task owns the PR**: `dev 分支 PR 合并` runs on a timer for the account it runs as (`dev-<that login>`), never for another author. Without it, a task session still pushes `dev-$GH_USER` and notes the PR is not open yet.
 
-- No open PR and `origin/dev-<username>` has commits `origin/main` lacks → freeze that tip, open the PR against `main`, arm squash auto-merge. A PR never stays open without auto-merge armed. A PR already open with `dev-<username>` as its head predates this rule — let it finish rather than closing it to retarget.
-- BEHIND → merge `origin/main` into `pr/dev-<username>` and push; `dev-<username>` is not touched for this.
-- Required checks fail → open a **new session** in this repo carrying the failing job/run evidence, rather than messaging the session that wrote the code. That session fixes on a task branch, merges into `dev-<username>` by *Finishing a task* and pushes; the sweep re-freezes so the fix is in the PR. Never merge a red PR, re-run checks indefinitely, or weaken assertions to get it green.
-- Checks pass → the squash merge lands by itself; the task then runs *After a PR merges* and prints a short report (branch, ahead count, PR number, check result, fix session id).
+- No open PR and `origin/dev-<username>` has commits `origin/main` lacks → freeze tip, open PR against `main`, arm squash auto-merge. Existing PR with `dev-<username>` head: let it finish.
+- BEHIND → merge `origin/main` into `pr/dev-<username>` and push; leave `dev-<username>` untouched.
+- Required checks fail → open a **new session** with failing job/run evidence; it fixes on a task branch, merges into `dev-<username>` by *Finishing a task*, pushes; sweep re-freezes. Never merge a red PR, re-run indefinitely, or weaken assertions.
+- Checks pass → squash merge lands; task runs *After a PR merges* and reports branch, ahead count, PR number, check result, fix session id.
 
-**Why a frozen branch, not `dev-<username>`:** `dev-<username>` moves with every task, and a moving PR head cancels its own CI (`ci.yml` cancels in-progress runs on any push) and drifts away from what was reviewed (2026-10-20 on `dev-huichen`: 13 of 20 runs cancelled, 7 because a session landed work while the PR was in flight, after which the merged content no longer matched the reviewed diff). So the sweep freezes the tip — already collapsed onto `origin/main`, so what is frozen is only new work — into a branch of its own:
+**Frozen branch:** `dev-<username>` moves per task, cancelling CI (`ci.yml`) and drifting from review. Freeze the tip (already collapsed onto `origin/main`):
 
 ```bash
 git fetch origin --prune
@@ -137,81 +124,66 @@ gh pr create --base main --head "pr/dev-$GH_USER" --title "<covers the branch, n
 gh pr merge <n> --squash --auto
 ```
 
-- Work keeps landing on `dev-<username>` while the PR is open, and that is the point: it belongs to the next PR, not this one. Nothing is lost — the freeze is a pointer, and the branch behind it keeps moving.
-- A red check is fixed on a task branch and merged into `dev-<username>`, then the sweep re-freezes (same command) and the new head restarts CI. Never fix on the frozen branch directly: that content would exist nowhere but the PR.
-- Only the sweep creates, pushes or deletes `pr/dev-<username>`. It is disposable — deleted with `git push origin --delete pr/dev-$GH_USER` once the PR is `MERGED` and *After a PR merges* step 2 has replayed what landed meanwhile. The remote `dev-<username>` is never deleted: it is the continuous branch the next task continues on.
+- Work keeps landing on `dev-<username>` while PR is open (next PR). Red fix goes on a task branch → merge into `dev-<username>` → sweep re-freezes; never fix the frozen branch.
+- Only sweep creates/pushes/deletes `pr/dev-<username>`. Delete it (`git push origin --delete pr/dev-$GH_USER`) once PR is `MERGED` and *After a PR merges* step 2 replayed landed work. Never delete remote `dev-<username>`.
 
-**A session acts on a stale or failing PR only when asked** — as the session that wrote the code, or by the user. Red required check: read the failing job's log (`gh run view <run-id> --log-failed`), fix the cause on a task branch, merge it into `dev-<username>` by *Finishing a task*, push; the sweep re-freezes onto the new tip. BEHIND: `git fetch origin main && git merge origin/main` into `pr/dev-<username>` in a scratch worktree, resolve conflicts there, push that branch — `--auto` re-fires by itself; never satisfy BEHIND by pushing to `dev-<username>`, which is the stall the freeze exists to avoid. Check PR status synchronously: `gh pr checks <n> --watch --required --fail-fast` (add `--interval 5`), never a `sleep N; gh pr checks` loop.
+**A session acts on a stale/failing PR only when asked.** Red required check: `gh run view <run-id> --log-failed`, fix on task branch, merge into `dev-<username>`, push; sweep re-freezes. BEHIND: merge `origin/main` into `pr/dev-<username>` in a scratch worktree, resolve, push; `--auto` re-fires. Never push `dev-<username>` to satisfy BEHIND. Check synchronously: `gh pr checks <n> --watch --required --fail-fast` (`--interval 5`), never `sleep N; gh pr checks`.
 
 ### After a PR merges
 
-The sweep does this right after the squash merge. A session that merely notices the merge only brings its own local copies up to date — never re-merge or re-target anything.
+The sweep does this after squash merge; a session that notices only updates local copies.
 
-1. **Update the local `main`**: `git fetch origin main:main` writes the fetched `main` straight into the local ref without a checkout, so it works while a worktree is parked on `dev-<username>`. (Fall back to `git merge --ff-only origin/main` only when `main` itself is checked out in the main worktree.) If the update is refused, `git log --oneline origin/main..main` says what local `main` carries: a **stale duplicate** (its tree equals a squash-merged commit that is already an ancestor of `origin/main` — confirm with `git diff --stat <local-sha> <squashed-sha>` and `git merge-base --is-ancestor <squashed-sha> origin/main`) needs the user's OK before `reset --hard`; **anything else is live work** — the user's or another session's (`git worktree list`, `git branch --contains <sha>`) — which is never rebased, reset or forced: stop and report the commit, its branch, and that it is unpushed.
-2. **Re-point `dev-<username>` at the new `main`** so the next task starts from what actually landed — its own commits are upstream already, under different squash SHAs. The frozen branch is what tells the two cases apart, so decide before deleting it:
+1. **Update local `main`**: `git fetch origin main:main` (works while `dev-<username>` is checked out; fallback `git merge --ff-only origin/main` only if `main` is checked out). If refused, `git log --oneline origin/main..main` shows why: **stale duplicate** (tree equals a squash-merged commit already ancestor of `origin/main`; confirm with `git diff --stat <local-sha> <squashed-sha>` and `git merge-base --is-ancestor <squashed-sha> origin/main`) needs user OK before `reset --hard`; anything else is **live work** (user's/another session's; check `git worktree list`, `git branch --contains <sha>`) — never rebase/reset/force it; report commit, branch, unpushed.
+2. **Re-point `dev-<username>` at new `main`** (commits are upstream under squash SHAs). Decide before deleting frozen branch:
 
    ```bash
-   # Work landed on dev while the PR was in flight?
    git rev-list --count origin/pr/dev-$GH_USER..origin/dev-$GH_USER
    ```
 
-   - **Zero** — the PR carried everything: reset with the guarded collapse, keeping any commit made after the PR head (rebase it onto the new `origin/main`; never drop it).
-   - **Non-zero** — those commits are real work: replay them instead of resetting — `git rebase --onto origin/main origin/pr/dev-$GH_USER dev-$GH_USER`, then `git push --force-with-lease`. Both guards first (*Collapse a stranded branch*), and prove nothing was dropped by comparing `git diff origin/main..dev-$GH_USER` before and after; a conflict stops here — report it, do not `--skip` or choose sides on the user's behalf.
+   - **Zero**: PR carried everything — reset with guarded collapse, keeping commits after PR head (rebase onto new `origin/main`; never drop).
+   - **Non-zero**: replay with `git rebase --onto origin/main origin/pr/dev-$GH_USER dev-$GH_USER`, then `git push --force-with-lease`. Both collapse guards first; prove nothing dropped by comparing `git diff origin/main..dev-$GH_USER` before/after; conflict stops and reports (no `--skip`, no choosing sides).
 
-   Only then delete the freeze: `git push origin --delete pr/dev-$GH_USER`.
-
-   **An empty diff is a reset, never a PR**: after a squash merge the branch still shows commits "ahead" while `git diff --stat origin/main dev-<username>` is empty — the content is already in `main`, so run the reset; an empty-diff PR merges nothing and only resets the branch the long way round.
-3. **Clean up temporary files**: scratch scripts, logs, captured CI output, temp HOME dirs, and any other debris created while working. `git status --short` in every remaining worktree must show no untracked scratch files.
+   Then delete freeze. **An empty diff is a reset, never a PR.**
+3. **Clean temporary files** (scratch scripts, logs, CI output, temp HOME dirs). `git status --short` in every remaining worktree must show no untracked scratch files.
 
 ### Desktop builds and CLI sidecars
 
-Use `make build-desktop` / `make package-desktop` or `npm --prefix desktop run tauri:build`. `scripts/build/build-desktop.mjs` builds `future-cli` and `futureos` in one Cargo invocation (so shared dependencies resolve to the same features), stages the CLI only after compilation, signs the staged sidecar on Windows between those phases, then runs `tauri bundle` unless `--no-bundle` was passed; all Rust and bundle outputs live in root `target/`.
+`make build-desktop` / `make package-desktop` or `npm --prefix desktop run tauri:build`. `scripts/build/build-desktop.mjs` builds `future-cli` + `futureos` in one Cargo invocation, stages CLI after compilation, signs Windows sidecar between phases, then runs `tauri bundle` unless `--no-bundle`; outputs live in root `target/`.
 
-Two build-script quirks: tauri-build's local sidecar copy is disabled because copying into the shared `target/` could overwrite Cargo's `future` executable with a stale sidecar, and plain Cargo checks need no placeholder sidecars. Linux release builds compile the musl CLI including the host entry, then set `FUTURE_DESKTOP_CLI` to that artifact for the separate GNU GUI build — machine code cannot be shared across those triples.
+Quirks: tauri-build local sidecar copy is disabled (would overwrite Cargo's `future` in shared `target/` with a stale sidecar); plain Cargo checks need no placeholder sidecars. Linux release builds compile musl CLI including host, then set `FUTURE_DESKTOP_CLI` for the separate GNU GUI build.
 
 ## Design principles
 
-- **Don't add features, refactors, or abstractions beyond what the task requires.** A bug fix doesn't need surrounding cleanup; a one-shot operation doesn't need a helper. Don't design for hypothetical future requirements. Three similar lines beat a premature abstraction.
-- **Cross-platform from the start.** Code must work on Windows, macOS, and Linux, on both x86-64 and arm64. Don't assume POSIX: paths can use `\` separators and `.exe` suffixes, filesystems are case-insensitive on some platforms, and shell runs differ (PowerShell on Windows). Never hard-code `/`, `~`, or shell-specific syntax when a platform-neutral form exists.
+- **Minimal diff**: no features/refactors/abstractions beyond the task.
+- **Cross-platform**: Windows/macOS/Linux, x86-64/arm64; avoid POSIX-only assumptions.
 
 ## Conventions and gotchas
 
 ### Build / run
 
-- Prefer `make` targets from repo root (`make build`, `make test`, `make lint`, ...). `make help` lists them all. For more control, use cargo/npm directly. See `README.md` Quick Start for the common flows.
-- The Rust binary `future-agent` is the gRPC backend, defaulting to per-user local IPC. Unix uses `FUTURE_AGENT_SOCKET` when set; otherwise the endpoint lives under the instance's FutureOS home (`FUTURE_HOME` moves the whole `~/.future` root: lock, database, sessions, logs, and `<home>/run/agent.sock`), defaulting to `~/.future/run/agent.sock` — shared runtime directories such as `$XDG_RUNTIME_DIR` are deliberately not consulted. Windows uses a current-user-only named pipe. TCP requires explicit `--grpc-addr`; clients use `FUTURE_AGENT_GRPC_ADDR` (channels: `agent.grpc_addr`, default `auto`). The desktop can start a sidecar when no agent is reachable; the TUI attaches only and names what to start instead (`tui/src/agent_attach.rs`). `future <cmd>` is the unified entry point for every Rust component (`future agent|tui|channel|goal <args>`); the standalone binaries still build (`cargo build -p <crate>`) but are no longer installed by default, and `make run-*` targets still work.
-- **Testing the agent: always use a fresh port, never disturb the running agent.** When starting an agent for tests or manual gRPC debugging, use an isolated HOME/USERPROFILE and bind `--grpc-addr 127.0.0.1:<new-port>` (never an existing service's port, including the conventional `50051`) and never `kill` an existing agent. A fresh port alone does not bypass the per-user agent singleton lock. Replay sessions against an isolated FutureOS home (e.g. `FUTURE_HOME=/tmp/x future agent`); the real `:50051` agent is unaffected, and `FUTURE_HOME` also gives the test instance its own IPC endpoint. See `.future/memory/agent-e2e-grpcurl.md`.
-- Proto codegen is opt-in (`REGENERATE_PROTO=1`), checked into git, and CI fails if it goes stale. `make generate-proto` regenerates `packages/rpc/src/generated/proto.rs` (from `future.proto`, the single source of truth for the RPC wire contract — every Rust consumer depends on `future-rpc`) and `channels/src/generated/feishu_ws.rs` (from `channels/proto/feishu_ws.proto`, the Feishu WebSocket pbbp2 frame schema).
-- Typed-RPC wire contract: `RpcResponse.payload` / `StreamEvent.payload` (field 20) carry typed `oneof` payloads for Tier-1 commands/events. Typed commands carry the typed `payload` only (empty `data`); untyped commands still use the JSON `data` string; **event streams dual-write** `data` + `payload` (the `data` string is byte-stable for journal/NATS consumers and `event_data` stays data-first). Keys are canonical camelCase only — the legacy alias machinery is gone, so don't reintroduce it. Rust clients decode typed-first with a JSON `data` fallback (`future_rpc::decode::response_data`). Field numbers are stable / never reused; `optional` marks fields whose JSON distinguishes null/absent.
+- Prefer `make` targets (`make help`, `README.md` Quick Start).
+- `future-agent` IPC: Unix `FUTURE_AGENT_SOCKET` if set, else `<FUTURE_HOME>/run/agent.sock` (default `~/.future/run/agent.sock`; `FUTURE_HOME` moves the whole `~/.future` root; `$XDG_RUNTIME_DIR` ignored). Windows: per-user named pipe. TCP requires `--grpc-addr`; clients use `FUTURE_AGENT_GRPC_ADDR` (channels `agent.grpc_addr`, default `auto`). Desktop can start a sidecar; TUI attaches only and names what to start (`tui/src/agent_attach.rs`). `future <cmd>` is the unified entry; standalone binaries build (`cargo build -p <crate>`) but are not installed by default.
+- **Testing the agent: fresh port, never disturb the running agent.** Use isolated HOME/USERPROFILE and `--grpc-addr 127.0.0.1:<new-port>` (never `50051`); never `kill` an existing agent. Fresh port does not bypass the per-user singleton lock. `FUTURE_HOME=/tmp/x future agent` gives isolated sessions and IPC. See `.future/memory/agent-e2e-grpcurl.md`.
+- Proto codegen is opt-in (`REGENERATE_PROTO=1`), checked in; CI fails if stale. `make generate-proto` regenerates `packages/rpc/src/generated/proto.rs` (from `future.proto`) and `channels/src/generated/feishu_ws.rs` (from `channels/proto/feishu_ws.proto`).
+- Typed-RPC wire contract: `RpcResponse.payload` / `StreamEvent.payload` (field 20) carry typed `oneof` payloads for Tier-1 commands/events. Typed commands: typed `payload` only (empty `data`); untyped: JSON `data`; **event streams dual-write** `data` + `payload` (`data` byte-stable; `event_data` data-first). Keys camelCase only. Rust clients decode typed-first with JSON `data` fallback (`future_rpc::decode::response_data`). Field numbers stable; `optional` marks null/absent distinction.
 
 ### Screenshots, videos and illustrated documents
 
-**A change that alters what the UI looks like is not finished until its picture is in the reply.** Capture the real screen and hand the user the PNG — for a change to an existing look, the before/after pair; for a semantic token or a surface change, both renditions (light and dark), since one theme's fix is the other's regression. Colour, spacing and shape are what words fail to carry. Captures stay out of git: link the file path from the reply and point `--out` at a directory that outlives the task worktree. A screen the scenario table does not cover takes a temporary fragment under `scripts/screenshots/scenarios.d/` (delete it before committing) — never a hand-edited screenshot.
+**A UI-visible change is not finished until its picture is in the reply**: capture the real screen and give the PNG — before/after pair for an existing look; light + dark renditions for a semantic token or surface change. Captures stay out of git: link the path from the reply, `--out` outside the worktree. A screen not in the scenario table uses a temporary fragment under `scripts/screenshots/scenarios.d/` (delete before committing); never hand-edit a screenshot.
 
-Screenshots, feature diagrams, demo videos, variant sheets, version/style comparisons, pixel-offset measurements and illustrated documents (release notes, walkthroughs, test-point checklists) all render the **real** desktop/mobile UI in local headless Chrome against demo data — no display, no running app. Read `docs/guide/screenshots.zh-CN.md` (English: `docs/guide/screenshots.md`) first: its "常见请求怎么做 / Recipes" section has a worked recipe per case, the commands (`serve-*`, `capture-*`, `video-*`, `variants-*`, `measure-*`, `compare-*`, `terminal`, `pdf`), the scenario table, the document-assembly schema, and how to extend the mocks when a screen changes. Captures and generated figures are gitignored — never commit them.
+Screenshots, diagrams, videos, variant sheets, measurements and illustrated documents render the **real** desktop/mobile UI in local headless Chrome against demo data — no display/running app. Read `docs/guide/screenshots.zh-CN.md` (English: `docs/guide/screenshots.md`) first for recipes, commands, scenario table, document schema and mock extension. Generated figures are gitignored.
 
 ### UI end-to-end harness
 
-`harness/` is the behaviour-testing counterpart: it drives the same real desktop UI against a **copy of the user's real `app.db`** (700+ conversations) through create/switch/delete/workspace/model/search/archive sequences, recording screenshots, video, console, network, IPC, database and performance channels; a vision model plus a text model turn the evidence into findings, `report.md` and issue drafts a human approves. Read `harness/README.md` before adding a case or changing the fixture server; `node harness/cli.mjs list` prints the case library. `harness/.data/` and `harness/runs/` are gitignored.
+`harness/` drives the real desktop UI against a **copy of the user's real `app.db`** through user flows and records screenshots, video, console, network, IPC, database and performance evidence; vision + text models produce findings, `report.md` and issue drafts. Read `harness/README.md` before changing it; `node harness/cli.mjs list` prints cases. `harness/.data/` and `harness/runs/` are gitignored.
 
 ### Config
 
-Agent config lives under `~/.future/agent/` (`settings.json`, `models.json`, `auth.json`, `sessions/`). Model config reads purely from these files — no model-related CLI flags or env vars. Channel config is under `~/.future/channels/config.json`, auto-created with defaults on first run: framework channels use a `providers.<id>` block (each channel reads its own; the access-policy keys `dm_policy`/`group_policy`/`require_mention` are read by the bridge), while Feishu and DingTalk also accept their legacy top-level block — `providers.<id>` wins when both exist. The TUI persists client-side settings to `~/.future/tui/settings.json`.
+Agent config: `~/.future/agent/` (`settings.json`, `models.json`, `auth.json`, `sessions/`); model config reads only these files, no CLI flags/env vars. Channel config: `~/.future/channels/config.json`; framework channels use `providers.<id>` blocks (access keys `dm_policy`/`group_policy`/`require_mention` read by bridge); Feishu/DingTalk also accept legacy top-level blocks — `providers.<id>` wins. TUI: `~/.future/tui/settings.json`.
 
-API key resolution order: `auth.json` (by model ID) → `auth.json` (by provider) → model built-in key → `auth.json` default key.
+API key resolution: `auth.json` (model ID) → `auth.json` (provider) → built-in key → `auth.json` default key.
 
 ### Desktop (`desktop/`)
 
-See `desktop/CLAUDE.md` for the desktop development guide. The desktop app owns `~/.future/app/` (SQLite `app.db`, images, review repos) and per-thread chat workspaces under `~/.future/workspaces/chat/`.
+See `desktop/CLAUDE.md`. Desktop owns `~/.future/app/` (`app.db`, images, review repos) and per-thread chat workspaces under `~/.future/workspaces/chat/`.
 
-### Channels (`channels/`)
-
-Two kinds of channel decide where a change belongs. **Framework channels** (`channels/src/providers/<id>.rs`) implement `Provider` + `ChannelSender` and get duplicate filtering, access policy, session mapping, per-conversation queueing, streaming replies and chat-based approvals from `channels/src/bridge/`; a provider holds platform knowledge only — parse events into `bridge::Inbound`, hand them to `ProviderCtx::handle`, send or optionally edit text — while chunking, throttling and retries belong to the bridge. The contract is `docs/guide/channels-provider-contract.md`, `providers/cli.rs` the reference implementation; new channels register in `providers/registry.rs`, and a `Maturity::Planned` channel refuses to start and reports `unsupported`. **Self-bridged channels** (`channels/src/feishu/`, `channels/src/dingtalk/`) keep their own bridges for platform behaviour the framework does not model yet (interactive cards, streaming card elements, approval buttons, slash commands) and are declared in `providers/native.rs` so the CLI and docs describe them.
-
-Shared pieces worth knowing: `policy.rs` (dm/group access policy), `session_store.rs` (conversation → agent session), `delivery.rs` + `outbox.rs` (durable outbound queue and drainer), `transport/` (retrying HTTP, reconnecting websocket, webhook signatures, inbound webhook server, text splitting), `status.rs` (the snapshot `future channel status` reads). `future channel list|status|test|send` are handled by `cli_cmd.rs` **before** the bridge starts, so diagnostics work with no bridge running.
-
-- **Feishu API base URLs:** `api_base()` = `https://open.feishu.cn/open-apis` (REST), `api_domain()` = `https://open.feishu.cn` (WS bootstrap). Do NOT append `/open-apis` again.
-- **CardKit streaming lifecycle:** Create card → stream element updates at 250ms throttle → finalize: FIRST `set_card_streaming_mode(false)`, THEN `update_cardkit_card` with complete card. Order matters (settings first clears the "[生成中...]" status).
-- **CardKit gotchas:** `update_multi` must stay `true` (cannot change to `false`, returns 300302). Settings API returns empty body on success (use HTTP status, not `.json()`).
-- **WebSocket:** pbbp2 protobuf binary frames. Events filtered by `create_time` — messages older than 60s are skipped (stale reconnect replays). Dedup via in-memory `HashSet` of processed message IDs.
-- **DingTalk Stream Mode:** Subscribe to `{"type": "CALLBACK", "topic": "/v1.0/im/bot/messages/get"}` — NOT `{"type": "EVENT", "topic": "*"}` (prevents CALLBACK delivery). ACK format `{"code":200, "headers":{"messageId":"...","contentType":"application/json"}, "message":"", "data":"..."}`. The `data` field in CALLBACK frames is a JSON string (parse it first). Reply by POSTing markdown to the `sessionWebhook` URL from the event. Webhook replies create NEW messages each time — no in-place editing.

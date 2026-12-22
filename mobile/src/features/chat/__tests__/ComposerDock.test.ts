@@ -63,7 +63,7 @@ test("streaming allows drafting while one stop press sends a request and exposes
     remote: { draft: false, selectedSessionId: "s1", desktopOnline: true, connectionPresentation: { level: "connected" }, models: [], modelId: "model", streaming: true, abort },
     openAttachmentMenu: jest.fn(), send: jest.fn(), atLatest: true, scrollToLatest: jest.fn(),
     pendingApprovals: [], approvalSubmitting: null, approvalError: null,
-    decideApproval: jest.fn(), selector: null, setSelector: jest.fn(),
+    decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(),
   } as unknown as ComponentProps<typeof ComposerDock>;
   let tree!: ReactTestRenderer;
   act(() => { tree = create(createElement(ComposerDock, props)); });
@@ -104,7 +104,7 @@ test("the recommendation wait locks the input and spins the send button", () => 
       streaming: false, busy: false, abort: jest.fn() },
     openAttachmentMenu: jest.fn(), send, atLatest: true, scrollToLatest: jest.fn(),
     pendingApprovals: [], approvalSubmitting: null, approvalError: null,
-    decideApproval: jest.fn(), selector: null, setSelector: jest.fn(),
+    decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(),
   } as unknown as ComponentProps<typeof ComposerDock>;
   let tree!: ReactTestRenderer;
   act(() => { tree = create(createElement(ComposerDock, { ...props, skillEvaluating: true })); });
@@ -142,7 +142,7 @@ test("an archived conversation locks the composer and says where to undo it", ()
       streaming: false, busy: false, abort: jest.fn() },
     openAttachmentMenu: jest.fn(), send, atLatest: true, scrollToLatest: jest.fn(),
     pendingApprovals: [], approvalSubmitting: null, approvalError: null,
-    decideApproval: jest.fn(), selector: null, setSelector: jest.fn(),
+    decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(),
   } as unknown as ComponentProps<typeof ComposerDock>;
   let tree!: ReactTestRenderer;
   act(() => { tree = create(createElement(ComposerDock, { ...props, archived: true })); });
@@ -180,7 +180,7 @@ test("a shelved conversation offers its restore where it is read", () => {
       streaming: false, busy: false, abort: jest.fn() },
     openAttachmentMenu: jest.fn(), send: jest.fn(async () => {}), atLatest: true,
     scrollToLatest: jest.fn(), pendingApprovals: [], approvalSubmitting: null,
-    approvalError: null, decideApproval: jest.fn(), selector: null, setSelector: jest.fn(),
+    approvalError: null, decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(),
   } as unknown as ComponentProps<typeof ComposerDock>;
   let tree!: ReactTestRenderer;
   const restore = () => tree.root.findAll(node =>
@@ -229,7 +229,7 @@ test("streaming keeps the next draft through updates and completion without subm
       streaming: true, busy: false, abort: jest.fn() },
     openAttachmentMenu: jest.fn(), send, atLatest: true, scrollToLatest: jest.fn(),
     pendingApprovals: [], approvalSubmitting: null, approvalError: null,
-    decideApproval: jest.fn(), selector: null, setSelector: jest.fn(),
+    decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(),
   } as unknown as ComponentProps<typeof ComposerDock>;
   function Harness({ streaming, busy = false, desktopOnline = true }: { streaming: boolean; busy?: boolean; desktopOnline?: boolean }) {
     const [message, setMessage] = useState("");
@@ -288,7 +288,7 @@ test("compaction leaves the send button live and the draft leaves with the tap",
       streaming: false, compacting: true, busy: false, abort: jest.fn() },
     openAttachmentMenu: jest.fn(), send, atLatest: true, scrollToLatest: jest.fn(),
     pendingApprovals: [], approvalSubmitting: null, approvalError: null,
-    decideApproval: jest.fn(), selector: null, setSelector: jest.fn(),
+    decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(),
   } as unknown as ComponentProps<typeof ComposerDock>;
   let tree!: ReactTestRenderer;
   act(() => { tree = create(createElement(ComposerDock, props)); });
@@ -317,7 +317,7 @@ test("manual compaction is a slash action, gated by the Desktop and never a tool
       capabilities: new Set(["skills_v1", "compaction_v1"]), listSkills: jest.fn(async () => []) },
     openAttachmentMenu: jest.fn(), send: jest.fn(), atLatest: true, scrollToLatest: jest.fn(),
     pendingApprovals: [], approvalSubmitting: null, approvalError: null,
-    decideApproval: jest.fn(), selector: null, setSelector: jest.fn(),
+    decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(),
     onCompactContext,
   } as unknown as ComponentProps<typeof ComposerDock>;
   const picker = jest.requireMock("../components/SkillPicker").SkillPicker as jest.Mock;
@@ -377,7 +377,7 @@ test.each(["committed", "failed", "unchanged", "timeout", "unobserved"] as const
     attachments: [], setAttachments: jest.fn(), supportsImages: true, activeModelLabel: "model", t: (key: string) => key,
     remote, openAttachmentMenu: jest.fn(), send, atLatest: true, scrollToLatest: jest.fn(),
     pendingApprovals: [], approvalSubmitting: null, approvalError: null, decideApproval: jest.fn(),
-    selector: null, setSelector: jest.fn(),
+    selectorOpen: false, setSelectorOpen: jest.fn(),
   } as unknown as ComponentProps<typeof ComposerDock>;
   function Harness() {
     const [message, setMessage] = useState("keep /压缩 next");
@@ -422,7 +422,7 @@ test("only the approval which failed receives the error", () => {
       id, kind: "approval", payload: { approval_request_id: id },
     })), approvalSubmitting: null, approvalError: { id: "a", message: "failed" },
     decideApproval: jest.fn(), setComposerHeight: jest.fn(), keyboardLift: 0,
-    selector: null, setSelector: jest.fn(),
+    selectorOpen: false, setSelectorOpen: jest.fn(),
   } as unknown as Props;
   let renderer: ReactTestRenderer;
   act(() => { renderer = create(createElement(ComposerDock, props)); });
@@ -460,14 +460,14 @@ test.each([
 ])("composer keeps all controls on one toolbar at width %i / font scale %f", (width, fontScale) => {
   mockDimensions = { width, fontScale, height: 844, scale: 1 };
   const send = jest.fn(async () => {});
-  const setSelector = jest.fn();
+  const setSelectorOpen = jest.fn();
   const props = {
     message: "Hello", setMessage: jest.fn(), attachments: [], setAttachments: jest.fn(),
     supportsImages: true, activeModelLabel: "A very long model label", t: (key: string) => key,
     remote: { draft: true, desktopOnline: true, connectionPresentation: { customerState: "connected" }, models: [], modelId: "model", thinkingLevel: "high", streaming: false, fileTransferSupported: true },
     openAttachmentMenu: jest.fn(), send, atLatest: true, scrollToLatest: jest.fn(),
     showOffline: false, pendingApprovals: [], approvalSubmitting: null, approvalError: null,
-    decideApproval: jest.fn(), selector: null, setSelector,
+    decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen,
   } as unknown as ComponentProps<typeof ComposerDock>;
   let tree: ReactTestRenderer;
   act(() => { tree = create(createElement(ComposerDock, props)); });
@@ -485,18 +485,16 @@ test.each([
     const slash = button("skills.choose");
     expect(StyleSheet.flatten(slash.props.style({ pressed: false }))).toMatchObject({ width: 32, height: 44 });
     expect(slash.props.hitSlop).toEqual({ left: 6, right: 6 });
-    const model = button("chat.model: A very long model label");
+    const model = button("chat.model: A very long model label, chat.thinkingLevel: high");
     expect(StyleSheet.flatten(model.props.style({ pressed: false })).paddingHorizontal).toBe(8);
     expect(StyleSheet.flatten(tree!.root.findByType(TextInput).props.style).paddingHorizontal).toBe(16);
-    expect(model.findByType(Text).props.children).toBe("A very long model label");
+    expect(model.findAllByType(Text).map(node => node.props.children)).toContain("A very long model label");
     // No catalogue model matches `model`, so the stored level is shown as-is;
     // this test's `t` returns the key, so an untranslated level falls back to
     // the raw wire value instead of leaking "thinking.high".
-    expect(button("chat.thinkingLevel: high").findByType(Text).props.children).toBe("high");
-    act(() => button("chat.thinkingLevel: high").props.onPress());
-    expect(setSelector).toHaveBeenCalledWith("thinking");
+    expect(model.findAllByType(Text).map(node => node.props.children)).toContain("high");
     act(() => model.props.onPress());
-    expect(setSelector).toHaveBeenCalledWith("model");
+    expect(setSelectorOpen).toHaveBeenCalledWith(true);
     act(() => button("chat.send").props.onPress());
     expect(send).toHaveBeenCalledTimes(1);
   } finally {
@@ -512,7 +510,7 @@ test("composer grows with measured text, scrolls at its cap and shrinks when cle
     remote: { draft: true, desktopOnline: true, connectionPresentation: { customerState: "connected" }, models: [], modelId: "model", streaming: false },
     openAttachmentMenu: jest.fn(), send: jest.fn(), atLatest: true, scrollToLatest: jest.fn(),
     showOffline: false, pendingApprovals: [], approvalSubmitting: null, approvalError: null,
-    decideApproval: jest.fn(), selector: null, setSelector: jest.fn(),
+    decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(),
   } as unknown as ComponentProps<typeof ComposerDock>;
   let tree: ReactTestRenderer;
   act(() => { tree = create(createElement(ComposerDock, props)); });
@@ -567,7 +565,7 @@ test("slash button opens above the composer and skill selection edits without se
     remote: { draft: true, desktopOnline: true, connectionPresentation: { customerState: "connected" }, models: [], modelId: "model", streaming: false, capabilities: new Set(["skills_v1"]), listSkills },
     openAttachmentMenu: jest.fn(), send, atLatest: true, scrollToLatest: jest.fn(),
     showOffline: false, pendingApprovals: [], approvalSubmitting: null, approvalError: null,
-    decideApproval: jest.fn(), selector: null, setSelector: jest.fn(), keyboardHeight: 300,
+    decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(), keyboardHeight: 300,
   } as unknown as ComponentProps<typeof ComposerDock>;
   function Harness() {
     const [message, setMessage] = useState("Hello");
@@ -729,7 +727,7 @@ function baseProps(overrides: Record<string, unknown> = {}) {
     },
     openAttachmentMenu: jest.fn(), send: jest.fn(async () => {}), atLatest: true,
     scrollToLatest: jest.fn(), pendingApprovals: [], approvalSubmitting: null,
-    approvalError: null, decideApproval: jest.fn(), selector: null, setSelector: jest.fn(),
+    approvalError: null, decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(),
     ...overrides,
   } as unknown as ComponentProps<typeof ComposerDock>;
 }
@@ -930,19 +928,19 @@ test("the thinking selector shows the model's own starting level for a stored on
     },
     openAttachmentMenu: jest.fn(), send: jest.fn(), atLatest: true, scrollToLatest: jest.fn(),
     pendingApprovals: [], approvalSubmitting: null, approvalError: null,
-    decideApproval: jest.fn(), selector: null, setSelector: jest.fn(),
+    decideApproval: jest.fn(), selectorOpen: false, setSelectorOpen: jest.fn(),
   } as unknown as ComponentProps<typeof ComposerDock>;
   let tree!: ReactTestRenderer;
   act(() => { tree = create(createElement(ComposerDock, props as never)); });
   try {
     const thinking = () => tree.root.findAll(node => typeof node.props.accessibilityLabel === "string"
-      && node.props.accessibilityLabel.startsWith("chat.thinkingLevel: "))[0]!;
-    expect(thinking().props.accessibilityLabel).toBe("chat.thinkingLevel: default");
+      && node.props.accessibilityLabel.startsWith("chat.model: "))[0]!;
+    expect(thinking().props.accessibilityLabel).toBe("chat.model: Pro, chat.thinkingLevel: default");
     expect(tree.root.findAllByType(Text).some(node => node.props.children === "thinking.high")).toBe(false);
 
     // A level the model does offer is shown as itself.
     act(() => { tree.update(createElement(ComposerDock, { ...props, remote: { ...props.remote, thinkingLevel: "low" } } as never)); });
-    expect(thinking().props.accessibilityLabel).toBe("chat.thinkingLevel: low");
+    expect(thinking().props.accessibilityLabel).toBe("chat.model: Pro, chat.thinkingLevel: low");
   } finally {
     act(() => tree.unmount());
   }

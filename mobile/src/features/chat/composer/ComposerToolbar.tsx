@@ -16,8 +16,8 @@ interface Props {
   draft: string;
   compacting: boolean;
   activeModelLabel: string;
-  selector: "model" | "thinking" | null;
-  setSelector: (value: "model" | "thinking" | null) => void;
+  selectorOpen: boolean;
+  setSelectorOpen: (open: boolean) => void;
   completion: Pick<ReturnType<typeof useComposerCompletion>, "query" | "insertSlash">;
   editable: boolean;
   openAttachmentMenu: () => void;
@@ -32,7 +32,7 @@ interface Props {
   onOpenQueueChoice: () => void;
 }
 
-export function ComposerToolbar({ remote, t, compactToolbar, draft, compacting, activeModelLabel, selector, setSelector, completion, editable, openAttachmentMenu, stopRequest, skillEvaluating, canSend, send, hasDraft, onOpenQueueChoice }: Props) {
+export function ComposerToolbar({ remote, t, compactToolbar, draft, compacting, activeModelLabel, selectorOpen, setSelectorOpen, completion, editable, openAttachmentMenu, stopRequest, skillEvaluating, canSend, send, hasDraft, onOpenQueueChoice }: Props) {
   const styles = useStyles();
   const { colors } = useTheme();
   // The effort this conversation actually runs at on the selected model. A level
@@ -59,10 +59,10 @@ export function ComposerToolbar({ remote, t, compactToolbar, draft, compacting, 
         ]}
       >
         <Pressable
-          accessibilityLabel={`${t("chat.model")}: ${activeModelLabel}`}
+          accessibilityLabel={`${t("chat.model")}: ${activeModelLabel}, ${t("chat.thinkingLevel")}: ${thinkingLabel}`}
           accessibilityRole="button"
           accessibilityState={{
-            expanded: selector === "model",
+            expanded: selectorOpen,
             disabled:
               remote.streaming || compacting ||
               remote.connectionPresentation.level !== "connected",
@@ -71,10 +71,10 @@ export function ComposerToolbar({ remote, t, compactToolbar, draft, compacting, 
             remote.streaming || compacting ||
             remote.connectionPresentation.level !== "connected"
           }
-          onPress={() => setSelector("model")}
+          onPress={() => setSelectorOpen(true)}
           style={({ pressed }) => [
             styles.selectorTrigger,
-            styles.modelTrigger,
+            styles.modelThinkingTrigger,
             compactToolbar && styles.selectorTriggerCompact,
             pressed && styles.selectorTriggerPressed,
             (remote.streaming || compacting) && styles.controlDisabled,
@@ -83,31 +83,7 @@ export function ComposerToolbar({ remote, t, compactToolbar, draft, compacting, 
           <Text numberOfLines={1} style={styles.selectorText}>
             {activeModelLabel}
           </Text>
-          <ChevronDown color={colors.inkMuted} size={14} />
-        </Pressable>
-        <Pressable
-          accessibilityLabel={`${t("chat.thinkingLevel")}: ${thinkingLabel}`}
-          accessibilityRole="button"
-          accessibilityState={{
-            expanded: selector === "thinking",
-            disabled:
-              remote.streaming || compacting ||
-              remote.connectionPresentation.level !== "connected",
-          }}
-          disabled={
-            remote.streaming || compacting ||
-            remote.connectionPresentation.level !== "connected"
-          }
-          onPress={() => setSelector("thinking")}
-          style={({ pressed }) => [
-            styles.selectorTrigger,
-            styles.thinkingTrigger,
-            compactToolbar && styles.selectorTriggerCompact,
-            pressed && styles.selectorTriggerPressed,
-            (remote.streaming || compacting) && styles.controlDisabled,
-          ]}
-        >
-          <Text numberOfLines={1} style={styles.selectorText}>
+          <Text numberOfLines={1} style={styles.selectorMetaText}>
             {thinkingLabel}
           </Text>
           <ChevronDown color={colors.inkMuted} size={14} />

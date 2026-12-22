@@ -298,7 +298,9 @@
     "noMatch": "No matching models.",
     "modality": {
       "text": "Text",
-      "image": "Image"
+      "image": "Image",
+      "audio": "Audio",
+      "video": "Video"
     }
   },
   "providers": {
@@ -387,6 +389,8 @@
     "modalityLabel": "Modality",
     "modalityText": "Text",
     "modalityImage": "Image",
+    "modalityAudio": "Audio",
+    "modalityVideo": "Video",
     "priceHeading": "Prices (per 1M tokens)",
     "priceInput": "Input",
     "priceOutput": "Output",
@@ -570,7 +574,7 @@
   "computerUse": {
     "title": "Computer Use",
     "description": "Let the assistant view the screen and control the mouse and keyboard. Off by default; while off no helper starts and the tools and system prompt stay exactly as they are.",
-    "enabledNote": "While on, models with image input get the computer tool and its system-prompt section. The first control of an app asks for your approval.",
+    "enabledNote": "Global master switch: a conversation also needs its own Computer Use switch beside Persistent Mode in the composer. Only then do models with image input get the computer tool and its system-prompt section. The first control of an app asks for your approval.",
     "loading": "Reading status…",
     "error": "The Computer Use setting did not take effect: {{message}}",
     "platformUnsupported": {

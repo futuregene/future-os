@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub struct PersistentLimits {
     pub max_rounds: u32,
     pub max_duration_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_credits_micros: Option<u64>,
 }
 impl Default for PersistentLimits {
@@ -13,6 +14,8 @@ impl Default for PersistentLimits {
         Self {
             max_rounds: 12,
             max_duration_ms: 1_800_000,
+            // Credits are an explicit opt-in cap; round and time limits still
+            // bound unattended work by default.
             max_credits_micros: None,
         }
     }
@@ -400,6 +403,14 @@ mod tests {
         .unwrap();
         assert_eq!(t.stagnation, 0);
         assert_eq!(t.can_continue(10), Ok(()));
+    }
+    #[test]
+    fn default_budget_has_no_credit_cap() {
+        let limits = PersistentLimits::default();
+        assert_eq!(limits.max_credits_micros, None);
+        let mut t = task();
+        t.spent_micros = 5_000_000;
+        assert_eq!(t.can_continue(2), Ok(()));
     }
     #[test]
     fn budgets_are_hard() {

@@ -251,6 +251,47 @@ impl ProtocolAdapter for OpenAiChatAdapter {
     }
 }
 
+fn chat_audio_part(media: &crate::types::MediaUrlData) -> Option<Value> {
+    if let Some(url) = media.url.as_deref() {
+        if let Some((mime, data)) = crate::utils::split_base64_data_url(url) {
+            let format = match mime.as_str() {
+                "audio/mpeg" | "audio/mp3" => "mp3",
+                "audio/wav" | "audio/x-wav" => "wav",
+                "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a",
+                "audio/webm" => "webm",
+                "audio/ogg" | "audio/opus" => "ogg",
+                "audio/pcm" | "audio/l16" => "pcm",
+                other => other.rsplit('/').next().unwrap_or("mp3"),
+            };
+            return Some(json!({
+                "type": "input_audio",
+                "input_audio": {"data": data, "format": format},
+            }));
+        }
+        // A remote URL cannot travel in Chat Completions' base64 `input_audio`
+        // object; keep the canonical URL block for bridges that understand it.
+        return Some(json!({"type": "audio_url", "audio_url": {"url": url}}));
+    }
+    media
+        .file_id
+        .as_ref()
+        .map(|id| json!({"type": "audio_url", "audio_url": {"file_id": id}}))
+}
+
+fn chat_video_part(media: &crate::types::MediaUrlData) -> Option<Value> {
+    if let Some(file_id) = media.file_id.as_deref() {
+        return Some(json!({
+            "type": "input_video_reference",
+            "execution": "server",
+            "file_id": file_id,
+        }));
+    }
+    media
+        .url
+        .as_deref()
+        .map(|url| json!({"type": "video_url", "video_url": {"url": url}}))
+}
+
 fn lower_messages(request: &ModelRequest, replay_reasoning: bool) -> Vec<Value> {
     let mut messages = Vec::new();
     if !request.system_prompt.is_empty() {
@@ -280,6 +321,16 @@ fn lower_messages(request: &ModelRequest, replay_reasoning: bool) -> Vec<Value> 
                 ContentBlock::Image { image_url } => {
                     if let Some(url) = image_url.url {
                         content.push(json!({"type": "image_url", "image_url": {"url": url}}));
+                    }
+                }
+                ContentBlock::Audio { audio_url } => {
+                    if let Some(part) = chat_audio_part(&audio_url) {
+                        content.push(part);
+                    }
+                }
+                ContentBlock::Video { video_url } => {
+                    if let Some(part) = chat_video_part(&video_url) {
+                        content.push(part);
                     }
                 }
                 ContentBlock::Reasoning { text, .. } => reasoning.push_str(&text),
@@ -568,6 +619,40 @@ mod tests {
             event: None,
             data: data.to_string(),
         }
+    }
+
+    #[test]
+    fn lower_messages_serializes_audio_and_video_parts() {
+        use crate::types::{AgentMessage, ContentBlock, MediaUrlData};
+        let request = ModelRequest {
+            model: "m".into(),
+            system_prompt: String::new(),
+            messages: vec![AgentMessage {
+                role: "user".into(),
+                content: vec![
+                    ContentBlock::text("look"),
+                    ContentBlock::audio("data:audio/mpeg;base64,UklGRg=="),
+                    ContentBlock::Video {
+                        video_url: MediaUrlData {
+                            url: None,
+                            file_id: Some("file-vid".into()),
+                        },
+                    },
+                ],
+                ..Default::default()
+            }],
+            tools: Vec::new(),
+        };
+        let messages = lower_messages(&request, false);
+        let content = &messages[0]["content"];
+        assert_eq!(
+            content[1],
+            json!({"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "mp3"}})
+        );
+        assert_eq!(
+            content[2],
+            json!({"type": "input_video_reference", "execution": "server", "file_id": "file-vid"})
+        );
     }
 
     #[test]

@@ -292,6 +292,7 @@ def run_group(
                     "persistent", "on", sid, "--objective", prompt,
                     "--max-rounds", str(args.max_rounds),
                     "--max-minutes", str(args.max_minutes),
+                    "--max-credits", str(args.max_credits),
                     "--verify", verify_cmd,
                 ],
                 ws,
@@ -345,6 +346,7 @@ def main() -> int:
     parser.add_argument("--groups", default="A,B,C")
     parser.add_argument("--max-rounds", type=int, default=4)
     parser.add_argument("--max-minutes", type=int, default=4)
+    parser.add_argument("--max-credits", type=float, default=5.0)
     parser.add_argument("--max-manual", type=int, default=6)
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--out", default="")

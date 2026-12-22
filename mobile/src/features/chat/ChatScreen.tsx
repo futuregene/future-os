@@ -84,7 +84,7 @@ export function ChatScreen() {
 
   const composerOperation = useConversationOperation(remote);
   const { transferProgress, setTransferProgress } = useTransferProgress(composerOperation.scope);
-  const [selector, setSelector] = useState<"model" | "thinking" | null>(null);
+  const [selectorOpen, setSelectorOpen] = useState(false);
   const [filesSession, setFilesSession] = useState<string | null>(null);
   // The spend icon in the top bar opens the conversation's account book.
   const [usageOpen, setUsageOpen] = useState(false);
@@ -1226,8 +1226,8 @@ export function ChatScreen() {
                     approvalSubmitting={approvalSubmitting}
                     approvalError={approvalError}
                     decideApproval={decideApproval}
-                    selector={selector}
-                    setSelector={setSelector}
+                    selectorOpen={selectorOpen}
+                    setSelectorOpen={setSelectorOpen}
                     onCompactContext={compactContext.compact}
                     compactionPending={compactContext.pending}
                     archived={selectedSession?.archived === true}
@@ -1338,8 +1338,8 @@ export function ChatScreen() {
             />
 
             <ModelSelectorSheet
-              selector={selector}
-              setSelector={setSelector}
+              open={selectorOpen}
+              onOpenChange={setSelectorOpen}
               remote={remote}
               t={t}
               language={i18n.language}

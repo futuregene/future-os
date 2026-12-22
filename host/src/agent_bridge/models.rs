@@ -17,6 +17,10 @@ pub struct AgentModelOption {
     #[serde(default)]
     supports_images: bool,
     #[serde(default)]
+    supports_audio: bool,
+    #[serde(default)]
+    supports_video: bool,
+    #[serde(default)]
     reasoning: Option<bool>,
     #[serde(default)]
     thinking_level: Option<String>,

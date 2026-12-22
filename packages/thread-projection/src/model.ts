@@ -86,8 +86,8 @@ export interface MessageAttachment {
   name: string;
   /** Absolute path read by the agent on demand. */
   path: string;
-  /** image | file — images send inline (when supported); files send as a path. */
-  kind?: "image" | "file" | null;
+  /** image | audio | video | file — media sends inline (when supported); files send as a path. */
+  kind?: "image" | "audio" | "video" | "file" | null;
   /** Absolute path to a cached thumbnail (images only), rendered via convertFileSrc. */
   thumbnail?: string | null;
   /** Composer-owned temporary input that must be promoted before sending. */
