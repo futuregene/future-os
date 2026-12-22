@@ -150,6 +150,7 @@ export function sendFailureText(error: unknown, holder: string | undefined): Fai
   if (code === "send_compacting") return { key: "chat.compacting" };
   if (code === "prompt_too_large") return { key: "chat.promptTooLarge" };
   if (code === "send_busy") return { key: "chat.sendInFlight" };
+  if (code === "persistent_unsupported_desktop") return { key: "chat.persistentFailed" };
   // A desktop that takes no files at all. The composer's paperclip is disabled
   // for this, so the path that reaches here is a file sent anyway (a waiting
   // row's "+", or a draft that outlived the connection it was written on), and

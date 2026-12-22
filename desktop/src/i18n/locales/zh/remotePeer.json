@@ -126,6 +126,8 @@
   "settingsHostContentHint": "这里只做只读汇总；请在那台电脑上管理。",
   "countModels": "个模型",
   "models": "模型",
+  "computerUseSettingsHint": "那台电脑的全局 Computer Use 开关、辅助服务状态与系统权限。",
+  "computerUseSettingsUnsupported": "请更新那台电脑上的 FutureOS 后，再从这里管理 Computer Use。",
   "providers": "模型提供方",
   "skills": "技能",
   "skillsHint": "在那台电脑上安装的技能。",
@@ -298,6 +300,8 @@
   "computerUseHintOn": "仅对当前会话生效，全局开关已开启。",
   "computerUseHintPending": "请在对方电脑的设置中开启全局 Computer Use 开关后生效。",
   "computerUseHintOff": "仅对当前会话生效，还需要全局 Computer Use 开关开启。",
+  "computerUseModelNeedsImages": "模型不支持图像输入",
+  "computerUseHintModel": "请切换到支持图像输入的模型，Computer Use 工具才会注入。",
   "computerUseToggleOn": "此会话已启用 Computer Use；点击关闭",
   "computerUseToggleOff": "为此会话开启 Computer Use（还需全局开关也开启）",
   "computerUsePendingTitle": "此会话已开启，但全局 Computer Use 开关未开启，当前不会生效"

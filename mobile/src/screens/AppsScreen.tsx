@@ -16,13 +16,11 @@ import {
   View,
 } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, Play, Plus, RefreshCw, TriangleAlert, X } from "lucide-react-native";
+import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, Plus, RefreshCw, TriangleAlert, X } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionMenu } from "../components/ActionMenu";
-import { AppWidgetCard } from "../components/AppWidgetCard";
 import { Button } from "../components/Button";
 import { DialogSurface } from "../components/DialogSurface";
-import { useAppDialog } from "../components/useAppDialog";
 import { useAttachmentPicker } from "../features/chat/useAttachmentPicker";
 import { QUEUED_SEND_POLICY } from "../features/chat/useSendMessage";
 import { deleteTemporaryAttachment } from "../remote/files";
@@ -39,7 +37,6 @@ import type {
 } from "../remote/appTypes";
 import type { LiteLoader } from "../remote/liteApp";
 import { LiteAppView } from "../components/LiteAppView";
-import { useAppWidgets, widgetAppIds } from "../remote/useAppWidgets";
 import {
   DesktopAppsProbes,
   useDesktopAppsCatalog,
@@ -179,10 +176,9 @@ function AppMetaDialog({ app, onClose, onSaved }: {
   </Modal>;
 }
 
-function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChange, onModifySent }: {
+function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySent }: {
   desktopId: string;
   state: DeviceAppsState | undefined;
-  widgetReload: number;
   onReloadApps(): void;
   onAppOpenChange(desktopId: string, open: boolean): void;
   onModifySent(): void;
@@ -192,7 +188,6 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
   const { colors, scheme } = useTheme();
   const theme = scheme;
   const { t } = useTranslation();
-  const Alert = useAppDialog();
   const remote = useRemoteControls();
   const {
     openApp: openRemoteApp,
@@ -205,44 +200,16 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
     moveApp: moveRemoteApp,
     openSessionOnDesktop,
     newConversationOn,
-    listAppWidgetSummaries,
   } = remote;
   const canEdit = remote.capabilities.has("apps_edit_v1");
   const canManage = remote.capabilities.has("apps_manage_v1");
   const [openApp, setOpenApp] = useState<RemoteAppSummary | null>(null);
-  // Only visible, healthy, non-draft apps that declare a widget are asked for;
-  // an open app pauses the batch just like a hidden page.
-  const widgetIds = useMemo(
-    () => (openApp ? [] : widgetAppIds(state?.apps ?? [])),
-    [openApp, state?.apps],
-  );
-  const widgetFetch = useCallback(
-    (ids: string[]) => listAppWidgetSummaries(ids),
-    [listAppWidgetSummaries],
-  );
-  const widgetOptions = useMemo(
-    () => ({ scope: desktopId, fetch: widgetFetch }),
-    [desktopId, widgetFetch],
-  );
-  const { widgets, refresh: refreshWidgets } = useAppWidgets(
-    !openApp,
-    !openApp,
-    widgetIds,
-    widgetOptions,
-  );
-  const lastWidgetReloadRef = useRef(widgetReload);
-  useEffect(() => {
-    if (lastWidgetReloadRef.current === widgetReload) return;
-    lastWidgetReloadRef.current = widgetReload;
-    refreshWidgets();
-  }, [widgetReload, refreshWidgets]);
   const [bundle, setBundle] = useState<RemoteAppBundle | null>(null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const [bundleNonce, setBundleNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [editing, setEditing] = useState<RemoteAppSummary | null>(null);
-  const [actionApp, setActionApp] = useState<RemoteAppSummary | null>(null);
   const [modifyOpen, setModifyOpen] = useState(false);
   const [annotations, setAnnotations] = useState<PendingAnnotation[]>([]);
   const [modifyDraft, setModifyDraft] = useState("");
@@ -1020,114 +987,58 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
             {app.description
               ? <Text numberOfLines={2} style={settingsStyles.description}>{app.description}</Text>
               : null}
-            {app.hasWidget === true && app.status === "ok" && !app.draft
-              ? <AppWidgetCard state={widgets[app.id]} />
-              : null}
           </View>
-          <View style={styles.cardActions}>
-            {canManage
-              ? (
-                  <>
-                    <Pressable
-                      accessibilityLabel={t(app.pinned ? "apps.unpinAction" : "apps.pinAction", { title })}
-                      accessibilityRole="button"
-                      accessibilityState={{ disabled: managingId === app.id, selected: app.pinned }}
-                      disabled={managingId === app.id}
-                      hitSlop={6}
-                      onPress={(event) => {
-                        event?.stopPropagation();
-                        void pinApp(app);
-                      }}
-                      style={({ pressed }) => [styles.cardAction, pressed && styles.pressed]}
-                    >
-                      {app.pinned
-                        ? <PinOff size={15} color={colors.accent} />
-                        : <Pin size={15} color={colors.inkMuted} />}
-                    </Pressable>
-                    <View
-                      accessible
-                      accessibilityRole="button"
-                      accessibilityLabel={t("apps.moveAction", { title })}
-                      onStartShouldSetResponder={() => managingId !== app.id}
-                      onMoveShouldSetResponder={() => managingId !== app.id}
-                      onResponderTerminationRequest={() => false}
-                      onResponderGrant={(event) => {
-                        const startY = event.nativeEvent.pageY;
-                        dragRef.current = { id: app.id, startY, dy: 0 };
-                        setDrag({ id: app.id, dy: 0 });
-                      }}
-                      onResponderMove={(event) => {
-                        const current = dragRef.current;
-                        if (!current || current.id !== app.id) return;
-                        const dy = event.nativeEvent.pageY - current.startY;
-                        current.dy = dy;
-                        setDrag({ id: app.id, dy });
-                      }}
-                      onResponderRelease={() => { void finishDrag(); }}
-                      onResponderTerminate={() => {
-                        dragRef.current = null;
-                        setDrag(null);
-                      }}
-                      style={styles.cardAction}
-                    >
-                      <GripVertical size={17} color={colors.inkMuted} />
-                    </View>
-                  </>
-                )
-              : null}
-            {app.actions && app.actions.length > 0 && app.status === "ok" && !app.draft
-              ? (
-                  <Pressable
-                    accessibilityLabel={t("apps.runAction", { title })}
-                    accessibilityRole="button"
-                    hitSlop={6}
-                    onPress={(event) => {
-                      event?.stopPropagation();
-                      setActionApp(app);
-                    }}
-                    style={({ pressed }) => [styles.cardAction, pressed && styles.pressed]}
-                  >
-                    <Play size={15} color={colors.inkMuted} />
-                  </Pressable>
-                )
-              : null}
-          </View>
+          {canManage
+            ? <View style={styles.cardActions}>
+                <Pressable
+                  accessibilityLabel={t(app.pinned ? "apps.unpinAction" : "apps.pinAction", { title })}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: managingId === app.id, selected: app.pinned }}
+                  disabled={managingId === app.id}
+                  hitSlop={6}
+                  onPress={(event) => {
+                    event?.stopPropagation();
+                    void pinApp(app);
+                  }}
+                  style={({ pressed }) => [styles.cardAction, pressed && styles.pressed]}
+                >
+                  {app.pinned
+                    ? <PinOff size={15} color={colors.accent} />
+                    : <Pin size={15} color={colors.inkMuted} />}
+                </Pressable>
+                <View
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel={t("apps.moveAction", { title })}
+                  onStartShouldSetResponder={() => managingId !== app.id}
+                  onMoveShouldSetResponder={() => managingId !== app.id}
+                  onResponderTerminationRequest={() => false}
+                  onResponderGrant={(event) => {
+                    const startY = event.nativeEvent.pageY;
+                    dragRef.current = { id: app.id, startY, dy: 0 };
+                    setDrag({ id: app.id, dy: 0 });
+                  }}
+                  onResponderMove={(event) => {
+                    const current = dragRef.current;
+                    if (!current || current.id !== app.id) return;
+                    const dy = event.nativeEvent.pageY - current.startY;
+                    current.dy = dy;
+                    setDrag({ id: app.id, dy });
+                  }}
+                  onResponderRelease={() => { void finishDrag(); }}
+                  onResponderTerminate={() => {
+                    dragRef.current = null;
+                    setDrag(null);
+                  }}
+                  style={styles.cardAction}
+                >
+                  <GripVertical size={17} color={colors.inkMuted} />
+                </View>
+              </View>
+            : null}
         </Pressable>;
       })}
     </ScrollView>
-    <ActionMenu
-      title={actionApp ? actionApp.title || actionApp.id : ""}
-      visible={actionApp !== null}
-      onClose={() => setActionApp(null)}
-      actions={(actionApp?.actions ?? []).map(action => ({
-        label: action.title || action.id,
-        icon: <Play size={18} color={colors.accent} />,
-        onPress: () => {
-          const app = actionApp;
-          if (!app) return;
-          setActionApp(null);
-          const run = () => {
-            void remote.callAppAction(app.id, action.id)
-              .then(result => {
-                const body = result.body.length > 1800 ? `${result.body.slice(0, 1800)}…` : result.body;
-                Alert.alert(action.title || action.id, `HTTP ${result.status}${body ? `\n${body}` : ""}`);
-              })
-              .catch((caught: unknown) => {
-                Alert.alert(action.title || action.id, caught instanceof Error ? caught.message : String(caught));
-              });
-          };
-          if (action.method !== "GET" && action.method !== "HEAD") {
-            Alert.alert(
-              action.title || action.id,
-              t("apps.confirmAction"),
-              [{ text: t("common.cancel"), style: "cancel" }, { text: t("apps.confirmActionRun"), onPress: run }],
-            );
-          } else {
-            run();
-          }
-        },
-      }))}
-    />
     {editing
       ? <AppMetaDialog
           app={editing}
@@ -1144,11 +1055,8 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
 /**
  * The Apps destination from the conversation list's More menu.
  *
- * Every paired desktop is probed through its own runtime. Only desktops that
- * actually have apps appear in the device dropdown, and one is chosen for the
- * reader immediately — the active desktop when it has apps, otherwise the first
- * one that does — so a phone with one app-capable desktop lands straight on
- * that desktop's app list without an extra tap.
+ * The dropdown offers every desktop that supports apps. Prefer the active
+ * desktop when it has apps, otherwise the first non-empty catalogue.
  */
 export function AppsScreen({ onBack }: { onBack(): void }) {
   const styles = useStyles();
@@ -1294,7 +1202,6 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
               key={selectedDesktop.desktopId}
               desktopId={selectedDesktop.desktopId}
               state={selectedState}
-              widgetReload={refreshVersions[selectedDesktop.desktopId] ?? 0}
               onReloadApps={() => refreshDesktop(selectedDesktop.desktopId)}
               onAppOpenChange={handleAppOpenChange}
               onModifySent={onBack}

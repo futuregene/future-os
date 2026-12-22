@@ -865,6 +865,7 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
         input,
         output,
         context_window,
+        codex_window: Default::default(),
         max_tokens,
         cost: Cost {
             input: cost_input,

@@ -20,9 +20,8 @@ export interface DeviceAppsState {
  *
  * One probe is mounted per paired desktop; callers keep every machine that
  * advertises `apps_v1` (even when its catalogue is empty), which is what the
- * device dropdown offers and what decides whether the Apps entry is reachable. The probe sits inside
- * `DesktopScope` so the read goes down that machine's connection rather than the
- * active one.
+ * device dropdown offers. `DesktopScope` routes the read through that machine
+ * rather than the active one.
  */
 export function AppsProbe({ desktopId, reload, onResult }: {
   desktopId: string;
@@ -97,12 +96,7 @@ export function DesktopAppsProbes({ desktops, refreshVersions, onResult }: {
   </>;
 }
 
-/**
- * Probe every paired desktop's app catalogue and keep the results by machine.
- *
- * Shared by the Apps screen and the conversation list's More menu, so both read
- * the same probe and both agree on which machines actually have apps.
- */
+/** Read the paired desktops' catalogues only while the Apps screen is mounted. */
 export function useDesktopAppsCatalog() {
   const remote = useRemoteControls();
   const [appsByDesktop, setAppsByDesktop] = useState<Record<string, DeviceAppsState>>({});

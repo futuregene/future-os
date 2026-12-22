@@ -111,6 +111,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   draft: boolean;
   draftMode: "chat" | "workspace";
   draftWorkspaceId: string;
+  draftPersistent: boolean;
+  setDraftPersistent(enabled: boolean): void;
   timeline: TimelineState;
   timelinePending: boolean;
   timelineSyncStatus: import("@future-os/remote-client/syncEngine").TimelineSyncStatus;
@@ -399,6 +401,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   catalogs: {
     catalogs: CatalogEntry[];
     machines: MachineSummary[];
+    /** The More menu needs the capability, not the contents of each desktop's app list. */
+    appsAvailable: boolean;
     refresh(): Promise<void>;
     reconnect(): void;
     commandsFor(desktopId: string): DesktopCommands | null;
@@ -476,6 +480,7 @@ function samePublishedData(previous: RuntimeEntry | undefined, next: RuntimeEntr
     && previous.catalog.approvalTier === next.catalog.approvalTier
     && previous.catalog.sandboxAvailable === next.catalog.sandboxAvailable
     && previous.catalog.sandboxCode === next.catalog.sandboxCode
+    && previous.conversation.draftPersistent === next.conversation.draftPersistent
     && previous.conversation.modelId === next.conversation.modelId
     && previous.conversation.thinkingLevel === next.conversation.thinkingLevel
     && previous.conversation.sessionUsage === next.conversation.sessionUsage;
@@ -600,6 +605,10 @@ const NO_MANAGEMENT = {
   skillRecoToday: noop as never,
   recordSkillReco: noop as never,
   codexAdapter: noop as never,
+  getComputerUseStatus: noop as never,
+  setComputerUseEnabled: noop as never,
+  requestComputerUsePermissions: noop as never,
+  openComputerUseSettings: noop as never,
   listProviders: noop as never,
   updateBuiltinProvider: noop as never,
   upsertCustomProvider: noop as never,
@@ -614,8 +623,6 @@ const NO_MANAGEMENT = {
   runTask: noop as never,
   listTaskRuns: noop as never,
   listApps: noop as never,
-  callAppAction: noop as never,
-  listAppWidgetSummaries: noop as never,
   appManifest: noop as never,
   appResource: noop as never,
   appBridge: noop as never,
@@ -682,6 +689,8 @@ function machineSurface(
     draft: runtime?.draft ?? false,
     draftMode: runtime?.draftMode ?? "chat",
     draftWorkspaceId: runtime?.draftWorkspaceId ?? "",
+    draftPersistent: runtime?.draft === true && runtime.conversation.draftPersistent,
+    setDraftPersistent: runtime?.conversation.setDraftPersistent ?? noop,
     streaming: runtime?.streaming ?? false,
     compacting: runtime?.compacting ?? false,
     modelId: runtime?.conversation.modelId ?? "",
@@ -1148,6 +1157,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     return {
       catalogs: catalogEntries,
       machines,
+      appsAvailable: activeRuntime?.connection.capabilities.has("apps_v1")
+        || others.some(entry => entry.connection.capabilities.has("apps_v1")),
       refresh: async () => {
         await Promise.allSettled(
           [...registryRef.current.values()].map((entry) => entry.catalog.refreshSessions()),
@@ -1288,6 +1299,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     activeDesktopId,
     activeRuntime?.catalog.sessions,
     activeRuntime?.catalog.workspaces,
+    activeRuntime?.connection.capabilities,
     activeRuntime?.desktopId,
     activeRuntime?.label,
     pairedIds,
@@ -1384,6 +1396,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     activeRuntime?.conversation.probeGitRepo,
     activeRuntime?.conversation.getGitCommit,
     activeRuntime?.conversation.listSkills,
+    activeRuntime?.conversation.draftPersistent,
     activeRuntime?.conversation.modelId,
     activeRuntime?.conversation.newConversation,
     activeRuntime?.conversation.prepareAttachment,

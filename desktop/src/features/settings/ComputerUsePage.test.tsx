@@ -108,6 +108,23 @@ describe("computerUsePage", () => {
     expect(container.textContent).toContain("Not available on this platform yet");
   });
 
+  it("shows prerequisite checks and distinguishes missing required from optional checks", async () => {
+    invokeCommand.mockResolvedValueOnce(status({
+      prerequisites: [
+        { id: "helper", ok: false, required: true, detail: "helper not installed" },
+        { id: "future_cli", ok: false, required: false, detail: "not found on PATH" },
+      ],
+    }));
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    expect(container.textContent).toContain("Prerequisites");
+    expect(container.textContent).toContain("Helper installed");
+    expect(container.textContent).toContain("helper not installed");
+    expect(container.textContent).toContain("future CLI");
+    expect(container.textContent).toContain("Missing");
+    expect(container.textContent).toContain("Optional, not found");
+  });
+
   it("shows backend, capabilities, degradation and last request timing from shared status", async () => {
     invokeCommand.mockResolvedValueOnce(status({
       enabled: true,

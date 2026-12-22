@@ -246,6 +246,16 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     new URLSearchParams(window.location.search).get("session") ?? "",
   );
   const [draft, setDraft] = useState(false);
+  const [draftMode, setDraftMode] = useState<"chat" | "workspace">("chat");
+  const [draftWorkspaceId, setDraftWorkspaceId] = useState("");
+  const [draftPersistent, setDraftPersistent] = useState(false);
+  const newConversation = async (mode: "chat" | "workspace" = "chat", workspaceId = "") => {
+    setSelectedSessionId("");
+    setDraftMode(mode);
+    setDraftWorkspaceId(workspaceId);
+    setDraftPersistent(false);
+    setDraft(true);
+  };
   /**
    * Whether the demo conversation is mid-run, and whether its host refuses what
    * the composer sends.
@@ -421,10 +431,10 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     ]));
   }, [scriptedCompaction, renderMode, olderLoaded, parserDemo]);
   const timeline = useMemo(
-    () => (selectedSessionId === "" || selectedSessionId === primarySessionId
+    () => draft ? timelineFromEntries([]) : (selectedSessionId === "" || selectedSessionId === primarySessionId
       ? baseTimeline
       : { ...baseTimeline, items: baseTimeline.items.slice(0, 2) }),
-    [baseTimeline, selectedSessionId, primarySessionId],
+    [baseTimeline, draft, selectedSessionId, primarySessionId],
   );
 
   // Switching desktops moves the whole pairing, as the real `switchDesktop`
@@ -489,6 +499,19 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     enabled: computerUseEnabled,
     globalEnabled: true,
     effective: computerUseEnabled,
+  });
+  const computerUseStatus = () => ({
+    enabled: computerUseEnabled,
+    platformSupported: true,
+    permissionsRequired: true,
+    helperInstalled: true,
+    helperPath: "/Applications/FutureOS Computer Use.app",
+    socketPath: "/Users/me/.future/run/computer-use.sock",
+    running: computerUseEnabled,
+    permissions: { screenRecording: true, accessibility: true, secureInput: false },
+    helperVersion: "1.0.0",
+    frontmost: null,
+    error: null,
   });
 
   const value = withFallback({
@@ -599,8 +622,10 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     selectedSessionId,
     selectedTitle: activeSessions.find(session => session.sessionId === selectedSessionId)?.title ?? "",
     draft,
-    draftMode: "chat",
-    draftWorkspaceId: "",
+    draftMode,
+    draftWorkspaceId,
+    draftPersistent,
+    setDraftPersistent,
     timeline,
     // Read once when the conversation opens, so the panel is drawn without a run
     // having to be in flight.
@@ -657,7 +682,9 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       "fork_v1",
       "tasks_v1",
       "persistent_v1",
+      "persistent_prompt_v1",
       "computer_use_v1",
+      "computer_use_settings_v1",
       // What the shipping client declares (src/remote/client.ts); the lean
       // fixtures are the feed a desktop serves a client that asked for it.
       "lean_events_v1",
@@ -674,6 +701,13 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       setComputerUseEnabled(enabled);
       return { enabled, globalEnabled: true, effective: enabled };
     },
+    getComputerUseStatus: async () => computerUseStatus(),
+    setComputerUseEnabled: async (enabled: boolean) => {
+      setComputerUseEnabled(enabled);
+      return { ...computerUseStatus(), enabled };
+    },
+    requestComputerUsePermissions: async () => computerUseStatus(),
+    openComputerUseSettings: async () => computerUseStatus(),
 
     // Actions the harness drives for real
     selectSession: async (sessionId: string) => {
@@ -687,13 +721,13 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     refreshSessionUsage: async () => {
       setUsageOverride(demoRefreshedSessionUsage);
     },
-    newConversation: async () => setDraft(true),
+    newConversation,
     // Creating on a machine that was named outright. The harness holds one
     // desktop's catalogue, so the machine is what moves and the draft opens there
     // — the same two things the real provider does (see `newConversationOn`).
-    newConversationOn: async (desktopId: string) => {
+    newConversationOn: async (desktopId: string, mode?: "chat" | "workspace", workspaceId?: string) => {
       if (desktopId) setDesktopId(desktopId);
-      setDraft(true);
+      await newConversation(mode, workspaceId);
     },
     closeConversation: () => {
       setDraft(false);

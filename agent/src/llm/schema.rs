@@ -774,6 +774,7 @@ pub struct ModelCapabilities {
     pub supports_parallel_tools: bool,
     pub reasoning: ReasoningCapabilities,
     pub context_window: i32,
+    pub codex_window: crate::models::CodexWindow,
     pub max_output_tokens: i32,
 }
 
@@ -1003,6 +1004,7 @@ impl ResolvedModelTarget {
                         .any(|level| level.as_str() != "off"),
                 },
                 context_window: model.context_window,
+                codex_window: model.codex_window,
                 max_output_tokens: model.max_tokens,
             },
             generation: GenerationConfig {

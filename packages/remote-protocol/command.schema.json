@@ -249,7 +249,7 @@
       "default": false,
       "x-ts-type": "boolean",
       "type": "boolean",
-      "description": "set_task_enabled"
+      "description": "set_task_enabled / set_computer_use_enabled"
     },
     "upstreamTaskId": {
       "x-rust-name": "upstream_task_id",
@@ -577,7 +577,7 @@
       "x-rust-type": "serde_json::Value",
       "default": null,
       "x-ts-type": "Record<string, unknown>",
-      "description": "Persistent Mode control payload (`get_persistent` / `persistent_control`)."
+      "description": "Persistent Mode control payload. On a new-session `prompt`, `{ action: \"start\" }` arms the first turn (persistent_prompt_v1)."
     },
     "terminalId": {
       "x-rust-name": "terminal_id",

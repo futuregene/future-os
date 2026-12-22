@@ -22,9 +22,12 @@ export function SessionModesComposerControl({
 }) {
   const { colors } = useTheme();
   const sessionId = remote.selectedSessionId;
-  const persistentSupported = remote.capabilities?.has("persistent_v1") === true
-    && typeof remote.getPersistent === "function";
-  const computerUseSupported = remote.capabilities?.has("computer_use_v1") === true
+  const draft = remote.draft && !sessionId;
+  const persistentSupported = draft
+    ? remote.capabilities?.has("persistent_prompt_v1") === true
+    : !!sessionId && remote.capabilities?.has("persistent_v1") === true
+      && typeof remote.getPersistent === "function";
+  const computerUseSupported = !!sessionId && remote.capabilities?.has("computer_use_v1") === true
     && typeof remote.getSessionComputerUse === "function"
     && typeof remote.setSessionComputerUse === "function";
   const [snapshot, setSnapshot] = useState<PersistentSnapshot | null>(null);
@@ -63,11 +66,11 @@ export function SessionModesComposerControl({
     return () => sub.remove();
   }, [loadComputerUse, loadPersistent]);
 
-  if ((!persistentSupported && !computerUseSupported) || !sessionId)
+  if (!persistentSupported && !computerUseSupported)
     return null;
 
-  const task = snapshot?.task;
-  const on = !!task && (task.phase === "active" || task.phase === "waiting") && task.enabled;
+  const task = draft ? null : snapshot?.task;
+  const on = draft ? remote.draftPersistent : !!task && (task.phase === "active" || task.phase === "waiting") && task.enabled;
   const paused = task?.phase === "paused" && task.enabled;
   const resumable = task?.phase === "paused" && !task.enabled;
   const taskShowing = !!task && task.phase !== "done" && task.phase !== "stopped";
@@ -95,11 +98,18 @@ export function SessionModesComposerControl({
   };
 
   const enabled = on || paused;
-  const togglePersistent = () => void control({
-    action: enabled ? "off" : resumable ? "resume" : "start",
-    ...(!enabled && !resumable ? { rootUserEntryId: "composer" } : {}),
-    expectedRevision: task?.revision,
-  });
+  const togglePersistent = () => {
+    if (draft) {
+      remote.setDraftPersistent(!enabled);
+      setOpen(false);
+      return;
+    }
+    void control({
+      action: enabled ? "off" : resumable ? "resume" : "start",
+      ...(!enabled && !resumable ? { rootUserEntryId: "composer" } : {}),
+      expectedRevision: task?.revision,
+    });
+  };
 
   const toggleComputerUse = async () => {
     if (!computerUse || !remote.setSessionComputerUse)
@@ -133,26 +143,32 @@ export function SessionModesComposerControl({
               ? t("chat.persistentActive")
               : t("chat.persistentOffStatus");
   const persistentStatus = persistentSupported ? label : t("chat.persistentUnavailable");
-  const computerUseOn = computerUse?.effective === true;
+  const switchesOn = computerUse?.effective === true;
+  const modelBlocked = switchesOn && computerUse?.modelSupportsImages === false;
+  const computerUseOn = switchesOn && !modelBlocked;
   const pendingGlobal = computerUse?.enabled === true && computerUse.globalEnabled === false;
   const computerUseStatus = !computerUse
     ? t("chat.computerUseUnavailable")
     : computerUseOn
       ? t("chat.computerUseOn")
-      : pendingGlobal
-        ? t("chat.computerUseGlobalOff")
-        : t("chat.computerUseOff");
+      : modelBlocked
+        ? t("chat.computerUseModelNeedsImages")
+        : pendingGlobal
+          ? t("chat.computerUseGlobalOff")
+          : t("chat.computerUseOff");
   const computerUseHint = computerUseOn
     ? t("chat.computerUseHintOn")
-    : pendingGlobal
-      ? t("chat.computerUseHintPending")
-      : t("chat.computerUseHintOff");
-  const lit = on || paused || computerUse?.enabled === true;
+    : modelBlocked
+      ? t("chat.computerUseHintModel")
+      : pendingGlobal
+        ? t("chat.computerUseHintPending")
+        : t("chat.computerUseHintOff");
+  const lit = enabled || (computerUseSupported && computerUse?.enabled === true);
 
   return (
     <>
       <Pressable
-        accessibilityLabel={t("chat.sessionModesTrigger", {
+        accessibilityLabel={draft ? `${t("chat.persistentTitle")}: ${persistentStatus}` : t("chat.sessionModesTrigger", {
           persistent: persistentStatus,
           computerUse: computerUseSupported ? computerUseStatus : t("chat.computerUseUnavailable"),
         })}
@@ -193,7 +209,9 @@ export function SessionModesComposerControl({
             {persistentSupported && (
               <View style={{ gap: 6 }}>
                 <Pressable
-                  accessibilityLabel={enabled ? t("chat.persistentAction.off") : resumable ? t("chat.persistentAction.resume") : t("chat.persistentStart")}
+                  accessibilityLabel={enabled
+                    ? draft ? t("chat.persistentDraftOff") : t("chat.persistentAction.off")
+                    : resumable ? t("chat.persistentAction.resume") : t("chat.persistentStart")}
                   accessibilityRole="switch"
                   aria-checked={enabled}
                   accessibilityState={{ disabled: disabled || busy }}
@@ -220,6 +238,9 @@ export function SessionModesComposerControl({
                     <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface }} />
                   </View>
                 </Pressable>
+                {draft && (
+                  <Text style={{ color: colors.inkMuted, fontSize: 12 }}>{t("chat.persistentDraftHint")}</Text>
+                )}
                 {taskShowing && (
                   <>
                     {task?.objective ? <Text style={{ color: colors.ink }}>{task.objective}</Text> : null}

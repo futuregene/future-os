@@ -126,6 +126,8 @@
   "settingsHostContentHint": "Read-only summary here; manage them on the desktop itself.",
   "countModels": "on that desktop",
   "models": "Models",
+  "computerUseSettingsHint": "That computer's global Computer Use switch, helper status and system permissions.",
+  "computerUseSettingsUnsupported": "Update FutureOS on that computer to manage Computer Use from here.",
   "providers": "Model providers",
   "skills": "Skills",
   "skillsHint": "Installed on that computer.",
@@ -298,6 +300,8 @@
   "computerUseHintOn": "Applies to this conversation only; the global switch is on.",
   "computerUseHintPending": "Turn on the global Computer Use switch on that computer to activate it.",
   "computerUseHintOff": "Applies to this conversation only and also needs the global Computer Use switch on.",
+  "computerUseModelNeedsImages": "Model needs image input",
+  "computerUseHintModel": "Switch to a model that accepts image input to inject Computer Use tools.",
   "computerUseToggleOn": "Computer Use is enabled for this conversation; click to turn off",
   "computerUseToggleOff": "Turn on Computer Use for this conversation (the global switch must also be on)",
   "computerUsePendingTitle": "Enabled for this conversation, but the global Computer Use switch is off"

@@ -176,4 +176,33 @@ export interface SessionComputerUseState {
   enabled: boolean;
   globalEnabled: boolean;
   effective: boolean;
+  modelSupportsImages?: boolean;
+}
+
+export interface ComputerUsePrerequisite {
+  id: string;
+  ok: boolean;
+  required: boolean;
+  detail: string;
+}
+
+/** Global Computer Use switch, helper and OS permission status on the desktop. */
+export interface ComputerUseStatus {
+  enabled: boolean;
+  platformSupported: boolean;
+  permissionsRequired?: boolean;
+  helperInstalled: boolean;
+  helperPath: string;
+  socketPath: string;
+  running: boolean;
+  permissions: { screenRecording: boolean; accessibility: boolean; secureInput?: boolean };
+  helperVersion: string;
+  frontmost?: { app?: string; title?: string } | null;
+  error?: string | null;
+  backend?: string | { name?: string; id?: string; kind?: string; platform?: string; route?: string } | null;
+  capabilities?: Record<string, boolean | string | number | string[] | null | undefined> | string[] | null;
+  features?: Record<string, boolean | string | number | string[] | null | undefined> | string[] | null;
+  degradation?: string | string[] | { active?: boolean; degraded?: boolean; reason?: string; reasons?: string[]; detail?: string } | null;
+  lastRequestMs?: number | null;
+  prerequisites?: ComputerUsePrerequisite[];
 }

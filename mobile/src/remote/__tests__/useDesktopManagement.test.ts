@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import type { RemoteClient } from "../client";
@@ -315,77 +316,45 @@ test("list_apps keeps a desktop's declarative lite manifest and drops malformed 
   } finally { act(() => h.tree.unmount()); }
 });
 
-test("list_apps carries hasWidget and widget summaries parse entries with per-entry errors", async () => {
+test("list_apps returns the catalogue while stale resource cleanup is still pending", async () => {
+  const h = mount();
+  let finishScan!: (keys: string[]) => void;
+  const scan = new Promise<string[]>(resolve => { finishScan = resolve; });
+  const getKeys = jest.spyOn(AsyncStorage, "getAllKeys").mockReturnValueOnce(scan);
+  try {
+    h.requestRetry.mockResolvedValueOnce({ data: { apps: [{ id: "monitor" }] } });
+    const loaded = h.api.listApps();
+    // Let the mocked desktop reply, but keep the storage read blocked.
+    const result = await Promise.race([loaded, new Promise<null>(resolve => setTimeout(() => resolve(null), 0))]);
+    expect(getKeys).toHaveBeenCalled();
+    expect(result?.apps[0]?.id).toBe("monitor");
+  } finally {
+    finishScan([]);
+    getKeys.mockRestore();
+    act(() => h.tree.unmount());
+  }
+});
+
+test("list_apps keeps the workspace and skips desktop-only widget and action metadata", async () => {
   const h = mount();
   try {
     h.requestRetry.mockResolvedValueOnce({
       data: {
         serverRunning: true,
         workspaceId: "ws-apps",
-        apps: [
-          { id: "monitor", title: "Monitor", hasBackend: true, hasWidget: true, pinned: false, status: "ok" },
-          { id: "plain", title: "Plain", hasBackend: false, pinned: false, status: "ok" },
-        ],
+        apps: [{
+          id: "monitor", title: "Monitor", hasBackend: true, hasWidget: true, pinned: true, status: "ok",
+          actions: [{ id: "refresh", method: "POST", path: "/api/refresh" }],
+        }],
       },
     });
     const snapshot = await h.api.listApps();
     expect(snapshot.workspaceId).toBe("ws-apps");
-    expect(snapshot.apps[0]!.hasWidget).toBe(true);
-    expect(snapshot.apps[1]!.hasWidget).toBe(false);
-
-    // An empty batch never reaches the desktop.
-    await expect(h.api.listAppWidgetSummaries([])).resolves.toEqual([]);
-    await expect(h.api.listAppWidgetSummaries(["  "])).resolves.toEqual([]);
+    expect(snapshot.apps[0]).toMatchObject({ id: "monitor", title: "Monitor", pinned: true });
+    expect(snapshot.apps[0]).not.toHaveProperty("hasWidget");
+    expect(snapshot.apps[0]).not.toHaveProperty("actions");
     expect(h.requestRetry).toHaveBeenCalledTimes(1);
-
-    h.requestRetry.mockResolvedValueOnce({
-      data: [
-        {
-          appId: "monitor",
-          summary: {
-            appId: "monitor",
-            metrics: [{ label: "CPU", value: "12%" }, { label: "bad" }],
-            text: "All systems nominal",
-            updatedAt: 1700000000000,
-            fetchedAt: 1700000000001,
-          },
-        },
-        { appId: "broken", summary: null, error: "widget route returned 500" },
-        { bad: true },
-      ],
-    });
-    const entries = await h.api.listAppWidgetSummaries(["monitor", "monitor", " ", "broken"]);
-    expect(h.requestRetry).toHaveBeenLastCalledWith(
-      { type: "app_widget_summaries", appRequest: { ids: ["monitor", "broken"] } },
-      "settings",
-    );
-    expect(entries).toEqual([
-      {
-        appId: "monitor",
-        summary: {
-          appId: "monitor",
-          metrics: [{ label: "CPU", value: "12%" }],
-          text: "All systems nominal",
-          updatedAt: 1700000000000,
-          fetchedAt: 1700000000001,
-        },
-        error: null,
-      },
-      { appId: "broken", summary: null, error: "widget route returned 500" },
-    ]);
-
-    // `{ entries }` is accepted too, and a malformed reply rejects so the
-    // caller keeps its last good summary and marks it unavailable.
-    h.requestRetry.mockResolvedValueOnce({
-      data: { entries: [{ appId: "wrapped", summary: null, error: "nope" }] },
-    });
-    await expect(h.api.listAppWidgetSummaries(["wrapped"])).resolves.toEqual([
-      { appId: "wrapped", summary: null, error: "nope" },
-    ]);
-    h.requestRetry.mockResolvedValueOnce({ data: { nonsense: true } });
-    await expect(h.api.listAppWidgetSummaries(["monitor"])).rejects.toThrow("remote widget summaries were empty");
-    h.requestRetry.mockResolvedValueOnce({ data: null });
-    await expect(h.api.listAppWidgetSummaries(["monitor"])).rejects.toThrow("remote widget summaries were empty");
+    expect(h.requestRetry).toHaveBeenCalledWith({ type: "list_apps" }, "settings");
   } finally { act(() => h.tree.unmount()); }
 });
 

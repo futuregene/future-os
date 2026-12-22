@@ -891,6 +891,7 @@ const taskList = tasks.map(task => ({ ...task }));
 // Harness-only composer controls. The query flag seeds the first render; the
 // setter mutates it so a click shows the authoritative next snapshot.
 let sessionComputerUseEnabled = new URLSearchParams(window.location.search).get("cua") === "on";
+let globalComputerUseEnabled = new URLSearchParams(window.location.search).get("cuaGlobal") === "on";
 let persistentActive = new URLSearchParams(window.location.search).get("persistent") === "active";
 
 function sessionComputerUseState() {
@@ -899,6 +900,35 @@ function sessionComputerUseState() {
     enabled: sessionComputerUseEnabled,
     globalEnabled,
     effective: sessionComputerUseEnabled && globalEnabled,
+  };
+}
+
+function globalComputerUseStatus() {
+  return {
+    enabled: globalComputerUseEnabled,
+    platformSupported: true,
+    permissionsRequired: true,
+    helperInstalled: true,
+    helperPath: "/Applications/FutureOS Computer Use.app",
+    socketPath: "/Users/me/.future/run/computer-use.sock",
+    running: globalComputerUseEnabled,
+    permissions: { screenRecording: true, accessibility: true, secureInput: false },
+    helperVersion: "1.0.0",
+    frontmost: null,
+    error: null,
+    backend: "macos-swift",
+    features: ["session-isolation", "helper-epoch", "target", "deadline", "image-handle"],
+    degradation: [],
+    lastRequestMs: 0.7,
+    prerequisites: [
+      { id: "platform", ok: true, required: true, detail: "macos" },
+      { id: "helper", ok: true, required: true, detail: "/Applications/FutureOS Computer Use.app" },
+      { id: "helper_running", ok: globalComputerUseEnabled, required: false, detail: globalComputerUseEnabled ? "running v1.0.0" : "not running; starts on demand" },
+      { id: "helper_version", ok: true, required: false, detail: "matches installed v1.0.0" },
+      { id: "permissions", ok: true, required: true, detail: "screenRecording, accessibility granted" },
+      { id: "environment", ok: true, required: true, detail: "/usr/bin/open, /usr/sbin/screencapture available" },
+      { id: "future_cli", ok: true, required: false, detail: "/opt/homebrew/bin/future" },
+    ],
   };
 }
 
@@ -963,6 +993,13 @@ const handlers: Record<string, (args: any) => unknown> = {
     sessionComputerUseEnabled = Boolean(args?.enabled);
     return sessionComputerUseState();
   },
+  get_computer_use_status: () => globalComputerUseStatus(),
+  set_computer_use_enabled: (args) => {
+    globalComputerUseEnabled = Boolean(args?.enabled);
+    return globalComputerUseStatus();
+  },
+  request_computer_use_permissions: () => globalComputerUseStatus(),
+  open_computer_use_settings: () => globalComputerUseStatus(),
   // Captures opt into an active task with `?persistent=active`; otherwise this
   // reports the idle snapshot the real agent returns.
   persistent_get: () => persistentSnapshot(),
@@ -1771,6 +1808,14 @@ const handlers: Record<string, (args: any) => unknown> = {
       case "set_session_computer_use":
         sessionComputerUseEnabled = command.enabled === true;
         return sessionComputerUseState();
+      case "get_computer_use_status":
+        return globalComputerUseStatus();
+      case "set_computer_use_enabled":
+        globalComputerUseEnabled = command.enabled === true;
+        return globalComputerUseStatus();
+      case "request_computer_use_permissions":
+      case "open_computer_use_settings":
+        return globalComputerUseStatus();
       case "get_session_entries":
         return {
           entries: sessionEntries(String(command.sessionId)),

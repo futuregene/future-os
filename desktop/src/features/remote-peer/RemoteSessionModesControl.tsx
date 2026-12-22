@@ -156,20 +156,26 @@ export function RemoteSessionModesControl({
       : task?.phase === "done"
         ? t("persistentCompleteStatus")
         : t("persistentOffStatus");
-  const computerUseOn = computerUse?.effective === true;
+  const switchesOn = computerUse?.effective === true;
+  const modelBlocked = switchesOn && computerUse?.modelSupportsImages === false;
+  const computerUseOn = switchesOn && !modelBlocked;
   const pendingGlobal = computerUse?.enabled === true && computerUse.globalEnabled === false;
   const computerUseStatus = !computerUse
     ? t("computerUseUnavailable")
     : computerUseOn
       ? t("computerUseOn")
-      : pendingGlobal
-        ? t("computerUseGlobalOff")
-        : t("computerUseOff");
+      : modelBlocked
+        ? t("computerUseModelNeedsImages")
+        : pendingGlobal
+          ? t("computerUseGlobalOff")
+          : t("computerUseOff");
   const computerUseHint = computerUseOn
     ? t("computerUseHintOn")
-    : pendingGlobal
-      ? t("computerUseHintPending")
-      : t("computerUseHintOff");
+    : modelBlocked
+      ? t("computerUseHintModel")
+      : pendingGlobal
+        ? t("computerUseHintPending")
+        : t("computerUseHintOff");
 
   return (
     <SessionModesMenu

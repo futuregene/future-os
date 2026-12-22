@@ -9,9 +9,6 @@ import type {
   RemoteTaskRun,
 } from "./taskTypes";
 import type {
-  AppWidgetEntry,
-  AppWidgetMetric,
-  AppWidgetSummary,
   RemoteAppBundle,
   RemoteAppHttpRequest,
   RemoteAppHttpResponse,
@@ -30,6 +27,7 @@ import {
 import type {
   AvailableSkill,
   BuiltinProviderUpdate,
+  ComputerUseStatus,
   CustomProviderUpsert,
   DesktopSettings,
   InstalledSkill,
@@ -89,55 +87,6 @@ function parseRemoteAppManifest(raw: unknown, appId: string, theme: "dark" | "li
     missing,
     unchanged: typeof row.unchanged === "number" ? row.unchanged : 0,
   };
-}
-
-/**
- * Parse the host's `app_widget_summaries` reply (`AppWidgetEntry[]`). Every
- * entry keeps its own error so one broken app never hides its siblings' cards.
- * A reply that is neither the array nor `{ entries }` is rejected: the hook
- * then keeps the last good summaries and marks them unavailable instead of
- * pretending every card is empty.
- */
-function parseRemoteWidgetEntries(raw: unknown): AppWidgetEntry[] {
-  const rows = Array.isArray(raw)
-    ? raw
-    : raw && typeof raw === "object" && Array.isArray((raw as { entries?: unknown }).entries)
-      ? (raw as { entries: unknown[] }).entries
-      : null;
-  if (!rows) throw new Error("remote widget summaries were empty");
-  return rows.flatMap((entry): AppWidgetEntry[] => {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
-    const row = entry as Record<string, unknown>;
-    if (typeof row.appId !== "string" || !row.appId) return [];
-    let summary: AppWidgetSummary | null = null;
-    const rawSummary = row.summary;
-    if (rawSummary && typeof rawSummary === "object" && !Array.isArray(rawSummary)) {
-      const summaryRow = rawSummary as Record<string, unknown>;
-      const metrics = (Array.isArray(summaryRow.metrics) ? summaryRow.metrics : [])
-        .flatMap((metric): AppWidgetMetric[] => {
-          if (!metric || typeof metric !== "object" || Array.isArray(metric)) return [];
-          const item = metric as Record<string, unknown>;
-          if (typeof item.label !== "string" || typeof item.value !== "string") return [];
-          return [{ label: item.label, value: item.value }];
-        });
-      summary = {
-        appId: typeof summaryRow.appId === "string" && summaryRow.appId ? summaryRow.appId : row.appId,
-        metrics,
-        text: typeof summaryRow.text === "string" ? summaryRow.text : null,
-        updatedAt: typeof summaryRow.updatedAt === "number" && Number.isFinite(summaryRow.updatedAt)
-          ? summaryRow.updatedAt
-          : null,
-        fetchedAt: typeof summaryRow.fetchedAt === "number" && Number.isFinite(summaryRow.fetchedAt)
-          ? summaryRow.fetchedAt
-          : Date.now(),
-      };
-    }
-    return [{
-      appId: row.appId,
-      summary,
-      error: typeof row.error === "string" ? row.error : null,
-    }];
-  });
 }
 
 /** Commands act on one connected desktop. No local preference storage or offline
@@ -278,6 +227,15 @@ export function useDesktopManagement(
       request<void>({ type: "record_skill_reco", skillId, messageHash }, true),
     codexAdapter: (action: NonNullable<RemoteCommand["action"]>) =>
       request<CodexAdapterStatus>({ type: "codex_adapter", action }, true),
+    getComputerUseStatus: () => request<ComputerUseStatus>({ type: "get_computer_use_status" }),
+    setComputerUseEnabled: (enabled: boolean) =>
+      request<ComputerUseStatus>({ type: "set_computer_use_enabled", enabled }, true),
+    requestComputerUsePermissions: () =>
+      request<ComputerUseStatus>({ type: "request_computer_use_permissions" }, true),
+    openComputerUseSettings: async (pane: "screen_recording" | "accessibility") => {
+      await request<void>({ type: "open_computer_use_settings", mode: pane }, true);
+      return request<ComputerUseStatus>({ type: "get_computer_use_status" });
+    },
     listProviders: () => request<ProvidersView>({ type: "list_providers" }),
     // One atomic built-in write: the key (set or cleared) and the Base URL
     // override are applied together, exactly like the desktop dialog.
@@ -329,29 +287,16 @@ export function useDesktopManagement(
           description: typeof row.description === "string" ? row.description : null,
           icon: typeof row.icon === "string" ? row.icon : null,
           hasBackend: row.hasBackend === true,
-          hasWidget: row.hasWidget === true,
           pinned: row.pinned === true,
           status: row.status === "ok" || row.status === "invalid" || row.status === "backendError" ? row.status : "ok",
           error: typeof row.error === "string" ? row.error : null,
           lastOpened: typeof row.lastOpened === "number" ? row.lastOpened : null,
           draft: row.draft === true,
-          actions: (Array.isArray(row.actions) ? row.actions : []).flatMap((entry) => {
-            if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
-            const action = entry as Record<string, unknown>;
-            if (typeof action.id !== "string" || !action.id) return [];
-            if (typeof action.method !== "string" || typeof action.path !== "string") return [];
-            return [{
-              id: action.id,
-              title: typeof action.title === "string" ? action.title : null,
-              description: typeof action.description === "string" ? action.description : null,
-              method: action.method,
-              path: action.path,
-            }];
-          }),
           lite: parseRemoteLiteApp(row.lite),
         }];
       });
-      await pruneRemoteAppResourceCache(desktopId, apps.map(app => app.id));
+      // A storage scan for removed apps must not delay displaying the catalogue.
+      void pruneRemoteAppResourceCache(desktopId, apps.map(app => app.id));
       return {
         apps,
         workspaceId: raw.workspaceId === undefined ? undefined
@@ -363,48 +308,6 @@ export function useDesktopManagement(
     appManifest,
     appResource,
     appBridge,
-    /**
-     * Card widget summaries for a batch of remote apps. An empty batch sends
-     * no command; the host caps one batch at 32 ids (the hook chunks at that
-     * size) and answers `{ appId, summary?, error? }` per app.
-     */
-    listAppWidgetSummaries: async (ids: string[]): Promise<AppWidgetEntry[]> => {
-      const requested = Array.from(new Set(
-        ids
-          .filter(id => typeof id === "string" && id.trim().length > 0)
-          .map(id => id.trim()),
-      ));
-      if (requested.length === 0) return [];
-      const raw = await request<unknown>({
-        type: "app_widget_summaries",
-        appRequest: { ids: requested },
-      });
-      return parseRemoteWidgetEntries(raw);
-    },
-    /** Run one manifest action on the paired desktop; returns its HTTP-like result. */
-    callAppAction: async (appId: string, actionId: string, body = "") => {
-      const raw = await request<Record<string, unknown> | null>({
-        type: "app_action",
-        appId,
-        appActionId: actionId,
-        appActionBody: body,
-      }, true);
-      if (!raw || typeof raw !== "object") throw new Error("remote app action returned no result");
-      const action = raw.action && typeof raw.action === "object" ? raw.action as Record<string, unknown> : {};
-      return {
-        app: typeof raw.app === "string" ? raw.app : appId,
-        action: {
-          id: typeof action.id === "string" ? action.id : actionId,
-          title: typeof action.title === "string" ? action.title : null,
-          description: typeof action.description === "string" ? action.description : null,
-          method: typeof action.method === "string" ? action.method : "GET",
-          path: typeof action.path === "string" ? action.path : "",
-        },
-        status: typeof raw.status === "number" ? raw.status : 0,
-        ok: raw.ok === true,
-        body: typeof raw.body === "string" ? raw.body : "",
-      };
-    },
     // Prefer the incremental resource protocol; an older host answers the new
     // commands with an unsupported-command error, so every failure falls back to
     // the full `open_app` bundle and the app still opens.

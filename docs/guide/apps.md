@@ -439,7 +439,7 @@ The five starter apps ship with the features other apps are expected to copy:
   bypasses both caches and returns the requested `range` (default `today`).
 - `system-monitor` also declares a card `widget` over its existing read-only
   `GET /api/summary` route (`cpu`, `memory`, `gpu`, `disk` and the `at`
-  timestamp), so its list card shows live usage without opening the app.
+  timestamp), so its desktop card shows live usage without opening the app.
 - Their bundled versions are bumped (`system-monitor` 6, `token-usage` 7,
   `minesweeper` 3, `daily-toolkit` 2, `quick-reference` 1), so existing
   installs refresh the bundled
@@ -560,7 +560,7 @@ routes; `--json` adds a `baseline` object carrying the same per-metric
 ## Card widgets
 
 An app can declare a `widget` in `app.json` to show a compact read-only
-summary on its card in the app list — no iframe, no page session and no
+summary on its card in the desktop app list — no iframe, no page session and no
 kept-alive slot. The host fetches the declared route through the app's normal
 backend session, extracts only the listed fields, and caches the result:
 
@@ -618,15 +618,7 @@ backend session, extracts only the listed fields, and caches the result:
   the same card, and falls back to the compact unavailable note when an older
   host rejects the command; remote polling pauses while the list is hidden, an
   app is open over it, or another desktop is selected.
-- The mobile Apps list renders the same native summary block on a paired
-  desktop's cards (metrics, optional text and update time; no WebView). It asks
-  each desktop's `app_widget_summaries` for the visible, healthy, non-draft
-  `hasWidget` apps in chunks of at most 32 ids, dedupes identical in-flight
-  batches, and keeps last-good summaries cached per desktop. Refreshes run on
-  the 60-second cadence and when the app returns to the foreground; polling
-  pauses while an app is open over the list or the phone app is backgrounded.
-  A failed refresh keeps the last summary and marks it unavailable, while a
-  failed first read shows a compact unavailable note on the ordinary card.
+- The mobile Apps list does not request or display widget summaries.
 
 ## Desktop
 
@@ -707,9 +699,6 @@ backend session, extracts only the listed fields, and caches the result:
   confirmation before running.
 - Saved artifacts: after “Save as app” succeeds, the artifact panel also
   offers “Open app” to jump straight into the newly saved app.
-- Mobile: the app list caches the last catalog for offline viewing, shows an
-  offline indicator, and runs declared actions (with confirmation for
-  non-GET actions) from the app card menu.
 - First-run guides: the first visit to the app list shows a five-step tour
   (add an app, pin, rename and describe, delete, reorder); the first time a
   app is opened a four-step tour shows clicking Modify, picking an element,
@@ -982,11 +971,15 @@ states.
 
 On the **mobile**, the conversation list's **More** menu (`⋯`) has an **Apps**
 destination, shown when at least one paired desktop advertises `apps_v1` —
-even if its app list is empty. It probes every paired desktop that advertises
-`apps_v1` and the device dropdown lists all of them; a desktop that currently
-has apps is selected automatically (the active one first), while no desktop
-is selected when all are empty or disconnected, showing a blank no-apps page
-instead of an error. Tap **Create app with Agent** on an empty desktop or the
+even if its app list is empty. The menu uses the capabilities the desktops
+already reported. Only opening **Apps** requests their catalogues. The
+picker lists all supported desktops and selects the active one if it has
+apps, otherwise the first one with apps. Offline, the phone shows the last
+saved list with an offline notice. If no list has apps, choose a desktop to
+get started. Cards show the name, description and any build or error status.
+Tap a card to open the app; the list has no quick-action menu.
+
+Tap **Create app with Agent** on an empty desktop or the
 dashed **Create app** card above an existing list. Both open a new conversation
 in the selected desktop's shared Git workspace for apps (`~/.future/apps` by
 default). The create-app prompt stays in the composer until you send it.
@@ -1007,12 +1000,8 @@ hashes, verifies each SHA-256 before use, and assembles the same self-contained
 HTML with the freshly renewed token and theme through `app_bridge`. Any
 failure in the incremental path falls back to the full `open_app` bundle, so
 older hosts still open apps; a failed manifest clears that app's cache, stale
-blobs are pruned on each successful open, and `list_apps` drops caches for apps
-no longer in the desktop's catalogue. Cards whose remote app declares
-`hasWidget` also render the native widget summary block (metrics, text and
-update time) from `app_widget_summaries` without opening the bundle or
-creating a WebView; only visible, healthy, non-draft widget apps are requested,
-in 32-id chunks per desktop, with the last-good summary cached per desktop.
+blobs are pruned on each successful open, and `list_apps` returns the catalogue
+without waiting for cleanup of resources from removed apps.
 Swipe/back first leaves the open app for that desktop's app list, and
 only the next back leaves the Apps screen. With `apps_manage_v1`, each app card
 has a pin/unpin button and a drag handle that reorders it within its pinned or
@@ -1136,13 +1125,10 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   shape, selected ids and defensive parsing; `host/src/remote_host/business/apps.rs`
   covers id validation/limit, live snapshot parity and error parity with the
   local status command.
-- Mobile widgets: `mobile/src/remote/__tests__/useDesktopManagement.test.ts`
-  covers `list_apps` `hasWidget` and `app_widget_summaries`
-  empty-batch/parse/per-entry-error handling, while `useAppWidgets.test.ts`,
-  `AppWidgetCard.test.ts` and the widget cases in `AppsScreen.test.ts` cover
-  32-id chunking, per-desktop cache, in-flight dedupe, background/open-app
-  pause and foreground refresh, failure fallback, native card rendering and no
-  WebView or `open_app` bundle.
+- Mobile app list: `RemoteContext.test.ts` and `SessionListHeader.test.ts`
+  cover the capability-only menu entry. `useDesktopManagement.test.ts` and
+  `AppsScreen.test.ts` verify that a catalogue read skips widget and action
+  metadata, does not wait for cache cleanup, and leaves cards tappable.
 - Starter apps: `host/src/apps/defaults/mod.rs` and
   `host/src/apps/defaults_contract.test.mjs` cover bundled versions, manifest
   actions against backend routes, the `system-monitor` widget declaration, the lifecycle/render-budget adoption of
