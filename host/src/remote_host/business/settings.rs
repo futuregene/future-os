@@ -28,6 +28,17 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
         }
+        "get_session_computer_use" | "set_session_computer_use" => {
+            let result = if cmd.cmd_type == "get_session_computer_use" {
+                crate::computer_use::get_session_state(&cmd.session_id).await
+            } else {
+                crate::computer_use::set_session_enabled(&cmd.session_id, cmd.enabled).await
+            };
+            match result {
+                Ok(data) => reply(sink, true, data, None).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
         "get_desktop_settings" => {
             reply_settings(sink, crate::store::get_app_settings()).await;
         }
@@ -1092,6 +1103,68 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&sent.message).unwrap(),
             patch
         );
+        agent.clear_scripts();
+    }
+
+    #[tokio::test]
+    async fn the_computer_use_route_reads_and_updates_the_session_opt_in() {
+        use crate::remote::test_support::{
+            ensure_mock_agent, init_store, mock_agent_lock, HomeGuard, RecordingSink,
+        };
+        use future_remote_protocol::IncomingCmd;
+        let _lock = mock_agent_lock();
+        let _home = HomeGuard::new("business-settings-computer-use");
+        init_store();
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+
+        agent.script_for(
+            "get_session_computer_use",
+            "s1",
+            true,
+            json!({ "enabled": false, "globalEnabled": true, "effective": false }),
+            "",
+        );
+        let sink = RecordingSink::default();
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_session_computer_use".into(),
+                session_id: "s1".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.last();
+        assert!(success, "{error:?}");
+        assert_eq!(data["globalEnabled"], true);
+
+        agent.script_for(
+            "set_session_computer_use",
+            "s1",
+            true,
+            json!({ "enabled": true, "globalEnabled": true, "effective": true }),
+            "",
+        );
+        let sink = RecordingSink::default();
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "set_session_computer_use".into(),
+                session_id: "s1".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.last();
+        assert!(success, "{error:?}");
+        assert_eq!(data["enabled"], true);
+        let sent = agent
+            .last_full_request("set_session_computer_use")
+            .expect("the opt-in reached the Agent");
+        assert!(sent.enabled);
+        assert_eq!(sent.session_id, "s1");
         agent.clear_scripts();
     }
 }

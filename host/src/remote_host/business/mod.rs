@@ -73,6 +73,8 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         | "update_fusion_settings"
         | "get_persistent"
         | "persistent_control"
+        | "get_session_computer_use"
+        | "set_session_computer_use"
         | "get_desktop_settings"
         | "update_desktop_settings"
         | "list_settings_models"
@@ -377,6 +379,8 @@ mod tests {
         "update_fusion_settings",
         "get_persistent",
         "persistent_control",
+        "get_session_computer_use",
+        "set_session_computer_use",
         "get_desktop_settings",
         "get_events_since",
         "get_prompt_receipt",

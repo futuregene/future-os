@@ -34,7 +34,7 @@ pub type DynamicSystemPromptCallback = Arc<dyn Fn() -> String + Send + Sync>;
 /// Names hidden from the next model request (resolved once per request).
 pub type ToolFilterCallback = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 /// Rejects a request before it is sent (budgets, revocation, ownership).
-pub type ModelPreflightCallback = Arc<dyn Fn() -> Result<()> + Send + Sync>;
+pub type ModelPreflightCallback = Arc<dyn Fn(u64) -> Result<()> + Send + Sync>;
 
 /// How far a run had progressed when its model stream was judged truncated,
 /// and how the truncation was detected. Captured at the truncation point so

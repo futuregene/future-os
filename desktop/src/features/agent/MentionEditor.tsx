@@ -62,6 +62,173 @@ const CHOICE_ICON_PATHS = {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+/**
+ * WebKit keeps a GPU compositing surface alive for as long as a focused
+ * editable blinks its native caret (roughly 485–510 MiB of `owned unmapped
+ * (graphics)` on macOS, regardless of window size). After a short idle period
+ * we switch the editor to `-webkit-user-modify: read-only`, which stops that
+ * native blink, and draw a tiny composited caret ourselves. Any input wakes the
+ * native editable synchronously before the browser's default action.
+ */
+const CARET_IDLE_DELAY_MS = 1500;
+const CARET_IDLE_CLASS = "composer-caret-idle";
+
+interface CaretRect {
+  left: number;
+  top: number;
+  height: number;
+}
+
+function supportsWebkitIdleCaret(): boolean {
+  if (typeof CSS === "undefined" || typeof CSS.supports !== "function")
+    return false;
+  if (!CSS.supports("-webkit-user-modify", "read-only"))
+    return false;
+  const ua = navigator.userAgent;
+  return ua.includes("AppleWebKit") && !/Chrome|Chromium|Edg|OPR/.test(ua);
+}
+
+function firstTextRect(range: Range): DOMRect | null {
+  const rects = range.getClientRects();
+  for (const rect of rects) {
+    if (rect.height > 0)
+      return rect;
+  }
+  const rect = range.getBoundingClientRect();
+  return rect.height > 0 ? rect : null;
+}
+
+function lastTextRect(range: Range): DOMRect | null {
+  const rects = range.getClientRects();
+  for (let index = rects.length - 1; index >= 0; index--) {
+    const rect = rects[index]!;
+    if (rect.height > 0)
+      return rect;
+  }
+  const rect = range.getBoundingClientRect();
+  return rect.height > 0 ? rect : null;
+}
+
+function caretInText(node: Text, offset: number): CaretRect | null {
+  const length = node.data.length;
+  if (length === 0)
+    return null;
+  const range = document.createRange();
+  // The glyph after the caret gives its left edge; at the end of the node the
+  // previous glyph's right edge is the caret. A zero-width space still reports
+  // line height, which is what we need for a blank trailing line.
+  if (offset < length) {
+    range.setStart(node, offset);
+    range.setEnd(node, offset + 1);
+    const rect = firstTextRect(range);
+    if (rect)
+      return { left: rect.left, top: rect.top, height: rect.height };
+  }
+  if (offset > 0) {
+    range.setStart(node, Math.max(0, offset - 1));
+    range.setEnd(node, offset);
+    const rect = lastTextRect(range);
+    if (rect)
+      return { left: rect.right, top: rect.top, height: rect.height };
+  }
+  if (offset < length) {
+    range.setStart(node, offset);
+    range.setEnd(node, offset + 1);
+    const rect = firstTextRect(range);
+    if (rect)
+      return { left: rect.right, top: rect.top, height: rect.height };
+  }
+  return null;
+}
+
+function lastTextPoint(node: Node): { node: Text; offset: number } | null {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const text = node as Text;
+    return { node: text, offset: text.data.length };
+  }
+  const children = node.childNodes;
+  for (let index = children.length - 1; index >= 0; index--) {
+    const point = lastTextPoint(children[index]!);
+    if (point)
+      return point;
+  }
+  return null;
+}
+
+function caretAtDomPoint(container: Node, offset: number): CaretRect | null {
+  if (container.nodeType === Node.TEXT_NODE)
+    return caretInText(container as Text, offset);
+  const next = container.childNodes[offset];
+  if (next) {
+    if (next.nodeType === Node.TEXT_NODE) {
+      const rect = caretInText(next as Text, 0);
+      if (rect)
+        return rect;
+    }
+    const probe = document.createRange();
+    probe.selectNodeContents(next);
+    const rect = firstTextRect(probe);
+    if (rect)
+      return { left: rect.left, top: rect.top, height: rect.height };
+  }
+  const previous = container.childNodes[offset - 1];
+  if (previous) {
+    const point = lastTextPoint(previous);
+    if (point)
+      return caretInText(point.node, point.offset);
+    const probe = document.createRange();
+    probe.selectNodeContents(previous);
+    const rect = lastTextRect(probe);
+    if (rect)
+      return { left: rect.right, top: rect.top, height: rect.height };
+  }
+  return null;
+}
+
+function measureIdleCaret(editor: HTMLDivElement, wrapper: HTMLDivElement): CaretRect | null {
+  const editorBox = editor.getBoundingClientRect();
+  const wrapperBox = wrapper.getBoundingClientRect();
+  if (!editorBox.height || !wrapperBox.height)
+    return null;
+  const style = getComputedStyle(editor);
+  const lineHeight = Number.parseFloat(style.lineHeight) || 20;
+  let caret: CaretRect | null = null;
+  const selection = window.getSelection();
+  if (selection && selection.rangeCount > 0) {
+    const range = selection.getRangeAt(0);
+    const anchor = range.collapsed ? range.startContainer : range.endContainer;
+    const offset = range.collapsed ? range.startOffset : range.endOffset;
+    if (editor.contains(anchor))
+      caret = caretAtDomPoint(anchor, offset);
+  }
+  if (!caret) {
+    const end = document.createRange();
+    end.selectNodeContents(editor);
+    end.collapse(false);
+    caret = caretAtDomPoint(end.startContainer, end.startOffset);
+  }
+  if (!caret) {
+    caret = {
+      left: editorBox.left + (Number.parseFloat(style.paddingLeft) || 0),
+      top: editorBox.top + (Number.parseFloat(style.paddingTop) || 0),
+      height: lineHeight,
+    };
+  }
+  if (!Number.isFinite(caret.left) || !Number.isFinite(caret.top))
+    return null;
+  const height = Math.min(Math.max(caret.height, 8), lineHeight * 2, editorBox.height);
+  // A caret scrolled outside the editor's viewport is invisible natively too;
+  // leave the overlay off rather than pinning a fake caret to the edge.
+  if (caret.top < editorBox.top - 1 || caret.top + height > editorBox.bottom + 1)
+    return null;
+  const left = Math.max(editorBox.left, Math.min(caret.left, editorBox.right - 2));
+  return {
+    left: left - wrapperBox.left,
+    top: caret.top - wrapperBox.top,
+    height,
+  };
+}
+
 /** A 12px lucide-shaped glyph, built as SVG nodes (no markup strings). */
 function choiceIcon(paths: readonly string[]): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -243,6 +410,15 @@ export function MentionEditor({
   // Whether the text in the box came from `↑` (and may be walked further) rather
   // than from the reader. Cleared by the next real edit.
   const recallingRef = useRef(false);
+  // Idle native-caret suppression (see CARET_IDLE_DELAY_MS). The class lives on
+  // the wrapper imperatively so a keydown can make the editor editable again
+  // synchronously, before the browser inserts the first key.
+  const caretTimerRef = useRef<number | null>(null);
+  const caretIdleRef = useRef(false);
+  const editorFocusedRef = useRef(false);
+  const wakeCaretRef = useRef<(() => void) | null>(null);
+  const disabledRef = useCommittedRef(Boolean(disabled));
+  const [idleCaret, setIdleCaret] = useState<CaretRect | null>(null);
 
   const slashGroups = useMemo(
     () => slashQuery === null
@@ -286,7 +462,10 @@ export function MentionEditor({
     // input handlers; reconcile from mutations too so the placeholder cannot
     // remain over existing text. Only read the DOM, preserving WebKit IME and
     // the caret. Keep explicit syncs for immediate clear/restore/paste updates.
-    const observer = new MutationObserver(syncEmpty);
+    const observer = new MutationObserver(() => {
+      wakeCaretRef.current?.();
+      syncEmpty();
+    });
     observer.observe(editor, { childList: true, characterData: true, subtree: true });
     syncEmpty();
     return () => observer.disconnect();
@@ -403,6 +582,175 @@ export function MentionEditor({
     document.addEventListener("selectionchange", remember);
     return () => document.removeEventListener("selectionchange", remember);
   }, []);
+
+  // Keep the editor's native caret from blinking forever while idle: in WebKit
+  // that blink alone holds ~500 MiB of GPU graphics memory. After inactivity we
+  // set the editor read-only (no native caret) and, while it holds focus, show
+  // a small blinking overlay at the same caret position. The class is applied
+  // even when focus has drifted to the document body: WebKit keeps the GPU
+  // surface alive for the editor's retained caret until `user-modify` changes.
+  // Any input or pointer event wakes the editor synchronously, before the
+  // browser's default action, so typing, paste, drop, click, IME composition
+  // and programmatic edits all behave as before.
+  useEffect(() => {
+    const editor = editorRef.current;
+    const wrapper = wrapperRef.current;
+    if (!editor || !wrapper || !supportsWebkitIdleCaret())
+      return;
+    let active = true;
+
+    const clearTimer = () => {
+      if (caretTimerRef.current !== null) {
+        window.clearTimeout(caretTimerRef.current);
+        caretTimerRef.current = null;
+      }
+    };
+
+    const leaveIdle = (updateState: boolean) => {
+      wrapper.classList.remove(CARET_IDLE_CLASS);
+      const wasIdle = caretIdleRef.current;
+      caretIdleRef.current = false;
+      if (wasIdle && updateState)
+        setIdleCaret(null);
+    };
+
+    const canIdle = () => active
+      && !disabledRef.current
+      && !isComposingRef.current
+      && document.hasFocus()
+      && editor.isConnected
+      && editor.clientHeight > 0;
+
+    const showOverlay = () => {
+      if (document.activeElement !== editor) {
+        setIdleCaret(null);
+        return;
+      }
+      const rect = measureIdleCaret(editor, wrapper);
+      setIdleCaret(rect);
+    };
+
+    const enterIdle = () => {
+      clearTimer();
+      if (!canIdle())
+        return;
+      wrapper.classList.add(CARET_IDLE_CLASS);
+      caretIdleRef.current = true;
+      showOverlay();
+    };
+
+    const schedule = () => {
+      clearTimer();
+      if (!canIdle())
+        return;
+      caretTimerRef.current = window.setTimeout(enterIdle, CARET_IDLE_DELAY_MS);
+    };
+
+    const wake = () => {
+      // Remove read-only now, not in a later render: the browser's default
+      // keydown action must see an editable box.
+      leaveIdle(true);
+      schedule();
+    };
+    wakeCaretRef.current = wake;
+
+    const onFocus = () => {
+      editorFocusedRef.current = true;
+      wake();
+    };
+    const onBlur = () => {
+      editorFocusedRef.current = false;
+      // Focus moved elsewhere in the app (or to the body after activation).
+      // Keep an already-idle read-only editor as it is, but drop the caret
+      // overlay; if it was still editable, start the countdown now.
+      if (caretIdleRef.current)
+        setIdleCaret(null);
+      else
+        schedule();
+    };
+    const onWindowBlur = () => {
+      clearTimer();
+      leaveIdle(true);
+    };
+    const onWindowFocus = () => {
+      if (document.hasFocus())
+        schedule();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        clearTimer();
+        leaveIdle(true);
+      }
+      else {
+        onWindowFocus();
+      }
+    };
+    const onSelectionChange = () => {
+      const selection = window.getSelection();
+      if (!selection || selection.rangeCount === 0)
+        return;
+      const range = selection.getRangeAt(0);
+      const anchor = range.collapsed ? range.startContainer : range.endContainer;
+      if (!editor.contains(anchor))
+        return;
+      if (caretIdleRef.current) {
+        // The selection moved while idle: reposition the overlay but keep the
+        // read-only suppression running.
+        showOverlay();
+        return;
+      }
+      wake();
+    };
+
+    if (document.hasFocus())
+      schedule();
+
+    editor.addEventListener("focus", onFocus);
+    editor.addEventListener("blur", onBlur);
+    const wakeEvents = [
+      "pointerdown",
+      "mousedown",
+      "touchstart",
+      "keydown",
+      "beforeinput",
+      "input",
+      "compositionstart",
+      "compositionend",
+      "paste",
+      "cut",
+      "drop",
+      "scroll",
+    ];
+    for (const type of wakeEvents)
+      editor.addEventListener(type, wake, true);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("resize", wake);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    document.addEventListener("selectionchange", onSelectionChange);
+
+    return () => {
+      active = false;
+      clearTimer();
+      leaveIdle(false);
+      wakeCaretRef.current = null;
+      editor.removeEventListener("focus", onFocus);
+      editor.removeEventListener("blur", onBlur);
+      for (const type of wakeEvents)
+        editor.removeEventListener(type, wake, true);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("resize", wake);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [disabledRef, isComposingRef]);
+
+  // `disabled` toggles contentEditable and can leave focus in place without a
+  // new focus event; restart the idle countdown once the box can edit again.
+  useEffect(() => {
+    wakeCaretRef.current?.();
+  }, [disabled]);
 
   // Same for the `#` menu: a new query means a new (shorter) result list.
   useEffect(() => {
@@ -1040,6 +1388,15 @@ export function MentionEditor({
 
   return (
     <div className="relative" ref={wrapperRef}>
+      {idleCaret
+        ? (
+            <div
+              aria-hidden="true"
+              className="composer-idle-caret"
+              style={{ left: idleCaret.left, top: idleCaret.top, height: idleCaret.height }}
+            />
+          )
+        : null}
       {choiceEditor
         ? (
             <ChoicePopover
@@ -1153,6 +1510,7 @@ export function MentionEditor({
         onCompositionStart={ime.onCompositionStart}
         onCompositionEnd={() => {
           ime.onCompositionEnd();
+          wakeCaretRef.current?.();
           // After the composed text lands, re-check for an active `@`/`/` trigger.
           requestAnimationFrame(() => {
             if (!isComposingRef.current) {

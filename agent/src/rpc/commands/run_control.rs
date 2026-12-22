@@ -68,32 +68,7 @@ pub(crate) fn handle_prompt(
         &client_request_id,
         busy_policy,
     ) {
-        Ok(ack) => {
-            if crate::persistent::load(&sess.session_manager, &sess.session_id)
-                .ok()
-                .flatten()
-                .is_some_and(|t| {
-                    t.enabled
-                        && matches!(
-                            t.phase,
-                            future_persistent::TaskPhase::Active
-                                | future_persistent::TaskPhase::Waiting
-                        )
-                })
-            {
-                let cost = (*sess.cumulative_cost.lock() * 1_000_000.0)
-                    .round()
-                    .max(0.0) as i64;
-                let _ = crate::persistent::bind_run(
-                    &sess.session_manager,
-                    &sess.session_id,
-                    &ack.run_id,
-                    cost,
-                    true,
-                );
-            }
-            RpcResponse::ok(id, "prompt", serde_json::to_value(ack).unwrap_or_default())
-        }
+        Ok(ack) => RpcResponse::ok(id, "prompt", serde_json::to_value(ack).unwrap_or_default()),
         Err(error) => {
             if let Some(queue_error) = error.downcast_ref::<crate::runtime::RunQueueError>() {
                 let (code, details) = match queue_error {

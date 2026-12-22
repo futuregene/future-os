@@ -12,6 +12,13 @@ pub async fn apps_list() -> Result<future_host::apps::AppsSnapshot, AppError> {
     blocking(future_host::apps::list).await
 }
 
+/// Physical memory pressure used to shrink the desktop's kept-alive app pool.
+#[tauri::command]
+pub async fn apps_memory_status(
+) -> Result<Option<future_host::apps::memory::MemoryStatus>, AppError> {
+    blocking(future_host::apps::memory::status).await
+}
+
 /// The iframe URL for one app. `theme` is "dark" or "light"; the app reads
 /// it from the URL fragment so a app opened while the app is dark stays dark.
 #[tauri::command]

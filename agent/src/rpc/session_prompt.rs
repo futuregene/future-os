@@ -43,6 +43,7 @@ struct ScheduledSettingsSnapshot {
 }
 
 pub(super) struct AcceptedRunSnapshot {
+    pub(super) automatic_persistent: bool,
     run_loop: crate::agent::Loop,
     settings: ScheduledSettingsSnapshot,
 }
@@ -97,6 +98,7 @@ impl RunInputBoundary {
 /// turn without a card carries none.
 #[derive(Clone, Copy)]
 pub(super) struct PromptText<'a> {
+    automatic_persistent: bool,
     message: &'a str,
     model_context: &'a str,
     choice: Option<&'a future_rpc::payloads::QueuedRunChoice>,
@@ -108,6 +110,7 @@ impl<'a> PromptText<'a> {
             message,
             model_context,
             choice: None,
+            automatic_persistent: false,
         }
     }
 
@@ -118,6 +121,13 @@ impl<'a> PromptText<'a> {
     ) -> Self {
         self.choice = choice;
         self
+    }
+
+    pub(super) fn continuation(message: &'a str) -> Self {
+        Self {
+            automatic_persistent: true,
+            ..Self::new(message, "")
+        }
     }
 
     fn user_only(message: &'a str) -> Self {
@@ -595,7 +605,11 @@ impl ServerSession {
         }
         self.scheduled_snapshots.insert(
             ack.run_id.clone(),
-            AcceptedRunSnapshot { run_loop, settings },
+            AcceptedRunSnapshot {
+                run_loop,
+                settings,
+                automatic_persistent: prompt.automatic_persistent,
+            },
         );
         // Only a supersede that actually replaced the queue asked for the
         // interruption this delivers: an append (the compaction case) leaves any
@@ -860,6 +874,11 @@ impl ServerSession {
             Ok(lease) => lease,
             Err(error) => {
                 if !self.ephemeral {
+                    if let Err(cleanup_error) =
+                        crate::persistent::activation_failed(self, &request.run_id)
+                    {
+                        tracing::error!(%cleanup_error,"could not release failed persistent activation");
+                    }
                     if let Err(storage_error) = self
                         .session_manager
                         .cancel_queued_receipts(&self.session_id, &affected)
@@ -946,6 +965,9 @@ impl ServerSession {
             self.session_manager
                 .ensure_execution_allowed(&self.session_id)?;
         }
+        let automatic_persistent = accepted_snapshot
+            .as_ref()
+            .is_some_and(|s| s.automatic_persistent);
         let accepted_settings = accepted_snapshot
             .as_ref()
             .map(|snapshot| &snapshot.settings);
@@ -1166,6 +1188,19 @@ impl ServerSession {
                 let _ = self.runtime.begin_finalizing(&run_lease);
                 let _ = self.runtime.finish(&run_lease);
                 return Err(anyhow::anyhow!("injected post-start failure"));
+            }
+        }
+        if let Some(request) = scheduled.filter(|_| !self.ephemeral) {
+            if let Err(error) = crate::persistent::activate(
+                self,
+                &run_lease.run_id,
+                prompt.message,
+                automatic_persistent.then_some(request.client_request_id.as_str()),
+            ) {
+                let _ = self.runtime.begin_finalizing(&run_lease);
+                let _ = self.runtime.finish(&run_lease);
+                let _ = self.scheduler.finish_active(&run_lease.run_id);
+                return Err(error);
             }
         }
         self.broadcaster.start_run_with_sequence(
@@ -1648,13 +1683,14 @@ impl ServerSession {
         });
         let before_model_request: Option<crate::agent::ModelPreflightCallback> = (!fusion_inner)
             .then(|| {
-                Arc::new(move || {
+                Arc::new(move |reserve_micros: u64| {
                     let cost = (*persistent_credits.lock() * 1_000_000.0).round().max(0.0) as i64;
                     crate::persistent::preflight(
                         &persistent_credit_manager,
                         &persistent_credit_session,
                         &persistent_credit_run,
                         cost,
+                        reserve_micros,
                     )
                 }) as crate::agent::ModelPreflightCallback
             });
@@ -2174,6 +2210,14 @@ impl ServerSession {
                     session_name
                 };
                 let total_cost = *cumulative_cost.lock();
+                let persistent_write = crate::persistent::prepare_terminal(
+                    &session_manager,
+                    &session_id,
+                    &session_cwd,
+                    &commit_run_id,
+                    terminal_state,
+                    (total_cost * 1_000_000.0).round().max(0.0) as i64,
+                )?;
                 let mut info = serde_json::json!({
                     "tokens_in": tokens_in.load(Ordering::Relaxed),
                     "tokens_out": tokens_out.load(Ordering::Relaxed),
@@ -2285,7 +2329,10 @@ impl ServerSession {
                 // Keep the terminal marker last. A crash before the fsync may
                 // leave a missing/partial tail, but cannot expose a terminal
                 // marker followed by an incomplete metadata record.
-                match session_persistence.commit_run(vec![info_entry.clone(), terminal.clone()]) {
+                match session_persistence.commit_run_with_persistent(
+                    vec![info_entry.clone(), terminal.clone()],
+                    persistent_write.clone(),
+                ) {
                     Ok(()) => anyhow::Ok(()),
                     Err(commit_error) => {
                         if session_manager.storage()?.storage_format(&session_id)?
@@ -2310,7 +2357,8 @@ impl ServerSession {
                             run_started,
                             terminal,
                         );
-                        session_persistence.rewrite_run_snapshot(session)?;
+                        session_persistence
+                            .rewrite_run_snapshot_with_persistent(session, persistent_write)?;
                         anyhow::Ok(())
                     }
                 }

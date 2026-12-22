@@ -693,9 +693,10 @@ impl ServerSession {
             } => {
                 self.arm_persistent_timer(until_ms, generation);
             }
-            crate::persistent::AfterRun::Continue { prompt, .. } => {
+            crate::persistent::AfterRun::Continue { prompt, ticket_id } => {
                 self.cancel_persistent_timer();
-                if let Err(error) = self.enqueue_persistent_continuation(&prompt) {
+                if let Err(error) = self.enqueue_persistent_continuation(&prompt, Some(&ticket_id))
+                {
                     tracing::warn!(%error, run_id, "persistent continuation could not be enqueued");
                     if let Ok(Some(task)) = crate::persistent::pause_after_schedule_failure(
                         &self.session_manager,
@@ -713,33 +714,58 @@ impl ServerSession {
         }
     }
 
-    pub(crate) fn enqueue_persistent_continuation(&mut self, message: &str) -> Result<()> {
-        let request_id = format!("persistent-{}", uuid::Uuid::new_v4().simple());
-        let ack = self.enqueue_prompt_with_model_context(
-            crate::rpc::session_prompt::PromptText::new(message, ""),
+    pub(crate) fn cancel_queued_persistent(&mut self) {
+        for request in self.scheduler.queued() {
+            if self
+                .scheduled_snapshots
+                .get(&request.run_id)
+                .is_some_and(|s| s.automatic_persistent)
+            {
+                // Even if durable cancellation fails the activation guard
+                // rejects this ticket after a generation change.
+                if let Err(error) = self.cancel_queued_run(
+                    &request.run_id,
+                    crate::runtime::QueuedCancellationReason::Cancelled,
+                ) {
+                    tracing::warn!(%error,"failed to remove revoked persistent continuation");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn enqueue_persistent_continuation(
+        &mut self,
+        message: &str,
+        ticket_id: Option<&str>,
+    ) -> Result<()> {
+        // Let an already queued human turn consume the boundary. Its final
+        // edited/coalesced payload binds to the task at activation.
+        if self.scheduler.next_startable().is_some() {
+            return Ok(());
+        }
+        let task = crate::persistent::load(&self.session_manager, &self.session_id)?
+            .ok_or_else(|| anyhow::anyhow!("persistent task disappeared"))?;
+        let request_id = crate::persistent::next_ticket_id(&task);
+        anyhow::ensure!(
+            ticket_id.is_none_or(|id| id == request_id),
+            "stale persistent ticket"
+        );
+        self.enqueue_prompt_with_model_context(
+            crate::rpc::session_prompt::PromptText::continuation(message),
             &[],
             &[],
             None,
             &request_id,
             crate::runtime::BusyPolicy::EnqueueIfBusy,
         )?;
-        let cost = (*self.cumulative_cost.lock() * 1_000_000.0)
-            .round()
-            .max(0.0) as i64;
-        let _ = crate::persistent::bind_run(
-            &self.session_manager,
-            &self.session_id,
-            &ack.run_id,
-            cost,
-            true,
-        );
         Ok(())
     }
 
     fn on_persistent_wake(&mut self, generation: u64) {
         match crate::persistent::claim_wake(self, Some(generation)) {
-            Ok(Some(message)) => {
-                if let Err(error) = self.enqueue_persistent_continuation(&message) {
+            Ok(Some((message, ticket_id))) => {
+                if let Err(error) = self.enqueue_persistent_continuation(&message, Some(&ticket_id))
+                {
                     tracing::warn!(%error, "persistent wake could not start");
                     if let Ok(Some(task)) = crate::persistent::pause_after_schedule_failure(
                         &self.session_manager,

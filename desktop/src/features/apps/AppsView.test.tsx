@@ -1088,6 +1088,53 @@ describe("opening a app", () => {
     expect(container.querySelector("iframe[data-testid='app-frame']")).not.toBeNull();
   });
 
+  it("prompts before reloading when the agent commits an update", async () => {
+    vi.useFakeTimers();
+    try {
+      const onSendModify = vi.fn();
+      let commits = [{ sha: "oldsha", subject: "Old version", date: "2026-01-01" }];
+      invokeCommand.mockImplementation(async (command) => {
+        if (command === "apps_open")
+          return SESSION_URL;
+        if (command === "apps_history")
+          return commits;
+        return undefined;
+      });
+      view(snapshot(APPS), { onSendModify });
+      await click(openButton("System monitor"));
+      const opensBefore = invokeCommand.mock.calls.filter(([command]) => command === "apps_open").length;
+
+      await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
+      typeTextarea("Make the cards larger");
+      await click(buttonByText(container, "Send to agent"));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onSendModify).toHaveBeenCalledTimes(1);
+      expect(container.querySelector("[data-testid='app-update-banner']")).toBeNull();
+
+      commits = [
+        { sha: "newsha", subject: "Make cards larger", date: "2026-01-02" },
+        { sha: "oldsha", subject: "Old version", date: "2026-01-01" },
+      ];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(container.querySelector("[data-testid='app-update-banner']")?.textContent)
+        .toContain("A new version is ready");
+      // The old page stays mounted until the reader accepts.
+      expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(opensBefore);
+
+      await click(container.querySelector<HTMLButtonElement>("[data-testid='app-update-accept']")!);
+      expect(container.querySelector("[data-testid='app-update-banner']")).toBeNull();
+      expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(opensBefore + 1);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends the app's resolved theme tokens with the annotate message", async () => {
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty("--color-surface", "#102030");
@@ -1377,6 +1424,11 @@ function backButton(): HTMLButtonElement {
   return container.querySelector<HTMLButtonElement>("[data-app-frame-active='true'] button[aria-label='Back to the list']")!;
 }
 
+function lastAppOpen() {
+  const calls = invokeCommand.mock.calls.filter(([command]) => command === "apps_open");
+  return calls[calls.length - 1];
+}
+
 async function forwardKey(frame: HTMLIFrameElement, key: string, over: Partial<{ source: Window; origin: string }> = {}) {
   await act(async () => {
     window.dispatchEvent(new MessageEvent("message", {
@@ -1431,18 +1483,18 @@ describe("keyboard shortcuts", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "system-monitor", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "system-monitor", theme: "dark" }]);
 
     await press("ArrowRight");
     await act(async () => {
       await Promise.resolve();
     });
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "trade-os", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "trade-os", theme: "dark" }]);
     await press("ArrowRight");
     await act(async () => {
       await Promise.resolve();
     });
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "nebula", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "nebula", theme: "dark" }]);
     // Coming back to a visited app restores its kept-alive page: no new
     // session is minted, the old document is simply shown again.
     await press("ArrowRight");
@@ -1495,7 +1547,7 @@ describe("keyboard shortcuts", () => {
     expect(frame.closest("section")!.getAttribute("data-fullscreen")).toBeNull();
 
     await forwardKey(frame, "ArrowRight");
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "trade-os", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "trade-os", theme: "dark" }]);
 
     // A message from anywhere else is not a key press from this app.
     const opened = invokeCommand.mock.calls.filter(([command]) => command === "apps_open").length;
@@ -1510,7 +1562,7 @@ describe("keyboard shortcuts", () => {
     await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
     expect(container.querySelector("[data-testid='app-modify-app']")).not.toBeNull();
     await press("ArrowRight");
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "trade-os", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "trade-os", theme: "dark" }]);
     expect(container.querySelector("[data-testid='app-modify-app']")).toBeNull();
   });
 
@@ -1519,7 +1571,7 @@ describe("keyboard shortcuts", () => {
     await click(openButton("System monitor"));
     await press("f");
     await press("ArrowRight");
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "trade-os", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "trade-os", theme: "dark" }]);
     expect(appFrame().closest("section")!.getAttribute("data-fullscreen")).toBe("true");
   });
 });
@@ -1774,6 +1826,94 @@ describe("live app updates", () => {
     expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(4);
   });
 
+  it("uses the backend grace period after returning to the app list", async () => {
+    vi.useFakeTimers();
+    try {
+      view(snapshot(APPS));
+      await click(openButton("Trade OS"));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      await click(backButton());
+      expect(container.contains(frame)).toBe(true);
+      // No app is open on the list, but the hidden backend page still gets its
+      // own 20 s grace period instead of the plain 60 s one.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(19_000);
+      });
+      expect(container.contains(frame)).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(container.contains(frame)).toBe(false);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the suspend timer when Chromium heap samples change", async () => {
+    vi.useFakeTimers();
+    const originalMemory = Object.getOwnPropertyDescriptor(performance, "memory");
+    Object.defineProperty(performance, "memory", {
+      configurable: true,
+      value: { usedJSHeapSize: 10_000_000, jsHeapSizeLimit: 100_000_000 },
+    });
+    try {
+      view(snapshot(APPS));
+      await click(openButton("Trade OS"));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      await click(backButton());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      // An unrelated render samples a different heap size but keeps the same
+      // not-under-pressure decision; the 20 s grace period must not restart.
+      Object.defineProperty(performance, "memory", {
+        configurable: true,
+        value: { usedJSHeapSize: 20_000_000, jsHeapSizeLimit: 100_000_000 },
+      });
+      view(snapshot(APPS));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_000);
+      });
+      expect(container.contains(frame)).toBe(false);
+    }
+    finally {
+      if (originalMemory)
+        Object.defineProperty(performance, "memory", originalMemory);
+      else
+        delete (performance as Performance & { memory?: unknown }).memory;
+      vi.useRealTimers();
+    }
+  });
+
   it("releases a hidden frame after its grace period only when the flush succeeds", async () => {
     vi.useFakeTimers();
     try {
@@ -1806,6 +1946,53 @@ describe("live app updates", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(21_000);
       });
+      expect(container.contains(frame)).toBe(false);
+      expect(container.contains(visible)).toBe(true);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps the warm pool immediately when the host reports OS memory pressure", async () => {
+    vi.useFakeTimers();
+    try {
+      invokeCommand.mockImplementation(async (command) => {
+        if (command === "apps_open")
+          return SESSION_URL;
+        if (command === "apps_widget_summaries")
+          return [];
+        if (command === "apps_memory_status")
+          return { totalBytes: 100, availableBytes: 5, underPressure: true };
+        return undefined;
+      });
+      view(snapshot(APPS));
+      await click(openButton("Trade OS"));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        openButton("System monitor").click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const visible = appFrame();
+      // The pressure policy shrinks the pool to the visible frame; the hidden
+      // backend app is released as soon as it confirms its state instead of
+      // waiting out the normal 20 s grace period.
       expect(container.contains(frame)).toBe(false);
       expect(container.contains(visible)).toBe(true);
     }

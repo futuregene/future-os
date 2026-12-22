@@ -7,7 +7,7 @@ import { resolveModelReference, resolveModelThinkingLevel } from "../../../remot
 import { useTheme } from "../../../theme/ThemeContext";
 import { useComposerCompletion } from "../useComposerCompletion";
 import { useStopRequest } from "../useStopRequest";
-import { PersistentComposerControl } from "./PersistentComposerControl";
+import { SessionModesComposerControl } from "./SessionModesComposerControl";
 import { useStyles } from "./composerStyles";
 interface Props {
   remote: RemoteControls;
@@ -89,7 +89,7 @@ export function ComposerToolbar({ remote, t, compactToolbar, draft, compacting, 
           <ChevronDown color={colors.inkMuted} size={14} />
         </Pressable>
       </View>
-      <PersistentComposerControl
+      <SessionModesComposerControl
         disabled={!editable || remote.connectionPresentation.level !== "connected"}
         draft={draft}
         remote={remote}

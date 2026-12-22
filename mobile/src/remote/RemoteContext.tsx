@@ -48,6 +48,7 @@ import type {
   RemoteSessionUsage,
   RemoteSkill,
   RemoteWorkspace,
+  SessionComputerUseState,
   SessionFileListing,
   ThinkingLevel,
 } from "./types";
@@ -278,6 +279,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   compactContext(): Promise<{ sessionId: string; operationId: string }>;
   getPersistent(sessionId: string): Promise<PersistentSnapshot>;
   controlPersistent(sessionId: string, input: Record<string, unknown>): Promise<PersistentSnapshot>;
+  getSessionComputerUse?(sessionId: string): Promise<SessionComputerUseState>;
+  setSessionComputerUse?(sessionId: string, enabled: boolean): Promise<SessionComputerUseState>;
   /** Await that operation's terminal outcome (never rejects; `timeout` on expiry). */
   awaitCompactionOutcome(
     sessionId: string,
@@ -733,6 +736,26 @@ function machineSurface(
       );
       if (response.success === false) throw new Error(response.error ?? "persistent_control_failed");
       return { enabled: response.data?.enabled ?? false, task: response.data?.task ?? null };
+    },
+    getSessionComputerUse: async (sessionId: string): Promise<SessionComputerUseState> => {
+      const client = runtime?.connection.clientRef.current;
+      if (!client) throw new Error("not_connected");
+      const response = await client.request<SessionComputerUseState>(
+        { type: "get_session_computer_use", sessionId },
+        "list",
+      );
+      if (response.success === false) throw new Error(response.error ?? "session_computer_use_read_failed");
+      return response.data ?? { enabled: false, globalEnabled: false, effective: false };
+    },
+    setSessionComputerUse: async (sessionId: string, enabled: boolean): Promise<SessionComputerUseState> => {
+      const client = runtime?.connection.clientRef.current;
+      if (!client) throw new Error("not_connected");
+      const response = await client.request<SessionComputerUseState>(
+        { type: "set_session_computer_use", sessionId, enabled },
+        "list",
+      );
+      if (response.success === false) throw new Error(response.error ?? "session_computer_use_write_failed");
+      return response.data ?? { enabled, globalEnabled: false, effective: false };
     },
     awaitCompactionOutcome: runtime?.timeline.awaitCompactionOutcome
       ?? (async (_sessionId: string, _operationId: string): Promise<import("./types").CompactionOutcome> => ({ status: "timeout" })),

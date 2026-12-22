@@ -1426,6 +1426,18 @@ export const models = [
   { id: "qwen3-32b", label: "Qwen3 32B", provider: "local-vllm", reasoning: true, thinkingLevel: "medium", contextWindow: 32_768, supportsImages: false, description: "实验室本地部署，数据不出内网", descriptionEn: "Lab-hosted, stays on the intranet" },
 ];
 
+/** Extra custom models for the long-catalogue picker capture (`?manyModels=1`). */
+export const manyModels = Array.from({ length: 9 }, (_, index) => ({
+  id: `lab-model-${index + 1}`,
+  label: `Lab Model ${index + 1}`,
+  provider: "local-vllm",
+  reasoning: index % 3 !== 0,
+  thinkingLevel: "medium",
+  contextWindow: 64_000,
+  description: `实验室部署的模型 ${index + 1}`,
+  descriptionEn: `Lab-hosted model ${index + 1}`,
+}));
+
 export const providersView = {
   builtin: [
     { id: "future", name: "FutureOS", baseUrl: "https://api.future-os.cn", hasApiKey: true, modelCount: 7, requiresBaseUrl: false },
@@ -2007,6 +2019,8 @@ export const remotePeers: MockPeer[] = [
       // that decides whether they are asked for at all (the real host declares
       // it; a host that did not would have a commands-only menu).
       "skills_v1",
+      "persistent_v1",
+      "computer_use_v1",
     ],
     agentAvailable: true,
   },

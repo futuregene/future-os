@@ -1,7 +1,7 @@
 // System resources: poll the backend every two seconds and paint the board.
 // No framework — a app is a page, and this one only ever redraws its numbers.
 
-import { createPoller } from "./_shared/app-lifecycle.js";
+import { createLifecycle, createPoller } from "./_shared/app-lifecycle.js";
 
 const POLL_MS = 2000;
 const RING_C = 326.73; // 2πr for the 120-viewBox rings (r = 52)
@@ -428,5 +428,8 @@ async function tick() {
 
 // Pause polling while the app is off screen and refresh once when shown again
 // (the shared helper tracks both document.hidden and futureApp.active).
+// The monitor has no form state to restore, but registering the lifecycle
+// helper tells the desktop it is safe to suspend and later remount this page.
+createLifecycle({ storageKey: "view" });
 const poller = createPoller(() => tick(), { intervalMs: POLL_MS });
 poller.start();

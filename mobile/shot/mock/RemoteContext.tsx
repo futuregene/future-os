@@ -67,6 +67,7 @@ import {
   demoUnpricedSessionUsage,
   demoWorkspaces,
   multiTurnEntries,
+  manyDemoModels,
   manyRecentSessions,
   multiTurnOlderEntries,
   recentOnlySessions,
@@ -257,6 +258,14 @@ export function RemoteProvider({ children }: PropsWithChildren) {
    */
   const [streamingLive, setStreamingLive] = useState(
     new URLSearchParams(window.location.search).get("streaming") === "1",
+  );
+  // The conversation's two execution modes. `?persistent=active` and `?cua=on`
+  // seed the first render; the setters keep the menu's toggles authoritative.
+  const [persistentActive, setPersistentActive] = useState(
+    new URLSearchParams(window.location.search).get("persistent") === "active",
+  );
+  const [computerUseEnabled, setComputerUseEnabled] = useState(
+    new URLSearchParams(window.location.search).get("cua") === "on",
   );
   const [desktopId, setDesktopId] = useState(pairedDesktops[0]?.desktopId ?? "");
   // The phone's own labels for its desktops (name and icon): stored state here
@@ -458,6 +467,29 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     deleteWorkspace: async () => {},
   };
 
+  const persistentSnapshot = () => persistentActive
+    ? {
+        enabled: true,
+        task: {
+          id: "shot_persistent",
+          revision: 1,
+          generation: 1,
+          phase: "active",
+          enabled: true,
+          objective: "持续跟进这个任务",
+          progress: "已处理 2 个步骤",
+          rounds: 2,
+          spentMicros: 120000,
+          limits: { maxRounds: 20, maxDurationMs: 3_600_000 },
+        },
+      }
+    : { enabled: false, task: null };
+  const computerUseState = () => ({
+    enabled: computerUseEnabled,
+    globalEnabled: true,
+    effective: computerUseEnabled,
+  });
+
   const value = withFallback({
     // Connection
     desktopReadable: !connectionDropped && !pairingRevoked && !heldByAnother,
@@ -525,7 +557,9 @@ export function RemoteProvider({ children }: PropsWithChildren) {
         : { ...workspace, pinned: workspacePins[workspace.id] },
     ),
     unreadSessions: new Set<string>(["sess_dopamine_review"]),
-    models: parserDemo ? parserModels : demoModels,
+    models: new URLSearchParams(window.location.search).has("manyModels")
+      ? manyDemoModels
+      : parserDemo ? parserModels : demoModels,
     /**
      * Every *other* machine's catalogue, as the merged list reads it.
      *
@@ -620,10 +654,24 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       "fusion_settings_v1",
       "fork_v1",
       "tasks_v1",
+      "persistent_v1",
+      "computer_use_v1",
       // What the shipping client declares (src/remote/client.ts); the lean
       // fixtures are the feed a desktop serves a client that asked for it.
       "lean_events_v1",
     ]),
+
+    // Execution modes on the paired desktop.
+    getPersistent: async () => persistentSnapshot(),
+    controlPersistent: async () => {
+      setPersistentActive(false);
+      return { enabled: false, task: null };
+    },
+    getSessionComputerUse: async () => computerUseState(),
+    setSessionComputerUse: async (_sessionId: string, enabled: boolean) => {
+      setComputerUseEnabled(enabled);
+      return { enabled, globalEnabled: true, effective: enabled };
+    },
 
     // Actions the harness drives for real
     selectSession: async (sessionId: string) => {

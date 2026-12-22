@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Check, X } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -36,6 +37,12 @@ interface SelectionSheetProps {
   onSelect(value: string): void;
   disabled?: boolean;
   searchPlaceholder?: string;
+  /** Fixed content between the title and the scrolling options. */
+  pinnedHeader?: ReactNode;
+  /** Keep the sheet open after a choice so both sections can be adjusted. */
+  closeOnSelect?: boolean;
+  /** Remount the scrolling list when its mode changes (resets scroll offset). */
+  scrollKey?: string;
 }
 
 /** Shared model/thinking bottom sheet; callers own data and selection effects. */
@@ -50,7 +57,7 @@ export function SelectionSheet(props: SelectionSheetProps) {
   </Modal>;
 }
 
-function SelectionSheetContent({ title, closeLabel, emptyLabel, options, selectedValue, selectedValues, onClose, onSelect, disabled = false, searchPlaceholder }: SelectionSheetProps) {
+function SelectionSheetContent({ title, closeLabel, emptyLabel, options, selectedValue, selectedValues, onClose, onSelect, disabled = false, searchPlaceholder, pinnedHeader, closeOnSelect = true, scrollKey }: SelectionSheetProps) {
   const styles = useStyles();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -76,8 +83,9 @@ function SelectionSheetContent({ title, closeLabel, emptyLabel, options, selecte
             <X color={colors.inkSoft} size={20} />
           </Pressable>
         </View>
+        {pinnedHeader}
         {searchPlaceholder ? <TextInput accessibilityLabel={searchPlaceholder} placeholder={searchPlaceholder} placeholderTextColor={colors.inkMuted} value={query} onChangeText={setQuery} style={styles.search} /> : null}
-        <ScrollView bounces={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.options}>
+        <ScrollView bounces={false} contentContainerStyle={styles.options} keyboardShouldPersistTaps="handled" key={scrollKey} style={styles.optionsScroll}>
           {matches.length === 0 ? <Text style={styles.selectorOptionLabel}>{emptyLabel}</Text> : null}
           {matches.map((option, index) => {
             const selected = selectedValues
@@ -97,7 +105,7 @@ function SelectionSheetContent({ title, closeLabel, emptyLabel, options, selecte
                 disabled={rowDisabled}
                 onPress={() => {
                   if (rowDisabled) return;
-                  onClose();
+                  if (closeOnSelect) onClose();
                   onSelect(option.value);
                 }}
                 style={({ pressed }) => [styles.selectorOption, selected && styles.selectorOptionSelected, pressed && styles.selectorOptionPressed, rowDisabled && styles.selectorOptionDisabled]}
@@ -137,6 +145,7 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
   selectorHeader: { flexDirection: "row", alignItems: "center", paddingLeft: spacing.md, marginBottom: spacing.sm },
   closeButton: { width: layout.touchTarget, height: layout.touchTarget, alignItems: "center", justifyContent: "center", borderRadius: radius.pill },
   options: { gap: spacing.xs, paddingBottom: spacing.sm },
+  optionsScroll: { flexShrink: 1 },
   selectorTitle: {
     flex: 1,
     paddingVertical: spacing.sm,

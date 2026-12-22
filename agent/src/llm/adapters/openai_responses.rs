@@ -482,7 +482,10 @@ impl ProtocolAdapter for OpenAiResponsesAdapter {
     }
 }
 
-fn lower_message(message: &crate::types::AgentMessage, input: &mut Vec<Value>) -> Result<()> {
+pub(in crate::llm) fn lower_message(
+    message: &crate::types::AgentMessage,
+    input: &mut Vec<Value>,
+) -> Result<()> {
     let mut pending_content = Vec::new();
     for block in super::reviewed_content(message) {
         match block {

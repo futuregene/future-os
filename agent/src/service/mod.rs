@@ -317,7 +317,7 @@ impl AgentService<'_> {
                     .provider_command_lock
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner());
-                *state.model_registry.write() = crate::models::Registry::new();
+                state.model_registry.write().reload();
                 state.reconcile_provider_references();
                 state.control_plane.publish_provider_config_changed(
                     "future",

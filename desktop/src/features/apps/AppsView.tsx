@@ -35,11 +35,11 @@ import { AppActionResultDialog } from "./AppActionResultDialog";
 import { AppDiagnosticsDialog } from "./AppDiagnosticsDialog";
 import { AppFrame } from "./AppFrame";
 import { APP_ICONS, appIconKey } from "./appIcons";
-import { appWidgetSummaries, callAppAction, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
+import { appMemoryStatus, appWidgetSummaries, callAppAction, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 import { AppWidgetCard } from "./AppWidgetCard";
-import { activateKeptAlive, forgetKeptAlive, keptAliveLimit, keptAliveSuspendMs, readKeptAliveEnvironment } from "./keptAlive";
+import { activateKeptAlive, forgetKeptAlive, keptAliveLimit, keptAliveSuspendMs, readKeptAliveEnvironment, underMemoryPressure } from "./keptAlive";
 import { LiteAppFrame } from "./LiteAppFrame";
 import { RemoteAppFrame } from "./RemoteAppFrame";
 import { fetchRemoteApps } from "./remoteAppsCache";
@@ -332,9 +332,49 @@ function AppsViewInner({
   const activeApps = remoteTarget ? remoteApps : apps;
   const activeOpen = remoteTarget ? remoteOpen : open;
   const visibleActive = remoteTarget ? visibleRemote : visible;
-  const keptEnvironment = { ...readKeptAliveEnvironment(), hasBackend: open?.hasBackend === true };
-  const keptLimit = keptAliveLimit(keptEnvironment);
-  const suspendDelay = keptAliveSuspendMs(keptEnvironment);
+  // Operating-system memory pressure is sampled while any warm app frame is
+  // mounted; browser-only hints are absent in WebKit and cannot see pressure
+  // from the rest of the machine.
+  const [osMemoryPressure, setOsMemoryPressure] = useState(false);
+  const hasWarmFrames = kept.recent.length > 0;
+  useEffect(() => {
+    if (!hasWarmFrames) {
+      setOsMemoryPressure(false);
+      return;
+    }
+    let cancelled = false;
+    const sample = () => {
+      void appMemoryStatus()
+        .then((status) => {
+          if (!cancelled && typeof status?.underPressure === "boolean")
+            setOsMemoryPressure(status.underPressure);
+        })
+        .catch(() => {});
+    };
+    sample();
+    const timer = window.setInterval(sample, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [hasWarmFrames]);
+
+  const backendIdKey = useMemo(
+    () => apps.filter(app => app.hasBackend).map(app => app.id).sort().join("\0"),
+    [apps],
+  );
+  const backendIds = useMemo(
+    () => new Set(backendIdKey ? backendIdKey.split("\0") : []),
+    [backendIdKey],
+  );
+  const keptEnvironment = { ...readKeptAliveEnvironment(), osPressure: osMemoryPressure };
+  const keptDeviceMemory = keptEnvironment.deviceMemory;
+  // Keep only the pressure decision, not the continuously changing heap ratio:
+  // Chromium updates `performance.memory` as the page allocates, and using the
+  // raw ratio as an effect dependency would reset hidden-frame suspend timers
+  // on every unrelated render (including the periodic list snapshot refresh).
+  const keptPressure = underMemoryPressure(keptEnvironment);
+  const keptLimit = keptAliveLimit({ deviceMemory: keptDeviceMemory, osPressure: keptPressure });
   const activeSelectedId = remoteTarget ? selectedRemoteId : selectedId;
   const setActiveSelectedId = remoteTarget ? setSelectedRemoteId : setSelectedId;
   const currentLoading = remoteTarget ? remoteLoading : loading;
@@ -616,8 +656,10 @@ function AppsViewInner({
       unreleasableRef.current.delete(visibleLocalFrame);
   }, [visibleLocalFrame]);
 
-  // Release hidden frames after the grace period only once the page confirms
-  // its state is persisted. Legacy pages without the lifecycle SDK stay warm.
+  // Release hidden frames after each frame's own grace period only once the
+  // page confirms its state is persisted. Backend apps get the shorter grace
+  // period whether or not another app is open (the list view included); legacy
+  // pages without the lifecycle SDK stay warm.
   useEffect(() => {
     const keep = active ? visibleLocalFrame : null;
     const hidden = kept.recent.filter(id => id !== keep
@@ -625,9 +667,26 @@ function AppsViewInner({
       && !releasingRef.current.has(id));
     if (hidden.length === 0)
       return;
-    const timer = window.setTimeout(() => void releaseFrames(hidden), suspendDelay);
-    return () => window.clearTimeout(timer);
-  }, [active, suspendDelay, visibleLocalFrame, kept.recent, releaseFrames]);
+    // One timer per hidden app so each keeps its own backend/plain grace period.
+    // eslint-disable-next-line react/web-api-no-leaked-timeout
+    const timers = hidden.map(id => window.setTimeout(
+      () => void releaseFrames([id]),
+      keptAliveSuspendMs({
+        deviceMemory: keptDeviceMemory,
+        osPressure: keptPressure,
+        hasBackend: backendIds.has(id),
+      }),
+    ));
+    return () => timers.forEach(timer => window.clearTimeout(timer));
+  }, [
+    active,
+    backendIds,
+    kept.recent,
+    keptDeviceMemory,
+    keptPressure,
+    releaseFrames,
+    visibleLocalFrame,
+  ]);
 
   // Keep the warm pool bounded, but only evict a page that acknowledged its
   // flush. More than `keptLimit` mounted pages are allowed while waiting.

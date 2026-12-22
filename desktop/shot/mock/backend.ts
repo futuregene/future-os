@@ -26,6 +26,7 @@ import {
   gitHistoryWindowCommits,
   HOME,
   installedSkills,
+  manyModels,
   models,
   parserApproval,
   pendingApproval,
@@ -78,7 +79,11 @@ const PAGED_CURSOR = "1|demo-page-2|";
 const log = (...args: unknown[]) => console.log("[mock]", ...args);
 
 let fusionSettings = initialFusionSettings();
-const settingsModels = () => new URLSearchParams(window.location.search).has("fusionSettings") ? [...models, ...fusionSettingsModels.filter(model => !models.some(entry => entry.id === model.id && entry.provider === model.provider))] : models;
+function settingsModels() {
+  const params = new URLSearchParams(window.location.search);
+  const base = params.has("fusionSettings") ? [...models, ...fusionSettingsModels.filter(model => !models.some(entry => entry.id === model.id && entry.provider === model.provider))] : models;
+  return params.has("manyModels") ? [...base, ...manyModels] : base;
+}
 function saveFusionSettings(patch: FusionSettingsPatch) {
   fusionSettings = applyFusionSettings(fusionSettings, patch);
   void emit("app_settings_changed");
@@ -1750,6 +1755,16 @@ const handlers: Record<string, (args: any) => unknown> = {
         return fusionSettings;
       case "update_fusion_settings":
         return saveFusionSettings(command.fusionSettings as FusionSettingsPatch);
+      case "get_persistent":
+        return persistentSnapshot();
+      case "persistent_control":
+        persistentActive = false;
+        return { task: persistentSnapshot().task };
+      case "get_session_computer_use":
+        return sessionComputerUseState();
+      case "set_session_computer_use":
+        sessionComputerUseEnabled = command.enabled === true;
+        return sessionComputerUseState();
       case "get_session_entries":
         return {
           entries: sessionEntries(String(command.sessionId)),
@@ -1847,7 +1862,7 @@ const handlers: Record<string, (args: any) => unknown> = {
           // mapped rather than reused: a client that seeded a draft from this
           // field would look right here and run at high effort against a real
           // machine (see `useRemoteConversationSettings`).
-          models: models
+          models: settingsModels()
             .filter(model => !hiddenModelKeys().includes(`${model.provider}/${model.id}`))
             .map(model => ({ ...model, thinkingLevel: model.reasoning === false ? "off" : "high" })),
         });

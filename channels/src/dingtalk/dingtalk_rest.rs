@@ -5,14 +5,15 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::RwLock;
+use tokio::sync::Mutex;
 
 #[derive(Clone)]
 pub struct DingtalkRestClient {
+    http: reqwest::Client,
     domain: String,
     client_id: String,
     client_secret: String,
-    token: Arc<RwLock<CachedToken>>,
+    token: Arc<Mutex<CachedToken>>,
 }
 
 struct CachedToken {
@@ -23,10 +24,11 @@ struct CachedToken {
 impl DingtalkRestClient {
     pub fn new(domain: &str, client_id: &str, client_secret: &str) -> Self {
         Self {
+            http: crate::tls::http_client(),
             domain: domain.to_string(),
             client_id: client_id.to_string(),
             client_secret: client_secret.to_string(),
-            token: Arc::new(RwLock::new(CachedToken {
+            token: Arc::new(Mutex::new(CachedToken {
                 value: String::new(),
                 expires_at: Instant::now(),
             })),
@@ -34,25 +36,27 @@ impl DingtalkRestClient {
     }
 
     async fn get_token(&self) -> Result<String> {
-        {
-            let cached = self.token.read().await;
-            if cached.expires_at > Instant::now() + std::time::Duration::from_secs(60) {
-                return Ok(cached.value.clone());
-            }
+        // Hold only the token cache during refresh. Concurrent callers reuse
+        // the result, while cancellation or an error releases the lock.
+        let mut cached = self.token.lock().await;
+        if cached.expires_at > Instant::now() + std::time::Duration::from_secs(60) {
+            return Ok(cached.value.clone());
         }
-        let client = crate::tls::http_client();
         let url = format!(
             "{}/v1.0/oauth2/accessToken",
             super::config::base_url(&self.domain)
         );
-        let resp: Value = client
+        let resp: Value = self
+            .http
             .post(&url)
+            .timeout(std::time::Duration::from_secs(30))
             .json(&json!({
                 "appKey": self.client_id,
                 "appSecret": self.client_secret,
             }))
             .send()
             .await?
+            .error_for_status()?
             .json()
             .await?;
         let t = resp
@@ -66,10 +70,13 @@ impl DingtalkRestClient {
             .get("expireIn")
             .and_then(|v| v.as_i64())
             .unwrap_or(7200);
-        *self.token.write().await = CachedToken {
+        *cached = CachedToken {
             value: t.clone(),
             expires_at: Instant::now()
-                + std::time::Duration::from_secs((expire_in - 60).max(0) as u64),
+                .checked_add(std::time::Duration::from_secs(
+                    expire_in.saturating_sub(60).max(0) as u64,
+                ))
+                .ok_or_else(|| anyhow!("Invalid token expiry"))?,
         };
         Ok(t)
     }
@@ -92,12 +99,12 @@ impl DingtalkRestClient {
         markdown: &str,
     ) -> Result<()> {
         let token = self.get_token().await?;
-        let client = crate::tls::http_client();
         let body = json!({
             "msgtype": "markdown",
             "markdown": {"title": title, "text": markdown},
         });
-        let response = client
+        let response = self
+            .http
             .post(webhook_url)
             .header("x-acs-dingtalk-access-token", &token)
             .header("Content-Type", "application/json")
@@ -261,5 +268,20 @@ mod tests {
             .unwrap_err();
         assert!(!err.to_string().is_empty());
         drop(base);
+    }
+
+    #[tokio::test]
+    async fn concurrent_replies_share_one_refresh() {
+        let (base, recorded) = crate::test_support::spawn_http(vec![token_ok()]).await;
+        let first = client(&base);
+        let second = first.clone();
+        let (a, b, c) = tokio::join!(first.get_token(), second.get_token(), first.get_token());
+        let value = a.unwrap();
+        assert_eq!(b.unwrap(), value);
+        assert_eq!(c.unwrap(), value);
+        assert_eq!(
+            crate::test_support::requests_to(&recorded, TOKEN_ROUTE).len(),
+            1
+        );
     }
 }

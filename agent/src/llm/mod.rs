@@ -3,6 +3,7 @@
 //! Uses reqwest for HTTP + SSE streaming, matching Go's OpenAI SDK behavior.
 
 pub(crate) mod adapters;
+pub(crate) mod codex;
 pub mod probe;
 #[cfg(test)]
 mod route_headers_tests;
@@ -744,6 +745,9 @@ impl LLMProvider for Client {
                     )
                 });
             }
+        }
+        if target.route.provider_id == codex::PROVIDER && target.route.base_url == codex::ENDPOINT {
+            return Ok(codex::stream(target, request));
         }
         let http_client = self.http.select(target.route.skip_tls_verify);
         upload_inline_videos(http_client, &target, &mut request).await;

@@ -529,3 +529,34 @@ describe("turnsToMessages / entriesToMessages", () => {
     expect(turnsToMessages([])).toEqual([]);
   });
 });
+
+it("matches results by real call IDs even when one collides with a generated display ID", () => {
+  const turn = turnOf([
+    entry("u", "user"),
+    entry("a", "assistant", { blocks: [toolCall("", "shell", {}), toolCall("seg_a_0", "read", {})] }),
+    entry("r", "tool", { blocks: [{ kind: "tool_result", toolCallId: "seg_a_0", isError: true }] }),
+  ]);
+  expect(turn.assistant?.segments).toMatchObject([
+    { item: { kind: "shell", status: "running" } },
+    { item: { kind: "read", status: "failed" } },
+  ]);
+});
+
+it("matches repeated IDs in FIFO order and interrupts the leftover call on completion", () => {
+  const turn = turnOf([
+    entry("u", "user", { runId: "r", run: { status: "completed" } }),
+    entry("a", "assistant", { blocks: [
+      toolCall("dup", "shell", {}), toolCall("other", "read", {}),
+      toolCall("dup", "write", {}), toolCall("dup", "edit", {}),
+    ] }),
+    entry("r", "tool", { blocks: [
+      { kind: "tool_result", toolCallId: "other" },
+      { kind: "tool_result", toolCallId: "dup", isError: true },
+      { kind: "tool_result", toolCallId: "dup" },
+    ] }),
+  ]);
+  expect(turn.assistant?.segments).toMatchObject([
+    { item: { status: "failed" } }, { item: { status: "completed" } },
+    { item: { status: "completed" } }, { item: { status: "interrupted" } },
+  ]);
+});

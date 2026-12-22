@@ -37,10 +37,14 @@ describe("dynamic kept-alive policy", () => {
     expect(keptAliveLimit({ deviceMemory: 4 })).toBe(2);
     expect(keptAliveLimit({ heapRatio: 0.8 })).toBe(KEPT_ALIVE_PRESSURE_LIMIT);
     expect(keptAliveLimit({ deviceMemory: 2 })).toBe(KEPT_ALIVE_PRESSURE_LIMIT);
+    expect(keptAliveLimit({ osPressure: true })).toBe(KEPT_ALIVE_PRESSURE_LIMIT);
     expect(underMemoryPressure({ heapRatio: 0.5, deviceMemory: 8 })).toBe(false);
+    expect(underMemoryPressure({ osPressure: true })).toBe(true);
     expect(keptAliveSuspendMs({})).toBe(KEPT_ALIVE_SUSPEND_MS);
     expect(keptAliveSuspendMs({ hasBackend: true })).toBe(KEPT_ALIVE_HEAVY_SUSPEND_MS);
     expect(keptAliveSuspendMs({ heapRatio: 0.9, hasBackend: true }))
+      .toBe(KEPT_ALIVE_PRESSURE_SUSPEND_MS);
+    expect(keptAliveSuspendMs({ osPressure: true, hasBackend: true }))
       .toBe(KEPT_ALIVE_PRESSURE_SUSPEND_MS);
   });
 });
