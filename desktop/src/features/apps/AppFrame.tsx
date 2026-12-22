@@ -12,7 +12,7 @@ import { useResolvedTheme, useThemePalette } from "../../lib/theme";
 import { imageExtensionFromMime, MAX_IMAGES_PER_TURN, READ_SOURCE_MAX_BYTES } from "../agent/attachments";
 import { useCommand } from "../keyboard/commands";
 import { AppHistoryButton, AppHistoryDialog, AppUndoButton } from "./AppHistoryDialog";
-import { openApp } from "./appsClient";
+import { appHistory, openApp } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APP_MODIFY_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 
@@ -145,6 +145,9 @@ export function AppFrame(
   const [appGuideOpen, setAppGuideOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyUndo, setHistoryUndo] = useState(false);
+  const [updateReady, setUpdateReady] = useState(false);
+  const [watchingModify, setWatchingModify] = useState(false);
+  const modifyBaselineRef = useRef<string | null>(null);
   const modifyOpenRef = useRef(false);
   const guideOpenedModifyRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -169,6 +172,44 @@ export function AppFrame(
   useEffect(() => {
     modifyOpenRef.current = modifyOpen;
   }, [modifyOpen]);
+
+  // A fresh app starts without any pending update review.
+  useEffect(() => {
+    modifyBaselineRef.current = null;
+    setWatchingModify(false);
+    setUpdateReady(false);
+  }, [app.id]);
+
+  // After a modify request, keep the current page visible until the user has
+  // seen the new commit. Compare against the commit that existed when the
+  // request was sent, so unrelated later edits still count as an update.
+  useEffect(() => {
+    if (!active || building || !watchingModify || updateReady)
+      return;
+    let cancelled = false;
+    const check = async () => {
+      const commits = await appHistory(app.id, 2).catch(() => null);
+      if (cancelled || !Array.isArray(commits) || commits.length === 0)
+        return;
+      const latest = commits[0]?.sha;
+      if (!latest)
+        return;
+      if (!modifyBaselineRef.current) {
+        modifyBaselineRef.current = latest;
+        return;
+      }
+      if (latest !== modifyBaselineRef.current) {
+        setUpdateReady(true);
+        setWatchingModify(false);
+      }
+    };
+    const timer = window.setInterval(() => void check(), 3000);
+    void check();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [active, app.id, building, updateReady, watchingModify]);
 
   // The modify box docks back to the bottom whenever it closes or the app
   // behind it changes.
@@ -736,8 +777,26 @@ export function AppFrame(
     setAttachError(null);
     attachmentsRef.current = [];
     setAttachments([]);
+    modifyBaselineRef.current = null;
+    setUpdateReady(false);
+    setWatchingModify(true);
+    void appHistory(app.id, 1).then((commits) => {
+      if (modifyBaselineRef.current === null && Array.isArray(commits) && commits[0]?.sha)
+        modifyBaselineRef.current = commits[0].sha;
+    }).catch(() => {});
     void onSendModify(app.id, lines.join("\n"), files.length > 0 ? files : undefined);
   }
+
+  const clearUpdateReview = () => {
+    modifyBaselineRef.current = null;
+    setWatchingModify(false);
+    setUpdateReady(false);
+  };
+
+  const acceptUpdate = () => {
+    clearUpdateReview();
+    setNonce(value => value + 1);
+  };
 
   const back = () => {
     leaveFullscreen();
@@ -892,6 +951,33 @@ export function AppFrame(
               />
             )
           : null}
+        {active && updateReady && !building && !error
+          ? (
+              <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center p-3">
+                <div
+                  className="pointer-events-auto flex w-full max-w-2xl flex-wrap items-center gap-2 rounded-lg border border-line bg-surface/95 px-3 py-2 text-xs shadow-lg backdrop-blur-sm"
+                  data-testid="app-update-banner"
+                  role="status"
+                >
+                  <span className="min-w-0 flex-1 text-ink-soft">{t("updateReady")}</span>
+                  <Button
+                    data-testid="app-update-preview"
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => {
+                      setHistoryUndo(true);
+                      setHistoryOpen(true);
+                    }}
+                  >
+                    {t("updatePreview")}
+                  </Button>
+                  <Button data-testid="app-update-accept" size="xs" variant="primary" onClick={acceptUpdate}>
+                    {t("updateAccept")}
+                  </Button>
+                </div>
+              </div>
+            )
+          : null}
         {modifyOpen && !building && !error
           ? (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center p-3">
@@ -1016,7 +1102,10 @@ export function AppFrame(
           setHistoryOpen(false);
           setHistoryUndo(false);
         }}
-        onRolledBack={() => setNonce(value => value + 1)}
+        onRolledBack={() => {
+          clearUpdateReview();
+          setNonce(value => value + 1);
+        }}
       />
     </section>
   );

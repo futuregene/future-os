@@ -289,5 +289,8 @@
     "confirmBody": "This action may change the app's data.",
     "confirm": "Run action",
     "cancel": "Cancel"
-  }
+  },
+  "updateReady": "A new version is ready. This page is still showing the previous one.",
+  "updatePreview": "Compare with previous",
+  "updateAccept": "Load new version"
 }

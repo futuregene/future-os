@@ -1088,6 +1088,53 @@ describe("opening a app", () => {
     expect(container.querySelector("iframe[data-testid='app-frame']")).not.toBeNull();
   });
 
+  it("prompts before reloading when the agent commits an update", async () => {
+    vi.useFakeTimers();
+    try {
+      const onSendModify = vi.fn();
+      let commits = [{ sha: "oldsha", subject: "Old version", date: "2026-01-01" }];
+      invokeCommand.mockImplementation(async (command) => {
+        if (command === "apps_open")
+          return SESSION_URL;
+        if (command === "apps_history")
+          return commits;
+        return undefined;
+      });
+      view(snapshot(APPS), { onSendModify });
+      await click(openButton("System monitor"));
+      const opensBefore = invokeCommand.mock.calls.filter(([command]) => command === "apps_open").length;
+
+      await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
+      typeTextarea("Make the cards larger");
+      await click(buttonByText(container, "Send to agent"));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onSendModify).toHaveBeenCalledTimes(1);
+      expect(container.querySelector("[data-testid='app-update-banner']")).toBeNull();
+
+      commits = [
+        { sha: "newsha", subject: "Make cards larger", date: "2026-01-02" },
+        { sha: "oldsha", subject: "Old version", date: "2026-01-01" },
+      ];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(container.querySelector("[data-testid='app-update-banner']")?.textContent)
+        .toContain("A new version is ready");
+      // The old page stays mounted until the reader accepts.
+      expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(opensBefore);
+
+      await click(container.querySelector<HTMLButtonElement>("[data-testid='app-update-accept']")!);
+      expect(container.querySelector("[data-testid='app-update-banner']")).toBeNull();
+      expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(opensBefore + 1);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends the app's resolved theme tokens with the annotate message", async () => {
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty("--color-surface", "#102030");

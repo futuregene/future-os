@@ -289,5 +289,8 @@
     "confirmBody": "这个动作可能会修改应用数据。",
     "confirm": "运行动作",
     "cancel": "取消"
-  }
+  },
+  "updateReady": "新版本已准备好，当前页面仍显示旧版本。",
+  "updatePreview": "与上一版对比",
+  "updateAccept": "加载新版本"
 }

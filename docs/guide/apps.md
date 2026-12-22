@@ -665,6 +665,13 @@ backend session, extracts only the listed fields, and caches the result:
   renders the current document and the target commit's document in two
   sandboxed iframes (host-served preview document, assets inlined) so a
   rollback can be compared before applying it.
+- Update confirmation after modify: after a request is sent from the in-app
+  modify box, the frame records the latest commit as a baseline and watches the
+  app's history. When the agent commits a new version, the current page stays on
+  the previous version and a top banner offers to compare it with the previous
+  version (opening the history dialog) or load the new version. Rolling back or
+  accepting clears the banner; switching apps does not mistake another commit
+  for an update.
 - Widgets and dashboard controls: widget cards render the declared metric,
   optional text and an SVG sparkline from `widget.series`, offer compact /
   regular / wide widths persisted per app, and expose the app's safe actions
