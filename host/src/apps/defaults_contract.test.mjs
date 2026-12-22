@@ -41,7 +41,7 @@ function manifest(id) {
 
 test("starter manifests carry bumped versions, safe actions and matching routes", () => {
   const minimumVersions = {
-    "system-monitor": 5,
+    "system-monitor": 7,
     "token-usage": 5,
     minesweeper: 3,
     "daily-toolkit": 2,
@@ -51,6 +51,9 @@ test("starter manifests carry bumped versions, safe actions and matching routes"
     const data = manifest(id);
     assert.equal(data.id, id, id);
     assert.ok(Number.isInteger(data.version) && data.version >= minimum, `${id}: ${data.version}`);
+    // Every starter with a page must register the lifecycle helper; otherwise
+    // the desktop treats its state as unsaved and never suspends its iframe.
+    assert.match(appFile(id, "app.js"), /createLifecycle\(/, `${id} registers lifecycle`);
     assert.equal(Boolean(data.isolate), Boolean(isolated[id]), `${id} isolate flag`);
     assert.ok(data.backend, `${id} has a backend`);
     assert.ok(existsSync(join(defaultsDir, id, data.backend)), `${id} backend file exists`);
