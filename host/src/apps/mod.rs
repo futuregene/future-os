@@ -20,7 +20,9 @@ pub mod status;
 pub mod widget;
 pub mod workspace;
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -45,24 +47,56 @@ pub struct AppsSnapshot {
     pub error: Option<String>,
 }
 
-/// Everything the list needs: directories, pins, runtime discovery, and the
-/// live service's per-app status when it happens to be running.
-pub fn list() -> AppsSnapshot {
+/// Roots whose setup has completed in this process. The desktop polls the
+/// catalogue every five seconds; installing/upgrading starter apps and
+/// preparing the shared workspace does not need to run on every poll.
+static PREPARED_ROOTS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn prepare_root_once(root: &Path) {
+    let roots = PREPARED_ROOTS.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut prepared = roots.lock().unwrap_or_else(|poison| poison.into_inner());
+    if prepared.contains(root) && root.is_dir() {
+        return;
+    }
+    prepared.remove(root);
+    let mut ok = true;
     // The desktop applies the apps switch from its window; a headless host (and
     // the phone reading its catalogue over the remote lane) has no window, so
     // the first read reconciles the disk with the stored switch. Idempotent and
     // best effort: a setup failure must never hide the catalogue.
     if let Err(reconcile_error) = setup::reconcile() {
+        ok = false;
         tracing::warn!(
             event = "apps_reconcile_failed",
             %reconcile_error,
             "FutureOS: could not reconcile the apps setup files"
         );
     }
+    // All apps share one repository and workspace at the apps root; prepare
+    // its shared files and fold legacy per-app repositories on the first scan.
+    // Best effort: a failure is logged and never hides an app. A failed first
+    // attempt is retried by the next poll instead of being remembered.
+    if let Err(workspace_error) = workspace::prepare_root(root) {
+        ok = false;
+        tracing::warn!(
+            event = "app_workspace_prepare_failed",
+            %workspace_error,
+            "FutureOS: could not prepare the shared apps workspace"
+        );
+    }
+    if ok {
+        prepared.insert(root.to_path_buf());
+    }
+}
+
+/// Everything the list needs: directories, pins, runtime discovery, and the
+/// live service's per-app status when it happens to be running.
+pub fn list() -> AppsSnapshot {
     let root = manifest::root();
+    prepare_root_once(&root);
     let state = state::read(&root);
     let mut error = None;
-    let mut apps = match manifest::scan(&root) {
+    let mut apps = match manifest::scan_cached(&root) {
         Ok(apps) => apps,
         Err(scan_error) => {
             error = Some(scan_error.to_string());
@@ -70,16 +104,6 @@ pub fn list() -> AppsSnapshot {
         }
     };
     apps = state::applied(apps, &state);
-    // All apps share one repository and workspace at the apps root; prepare
-    // its shared files and fold legacy per-app repositories on the first scan.
-    // Best effort: a failure is logged and never hides an app.
-    if let Err(workspace_error) = workspace::prepare_root(&root) {
-        tracing::warn!(
-            event = "app_workspace_prepare_failed",
-            %workspace_error,
-            "FutureOS: could not prepare the shared apps workspace"
-        );
-    }
     let mut server_running = false;
     if let Some(health) = server::running_health() {
         match health {
@@ -1863,5 +1887,42 @@ mod tests {
         let dir = root.join(&traversal);
         assert!(dir.join("app.json").is_file());
         assert!(dir.starts_with(&root));
+    }
+
+    #[test]
+    fn list_preparation_runs_once_but_new_apps_appear_immediately() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("apps-list-prepare-once");
+        crate::store::initialize_app_store().expect("init store");
+        let root = manifest::root();
+        let first = list();
+        assert!(first.error.is_none(), "{:?}", first.error);
+        let shared = root.join("shared").join("app-lifecycle.js");
+        assert!(shared.is_file(), "first list installs the shared files");
+
+        // A newly written app is picked up by the next catalogue snapshot even
+        // though setup itself is remembered for this root.
+        let dir = manifest::app_dir(&root, "fresh-app");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html>").unwrap();
+        std::fs::write(
+            dir.join("app.json"),
+            r#"{"id":"fresh-app","title":"Fresh"}"#,
+        )
+        .unwrap();
+        let second = list();
+        assert!(second.apps.iter().any(|app| app.id == "fresh-app"));
+
+        // Setup is not repeated on every poll; deleting a shared file is
+        // repaired by the next process setup or explicit apply, not a 5 s scan.
+        std::fs::remove_file(&shared).unwrap();
+        let third = list();
+        assert!(third.apps.iter().any(|app| app.id == "fresh-app"));
+        assert!(!shared.exists(), "second/third polls do not rerun setup");
+        assert!(PREPARED_ROOTS
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .contains(&root));
     }
 }

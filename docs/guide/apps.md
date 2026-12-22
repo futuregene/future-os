@@ -808,11 +808,14 @@ backend session, extracts only the listed fields, and caches the result:
   is left in it.
 - The list is polled every 5 s (plus window focus and returning to the window),
   because an app appears because an agent wrote a directory — there is no event
-  to listen to, and a scan is cheap. The poll only runs while the Apps view
-  is on screen and the window is visible, and a scan whose result is unchanged
-  does not replace the snapshot (no re-render). Entering the Apps view starts
-  the app host in the background once (`apps_warm`), so the first click
-  does not wait for the interpreter to boot.
+  to listen to. The poll only runs while the Apps view is on screen and the
+  window is visible, and a scan whose result is unchanged does not replace the
+  snapshot (no re-render). The host prepares shared files and starter apps once
+  per apps root per process, and reuses each manifest summary while its
+  `app.json` size/mtime and declared entry/backend existence are unchanged;
+  invalid manifests are never cached, so a fixed app appears on the next poll.
+  Entering the Apps view starts the app host in the background once
+  (`apps_warm`), so the first click does not wait for the interpreter to boot.
 
 ## App workspaces and the default model
 
