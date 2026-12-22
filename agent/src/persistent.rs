@@ -545,6 +545,96 @@ pub(crate) fn claim_wake(
     )))
 }
 
+fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<_> = map.keys().collect();
+            keys.sort_unstable();
+            let fields: Vec<String> = keys
+                .into_iter()
+                .map(|key| {
+                    format!(
+                        "{}:{}",
+                        serde_json::to_string(key).unwrap_or_default(),
+                        canonical_json(&map[key])
+                    )
+                })
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(canonical_json)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        _ => value.to_string(),
+    }
+}
+
+fn control_fingerprint(payload: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(canonical_json(payload).as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+fn read_receipt(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    request_id: &str,
+) -> Result<Option<(String, Value)>> {
+    let store = manager.storage()?;
+    let sid = session_id.to_owned();
+    let rid = request_id.to_owned();
+    let row: Option<(String, String)> = store.db.call(move |db| {
+        use rusqlite::OptionalExtension;
+        let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
+        Ok(db
+            .query_row(
+                "SELECT request_fingerprint,response_json FROM persistent_control_receipts \
+                 WHERE session_id=?1 AND request_id=?2",
+                rusqlite::params![&key, &rid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    })?;
+    row.map(|(fingerprint, raw)| {
+        let response = serde_json::from_str(&raw)
+            .context("stored persistent control receipt is invalid JSON")?;
+        Ok((fingerprint, response))
+    })
+    .transpose()
+}
+
+fn write_receipt(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    request_id: &str,
+    fingerprint: &str,
+    response: &Value,
+) -> Result<()> {
+    let store = manager.storage()?;
+    let sid = session_id.to_owned();
+    let rid = request_id.to_owned();
+    let fingerprint = fingerprint.to_owned();
+    let raw = serde_json::to_string(response)?;
+    let now = now_ms();
+    store.db.call(move |db| {
+        let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
+        db.execute(
+            "INSERT INTO persistent_control_receipts\
+             (session_id,request_id,request_fingerprint,response_json,created_at_ms) \
+             VALUES (?1,?2,?3,?4,?5)",
+            rusqlite::params![key, rid, fingerprint, raw, now],
+        )?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub(crate) fn handle_control(
     session: &mut crate::rpc::ServerSession,
     payload: Value,
@@ -565,10 +655,43 @@ pub(crate) fn handle_control(
         verification: Option<String>,
         #[serde(default)]
         expected_revision: Option<u64>,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        task_id: Option<String>,
+        #[serde(default)]
+        target_run_id: Option<String>,
     }
+    let fingerprint = control_fingerprint(&payload);
     let req: Request = serde_json::from_value(payload).context("invalid persistent control")?;
     let sid = session.session_id.clone();
+    if let Some(request_id) = req.request_id.as_deref() {
+        if request_id.trim().is_empty() {
+            anyhow::bail!("requestId cannot be empty");
+        }
+        if let Some((stored, response)) = read_receipt(&session.session_manager, &sid, request_id)?
+        {
+            if stored != fingerprint {
+                anyhow::bail!("conflict: requestId was reused with a different payload");
+            }
+            return Ok(response);
+        }
+    }
     let current = load(&session.session_manager, &sid)?;
+    if let Some(task_id) = req.task_id.as_deref() {
+        if current.as_ref().map(|task| task.id.as_str()) != Some(task_id) {
+            anyhow::bail!("conflict: persistent task is not {task_id}");
+        }
+    }
+    if let Some(target_run_id) = req.target_run_id.as_deref() {
+        if current
+            .as_ref()
+            .and_then(|task| task.current_run_id.as_deref())
+            != Some(target_run_id)
+        {
+            anyhow::bail!("conflict: persistent run is not {target_run_id}");
+        }
+    }
     if let (Some(expected), Some(task)) = (req.expected_revision, current.as_ref()) {
         if task.revision != expected {
             anyhow::bail!("conflict: persistent revision is {}", task.revision);
@@ -667,7 +790,17 @@ pub(crate) fn handle_control(
     if let Some(prompt) = prompt {
         session.enqueue_persistent_continuation(&prompt)?;
     }
-    Ok(json!({"ok": true, "enabled": task.enabled, "task": task}))
+    let response = json!({"ok": true, "enabled": task.enabled, "task": task});
+    if let Some(request_id) = req.request_id.as_deref() {
+        write_receipt(
+            &session.session_manager,
+            &sid,
+            request_id,
+            &fingerprint,
+            &response,
+        )?;
+    }
+    Ok(response)
 }
 
 fn from_scope() -> Result<ToolScope> {
@@ -714,11 +847,38 @@ fn definition_handler(
 }
 
 // Separate named handlers keep the fn-pointer ToolHandler contract.
-/// Bounded synchronous operator check for the verified bootstrap. Standard
-/// output is discarded so a verbose command cannot deadlock a full pipe; the
-/// async finish path still returns the tail of its verification output.
+/// Bounded synchronous operator check for the verified bootstrap. Output goes
+/// to a temporary file so a verbose command cannot fill a pipe and block; a
+/// failure still returns the tail as diagnostics for the next model round.
 fn run_verification_sync(cwd: &str, command: &str) -> (bool, String) {
     use std::process::{Command, Stdio};
+    let log = std::env::temp_dir().join(format!(
+        "future-persistent-verify-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let stdout = match std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&log)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            return (
+                false,
+                format!("verification log could not be created: {error}"),
+            )
+        }
+    };
+    let stderr = match std::fs::OpenOptions::new().append(true).open(&log) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = std::fs::remove_file(&log);
+            return (
+                false,
+                format!("verification log could not be opened: {error}"),
+            );
+        }
+    };
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.arg("/C").arg(command);
@@ -730,34 +890,65 @@ fn run_verification_sync(cwd: &str, command: &str) -> (bool, String) {
     };
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr));
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(error) => {
+            let _ = std::fs::remove_file(&log);
             return (
                 false,
                 format!("verification command could not run: {error}"),
-            )
+            );
         }
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    loop {
+    let outcome = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                return (status.success(), format!("exit {:?}", status.code()));
-            }
+            Ok(Some(status)) => break Ok(status.code()),
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return (false, "verification command timed out after 120s".into());
+                break Err("verification command timed out after 120s".to_string());
             }
-            Err(error) => return (false, format!("verification wait failed: {error}")),
+            Err(error) => break Err(format!("verification wait failed: {error}")),
         }
+    };
+    let tail = verification_tail(&log);
+    let _ = std::fs::remove_file(&log);
+    match outcome {
+        Ok(code) if code == Some(0) => (true, format!("exit {code:?}")),
+        Ok(code) if tail.is_empty() => (false, format!("exit {code:?}")),
+        Ok(code) => (false, format!("exit {code:?}: {tail}")),
+        Err(detail) => (false, detail),
     }
+}
+
+fn verification_tail(path: &std::path::Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let start = len.saturating_sub(16 * 1024);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if file.take(16 * 1024).read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes)
+        .chars()
+        .rev()
+        .take(1200)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect()
 }
 
 fn finish_invoke(
@@ -1885,7 +2076,11 @@ mod tests {
             now_ms(),
             PersistentLimits::default(),
         );
-        task.verification = Some("exit 1".into());
+        task.verification = Some(if cfg!(windows) {
+            "echo verification-visible-diagnostic 1>&2 & exit /b 1".into()
+        } else {
+            "echo verification-visible-diagnostic >&2; exit 1".into()
+        });
         task.rounds = 1;
         task.current_run_id = Some("r1".into());
         let (_dir, mut session) = session_fixture(task, "completed");
@@ -1894,6 +2089,7 @@ mod tests {
             panic!("a failed operator check must schedule another round");
         };
         assert!(prompt.contains("Verification failed"));
+        assert!(prompt.contains("verification-visible-diagnostic"));
         let rec = read_record(&session.session_manager, "s").unwrap().unwrap();
         assert!(rec.task.enabled && rec.task.pending_ticket);
         assert_eq!(rec.task.rounds, 1);
@@ -2107,6 +2303,65 @@ mod tests {
         assert_eq!(rec.limits.max_duration_ms, 180000);
         assert_eq!(rec.limits.max_credits_micros, Some(5000000));
         assert!(rec.current_run_id.is_some());
+    }
+
+    #[tokio::test]
+    async fn control_receipts_replay_same_request_and_reject_reuse_or_wrong_targets() {
+        let task = Task::new(
+            "receipt-task".into(),
+            "wire contract".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        let revision = task.revision;
+        let (_dir, mut session) = session_fixture(task, "completed");
+        let request = json!({
+            "action": "off",
+            "expectedRevision": revision,
+            "requestId": "click-1",
+            "taskId": "receipt-task"
+        });
+        let first = handle_control(&mut session, request.clone()).unwrap();
+        let after_first = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(after_first.phase, TaskPhase::Paused);
+
+        // A retry returns the original receipt even after a later mutation.
+        let later = handle_control(
+            &mut session,
+            json!({"action": "resume", "expectedRevision": after_first.revision}),
+        )
+        .unwrap();
+        assert_eq!(later["task"]["phase"], "active");
+        let replay = handle_control(&mut session, request).unwrap();
+        assert_eq!(replay, first);
+        let after_replay = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(after_replay.phase, TaskPhase::Active);
+
+        let reused = handle_control(
+            &mut session,
+            json!({"action": "pause", "expectedRevision": after_first.revision, "requestId": "click-1"}),
+        );
+        assert!(reused
+            .unwrap_err()
+            .to_string()
+            .contains("different payload"));
+        let wrong_task = handle_control(
+            &mut session,
+            json!({"action": "off", "taskId": "other-task"}),
+        );
+        assert!(wrong_task.unwrap_err().to_string().contains("task is not"));
+        let wrong_run = handle_control(
+            &mut session,
+            json!({"action": "off", "targetRunId": "other-run"}),
+        );
+        assert!(wrong_run.unwrap_err().to_string().contains("run is not"));
     }
 
     #[tokio::test]

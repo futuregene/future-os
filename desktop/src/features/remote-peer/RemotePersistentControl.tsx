@@ -16,7 +16,7 @@ interface Task {
   spentMicros: number;
   wakeAtMs?: number;
   pauseReason?: string;
-  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number };
+  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number | null };
 }
 interface Snapshot { enabled: boolean; task?: Task | null }
 

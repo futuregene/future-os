@@ -15,7 +15,7 @@ interface Task {
   rounds: number;
   spentMicros: number;
   wakeAtMs?: number;
-  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number };
+  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number | null };
   finishSummary?: string;
 }
 interface PersistentSnapshot { enabled: boolean; task?: Task | null }
@@ -190,7 +190,7 @@ export function SessionModesControl({
             {(task.spentMicros / 1_000_000).toFixed(2)}
             {" "}
             Credits
-            {task.limits.maxCreditsMicros !== undefined && ` / ${(task.limits.maxCreditsMicros / 1_000_000).toFixed(2)}`}
+            {typeof task.limits.maxCreditsMicros === "number" && ` / ${(task.limits.maxCreditsMicros / 1_000_000).toFixed(2)}`}
             {task.wakeAtMs !== undefined && ` · ${new Date(task.wakeAtMs).toLocaleTimeString()}`}
           </div>
           {taskShowing && (
