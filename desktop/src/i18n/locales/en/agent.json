@@ -219,6 +219,7 @@
     "attachCopiedCountLimit": "up to {{count}} copied files per paste",
     "attachCopiedFileLimit": "copied file exceeds {{max}}",
     "attachCopiedTotalLimit": "copied files total exceeds {{max}}",
+    "modelAndThinking": "Model and thinking level",
     "model": "Model",
     "subscriptionRequired": "Requires a subscription plan",
     "startAgentForModels": "Reopen FutureOS to load models.",

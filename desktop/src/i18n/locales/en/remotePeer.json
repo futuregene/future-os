@@ -165,6 +165,7 @@
   "attach": "Attach",
   "attaching": "Uploading…",
   "removeAttachment": "Remove {{name}}",
+  "modelAndThinkingLabel": "Model and thinking level (on that computer)",
   "modelLabel": "Model for this conversation (on that computer)",
   "thinkingLevelLabel": "Thinking level (on that computer)",
   "settingsSaveFailed": "Could not change it: {{message}}",

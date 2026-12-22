@@ -218,6 +218,7 @@
     "attachCopiedCountLimit": "每次最多粘贴 {{count}} 个需复制的文件",
     "attachCopiedFileLimit": "需复制的文件超过 {{max}}",
     "attachCopiedTotalLimit": "需复制的文件合计超过 {{max}}",
+    "modelAndThinking": "模型与思考强度",
     "model": "模型",
     "subscriptionRequired": "需订阅套餐后才能使用",
     "startAgentForModels": "请重新打开 FutureOS 以加载模型。",

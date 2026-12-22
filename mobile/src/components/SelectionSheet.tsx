@@ -16,6 +16,8 @@ export interface SelectionSheetOption {
    * (thinking levels, Fusion roles).
    */
   group?: string;
+  /** A row that explains a state rather than offering a choice. */
+  disabled?: boolean;
 }
 interface SelectionSheetProps {
   visible: boolean;
@@ -24,6 +26,12 @@ interface SelectionSheetProps {
   emptyLabel: string;
   options: readonly SelectionSheetOption[];
   selectedValue: string | null;
+  /**
+   * Independent selections for a sheet that carries more than one list (model
+   * plus thinking level). When present it replaces `selectedValue`, so one row
+   * in each section can be checked at the same time.
+   */
+  selectedValues?: readonly string[];
   onClose(): void;
   onSelect(value: string): void;
   disabled?: boolean;
@@ -42,7 +50,7 @@ export function SelectionSheet(props: SelectionSheetProps) {
   </Modal>;
 }
 
-function SelectionSheetContent({ title, closeLabel, emptyLabel, options, selectedValue, onClose, onSelect, disabled = false, searchPlaceholder }: SelectionSheetProps) {
+function SelectionSheetContent({ title, closeLabel, emptyLabel, options, selectedValue, selectedValues, onClose, onSelect, disabled = false, searchPlaceholder }: SelectionSheetProps) {
   const styles = useStyles();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -72,7 +80,10 @@ function SelectionSheetContent({ title, closeLabel, emptyLabel, options, selecte
         <ScrollView bounces={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.options}>
           {matches.length === 0 ? <Text style={styles.selectorOptionLabel}>{emptyLabel}</Text> : null}
           {matches.map((option, index) => {
-            const selected = option.value === selectedValue;
+            const selected = selectedValues
+              ? selectedValues.includes(option.value)
+              : option.value === selectedValue;
+            const rowDisabled = disabled || option.disabled === true;
             // Draw a heading only where the group changes: the list is already
             // ordered, so one pass over it is enough.
             const heading = option.group && option.group !== matches[index - 1]?.group
@@ -82,14 +93,14 @@ function SelectionSheetContent({ title, closeLabel, emptyLabel, options, selecte
               {heading ? <Text accessibilityRole="header" style={styles.selectorGroup}>{heading}</Text> : null}
               <Pressable
                 accessibilityRole="radio"
-                accessibilityState={{ checked: selected, disabled }}
-                disabled={disabled}
+                accessibilityState={{ checked: selected, disabled: rowDisabled }}
+                disabled={rowDisabled}
                 onPress={() => {
-                  if (disabled) return;
+                  if (rowDisabled) return;
                   onClose();
                   onSelect(option.value);
                 }}
-                style={({ pressed }) => [styles.selectorOption, selected && styles.selectorOptionSelected, pressed && styles.selectorOptionPressed, disabled && styles.selectorOptionDisabled]}
+                style={({ pressed }) => [styles.selectorOption, selected && styles.selectorOptionSelected, pressed && styles.selectorOptionPressed, rowDisabled && styles.selectorOptionDisabled]}
               >
                 <View style={styles.selectorOptionCopy}>
                   <Text style={styles.selectorOptionLabel}>{option.label}</Text>
