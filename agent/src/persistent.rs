@@ -291,6 +291,18 @@ pub(crate) fn continue_message(task: &Task, verifier: Option<&str>) -> String {
     )
 }
 
+/// With a host-owned verification command, a fresh task starts as a normal
+/// user turn with no Persistent prompt or extra tools. That keeps first-run
+/// tokens and prefix cache identical to an ordinary run; only a failed check
+/// pays for the full continuation contract.
+fn next_prompt(task: &Task, verifier: Option<&str>) -> String {
+    if task.rounds == 0 && lean_verified(task) {
+        task.objective.trim().to_string()
+    } else {
+        continue_message(task, verifier)
+    }
+}
+
 fn run_status(manager: &crate::session::Manager, session_id: &str, run_id: &str) -> Result<String> {
     let store = manager.storage()?;
     let sid = session_id.to_owned();
@@ -463,7 +475,7 @@ pub(crate) fn after_run(session: &mut crate::rpc::ServerSession, run_id: &str) -
         emit(&session.broadcaster, &sid, Some(&record.task));
         return Ok(AfterRun::Idle);
     }
-    let prompt = continue_message(&record.task, record.task.verification.as_deref());
+    let prompt = next_prompt(&record.task, record.task.verification.as_deref());
     record.task.pending_ticket = true;
     record.task.revision = record.task.revision.saturating_add(1);
     write_record(&session.session_manager, &sid, &record)?;
@@ -539,7 +551,7 @@ pub(crate) fn claim_wake(
     record.task.revision = record.task.revision.saturating_add(1);
     write_record(&session.session_manager, &sid, &record)?;
     emit(&session.broadcaster, &sid, Some(&record.task));
-    Ok(Some(continue_message(
+    Ok(Some(next_prompt(
         &record.task,
         record.task.verification.as_deref(),
     )))
@@ -785,7 +797,7 @@ pub(crate) fn handle_control(
     if matches!(req.action.as_str(), "pause" | "stop") {
         let _ = session.runtime.request_abort(None);
     }
-    let prompt = must_run_now.then(|| continue_message(&task, task.verification.as_deref()));
+    let prompt = must_run_now.then(|| next_prompt(&task, task.verification.as_deref()));
     emit(&session.broadcaster, &sid, Some(&task));
     if let Some(prompt) = prompt {
         session.enqueue_persistent_continuation(&prompt)?;
@@ -1314,15 +1326,12 @@ pub(crate) fn active_context(
     {
         return Ok(None);
     }
-    // With an operator check, the first pass runs like an ordinary turn. This
-    // avoids steering reasoning models into an expensive finish/verification
-    // dialogue for work that already passes. A failed check earns the full
-    // continuation contract on the next round.
+    // With an operator check, the first pass runs exactly like an ordinary
+    // turn: no Persistent context and no extra tool schema. The host checks
+    // the committed result, so an already-passing task pays no model overhead;
+    // a failed check earns the full continuation contract on the next round.
     if lean_verified(&task) {
-        return Ok(Some((
-            task.generation,
-            "\n<persistent_mode>\nAn operator check will run when you finish this answer. Work normally and answer when done; no completion tool is needed. If an external job is pending, call persistent_wait so the host can resume you when it is ready.\n</persistent_mode>\n".to_string(),
-        )));
+        return Ok(None);
     }
     Ok(Some((
         task.generation,
@@ -1335,7 +1344,8 @@ pub(crate) fn active_context(
 }
 
 /// Tools omitted from the current model request. With no active task every
-/// persistent tool is hidden; the verified bootstrap only needs wait.
+/// persistent tool is hidden; the verified bootstrap behaves like an ordinary
+/// turn, keeping only `persistent_wait` for real external waits.
 pub(crate) fn hidden_tools(
     manager: &crate::session::Manager,
     session_id: &str,
@@ -2036,7 +2046,7 @@ mod tests {
     }
 
     #[test]
-    fn verified_bootstrap_is_lean_and_passes_without_a_second_model_round() {
+    fn verified_bootstrap_matches_normal_turn_and_passes_without_a_second_model_round() {
         let mut task = Task::new(
             "lean".into(),
             "fix tests".into(),
@@ -2045,14 +2055,14 @@ mod tests {
             PersistentLimits::default(),
         );
         task.verification = Some("exit 0".into());
+        let prompt = next_prompt(&task, task.verification.as_deref());
+        assert_eq!(prompt, "fix tests");
         task.rounds = 1;
         task.current_run_id = Some("r1".into());
         let (_dir, mut session) = session_fixture(task, "completed");
-        let (_, context) = active_context(&session.session_manager, "s", "r1")
+        assert!(active_context(&session.session_manager, "s", "r1")
             .unwrap()
-            .unwrap();
-        assert!(context.contains("no completion tool is needed"));
-        assert!(!context.contains("Call persistent_finish"));
+            .is_none());
         assert_eq!(
             hidden_tools(&session.session_manager, "s", "r1").unwrap(),
             vec!["persistent_finish", "persistent_pause", "persistent_update"]
