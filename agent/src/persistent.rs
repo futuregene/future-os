@@ -531,6 +531,19 @@ struct ControlInput {
     limits: Option<PersistentLimits>,
     verification: Option<String>,
     running: Option<(String, i64)>,
+    /// For `start`: overwrite the task's pending clarification question and
+    /// its earlier exchanges. `None` clears both.
+    clarification: Option<(Option<String>, Option<String>)>,
+}
+
+/// Server-derived start payload for an automatic objective. Kept separate from
+/// the request payload so the request fingerprint and its replay receipt still
+/// describe exactly what the client sent.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GeneratedStart {
+    pub objective: Option<String>,
+    pub clarification: Option<String>,
+    pub clarification_context: Option<String>,
 }
 
 fn admit(task: &mut Task, now: i64) -> Result<bool> {
@@ -662,6 +675,10 @@ fn commit_control(
             task.apply(Control::SetVerification(Some(cmd)), now)
                 .map_err(anyhow::Error::msg)?;
         }
+        if let Some((clarification, context)) = input.clarification {
+            task.clarification = clarification;
+            task.clarification_context = context;
+        }
         if activate
             && task.current_run_id.is_none()
             && !task.pending_ticket
@@ -756,7 +773,10 @@ fn bind_prompt(
     }
     let now = now_ms();
     if let Some(prompt) = human.filter(|p| {
-        !p.trim().is_empty() && !is_plain_continue(p) && task.objective.trim() != p.trim()
+        let p = p.trim();
+        !p.is_empty()
+            && (task.objective.trim().is_empty()
+                || (!is_plain_continue(p) && task.objective.trim() != p))
     }) {
         task.apply(
             Control::Rebind {
@@ -1373,9 +1393,48 @@ fn write_receipt(
     Ok(())
 }
 
+/// Return the stored response for a replayed `requestId`, using the original
+/// client payload (before any automatic objective was derived).
+pub(crate) fn replayed_control(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    payload: &Value,
+) -> Result<Option<Value>> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ReceiptRequest {
+        #[serde(default)]
+        request_id: Option<String>,
+    }
+    let req: ReceiptRequest =
+        serde_json::from_value(payload.clone()).context("invalid persistent control")?;
+    let Some(request_id) = req.request_id.as_deref() else {
+        return Ok(None);
+    };
+    if request_id.trim().is_empty() {
+        anyhow::bail!("requestId cannot be empty");
+    }
+    let fingerprint = control_fingerprint(payload);
+    if let Some((stored, response)) = read_receipt(manager, session_id, request_id)? {
+        if stored != fingerprint {
+            anyhow::bail!("conflict: requestId was reused with a different payload");
+        }
+        return Ok(Some(response));
+    }
+    Ok(None)
+}
+
 pub(crate) fn handle_control(
     session: &mut crate::rpc::ServerSession,
     payload: Value,
+) -> Result<Value> {
+    handle_control_with(session, payload, None)
+}
+
+pub(crate) fn handle_control_with(
+    session: &mut crate::rpc::ServerSession,
+    payload: Value,
+    generated: Option<GeneratedStart>,
 ) -> Result<Value> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1421,10 +1480,13 @@ pub(crate) fn handle_control(
     let req_limits = req.limits.clone();
     let control = match req.action.as_str() {
         "start" => {
-            let objective = req.objective.unwrap_or_default();
-            if objective.trim().is_empty() {
-                anyhow::bail!("objective is required");
-            }
+            // An empty objective arms the mode and waits for the next human
+            // message; auto-generation fills it in before this point.
+            let objective = generated
+                .as_ref()
+                .and_then(|g| g.objective.clone())
+                .or(req.objective)
+                .unwrap_or_default();
             let root = req
                 .root_user_entry_id
                 .unwrap_or_else(|| "control".to_string());
@@ -1479,6 +1541,12 @@ pub(crate) fn handle_control(
     } else {
         None
     };
+    let start_clarification = starting.then(|| {
+        generated
+            .as_ref()
+            .map(|g| (g.clarification.clone(), g.clarification_context.clone()))
+            .unwrap_or((None, None))
+    });
     let mut task = commit_control(
         &session.session_manager,
         &sid,
@@ -1490,15 +1558,18 @@ pub(crate) fn handle_control(
             limits: if starting { req_limits } else { None },
             verification: if starting { req.verification } else { None },
             running,
+            clarification: start_clarification,
         },
     )?;
     let idle_and_ready = session.runtime.snapshot().is_none()
         && task.current_run_id.is_none()
         && !task.pending_ticket;
+    let objective_ready = !task.objective.trim().is_empty();
     let must_run_now = matches!(
         req.action.as_str(),
         "start" | "continueExisting" | "resume" | "rebind" | "replace"
     ) && (rebind_requested || idle_and_ready)
+        && objective_ready
         && task.enabled
         && task.phase == TaskPhase::Active;
     match req.action.as_str() {
@@ -3153,6 +3224,161 @@ mod tests {
         assert_eq!(rec.limits.max_duration_ms, 180000);
         assert_eq!(rec.limits.max_credits_micros, Some(5000000));
         assert!(rec.current_run_id.is_some());
+    }
+
+    #[tokio::test]
+    async fn empty_objective_start_arms_and_waits_for_the_next_human_message() {
+        let mut task = Task::new(
+            "old".into(),
+            "old goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.phase = TaskPhase::Done;
+        task.enabled = false;
+        let (_dir, mut session) = session_fixture(task, "completed");
+
+        let out = handle_control(
+            &mut session,
+            json!({"action":"start","rootUserEntryId":"composer"}),
+        )
+        .unwrap();
+        assert_eq!(out["ok"], true);
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec.objective, "");
+        assert_eq!(rec.phase, TaskPhase::Active);
+        assert!(rec.enabled);
+        assert_eq!(rec.current_run_id, None);
+        assert_eq!(rec.rounds, 0);
+        assert!(session.scheduler.queued().is_empty());
+
+        let bound = bind_human_run(&session.session_manager, "s", "r9", 0, "修复登录测试").unwrap();
+        let bound = bound.unwrap();
+        assert_eq!(bound.objective, "修复登录测试");
+        assert_eq!(bound.current_run_id.as_deref(), Some("r9"));
+        assert_eq!(bound.rounds, 1);
+    }
+
+    #[tokio::test]
+    async fn clarification_question_is_stored_and_cleared_when_human_answers() {
+        let task = Task::new(
+            "old".into(),
+            "old goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        let (_dir, mut session) = session_fixture(task, "completed");
+        let out = handle_control_with(
+            &mut session,
+            json!({"action":"start","rootUserEntryId":"composer"}),
+            Some(GeneratedStart {
+                clarification: Some("你想先修哪个模块？".into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(out["task"]["objective"], "");
+        assert_eq!(out["task"]["clarification"], "你想先修哪个模块？");
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec.current_run_id, None);
+
+        let bound = bind_human_run(&session.session_manager, "s", "r2", 0, "桌面设置页").unwrap();
+        let bound = bound.unwrap();
+        assert_eq!(bound.objective, "桌面设置页");
+        assert_eq!(bound.clarification, None);
+        assert_eq!(bound.clarification_context, None);
+    }
+
+    #[tokio::test]
+    async fn generated_objective_starts_and_keeps_the_original_request_receipt() {
+        let mut task = Task::new(
+            "old".into(),
+            "old goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.phase = TaskPhase::Done;
+        task.enabled = false;
+        let (_dir, mut session) = session_fixture(task, "completed");
+        let payload = json!({"action":"start","rootUserEntryId":"composer","requestId":"auto-1"});
+        let out = handle_control_with(
+            &mut session,
+            payload.clone(),
+            Some(GeneratedStart {
+                objective: Some("修复失败的测试".into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(out["task"]["objective"], "修复失败的测试");
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert!(rec.current_run_id.is_some());
+        assert_eq!(rec.rounds, 1);
+
+        let replay = replayed_control(&session.session_manager, "s", &payload)
+            .unwrap()
+            .expect("generated start keeps a receipt for the client payload");
+        assert_eq!(replay, out);
+    }
+
+    #[tokio::test]
+    async fn empty_session_auto_start_arms_while_conversation_falls_back_to_last_goal() {
+        let make_task = || {
+            let mut task = Task::new(
+                "old".into(),
+                "old goal".into(),
+                "u".into(),
+                now_ms(),
+                PersistentLimits::default(),
+            );
+            task.phase = TaskPhase::Done;
+            task.enabled = false;
+            task
+        };
+        let (_dir, session) = session_fixture(make_task(), "completed");
+        let session = Arc::new(parking_lot::RwLock::new(session));
+        let cmd: crate::rpc::RpcCommand = serde_json::from_value(serde_json::json!({
+            "id":"p1","type":"persistent_control","message":serde_json::json!({"action":"start"}).to_string()
+        }))
+        .unwrap();
+        let raw =
+            crate::rpc::commands::run_control::handle_persistent_control(&session, &cmd, "p1");
+        let response: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(response["success"], true);
+        assert_eq!(response["data"]["task"]["objective"], "");
+        assert_eq!(response["data"]["task"]["enabled"], true);
+
+        let (_dir2, session2) = session_fixture(make_task(), "completed");
+        session2
+            .messages
+            .write()
+            .push(crate::types::AgentMessage::new_user(
+                "user",
+                json!("整理发布说明"),
+            ));
+        let session2 = Arc::new(parking_lot::RwLock::new(session2));
+        let cmd2: crate::rpc::RpcCommand = serde_json::from_value(serde_json::json!({
+            "id":"p2","type":"persistent_control","message":serde_json::json!({"action":"start"}).to_string()
+        }))
+        .unwrap();
+        let raw =
+            crate::rpc::commands::run_control::handle_persistent_control(&session2, &cmd2, "p2");
+        let response: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(response["success"], true);
+        assert_eq!(response["data"]["task"]["objective"], "整理发布说明");
+        assert_eq!(response["data"]["task"]["rounds"], 1);
     }
 
     #[tokio::test]

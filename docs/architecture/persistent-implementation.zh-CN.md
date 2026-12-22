@@ -12,13 +12,23 @@
 | 运行时 | `agent/src/agent/{mod,run_loop}.rs`, `rpc/session.rs`, `rpc/session_prompt.rs`, `rpc/commands/run_control.rs` | 每次模型请求重算模式上下文、工具可见性和预算 preflight；`PersistentWake`、续跑入队、运行收尾边界；入队失败暂停并清理票据；Fusion 子轮不注入 |
 | RPC | `persistent_get`, `persistent_control` | 快照与 start/continueExisting/off/pause/resume/stop/setLimits/setSoftLimit/setVerification/rebind/replace；expectedRevision、requestId/taskId/targetRunId 冲突与回执、流事件 `persistent_changed` |
 | Host / 远程协议 | `host/src/persistent.rs`, `host/src/remote_host/business/{mod,settings}.rs`, `packages/remote-protocol/` | 能力 `persistent_v1`；`get_persistent` / `persistent_control` 走远端设置路由并转发 Agent；协议 schema、生成类型和固定 features 同步 |
-| CLI / TUI | `cli/src/commands/persistent.rs`, `tui/src/rpc/grpc_client.rs`, `tui/src/workbench/{live,mod,i18n}.rs` | `future persistent` 完整生命周期命令；TUI `/persistent [status|on <目标>|off|pause|resume|stop|verify <命令>]` |
-| 本地桌面 | `desktop/src/features/agent/composer/SessionModesControl.tsx` | 会话工具栏 `∞`；事件与窗口聚焦刷新，无固定轮询；轮次/Credits/暂停原因详情、目标启动、暂停/恢复/关闭/停止、`expectedRevision` |
-| 远程桌面 | `desktop/src/features/remote-peer/RemotePersistentControl.tsx` | 能力门控的 `∞` 与详情面板，调用远端 `get_persistent` / `persistent_control` |
-| 移动端 | `mobile/src/features/chat/composer/PersistentComposerControl.tsx`, `ComposerToolbar.tsx`, `mobile/src/remote/RemoteContext.tsx` | 能力门控的 `∞` 与状态 Modal；启动目标输入、预算/进展/暂停原因、暂停/恢复/关闭/停止；回到应用时刷新 |
+| CLI / TUI | `cli/src/commands/persistent.rs`, `tui/src/rpc/grpc_client.rs`, `tui/src/workbench/{live,mod,i18n}.rs` | `future persistent` 完整生命周期命令；TUI `/persistent [status|on [目标]|answer <回答>|off|pause|resume|stop|verify <命令>]`；无目标时自动生成，澄清问题可直接回答 |
+| 本地桌面 | `desktop/src/features/agent/composer/SessionModesControl.tsx` | 会话工具栏 `∞`；事件与窗口聚焦刷新，无固定轮询；无草稿时启动由服务端自动生成目标，澄清问题内联回答；轮次/Credits/暂停原因详情、暂停/恢复/关闭/停止、`expectedRevision` |
+| 远程桌面 | `desktop/src/features/remote-peer/RemoteSessionModesControl.tsx` | 能力门控的 `∞` 与详情面板，调用远端 `get_persistent` / `persistent_control`；复用同一自动目标与澄清流 |
+| 移动端 | `mobile/src/features/chat/composer/SessionModesComposerControl.tsx`, `ComposerToolbar.tsx`, `mobile/src/remote/RemoteContext.tsx` | 能力门控的 `∞` 与状态 Modal；无草稿启动由服务端自动生成目标，澄清问题在 Modal 内回答；预算/进展/暂停原因、暂停/恢复/关闭/停止；回到应用时刷新 |
 | 实现文档 | 本文件 | 实现与验收证据；真实模型成本/质量对照和真机验收仍保留为发布门槛 |
 
 默认关闭；12 轮、30 分钟，Credits 默认不设上限，可按任务显式设置。关闭只取消后续自动续跑，暂停/停止才会中断当前运行。目标完成自动退出持续模式。Agent 重启把 Active/Waiting 转为 Paused，保留目标和进度，必须显式 Resume 才继续；普通人工消息不会恢复已暂停任务。
+
+## 自动生成目标与澄清
+
+- **无目标启动。** 客户端调用 `persistent_control` 的 `start` 时可省略 `objective`；服务端在会话写锁之外读取最近对话，用会话模型生成一句具体目标，再走正常控制路径启动首轮。请求指纹与 `requestId` 回执仍按客户端原始载荷记录，重放不会再次调用模型。
+- **上下文不足时先问用户。** 模型判断目标不明确时返回一个澄清问题；任务以空 `objective` 进入 Active/Waiting（armed），保存 `clarification` 与历次 `clarificationContext`，不自动跑轮次。用户回答通过 `start` 的 `answer` 提交，服务端结合会话与历史问答再次判定：明确则生成目标并启动，仍不明确则继续追问。普通人工消息也视为回答并绑定为首轮目标。
+- **空会话只开启模式。** 没有对话文本可提炼时，`start` 直接把任务置为 armed，等用户发送下一条消息后由 `bind_human_run` 绑定为目标并开始。
+- **模型不可用回退。** 生成调用失败（45 秒超时、模型不可用等）时回退到最近一条非“继续”的用户消息；有澄清回答时优先使用回答，避免任务卡在等待状态。
+- **客户端入口。** 桌面/远程桌面/移动端启动按钮不再弹 `window.prompt` 或强制目标输入框；澄清问题直接显示在菜单/Modal 里，回答后提交 `answer`。CLI 的 `--objective` 变为可选并新增 `--answer`；TUI 支持 `/persistent on [目标]` 和 `/persistent answer <回答>`。
+
+2026-12-22 补测后：`future-persistent` 17/17；Agent `persistent::` 52/52；Agent `persistent_objective::` 5/5；Desktop 组件测试与 Mobile 组件测试覆盖空草稿自动启动与澄清回答。
 
 ## 本轮补齐的正确性边界
 

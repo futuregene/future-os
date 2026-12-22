@@ -468,6 +468,101 @@ pub(crate) fn handle_persistent_get(
     }
 }
 
+fn persistent_control_failure(id: &str, error: &anyhow::Error) -> String {
+    let message = error.to_string();
+    RpcResponse::build_fail_code(
+        id,
+        "persistent_control",
+        if message.starts_with("conflict") {
+            "conflict"
+        } else {
+            "persistent_error"
+        },
+        &message,
+        serde_json::json!({}),
+    )
+}
+
+enum StartPreparation {
+    /// The requestId was already answered; return its stored response.
+    Replay(serde_json::Value),
+    /// Commit through the normal control path with this derived start.
+    Generated(crate::persistent::GeneratedStart),
+}
+
+/// Prepare an automatic objective outside the session lock: read the
+/// conversation and pending clarification, ask the model for a concrete goal
+/// or one clarifying question, then let the normal control path commit it.
+fn prepare_generated_start(
+    session: &Arc<parking_lot::RwLock<ServerSession>>,
+    payload: &serde_json::Value,
+    answer: &str,
+) -> anyhow::Result<StartPreparation> {
+    use super::persistent_objective::{self, Proposal};
+    {
+        let sess = session.read();
+        if let Some(response) =
+            crate::persistent::replayed_control(&sess.session_manager, &sess.session_id, payload)?
+        {
+            return Ok(StartPreparation::Replay(response));
+        }
+    }
+    let (messages, model_id, registry, manager, session_id) = {
+        let sess = session.read();
+        let messages = sess.messages.read().clone();
+        (
+            messages,
+            sess.model.clone(),
+            sess.model_registry.clone(),
+            sess.session_manager.clone(),
+            sess.session_id.clone(),
+        )
+    };
+    let pending = crate::persistent::load(&manager, &session_id)?;
+    let pending_question = pending.as_ref().and_then(|task| task.clarification.clone());
+    let pending_context = pending
+        .as_ref()
+        .and_then(|task| task.clarification_context.clone());
+    let answer = answer.trim();
+    let answer = (!answer.is_empty()).then_some(answer);
+    let Some(context) = persistent_objective::build_context(
+        &messages,
+        pending_context.as_deref(),
+        pending_question.as_deref(),
+        answer,
+    ) else {
+        // No conversation text yet: arm the mode and wait for the next message.
+        return Ok(StartPreparation::Generated(Default::default()));
+    };
+    let proposal = match persistent_objective::propose(&model_id, &registry, &context) {
+        Ok(proposal) => Some(proposal),
+        Err(error) => {
+            tracing::warn!(%error, "persistent objective generation failed; using fallback");
+            answer
+                .map(str::to_string)
+                .or_else(|| persistent_objective::fallback_objective(&messages))
+                .map(|objective| Proposal::Ready { objective })
+        }
+    };
+    let generated = match proposal {
+        Some(Proposal::Ready { objective }) => crate::persistent::GeneratedStart {
+            objective: Some(objective),
+            ..Default::default()
+        },
+        Some(Proposal::Clarify { question }) => crate::persistent::GeneratedStart {
+            objective: None,
+            clarification: Some(question),
+            clarification_context: persistent_objective::extend_clarification_context(
+                pending_context.as_deref(),
+                pending_question.as_deref(),
+                answer,
+            ),
+        },
+        None => crate::persistent::GeneratedStart::default(),
+    };
+    Ok(StartPreparation::Generated(generated))
+}
+
 pub(crate) fn handle_persistent_control(
     session: &Arc<parking_lot::RwLock<ServerSession>>,
     cmd: &RpcCommand,
@@ -475,19 +570,38 @@ pub(crate) fn handle_persistent_control(
 ) -> String {
     let payload: serde_json::Value =
         serde_json::from_str(&cmd.message).unwrap_or(serde_json::json!({}));
+    let action = payload
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let explicit_objective = payload
+        .get("objective")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let answer = payload
+        .get("answer")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let mut generated = None;
+    if action == "start" && explicit_objective.is_empty() {
+        match prepare_generated_start(session, &payload, answer) {
+            Ok(StartPreparation::Replay(response)) => {
+                return RpcResponse::ok(id, "persistent_control", response);
+            }
+            Ok(StartPreparation::Generated(start)) => generated = Some(start),
+            Err(error) => return persistent_control_failure(id, &error),
+        }
+    }
     let mut sess = session.write();
-    match crate::persistent::handle_control(&mut sess, payload) {
+    let result = match generated {
+        Some(generated) => {
+            crate::persistent::handle_control_with(&mut sess, payload, Some(generated))
+        }
+        None => crate::persistent::handle_control(&mut sess, payload),
+    };
+    match result {
         Ok(value) => RpcResponse::ok(id, "persistent_control", value),
-        Err(error) => RpcResponse::build_fail_code(
-            id,
-            "persistent_control",
-            if error.to_string().starts_with("conflict") {
-                "conflict"
-            } else {
-                "persistent_error"
-            },
-            &error.to_string(),
-            serde_json::json!({}),
-        ),
+        Err(error) => persistent_control_failure(id, &error),
     }
 }

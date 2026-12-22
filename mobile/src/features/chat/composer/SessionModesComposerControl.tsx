@@ -75,6 +75,8 @@ export function SessionModesComposerControl({
   const paused = task?.phase === "paused" && task.enabled;
   const resumable = task?.phase === "paused" && !task.enabled;
   const taskShowing = !!task && task.phase !== "done" && task.phase !== "stopped";
+  const awaitingObjective = taskShowing && !task?.objective?.trim();
+  const clarification = task?.clarification;
 
   const control = async (input: Record<string, unknown>) => {
     setBusy(true);
@@ -82,11 +84,20 @@ export function SessionModesComposerControl({
     try {
       const next = await remote.controlPersistent(sessionId, input);
       setSnapshot(next);
-      setOpen(false);
-      setStarting(false);
+      if (next.task?.clarification) {
+        setObjective("");
+        setStarting(true);
+        setOpen(true);
+      }
+      else {
+        setOpen(false);
+        setStarting(false);
+      }
+      return next;
     }
     catch (cause) {
       setError(cause instanceof Error ? cause.message : t("chat.persistentFailed"));
+      return null;
     }
     finally {
       setBusy(false);
@@ -94,16 +105,31 @@ export function SessionModesComposerControl({
   };
 
   const begin = () => {
-    const initial = draft.trim() || task?.objective || "";
-    setObjective(initial);
-    setStarting(true);
+    const value = draft.trim();
+    setObjective(value);
+    setStarting(false);
     setError(null);
+    const action = resumable && value && value === task?.objective.trim() ? "resume" : "start";
+    void control({
+      action,
+      ...(action === "start" ? { ...(value ? { objective: value } : {}), rootUserEntryId: "composer" } : {}),
+      expectedRevision: task?.revision,
+    });
   };
 
   const submitStart = () => {
     const value = objective.trim();
     if (!value)
       return;
+    if (clarification) {
+      void control({
+        action: "start",
+        answer: value,
+        rootUserEntryId: "composer",
+        expectedRevision: task?.revision,
+      });
+      return;
+    }
     const action = resumable && value === task?.objective.trim() ? "resume" : "start";
     void control({
       action,
@@ -128,17 +154,21 @@ export function SessionModesComposerControl({
     }
   };
 
-  const label = task?.phase === "waiting"
-    ? t("chat.persistentWaiting")
-    : task?.phase === "paused"
-      ? t("chat.persistentPaused")
-      : task?.phase === "done"
-        ? t("chat.persistentDone")
-        : task?.phase === "stopped"
-          ? t("chat.persistentOffStatus")
-          : task
-            ? t("chat.persistentActive")
-            : t("chat.persistentOffStatus");
+  const label = awaitingObjective
+    ? clarification
+      ? t("chat.persistentNeedsInput")
+      : t("chat.persistentAwaitingGoal")
+    : task?.phase === "waiting"
+      ? t("chat.persistentWaiting")
+      : task?.phase === "paused"
+        ? t("chat.persistentPaused")
+        : task?.phase === "done"
+          ? t("chat.persistentDone")
+          : task?.phase === "stopped"
+            ? t("chat.persistentOffStatus")
+            : task
+              ? t("chat.persistentActive")
+              : t("chat.persistentOffStatus");
   const persistentStatus = persistentSupported ? label : t("chat.persistentUnavailable");
   const computerUseOn = computerUse?.effective === true;
   const pendingGlobal = computerUse?.enabled === true && computerUse.globalEnabled === false;
@@ -216,9 +246,10 @@ export function SessionModesComposerControl({
                   <Text style={{ color: colors.ink, flex: 1, fontWeight: "600" }}>{t("chat.persistentTitle")}</Text>
                   <Text style={{ color: on || paused ? colors.accent : colors.inkMuted, fontSize: 12 }}>{persistentStatus}</Text>
                 </View>
-                {taskShowing && !starting && (
+                {taskShowing && !starting && !clarification && (
                   <>
-                    <Text style={{ color: colors.ink }}>{task?.objective}</Text>
+                    {task?.objective ? <Text style={{ color: colors.ink }}>{task.objective}</Text> : null}
+                    {awaitingObjective && <Text style={{ color: colors.inkMuted }}>{t("chat.persistentAwaitingHint")}</Text>}
                     {task?.progress ? <Text style={{ color: colors.inkMuted }}>{task.progress}</Text> : null}
                     <Text style={{ color: colors.inkMuted }}>
                       {task?.rounds}
@@ -234,12 +265,15 @@ export function SessionModesComposerControl({
                     {task?.pauseReason ? <Text style={{ color: colors.inkMuted }}>{task.pauseReason}</Text> : null}
                   </>
                 )}
-                {starting && (
+                {(starting || clarification) && (
                   <>
-                    <Text style={{ color: colors.inkMuted }}>{t("chat.persistentObjective")}</Text>
+                    {clarification && <Text style={{ color: colors.ink }}>{clarification}</Text>}
+                    <Text style={{ color: colors.inkMuted }}>
+                      {clarification ? t("chat.persistentClarifyHint") : t("chat.persistentObjective")}
+                    </Text>
                     <TextInput
                       onChangeText={setObjective}
-                      placeholder={t("chat.persistentObjective")}
+                      placeholder={clarification ? t("chat.persistentAnswerPlaceholder") : t("chat.persistentObjective")}
                       placeholderTextColor={colors.inkMuted}
                       style={{ borderColor: colors.line, borderRadius: 8, borderWidth: 1, color: colors.ink, padding: 10 }}
                       value={objective}
@@ -250,7 +284,9 @@ export function SessionModesComposerControl({
                       onPress={submitStart}
                       style={{ backgroundColor: colors.accent, borderRadius: 8, opacity: busy || !objective.trim() ? 0.4 : 1, padding: 10 }}
                     >
-                      <Text style={{ color: colors.surface, textAlign: "center" }}>{t("chat.persistentStart")}</Text>
+                      <Text style={{ color: colors.surface, textAlign: "center" }}>
+                        {clarification ? t("chat.persistentAnswerSubmit") : t("chat.persistentStart")}
+                      </Text>
                     </Pressable>
                   </>
                 )}

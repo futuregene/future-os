@@ -2510,14 +2510,26 @@ impl Live {
                 let rest = args.next().unwrap_or("").trim();
                 let input = match action {
                     "status" => None,
-                    "on" => {
+                    "on" => Some(if rest.is_empty() {
+                        serde_json::json!({
+                            "action": "start",
+                            "rootUserEntryId": "composer"
+                        })
+                    } else {
+                        serde_json::json!({
+                            "action": "start",
+                            "objective": rest,
+                            "rootUserEntryId": "composer"
+                        })
+                    }),
+                    "answer" => {
                         if rest.is_empty() {
                             self.notice = Some(t(self.lang, Key::PersistentUsage).into());
                             return Outcome::Continue;
                         }
                         Some(serde_json::json!({
                             "action": "start",
-                            "objective": rest,
+                            "answer": rest,
                             "rootUserEntryId": "composer"
                         }))
                     }
@@ -2542,7 +2554,23 @@ impl Live {
                 };
                 match result {
                     Ok(data) => {
-                        let text = serde_json::to_string_pretty(&data).unwrap_or_default();
+                        let text = if let Some(question) = data
+                            .pointer("/task/clarification")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|question| !question.trim().is_empty())
+                        {
+                            i18n::render(self.lang, Key::PersistentClarify, &[&question])
+                        } else if data
+                            .pointer("/task/objective")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|objective| objective.trim().is_empty())
+                            && data.get("enabled").and_then(serde_json::Value::as_bool)
+                                == Some(true)
+                        {
+                            t(self.lang, Key::PersistentAwaiting).into()
+                        } else {
+                            serde_json::to_string_pretty(&data).unwrap_or_default()
+                        };
                         self.chat.add_message(ChatMessage::new(
                             format!("persistent-{}", uuid::Uuid::new_v4()),
                             ChatRole::System,

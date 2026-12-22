@@ -11,6 +11,7 @@ interface Task {
   phase: Phase;
   enabled: boolean;
   objective: string;
+  clarification?: string;
   progress?: string;
   rounds: number;
   spentMicros: number;
@@ -50,6 +51,7 @@ export function SessionModesControl({
   const zh = i18n.language.startsWith("zh");
   const [persistent, setPersistent] = useState<PersistentSnapshot | null>(null);
   const [persistentBusy, setPersistentBusy] = useState(false);
+  const [clarificationDraft, setClarificationDraft] = useState<{ question: string; answer: string } | null>(null);
   const [computerUse, setComputerUse] = useState<SessionComputerUseState | null>(null);
   const [computerUseBusy, setComputerUseBusy] = useState(false);
 
@@ -110,6 +112,7 @@ export function SessionModesControl({
     try {
       const next = await invokeCommand<{ task: Task }>("persistent_control", { sessionId, input });
       setPersistent({ enabled: next.task.enabled, task: next.task });
+      return next.task;
     }
     finally {
       setPersistentBusy(false);
@@ -140,30 +143,56 @@ export function SessionModesControl({
   const paused = task?.phase === "paused" && task.enabled;
   const resumable = task?.phase === "paused" && !task.enabled;
   const taskShowing = !!task && task.phase !== "done" && task.phase !== "stopped";
-  const startPersistent = () => {
+  const awaitingObjective = taskShowing && !task?.objective?.trim();
+  const clarification = task?.clarification;
+  const clarificationAnswer = clarification && clarificationDraft?.question === clarification
+    ? clarificationDraft.answer
+    : "";
+  const setClarificationAnswer = (answer: string) => {
+    if (clarification)
+      setClarificationDraft({ question: clarification, answer });
+  };
+  const startPersistent = async () => {
     const draft = getDraft?.().trim() ?? "";
-    const fallback = draft || task?.objective || "";
-    const objective = fallback || window.prompt(zh ? "持续执行的目标" : "Objective for persistent execution", "");
-    if (!objective?.trim())
-      return;
-    const action = resumable && objective.trim() === task?.objective.trim() ? "resume" : "start";
-    void controlPersistent({
+    // Resume an existing paused task with its old objective; a fresh start with
+    // no draft lets the server derive the objective from the conversation.
+    const objective = draft || (resumable ? task?.objective.trim() ?? "" : "");
+    const action = resumable && objective && objective === task?.objective.trim() ? "resume" : "start";
+    setClarificationDraft(null);
+    const started = await controlPersistent({
       action,
-      ...(action === "start" ? { objective: objective.trim(), rootUserEntryId: "composer" } : {}),
+      ...(action === "start" ? { ...(objective ? { objective } : {}), rootUserEntryId: "composer" } : {}),
       expectedRevision: task?.revision,
+    });
+    return !started?.clarification;
+  };
+  const submitClarification = async () => {
+    const answer = clarificationAnswer.trim();
+    if (!answer || !task)
+      return;
+    setClarificationDraft(null);
+    await controlPersistent({
+      action: "start",
+      answer,
+      rootUserEntryId: "composer",
+      expectedRevision: task.revision,
     });
   };
   const resumePersistent = () => {
     if (paused)
       void controlPersistent({ action: "resume", expectedRevision: task?.revision });
     else
-      startPersistent();
+      void startPersistent();
   };
-  const phaseLabel = task?.phase === "waiting"
-    ? (zh ? "等待中" : "waiting")
-    : task?.phase === "paused"
-      ? (zh ? "已暂停" : "paused")
-      : (zh ? "持续执行中" : "persistent");
+  const phaseLabel = awaitingObjective
+    ? clarification
+      ? (zh ? "需要补充目标" : "needs input")
+      : (zh ? "等待目标" : "awaiting goal")
+    : task?.phase === "waiting"
+      ? (zh ? "等待中" : "waiting")
+      : task?.phase === "paused"
+        ? (zh ? "已暂停" : "paused")
+        : (zh ? "持续执行中" : "persistent");
   const persistentStatus = taskShowing
     ? `${phaseLabel} · ${task?.rounds}/${task?.limits.maxRounds}`
     : task?.phase === "done"
@@ -209,6 +238,15 @@ export function SessionModesControl({
           running: taskShowing,
           busy: persistentBusy,
           objective: task?.objective,
+          clarification,
+          answer: clarificationAnswer,
+          answerPlaceholder: zh ? "你的回答" : "Your answer",
+          answerSubmitLabel: zh ? "确定目标" : "Set goal",
+          onAnswerChange: setClarificationAnswer,
+          onAnswerSubmit: () => void submitClarification(),
+          hint: awaitingObjective && !clarification
+            ? (zh ? "发送下一条消息作为持续执行的目标" : "Send your next message to set the persistent goal")
+            : undefined,
           progress: task?.progress,
           meta: taskShowing
             ? `${(task.spentMicros / 1_000_000).toFixed(2)} Credits${task.reservedMicros ? ` + ${(task.reservedMicros / 1_000_000).toFixed(2)} reserved` : ""}${typeof task.limits.maxCreditsMicros === "number" ? ` / ${(task.limits.maxCreditsMicros / 1_000_000).toFixed(2)}` : ""}${task.softLimitWarned ? " · soft limit" : ""}${task.wakeAtMs !== undefined ? ` · ${new Date(task.wakeAtMs).toLocaleTimeString()}` : ""}`
