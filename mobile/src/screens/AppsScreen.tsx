@@ -24,6 +24,7 @@ import { Button } from "../components/Button";
 import { DialogSurface } from "../components/DialogSurface";
 import { useAppDialog } from "../components/useAppDialog";
 import { useAttachmentPicker } from "../features/chat/useAttachmentPicker";
+import { QUEUED_SEND_POLICY } from "../features/chat/useSendMessage";
 import { deleteTemporaryAttachment } from "../remote/files";
 import { desktopDraftKey } from "../remote/desktopDraftKey";
 import { saveSessionDraft } from "../remote/draftStorage";
@@ -640,7 +641,17 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
       // selection; let that render land so the send uses the conversation's
       // own model rather than this pane's previous closure.
       await new Promise<void>(resolve => setTimeout(resolve, 0));
-      await remoteRef.current.sendMessage(prompt, files.length > 0 ? files : undefined);
+      // The app's conversation may still be streaming when the edit is sent.
+      // Hand the prompt to the session's queue (as the chat composer does)
+      // rather than letting the host refuse it as `session_busy`: the edit
+      // belongs in the conversation that holds the app's context, and it must
+      // not race another run in the same app workspace.
+      await remoteRef.current.sendMessage(
+        prompt,
+        files.length > 0 ? files : undefined,
+        undefined,
+        { busyPolicy: QUEUED_SEND_POLICY },
+      );
       setModifyOpen(false);
       resetModifyDrag();
       setAnnotations([]);
