@@ -19,10 +19,6 @@ Rust workspace (`Cargo.toml`) members and their `~/.future/` slice:
 
 `desktop/src-tauri` (`futureos`) shares root `Cargo.lock`, `target/`, Thin-LTO release profile. `default-members` excludes GUI deps: use `-p futureos` for Desktop, or `--workspace --exclude futureos` for CLI/server crates. `packages/` holds remote crates (`remote-crypto`, `remote-protocol`, `remote-client`, `remote-server`) and shared npm packages (`markdown`, `thread-projection`, `json-preview`). Root `package.json` workspaces: `["packages/*", "desktop", "mobile", "tests/remote-interop"]`; one root `npm install` hoists all deps.
 
-## Project memory
-
-`FUTURE.md` indexes `.future/memory/*.md` (hard-won gotchas: Linux CI vs macOS testing, Rust toolchain quirks, GitHub CI/PR flow, `future goal` CLI, llvm-cov). Read relevant entries before working in those areas.
-
 ## Development workflow
 
 Work in `.worktrees/<name>` on task branch `<type>/<name>`, cut from `dev-<github username>` (`<type>` = Conventional Commit type). Derive `GH_USER=$(gh api user --jq .login)` at runtime — never write the value here. `dev-<username>` is checked out in the **main worktree only**; a task worktree never checks it out. Merge the task branch into `dev-<username>` as soon as done; never work in local `main` (user's checkout; may hold unrelated changes).
