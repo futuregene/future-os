@@ -13,12 +13,12 @@ import { remoteAgentModelOptions, remoteModelReference } from "./remotePeerClien
  * there — which is why the labels say so and why a change is confirmed by the
  * host's own announcement rather than by this control.
  *
- * **The same two controls as this app's own composer, in the same slot.** A
- * native `<select>` next to this app's dropdowns is the one place a reader sees
- * the two side by side, and it shows: a bordered control with the platform's own
- * menu, at a different height and with a different chevron. These are
- * `SelectMenu`s now, built from the local composer's trigger and item markup —
- * the shape is what makes a remote conversation's control row read as this app's.
+ * **The same picker as this app's own composer, in the same slot.** The model
+ * and its thinking level share one trigger and one menu: the two run together
+ * (the level list is derived from the model), so making the reader open a
+ * second dropdown after a model change was one decision split in two. Built
+ * from the local composer's trigger and item markup — the shape is what makes a
+ * remote conversation's control row read as this app's.
  *
  * Disabled while a change is in flight: the host applies one at a time, and a
  * second choice fired at it would be a race the user cannot see.
@@ -44,8 +44,7 @@ export function RemoteConversationSettings({
   settings: RemoteConversationSettingsState;
 }) {
   const { t } = useTranslation("remotePeer");
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
+  const [modelThinkingMenuOpen, setModelThinkingMenuOpen] = useState(false);
   const busy = settings.saving;
   const activeModel = settings.models.find(model => remoteModelReference(model) === settings.model);
   // The host's catalogue, in this app's model-option shape: the host's rows carry
@@ -66,6 +65,7 @@ export function RemoteConversationSettings({
   // control already answers, in this order, so the two controls read the same.
   const modelText = activeModel?.label || activeModel?.id || settings.model || "";
   const modelFallback = settings.loading ? t("settingsLoading") : t("common:modelFallback");
+  const disabled = busy || (settings.models.length === 0 && !thinkingChoice);
   // One line for whichever failed last, and the write's own reason first: it is
   // the one the user just caused, and it says their choice did not take.
   const failure = settings.writeError
@@ -76,35 +76,35 @@ export function RemoteConversationSettings({
 
   return (
     <div className="flex shrink-0 flex-col items-end">
-      <div className="flex shrink-0 items-center gap-2">
-        <SelectMenu
-          open={modelMenuOpen}
-          onDismiss={() => setModelMenuOpen(false)}
-          panelClassName="max-h-[40vh] w-56 overflow-y-auto"
-          trigger={(
-            <button
-              aria-label={t("modelLabel")}
-              className="inline-flex h-7 max-w-48 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={busy || settings.models.length === 0}
-              onClick={() => {
-                setThinkingMenuOpen(false);
-                setModelMenuOpen(open => !open);
-              }}
-              title={t("modelLabel")}
-              type="button"
-            >
-              {/* The host's catalogue can arrive without the current model in it (a
-                  model removed there, or one it resolves itself). Keeping that value
-                  on screen is what stops the control from silently showing the first
-                  entry as if it were selected. */}
-              <span className="truncate">{modelText || modelFallback}</span>
-              <ChevronDown className="size-3 shrink-0" />
-            </button>
-          )}
-        >
+      <SelectMenu
+        open={modelThinkingMenuOpen}
+        onDismiss={() => setModelThinkingMenuOpen(false)}
+        panelClassName="max-h-[60vh] w-56 overflow-y-auto"
+        trigger={(
+          <button
+            aria-label={`${t("modelAndThinkingLabel")}: ${modelText || modelFallback}, ${thinkingLevelName(activeThinkingLevel)}`}
+            className="inline-flex h-7 max-w-64 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={disabled}
+            onClick={() => setModelThinkingMenuOpen(open => !open)}
+            title={t("modelAndThinkingLabel")}
+            type="button"
+          >
+            {/* The host's catalogue can arrive without the current model in it (a
+                model removed there, or one it resolves itself). Keeping that value
+                on screen is what stops the control from silently showing the first
+                entry as if it were selected. */}
+            <span className="truncate">{modelText || modelFallback}</span>
+            <span className="shrink-0 rounded bg-surface-subtle px-1.5 py-0.5 text-[11px] leading-none text-ink-muted">
+              {thinkingLevelName(activeThinkingLevel)}
+            </span>
+            <ChevronDown className="size-3 shrink-0" />
+          </button>
+        )}
+      >
+        <div data-model-options>
           {settings.model && !activeModel
             ? (
-                <SelectMenuItem className="py-1" selected onSelect={() => setModelMenuOpen(false)}>
+                <SelectMenuItem className="py-1" selected onSelect={() => setModelThinkingMenuOpen(false)}>
                   <span className="min-w-0 flex-1 truncate font-medium leading-tight text-ink">{settings.model}</span>
                 </SelectMenuItem>
               )
@@ -115,7 +115,7 @@ export function RemoteConversationSettings({
               key={remoteModelReference(model)}
               selected={remoteModelReference(model) === settings.model}
               onSelect={() => {
-                setModelMenuOpen(false);
+                setModelThinkingMenuOpen(false);
                 void settings.setModel(remoteModelReference(model));
               }}
             >
@@ -127,42 +127,26 @@ export function RemoteConversationSettings({
               </span>
             </SelectMenuItem>
           ))}
-        </SelectMenu>
-        <SelectMenu
-          open={thinkingMenuOpen}
-          onDismiss={() => setThinkingMenuOpen(false)}
-          panelClassName="w-40 overflow-hidden"
-          trigger={(
-            <button
-              aria-label={t("thinkingLevelLabel")}
-              className="inline-flex h-7 max-w-40 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={busy || !thinkingChoice}
-              onClick={() => {
-                setModelMenuOpen(false);
-                setThinkingMenuOpen(open => !open);
-              }}
-              title={t("thinkingLevelLabel")}
-              type="button"
-            >
-              <span className="truncate">{thinkingLevelName(activeThinkingLevel)}</span>
-              <ChevronDown className="size-3 shrink-0" />
-            </button>
-          )}
-        >
+        </div>
+        <div data-thinking-options>
+          <div className="px-3 pt-2 pb-1 text-[11px] font-medium text-ink-muted">
+            {t("thinkingLevelLabel")}
+          </div>
           {thinkingLevels.map(level => (
             <SelectMenuItem
+              disabled={busy || !thinkingChoice}
               key={level}
               selected={activeThinkingLevel === level}
               onSelect={() => {
-                setThinkingMenuOpen(false);
+                setModelThinkingMenuOpen(false);
                 void settings.setThinkingLevel(level);
               }}
             >
               <span className="min-w-0 flex-1 truncate font-medium text-ink">{thinkingLevelName(level)}</span>
             </SelectMenuItem>
           ))}
-        </SelectMenu>
-      </div>
+        </div>
+      </SelectMenu>
       {failure
         ? (
             <p

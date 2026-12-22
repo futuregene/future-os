@@ -55,8 +55,8 @@ function ComposerDockView({
   approvalSubmitting,
   approvalError,
   decideApproval,
-  selector,
-  setSelector,
+  selectorOpen,
+  setSelectorOpen,
   onCompactContext,
   compactionPending = false,
   draftRestoring = false,
@@ -122,8 +122,8 @@ function ComposerDockView({
     id: string,
     decision: "approved" | "rejected",
   ) => Promise<void>;
-  selector: "model" | "thinking" | null;
-  setSelector: (value: "model" | "thinking" | null) => void;
+  selectorOpen: boolean;
+  setSelectorOpen: (open: boolean) => void;
   /** Manual context compaction, offered as a `/` action (never a toolbar button). */
   onCompactContext?: () => void;
   compactionPending?: boolean;
@@ -358,7 +358,7 @@ function ComposerDockView({
   const completion = useComposerCompletion(
     message,
     setMessage,
-    editable && selector === null,
+    editable && !selectorOpen,
     inputRef,
     handleSlashAction,
     { refs: sessionRefs, remember: rememberSessionRef },
@@ -700,8 +700,8 @@ function ComposerDockView({
             draft={message}
             compacting={compacting}
             activeModelLabel={activeModelLabel}
-            selector={selector}
-            setSelector={setSelector}
+            selectorOpen={selectorOpen}
+            setSelectorOpen={setSelectorOpen}
             completion={completion}
             editable={editable}
             openAttachmentMenu={openAttachmentMenu}

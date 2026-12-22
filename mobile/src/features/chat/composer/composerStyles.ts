@@ -217,8 +217,7 @@ export const useStyles = createThemedStyles(theme => StyleSheet.create({
   composerToolbarCompact: { gap: spacing.xs },
   composerSelectorsCompact: { gap: spacing.xs },
   selectorTriggerCompact: { gap: spacing.xs },
-  modelTrigger: { flex: 1, maxWidth: 154 },
-  thinkingTrigger: { flexShrink: 0, maxWidth: "50%" },
+  modelThinkingTrigger: { flex: 1, maxWidth: 230 },
   selectorTrigger: {
     minWidth: 0,
     maxWidth: 154,
@@ -235,6 +234,16 @@ export const useStyles = createThemedStyles(theme => StyleSheet.create({
     flexShrink: 1,
     color: theme.colors.inkSoft,
     fontSize: theme.font(12),
+    fontWeight: "600",
+  },
+  selectorMetaText: {
+    flexShrink: 0,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+    borderRadius: radius.sm,
+    backgroundColor: theme.colors.surfaceSubtle,
+    color: theme.colors.inkMuted,
+    fontSize: theme.font(10),
     fontWeight: "600",
   },
   attachmentButton: {
