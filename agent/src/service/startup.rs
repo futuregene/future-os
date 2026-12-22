@@ -20,6 +20,9 @@ pub(super) async fn initialize(
     crate::models::sweep_stale_cache_temps();
     let cwd = crate::utils::home_dir().to_string_lossy().to_string();
 
+    let codex_models = crate::llm::codex::discover().await;
+    cancellation.check()?;
+    model_registry.write().add_codex_models(codex_models);
     let all_models = model_registry.read().all_models();
 
     // Load settings
@@ -63,7 +66,7 @@ pub(super) async fn initialize(
             None
         };
         preferred
-            .or_else(crate::models::get_default_model)
+            .or_else(|| crate::models::get_default_model_with(&model_registry.read()))
             .or_else(|| {
                 all_models
                     .iter()
@@ -289,7 +292,7 @@ pub(super) async fn initialize(
             .provider_command_lock
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        *state.model_registry.write() = crate::models::Registry::new();
+        state.model_registry.write().reload();
         state.reconcile_provider_references();
     }
 

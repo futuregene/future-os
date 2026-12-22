@@ -1,6 +1,6 @@
 mod anthropic;
 mod openai_chat;
-mod openai_responses;
+pub(super) mod openai_responses;
 
 use super::schema::{ApiProtocol, ModelRequest, ModelStreamEvent, ResolvedModelTarget};
 use super::sse::SseFrame;
