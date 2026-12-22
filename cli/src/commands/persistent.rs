@@ -4,7 +4,7 @@ use crate::{
     Output,
 };
 
-pub const HELP: &str = "future persistent — inspect or control session Persistent Mode\n\nUsage:\n  future persistent status <session-id> [--json]\n  future persistent on <session-id> --objective TEXT [--max-rounds N] [--max-minutes N] [--max-credits N] [--verify COMMAND]\n  future persistent continue <session-id>\n  future persistent off|pause|resume|stop <session-id>\n  future persistent verify <session-id> <command...> | --clear\n\nChanges are server-owned; repeated/offline clients re-read status. Stopping is terminal for the task.";
+pub const HELP: &str = "future persistent — inspect or control session Persistent Mode\n\nUsage:\n  future persistent status <session-id> [--json]\n  future persistent on <session-id> --objective TEXT [--max-rounds N] [--max-minutes N] [--max-credits N] [--soft-credits N] [--verify COMMAND]\n  future persistent continue <session-id>\n  future persistent off|pause|resume|stop <session-id>\n  future persistent verify <session-id> <command...> | --clear\n  future persistent soft <session-id> <credits|off>\n\nChanges are server-owned; repeated/offline clients re-read status. Stopping is terminal for the task.";
 
 pub async fn persistent(
     command: Option<&str>,
@@ -33,6 +33,32 @@ pub async fn persistent(
                 serde_json::json!({"action":"setVerification","verification":content}),
             )
             .await?;
+        out.log(&format!(
+            "Persistent: {}",
+            serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+        ));
+        return Ok(());
+    }
+    if command == "soft" {
+        let value = rest
+            .first()
+            .ok_or("soft credit threshold is required (credits or off)")?;
+        let payload = if matches!(value.as_str(), "off" | "clear" | "none") {
+            serde_json::json!({"action":"setSoftLimit","softCreditLimitMicros":null})
+        } else {
+            let n: f64 = value
+                .parse()
+                .map_err(|_| "soft credits must be a number or off")?;
+            if !n.is_finite() || n <= 0.0 {
+                return Err("soft credits must be positive".into());
+            }
+            let micros = (n * 1_000_000.0).round();
+            if micros > u64::MAX as f64 {
+                return Err("soft credits threshold is too large".into());
+            }
+            serde_json::json!({"action":"setSoftLimit","softCreditLimitMicros":micros as u64})
+        };
+        let result = client.persistent_control(session, payload).await?;
         out.log(&format!(
             "Persistent: {}",
             serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
@@ -69,6 +95,25 @@ pub async fn persistent(
                     return Err("credits budget is too large".into());
                 }
                 limits.insert("maxCreditsMicros".into(), serde_json::json!(micros as u64));
+            }
+            "--soft-credits" => {
+                rest = rest.get(1..).ok_or("--soft-credits needs a value")?;
+                let n: f64 = rest
+                    .first()
+                    .ok_or("--soft-credits needs a value")?
+                    .parse()
+                    .map_err(|_| "soft credits must be a number")?;
+                if !n.is_finite() || n <= 0.0 {
+                    return Err("soft credits must be positive".into());
+                }
+                let micros = (n * 1_000_000.0).round();
+                if micros > u64::MAX as f64 {
+                    return Err("soft credits threshold is too large".into());
+                }
+                limits.insert(
+                    "softCreditLimitMicros".into(),
+                    serde_json::json!(micros as u64),
+                );
             }
             "--max-rounds" | "--max-minutes" => {
                 rest = rest.get(1..).ok_or("budget flag needs a value")?;

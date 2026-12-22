@@ -23,6 +23,7 @@ enum PersistenceCommand {
     },
     RewriteRun {
         session: Session,
+        persistent: Option<crate::persistent::TerminalWrite>,
         ack: mpsc::SyncSender<std::result::Result<(), String>>,
     },
     /// Append the run's terminal entries (run_terminal marker + refreshed
@@ -31,6 +32,7 @@ enum PersistenceCommand {
     /// and refuses to commit an incomplete run.
     CommitRun {
         entries: Vec<SessionEntry>,
+        persistent: Option<crate::persistent::TerminalWrite>,
         ack: mpsc::SyncSender<std::result::Result<(), String>>,
     },
     CommitCompaction {
@@ -191,9 +193,18 @@ impl SessionPersistence {
     /// fields so a config change made during the run cannot be overwritten by
     /// the run-start snapshot.
     pub fn rewrite_run_snapshot(&self, session: Session) -> Result<()> {
+        self.rewrite_run_snapshot_with_persistent(session, None)
+    }
+
+    pub(crate) fn rewrite_run_snapshot_with_persistent(
+        &self,
+        session: Session,
+        persistent: Option<crate::persistent::TerminalWrite>,
+    ) -> Result<()> {
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         self.send_boundary(PersistenceCommand::RewriteRun {
             session,
+            persistent,
             ack: ack_tx,
         })?;
         receive_ack(ack_rx)
@@ -212,6 +223,14 @@ impl SessionPersistence {
     /// error if any earlier append failed. Legacy callers may heal a snapshot;
     /// canonical callers preserve the committed prefix and report the failure.
     pub fn commit_run(&self, entries: Vec<SessionEntry>) -> Result<()> {
+        self.commit_run_with_persistent(entries, None)
+    }
+
+    pub(crate) fn commit_run_with_persistent(
+        &self,
+        entries: Vec<SessionEntry>,
+        persistent: Option<crate::persistent::TerminalWrite>,
+    ) -> Result<()> {
         #[cfg(test)]
         if self.inner.panic_next_commit.swap(false, Ordering::AcqRel) {
             panic!("injected persistence commit panic");
@@ -219,6 +238,7 @@ impl SessionPersistence {
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         self.send_boundary(PersistenceCommand::CommitRun {
             entries,
+            persistent,
             ack: ack_tx,
         })?;
         receive_ack(ack_rx)
@@ -232,6 +252,7 @@ impl SessionPersistence {
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         self.send_boundary(PersistenceCommand::CommitRun {
             entries: vec![entry],
+            persistent: None,
             ack: ack_tx,
         })?;
         receive_ack(ack_rx)
@@ -683,7 +704,11 @@ fn execute(state: &PersistenceInner, command: PersistenceCommand) {
             record_result(state, &result, false);
             let _ = ack.send(result);
         }
-        PersistenceCommand::RewriteRun { mut session, ack } => {
+        PersistenceCommand::RewriteRun {
+            mut session,
+            persistent,
+            ack,
+        } => {
             merge_latest_session_info(state, &mut session);
             // Single-line injection check: cfg!(test) short-circuits before
             // the swap in production, where the flag is always false (its
@@ -693,7 +718,8 @@ fn execute(state: &PersistenceInner, command: PersistenceCommand) {
             let result = if injected_failure {
                 Err("injected session rewrite failure".to_string())
             } else {
-                save_with_retry(&state.manager, &session).map_err(|error| error.to_string())
+                save_with_retry_persistent(&state.manager, &session, persistent)
+                    .map_err(|error| error.to_string())
             };
             // A successful full snapshot contains the complete in-memory run,
             // so it is the one command that resolves earlier append failures.
@@ -729,7 +755,11 @@ fn execute(state: &PersistenceInner, command: PersistenceCommand) {
             record_result(state, &result, false);
             let _ = ack.send(result);
         }
-        PersistenceCommand::CommitRun { mut entries, ack } => {
+        PersistenceCommand::CommitRun {
+            mut entries,
+            persistent,
+            ack,
+        } => {
             // A prior append failure means the on-disk run is incomplete and a
             // terminal marker cannot heal it. Refuse to commit so the caller
             // falls back to a full rewrite (which does heal). Otherwise append
@@ -768,9 +798,11 @@ fn execute(state: &PersistenceInner, command: PersistenceCommand) {
                         if cfg!(test) && state.fail_next_commit.swap(false, Ordering::AcqRel) {
                             return Err(anyhow!("injected run commit failure"));
                         }
-                        state
-                            .manager
-                            .commit_run_entries_synced(&state.session_id, &entries)
+                        state.manager.commit_run_entries_synced_with_persistent(
+                            &state.session_id,
+                            &entries,
+                            persistent,
+                        )
                     })()
                     .map_err(|error| error.to_string());
                     record_result(state, &appended, false);
@@ -903,8 +935,17 @@ const RETRY_BASE_MS: u64 = 200;
 #[cfg(test)]
 const RETRY_BASE_MS: u64 = 1;
 
+#[cfg(test)]
 fn save_with_retry(manager: &Manager, session: &Session) -> Result<()> {
-    let mut last_error = match manager.save(session) {
+    save_with_retry_persistent(manager, session, None)
+}
+
+fn save_with_retry_persistent(
+    manager: &Manager,
+    session: &Session,
+    persistent: Option<crate::persistent::TerminalWrite>,
+) -> Result<()> {
+    let mut last_error = match manager.save_with_persistent(session, persistent.clone()) {
         Ok(()) => return Ok(()),
         Err(error) => error,
     };
@@ -912,7 +953,7 @@ fn save_with_retry(manager: &Manager, session: &Session) -> Result<()> {
     for attempt in 1..=5 {
         let wait_ms = RETRY_BASE_MS << attempt;
         std::thread::sleep(Duration::from_millis(wait_ms));
-        match manager.save(session) {
+        match manager.save_with_persistent(session, persistent.clone()) {
             Ok(()) => {
                 tracing::info!("Session save succeeded on retry {attempt}");
                 return Ok(());

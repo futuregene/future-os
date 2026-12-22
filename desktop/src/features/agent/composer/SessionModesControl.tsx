@@ -14,9 +14,11 @@ interface Task {
   progress?: string;
   rounds: number;
   spentMicros: number;
+  reservedMicros?: number;
+  softLimitWarned?: boolean;
   wakeAtMs?: number;
   pauseReason?: string;
-  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number | null };
+  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number | null; softCreditLimitMicros?: number | null };
   finishSummary?: string;
 }
 interface PersistentSnapshot { enabled: boolean; task?: Task | null }
@@ -209,7 +211,7 @@ export function SessionModesControl({
           objective: task?.objective,
           progress: task?.progress,
           meta: taskShowing
-            ? `${(task.spentMicros / 1_000_000).toFixed(2)} Credits${typeof task.limits.maxCreditsMicros === "number" ? ` / ${(task.limits.maxCreditsMicros / 1_000_000).toFixed(2)}` : ""}${task.wakeAtMs !== undefined ? ` · ${new Date(task.wakeAtMs).toLocaleTimeString()}` : ""}`
+            ? `${(task.spentMicros / 1_000_000).toFixed(2)} Credits${task.reservedMicros ? ` + ${(task.reservedMicros / 1_000_000).toFixed(2)} reserved` : ""}${typeof task.limits.maxCreditsMicros === "number" ? ` / ${(task.limits.maxCreditsMicros / 1_000_000).toFixed(2)}` : ""}${task.softLimitWarned ? " · soft limit" : ""}${task.wakeAtMs !== undefined ? ` · ${new Date(task.wakeAtMs).toLocaleTimeString()}` : ""}`
             : undefined,
           pauseReason: task?.pauseReason ? (zh ? `暂停原因：${task.pauseReason}` : `Paused: ${task.pauseReason}`) : undefined,
           startLabel: zh ? "开启持续执行" : "Start Persistent Mode",

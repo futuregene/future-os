@@ -227,6 +227,9 @@ export function SessionModesComposerControl({
                       {" · "}
                       {(task!.spentMicros / 1_000_000).toFixed(2)}
                       {" Credits"}
+                      {task!.reservedMicros ? ` + ${(task!.reservedMicros / 1_000_000).toFixed(2)} reserved` : ""}
+                      {typeof task!.limits.maxCreditsMicros === "number" ? ` / ${(task!.limits.maxCreditsMicros / 1_000_000).toFixed(2)}` : ""}
+                      {task!.softLimitWarned ? " · soft limit" : ""}
                     </Text>
                     {task?.pauseReason ? <Text style={{ color: colors.inkMuted }}>{task.pauseReason}</Text> : null}
                   </>

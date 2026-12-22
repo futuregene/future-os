@@ -693,9 +693,10 @@ impl ServerSession {
             } => {
                 self.arm_persistent_timer(until_ms, generation);
             }
-            crate::persistent::AfterRun::Continue { prompt, .. } => {
+            crate::persistent::AfterRun::Continue { prompt, ticket_id } => {
                 self.cancel_persistent_timer();
-                if let Err(error) = self.enqueue_persistent_continuation(&prompt) {
+                if let Err(error) = self.enqueue_persistent_continuation(&prompt, Some(&ticket_id))
+                {
                     tracing::warn!(%error, run_id, "persistent continuation could not be enqueued");
                     if let Ok(Some(task)) = crate::persistent::pause_after_schedule_failure(
                         &self.session_manager,
@@ -713,8 +714,14 @@ impl ServerSession {
         }
     }
 
-    pub(crate) fn enqueue_persistent_continuation(&mut self, message: &str) -> Result<()> {
-        let request_id = format!("persistent-{}", uuid::Uuid::new_v4().simple());
+    pub(crate) fn enqueue_persistent_continuation(
+        &mut self,
+        message: &str,
+        ticket_id: Option<&str>,
+    ) -> Result<()> {
+        let request_id = ticket_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("persistent-{}", uuid::Uuid::new_v4().simple()));
         let ack = self.enqueue_prompt_with_model_context(
             crate::rpc::session_prompt::PromptText::new(message, ""),
             &[],
@@ -738,8 +745,9 @@ impl ServerSession {
 
     fn on_persistent_wake(&mut self, generation: u64) {
         match crate::persistent::claim_wake(self, Some(generation)) {
-            Ok(Some(message)) => {
-                if let Err(error) = self.enqueue_persistent_continuation(&message) {
+            Ok(Some((message, ticket_id))) => {
+                if let Err(error) = self.enqueue_persistent_continuation(&message, Some(&ticket_id))
+                {
                     tracing::warn!(%error, "persistent wake could not start");
                     if let Ok(Some(task)) = crate::persistent::pause_after_schedule_failure(
                         &self.session_manager,

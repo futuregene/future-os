@@ -84,12 +84,12 @@ pub(crate) fn handle_prompt(
                 let cost = (*sess.cumulative_cost.lock() * 1_000_000.0)
                     .round()
                     .max(0.0) as i64;
-                let _ = crate::persistent::bind_run(
+                let _ = crate::persistent::bind_human_run(
                     &sess.session_manager,
                     &sess.session_id,
                     &ack.run_id,
                     cost,
-                    true,
+                    &cmd.message,
                 );
             }
             RpcResponse::ok(id, "prompt", serde_json::to_value(ack).unwrap_or_default())

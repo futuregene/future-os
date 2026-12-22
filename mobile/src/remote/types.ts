@@ -158,9 +158,11 @@ export interface PersistentTask {
   progress?: string;
   rounds: number;
   spentMicros: number;
+  reservedMicros?: number;
+  softLimitWarned?: boolean;
   wakeAtMs?: number;
   pauseReason?: string;
-  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number | null };
+  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number | null; softCreditLimitMicros?: number | null };
   finishSummary?: string;
 }
 export interface PersistentSnapshot {

@@ -410,9 +410,6 @@ impl Loop {
                 .filter(|tool| !hidden_tools.contains(&tool.def.function.name))
                 .map(|tool| tool.def.clone())
                 .collect();
-            if let Some(preflight) = ctx.before_model_request.as_ref() {
-                preflight()?;
-            }
             // Emit turn_start
 
             // Model limits are provider authority, not run/session state. A
@@ -421,15 +418,15 @@ impl Loop {
             // shared Registry before every actual LLM turn. The dynamic LLM
             // client independently resolves protocol, route, headers,
             // modalities and max-output tokens for the request itself.
+            let model_ref = if self.model_ref.is_empty() {
+                ctx.model.as_str()
+            } else {
+                self.model_ref.as_str()
+            };
             let mut output_reserve = 0;
             if let (Some(registry), Some(manager)) =
                 (&self.model_registry, context_manager.as_mut())
             {
-                let model_ref = if self.model_ref.is_empty() {
-                    ctx.model.as_str()
-                } else {
-                    self.model_ref.as_str()
-                };
                 if let Some((_identity, model, _api_key)) =
                     registry.read().resolve_request_target(model_ref)
                 {
@@ -492,6 +489,26 @@ impl Loop {
                 &tool_defs,
                 output_reserve,
             );
+            if let Some(preflight) = ctx.before_model_request.as_ref() {
+                let input_tokens = projected
+                    .usage
+                    .estimated_input_tokens
+                    .max(projected.usage.input_tokens.unwrap_or(0));
+                let reserve_micros = self
+                    .model_registry
+                    .as_ref()
+                    .and_then(|registry| registry.read().resolve(model_ref))
+                    .map(|model| {
+                        model
+                            .cost
+                            .estimate(input_tokens as i64, output_reserve as i64, 0, 0)
+                            .max(0.0)
+                            * 1_000_000.0
+                    })
+                    .unwrap_or(0.0)
+                    .ceil() as u64;
+                preflight(reserve_micros)?;
+            }
             let automatic_phase = if turn == 0 {
                 crate::compaction::CompactionPhase::PreTurn
             } else {
