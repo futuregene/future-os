@@ -1,8 +1,9 @@
 // Token usage: one SQLite read per range (the backend caches for 45 s), then
 // paint the KPIs, a stacked daily chart and two leaderboards. No framework.
 
-import { createLifecycle, createPoller } from "./_shared/app-lifecycle.js";
-import { createQuery } from "./_shared/app-query.js";
+// Run `bun build.mjs` after edits. Remote pages cannot resolve nested JS imports.
+import { createLifecycle, createPoller } from "../shared/app-lifecycle.js";
+import { createQuery } from "../shared/app-query.js";
 
 const POLL_MS = 60_000;
 const $ = (id) => document.getElementById(id);

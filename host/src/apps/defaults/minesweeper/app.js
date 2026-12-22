@@ -1,7 +1,6 @@
-// Minesweeper app: no dependencies, no inline script (app CSP).
-
-import { appIsActive, createLifecycle } from "./_shared/app-lifecycle.js";
-import { createRenderLoop, detectRenderBudget } from "./_shared/render-budget.js";
+// Run `bun build.mjs` after edits. Remote pages cannot resolve nested JS imports.
+import { appIsActive, createLifecycle } from "../shared/app-lifecycle.js";
+import { createRenderLoop, detectRenderBudget } from "../shared/render-budget.js";
 
 const LEVELS = {
   beginner: { name: "初级", cols: 9, rows: 9, mines: 10, maxCell: 46 },

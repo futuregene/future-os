@@ -1,7 +1,8 @@
 // 常用小工具 app: calculator, notes and pomodoro timer. No inline script (app CSP).
 
-import { createLifecycle } from "./_shared/app-lifecycle.js";
-import { detectRenderBudget } from "./_shared/render-budget.js";
+// Run `bun build.mjs` after edits. Remote pages cannot resolve nested JS imports.
+import { createLifecycle } from "../shared/app-lifecycle.js";
+import { detectRenderBudget } from "../shared/render-budget.js";
 
 const renderBudget = detectRenderBudget();
 document.documentElement.dataset.renderTier = renderBudget.coarse
@@ -33,20 +34,15 @@ function toast(message) {
 
 async function api(path, init) {
   const res = await fetch("./api" + path, init);
-  const type = res.headers.get("content-type") || "";
-  let data;
-  if (type.includes("application/json")) {
-    data = await res.json();
-  } else {
-    data = await res.text();
-  }
-  if (!res.ok) {
-    const msg = (data && typeof data === "object" && (data.error || data.message)) ||
-      (typeof data === "string" && data.trim()) ||
-      `请求失败（${res.status}）`;
-    throw new Error(String(msg));
-  }
-  return data;
+  // All successful routes return JSON, even if the remote bridge omits Content-Type.
+  if (res.ok) return res.json();
+  const body = await res.text();
+  let message = body.trim();
+  try {
+    const data = JSON.parse(body);
+    message = data?.error || data?.message || message;
+  } catch { /* plain-text error */ }
+  throw new Error(message || `请求失败（${res.status}）`);
 }
 
 // ── Shared cache (notes + stats) ─────────────────────────────────────────
