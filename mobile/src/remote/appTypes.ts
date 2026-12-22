@@ -2,37 +2,17 @@
  * Remote apps (`apps_v1`): the paired desktop's app catalogue and the
  * self-contained page bundle its app runtime hands back.
  */
-export interface RemoteAppActionSummary {
-  id: string;
-  title?: string | null;
-  description?: string | null;
-  method: string;
-  path: string;
-}
-
-export interface RemoteAppActionResult {
-  app: string;
-  action: RemoteAppActionSummary;
-  status: number;
-  ok: boolean;
-  body: string;
-}
-
 export interface RemoteAppSummary {
   id: string;
   title: string;
   description?: string | null;
   icon?: string | null;
   hasBackend: boolean;
-  /** The manifest declares a card `widget` summary route. */
-  hasWidget: boolean;
   pinned: boolean;
   status: "ok" | "invalid" | "backendError";
   error?: string | null;
   lastOpened?: number | null;
   draft?: boolean;
-  /** Manifest-declared actions that can run without opening the app. */
-  actions?: RemoteAppActionSummary[];
   /** Present for a declarative lite app: rendered natively, never in a WebView. */
   lite?: LiteApp | null;
 }
@@ -116,31 +96,6 @@ export interface RemoteAppSnapshot {
   workspaceId?: string | null;
   apps: RemoteAppSummary[];
   serverRunning: boolean;
-  error?: string | null;
-}
-
-export interface AppWidgetMetric {
-  label: string;
-  value: string;
-}
-
-/** One app's read-only card summary, fetched by the host without a WebView. */
-export interface AppWidgetSummary {
-  appId: string;
-  metrics: AppWidgetMetric[];
-  text?: string | null;
-  /** Recent numeric points for a compact trend sparkline, when declared. */
-  series?: number[];
-  /** Epoch ms reported by the backend, when the widget declares it. */
-  updatedAt?: number | null;
-  /** Epoch ms when the host fetched (or cached) the summary. */
-  fetchedAt: number;
-}
-
-/** One app's summary or the reason it could not be read. */
-export interface AppWidgetEntry {
-  appId: string;
-  summary?: AppWidgetSummary | null;
   error?: string | null;
 }
 

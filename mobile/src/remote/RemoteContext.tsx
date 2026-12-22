@@ -401,6 +401,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   catalogs: {
     catalogs: CatalogEntry[];
     machines: MachineSummary[];
+    /** The More menu needs the capability, not the contents of each desktop's app list. */
+    appsAvailable: boolean;
     refresh(): Promise<void>;
     reconnect(): void;
     commandsFor(desktopId: string): DesktopCommands | null;
@@ -621,8 +623,6 @@ const NO_MANAGEMENT = {
   runTask: noop as never,
   listTaskRuns: noop as never,
   listApps: noop as never,
-  callAppAction: noop as never,
-  listAppWidgetSummaries: noop as never,
   appManifest: noop as never,
   appResource: noop as never,
   appBridge: noop as never,
@@ -1157,6 +1157,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     return {
       catalogs: catalogEntries,
       machines,
+      appsAvailable: activeRuntime?.connection.capabilities.has("apps_v1")
+        || others.some(entry => entry.connection.capabilities.has("apps_v1")),
       refresh: async () => {
         await Promise.allSettled(
           [...registryRef.current.values()].map((entry) => entry.catalog.refreshSessions()),
@@ -1297,6 +1299,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     activeDesktopId,
     activeRuntime?.catalog.sessions,
     activeRuntime?.catalog.workspaces,
+    activeRuntime?.connection.capabilities,
     activeRuntime?.desktopId,
     activeRuntime?.label,
     pairedIds,

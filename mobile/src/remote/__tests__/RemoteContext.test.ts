@@ -317,6 +317,20 @@ describe("RemoteProvider over several desktops", () => {
     expect(remote.phase).toBe("ready");
   });
 
+  test("the Apps entry follows either desktop's capabilities without fetching its catalogue", async () => {
+    await mount();
+    await settle();
+    expect(remote.catalogs.appsAvailable).toBe(false);
+    for (const id of ["desktop_2", "desktop_1"]) {
+      const client = clientFor(id);
+      act(() => { client.callbacks.onFeatures!(["apps_v1"] as never); });
+      expect(remote.catalogs.appsAvailable).toBe(true);
+      act(() => { client.callbacks.onFeatures!([] as never); });
+      expect(remote.catalogs.appsAvailable).toBe(false);
+      expect(commandsFor(id)).not.toContain("list_apps");
+    }
+  });
+
   test("selecting another desktop reconnects nothing", async () => {
     await mount();
     await settle();
