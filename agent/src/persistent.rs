@@ -3,8 +3,10 @@
 
 use std::sync::Arc;
 
+use crate::session::identity::BoundIdentity;
 use anyhow::{Context, Result};
 use future_persistent::{Control, PersistentLimits, Task, TaskPhase};
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
 use crate::types::{AgentTool, ToolDef};
@@ -50,6 +52,8 @@ pub(crate) async fn with_tool_context<F: std::future::Future>(
 
 #[derive(Clone, Debug)]
 pub(crate) struct Record {
+    // Includes billing fields that do not advance the public control revision.
+    expected_json: Option<String>,
     pub(crate) task: Task,
     pub(crate) owner_boot: String,
     pub(crate) cost_baseline_micros: i64,
@@ -74,15 +78,17 @@ pub(crate) struct TerminalWrite {
     now_ms: i64,
 }
 
-fn ticket_for(task: &Task, prompt: String, now: i64) -> WakeTicketRow {
-    let ticket_id = format!(
+pub(crate) fn next_ticket_id(task: &Task) -> String {
+    format!(
         "persistent-{}-{}-{}",
         task.id,
         task.generation,
         task.rounds.saturating_add(1)
-    );
+    )
+}
+fn ticket_for(task: &Task, prompt: String, now: i64) -> WakeTicketRow {
     WakeTicketRow {
-        ticket_id,
+        ticket_id: next_ticket_id(task),
         task_id: task.id.clone(),
         generation: task.generation,
         prompt,
@@ -99,8 +105,7 @@ fn read_ticket(
     let sid = session_id.to_owned();
     let tid = ticket_id.to_owned();
     let row: Option<(String, String, i64, String, i64)> = store.db.call(move |db| {
-        use rusqlite::OptionalExtension;
-        let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
+            let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
         Ok(db
             .query_row(
                 "SELECT ticket_id,task_id,generation,prompt,created_at_ms FROM persistent_wake_tickets \
@@ -121,17 +126,71 @@ fn read_ticket(
     ))
 }
 
-fn delete_ticket(manager: &crate::session::Manager, session_id: &str) -> Result<()> {
-    let store = manager.storage()?;
-    let sid = session_id.to_owned();
-    store.db.call(move |db| {
-        let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
-        db.execute(
+fn read_tx(db: &rusqlite::Connection, key: &BoundIdentity) -> Result<Option<Record>> {
+    let row: Option<(String, String, i64)> = db.query_row(
+        "SELECT state_json,owner_boot,cost_baseline_micros FROM persistent_tasks WHERE session_id=?1",
+        [key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional()?;
+    row.map(|(raw, owner_boot, cost_baseline_micros)| {
+        Ok(Record {
+            task: serde_json::from_str(&raw)?,
+            expected_json: Some(raw),
+            owner_boot,
+            cost_baseline_micros,
+        })
+    })
+    .transpose()
+}
+
+fn save_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &BoundIdentity,
+    record: &Record,
+    now: i64,
+) -> Result<()> {
+    let raw = serde_json::to_string(&record.task)?;
+    let params = rusqlite::params![
+        key,
+        record.task.id,
+        raw,
+        record.owner_boot,
+        record.cost_baseline_micros,
+        now,
+        record.expected_json
+    ];
+    let changed = if record.expected_json.is_some() {
+        tx.execute("UPDATE persistent_tasks SET task_id=?2,state_json=?3,owner_boot=?4,cost_baseline_micros=?5,updated_at_ms=?6 \
+                    WHERE session_id=?1 AND state_json=?7",params)?
+    } else {
+        tx.execute("INSERT INTO persistent_tasks(session_id,task_id,state_json,owner_boot,cost_baseline_micros,updated_at_ms) \
+                    VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id) DO NOTHING",&params[..6])?
+    };
+    anyhow::ensure!(
+        changed == 1,
+        "conflict: persistent task changed during write"
+    );
+    Ok(())
+}
+
+fn ticket_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &BoundIdentity,
+    ticket: Option<&WakeTicketRow>,
+) -> Result<()> {
+    if let Some(t) = ticket {
+        tx.execute(
+            "INSERT INTO persistent_wake_tickets(session_id,ticket_id,task_id,generation,prompt,created_at_ms) \
+             VALUES (?1,?2,?3,?4,?5,?6) \
+             ON CONFLICT(session_id) DO UPDATE SET ticket_id=excluded.ticket_id,task_id=excluded.task_id,\
+             generation=excluded.generation,prompt=excluded.prompt,created_at_ms=excluded.created_at_ms",
+            rusqlite::params![key,t.ticket_id,t.task_id,t.generation as i64,t.prompt,t.created_at_ms],
+        )?;
+    } else {
+        tx.execute(
             "DELETE FROM persistent_wake_tickets WHERE session_id=?1",
             [key],
         )?;
-        Ok(())
-    })?;
+    }
     Ok(())
 }
 
@@ -141,84 +200,70 @@ fn write_record_and_ticket(
     record: &Record,
     ticket: Option<&WakeTicketRow>,
 ) -> Result<()> {
-    let store = manager.storage()?;
     let sid = session_id.to_owned();
-    let raw = serde_json::to_string(&record.task)?;
-    let task_id = record.task.id.clone();
-    let owner = record.owner_boot.clone();
-    let baseline = record.cost_baseline_micros;
-    let now = now_ms();
+    let record = record.clone();
     let ticket = ticket.cloned();
-    store.db.call(move |db| {
+    manager.storage()?.db.call(move |db| {
         let tx = crate::session::database::begin_write_transaction(db)?;
-        let key = crate::session::identity::BoundIdentity::session(&tx, &sid)?;
-        tx.execute(
-            "INSERT INTO persistent_tasks(session_id,task_id,state_json,owner_boot,cost_baseline_micros,updated_at_ms) \
-             VALUES (?1,?2,?3,?4,?5,?6) \
-             ON CONFLICT(session_id) DO UPDATE SET task_id=excluded.task_id,state_json=excluded.state_json,\
-             owner_boot=excluded.owner_boot,cost_baseline_micros=excluded.cost_baseline_micros,updated_at_ms=excluded.updated_at_ms",
-            rusqlite::params![&key, task_id, raw, owner, baseline, now],
-        )?;
-        if let Some(ticket) = ticket {
-            tx.execute(
-                "INSERT INTO persistent_wake_tickets(session_id,ticket_id,task_id,generation,prompt,created_at_ms) \
-                 VALUES (?1,?2,?3,?4,?5,?6) \
-                 ON CONFLICT(session_id) DO UPDATE SET ticket_id=excluded.ticket_id,task_id=excluded.task_id,\
-                 generation=excluded.generation,prompt=excluded.prompt,created_at_ms=excluded.created_at_ms",
-                rusqlite::params![key, ticket.ticket_id, ticket.task_id, ticket.generation as i64, ticket.prompt, ticket.created_at_ms],
-            )?;
-        } else {
-            tx.execute(
-                "DELETE FROM persistent_wake_tickets WHERE session_id=?1",
-                [key],
-            )?;
-        }
+        let key = BoundIdentity::session(&tx, &sid)?;
+        save_tx(&tx, &key, &record, now_ms())?;
+        ticket_tx(&tx, &key, ticket.as_ref())?;
         tx.commit()?;
         Ok(())
-    })?;
-    Ok(())
+    })
 }
 
-/// Apply the persistent half of a run commit inside the caller's transaction.
-/// The run terminal, task state, wake ticket and cost settlement therefore land
-/// together: a crash can observe all of them or none of them.
+/// Run completion must commit even if a user revoked the prepared decision.
+/// Only the run still owning the task may settle it or change its ticket.
 pub(crate) fn apply_terminal_write(
     tx: &rusqlite::Transaction<'_>,
-    session: &crate::session::identity::BoundIdentity,
+    session: &BoundIdentity,
     write: &TerminalWrite,
 ) -> Result<()> {
-    let raw = serde_json::to_string(&write.record.task)?;
-    let task = &write.record.task;
-    tx.execute(
-        "INSERT INTO persistent_tasks(session_id,task_id,state_json,owner_boot,cost_baseline_micros,updated_at_ms) \
-         VALUES (?1,?2,?3,?4,?5,?6) \
-         ON CONFLICT(session_id) DO UPDATE SET task_id=excluded.task_id,state_json=excluded.state_json,\
-         owner_boot=excluded.owner_boot,cost_baseline_micros=excluded.cost_baseline_micros,updated_at_ms=excluded.updated_at_ms",
-        rusqlite::params![session, task.id, raw, write.record.owner_boot, write.record.cost_baseline_micros, write.now_ms],
-    )?;
-    if let Some(ticket) = &write.ticket {
-        tx.execute(
-            "INSERT INTO persistent_wake_tickets(session_id,ticket_id,task_id,generation,prompt,created_at_ms) \
-             VALUES (?1,?2,?3,?4,?5,?6) \
-             ON CONFLICT(session_id) DO UPDATE SET ticket_id=excluded.ticket_id,task_id=excluded.task_id,\
-             generation=excluded.generation,prompt=excluded.prompt,created_at_ms=excluded.created_at_ms",
-            rusqlite::params![session, ticket.ticket_id, ticket.task_id, ticket.generation as i64, ticket.prompt, ticket.created_at_ms],
-        )?;
+    let Some(mut current) = read_tx(tx, session)? else {
+        return Ok(());
+    };
+    if current.task.id != write.record.task.id
+        || current.task.current_run_id.as_deref() != Some(&write.run_id)
+    {
+        return Ok(());
+    }
+    let delta = write.settle_delta_micros;
+    if current.expected_json == write.record.expected_json {
+        save_tx(tx, session, &write.record, write.now_ms)?;
+        ticket_tx(tx, session, write.ticket.as_ref())?;
     } else {
-        tx.execute(
-            "DELETE FROM persistent_wake_tickets WHERE session_id=?1",
-            [session],
-        )?;
+        // Preserve a concurrently committed stop/off/pause. A changed active
+        // goal needs a new decision, never a ticket prepared for the old goal.
+        current
+            .task
+            .apply(Control::Settle { micros: delta }, write.now_ms)
+            .map_err(anyhow::Error::msg)?;
+        current.cost_baseline_micros = write.record.cost_baseline_micros;
+        current.task.current_run_id = None;
+        if matches!(current.task.phase, TaskPhase::Active | TaskPhase::Waiting) {
+            current
+                .task
+                .apply(
+                    Control::Pause {
+                        reason: "task_changed".into(),
+                    },
+                    write.now_ms,
+                )
+                .map_err(anyhow::Error::msg)?;
+        }
+        current.task.revision = current.task.revision.saturating_add(1);
+        save_tx(tx, session, &current, write.now_ms)?;
+        ticket_tx(tx, session, None)?;
     }
     settle_ledger_tx(
         tx,
         session,
         &write.run_id,
-        &task.id,
-        write.settle_delta_micros,
+        &current.task.id,
+        delta,
         write.now_ms,
-    )?;
-    Ok(())
+    )
 }
 
 fn settle_ledger_tx(
@@ -268,10 +313,8 @@ fn write_reservation(
 ) -> Result<()> {
     let store = manager.storage()?;
     let sid = session_id.to_owned();
-    let raw = serde_json::to_string(&record.task)?;
+    let record = record.clone();
     let task_id = record.task.id.clone();
-    let owner = record.owner_boot.clone();
-    let baseline = record.cost_baseline_micros;
     let run_id = run_id.to_owned();
     store.db.call(move |db| {
         let tx = crate::session::database::begin_write_transaction(db)?;
@@ -284,13 +327,7 @@ fn write_reservation(
             previous_delta_micros,
             now_ms,
         )?;
-        tx.execute(
-            "INSERT INTO persistent_tasks(session_id,task_id,state_json,owner_boot,cost_baseline_micros,updated_at_ms) \
-             VALUES (?1,?2,?3,?4,?5,?6) \
-             ON CONFLICT(session_id) DO UPDATE SET task_id=excluded.task_id,state_json=excluded.state_json,\
-             owner_boot=excluded.owner_boot,cost_baseline_micros=excluded.cost_baseline_micros,updated_at_ms=excluded.updated_at_ms",
-            rusqlite::params![key, task_id, raw, owner, baseline, now_ms],
-        )?;
+        save_tx(&tx,&key,&record,now_ms)?;
         let seq: i64 = tx.query_row(
             "SELECT coalesce(max(request_seq),0)+1 FROM persistent_cost_entries WHERE session_id=?1 AND run_id=?2",
             rusqlite::params![&key, &run_id],
@@ -340,7 +377,7 @@ fn ledger_snapshot(manager: &crate::session::Manager, session_id: &str) -> Resul
                 "taskId": task_id,
                 "reservedMicros": reserved,
                 "chargedMicros": charged,
-                "state": state,
+                "state": if state=="settled" && settled.is_none() {"unconfirmed"} else {state.as_str()},
                 "createdAtMs": created,
                 "settledAtMs": settled,
             }))
@@ -367,28 +404,11 @@ pub(crate) fn now_ms() -> i64 {
 }
 
 fn read_record(manager: &crate::session::Manager, session_id: &str) -> Result<Option<Record>> {
-    let store = manager.storage()?;
     let sid = session_id.to_owned();
-    let row: Option<(String, String, i64)> = store.db.call(move |db| {
-        use rusqlite::OptionalExtension;
-        let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
-        Ok(db
-            .query_row(
-                "SELECT state_json,owner_boot,cost_baseline_micros FROM persistent_tasks WHERE session_id=?1",
-                [&key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?)
-    })?;
-    row.map(|(raw, owner_boot, cost_baseline_micros)| {
-        let task = serde_json::from_str::<Task>(&raw)?;
-        Ok(Record {
-            task,
-            owner_boot,
-            cost_baseline_micros,
-        })
+    manager.storage()?.db.call(move |db| {
+        let key = BoundIdentity::session(db, &sid)?;
+        read_tx(db, &key)
     })
-    .transpose()
 }
 
 fn write_record(
@@ -396,44 +416,70 @@ fn write_record(
     session_id: &str,
     record: &Record,
 ) -> Result<()> {
-    let store = manager.storage()?;
     let sid = session_id.to_owned();
-    let raw = serde_json::to_string(&record.task)?;
-    let task_id = record.task.id.clone();
-    let owner = record.owner_boot.clone();
-    let baseline = record.cost_baseline_micros;
-    let now = now_ms();
-    store.db.call(move |db| {
-        let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
-        db.execute(
-            "INSERT INTO persistent_tasks(session_id,task_id,state_json,owner_boot,cost_baseline_micros,updated_at_ms) \
-             VALUES (?1,?2,?3,?4,?5,?6) \
-             ON CONFLICT(session_id) DO UPDATE SET task_id=excluded.task_id,state_json=excluded.state_json,\
-             owner_boot=excluded.owner_boot,cost_baseline_micros=excluded.cost_baseline_micros,updated_at_ms=excluded.updated_at_ms",
-            rusqlite::params![key, task_id, raw, owner, baseline, now],
-        )?;
+    let record = record.clone();
+    manager.storage()?.db.call(move |db| {
+        let tx = crate::session::database::begin_write_transaction(db)?;
+        let key = BoundIdentity::session(&tx, &sid)?;
+        save_tx(&tx, &key, &record, now_ms())?;
+        if !record.task.pending_ticket {
+            ticket_tx(&tx, &key, None)?;
+        }
+        tx.commit()?;
         Ok(())
-    })?;
+    })
+}
+
+/// Never invent a charge when a process disappears before final usage.
+/// Close orphaned reservations and retain their upper bound separately.
+fn reconcile_interrupted(
+    tx: &rusqlite::Transaction<'_>,
+    key: &BoundIdentity,
+    task: &mut Task,
+) -> Result<()> {
+    let held: i64 = tx.query_row(
+        "SELECT coalesce(sum(reserved_micros),0) FROM persistent_cost_entries \
+        WHERE session_id=?1 AND task_id=?2 AND state='reserved'",
+        rusqlite::params![key, task.id],
+        |r| r.get(0),
+    )?;
+    task.unconfirmed_micros = task
+        .unconfirmed_micros
+        .saturating_add(task.reserved_micros.max(held.max(0) as u64));
+    task.reserved_micros = 0;
+    // A closed row without a final timestamp has no confirmed provider usage.
+    tx.execute("UPDATE persistent_cost_entries SET state='settled' WHERE session_id=?1 AND state='reserved'",[key])?;
     Ok(())
 }
 
-/// Load a task, converting an execution left active by a previous process into
-/// a paused task. Reconnection in the same process does not pause it.
 pub(crate) fn load(manager: &crate::session::Manager, session_id: &str) -> Result<Option<Task>> {
-    let Some(mut record) = read_record(manager, session_id)? else {
+    let Some(record) = read_record(manager, session_id)? else {
         return Ok(None);
     };
     let boot = boot_id();
-    if record.owner_boot != boot {
-        if matches!(record.task.phase, TaskPhase::Active | TaskPhase::Waiting)
-            || (record.task.pending_ticket && record.task.enabled)
-        {
-            let _ = record.task.apply(Control::ResumeFromRestart, now_ms());
-        }
-        record.owner_boot = boot;
-        write_record_and_ticket(manager, session_id, &record, None)?;
+    if record.owner_boot == boot {
+        return Ok(Some(record.task));
     }
-    Ok(Some(record.task))
+    let sid = session_id.to_owned();
+    manager.storage()?.db.call(move |db| {
+        let tx = crate::session::database::begin_write_transaction(db)?;
+        let key = BoundIdentity::session(&tx, &sid)?;
+        let Some(mut current) = read_tx(&tx, &key)? else {
+            return Ok(None);
+        };
+        if current.owner_boot != boot {
+            current
+                .task
+                .apply(Control::ResumeFromRestart, now_ms())
+                .map_err(anyhow::Error::msg)?;
+            current.owner_boot = boot;
+            reconcile_interrupted(&tx, &key, &mut current.task)?;
+            save_tx(&tx, &key, &current, now_ms())?;
+            ticket_tx(&tx, &key, None)?;
+        }
+        tx.commit()?;
+        Ok(Some(current.task))
+    })
 }
 
 pub(crate) fn snapshot(manager: &crate::session::Manager, session_id: &str) -> Result<Value> {
@@ -468,124 +514,273 @@ fn session_cost_micros(session: &crate::rpc::ServerSession) -> i64 {
         .max(0.0) as i64
 }
 
+#[cfg(test)]
 fn apply_record(
     manager: &crate::session::Manager,
     session_id: &str,
     control: Control,
 ) -> Result<Task> {
-    let Some(mut record) = read_record(manager, session_id)? else {
-        let Control::Start {
+    commit_control(manager, session_id, control, ControlInput::default())
+}
+
+#[derive(Default)]
+struct ControlInput {
+    expected_revision: Option<u64>,
+    task_id: Option<String>,
+    target_run_id: Option<String>,
+    limits: Option<PersistentLimits>,
+    verification: Option<String>,
+    running: Option<(String, i64)>,
+}
+
+fn admit(task: &mut Task, now: i64) -> Result<bool> {
+    if let Err(reason) = task.can_continue(now) {
+        task.apply(
+            Control::Pause {
+                reason: reason.into(),
+            },
+            now,
+        )
+        .map_err(anyhow::Error::msg)?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+// Serialize user intent with reservations and run commits on the DB writer.
+// No model, verifier or scheduler calls while the transaction is open.
+fn commit_control(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    control: Control,
+    input: ControlInput,
+) -> Result<Task> {
+    let sid = session_id.to_owned();
+    manager.storage()?.db.call(move |db| {
+        let tx = crate::session::database::begin_write_transaction(db)?;
+        let key = BoundIdentity::session(&tx, &sid)?;
+        let now = now_ms();
+        let previous = read_tx(&tx, &key)?;
+        let task = previous.as_ref().map(|r| &r.task);
+        if let Some(id) = input.task_id.as_deref() {
+            anyhow::ensure!(
+                task.is_some_and(|t| t.id == id),
+                "conflict: persistent task is not {id}"
+            );
+        }
+        if let Some(run) = input.target_run_id.as_deref() {
+            anyhow::ensure!(
+                task.and_then(|t| t.current_run_id.as_deref()) == Some(run),
+                "conflict: persistent run is not {run}"
+            );
+        }
+        if let Some(rev) = input.expected_revision {
+            let task = task.context("conflict: persistent task disappeared")?;
+            // A user may revoke the same execution permission across progress
+            // events. A resume, replacement or new task invalidates old clicks.
+            let revoke = matches!(
+                control,
+                Control::Pause { .. } | Control::Stop | Control::Off
+            ) && matches!(task.phase, TaskPhase::Active | TaskPhase::Waiting)
+                && task.generation_revision > 0
+                && (task.generation_revision..task.revision).contains(&rev);
+            anyhow::ensure!(
+                task.revision == rev || revoke,
+                "conflict: persistent revision is {}",
+                task.revision
+            );
+        }
+        let activate = matches!(
+            control,
+            Control::Start { .. } | Control::Resume | Control::Rebind { .. }
+        );
+        let mut record = if let Control::Start {
             objective,
             root_user_entry_id,
         } = control
-        else {
-            anyhow::bail!("no persistent task for this session");
-        };
-        let task = Task::new(
-            format!("ps_{}", uuid::Uuid::new_v4().simple()),
-            objective,
-            root_user_entry_id,
-            now_ms(),
-            PersistentLimits::default(),
-        );
-        write_record(
-            manager,
-            session_id,
-            &Record {
-                task: task.clone(),
-                owner_boot: boot_id(),
-                cost_baseline_micros: 0,
-            },
-        )?;
-        return Ok(task);
-    };
-    if let Control::Start {
-        objective,
-        root_user_entry_id,
-    } = control
-    {
-        if !matches!(record.task.phase, TaskPhase::Done | TaskPhase::Stopped)
-            && record.task.objective.trim() == objective.trim()
-            && record.task.root_user_entry_id == root_user_entry_id
         {
-            if !record.task.enabled {
-                record
-                    .task
-                    .apply(Control::Resume, now_ms())
-                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-                write_record(manager, session_id, &record)?;
+            if previous.as_ref().is_some_and(|r| {
+                !matches!(r.task.phase, TaskPhase::Done | TaskPhase::Stopped)
+                    && r.task.objective.trim() == objective.trim()
+                    && r.task.root_user_entry_id == root_user_entry_id
+            }) {
+                let mut r = previous.context("persistent task disappeared")?;
+                r.task
+                    .apply(Control::Resume, now)
+                    .map_err(anyhow::Error::msg)?;
+                r
+            } else {
+                anyhow::ensure!(
+                    !previous
+                        .as_ref()
+                        .is_some_and(|r| r.task.current_run_id.is_some()
+                            && !matches!(r.task.phase, TaskPhase::Stopped | TaskPhase::Done)),
+                    "persistent task is still running"
+                );
+                let limits = previous
+                    .as_ref()
+                    .map(|r| r.task.limits.clone())
+                    .unwrap_or_default();
+                let mut task = Task::new(
+                    format!("ps_{}", uuid::Uuid::new_v4().simple()),
+                    objective,
+                    root_user_entry_id,
+                    now,
+                    limits,
+                );
+                if let Some(old) = previous.as_ref() {
+                    task.revision = old.task.revision.saturating_add(1);
+                    task.generation_revision = task.revision;
+                }
+                Record {
+                    expected_json: previous.and_then(|r| r.expected_json),
+                    task,
+                    owner_boot: boot_id(),
+                    cost_baseline_micros: 0,
+                }
             }
-            return Ok(record.task);
+        } else {
+            let mut r = previous.context("no persistent task for this session")?;
+            if matches!(control, Control::Rebind { .. }) {
+                anyhow::ensure!(
+                    !matches!(r.task.phase, TaskPhase::Done | TaskPhase::Stopped),
+                    "completed task cannot resume"
+                );
+                if r.task.current_run_id.is_some() {
+                    reconcile_interrupted(&tx, &key, &mut r.task)?;
+                }
+            }
+            r.task.apply(control, now).map_err(anyhow::Error::msg)?;
+            r
+        };
+        let task = &mut record.task;
+        if let Some(limits) = input.limits {
+            task.apply(Control::SetLimits(limits), now)
+                .map_err(anyhow::Error::msg)?;
         }
-        if matches!(record.task.phase, TaskPhase::Active | TaskPhase::Waiting)
-            && record.task.current_run_id.is_some()
+        if let Some(cmd) = input.verification {
+            task.apply(Control::SetVerification(Some(cmd)), now)
+                .map_err(anyhow::Error::msg)?;
+        }
+        if activate
+            && task.current_run_id.is_none()
+            && !task.pending_ticket
+            && task.phase == TaskPhase::Active
+            && admit(task, now)?
         {
-            anyhow::bail!("persistent task is running; stop or pause it before starting another");
+            if let Some((run, cost)) = input.running {
+                task.current_run_id = Some(run);
+                task.rounds = task.rounds.saturating_add(1);
+                task.revision = task.revision.saturating_add(1);
+                record.cost_baseline_micros = cost;
+            }
         }
-        let task = Task::new(
-            format!("ps_{}", uuid::Uuid::new_v4().simple()),
-            objective,
-            root_user_entry_id,
-            now_ms(),
-            record.task.limits.clone(),
-        );
-        write_record(
-            manager,
-            session_id,
-            &Record {
-                task: task.clone(),
-                owner_boot: boot_id(),
-                cost_baseline_micros: 0,
-            },
-        )?;
-        return Ok(task);
-    }
-    record
-        .task
-        .apply(control, now_ms())
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    record.owner_boot = boot_id();
-    write_record(manager, session_id, &record)?;
-    Ok(record.task)
+        if !task.pending_ticket {
+            ticket_tx(&tx, &key, None)?;
+        }
+        save_tx(&tx, &key, &record, now)?;
+        tx.commit()?;
+        Ok(record.task)
+    })
 }
 
-/// Bind an admitted human prompt or generated continuation to the task.
-pub(crate) fn bind_run(
+/// Called only after scheduler activation, before the first model step. Queued
+/// edits, folded prompts and replayed acknowledgements never own a round.
+pub(crate) fn activate(
+    session: &crate::rpc::ServerSession,
+    run_id: &str,
+    prompt: &str,
+    automatic_ticket: Option<&str>,
+) -> Result<()> {
+    let manager = &session.session_manager;
+    let sid = &session.session_id;
+    let Some(task) = load(manager, sid)? else {
+        anyhow::ensure!(automatic_ticket.is_none(), "persistent task disappeared");
+        return Ok(());
+    };
+    if let Some(ticket) = automatic_ticket {
+        anyhow::ensure!(
+            task.enabled
+                && task.phase == TaskPhase::Active
+                && task.current_run_id.is_none()
+                && next_ticket_id(&task) == ticket
+                && task.ticket_id.as_deref().is_none_or(|id| id == ticket),
+            "persistent continuation revoked"
+        );
+    }
+    if !task.enabled || !matches!(task.phase, TaskPhase::Active | TaskPhase::Waiting) {
+        return Ok(());
+    }
+    let cost = session_cost_micros(session);
+    let bound = if automatic_ticket.is_some() {
+        bind_run(manager, sid, run_id, cost, true)?
+    } else {
+        bind_human_run(manager, sid, run_id, cost, prompt)?
+    };
+    if let Some(t) = bound {
+        emit(&session.broadcaster, sid, Some(&t));
+    } else {
+        emit(&session.broadcaster, sid, load(manager, sid)?.as_ref());
+        anyhow::ensure!(automatic_ticket.is_none(), "persistent budget exhausted");
+    }
+    Ok(())
+}
+
+fn bind_run(
     manager: &crate::session::Manager,
     session_id: &str,
     run_id: &str,
     cost_micros: i64,
     count_round: bool,
 ) -> Result<Option<Task>> {
+    bind_prompt(manager, session_id, run_id, cost_micros, count_round, None)
+}
+
+fn bind_prompt(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    run_id: &str,
+    cost_micros: i64,
+    count_round: bool,
+    human: Option<&str>,
+) -> Result<Option<Task>> {
     let Some(mut record) = read_record(manager, session_id)? else {
         return Ok(None);
     };
-    if !record.task.enabled
-        || record.task.phase == TaskPhase::Done
-        || record.task.phase == TaskPhase::Stopped
-    {
+    let task = &mut record.task;
+    if !task.enabled || !matches!(task.phase, TaskPhase::Active | TaskPhase::Waiting) {
         return Ok(None);
     }
-    // A paused task stays paused until an explicit resume. Ordinary chat or
-    // restart recovery must not revive abandoned autonomous work.
-    if record.task.phase == TaskPhase::Paused {
-        return Ok(None);
-    }
-    if record.task.current_run_id.as_deref() == Some(run_id) {
+    if task.current_run_id.as_deref() == Some(run_id) {
         return Ok(Some(record.task));
     }
-    if record.task.phase == TaskPhase::Waiting {
-        record.task.phase = TaskPhase::Active;
-        record.task.wake_at_ms = None;
-        record.task.wake_condition = None;
+    let now = now_ms();
+    if let Some(prompt) = human.filter(|p| {
+        !p.trim().is_empty() && !is_plain_continue(p) && task.objective.trim() != p.trim()
+    }) {
+        task.apply(
+            Control::Rebind {
+                objective: prompt.into(),
+                root_user_entry_id: format!("run:{run_id}"),
+            },
+            now,
+        )
+        .map_err(anyhow::Error::msg)?;
     }
-    record.task.current_run_id = Some(run_id.to_owned());
-    record.task.pending_ticket = false;
-    record.task.ticket_id = None;
+    if count_round && !admit(task, now)? {
+        write_record(manager, session_id, &record)?;
+        return Ok(None);
+    }
+    task.phase = TaskPhase::Active;
+    task.wake_at_ms = None;
+    task.wake_condition = None;
+    task.current_run_id = Some(run_id.into());
+    task.pending_ticket = false;
+    task.ticket_id = None;
     if count_round {
-        record.task.rounds = record.task.rounds.saturating_add(1);
+        task.rounds = task.rounds.saturating_add(1);
     }
-    record.task.revision = record.task.revision.saturating_add(1);
+    task.revision = task.revision.saturating_add(1);
     record.cost_baseline_micros = cost_micros;
     record.owner_boot = boot_id();
     write_record_and_ticket(manager, session_id, &record, None)?;
@@ -610,28 +805,7 @@ pub(crate) fn bind_human_run(
     cost_micros: i64,
     prompt: &str,
 ) -> Result<Option<Task>> {
-    if let Some(mut record) = read_record(manager, session_id)? {
-        if record.task.enabled
-            && matches!(record.task.phase, TaskPhase::Active | TaskPhase::Waiting)
-            && !is_plain_continue(prompt)
-            && record.task.objective.trim() != prompt.trim()
-        {
-            record
-                .task
-                .apply(
-                    Control::Rebind {
-                        objective: prompt.to_string(),
-                        root_user_entry_id: format!("run:{run_id}"),
-                    },
-                    now_ms(),
-                )
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            record.owner_boot = boot_id();
-            write_record(manager, session_id, &record)?;
-            delete_ticket(manager, session_id)?;
-        }
-    }
-    bind_run(manager, session_id, run_id, cost_micros, true)
+    bind_prompt(manager, session_id, run_id, cost_micros, true, Some(prompt))
 }
 
 pub(crate) fn continue_message(task: &Task, verifier: Option<&str>) -> String {
@@ -658,7 +832,7 @@ fn run_status(manager: &crate::session::Manager, session_id: &str, run_id: &str)
     let sid = session_id.to_owned();
     let rid = run_id.to_owned();
     store.db.call(move |db| {
-        use rusqlite::OptionalExtension;
+        let rid = BoundIdentity::run(db, &sid, &rid)?;
         let sid = crate::session::identity::BoundIdentity::session(db, &sid)?;
         Ok(db
             .query_row(
@@ -679,16 +853,9 @@ pub(crate) enum AfterRun {
     Wait { until_ms: i64, generation: u64 },
 }
 
-enum PlannedKind {
-    Idle,
-    Continue,
-    Wait { until_ms: i64, generation: u64 },
-}
-
 struct PlannedAfter {
     record: Record,
     ticket: Option<WakeTicketRow>,
-    kind: PlannedKind,
     settled_delta_micros: u64,
 }
 
@@ -698,20 +865,26 @@ fn host_round_fingerprint(
     run_id: &str,
     workspace: &str,
     evidence_refs: &[String],
-) -> String {
+) -> Result<String> {
     use sha2::{Digest, Sha256};
-    let store = match manager.storage() {
-        Ok(store) => store,
-        Err(error) => return format!("host:storage-error:{error}"),
-    };
+    let store = manager.storage()?;
     let sid = session_id.to_owned();
     let rid = run_id.to_owned();
-    let rows: Result<Vec<String>> = store.db.call(move |db| {
+    let mut hasher = store.db.call(move |db| {
         let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
+        let rid = BoundIdentity::run(db, &sid, &rid)?;
+        // Progress text is model-authored. Only the referenced artifacts
+        // below, not the update call or its echo, count as evidence.
         let mut stmt = db.prepare(
-            "SELECT b.kind,b.tool_name,b.arguments_json,b.text,b.is_error \\
-             FROM resolved_message_blocks b JOIN entries e ON e.session_id=b.session_id AND e.position=b.entry_position \\
-             WHERE e.session_id=?1 AND e.run_id=?2 AND b.kind IN ('tool_call','tool_result') \\
+            "SELECT b.kind,b.tool_name,b.arguments_json,b.text,b.is_error \
+             FROM resolved_message_blocks b JOIN entries e ON e.session_id=b.session_id AND e.position=b.entry_position \
+             WHERE e.session_id=?1 AND e.run_id=?2 AND b.kind IN ('tool_call','tool_result') \
+               AND coalesce(b.tool_name,'') <> 'persistent_update' \
+               AND (b.kind <> 'tool_result' OR b.tool_call_id IS NULL OR b.tool_call_id NOT IN ( \
+                 SELECT c.tool_call_id FROM message_blocks c JOIN entries ce \
+                   ON ce.session_id=c.session_id AND ce.position=c.entry_position \
+                 WHERE c.session_id=?1 AND ce.run_id=?2 AND c.kind='tool_call' \
+                   AND c.tool_name='persistent_update' AND c.tool_call_id IS NOT NULL)) \
              ORDER BY e.position,b.ordinal",
         )?;
         let mapped = stmt.query_map(rusqlite::params![key, rid], |r| {
@@ -728,28 +901,21 @@ fn host_round_fingerprint(
                 err.unwrap_or_default()
             ))
         })?;
-        let mut out = Vec::new();
+        let mut hasher = Sha256::new();
+        let mut empty = true;
         for row in mapped {
-            out.push(row?);
+            hasher.update(row?.as_bytes());
+            hasher.update([0]);
+            empty = false;
         }
-        Ok(out)
-    });
-    let mut hasher = Sha256::new();
-    match rows {
-        Ok(rows) if !rows.is_empty() => {
-            for row in rows {
-                hasher.update(row.as_bytes());
-                hasher.update([0]);
-            }
-        }
-        Ok(_) => hasher.update(b"tools:none"),
-        Err(_) => hasher.update(b"tools:error"),
-    }
+        if empty { hasher.update(b"tools:none"); }
+        Ok(hasher)
+    })?;
     if let Some(artifacts) = evidence_fingerprint(std::path::Path::new(workspace), evidence_refs) {
         hasher.update(b"|artifacts:");
         hasher.update(artifacts.as_bytes());
     }
-    format!("host:{:x}", hasher.finalize())
+    Ok(format!("host:{:x}", hasher.finalize()))
 }
 
 fn plan_after_run(
@@ -767,7 +933,7 @@ fn plan_after_run(
     if record.task.current_run_id.as_deref() != Some(run_id) {
         return Ok(None);
     }
-    let original_revision = record.task.revision;
+
     let delta = (cost - record.cost_baseline_micros).max(0) as u64;
     record
         .task
@@ -777,42 +943,22 @@ fn plan_after_run(
     record.task.current_run_id = None;
     record.task.pending_ticket = false;
     record.task.ticket_id = None;
-    let base = |record: Record, ticket, kind, settled| PlannedAfter {
+    let base = |record: Record, ticket, settled| PlannedAfter {
         record,
         ticket,
-        kind,
         settled_delta_micros: settled,
     };
     if record.task.phase == TaskPhase::Done || record.task.phase == TaskPhase::Stopped {
         record.task.revision = record.task.revision.saturating_add(1);
-        return Ok(Some(base(record, None, PlannedKind::Idle, delta)));
+        return Ok(Some(base(record, None, delta)));
     }
-    if lean_verified(&record.task) && status == "completed" {
+    if record.task.enabled
+        && record.task.phase == TaskPhase::Active
+        && lean_verified(&record.task)
+        && status == "completed"
+    {
         let command = record.task.verification.clone().unwrap_or_default();
         let (passed, detail) = run_verification_sync(workspace, &command);
-        let fresh = read_record(manager, session_id)?
-            .context("persistent task disappeared during verification")?;
-        if fresh.task.revision != original_revision
-            || fresh.task.generation != record.task.generation
-        {
-            let mut fresh = fresh;
-            if fresh.task.current_run_id.as_deref() == Some(run_id) {
-                let fresh_cost = fresh.cost_baseline_micros;
-                let fresh_delta = (cost - fresh_cost).max(0) as u64;
-                let _ = fresh.task.apply(
-                    Control::Settle {
-                        micros: fresh_delta,
-                    },
-                    now,
-                );
-                fresh.cost_baseline_micros = cost;
-                fresh.task.current_run_id = None;
-                fresh.task.pending_ticket = false;
-                fresh.task.ticket_id = None;
-                return Ok(Some(base(fresh, None, PlannedKind::Idle, delta)));
-            }
-            return Ok(Some(base(fresh, None, PlannedKind::Idle, delta)));
-        }
         if passed {
             record.task.progress = "Operator verification passed".into();
             record.task.evidence_refs = vec![format!("verify: {command} (exit 0)")];
@@ -825,7 +971,8 @@ fn plan_after_run(
             record.task.wake_condition = None;
             record.task.revision = record.task.revision.saturating_add(1);
             record.task.generation = record.task.generation.saturating_add(1);
-            return Ok(Some(base(record, None, PlannedKind::Idle, delta)));
+            record.task.generation_revision = record.task.revision;
+            return Ok(Some(base(record, None, delta)));
         }
         record
             .task
@@ -855,7 +1002,8 @@ fn plan_after_run(
             record.task.wake_condition = None;
             record.task.revision = record.task.revision.saturating_add(1);
             record.task.generation = record.task.generation.saturating_add(1);
-            return Ok(Some(base(record, None, PlannedKind::Idle, delta)));
+            record.task.generation_revision = record.task.revision;
+            return Ok(Some(base(record, None, delta)));
         }
         record.task.finish_pending = false;
         record.task.finish_summary = None;
@@ -874,21 +1022,12 @@ fn plan_after_run(
                 now,
             );
         }
-        return Ok(Some(base(record, None, PlannedKind::Idle, delta)));
+        return Ok(Some(base(record, None, delta)));
     }
     if record.task.phase == TaskPhase::Waiting && record.task.enabled {
-        if let Some(until) = record.task.wake_at_ms.filter(|t| *t > now) {
+        if record.task.wake_at_ms.is_some_and(|t| t > now) {
             record.task.revision = record.task.revision.saturating_add(1);
-            let generation = record.task.generation;
-            return Ok(Some(base(
-                record,
-                None,
-                PlannedKind::Wait {
-                    until_ms: until,
-                    generation,
-                },
-                delta,
-            )));
+            return Ok(Some(base(record, None, delta)));
         }
         record.task.phase = TaskPhase::Active;
         record.task.wake_at_ms = None;
@@ -901,35 +1040,29 @@ fn plan_after_run(
             workspace,
             &record.task.evidence_refs,
         );
-        record
-            .task
-            .apply(Control::RoundSettled { fingerprint }, now)
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        match fingerprint {
+            Ok(fingerprint) => record
+                .task
+                .apply(Control::RoundSettled { fingerprint }, now)
+                .map_err(anyhow::Error::msg)?,
+            Err(error) => {
+                tracing::warn!(%error,run_id,"persistent progress evidence unavailable; skipping stagnation check")
+            }
+        }
     }
     if !record.task.enabled || record.task.phase != TaskPhase::Active {
         record.task.revision = record.task.revision.saturating_add(1);
-        return Ok(Some(base(record, None, PlannedKind::Idle, delta)));
+        return Ok(Some(base(record, None, delta)));
     }
-    if let Err(reason) = record.task.can_continue(now) {
-        let _ = record.task.apply(
-            Control::Pause {
-                reason: reason.to_string(),
-            },
-            now,
-        );
-        return Ok(Some(base(record, None, PlannedKind::Idle, delta)));
+    if !admit(&mut record.task, now)? {
+        return Ok(Some(base(record, None, delta)));
     }
     let prompt = next_prompt(&record.task, record.task.verification.as_deref());
     let ticket = ticket_for(&record.task, prompt, now);
     record.task.pending_ticket = true;
     record.task.ticket_id = Some(ticket.ticket_id.clone());
     record.task.revision = record.task.revision.saturating_add(1);
-    Ok(Some(base(
-        record,
-        Some(ticket),
-        PlannedKind::Continue,
-        delta,
-    )))
+    Ok(Some(base(record, Some(ticket), delta)))
 }
 
 fn commit_planned_fallback(
@@ -961,10 +1094,6 @@ pub(crate) fn prepare_terminal(
     status: &str,
     cost_micros: i64,
 ) -> Result<Option<TerminalWrite>> {
-    let Some(record) = read_record(manager, session_id)? else {
-        return Ok(None);
-    };
-    let delta = (cost_micros - record.cost_baseline_micros).max(0) as u64;
     let now = now_ms();
     let Some(planned) = plan_after_run(
         manager,
@@ -982,7 +1111,7 @@ pub(crate) fn prepare_terminal(
         record: planned.record,
         ticket: planned.ticket,
         run_id: run_id.to_owned(),
-        settle_delta_micros: delta,
+        settle_delta_micros: planned.settled_delta_micros,
         now_ms: now,
     }))
 }
@@ -1007,9 +1136,9 @@ fn precommitted_outcome(
         return Ok(AfterRun::Idle);
     }
     if task.phase == TaskPhase::Waiting {
-        if let Some(until) = task.wake_at_ms.filter(|t| *t > now_ms()) {
+        if let Some(until) = task.wake_at_ms {
             return Ok(AfterRun::Wait {
-                until_ms: until,
+                until_ms: until.min(task.deadline_ms),
                 generation: task.generation,
             });
         }
@@ -1050,24 +1179,37 @@ pub(crate) fn after_run(session: &mut crate::rpc::ServerSession, run_id: &str) -
         now_ms: now,
     };
     commit_planned_fallback(&session.session_manager, &sid, &write)?;
-    emit(&session.broadcaster, &sid, Some(&write.record.task));
-    match planned.kind {
-        PlannedKind::Idle => Ok(AfterRun::Idle),
-        PlannedKind::Continue => {
-            let ticket = write.ticket.context("continuation ticket missing")?;
-            Ok(AfterRun::Continue {
-                prompt: ticket.prompt,
-                ticket_id: ticket.ticket_id,
-            })
-        }
-        PlannedKind::Wait {
-            until_ms,
-            generation,
-        } => Ok(AfterRun::Wait {
-            until_ms,
-            generation,
-        }),
+    let Some(committed) = read_record(&session.session_manager, &sid)? else {
+        return Ok(AfterRun::Idle);
+    };
+    emit(&session.broadcaster, &sid, Some(&committed.task));
+    precommitted_outcome(&session.session_manager, &sid, &committed.task)
+}
+
+/// A lease was accepted but the prompt never reached a running task. Never
+/// release a different run (e.g. a failed queued input behind a live one).
+pub(crate) fn activation_failed(session: &crate::rpc::ServerSession, run_id: &str) -> Result<()> {
+    let sid = &session.session_id;
+    let Some(mut record) = read_record(&session.session_manager, sid)? else {
+        return Ok(());
+    };
+    if record.task.current_run_id.as_deref() != Some(run_id) {
+        return Ok(());
     }
+    record.task.current_run_id = None;
+    record.task.rounds = record.task.rounds.saturating_sub(1);
+    record
+        .task
+        .apply(
+            Control::Pause {
+                reason: "activation_failed".into(),
+            },
+            now_ms(),
+        )
+        .map_err(anyhow::Error::msg)?;
+    write_record(&session.session_manager, sid, &record)?;
+    emit(&session.broadcaster, sid, Some(&record.task));
+    Ok(())
 }
 
 /// Clear a claimed continuation that could not be admitted to the run queue,
@@ -1080,7 +1222,10 @@ pub(crate) fn pause_after_schedule_failure(
     let Some(mut record) = read_record(manager, session_id)? else {
         return Ok(None);
     };
-    if !record.task.enabled || record.task.current_run_id.is_some() {
+    if !record.task.enabled
+        || record.task.current_run_id.is_some()
+        || record.task.phase == TaskPhase::Paused
+    {
         return Ok(None);
     }
     let _ = record.task.apply(
@@ -1090,7 +1235,7 @@ pub(crate) fn pause_after_schedule_failure(
         now_ms(),
     );
     write_record(manager, session_id, &record)?;
-    delete_ticket(manager, session_id)?;
+
     Ok(Some(record.task))
 }
 
@@ -1116,19 +1261,13 @@ pub(crate) fn claim_wake(
     {
         return Ok(None);
     }
-    if record.task.wake_at_ms.is_some_and(|t| t > now) {
+    if record.task.wake_at_ms.is_some_and(|t| t > now) && now < record.task.deadline_ms {
         return Ok(None);
     }
     if record.task.pending_ticket {
         return Ok(None);
     }
-    if let Err(reason) = record.task.can_continue(now) {
-        let _ = record.task.apply(
-            Control::Pause {
-                reason: reason.to_string(),
-            },
-            now,
-        );
+    if !admit(&mut record.task, now)? {
         write_record(&session.session_manager, &sid, &record)?;
         emit(&session.broadcaster, &sid, Some(&record.task));
         return Ok(None);
@@ -1190,7 +1329,6 @@ fn read_receipt(
     let sid = session_id.to_owned();
     let rid = request_id.to_owned();
     let row: Option<(String, String)> = store.db.call(move |db| {
-        use rusqlite::OptionalExtension;
         let key = crate::session::identity::BoundIdentity::session(db, &sid)?;
         Ok(db
             .query_row(
@@ -1280,25 +1418,6 @@ pub(crate) fn handle_control(
         }
     }
     let current = load(&session.session_manager, &sid)?;
-    if let Some(task_id) = req.task_id.as_deref() {
-        if current.as_ref().map(|task| task.id.as_str()) != Some(task_id) {
-            anyhow::bail!("conflict: persistent task is not {task_id}");
-        }
-    }
-    if let Some(target_run_id) = req.target_run_id.as_deref() {
-        if current
-            .as_ref()
-            .and_then(|task| task.current_run_id.as_deref())
-            != Some(target_run_id)
-        {
-            anyhow::bail!("conflict: persistent run is not {target_run_id}");
-        }
-    }
-    if let (Some(expected), Some(task)) = (req.expected_revision, current.as_ref()) {
-        if task.revision != expected {
-            anyhow::bail!("conflict: persistent revision is {}", task.revision);
-        }
-    }
     let req_limits = req.limits.clone();
     let control = match req.action.as_str() {
         "start" => {
@@ -1350,56 +1469,29 @@ pub(crate) fn handle_control(
         }
         other => anyhow::bail!("unknown persistent action: {other}"),
     };
-    let mut task = apply_record(&session.session_manager, &sid, control)?;
-    let rebind_requested = matches!(req.action.as_str(), "rebind" | "replace");
-    if matches!(
-        req.action.as_str(),
-        "off" | "pause" | "stop" | "rebind" | "replace"
-    ) {
-        delete_ticket(&session.session_manager, &sid)?;
-    }
-    let mut task_changed = false;
-    if req.action == "start" {
-        if let Some(limits) = req_limits {
-            task.apply(Control::SetLimits(limits), now_ms())
-                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-            task_changed = true;
-        }
-        if let Some(verification) = req.verification.clone() {
-            task.apply(Control::SetVerification(Some(verification)), now_ms())
-                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-            task_changed = true;
-        }
-    }
-    if task_changed {
-        let mut record = read_record(&session.session_manager, &sid)?
-            .ok_or_else(|| anyhow::anyhow!("persistent task disappeared"))?;
-        record.task = task.clone();
-        record.owner_boot = boot_id();
-        write_record(&session.session_manager, &sid, &record)?;
-    }
-    if !session.ephemeral {
-        // Attach the currently executing run when enabling mid-run.
-        if req.action == "start" || req.action == "resume" || req.action == "continueExisting" {
-            if let Some(snapshot) = session.runtime.snapshot() {
-                task.current_run_id = Some(snapshot.run_id.clone());
-                // The in-flight run is round 1. Without this an attached
-                // initial run gets a free round and may execute max_rounds+1.
-                if task.rounds == 0 {
-                    task.rounds = 1;
-                }
-                task.revision = task.revision.saturating_add(1);
-                let mut record = read_record(&session.session_manager, &sid)?
-                    .ok_or_else(|| anyhow::anyhow!("persistent task disappeared"))?;
-                record.task = task.clone();
-                record.owner_boot = boot_id();
-                if record.cost_baseline_micros == 0 {
-                    record.cost_baseline_micros = session_cost_micros(session);
-                }
-                write_record(&session.session_manager, &sid, &record)?;
-            }
-        }
-    }
+    let rebind_requested = matches!(control, Control::Rebind { .. });
+    let starting = matches!(control, Control::Start { .. });
+    let running = if !session.ephemeral && !rebind_requested {
+        session
+            .runtime
+            .snapshot()
+            .map(|s| (s.run_id, session_cost_micros(session)))
+    } else {
+        None
+    };
+    let mut task = commit_control(
+        &session.session_manager,
+        &sid,
+        control,
+        ControlInput {
+            expected_revision: req.expected_revision,
+            task_id: req.task_id,
+            target_run_id: req.target_run_id,
+            limits: if starting { req_limits } else { None },
+            verification: if starting { req.verification } else { None },
+            running,
+        },
+    )?;
     let idle_and_ready = session.runtime.snapshot().is_none()
         && task.current_run_id.is_none()
         && !task.pending_ticket;
@@ -1407,21 +1499,31 @@ pub(crate) fn handle_control(
         req.action.as_str(),
         "start" | "continueExisting" | "resume" | "rebind" | "replace"
     ) && (rebind_requested || idle_and_ready)
-        && task.enabled;
+        && task.enabled
+        && task.phase == TaskPhase::Active;
     match req.action.as_str() {
         "off" | "pause" | "stop" | "rebind" | "replace" => {
             session.cancel_persistent_timer();
+            session.cancel_queued_persistent();
         }
         _ => {}
     }
     if matches!(req.action.as_str(), "pause" | "stop" | "rebind" | "replace") {
         let _ = session.runtime.request_abort(None);
     }
-    let prompt = must_run_now.then(|| next_prompt(&task, task.verification.as_deref()));
-    emit(&session.broadcaster, &sid, Some(&task));
-    if let Some(prompt) = prompt {
-        session.enqueue_persistent_continuation(&prompt, None)?;
+    if must_run_now {
+        let prompt = next_prompt(&task, task.verification.as_deref());
+        if let Err(error) = session.enqueue_persistent_continuation(&prompt, None) {
+            if let Some(paused) =
+                pause_after_schedule_failure(&session.session_manager, &sid, "enqueue_failed")?
+            {
+                emit(&session.broadcaster, &sid, Some(&paused));
+            }
+            return Err(error);
+        }
+        task = load(&session.session_manager, &sid)?.context("persistent task disappeared")?;
     }
+    emit(&session.broadcaster, &sid, Some(&task));
     let response = json!({"ok": true, "enabled": task.enabled, "task": task});
     if let Some(request_id) = req.request_id.as_deref() {
         write_receipt(
@@ -1725,6 +1827,7 @@ fn wait_invoke(
             .unwrap_or("external work pending")
             .to_string();
         record.task.phase = TaskPhase::Waiting;
+        let until = until.min(record.task.deadline_ms);
         record.task.wake_at_ms = Some(until);
         record.task.wake_condition = Some(condition);
         record.task.revision = record.task.revision.saturating_add(1);
@@ -2025,9 +2128,20 @@ pub(crate) fn preflight(
         return Ok(());
     };
     let mut record = record;
-    if !record.task.enabled || record.task.current_run_id.as_deref() != Some(run_id) {
+    if record.task.current_run_id.as_deref() != Some(run_id) {
         return Ok(());
     }
+    anyhow::ensure!(
+        record.task.phase != TaskPhase::Stopped,
+        "persistent task stopped"
+    );
+    if !record.task.enabled {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        record.task.phase != TaskPhase::Paused,
+        "persistent task is paused"
+    );
     let now = now_ms();
     let delta = (cost_micros - record.cost_baseline_micros).max(0) as u64;
     record
@@ -2036,16 +2150,22 @@ pub(crate) fn preflight(
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     record.cost_baseline_micros = cost_micros;
     let mut pause_reason: Option<(&str, &str)> = None;
-    if now >= record.task.deadline_ms {
+    if record.task.rounds > record.task.limits.max_rounds {
+        pause_reason = Some(("round_limit", "persistent round limit reached"));
+    } else if now >= record.task.deadline_ms {
         pause_reason = Some(("time_limit", "persistent time limit reached"));
-    } else if record.task.limits.max_credits_micros.is_some_and(|limit| {
-        record
-            .task
-            .spent_micros
-            .saturating_add(record.task.reserved_micros)
-            >= limit
-    }) {
+    } else if record
+        .task
+        .limits
+        .max_credits_micros
+        .is_some_and(|limit| record.task.committed_micros() >= limit)
+    {
         pause_reason = Some(("credit_limit", "persistent credit limit reached"));
+    } else if reserve_micros == 0 && record.task.limits.max_credits_micros.is_some() {
+        pause_reason = Some((
+            "price_unknown",
+            "persistent credit limit requires a priced model request",
+        ));
     }
     if pause_reason.is_none() && reserve_micros > 0 {
         if let Err(reason) = record.task.apply(
@@ -2184,6 +2304,7 @@ mod tests {
             &manager,
             "s",
             &Record {
+                expected_json: None,
                 task,
                 owner_boot: boot_id(),
                 cost_baseline_micros: 0,
@@ -2248,6 +2369,7 @@ mod tests {
             &manager,
             "s",
             &Record {
+                expected_json: None,
                 task,
                 owner_boot: boot_id(),
                 cost_baseline_micros: 0,
@@ -2330,6 +2452,7 @@ mod tests {
             &manager,
             "s",
             &Record {
+                expected_json: None,
                 task,
                 owner_boot: "previous-boot".into(),
                 cost_baseline_micros: 0,
@@ -2359,6 +2482,7 @@ mod tests {
             &manager,
             "s",
             &Record {
+                expected_json: None,
                 task,
                 owner_boot: boot_id(),
                 cost_baseline_micros: 0,
@@ -2448,6 +2572,7 @@ mod tests {
             &manager,
             "s",
             &Record {
+                expected_json: None,
                 task,
                 owner_boot: boot_id(),
                 cost_baseline_micros: 0,
@@ -2495,6 +2620,7 @@ mod tests {
             &manager,
             "s",
             &Record {
+                expected_json: None,
                 task,
                 owner_boot: boot_id(),
                 cost_baseline_micros: 0,
@@ -2550,6 +2676,7 @@ mod tests {
             &manager,
             "s",
             &Record {
+                expected_json: None,
                 task,
                 owner_boot: boot_id(),
                 cost_baseline_micros: 0,
@@ -2595,6 +2722,7 @@ mod tests {
             &manager,
             "s",
             &Record {
+                expected_json: None,
                 task,
                 owner_boot: boot_id(),
                 cost_baseline_micros: 0,
@@ -2656,6 +2784,7 @@ mod tests {
             &manager,
             "s",
             &Record {
+                expected_json: None,
                 task,
                 owner_boot: boot_id(),
                 cost_baseline_micros: 0,
@@ -3450,5 +3579,341 @@ mod tests {
             run_status(&session.session_manager, "s", "r1").unwrap(),
             "running"
         );
+    }
+    fn running_task() -> Task {
+        let mut task = Task::new(
+            "t".into(),
+            "old".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r1".into());
+        task.rounds = 1;
+        task
+    }
+
+    #[test]
+    fn different_tool_results_reset_stagnation() {
+        let (_dir, session) = session_fixture(running_task(), "completed");
+        let manager = &session.session_manager;
+        manager.storage().unwrap().db.call(|db| {
+            for (i, result) in [(1,"failed"), (2,"passed")] {
+                db.execute("INSERT INTO entries(session_id,position,entry_id,entry_type,run_id,metadata_json) VALUES ('s',?1,?2,'message',?2,'{}')",rusqlite::params![i,format!("r{i}")])?;
+                db.execute("INSERT INTO message_blocks(session_id,entry_position,ordinal,kind,text,metadata_json) VALUES ('s',?1,0,'tool_result',?2,'{}')",rusqlite::params![i,result])?;
+            }
+            Ok(())
+        }).unwrap();
+        let fingerprint =
+            |run| host_round_fingerprint(manager, "s", run, &session.cwd, &[]).unwrap();
+        assert_ne!(fingerprint("r1"), fingerprint("r2"));
+    }
+
+    #[test]
+    fn cost_changes_do_not_block_user_controls() {
+        for action in ["pause", "stop", "off"] {
+            let task = running_task();
+            let rev = task.revision;
+            let (_dir, mut session) = session_fixture(task, "running");
+            preflight(&session.session_manager, "s", "r1", 10, 60).unwrap();
+            let out = handle_control(
+                &mut session,
+                json!({"action":action,"expectedRevision":rev}),
+            )
+            .unwrap();
+            assert_ne!(out["task"]["phase"], "active");
+            assert_eq!(out["task"]["spentMicros"], 10);
+        }
+    }
+
+    #[test]
+    fn stop_wins_over_prepared_terminal_and_stale_tool() {
+        let (_dir, mut session) = session_fixture(running_task(), "completed");
+        let mut stale = read_record(&session.session_manager, "s").unwrap().unwrap();
+        let write = prepare_terminal(
+            &session.session_manager,
+            "s",
+            &session.cwd,
+            "r1",
+            "completed",
+            55,
+        )
+        .unwrap()
+        .unwrap();
+        handle_control(&mut session, json!({"action":"stop"})).unwrap();
+        commit_planned_fallback(&session.session_manager, "s", &write).unwrap();
+        let saved = load(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(saved.phase, TaskPhase::Stopped);
+        assert_eq!(saved.spent_micros, 55);
+        assert!(saved.current_run_id.is_none());
+        assert!(!saved.pending_ticket);
+        assert!(read_ticket(
+            &session.session_manager,
+            "s",
+            &write.ticket.unwrap().ticket_id
+        )
+        .unwrap()
+        .is_none());
+        stale.task.progress = "late".into();
+        assert!(write_record(&session.session_manager, "s", &stale).is_err());
+    }
+
+    #[test]
+    fn restart_invalidates_finish_and_reconciles_open_cost_once() {
+        let mut task = running_task();
+        task.finish_pending = true;
+        task.finish_summary = Some("stale".into());
+        let (_dir, session) = session_fixture(task, "running");
+        let m = &session.session_manager;
+        preflight(m, "s", "r1", 10, 60).unwrap();
+        let mut rec = read_record(m, "s").unwrap().unwrap();
+        rec.owner_boot = "old".into();
+        write_record(m, "s", &rec).unwrap();
+        for _ in 0..2 {
+            let t = load(m, "s").unwrap().unwrap();
+            assert_eq!(t.phase, TaskPhase::Paused);
+            assert!(!t.finish_pending && t.finish_summary.is_none());
+            assert_eq!(t.reserved_micros, 0);
+            assert_eq!(t.spent_micros, 10);
+            assert_eq!(t.unconfirmed_micros, 60);
+            assert_eq!(t.committed_micros(), 70);
+            assert!(ledger_snapshot(m, "s")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["state"] != "reserved"));
+        }
+    }
+
+    #[tokio::test]
+    async fn exhausted_rounds_block_all_idle_admission() {
+        for action in ["resume", "continueExisting", "start", "rebind"] {
+            let mut task = running_task();
+            task.current_run_id = None;
+            task.limits.max_rounds = 1;
+            task.apply(
+                Control::Pause {
+                    reason: "round_limit".into(),
+                },
+                now_ms(),
+            )
+            .unwrap();
+            let (_dir, mut session) = session_fixture(task, "completed");
+            let _ = handle_control(
+                &mut session,
+                json!({"action":action,"objective":"old","rootUserEntryId":"u"}),
+            );
+            let t = load(&session.session_manager, "s").unwrap().unwrap();
+            assert_eq!(t.phase, TaskPhase::Paused, "{action}");
+            assert_eq!(t.rounds, 1);
+            assert!(session.runtime.snapshot().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_binds_only_the_activated_edited_prompt() {
+        let mut task = running_task();
+        task.current_run_id = None;
+        task.verification = Some("old check".into());
+        let (_dir, mut session) = session_fixture(task, "completed");
+        session
+            .compaction_in_progress
+            .store(true, std::sync::atomic::Ordering::Release);
+        let ack = session
+            .enqueue_prompt(
+                "new",
+                &[],
+                &[],
+                None,
+                "first",
+                crate::runtime::BusyPolicy::EnqueueIfBusy,
+            )
+            .unwrap();
+        session.edit_queued_run(&ack.run_id, "edited").unwrap();
+        let before = load(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(before.objective, "old");
+        assert_eq!(before.rounds, 1);
+        session
+            .compaction_in_progress
+            .store(false, std::sync::atomic::Ordering::Release);
+        session.on_compaction_finished();
+        let bound = load(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(bound.current_run_id.as_deref(), Some(ack.run_id.as_str()));
+        assert_eq!(bound.objective, "edited");
+        assert!(bound.verification.is_none());
+        assert_eq!(bound.rounds, 2);
+    }
+
+    #[tokio::test]
+    async fn start_receipt_allows_immediate_stop() {
+        let mut task = running_task();
+        task.apply(Control::Stop, now_ms()).unwrap();
+        let (_dir, mut session) = session_fixture(task, "completed");
+        let out = handle_control(&mut session, json!({"action":"start","objective":"go"})).unwrap();
+        assert_eq!(out["task"]["rounds"], 1);
+        handle_control(
+            &mut session,
+            json!({"action":"stop","expectedRevision":out["task"]["revision"]}),
+        )
+        .unwrap();
+    }
+    #[test]
+    fn hard_limit_refuses_unpriced_requests() {
+        let mut task = running_task();
+        task.limits.max_credits_micros = Some(100);
+        let (_dir, session) = session_fixture(task, "running");
+        assert!(preflight(&session.session_manager, "s", "r1", 0, 0).is_err());
+        let t = load(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(t.pause_reason.as_deref(), Some("price_unknown"));
+    }
+
+    #[test]
+    fn stop_targets_same_generation_across_progress_only() {
+        let task = running_task();
+        let rev = task.revision;
+        let (_dir, mut session) = session_fixture(task, "running");
+        apply_record(
+            &session.session_manager,
+            "s",
+            Control::UpdateProgress {
+                summary: "progress".into(),
+                evidence_refs: vec![],
+                artifact_fingerprint: None,
+            },
+        )
+        .unwrap();
+        let stop = json!({"action":"stop","expectedRevision":rev});
+        handle_control(&mut session, stop.clone()).unwrap();
+        assert_eq!(
+            load(&session.session_manager, "s").unwrap().unwrap().phase,
+            TaskPhase::Stopped
+        );
+        apply_record(
+            &session.session_manager,
+            "s",
+            Control::Start {
+                objective: "another".into(),
+                root_user_entry_id: "u".into(),
+            },
+        )
+        .unwrap();
+        assert!(handle_control(&mut session, stop).is_err());
+    }
+
+    #[tokio::test]
+    async fn revoked_queued_continuation_cannot_start_after_resume() {
+        let mut task = running_task();
+        task.current_run_id = None;
+        let (_dir, mut session) = session_fixture(task, "completed");
+        session
+            .compaction_in_progress
+            .store(true, std::sync::atomic::Ordering::Release);
+        session
+            .enqueue_persistent_continuation("old", None)
+            .unwrap();
+        handle_control(&mut session, json!({"action":"off"})).unwrap();
+        handle_control(&mut session, json!({"action":"resume"})).unwrap();
+        session
+            .compaction_in_progress
+            .store(false, std::sync::atomic::Ordering::Release);
+        session.on_compaction_finished();
+        let t = load(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(t.rounds, 2);
+        assert!(t.current_run_id.is_some());
+        assert_eq!(session.scheduler.queued().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn replay_does_not_bind_human_prompt_twice() {
+        let mut task = running_task();
+        task.current_run_id = None;
+        let (_dir, mut session) = session_fixture(task, "completed");
+        let mut send = || {
+            session
+                .enqueue_prompt(
+                    "new",
+                    &[],
+                    &[],
+                    None,
+                    "same",
+                    crate::runtime::BusyPolicy::EnqueueIfBusy,
+                )
+                .unwrap()
+        };
+        let first = send();
+        let second = send();
+        assert_eq!(first.run_id, second.run_id);
+        assert_eq!(
+            second.accepted_state,
+            crate::runtime::RunAcceptedState::Existing
+        );
+        let t = load(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(t.rounds, 2);
+        assert_eq!(t.current_run_id.as_deref(), Some(first.run_id.as_str()));
+    }
+
+    #[test]
+    fn wait_expiring_during_commit_is_still_scheduled() {
+        let mut task = running_task();
+        task.phase = TaskPhase::Waiting;
+        task.current_run_id = None;
+        task.wake_at_ms = Some(now_ms() - 1);
+        let (_dir, mut session) = session_fixture(task, "completed");
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Wait { .. }
+        ));
+        assert!(claim_wake(&mut session, None).unwrap().is_some());
+        assert!(claim_wake(&mut session, None).unwrap().is_none());
+    }
+    #[tokio::test]
+    async fn failed_prompt_persistence_releases_persistent_binding() {
+        let mut task = running_task();
+        task.current_run_id = None;
+        let (_dir, mut session) = session_fixture(task, "completed");
+        session.session_manager.test_execute("CREATE TRIGGER fail_entries BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;");
+        let result = session.enqueue_prompt(
+            "new",
+            &[],
+            &[],
+            None,
+            "persist-fail",
+            crate::runtime::BusyPolicy::EnqueueIfBusy,
+        );
+        assert!(result.is_err());
+        let t = load(&session.session_manager, "s").unwrap().unwrap();
+        assert!(t.current_run_id.is_none());
+        assert_eq!(t.phase, TaskPhase::Paused);
+        assert_eq!(t.rounds, 1);
+    }
+
+    #[test]
+    fn progress_wording_does_not_count_as_tool_evidence() {
+        let (_dir, session) = session_fixture(running_task(), "completed");
+        let m = &session.session_manager;
+        m.test_execute("INSERT INTO entries(session_id,position,entry_id,entry_type,run_id,metadata_json) VALUES ('s',1,'e1','message','r1','{}');
+        INSERT INTO message_blocks(session_id,entry_position,ordinal,kind,tool_name,tool_call_id,arguments_json,metadata_json) VALUES ('s',1,0,'tool_call','persistent_update','a','{}','{}');
+        INSERT INTO message_blocks(session_id,entry_position,ordinal,kind,tool_call_id,text,metadata_json) VALUES ('s',1,1,'tool_result','a','new words','{}');");
+        let fp = |run| host_round_fingerprint(m, "s", run, &session.cwd, &[]).unwrap();
+        assert_eq!(fp("r1"), fp("r2"));
+    }
+
+    #[test]
+    fn evidence_lookup_failure_is_not_a_stagnant_round() {
+        let mut t = running_task();
+        t.stagnation = 2;
+        t.last_round_fingerprint = Some("previous".into());
+        let (_dir, mut session) = session_fixture(t, "completed");
+        session
+            .session_manager
+            .test_execute("DROP VIEW resolved_message_blocks");
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Continue { .. }
+        ));
+        let t = load(&session.session_manager, "s").unwrap().unwrap();
+        assert_eq!(t.stagnation, 2);
+        assert_eq!(t.last_round_fingerprint.as_deref(), Some("previous"));
     }
 }
