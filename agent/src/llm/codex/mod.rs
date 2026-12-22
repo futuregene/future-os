@@ -29,6 +29,26 @@ pub(crate) const ENDPOINT: &str = "stdio://codex";
 const GPT_THREAD_WINDOW: i32 = 872_000;
 const GPT_EFFECTIVE_WINDOW: i32 = GPT_THREAD_WINDOW * 95 / 100;
 
+/// Fallback token budgets for Codex CLI models. Codex's `model/list` does not
+/// report limits, so these apply until `models.json` overrides them.
+pub(crate) fn default_limits(model_id: &str) -> (i32, i32) {
+    if model_id.starts_with("gpt-") {
+        (GPT_EFFECTIVE_WINDOW, crate::models::MAX_OUTPUT_TOKENS)
+    } else {
+        (128_000, 0)
+    }
+}
+
+/// Codex discounts the raw thread window to its usable budget. Reverse that
+/// factor so a configured/reported window reaches Codex as the same usable
+/// budget; round up rather than shave a token off the configured value.
+fn thread_context_window(effective: i32) -> i32 {
+    if effective <= 0 {
+        return GPT_THREAD_WINDOW;
+    }
+    (((effective as i64) * 100 + 94) / 95) as i32
+}
+
 fn executable() -> Option<PathBuf> {
     let name = if cfg!(windows) { "codex.exe" } else { "codex" };
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -223,12 +243,9 @@ fn model(row: &Value) -> Option<Model> {
     {
         input.push("image".into());
     }
-    // Preserve the requested budget when neither source reports limits.
-    let (context_window, max_tokens) = if id.starts_with("gpt-") {
-        (GPT_EFFECTIVE_WINDOW, crate::models::MAX_OUTPUT_TOKENS)
-    } else {
-        (128_000, 0)
-    };
+    // model/list omits token limits. Keep the conservative fallback for non-GPT models;
+    // models.json overrides for a matching model are merged in by the registry.
+    let (context_window, max_tokens) = default_limits(id);
     Some(Model {
         id: id.into(),
         name: format!(
@@ -385,7 +402,10 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
     });
     if target.model_id.starts_with("gpt-") {
         // Scope the override to this ephemeral thread, not the user's Codex config.
-        params["config"] = json!({"model_context_window": GPT_THREAD_WINDOW});
+        // Use the effective window (which may come from models.json), converted
+        // back to the raw setting Codex expects.
+        let window = thread_context_window(target.capabilities.context_window);
+        params["config"] = json!({"model_context_window": window});
     }
     Ok(params)
 }

@@ -174,3 +174,123 @@ fn distinguishes_interrupt_retry_and_terminal_failure() {
     let retry = json!({"method":"error","params":{"threadId":"t","willRetry":true}});
     assert!(turn.decode(&retry, "t", &request()).unwrap().is_empty());
 }
+
+fn discovered_gpt_astra() -> Model {
+    model(&json!({
+        "model": "gpt-6.3-astra",
+        "displayName": "GPT-6.3-Astra",
+        "inputModalities": ["text", "image"],
+        "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}],
+        "defaultReasoningEffort": "high"
+    }))
+    .unwrap()
+}
+
+fn write_codex_models(home: &crate::test_support::TestHome, models: Value) {
+    let path = home.models_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        json!({"providers": {"codex-cli": {"models": models}}}).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn models_json_overrides_codex_limits_without_suppressing_discovery() {
+    let home = crate::test_support::TestHome::new();
+    write_codex_models(
+        &home,
+        json!([{"id": "gpt-6.3-astra", "contextWindow": 524_288, "maxTokens": 32_768}]),
+    );
+
+    let mut registry = Registry::new();
+    assert!(registry.replace_codex_models(vec![discovered_gpt_astra()]));
+
+    let configured = registry
+        .resolve("codex-cli/gpt-6.3-astra")
+        .expect("configured Codex model resolves");
+    assert_eq!(configured.context_window, 524_288);
+    assert_eq!(configured.max_tokens, 32_768);
+    assert_eq!(crate::models::effective_max_tokens(&configured), 32_768);
+    // The override inherits the discovered transport and model metadata.
+    assert_eq!(configured.base_url, ENDPOINT);
+    assert_eq!(configured.api, "openai-responses");
+    assert_eq!(configured.name, "Codex · GPT-6.3-Astra");
+    assert_eq!(
+        configured.allowed_thinking_levels(),
+        ["default", "low", "high"]
+    );
+    assert!(configured.input.iter().any(|input| input == "image"));
+    assert!(registry
+        .resolve_request_target("codex-cli/gpt-6.3-astra")
+        .is_some());
+    assert_eq!(
+        registry
+            .all_models()
+            .iter()
+            .filter(|m| m.provider == PROVIDER && m.id == "gpt-6.3-astra")
+            .count(),
+        1,
+        "the override must not create a second catalog entry"
+    );
+
+    let target = ResolvedModelTarget::from_model(&configured, String::new(), None, None).unwrap();
+    let start = thread_params(&target, &request()).unwrap();
+    assert_eq!(thread_context_window(524_288), 551_883);
+    assert_eq!(start["config"]["model_context_window"], 551_883);
+}
+
+#[test]
+fn codex_models_json_omitted_limits_keep_discovery_defaults() {
+    let home = crate::test_support::TestHome::new();
+    write_codex_models(&home, json!([{"id": "gpt-6.3-astra"}]));
+
+    let mut registry = Registry::new();
+    assert!(registry.replace_codex_models(vec![discovered_gpt_astra()]));
+
+    let configured = registry.resolve("codex-cli/gpt-6.3-astra").unwrap();
+    assert_eq!(configured.context_window, GPT_EFFECTIVE_WINDOW);
+    assert_eq!(configured.max_tokens, crate::models::MAX_OUTPUT_TOKENS);
+    assert_eq!(crate::models::effective_max_tokens(&configured), 65_536);
+    assert_eq!(configured.name, "Codex · GPT-6.3-Astra");
+    assert_eq!(
+        configured.allowed_thinking_levels(),
+        ["default", "low", "high"]
+    );
+}
+
+#[test]
+fn reload_picks_up_and_clears_codex_models_json_limits() {
+    let home = crate::test_support::TestHome::new();
+    write_codex_models(
+        &home,
+        json!([{"id": "gpt-6.3-astra", "contextWindow": 524_288, "maxTokens": 32_768}]),
+    );
+    let mut registry = Registry::new();
+    assert!(registry.replace_codex_models(vec![discovered_gpt_astra()]));
+    assert_eq!(
+        registry
+            .resolve("codex-cli/gpt-6.3-astra")
+            .unwrap()
+            .context_window,
+        524_288
+    );
+
+    write_codex_models(
+        &home,
+        json!([{"id": "gpt-6.3-astra", "contextWindow": 600_000, "maxTokens": 40_000}]),
+    );
+    registry.reload();
+    let updated = registry.resolve("codex-cli/gpt-6.3-astra").unwrap();
+    assert_eq!(updated.context_window, 600_000);
+    assert_eq!(updated.max_tokens, 40_000);
+    assert_eq!(updated.base_url, ENDPOINT);
+
+    write_codex_models(&home, json!([]));
+    registry.reload();
+    let reverted = registry.resolve("codex-cli/gpt-6.3-astra").unwrap();
+    assert_eq!(reverted.context_window, GPT_EFFECTIVE_WINDOW);
+    assert_eq!(reverted.max_tokens, crate::models::MAX_OUTPUT_TOKENS);
+    assert_eq!(reverted.base_url, ENDPOINT);
+}

@@ -1427,3 +1427,22 @@ fn retirement_evidence_is_complete_only_after_the_work_is_retired() {
     );
     assert!(cloned.is_complete(), "every clone sees the same verdict");
 }
+
+#[test]
+fn models_config_watch_detects_rewrites_and_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("models.json");
+    let mut watch = ModelsConfigWatch::new(&path);
+    assert!(!watch.changed(&path));
+
+    std::fs::write(&path, "{}").unwrap();
+    assert!(watch.changed(&path));
+    assert!(!watch.changed(&path));
+
+    std::fs::write(&path, r#"{"providers":{}}"#).unwrap();
+    assert!(watch.changed(&path));
+
+    std::fs::remove_file(&path).unwrap();
+    assert!(watch.changed(&path));
+    assert!(!watch.changed(&path));
+}

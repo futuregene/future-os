@@ -387,6 +387,36 @@ impl<'owner, 'lock> PreparedAgent<'owner, 'lock> {
     }
 }
 
+/// Metadata fingerprint of `models.json` for the live reload loop. The Agent
+/// owns writes through atomic replace, so a rename or rewrite changes either
+/// mtime or length; polling avoids a platform-specific filesystem watcher.
+struct ModelsConfigWatch {
+    signature: Option<(Option<std::time::SystemTime>, u64)>,
+}
+
+impl ModelsConfigWatch {
+    fn signature(path: &std::path::Path) -> Option<(Option<std::time::SystemTime>, u64)> {
+        std::fs::metadata(path)
+            .ok()
+            .map(|metadata| (metadata.modified().ok(), metadata.len()))
+    }
+
+    fn new(path: &std::path::Path) -> Self {
+        Self {
+            signature: Self::signature(path),
+        }
+    }
+
+    fn changed(&mut self, path: &std::path::Path) -> bool {
+        let signature = Self::signature(path);
+        if signature == self.signature {
+            return false;
+        }
+        self.signature = signature;
+        true
+    }
+}
+
 /// Local IPC label or the actual TCP address, including an assigned port zero.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentEndpoint {
@@ -500,6 +530,18 @@ impl RunningAgent<'_, '_> {
             maintenance_period,
         );
         catalog_maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Out-of-band edits to models.json (for example token limits for a
+        // discovered Codex CLI model) apply without a restart or recompile.
+        // Provider RPC writes already reload before responding; this loop only
+        // catches edits made directly to the file.
+        let models_config_path = std::path::PathBuf::from(crate::models::user_models_path());
+        let mut models_config_watch = ModelsConfigWatch::new(&models_config_path);
+        let models_config_period = std::time::Duration::from_secs(2);
+        let mut models_config_poll = tokio::time::interval_at(
+            tokio::time::Instant::now() + models_config_period,
+            models_config_period,
+        );
+        models_config_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         drop(admission);
         let mut ready = ready.map(|sender| (sender, self.ready));
         let mut server_completed = false;
@@ -518,6 +560,22 @@ impl RunningAgent<'_, '_> {
             if catalog_maintenance.poll_tick(cx).is_ready() {
                 let started = crate::models::request_future_models_refresh();
                 tracing::debug!(started, "periodic Future model catalog maintenance tick");
+            }
+            if models_config_poll.poll_tick(cx).is_ready()
+                && models_config_watch.changed(&models_config_path)
+            {
+                let state = guard.handle.state.clone();
+                let _provider_guard = state
+                    .control_plane
+                    .provider_command_lock
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                state.model_registry.write().reload();
+                state.reconcile_provider_references();
+                state
+                    .control_plane
+                    .publish_provider_config_changed("*", "reload", false, true);
+                tracing::info!("models.json changed on disk; reloaded the model registry");
             }
             let result = std::future::Future::poll(server.as_mut(), cx);
             server_completed = result.is_ready();
