@@ -1864,6 +1864,56 @@ describe("live app updates", () => {
     }
   });
 
+  it("keeps the suspend timer when Chromium heap samples change", async () => {
+    vi.useFakeTimers();
+    const originalMemory = Object.getOwnPropertyDescriptor(performance, "memory");
+    Object.defineProperty(performance, "memory", {
+      configurable: true,
+      value: { usedJSHeapSize: 10_000_000, jsHeapSizeLimit: 100_000_000 },
+    });
+    try {
+      view(snapshot(APPS));
+      await click(openButton("Trade OS"));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      await click(backButton());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      // An unrelated render samples a different heap size but keeps the same
+      // not-under-pressure decision; the 20 s grace period must not restart.
+      Object.defineProperty(performance, "memory", {
+        configurable: true,
+        value: { usedJSHeapSize: 20_000_000, jsHeapSizeLimit: 100_000_000 },
+      });
+      view(snapshot(APPS));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_000);
+      });
+      expect(container.contains(frame)).toBe(false);
+    }
+    finally {
+      if (originalMemory)
+        Object.defineProperty(performance, "memory", originalMemory);
+      else
+        delete (performance as Performance & { memory?: unknown }).memory;
+      vi.useRealTimers();
+    }
+  });
+
   it("releases a hidden frame after its grace period only when the flush succeeds", async () => {
     vi.useFakeTimers();
     try {

@@ -39,7 +39,7 @@ import { appMemoryStatus, appWidgetSummaries, callAppAction, matchApps, moveApp,
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 import { AppWidgetCard } from "./AppWidgetCard";
-import { activateKeptAlive, forgetKeptAlive, keptAliveLimit, keptAliveSuspendMs, readKeptAliveEnvironment } from "./keptAlive";
+import { activateKeptAlive, forgetKeptAlive, keptAliveLimit, keptAliveSuspendMs, readKeptAliveEnvironment, underMemoryPressure } from "./keptAlive";
 import { LiteAppFrame } from "./LiteAppFrame";
 import { RemoteAppFrame } from "./RemoteAppFrame";
 import { fetchRemoteApps } from "./remoteAppsCache";
@@ -369,8 +369,12 @@ function AppsViewInner({
   );
   const keptEnvironment = { ...readKeptAliveEnvironment(), osPressure: osMemoryPressure };
   const keptDeviceMemory = keptEnvironment.deviceMemory;
-  const keptHeapRatio = keptEnvironment.heapRatio;
-  const keptLimit = keptAliveLimit(keptEnvironment);
+  // Keep only the pressure decision, not the continuously changing heap ratio:
+  // Chromium updates `performance.memory` as the page allocates, and using the
+  // raw ratio as an effect dependency would reset hidden-frame suspend timers
+  // on every unrelated render (including the periodic list snapshot refresh).
+  const keptPressure = underMemoryPressure(keptEnvironment);
+  const keptLimit = keptAliveLimit({ deviceMemory: keptDeviceMemory, osPressure: keptPressure });
   const activeSelectedId = remoteTarget ? selectedRemoteId : selectedId;
   const setActiveSelectedId = remoteTarget ? setSelectedRemoteId : setSelectedId;
   const currentLoading = remoteTarget ? remoteLoading : loading;
@@ -669,8 +673,7 @@ function AppsViewInner({
       () => void releaseFrames([id]),
       keptAliveSuspendMs({
         deviceMemory: keptDeviceMemory,
-        heapRatio: keptHeapRatio,
-        osPressure: osMemoryPressure,
+        osPressure: keptPressure,
         hasBackend: backendIds.has(id),
       }),
     ));
@@ -680,8 +683,7 @@ function AppsViewInner({
     backendIds,
     kept.recent,
     keptDeviceMemory,
-    keptHeapRatio,
-    osMemoryPressure,
+    keptPressure,
     releaseFrames,
     visibleLocalFrame,
   ]);
