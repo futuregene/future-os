@@ -35,7 +35,7 @@ import { AppActionResultDialog } from "./AppActionResultDialog";
 import { AppDiagnosticsDialog } from "./AppDiagnosticsDialog";
 import { AppFrame } from "./AppFrame";
 import { APP_ICONS, appIconKey } from "./appIcons";
-import { appWidgetSummaries, callAppAction, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
+import { appMemoryStatus, appWidgetSummaries, callAppAction, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 import { AppWidgetCard } from "./AppWidgetCard";
@@ -332,7 +332,34 @@ function AppsViewInner({
   const activeApps = remoteTarget ? remoteApps : apps;
   const activeOpen = remoteTarget ? remoteOpen : open;
   const visibleActive = remoteTarget ? visibleRemote : visible;
-  const keptEnvironment = { ...readKeptAliveEnvironment(), hasBackend: open?.hasBackend === true };
+  // Operating-system memory pressure is sampled while any warm app frame is
+  // mounted; browser-only hints are absent in WebKit and cannot see pressure
+  // from the rest of the machine.
+  const [osMemoryPressure, setOsMemoryPressure] = useState(false);
+  const hasWarmFrames = kept.recent.length > 0;
+  useEffect(() => {
+    if (!hasWarmFrames) {
+      setOsMemoryPressure(false);
+      return;
+    }
+    let cancelled = false;
+    const sample = () => {
+      void appMemoryStatus()
+        .then((status) => {
+          if (!cancelled && typeof status?.underPressure === "boolean")
+            setOsMemoryPressure(status.underPressure);
+        })
+        .catch(() => {});
+    };
+    sample();
+    const timer = window.setInterval(sample, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [hasWarmFrames]);
+
+  const keptEnvironment = { ...readKeptAliveEnvironment(), osPressure: osMemoryPressure, hasBackend: open?.hasBackend === true };
   const keptLimit = keptAliveLimit(keptEnvironment);
   const suspendDelay = keptAliveSuspendMs(keptEnvironment);
   const activeSelectedId = remoteTarget ? selectedRemoteId : selectedId;

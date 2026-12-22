@@ -767,7 +767,10 @@ backend session, extracts only the listed fields, and caches the result:
   and no new session. The three most recently activated apps form the warm pool
   (opening or switching to an app makes it most recent, and reactivating a
   mounted app keeps its iframe); low-memory or memory-pressured machines keep a
-  smaller pool. Past the limit, or after the hidden grace period (60 s for
+  smaller pool. Memory pressure combines browser hints with the desktop host's
+  probe of available physical memory (≤ 8% of total, sampled every 10 s while
+  any warm frame is mounted), so WebKit and pressure elsewhere on the machine
+  are covered too. Past the limit, or after the hidden grace period (60 s for
   plain apps, 20 s with a backend, 10 s under memory pressure), the host sends
   the hidden page `future-app:flush-state` and unmounts it only after an
   explicit successful acknowledgement. Pages that fail, time out, or never

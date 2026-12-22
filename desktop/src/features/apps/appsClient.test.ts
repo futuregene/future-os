@@ -4,6 +4,7 @@ import {
   appDoctor,
   appHistory,
   applyAppsEnabled,
+  appMemoryStatus,
   appsSetupStatus,
   appStatus,
   appThreadContext,
@@ -160,6 +161,10 @@ describe("supervisor commands", () => {
     invokeCommand.mockResolvedValueOnce({ root: "/r", runtimePath: "/t", interpreter: null, server: null, log: "" });
     await appDoctor();
     expect(invokeCommand).toHaveBeenLastCalledWith("apps_doctor", undefined);
+
+    invokeCommand.mockResolvedValueOnce({ totalBytes: 100, availableBytes: 5, underPressure: true });
+    await expect(appMemoryStatus()).resolves.toEqual({ totalBytes: 100, availableBytes: 5, underPressure: true });
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_memory_status", undefined);
 
     const status = { server: { running: true, pid: 1, port: 2, startedAt: 3 }, apps: [] };
     invokeCommand.mockResolvedValueOnce(status);

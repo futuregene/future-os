@@ -14,6 +14,8 @@ export interface KeptAliveEnvironment {
   deviceMemory?: number;
   /** Used JS heap share (0–1), when `performance.memory` is available. */
   heapRatio?: number;
+  /** The host reports low available physical memory. */
+  osPressure?: boolean;
   /** Backend-bearing apps cost more to keep alive than a static page. */
   hasBackend?: boolean;
 }
@@ -36,7 +38,8 @@ export function readKeptAliveEnvironment(): KeptAliveEnvironment {
 
 /** Whether this machine is under visible memory pressure. */
 export function underMemoryPressure(env: KeptAliveEnvironment = {}): boolean {
-  return (env.heapRatio !== undefined && env.heapRatio >= 0.75)
+  return env.osPressure === true
+    || (env.heapRatio !== undefined && env.heapRatio >= 0.75)
     || (env.deviceMemory !== undefined && env.deviceMemory <= 2);
 }
 

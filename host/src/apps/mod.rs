@@ -10,6 +10,7 @@ pub mod conversation;
 pub mod defaults;
 pub mod git;
 pub mod manifest;
+pub mod memory;
 pub mod remove;
 pub mod runtime;
 pub mod server;

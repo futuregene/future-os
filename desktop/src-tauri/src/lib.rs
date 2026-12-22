@@ -1434,6 +1434,7 @@ mod gui {
                 list_task_revisions,
                 apply_task_revision,
                 apps_list,
+                apps_memory_status,
                 apps_status,
                 apps_release_loaded,
                 apps_open,

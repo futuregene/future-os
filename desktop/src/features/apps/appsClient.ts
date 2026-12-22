@@ -292,6 +292,17 @@ export interface AppsRuntimeStatus {
   apps: AppRuntimeStatus[];
 }
 
+export interface AppMemoryStatus {
+  totalBytes: number;
+  availableBytes: number;
+  underPressure: boolean;
+}
+
+/** Physical memory reported by the desktop host's operating-system probe. */
+export function appMemoryStatus(): Promise<AppMemoryStatus | null> {
+  return invokeCommand<AppMemoryStatus | null>("apps_memory_status");
+}
+
 export function listApps(): Promise<AppsSnapshot> {
   return invokeCommand<AppsSnapshot>("apps_list");
 }
