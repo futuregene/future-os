@@ -122,8 +122,8 @@ async function mountWith(options: typeof mixedModels, modelId: string) {
 it("titles the platform and personal runs when both are present", async () => {
   await mountWith(mixedModels, "future/kimi-k3.1-pro");
 
-  // Only the open panel — the trigger above it already prints the active model.
-  const panel = container.querySelector("div.shadow-panel");
+  // Only the catalogue — the fixed header above it already prints the active model.
+  const panel = container.querySelector("[data-model-options]");
   const text = panel?.textContent ?? "";
   const platformAt = text.indexOf("Platform models");
   const modelAt = text.indexOf("Kimi K3.1 Pro");

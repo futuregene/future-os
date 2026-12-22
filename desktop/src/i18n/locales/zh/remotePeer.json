@@ -166,6 +166,8 @@
   "attaching": "上传中…",
   "removeAttachment": "移除 {{name}}",
   "modelAndThinkingLabel": "该会话使用的模型与思考等级（在那台电脑上）",
+  "currentModelLabel": "当前模型",
+  "noMatchingModels": "没有匹配的模型",
   "modelLabel": "该会话使用的模型（在那台电脑上）",
   "thinkingLevelLabel": "思考等级（在那台电脑上）",
   "settingsSaveFailed": "未能修改：{{message}}",
