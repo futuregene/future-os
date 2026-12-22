@@ -1,0 +1,165 @@
+use super::super::schema::{FinishReason, ModelRequest, ModelStreamEvent as Event};
+use crate::types::Usage;
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(super) struct Turn {
+    streamed: HashMap<String, String>,
+    usage: Option<Usage>,
+}
+
+impl Turn {
+    pub(super) fn decode(
+        &mut self,
+        frame: &Value,
+        thread: &str,
+        request: &ModelRequest,
+    ) -> Result<Vec<Event>> {
+        let method = frame["method"].as_str().unwrap_or_default();
+        let p = &frame["params"];
+        let mut events = Vec::new();
+        // Never approve native tools, permission changes or elicitation.
+        if frame.get("id").is_some() {
+            ensure!(
+                method == "item/tool/call" && p["threadId"] == thread,
+                "unexpected Codex request: {method}"
+            );
+            let id = p["callId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("missing tool call ID")?
+                .to_owned();
+            let name = p["tool"].as_str().context("missing tool name")?.to_owned();
+            ensure!(
+                p["namespace"].is_null() && request.tools.iter().any(|t| t.function.name == name),
+                "unavailable Codex tool: {name}"
+            );
+            // Stop this inference at the first call. The normal run loop
+            // reviews and executes it, then includes its result in history.
+            events.push(Event::ToolInputStart {
+                index: 0,
+                id: id.clone(),
+                name: name.clone(),
+                arguments: None,
+                provider_metadata: Default::default(),
+            });
+            events.push(Event::ToolInputEnd {
+                index: 0,
+                id,
+                name,
+                arguments: p["arguments"].clone(),
+                provider_metadata: Default::default(),
+            });
+            events.push(Event::Finish {
+                reason: FinishReason::ToolCalls,
+                usage: self.usage.take(),
+            });
+            return Ok(events);
+        }
+        if p["threadId"] != thread {
+            return Ok(events);
+        }
+        match method {
+            "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" => {
+                let id = p["itemId"].as_str().context("missing Codex item ID")?;
+                let text = p["delta"].as_str().context("missing Codex delta")?;
+                self.delta(&mut events, id, text, method == "item/agentMessage/delta");
+            }
+            "item/completed" => {
+                let item = &p["item"];
+                let text = match item["type"].as_str() {
+                    Some("agentMessage") => item["text"].as_str().unwrap_or_default().to_owned(),
+                    Some("reasoning") => item["summary"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n\n"),
+                    _ => return Ok(events),
+                };
+                let id = item["id"].as_str().context("missing completed item ID")?;
+                let message = item["type"] == "agentMessage";
+                // Some providers send only a final item, others send both.
+                if let Some(tail) =
+                    text.strip_prefix(self.streamed.get(id).map_or("", String::as_str))
+                {
+                    self.delta(&mut events, id, tail, message);
+                }
+                if self.streamed.remove(id).is_some() {
+                    events.push(if message {
+                        Event::TextEnd { id: id.into() }
+                    } else {
+                        Event::ReasoningEnd {
+                            id: id.into(),
+                            provider_metadata: Default::default(),
+                        }
+                    });
+                }
+            }
+            "thread/tokenUsage/updated" => {
+                let u = &p["tokenUsage"]["total"];
+                self.usage = Some(Usage {
+                    prompt_tokens: u["inputTokens"].as_i64().unwrap_or_default(),
+                    completion_tokens: u["outputTokens"].as_i64().unwrap_or_default(),
+                    total_tokens: u["totalTokens"].as_i64().unwrap_or_default(),
+                    cache_read_tokens: u["cachedInputTokens"].as_i64(),
+                    cache_write_tokens: u["cacheWriteInputTokens"].as_i64(),
+                    reasoning_tokens: u["reasoningOutputTokens"].as_i64(),
+                    ..Default::default()
+                });
+            }
+            "error" if p["willRetry"] != true => bail!(
+                "{}",
+                p["error"]["message"].as_str().unwrap_or("Codex failed")
+            ),
+            "turn/completed" => {
+                let turn = &p["turn"];
+                let reason = match turn["status"].as_str() {
+                    Some("completed") => FinishReason::Stop,
+                    Some("interrupted") => FinishReason::Cancelled,
+                    _ => bail!(
+                        "{}",
+                        turn["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Codex turn failed")
+                    ),
+                };
+                events.push(Event::Finish {
+                    reason,
+                    usage: self.usage.take(),
+                });
+            }
+            _ => {}
+        }
+        Ok(events)
+    }
+
+    fn delta(&mut self, events: &mut Vec<Event>, id: &str, text: &str, message: bool) {
+        if text.is_empty() {
+            return;
+        }
+        let output = self.streamed.entry(id.into()).or_default();
+        if output.is_empty() {
+            events.push(if message {
+                Event::TextStart { id: id.into() }
+            } else {
+                Event::ReasoningStart { id: id.into() }
+            });
+        }
+        output.push_str(text);
+        events.push(if message {
+            Event::TextDelta {
+                id: id.into(),
+                text: text.into(),
+            }
+        } else {
+            Event::ReasoningDelta {
+                id: id.into(),
+                text: text.into(),
+            }
+        });
+    }
+}

@@ -112,7 +112,7 @@ pub(crate) fn handle_set_default_model(state: &AppState, cmd: &RpcCommand, id: &
             &format!("failed to save settings: {e}"),
         );
     }
-    *state.model_registry.write() = crate::models::Registry::new();
+    state.model_registry.write().reload();
     RpcResponse::ok(
         id,
         "set_default_model",
@@ -486,7 +486,7 @@ fn provider_view(state: &AppState) -> Result<serde_json::Value, String> {
 /// mutation succeeds; they publish `provider_config_changed` only after this
 /// complete Registry revision is installed.
 fn refresh_authoritative_provider_state(state: &AppState) {
-    *state.model_registry.write() = crate::models::Registry::new();
+    state.model_registry.write().reload();
     state.reconcile_provider_references();
 }
 

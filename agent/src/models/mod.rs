@@ -3,6 +3,7 @@
 //! Handles model catalog (built-in + user-provided) and model resolution.
 //! The Future platform catalog (fetch/cache/convert) lives in `future.rs`.
 
+use crate::llm::codex;
 use serde::{Deserialize, Serialize};
 
 pub mod builtin;
@@ -192,6 +193,10 @@ pub const ALWAYS_THINKING_COMPAT_KEY: &str = "alwaysThinking";
 const OFF_THINKING_LEVEL: &str = "off";
 
 impl Model {
+    fn is_codex(&self) -> bool {
+        self.provider == codex::PROVIDER && self.base_url == codex::ENDPOINT
+    }
+
     /// Whether this model always reasons (see [`ALWAYS_THINKING_COMPAT_KEY`]).
     pub fn always_thinking(&self) -> bool {
         self.compat
@@ -558,7 +563,8 @@ fn resolve_default_model(
     let chosen = saved_default.trim();
     if !chosen.is_empty() {
         let matches = |m: &Model| {
-            credentialed(m) && (format!("{}/{}", m.provider, m.id) == chosen || m.id == chosen)
+            (credentialed(m) || m.is_codex())
+                && (format!("{}/{}", m.provider, m.id) == chosen || m.id == chosen)
         };
         if let Some(m) = all.iter().find(|m| matches(m) && !m.hide) {
             return Some(format!("{}/{}", m.provider, m.id));
@@ -576,6 +582,7 @@ fn resolve_default_model(
 
     all.iter()
         .find(|m| !m.hide && credentialed(m))
+        .or_else(|| all.iter().find(|m| m.is_codex() && !m.hide))
         .map(|m| format!("{}/{}", m.provider, m.id))
 }
 
@@ -1081,6 +1088,25 @@ pub struct Registry {
 }
 
 impl Registry {
+    pub(crate) fn add_codex_models(&mut self, models: Vec<Model>) {
+        if !models.is_empty() && !self.provider_is_configured(codex::PROVIDER) {
+            std::sync::Arc::make_mut(&mut self.builtin).extend(models);
+        }
+    }
+
+    // Auth and Future catalogue rebuilds must preserve the host CLI snapshot.
+    pub(crate) fn reload(&mut self) {
+        let mut fresh = Self::new();
+        fresh.add_codex_models(
+            self.builtin
+                .iter()
+                .filter(|m| m.is_codex())
+                .cloned()
+                .collect(),
+        );
+        *self = fresh;
+    }
+
     pub fn new() -> Self {
         let (mut user_models, overrides) =
             load_user_models_with_overrides(&user_models_path()).unwrap_or_default();
@@ -1153,6 +1179,9 @@ impl Registry {
     /// exact by provider; no model-id or account-wide fallback is permitted.
     pub fn resolve_for_request(&self, id: &str) -> Option<(Model, String)> {
         let mut model = self.resolve(id)?;
+        if model.is_codex() {
+            return Some((model, String::new()));
+        }
         // Future auth stores the platform API root (`{platform}/api`), not an
         // OpenAI-compatible model route. Registry construction has already
         // derived `{platform}/api/v1`; do not collapse it back to `/api` here.
@@ -1190,6 +1219,12 @@ impl Registry {
         if let Some((model, api_key)) = self.resolve_for_request(id) {
             return Some((format!("{}/{}", model.provider, model.id), model, api_key));
         }
+        if id
+            .split_once('/')
+            .is_some_and(|(provider, _)| provider == codex::PROVIDER)
+        {
+            return None;
+        }
         // No recorded identity (a direct/ephemeral run with an empty reference)
         // has no provider to defend, so the registry's default applies.
         let replacement = if id.trim().is_empty() {
@@ -1223,6 +1258,13 @@ impl Registry {
     /// whatever the global default happened to be and persisted it, so logging
     /// back in never restored the model the user had chosen.
     pub fn reference_is_stale(&self, id: &str) -> bool {
+        // A CLI logout or temporary discovery failure must never reroute a session.
+        if id
+            .split_once('/')
+            .is_some_and(|(provider, _)| provider == codex::PROVIDER)
+        {
+            return false;
+        }
         if id.trim().is_empty() {
             return true;
         }
@@ -1436,7 +1478,11 @@ impl Registry {
     ) -> std::collections::BTreeMap<String, BuiltinProviderSummary> {
         let mut summaries = std::collections::BTreeMap::new();
         for model in self.builtin.iter() {
-            if model.hide || model.provider.is_empty() || model.provider == "future" {
+            if model.hide
+                || model.provider.is_empty()
+                || model.provider == "future"
+                || model.is_codex()
+            {
                 continue;
             }
             let entry =
