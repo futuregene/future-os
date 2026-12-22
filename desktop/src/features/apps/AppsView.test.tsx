@@ -1779,6 +1779,44 @@ describe("live app updates", () => {
     expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(4);
   });
 
+  it("uses the backend grace period after returning to the app list", async () => {
+    vi.useFakeTimers();
+    try {
+      view(snapshot(APPS));
+      await click(openButton("Trade OS"));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      await click(backButton());
+      expect(container.contains(frame)).toBe(true);
+      // No app is open on the list, but the hidden backend page still gets its
+      // own 20 s grace period instead of the plain 60 s one.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(19_000);
+      });
+      expect(container.contains(frame)).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(container.contains(frame)).toBe(false);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("releases a hidden frame after its grace period only when the flush succeeds", async () => {
     vi.useFakeTimers();
     try {

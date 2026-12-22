@@ -359,9 +359,18 @@ function AppsViewInner({
     };
   }, [hasWarmFrames]);
 
-  const keptEnvironment = { ...readKeptAliveEnvironment(), osPressure: osMemoryPressure, hasBackend: open?.hasBackend === true };
+  const backendIdKey = useMemo(
+    () => apps.filter(app => app.hasBackend).map(app => app.id).sort().join("\0"),
+    [apps],
+  );
+  const backendIds = useMemo(
+    () => new Set(backendIdKey ? backendIdKey.split("\0") : []),
+    [backendIdKey],
+  );
+  const keptEnvironment = { ...readKeptAliveEnvironment(), osPressure: osMemoryPressure };
+  const keptDeviceMemory = keptEnvironment.deviceMemory;
+  const keptHeapRatio = keptEnvironment.heapRatio;
   const keptLimit = keptAliveLimit(keptEnvironment);
-  const suspendDelay = keptAliveSuspendMs(keptEnvironment);
   const activeSelectedId = remoteTarget ? selectedRemoteId : selectedId;
   const setActiveSelectedId = remoteTarget ? setSelectedRemoteId : setSelectedId;
   const currentLoading = remoteTarget ? remoteLoading : loading;
@@ -643,8 +652,10 @@ function AppsViewInner({
       unreleasableRef.current.delete(visibleLocalFrame);
   }, [visibleLocalFrame]);
 
-  // Release hidden frames after the grace period only once the page confirms
-  // its state is persisted. Legacy pages without the lifecycle SDK stay warm.
+  // Release hidden frames after each frame's own grace period only once the
+  // page confirms its state is persisted. Backend apps get the shorter grace
+  // period whether or not another app is open (the list view included); legacy
+  // pages without the lifecycle SDK stay warm.
   useEffect(() => {
     const keep = active ? visibleLocalFrame : null;
     const hidden = kept.recent.filter(id => id !== keep
@@ -652,9 +663,28 @@ function AppsViewInner({
       && !releasingRef.current.has(id));
     if (hidden.length === 0)
       return;
-    const timer = window.setTimeout(() => void releaseFrames(hidden), suspendDelay);
-    return () => window.clearTimeout(timer);
-  }, [active, suspendDelay, visibleLocalFrame, kept.recent, releaseFrames]);
+    // One timer per hidden app so each keeps its own backend/plain grace period.
+    // eslint-disable-next-line react/web-api-no-leaked-timeout
+    const timers = hidden.map(id => window.setTimeout(
+      () => void releaseFrames([id]),
+      keptAliveSuspendMs({
+        deviceMemory: keptDeviceMemory,
+        heapRatio: keptHeapRatio,
+        osPressure: osMemoryPressure,
+        hasBackend: backendIds.has(id),
+      }),
+    ));
+    return () => timers.forEach(timer => window.clearTimeout(timer));
+  }, [
+    active,
+    backendIds,
+    kept.recent,
+    keptDeviceMemory,
+    keptHeapRatio,
+    osMemoryPressure,
+    releaseFrames,
+    visibleLocalFrame,
+  ]);
 
   // Keep the warm pool bounded, but only evict a page that acknowledged its
   // flush. More than `keptLimit` mounted pages are allowed while waiting.
