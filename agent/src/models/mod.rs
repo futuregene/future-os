@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod builtin;
 mod future;
+pub(crate) mod gpt;
 #[cfg(test)]
 mod reasoning_tests;
 pub use future::set_future_models_sync_callback;
@@ -381,6 +382,15 @@ pub fn builtin_models() -> Vec<Model> {
 }
 
 fn model_from_builtin(m: builtin::Model) -> Model {
+    let cost = gpt::catalogue(
+        &m.id,
+        Cost {
+            input: m.cost_input,
+            output: m.cost_output,
+            cache_read: m.cost_cache_read,
+            cache_write: m.cost_cache_write,
+        },
+    );
     Model {
         id: m.id,
         name: m.name,
@@ -394,12 +404,7 @@ fn model_from_builtin(m: builtin::Model) -> Model {
         output: m.output,
         context_window: m.context_window,
         max_tokens: m.max_tokens,
-        cost: Cost {
-            input: m.cost_input,
-            output: m.cost_output,
-            cache_read: m.cost_cache_read,
-            cache_write: m.cost_cache_write,
-        },
+        cost,
         compat: serde_json::from_str(&m.compat_json).unwrap_or_default(),
         // The generated catalog declares the wire values the access path
         // accepts; an empty list means the model offers only `default`.
@@ -710,20 +715,7 @@ fn load_user_models_with_overrides(
                     .max_tokens
                     .or_else(|| model.limit.as_ref().and_then(|l| l.output))
                     .unwrap_or(0),
-                cost: Cost {
-                    input: model.cost.as_ref().and_then(|c| c.input).unwrap_or(0.0),
-                    output: model.cost.as_ref().and_then(|c| c.output).unwrap_or(0.0),
-                    cache_read: model
-                        .cost
-                        .as_ref()
-                        .and_then(|c| c.cache_read)
-                        .unwrap_or(0.0),
-                    cache_write: model
-                        .cost
-                        .as_ref()
-                        .and_then(|c| c.cache_write)
-                        .unwrap_or(0.0),
-                },
+                cost: model.cost.unwrap_or_default().resolve(&model.id),
                 hide: model.hide,
                 ..Default::default()
             };
@@ -842,16 +834,28 @@ struct ModelLimit {
     output: Option<i32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct ModelCost {
     #[serde(rename = "input", default)]
     input: Option<f64>,
     #[serde(rename = "output", default)]
     output: Option<f64>,
-    #[serde(rename = "cache_read", default)]
+    #[serde(rename = "cache_read", alias = "cacheRead", default)]
     cache_read: Option<f64>,
-    #[serde(rename = "cache_write", default)]
+    #[serde(rename = "cache_write", alias = "cacheWrite", default)]
     cache_write: Option<f64>,
+}
+
+impl ModelCost {
+    fn resolve(self, id: &str) -> Cost {
+        let default = gpt::standard(id).unwrap_or_default();
+        Cost {
+            input: self.input.unwrap_or(default.input),
+            output: self.output.unwrap_or(default.output),
+            cache_read: self.cache_read.unwrap_or(default.cache_read),
+            cache_write: self.cache_write.unwrap_or(default.cache_write),
+        }
+    }
 }
 
 /// Provider-level override from user models.json (no models needed — just baseUrl/apiKey/compat etc.)
@@ -984,18 +988,22 @@ fn enrich_user_models(user_models: &mut [Model], builtins: &[Model]) {
             user_model.max_tokens = best.max_tokens;
         }
 
-        // cost: per-field fill
-        if user_model.cost.input == 0.0 {
-            user_model.cost.input = best.cost.input;
-        }
-        if user_model.cost.output == 0.0 {
-            user_model.cost.output = best.cost.output;
-        }
-        if user_model.cost.cache_read == 0.0 {
-            user_model.cost.cache_read = best.cost.cache_read;
-        }
-        if user_model.cost.cache_write == 0.0 {
-            user_model.cost.cache_write = best.cost.cache_write;
+        // GPT defaults were applied before deserialization lost the distinction
+        // between an absent price and an explicit zero (including a free route).
+        if gpt::standard(&user_model.id).is_none() {
+            // cost: per-field fill
+            if user_model.cost.input == 0.0 {
+                user_model.cost.input = best.cost.input;
+            }
+            if user_model.cost.output == 0.0 {
+                user_model.cost.output = best.cost.output;
+            }
+            if user_model.cost.cache_read == 0.0 {
+                user_model.cost.cache_read = best.cost.cache_read;
+            }
+            if user_model.cost.cache_write == 0.0 {
+                user_model.cost.cache_write = best.cost.cache_write;
+            }
         }
 
         // compat: empty → full takeover; non-empty → merge missing keys

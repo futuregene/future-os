@@ -30,6 +30,9 @@ fn discovery_preserves_the_model_specific_vocabulary_and_identity() {
     assert_eq!(m.default_thinking_level.as_deref(), Some("ultra"));
     assert_eq!(m.clamp_thinking_level("high"), "default");
     assert!(model(&json!({"model":"old","hidden":true})).is_none());
+    let astra = model(&json!({"model":"gpt-6.3-astra"})).unwrap();
+    assert_eq!(astra.cost.input, 56.);
+    assert_eq!(astra.cost.output, 280.);
     let plain = model(&json!({"model":"plain","defaultReasoningEffort":"medium"})).unwrap();
     assert_eq!(plain.allowed_thinking_levels(), ["default"]);
     assert!(plain.default_thinking_level.is_none());

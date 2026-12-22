@@ -240,6 +240,7 @@ fn model(row: &Value) -> Option<Model> {
                 .unwrap_or(id)
         ),
         provider: PROVIDER.into(),
+        cost: crate::models::gpt::standard(id).unwrap_or_default(),
         api: "openai-responses".into(),
         base_url: ENDPOINT.into(),
         reasoning: !levels.is_empty(),
