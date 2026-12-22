@@ -691,11 +691,17 @@ async function mountPicker(settings: Parameters<typeof RemoteConversationSetting
   const menuItems = () => [...container.querySelectorAll<HTMLButtonElement>("div.absolute.bottom-9 button")];
   const modelItems = () => [...container.querySelectorAll<HTMLButtonElement>("[data-model-options] button")];
   const thinkingItems = () => [...container.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button")];
+  const thinkingTrigger = () => container.querySelector<HTMLButtonElement>("[data-thinking-trigger]")!;
+  const openThinking = async () => {
+    await act(async () => thinkingTrigger().click());
+  };
   return {
     container,
     menuItems,
     modelItems,
     thinkingItems,
+    thinkingTrigger,
+    openThinking,
     model: () => trigger(MODEL_LABEL),
     modelLabel: () => trigger(MODEL_LABEL).querySelector("span")?.textContent ?? "",
     thinking: () => trigger(THINKING_LABEL),
@@ -740,12 +746,13 @@ it("offers the host's models, and reports a choice", async () => {
   expect(view.modelLabel()).toContain("GPT-5");
   await view.open("Model and thinking level (on that computer)");
   expect(view.modelItems().map(node => node.textContent)).toEqual(["GPT-5openai", "Autoopenrouter"]);
-  expect(view.thinkingItems().length).toBeGreaterThan(0);
   await act(async () => view.modelItems()[1]!.click());
   expect(settings.setModel).toHaveBeenCalledWith("openrouter/auto");
-  // The menu closes on a choice; the trigger shows the host's own value until it
-  // announces the new one.
-  expect(view.container.querySelector("div.absolute.bottom-9")).toBeNull();
+  // The combined menu stays open for the other half of the choice; outside
+  // click or Escape closes it.
+  expect(view.container.querySelector("div.absolute.bottom-9")).not.toBeNull();
+  await view.openThinking();
+  expect(view.thinkingItems().length).toBeGreaterThan(0);
   await view.unmount();
 });
 
@@ -754,7 +761,11 @@ it("offers the thinking levels, and reports a choice", async () => {
   const view = await mountPicker(settings);
 
   expect(view.thinkingLabel()).toContain("off");
-  await view.choose("Model and thinking level (on that computer)", "high");
+  await view.open("Model and thinking level (on that computer)");
+  await view.openThinking();
+  const high = view.thinkingItems().find(node => (node.textContent ?? "").startsWith("high"));
+  expect(high).toBeTruthy();
+  await act(async () => high!.click());
   expect(settings.setThinkingLevel).toHaveBeenCalledWith("high");
   await view.unmount();
 });
@@ -772,6 +783,7 @@ it("shows exactly the host-declared levels, arbitrary values included", async ()
 
   expect(view.thinkingLabel()).toContain("max");
   await view.open("Model and thinking level (on that computer)");
+  await view.openThinking();
   expect(view.thinkingItems().map(node => node.textContent)).toEqual(["default", "off", "max"]);
   await act(async () => view.thinkingItems()[1]!.click());
   expect(settings.setThinkingLevel).toHaveBeenCalledWith("off");
@@ -791,6 +803,7 @@ it("disables only the thinking rows when the model offers a single level", async
   expect(view.thinking().disabled).toBe(false);
   expect(view.thinkingLabel()).toContain("default");
   await view.open("Model and thinking level (on that computer)");
+  await view.openThinking();
   expect(view.thinkingItems()).toHaveLength(1);
   expect(view.thinkingItems()[0]!.disabled).toBe(true);
   await view.unmount();
@@ -828,6 +841,7 @@ it("keeps the control usable for thinking when the host listed no models", async
   expect(view.modelLabel()).toContain("Model");
   await view.open("Model and thinking level (on that computer)");
   expect(view.modelItems()).toHaveLength(0);
+  await view.openThinking();
   expect(view.thinkingItems().length).toBeGreaterThan(0);
   await view.unmount();
 });

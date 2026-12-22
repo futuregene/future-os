@@ -1,9 +1,9 @@
 import { createElement, type ComponentProps } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { Keyboard, Modal, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Keyboard, Modal, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { ModelSelectorSheet } from "../components/ModelSelectorSheet";
 
-jest.mock("lucide-react-native", () => ({ Check: "Check", X: "X" }));
+jest.mock("lucide-react-native", () => ({ Check: "Check", X: "X", ChevronDown: "ChevronDown" }));
 jest.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 12, bottom: 24, left: 0, right: 0 }),
 }));
@@ -29,9 +29,14 @@ beforeEach(() => {
   act(() => { tree = create(createElement(ModelSelectorSheet, props)); });
 });
 afterEach(() => act(() => tree.unmount()));
-const options = () => tree.root.findAll(node => node.props.accessibilityRole === "radio" && node.props.onPress);
+const options = () => tree.root.findAll(node => node.props.accessibilityRole === "radio" && typeof node.props.onPress === "function");
 const optionText = (node: ReturnType<typeof options>[number]) =>
   node.findAllByType(Text).map(text => text.props.children).join("");
+const thinkingRow = () => tree.root.findAll(node =>
+  node.props.accessibilityRole === "button"
+  && typeof node.props.accessibilityLabel === "string"
+  && node.props.accessibilityLabel.startsWith("chat.thinkingLevel:"))[0]!;
+const openThinking = () => act(() => { thinkingRow().props.onPress(); });
 
 test("bottom sheet is bounded, scrollable and has an explicit accessible close action", () => {
   expect(tree.root.findByType(Modal).props.animationType).toBe("slide");
@@ -50,36 +55,49 @@ test("system back dismisses the sheet without changing a setting", () => {
   expect(remote.setThinkingLevel).not.toHaveBeenCalled();
 });
 
-test("one sheet carries both lists and checks the current model and level", () => {
-  // Two models, then the six legacy levels for this undeclared model.
-  expect(options()).toHaveLength(8);
+test("a fixed header keeps the current model and thinking row above the scrolling catalogue", () => {
+  const scroll = tree.root.findByType(ScrollView);
+  const row = thinkingRow();
+  expect(scroll.findAll(node => node === row)).toHaveLength(0);
+  expect(row.props.accessibilityLabel).toBe("chat.thinkingLevel: high");
+  expect(options()).toHaveLength(2);
   expect(options()[0]!.props.accessibilityState.checked).toBe(true);
   expect(options()[1]!.props.accessibilityState.checked).toBe(false);
-  expect(options()[6]!.props.accessibilityState.checked).toBe(true);
-  expect(options()[6]!.props.accessibilityState).toMatchObject({ checked: true, disabled: false });
 });
 
-test("picking a model preserves the provider-qualified identity and closes", () => {
+test("the thinking row opens the selected model's levels and checks the current one", () => {
+  openThinking();
+  const thinking = options();
+  expect(thinking).toHaveLength(6);
+  expect(thinking[4]!.props.accessibilityState.checked).toBe(true);
+  expect(thinking[4]!.props.accessibilityState).toMatchObject({ checked: true, disabled: false });
+});
+
+test("picking a model preserves the provider-qualified identity and keeps the sheet open", () => {
   act(() => options()[1]!.props.onPress());
   expect(remote.setModel).toHaveBeenCalledWith("provider/model-b");
   expect(remote.setThinkingLevel).not.toHaveBeenCalled();
-  expect(onOpenChange).toHaveBeenCalledWith(false);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(options()).toHaveLength(2);
 });
 
-test("picking a thinking level changes only the thinking level", () => {
-  act(() => options()[7]!.props.onPress());
+test("picking a thinking level changes only the level and returns to the model list", () => {
+  openThinking();
+  act(() => options()[5]!.props.onPress());
   expect(remote.setThinkingLevel).toHaveBeenCalledWith("xhigh");
   expect(remote.setModel).not.toHaveBeenCalled();
-  expect(onOpenChange).toHaveBeenCalledWith(false);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(options()).toHaveLength(2);
 });
 
 test("an empty model catalogue keeps thinking usable and explains the missing models", () => {
   act(() => tree.update(createElement(ModelSelectorSheet, { ...props, remote: { ...props.remote, models: [] } })));
-  // One non-actionable "no models" row, then the six thinking levels.
-  expect(options()).toHaveLength(7);
+  expect(options()).toHaveLength(1);
   expect(optionText(options()[0]!)).toBe("connection.noModels");
   expect(options()[0]!.props.disabled).toBe(true);
-  expect(options()[1]!.props.disabled).toBe(false);
+  openThinking();
+  expect(options()).toHaveLength(6);
+  expect(options()[0]!.props.disabled).toBe(false);
 });
 
 test("a model row carries the catalogue's own reason, in the reader's language", () => {
@@ -99,7 +117,7 @@ test("a model row carries the catalogue's own reason, in the reader's language",
   expect(tree.root.findAll(node => node.props.children === "local-vllm").length).toBeGreaterThan(0);
 });
 
-test("the sheet groups the platform's models ahead of the reader's own, then thinking", () => {
+test("the sheet groups the platform's models ahead of the reader's own", () => {
   act(() => tree.update(createElement(ModelSelectorSheet, {
     ...props,
     remote: {
@@ -119,11 +137,10 @@ test("the sheet groups the platform's models ahead of the reader's own, then thi
   expect([...new Set(headings())]).toEqual([
     "chat.model · chat.platformModels",
     "chat.model · chat.myModels",
-    "chat.thinkingLevel",
   ]);
 });
 
-test("a catalogue of platform models alone still separates the model and thinking sections", () => {
+test("a catalogue of platform models alone still separates the two runs", () => {
   act(() => tree.update(createElement(ModelSelectorSheet, {
     ...props,
     remote: {
@@ -134,11 +151,11 @@ test("a catalogue of platform models alone still separates the model and thinkin
       ],
     },
   })));
-  expect(options()).toHaveLength(2 + 6);
-  const headings = tree.root.findAll(node => node.props.accessibilityRole === "header")
+  expect(options()).toHaveLength(2);
+  const headings = () => tree.root.findAll(node => node.props.accessibilityRole === "header")
     .map(node => node.props.children)
     .filter(child => typeof child === "string" && child !== "chat.model · chat.thinkingLevel");
-  expect([...new Set(headings)]).toEqual(["chat.model", "chat.thinkingLevel"]);
+  expect([...new Set(headings())]).toEqual(["chat.model"]);
 });
 
 test("thinking choices are the selected model's own levels", () => {
@@ -150,14 +167,15 @@ test("thinking choices are the selected model's own levels", () => {
       thinkingLevel: "low",
     },
   })));
-  const thinking = options().slice(1);
+  openThinking();
+  const thinking = options();
   expect(thinking.map(optionText)).toEqual(["off", "low", "high"]);
   expect(thinking[1]!.props.accessibilityState.checked).toBe(true);
   act(() => thinking[2]!.props.onPress());
   expect(remote.setThinkingLevel).toHaveBeenCalledWith("high");
 });
 
-test("a model with one thinking level shows it disabled in the combined sheet", () => {
+test("a model with a single thinking level disables the dropdown row", () => {
   act(() => tree.update(createElement(ModelSelectorSheet, {
     ...props,
     remote: {
@@ -166,13 +184,13 @@ test("a model with one thinking level shows it disabled in the combined sheet", 
       thinkingLevel: "off",
     },
   })));
-  const thinking = options().slice(1);
-  expect(thinking).toHaveLength(1);
-  expect(thinking[0]!.props.accessibilityState).toMatchObject({ checked: true, disabled: true });
+  expect(thinkingRow().props.accessibilityState).toMatchObject({ disabled: true, expanded: false });
+  expect(thinkingRow().props.accessibilityLabel).toBe("chat.thinkingLevel: off");
 });
 
 test("a host that sends no list keeps all six legacy levels", () => {
-  expect(options().slice(2)).toHaveLength(6);
+  openThinking();
+  expect(options()).toHaveLength(6);
 });
 
 test("a current host's declared levels are rendered exactly, in its order", () => {
@@ -188,7 +206,8 @@ test("a current host's declared levels are rendered exactly, in its order", () =
       thinkingLevel: "default",
     },
   })));
-  const thinking = options().slice(1);
+  openThinking();
+  const thinking = options();
   expect(thinking.map(optionText)).toEqual(["default", "off", "low", "high", "max"]);
   expect(thinking[0]!.props.accessibilityState.checked).toBe(true);
   act(() => thinking[4]!.props.onPress());
@@ -206,7 +225,34 @@ test("a level with no translation is labelled by its raw wire value", () => {
       thinkingLevel: "default",
     },
   })));
-  expect(options().slice(1).map(optionText)).toEqual(["Default", "turbo"]);
+  openThinking();
+  expect(options().map(optionText)).toEqual(["Default", "turbo"]);
+});
+
+test("search appears once the model catalogue is long and filters it by id and name", () => {
+  const many = Array.from({ length: 8 }, (_, index) => ({
+    id: `model-${index + 1}`,
+    provider: index % 2 === 0 ? "future" : "provider",
+    label: `Model ${index + 1}`,
+  }));
+  act(() => tree.update(createElement(ModelSelectorSheet, {
+    ...props,
+    remote: { ...props.remote, models: many },
+  })));
+  const search = tree.root.findByType(TextInput);
+  expect(search.props.accessibilityLabel).toBe("chat.searchModels");
+  act(() => search.props.onChangeText("model-7"));
+  expect(options()).toHaveLength(1);
+  expect(optionText(options()[0]!)).toContain("Model 7");
+  act(() => search.props.onChangeText("does-not-exist"));
+  expect(options()).toHaveLength(0);
+  expect(tree.root.findAllByType(Text).some(text => text.props.children === "chat.noMatchingModels")).toBe(true);
+  // The fixed thinking row stays usable while the catalogue has no match.
+  expect(thinkingRow().props.accessibilityState.disabled).toBe(false);
+});
+
+test("a short catalogue does not show a search box", () => {
+  expect(tree.root.findAllByType(TextInput)).toHaveLength(0);
 });
 
 test("tapping the scrim outside the sheet dismisses it without changing a setting", () => {

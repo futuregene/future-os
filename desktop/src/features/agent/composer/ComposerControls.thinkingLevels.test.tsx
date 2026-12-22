@@ -88,15 +88,23 @@ function menuRows(): string[] {
   return [...panel.querySelectorAll("button")].map(row => row.textContent?.trim() ?? "");
 }
 
+/** Open the combined picker, then its pinned thinking row. */
+async function openThinkingMenu() {
+  await act(async () => thinkingTrigger().click());
+  const row = container.querySelector<HTMLButtonElement>("[data-thinking-trigger]");
+  expect(row, "the fixed thinking row").not.toBeNull();
+  await act(async () => row!.click());
+}
+
 it("lists only the levels the model declares", async () => {
   await mount([narrowModel], "low");
-  await act(async () => thinkingTrigger().click());
+  await openThinkingMenu();
   expect(menuRows()).toEqual(["default", "off", "low", "high"]);
 });
 
 it("offers arbitrary wire values verbatim, with a raw label fallback", async () => {
   await mount([{ ...narrowModel, thinkingLevels: ["default", "max", "ultra"], defaultThinkingLevel: "default" }], "max");
-  await act(async () => thinkingTrigger().click());
+  await openThinkingMenu();
   expect(menuRows()).toEqual(["default", "max", "ultra"]);
 });
 
@@ -109,7 +117,7 @@ it("shows the stored level only while the model offers it", async () => {
 
 it("keeps all six when the model declares nothing", async () => {
   await mount([{ id: "narrow", provider: "custom", label: "Narrow" }], "medium");
-  await act(async () => thinkingTrigger().click());
+  await openThinkingMenu();
   expect(menuRows()).toEqual(["off", "minimal", "low", "medium", "high", "xhigh"]);
 });
 
@@ -117,7 +125,7 @@ it("disables only the thinking rows when the model offers the implicit default",
   await mount([{ id: "narrow", provider: "custom", label: "Narrow", thinkingLevels: ["default"], defaultThinkingLevel: "default" }], "default");
   expect(thinkingTrigger().disabled).toBe(false);
   expect(thinkingTrigger().textContent).toContain("default");
-  await act(async () => thinkingTrigger().click());
+  await openThinkingMenu();
   const rows = [...container.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button")];
   expect(rows).toHaveLength(1);
   expect(rows[0]!.disabled).toBe(true);
@@ -125,7 +133,7 @@ it("disables only the thinking rows when the model offers the implicit default",
 
 it("enables the thinking rows as soon as there is a second option", async () => {
   await mount([{ ...narrowModel, thinkingLevels: ["default", "off"], defaultThinkingLevel: "default" }], "default");
-  await act(async () => thinkingTrigger().click());
+  await openThinkingMenu();
   const rows = [...container.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button")];
   expect(rows).toHaveLength(2);
   expect(rows.every(row => !row.disabled)).toBe(true);

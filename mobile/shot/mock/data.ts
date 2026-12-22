@@ -34,6 +34,17 @@ export const demoModels = [
   { id: "future-flash", label: "Future Flash", provider: "future" },
 ];
 
+/** Extra custom models for the long-catalogue picker capture (`?manyModels=1`). */
+export const manyDemoModels = [
+  ...demoModels,
+  ...Array.from({ length: 9 }, (_, index) => ({
+    id: `acme-lab-${index + 1}`,
+    label: `Acme Lab ${index + 1}`,
+    provider: "acme",
+    description: `实验室部署的模型 ${index + 1}`,
+  })),
+];
+
 export const demoWorkspaces = [
   { id: "ws_dopamine", name: "多巴胺与决策", path: "/Users/lixin/Research/dopamine-decision", pinned: true },
   { id: "ws_sparse", name: "稀疏注意力复现", path: "/Users/lixin/Research/sparse-attention", pinned: true },

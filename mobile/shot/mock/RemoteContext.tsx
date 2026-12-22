@@ -67,6 +67,7 @@ import {
   demoUnpricedSessionUsage,
   demoWorkspaces,
   multiTurnEntries,
+  manyDemoModels,
   manyRecentSessions,
   multiTurnOlderEntries,
   recentOnlySessions,
@@ -556,7 +557,9 @@ export function RemoteProvider({ children }: PropsWithChildren) {
         : { ...workspace, pinned: workspacePins[workspace.id] },
     ),
     unreadSessions: new Set<string>(["sess_dopamine_review"]),
-    models: parserDemo ? parserModels : demoModels,
+    models: new URLSearchParams(window.location.search).has("manyModels")
+      ? manyDemoModels
+      : parserDemo ? parserModels : demoModels,
     /**
      * Every *other* machine's catalogue, as the merged list reads it.
      *
