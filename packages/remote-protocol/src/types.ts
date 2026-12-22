@@ -724,7 +724,7 @@ export interface HistoryMessage {
 export interface HistoryAttachment {
   path: string;
   name: string;
-  kind?: "image" | "file" | null;
+  kind?: "image" | "audio" | "video" | "file" | null;
   /** Local optimistic hint; durable desktop history enforces this server-side. */
   mobilePreviewUnsupported?: boolean;
 }
