@@ -4,7 +4,7 @@ use crate::{
     Output,
 };
 
-pub const HELP: &str = "future persistent — inspect or control session Persistent Mode\n\nUsage:\n  future persistent status <session-id> [--json]\n  future persistent on <session-id> --objective TEXT [--max-rounds N] [--max-minutes N] [--max-credits N] [--soft-credits N] [--verify COMMAND]\n  future persistent continue <session-id>\n  future persistent off|pause|resume|stop <session-id>\n  future persistent verify <session-id> <command...> | --clear\n  future persistent soft <session-id> <credits|off>\n\nChanges are server-owned; repeated/offline clients re-read status. Stopping is terminal for the task.";
+pub const HELP: &str = "future persistent — inspect or control session Persistent Mode\n\nUsage:\n  future persistent status <session-id> [--json]\n  future persistent on <session-id> [--objective TEXT | --answer TEXT] [--max-rounds N] [--max-minutes N] [--max-credits N] [--soft-credits N] [--verify COMMAND]\n  future persistent continue <session-id>\n  future persistent off|pause|resume|stop <session-id>\n  future persistent verify <session-id> <command...> | --clear\n  future persistent soft <session-id> <credits|off>\n\nWithout --objective, on derives the goal from the current conversation and asks for a clarification answer when needed. Changes are server-owned; repeated/offline clients re-read status. Stopping is terminal for the task.";
 
 pub async fn persistent(
     command: Option<&str>,
@@ -67,6 +67,7 @@ pub async fn persistent(
     }
     let mut json_out = false;
     let mut objective = String::new();
+    let mut answer: Option<String> = None;
     let mut verification: Option<String> = None;
     let mut limits = serde_json::Map::new();
     while let Some(arg) = rest.first() {
@@ -75,6 +76,10 @@ pub async fn persistent(
             "--objective" => {
                 rest = rest.get(1..).ok_or("--objective needs a value")?;
                 objective = rest.first().cloned().ok_or("--objective needs a value")?;
+            }
+            "--answer" => {
+                rest = rest.get(1..).ok_or("--answer needs a value")?;
+                answer = Some(rest.first().cloned().ok_or("--answer needs a value")?);
             }
             "--verify" => {
                 rest = rest.get(1..).ok_or("--verify needs a command")?;
@@ -136,10 +141,16 @@ pub async fn persistent(
     let result = match command {
         "status" => client.persistent_get(session).await?,
         "on" => {
-            if objective.trim().is_empty() {
-                return Err("--objective TEXT is required".into());
+            if !objective.trim().is_empty() && answer.is_some() {
+                return Err("use either --objective or --answer, not both".into());
             }
-            let mut payload = serde_json::json!({"action":"start","objective":objective});
+            let mut payload = serde_json::json!({"action":"start"});
+            if !objective.trim().is_empty() {
+                payload["objective"] = serde_json::json!(objective);
+            }
+            if let Some(answer) = answer.filter(|answer| !answer.trim().is_empty()) {
+                payload["answer"] = serde_json::json!(answer);
+            }
             if let Some(verification) = verification {
                 payload["verification"] = serde_json::json!(verification);
             }
@@ -166,6 +177,22 @@ pub async fn persistent(
     };
     if json_out {
         out.log(&serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?);
+    } else if let Some(question) = result
+        .pointer("/task/clarification")
+        .and_then(serde_json::Value::as_str)
+        .filter(|question| !question.trim().is_empty())
+    {
+        out.log(&format!("Persistent: needs your answer — {question}"));
+        out.log(&format!(
+            "Run: future persistent on {session} --answer TEXT"
+        ));
+    } else if result
+        .pointer("/task/objective")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|objective| objective.trim().is_empty())
+        && result.get("enabled").and_then(serde_json::Value::as_bool) == Some(true)
+    {
+        out.log("Persistent: armed; send the next message to set the goal.");
     } else {
         out.log(&format!(
             "Persistent: {}",

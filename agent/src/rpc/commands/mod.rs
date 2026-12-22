@@ -10,6 +10,7 @@
 
 mod database_maintenance;
 mod observability;
+pub(crate) mod persistent_objective;
 mod providers;
 pub(crate) mod run_control;
 mod session_lifecycle;

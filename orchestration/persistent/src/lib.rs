@@ -42,6 +42,14 @@ pub struct Task {
     pub id: String,
     pub objective: String,
     pub root_user_entry_id: String,
+    /// Question waiting for the user when the current goal cannot yet be
+    /// derived from the conversation. Empty objective + this set means the
+    /// mode waits for the answer instead of starting an automatic round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clarification: Option<String>,
+    /// Earlier clarification exchanges, kept for the next objective proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clarification_context: Option<String>,
     pub revision: u64,
     pub generation: u64,
     /// First control revision of this generation. Legacy records default to
@@ -317,6 +325,8 @@ impl Task {
                 self.verification = None;
                 self.objective = objective;
                 self.root_user_entry_id = root_user_entry_id;
+                self.clarification = None;
+                self.clarification_context = None;
                 self.progress.clear();
                 self.evidence_refs.clear();
                 self.stagnation = 0;
