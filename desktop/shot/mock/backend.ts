@@ -1071,6 +1071,12 @@ const handlers: Record<string, (args: any) => unknown> = {
   list_active_threads: () => threadList.filter(thread => runs.some(run => run.threadId === thread.id && (run.status === "running" || run.status === "waiting_approval"))),
   get_recent_thread: () => threadList.find(thread => thread.id === (requestedThread() ?? "th_review")) ?? null,
   mark_thread_opened: () => null,
+  set_thread_app: (args) => {
+    const target = threadList.find(thread => thread.id === args?.threadId);
+    if (target)
+      (target as { appId?: string }).appId = args?.appId as string;
+    return null;
+  },
   pin_thread: (args) => {
     const target = threadList.find(thread => thread.id === args?.input?.threadId);
     if (target)

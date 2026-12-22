@@ -28,6 +28,7 @@ vi.mock("../../../integrations/storage/threadStore", () => ({
   deleteWorkspace: (...args: unknown[]) => mocks.deleteWorkspace(...args),
   listApprovalRequests: (...args: unknown[]) => mocks.listApprovalRequests(...args),
   renameWorkspace: (...args: unknown[]) => mocks.renameWorkspace(...args),
+  setThreadApp: vi.fn(async () => {}),
   workspaceDeleteSummary: (...args: unknown[]) => mocks.workspaceDeleteSummary(...args),
 }));
 vi.mock("../../../integrations/agent/agentStateCache", () => ({

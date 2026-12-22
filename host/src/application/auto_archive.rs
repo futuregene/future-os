@@ -165,6 +165,7 @@ mod tests {
             mode: "chat".into(),
             title: id.into(),
             title_seed: None,
+            app_id: None,
             status: "active".into(),
             pinned: false,
             readonly: false,

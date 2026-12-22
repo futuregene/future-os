@@ -1344,6 +1344,7 @@ mod gui {
                 get_thread,
                 get_recent_thread,
                 mark_thread_opened,
+                set_thread_app,
                 set_foreground_thread,
                 create_thread,
                 rename_thread,

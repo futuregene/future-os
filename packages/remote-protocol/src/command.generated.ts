@@ -124,7 +124,7 @@ export interface RemoteCommand {
   rows?: number;
   /** The commit a `get_git_commit` read is about: a sha (abbreviated or full), never a path. */
   gitRef?: string;
-  /** Remote apps: the app a command addresses (`open_app` / `app_http`). */
+  /** Remote apps: the app a command addresses (`open_app` / `app_http`); on prompt, the app this conversation modifies in the shared apps workspace, binding the thread to that app. */
   appId?: string;
   /** Remote apps: the app session token minted by `open_app`, forwarded as a bearer token by `app_http`. */
   appToken?: string;

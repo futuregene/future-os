@@ -32,6 +32,8 @@ import { useWorkspaceForm } from "./useWorkspaceForm";
 export type ConversationMode = "workspace" | "chat";
 
 export interface NewConversationStart {
+  /** The app this conversation modifies in the shared apps workspace. */
+  appId?: string;
   attachments?: MessageAttachment[];
   content: string;
   mode: ConversationMode;

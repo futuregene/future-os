@@ -223,8 +223,11 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
      * `busyPolicy` travels to the session with the prompt: `enqueue_coalescing`
      * means "hold it and run it at the turn boundary", which is how a send made
      * while a reply streams is queued by the session rather than by this phone.
+     *
+     * `appId` binds a draft conversation to the app it modifies in the shared
+     * apps workspace.
      */
-    options?: { busyPolicy?: string; commandId?: string },
+    options?: { busyPolicy?: string; commandId?: string; appId?: string },
   ): Promise<void>;
   /**
    * The conversation's waiting messages, as the session holds them, and the

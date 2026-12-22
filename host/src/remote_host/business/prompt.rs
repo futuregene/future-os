@@ -38,6 +38,7 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                     upload_references: cmd.attachments.clone(),
                     command_id: cmd.id.clone(),
                     busy_policy,
+                    app_id: cmd.app_id.clone(),
                     choice: parse_command_choice(cmd.choice.as_ref()),
                 },
             )
@@ -145,6 +146,7 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                     // Continuing a run is a fresh turn of its own; it never
                     // overtakes a queue the reader already built.
                     busy_policy: String::new(),
+                    app_id: String::new(),
                     // A continuation answers no card: it is the same run, with
                     // no new question put to the reader.
                     choice: None,
@@ -428,6 +430,10 @@ pub(crate) struct RemotePromptOptions {
     /// What this send means while the session still runs something, as an Agent
     /// `BusyPolicy` value. Empty keeps the refusal below.
     pub(crate) busy_policy: String,
+    /// The app this conversation modifies in the shared apps workspace. Empty
+    /// leaves the thread unbound; a non-empty value binds it so later app
+    /// modifications reuse only that app's conversation.
+    pub(crate) app_id: String,
     /// The answer a `futureos-choice` card gave this message, already parsed from
     /// the command's own JSON carrier. `None` when the message answered no card
     /// (and, for `edit_queued_run`, when the accepted answer must stay as it is).
@@ -557,6 +563,7 @@ pub(crate) async fn prepare_remote_prompt(
         upload_references,
         command_id,
         busy_policy,
+        app_id,
         choice,
     } = options;
     // TEMPORARY: the remote layer's own share of a send's wall clock.
@@ -635,6 +642,9 @@ pub(crate) async fn prepare_remote_prompt(
         return Err(crate::Error::Message(format!(
             "{SESSION_BUSY_CODE}: this session is still running; wait for it to finish or abort it first."
         )));
+    }
+    if !app_id.trim().is_empty() {
+        crate::store::set_thread_app(&thread.id, &app_id)?;
     }
     seg.step("remote_thread_and_guard");
     let attachments = crate::remote_host::files::claim_uploads(&upload_references, &thread.id)?;
@@ -825,6 +835,7 @@ mod tests {
             upload_references: Vec::new(),
             command_id: "cmd-busy".to_string(),
             busy_policy: policy.to_string(),
+            app_id: String::new(),
             choice: None,
         };
 
@@ -997,6 +1008,7 @@ mod tests {
                 upload_references: Vec::new(),
                 command_id: "cmd-draft-session".to_string(),
                 busy_policy: String::new(),
+                app_id: String::new(),
                 choice: None,
             },
         )
@@ -1408,6 +1420,50 @@ mod tests {
                 .status,
             crate::store::QUEUED_RUN_STATUS,
             "the row stays queued for the observer to promote on run start"
+        );
+    }
+
+    /// A remote prompt naming an app binds its conversation to that app, so the
+    /// next app modification reuses it; an ordinary prompt leaves it unbound.
+    #[tokio::test]
+    async fn a_prompt_for_an_app_binds_its_conversation() {
+        use crate::test_support::agent::{seed_thread, seed_workspace, TestHome};
+
+        let home = TestHome::new("business-prompt-app-binding");
+        let workspace = seed_workspace(home.path(), "apps");
+        let thread = seed_thread(&workspace.id, Some("sess-app-bound"));
+        let options = |app_id: &str| RemotePromptOptions {
+            model_id: None,
+            thinking_level: None,
+            mode: "workspace".to_string(),
+            workspace_id: workspace.id.clone(),
+            upload_references: Vec::new(),
+            command_id: String::new(),
+            busy_policy: "enqueue_coalescing".to_string(),
+            app_id: app_id.to_string(),
+            choice: None,
+        };
+        prepare_remote_prompt("sess-app-bound", "edit alpha".to_string(), options(""))
+            .await
+            .expect("unbound prompt");
+        assert_eq!(
+            crate::store::get_thread(&thread.id)
+                .expect("thread")
+                .expect("some")
+                .app_id,
+            None,
+            "a chat prompt must not bind a conversation to an app"
+        );
+        prepare_remote_prompt("sess-app-bound", "edit alpha".to_string(), options("alpha"))
+            .await
+            .expect("app prompt");
+        assert_eq!(
+            crate::store::get_thread(&thread.id)
+                .expect("thread")
+                .expect("some")
+                .app_id
+                .as_deref(),
+            Some("alpha")
         );
     }
 }

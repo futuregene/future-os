@@ -77,6 +77,8 @@ describe("pending prompt storage", () => {
   test("ignores a record with an invalid shape", async () => {
     mockedAsync.getItem.mockResolvedValueOnce(JSON.stringify({ version: 1 }));
     await expect(loadPendingPrompt()).resolves.toBeNull();
+    mockedAsync.getItem.mockResolvedValueOnce(JSON.stringify({ ...pending, appId: 7 }));
+    await expect(loadPendingPrompt()).resolves.toBeNull();
   });
 
   test.each([

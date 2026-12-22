@@ -612,7 +612,7 @@ test("annotates an element in the app and sends the modification to the reusable
     string,
     unknown,
     unknown,
-    { busyPolicy?: string } | undefined,
+    { busyPolicy?: string; appId?: string } | undefined,
   ];
   expect(prompt).toContain("apps.modifyPromptTitle");
   expect(prompt).toContain("apps.modifyElementLine");
@@ -621,7 +621,7 @@ test("annotates an element in the app and sends the modification to the reusable
   expect(files).toBeUndefined();
   // The reusable conversation may still be streaming: the edit must queue in
   // it instead of letting the host refuse the prompt with `session_busy`.
-  expect(options).toEqual({ busyPolicy: "enqueue_coalescing" });
+  expect(options).toEqual({ busyPolicy: "enqueue_coalescing", appId: "watchlist" });
   expect(onBack).toHaveBeenCalledTimes(1);
 });
 
@@ -653,7 +653,7 @@ test("starts a new workspace conversation when the app has no reusable one", asy
     expect.stringContaining("Use a blue accent"),
     undefined,
     undefined,
-    { busyPolicy: "enqueue_coalescing" },
+    { busyPolicy: "enqueue_coalescing", appId: "watchlist" },
   );
 });
 

@@ -1356,6 +1356,7 @@ function ReadyAppShell({
       const candidates = (await listThreads())
         .filter(thread =>
           thread.workspaceId === workspace.id
+          && thread.appId === appId
           && thread.status === "active"
           && !thread.archivedAt,
         )
@@ -1387,6 +1388,7 @@ function ReadyAppShell({
       : modelThinkingLevel(modelId, visibleModelOptions);
     try {
       await startNewConversation({
+        appId,
         content,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
         mode: "workspace",

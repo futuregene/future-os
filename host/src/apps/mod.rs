@@ -228,6 +228,7 @@ pub async fn modify_target(id: &str) -> Result<AppModifyTarget, String> {
         .into_iter()
         .filter(|thread| {
             thread.workspace_id == workspace.id
+                && thread.app_id.as_deref() == Some(id)
                 && thread.status == "active"
                 && thread.archived_at.is_none()
         })
@@ -1925,5 +1926,43 @@ mod tests {
             .lock()
             .unwrap()
             .contains(&root));
+    }
+
+    #[tokio::test]
+    async fn modify_target_reuses_only_the_same_apps_conversation() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("apps-modify-target-per-app");
+        crate::store::initialize_app_store().expect("init store");
+        crate::apps::create("alpha", "Alpha", None).expect("create alpha");
+        crate::apps::create("beta", "Beta", None).expect("create beta");
+        let workspace = workspace::ensure_workspace("alpha").expect("shared workspace");
+        let thread = |session: &str| {
+            crate::store::create_thread(crate::store::CreateThreadInput {
+                mode: "workspace".into(),
+                title: Some("App edit".into()),
+                workspace_id: Some(workspace.id.clone()),
+                workspace_path: None,
+                workspace_name: None,
+                agent_session_id: Some(session.into()),
+            })
+            .expect("create thread")
+        };
+        // An unbound conversation (for example one from before threads carried
+        // an app id) belongs to no app and must not be picked by the first one.
+        let _unbound = thread("sess-unbound");
+        let target = modify_target("alpha").await.expect("alpha target");
+        assert!(target.thread_id.is_none());
+        assert!(target.session_id.is_none());
+
+        let alpha = thread("sess-alpha");
+        crate::store::set_thread_app(&alpha.id, "alpha").expect("bind alpha");
+        let beta = thread("sess-beta");
+        crate::store::set_thread_app(&beta.id, "beta").expect("bind beta");
+
+        let target = modify_target("alpha").await.expect("alpha target");
+        assert_eq!(target.thread_id.as_deref(), Some(alpha.id.as_str()));
+        assert_eq!(target.session_id.as_deref(), Some("sess-alpha"));
+        let target = modify_target("beta").await.expect("beta target");
+        assert_eq!(target.thread_id.as_deref(), Some(beta.id.as_str()));
+        assert_eq!(target.session_id.as_deref(), Some("sess-beta"));
     }
 }

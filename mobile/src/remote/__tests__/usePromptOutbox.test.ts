@@ -829,6 +829,17 @@ describe("usePromptOutbox sendMessage", () => {
     expect(engine.mutate).not.toHaveBeenCalled();
   });
 
+  it("carries the app id that binds a draft conversation to its app", async () => {
+    const h = await mountSend({ engine: fakeEngine() });
+    await act(async () => {
+      await h.result.sendMessage("改应用", [], undefined, { appId: "alpha" });
+    });
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "prompt", appId: "alpha" }),
+      "session-1",
+    );
+  });
+
   /**
    * A send that names a busy policy is held by the session, so it has not been
    * sent: it belongs to the queue panel, not to the transcript. Committing a

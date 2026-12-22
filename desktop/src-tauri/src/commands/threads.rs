@@ -33,6 +33,11 @@ pub fn mark_thread_opened(thread_id: String) -> Result<(), crate::AppError> {
 }
 
 #[tauri::command]
+pub fn set_thread_app(thread_id: String, app_id: String) -> Result<(), crate::AppError> {
+    future_host::application::threads::set_thread_app(thread_id, app_id)
+}
+
+#[tauri::command]
 pub fn set_foreground_thread(thread_id: Option<String>) {
     future_host::application::threads::set_foreground_thread(thread_id);
 }
