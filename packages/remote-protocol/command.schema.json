@@ -633,7 +633,7 @@
       "default": "",
       "x-ts-type": "string",
       "type": "string",
-      "description": "Remote apps: the app a command addresses (`open_app` / `app_http`)."
+      "description": "Remote apps: the app a command addresses (`open_app` / `app_http`); on prompt, the app this conversation modifies in the shared apps workspace, binding the thread to that app."
     },
     "appToken": {
       "x-rust-name": "app_token",

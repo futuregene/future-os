@@ -3,7 +3,7 @@ import type { RemoteControls } from "../../../remote/RemoteContext";
 import type { PersistentSnapshot, SessionComputerUseState } from "../../../remote/types";
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { Pressable, Text } from "react-native";
+import { Pressable, Text, TextInput } from "react-native";
 import { SessionModesComposerControl } from "../composer/SessionModesComposerControl";
 
 jest.mock("lucide-react-native", () => ({
@@ -152,16 +152,48 @@ test("turning the mode off leaves a resumable task and the menu offers resume", 
   act(() => tree.unmount());
 });
 
-test("a completed task can start a new objective from the menu", async () => {
+test("a completed task starts a fresh run without asking for an objective", async () => {
   const done = snapshot({ phase: "done", enabled: false });
+  const started = snapshot({ phase: "active", enabled: true, objective: "整理发布说明" });
   const getPersistent = jest.fn(async () => done);
-  const tree = await render(controls(getPersistent, jest.fn()));
+  const controlPersistent = jest.fn(async () => started);
+  const tree = await render(controls(getPersistent, controlPersistent), "");
 
   openMenu(tree);
   const start = action(tree, "chat.persistentStart");
   expect(start).toBeTruthy();
-  act(() => start.props.onPress());
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentObjective")).toBe(true);
+  await act(async () => {
+    await start.props.onPress();
+  });
+  expect(controlPersistent).toHaveBeenCalledWith("s1", {
+    action: "start",
+    rootUserEntryId: "composer",
+    expectedRevision: 4,
+  });
+  expect(tree.root.findAllByType(TextInput)).toHaveLength(0);
+  act(() => tree.unmount());
+});
+
+test("a clarification question stays open and sends the answer as the start input", async () => {
+  const asking = snapshot({ phase: "active", enabled: true, objective: "", clarification: "你想先处理哪个模块？" });
+  const resolved = snapshot({ phase: "active", enabled: true, objective: "修复桌面设置页" });
+  const controlPersistent = jest.fn(async () => resolved);
+  const tree = await render(controls(jest.fn(async () => asking), controlPersistent), "");
+
+  openMenu(tree);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "你想先处理哪个模块？")).toBe(true);
+  const input = tree.root.findByType(TextInput);
+  act(() => input.props.onChangeText("修复桌面设置页"));
+  const submit = action(tree, "chat.persistentAnswerSubmit");
+  await act(async () => {
+    await submit.props.onPress();
+  });
+  expect(controlPersistent).toHaveBeenCalledWith("s1", {
+    action: "start",
+    answer: "修复桌面设置页",
+    rootUserEntryId: "composer",
+    expectedRevision: 4,
+  });
   act(() => tree.unmount());
 });
 

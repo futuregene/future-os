@@ -155,6 +155,7 @@ export interface PersistentTask {
   phase: "active" | "waiting" | "paused" | "done" | "stopped";
   enabled: boolean;
   objective: string;
+  clarification?: string;
   progress?: string;
   rounds: number;
   spentMicros: number;

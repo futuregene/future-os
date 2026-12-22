@@ -126,7 +126,7 @@ pub struct IncomingCmd {
     pub rows: u32,
     /// The commit a `get_git_commit` read is about: a sha (abbreviated or full), never a path.
     pub git_ref: String,
-    /// Remote apps: the app a command addresses (`open_app` / `app_http`).
+    /// Remote apps: the app a command addresses (`open_app` / `app_http`); on prompt, the app this conversation modifies in the shared apps workspace, binding the thread to that app.
     pub app_id: String,
     /// Remote apps: the app session token minted by `open_app`, forwarded as a bearer token by `app_http`.
     pub app_token: String,

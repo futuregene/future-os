@@ -51,10 +51,12 @@ afterEach(() => {
 async function render({
   persistent = snapshot("active", true),
   cua = cuaOff,
+  draft = "修复测试",
   persistentAction = vi.fn(async () => snapshot("paused", true)),
 }: {
   persistent?: unknown;
   cua?: CuaState;
+  draft?: string;
   persistentAction?: (...args: unknown[]) => Promise<unknown>;
 } = {}) {
   const setCua = vi.fn(async (_command: string, args: { enabled: boolean }) => ({
@@ -74,7 +76,7 @@ async function render({
     return {};
   });
   await act(async () => {
-    root.render(<SessionModesControl sessionId="s1" getDraft={() => "修复测试"} />);
+    root.render(<SessionModesControl sessionId="s1" getDraft={() => draft} />);
     await Promise.resolve();
   });
   return { setCua, persistentAction };
@@ -190,4 +192,51 @@ it("opens task details in the menu and can turn persistent mode off", async () =
   expect(off).toBeTruthy();
   await act(async () => off!.click());
   expect(action).toHaveBeenCalledWith({ sessionId: "s1", input: { action: "off", expectedRevision: 7 } });
+});
+
+it("starts from an empty composer draft and lets the server derive the objective", async () => {
+  const started = {
+    ...snapshot("active", true),
+    task: { ...snapshot("active", true).task, objective: "整理发布说明" },
+  };
+  const action = vi.fn(async () => started);
+  await render({ persistent: snapshot("done", false), draft: "", persistentAction: action });
+  await openMenu();
+  const start = [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .find(button => button.textContent?.includes("开启持续执行"));
+  expect(start).toBeTruthy();
+  await act(async () => start!.click());
+  expect(action).toHaveBeenCalledWith({
+    sessionId: "s1",
+    input: { action: "start", rootUserEntryId: "composer", expectedRevision: 7 },
+  });
+});
+
+it("answers a clarification question from the menu before the objective is set", async () => {
+  const asking = {
+    ...snapshot("active", true),
+    task: { ...snapshot("active", true).task, objective: "", clarification: "你想先处理哪个模块？" },
+  };
+  const resolved = {
+    ...snapshot("active", true),
+    task: { ...snapshot("active", true).task, objective: "修复桌面设置页" },
+  };
+  const action = vi.fn(async () => resolved);
+  await render({ persistent: asking, draft: "", persistentAction: action });
+  await openMenu();
+  expect(container.textContent).toContain("你想先处理哪个模块？");
+  const input = container.querySelector<HTMLInputElement>("input[aria-label='你的回答']")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  act(() => {
+    setValue.call(input, "修复桌面设置页");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const submit = [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .find(button => button.textContent?.trim() === "确定目标");
+  expect(submit).toBeTruthy();
+  await act(async () => submit!.click());
+  expect(action).toHaveBeenCalledWith({
+    sessionId: "s1",
+    input: { action: "start", answer: "修复桌面设置页", rootUserEntryId: "composer", expectedRevision: 7 },
+  });
 });

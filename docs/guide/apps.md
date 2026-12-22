@@ -840,11 +840,16 @@ on upgrade, moving their conversations with them.
 A message sent from the in-page modification composer runs in the shared apps
 workspace: the prompt names the target app and its subdirectory
 (`请修改应用「…」（子目录 \`<id>/\`）` / `Modify the app "…" (subdirectory \`<id>/\`)`)
-so the agent cannot edit the wrong app. The first modification starts a
-conversation in the workspace, later ones reuse the latest active
-conversation there. If that conversation has grown past 400 display entries, a
-fresh conversation is started in the same workspace and the message goes to
-it. The conversation starts on the agent's default model
+so the agent cannot edit the wrong app. Each app has its own conversation: the
+first modification of an app starts a conversation in the workspace and binds it
+to that app (`threads.app_id`); later modifications of the same app reuse that
+app's latest active conversation, while different apps keep separate
+conversations. If the bound conversation has grown past 400 display entries, a
+fresh conversation is started in the same workspace, bound to the same app, and
+the message goes to it. Conversations created in the shared workspace before
+per-app binding have no app id and are not reused; the first modification of an
+app after upgrading starts a new bound conversation for it. The conversation
+starts on the agent's default model
 (`defaultModel` in `~/.future/agent/settings.json`): pick it from the **Default
 model** dropdown at the top of Settings → Models (also `future config set
 defaultModel provider/model` and the TUI's model picker). A saved choice wins even
@@ -938,8 +943,9 @@ Apps can be used from a remote client of a paired desktop (capability
 - With `apps_edit_v1`: `update_app_meta` rewrites an app's display name and
   description in `app.json` (`{title, description?}`), and
   `prepare_app_modify` resolves the shared apps workspace plus the latest
-  short-enough conversation to continue, or leaves the conversation for the
-  client to create.
+  short-enough conversation bound to that app to continue, or leaves the
+  conversation for the client to create (also when that app has no bound
+  conversation yet).
 - With `apps_manage_v1`: `set_app_pinned` pins/unpins an app,
   `move_app` reorders it inside a pin group (`{pinned, index}`), and
   `delete_app` removes the app's files and tasks, keeps the shared workspace and
@@ -1019,10 +1025,10 @@ optional images. For a lite app the same Modify box takes only a plain-text
 request (and optional images), with no element annotations or Add button; it
 is hidden while the lite app is still building/draft. The modify box can be
 dragged up and down so it does not cover the page behind it. Sending asks the host
-for the app's modification target (`prepare_app_modify`), opens the existing
-conversation or starts a conversation in the shared apps workspace, sends
-the prompt through the normal outbox, and returns to the phone's conversation
-screen.
+for the app's modification target (`prepare_app_modify`), opens the app's
+bound conversation or starts one for it in the shared apps workspace (each app
+keeps its own conversation), sends the prompt through the normal outbox, and
+returns to the phone's conversation screen.
 
 ## Security summary
 

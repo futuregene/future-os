@@ -650,7 +650,7 @@ function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChang
         prompt,
         files.length > 0 ? files : undefined,
         undefined,
-        { busyPolicy: QUEUED_SEND_POLICY },
+        { busyPolicy: QUEUED_SEND_POLICY, appId: openApp.id },
       );
       setModifyOpen(false);
       resetModifyDrag();

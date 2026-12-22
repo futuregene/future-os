@@ -20,6 +20,11 @@ export interface PendingPrompt {
    * back as one that gets refused by it.
    */
   busyPolicy?: string;
+  /**
+   * The app this message modifies in the shared apps workspace. Kept with the
+   * record so a redelivery after a dropped link binds the same app.
+   */
+  appId?: string;
   attachments: MobileAttachment[];
   modelId: string;
   thinkingLevel: ThinkingLevel;
@@ -59,6 +64,7 @@ async function loadPendingPromptDirect(pairId?: string): Promise<PendingPrompt |
       (value.mode !== "chat" && value.mode !== "workspace") ||
       typeof value.workspaceId !== "string" ||
       (value.busyPolicy !== undefined && typeof value.busyPolicy !== "string") ||
+      (value.appId !== undefined && typeof value.appId !== "string") ||
       typeof value.createdAt !== "number"
     ) {
       return null;

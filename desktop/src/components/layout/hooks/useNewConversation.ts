@@ -10,7 +10,7 @@ import { isPromptSendInFlight } from "../../../features/agent/pendingPromptSends
 import i18n from "../../../i18n";
 import { updateCachedAgentState } from "../../../integrations/agent/agentStateCache";
 import { validateImageAttachment } from "../../../integrations/storage/files";
-import { createThread, pinThread } from "../../../integrations/storage/threadStore";
+import { createThread, pinThread, setThreadApp } from "../../../integrations/storage/threadStore";
 import { errorMessage } from "../../../lib/errors";
 import { emitFutureEvent } from "../../../lib/futureEvents";
 import { truncate } from "../../../lib/objects";
@@ -101,6 +101,8 @@ export function useNewConversation({
         modelId: input.modelId,
         thinkingLevel: input.thinkingLevel,
       });
+      if (input.appId)
+        await setThreadApp(thread.id, input.appId);
       // The panel asked for this one to be pinned (`pinCreated`): do it here, where the
       // thread first exists, so the pin cannot be lost between two screens.
       if (pinCreated?.()) {

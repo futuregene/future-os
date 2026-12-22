@@ -26,6 +26,10 @@ pub fn mark_thread_opened(thread_id: String) -> Result<(), crate::Error> {
     store::mark_thread_opened(&thread_id)
 }
 
+pub fn set_thread_app(thread_id: String, app_id: String) -> Result<(), crate::Error> {
+    store::set_thread_app(&thread_id, &app_id)
+}
+
 pub fn set_foreground_thread(thread_id: Option<String>) {
     super::auto_archive::set_foreground_thread(thread_id);
 }

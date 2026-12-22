@@ -106,6 +106,7 @@ function samePendingPrompt(
     pending.mode === candidate.mode &&
     pending.workspaceId === candidate.workspaceId &&
     (pending.busyPolicy ?? "") === (candidate.busyPolicy ?? "") &&
+    (pending.appId ?? "") === (candidate.appId ?? "") &&
     JSON.stringify(attachmentKey(pending.attachments)) ===
       JSON.stringify(attachmentKey(candidate.attachments))
   );
@@ -163,6 +164,7 @@ async function deliverPendingPrompt(
         // to answer that itself by holding the message, and the session is the
         // one place the answer can be true for every device.
         ...(pending.busyPolicy ? { busyPolicy: pending.busyPolicy } : {}),
+        ...(pending.appId ? { appId: pending.appId } : {}),
         ...(pending.mode === "workspace"
           ? { mode: "workspace", workspaceId: pending.workspaceId }
           : {}),
@@ -287,8 +289,11 @@ export function usePromptOutbox({
        * (`enqueue_coalescing`: the session holds it and runs it at the turn
        * boundary). Absent keeps the legacy refusal, which is what an idle send
        * wants: a busy session then answers with a reason the reader can read.
+       *
+       * `appId` binds a draft conversation to the app it modifies in the shared
+       * apps workspace, so later modifications reuse only that app's conversation.
        */
-      options?: { busyPolicy?: string; commandId?: string },
+      options?: { busyPolicy?: string; commandId?: string; appId?: string },
     ) => {
       const requestedCommandId = options?.commandId || null;
       const client = clientRef.current;
@@ -325,6 +330,7 @@ export function usePromptOutbox({
         text,
         attachments,
         ...(options?.busyPolicy ? { busyPolicy: options.busyPolicy } : {}),
+        ...(options?.appId ? { appId: options.appId } : {}),
         modelId,
         thinkingLevel,
         mode: targetDraft ? targetDraftMode : ("chat" as const),

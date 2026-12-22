@@ -20,7 +20,7 @@ const request = vi.mocked(requestRemotePeer);
 
 const peer = { connected: true, features: ["persistent_v1", "computer_use_v1"] } as unknown as RemotePeer;
 
-function persistentSnapshot(phase: "active" | "paused", enabled: boolean) {
+function persistentSnapshot(phase: "active" | "paused" | "done", enabled: boolean, overrides: Record<string, unknown> = {}) {
   return {
     enabled,
     task: {
@@ -32,6 +32,7 @@ function persistentSnapshot(phase: "active" | "paused", enabled: boolean) {
       rounds: 2,
       spentMicros: 3_000_000,
       limits: { maxRounds: 10, maxDurationMs: 1_800_000 },
+      ...overrides,
     },
   };
 }
@@ -51,11 +52,23 @@ afterEach(() => {
   container.remove();
 });
 
-async function render({ cua = { enabled: false, globalEnabled: true, effective: false }, features = peer.features } = {}) {
+async function render({
+  cua = { enabled: false, globalEnabled: true, effective: false },
+  features = peer.features,
+  draft = "整理发布说明",
+  persistent = persistentSnapshot("active", true),
+  control = persistentSnapshot("paused", true),
+}: {
+  cua?: { enabled: boolean; globalEnabled: boolean; effective: boolean };
+  features?: string[];
+  draft?: string;
+  persistent?: unknown;
+  control?: unknown;
+} = {}) {
   const activePeer = { connected: true, features } as unknown as RemotePeer;
   request.mockImplementation(async (_desktopId, command) => {
     if (command.type === "get_persistent")
-      return persistentSnapshot("active", true);
+      return persistent;
     if (command.type === "get_session_computer_use")
       return cua;
     if (command.type === "set_session_computer_use") {
@@ -66,14 +79,14 @@ async function render({ cua = { enabled: false, globalEnabled: true, effective: 
       };
     }
     if (command.type === "persistent_control")
-      return persistentSnapshot("paused", true);
+      return control;
     return {};
   });
   await act(async () => {
     root.render(
       <RemoteSessionModesControl
         desktopId="d1"
-        getDraft={() => "整理发布说明"}
+        getDraft={() => draft}
         peer={activePeer}
         sessionId="s1"
       />,
@@ -119,6 +132,57 @@ it("controls the remote persistent task from the same menu", async () => {
   expect(request).toHaveBeenCalledWith(
     "d1",
     { type: "persistent_control", sessionId: "s1", persistent: { action: "pause", reason: "user_pause", expectedRevision: 9 } },
+    "list",
+  );
+});
+
+it("starts a remote persistent task from an empty draft without an objective", async () => {
+  await render({
+    draft: "",
+    persistent: persistentSnapshot("done", false),
+    control: persistentSnapshot("active", true, { objective: "整理发布说明" }),
+  });
+  await act(async () => trigger().click());
+  const start = [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .find(button => button.textContent?.includes("persistentStart"));
+  expect(start).toBeTruthy();
+  await act(async () => start!.click());
+  expect(request).toHaveBeenCalledWith(
+    "d1",
+    {
+      type: "persistent_control",
+      sessionId: "s1",
+      persistent: { action: "start", rootUserEntryId: "composer", expectedRevision: 9 },
+    },
+    "list",
+  );
+});
+
+it("answers a remote clarification question before starting", async () => {
+  await render({
+    draft: "",
+    persistent: persistentSnapshot("active", true, { objective: "", clarification: "你想先处理哪个模块？" }),
+    control: persistentSnapshot("active", true, { objective: "修复桌面设置页" }),
+  });
+  await act(async () => trigger().click());
+  expect(container.textContent).toContain("你想先处理哪个模块？");
+  const input = container.querySelector<HTMLInputElement>("input[aria-label='persistentAnswerPlaceholder']")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  act(() => {
+    setValue.call(input, "修复桌面设置页");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const submit = [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .find(button => button.textContent?.trim() === "persistentAnswerSubmit");
+  expect(submit).toBeTruthy();
+  await act(async () => submit!.click());
+  expect(request).toHaveBeenCalledWith(
+    "d1",
+    {
+      type: "persistent_control",
+      sessionId: "s1",
+      persistent: { action: "start", answer: "修复桌面设置页", rootUserEntryId: "composer", expectedRevision: 9 },
+    },
     "list",
   );
 });

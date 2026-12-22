@@ -20,13 +20,24 @@ export interface PersistentModeView {
   progress?: string;
   meta?: string;
   pauseReason?: string;
+  /** A question from the server when the goal still needs the user's input. */
+  clarification?: string;
+  /** Current answer typed for the clarification question. */
+  answer?: string;
+  answerPlaceholder?: string;
+  answerSubmitLabel?: string;
+  onAnswerChange?: (value: string) => void;
+  onAnswerSubmit?: () => void;
+  /** Shown while an armed task has an empty objective and no question yet. */
+  hint?: string;
   startLabel: string;
   pauseLabel: string;
   resumeLabel: string;
   offLabel: string;
   stopLabel: string;
   startDisabled?: boolean;
-  onStart: () => void;
+  /** Resolve `false` to keep the menu open (for example to answer a clarification). */
+  onStart: () => void | Promise<boolean | void>;
   onPause: () => void;
   onResume: () => void;
   onOff: () => void;
@@ -75,6 +86,21 @@ export function SessionModesMenu({
     action();
   };
 
+  const handleStart = () => {
+    const result = persistent.onStart();
+    if (result && typeof (result as Promise<boolean | void>).then === "function") {
+      void (result as Promise<boolean | void>)
+        .then((close) => {
+          if (close !== false)
+            setOpen(false);
+        })
+        .catch(() => setOpen(false));
+    }
+    else {
+      setOpen(false);
+    }
+  };
+
   const details: ReactNode = persistent.running
     ? (
         <div className="space-y-1 border-b border-line-soft px-3 py-2 text-xs">
@@ -82,6 +108,36 @@ export function SessionModesMenu({
           {persistent.progress && <div className="line-clamp-2 whitespace-pre-wrap text-ink-muted">{persistent.progress}</div>}
           {persistent.meta && <div className="text-ink-muted">{persistent.meta}</div>}
           {persistent.pauseReason && <div className="text-ink-muted">{persistent.pauseReason}</div>}
+          {persistent.hint && <div className="text-ink-muted">{persistent.hint}</div>}
+          {persistent.clarification && (
+            <div className="space-y-1 border-t border-line-soft pt-2">
+              <div className="whitespace-pre-wrap text-ink">{persistent.clarification}</div>
+              <div className="flex items-center gap-1">
+                <input
+                  aria-label={persistent.answerPlaceholder ?? persistent.clarification}
+                  className="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-1 text-xs text-ink outline-none focus:border-accent"
+                  disabled={persistent.busy}
+                  onChange={event => persistent.onAnswerChange?.(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && persistent.answer?.trim() && !persistent.busy) {
+                      event.preventDefault();
+                      persistent.onAnswerSubmit?.();
+                    }
+                  }}
+                  placeholder={persistent.answerPlaceholder}
+                  value={persistent.answer ?? ""}
+                />
+                <button
+                  className="shrink-0 rounded bg-accent px-2 py-1 text-xs text-surface disabled:opacity-40"
+                  disabled={persistent.busy || !persistent.answer?.trim()}
+                  onClick={() => persistent.onAnswerSubmit?.()}
+                  type="button"
+                >
+                  {persistent.answerSubmitLabel}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )
     : null;
@@ -179,7 +235,7 @@ export function SessionModesMenu({
                   className="py-1.5"
                   disabled={persistent.busy || persistent.startDisabled}
                   selected={false}
-                  onSelect={() => run(persistent.onStart)}
+                  onSelect={handleStart}
                 >
                   <InfinityIcon className="size-3.5" />
                   <span>{persistent.startLabel}</span>

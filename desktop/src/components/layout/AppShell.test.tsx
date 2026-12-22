@@ -22,6 +22,7 @@ interface HookSpies {
   installAgentEventListener: () => void;
   /** The backend's own list of runs still in flight (archive asks it first). */
   listActiveThreads: () => Promise<StoredThread[]>;
+  listThreads: () => Promise<StoredThread[]>;
   markThreadOpened: (threadId: string) => void;
   openExternalUrl: (url: string) => void;
   pinThread: (input: unknown) => void;
@@ -40,6 +41,7 @@ interface HookSpies {
   revalidateAgentState: (threadId: string) => void;
   saveComposerDraft: (key: string, draft: unknown) => void;
   setSelectedModelId: (modelId: string) => void;
+  stagePromptForThread: (threadId: string, content: string, attachments?: unknown[]) => void;
   startNewConversation: (input: unknown) => Promise<void>;
   toggleTerminal: () => void;
   useAgentStatus: () => unknown;
@@ -409,6 +411,7 @@ vi.mock("./hooks/useNewConversation", () => ({
   useNewConversation: () => ({
     consumePendingPrompt: vi.fn(),
     pendingPrompt: null,
+    stagePromptForThread: mocks.hooks.stagePromptForThread,
     startNewConversation: mocks.hooks.startNewConversation,
   }),
 }));
@@ -522,6 +525,7 @@ vi.mock("../../integrations/storage/threadStore", () => ({
   archiveWorkspace: (workspaceId: string) => mocks.hooks.archiveWorkspace?.(workspaceId),
   createWorkspace: (input: { createDirectory: boolean; path: string }) => mocks.hooks.createWorkspace?.(input),
   listActiveThreads: () => mocks.hooks.listActiveThreads?.() ?? Promise.resolve([]),
+  listThreads: () => mocks.hooks.listThreads?.() ?? Promise.resolve([]),
   markThreadOpened: (threadId: string) => mocks.hooks.markThreadOpened?.(threadId),
   setForegroundThread: () => {},
   pinThread: (input: unknown) => mocks.hooks.pinThread?.(input),
@@ -763,6 +767,7 @@ function installPerTestState() {
     createWorkspace: vi.fn(async () => chatWorkspace),
     installAgentEventListener: vi.fn(),
     listActiveThreads: vi.fn(async () => []),
+    listThreads: vi.fn(async () => []),
     markThreadOpened: vi.fn(async () => {}),
     openExternalUrl: vi.fn(async () => {}),
     pinThread: vi.fn(async () => {}),
@@ -780,6 +785,7 @@ function installPerTestState() {
     revalidateAgentState: vi.fn(),
     saveComposerDraft: vi.fn(),
     setSelectedModelId: vi.fn(),
+    stagePromptForThread: vi.fn(),
     startNewConversation: vi.fn(async () => {}),
     stopThreads: vi.fn(async () => {}),
     toggleTerminal: vi.fn(),
@@ -4260,6 +4266,73 @@ describe("app shell keyboard commands", () => {
     expect((children.appsView as { openRequest: { id: string } }).openRequest).toMatchObject({
       id: "system-monitor",
     });
+    view.unmount();
+  });
+
+  it("continues only the conversation bound to the modified app", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.store.appsSnapshot = {
+      apps: [
+        { description: "Alpha", hasBackend: false, icon: "app", id: "alpha", pinned: false, status: "ok", title: "Alpha" },
+        { description: "Beta", hasBackend: false, icon: "app", id: "beta", pinned: false, status: "ok", title: "Beta" },
+      ],
+      serverRunning: true,
+    };
+    const workspace: StoredWorkspace = {
+      cleanupStatus: "active",
+      createdAt: 1,
+      id: "ws-apps",
+      kind: "user",
+      name: "应用",
+      path: "/tmp/apps",
+      updatedAt: 1,
+    };
+    const threadFor = (appId: string, updatedAt: number) => ({
+      appId,
+      createdAt: updatedAt,
+      id: `t-${appId}`,
+      mode: "workspace",
+      pinned: false,
+      readonly: false,
+      status: "active",
+      title: appId,
+      updatedAt,
+      workspaceId: workspace.id,
+    }) as StoredThread;
+    const alphaThread = threadFor("alpha", 10);
+    const betaThread = threadFor("beta", 20);
+    mocks.hooks.listThreads = vi.fn(async () => [alphaThread, betaThread]);
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "apps_ensure_workspace")
+        return workspace;
+      if (command === "apps_thread_context")
+        return { entries: 3, threadId: alphaThread.id, tooLong: false };
+      return undefined;
+    });
+    const view = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    const targets = (children.commandPalette as {
+      targets: Array<{ key: string; run: () => void }>;
+    }).targets;
+    const appRow = targets.find(target => target.key === "app:alpha")!;
+    await act(async () => {
+      appRow.run();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(children.appsView).toBeTruthy());
+    const onSendModify = (children.appsView as {
+      onSendModify: (appId: string, prompt: string) => Promise<void>;
+    }).onSendModify;
+    await act(async () => {
+      await onSendModify("alpha", "Make the header blue");
+      await Promise.resolve();
+    });
+    // Beta has the newer activity; alpha must still reuse alpha's own conversation.
+    expect(mocks.hooks.stagePromptForThread).toHaveBeenCalledWith(alphaThread.id, "Make the header blue", undefined);
+    expect(mocks.hooks.startNewConversation).not.toHaveBeenCalled();
     view.unmount();
   });
 
