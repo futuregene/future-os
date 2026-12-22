@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { Infinity as InfinityIcon, MousePointer2, Pause, Play, SlidersHorizontal, Square } from "lucide-react";
+import { Infinity as InfinityIcon, MousePointer2, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/cn";
-import { SelectMenu, SelectMenuItem } from "./SelectMenu";
+import { SelectMenu } from "./SelectMenu";
 
 export interface PersistentModeView {
   title: string;
@@ -23,16 +23,12 @@ export interface PersistentModeView {
   /** Shown while an armed task has an empty objective. */
   hint?: string;
   startLabel: string;
-  pauseLabel: string;
   resumeLabel: string;
   offLabel: string;
-  stopLabel: string;
   startDisabled?: boolean;
   onStart: () => void;
-  onPause: () => void;
   onResume: () => void;
   onOff: () => void;
-  onStop: () => void;
 }
 
 export interface ComputerUseModeView {
@@ -86,8 +82,8 @@ function ModeSwitch({ mode, Icon }: { mode: ComputerUseModeView; Icon: typeof Mo
 
 /**
  * One compact icon for a conversation's two execution modes: Persistent Mode
- * and Computer Use. The menu owns both switches and the task's pause/stop/off
- * actions, so the composer keeps a single slot instead of a row of controls.
+ * and Computer Use. Both are plain switches; stopping the conversation's run
+ * turns Persistent Mode off server-side, so the menu needs no task actions.
  */
 export function SessionModesMenu({
   label,
@@ -173,43 +169,6 @@ export function SessionModesMenu({
           }}
         />
         {details}
-        {persistent.running
-          ? (
-              <div className="py-1">
-                {persistent.active && (
-                  <SelectMenuItem
-                    className="py-1.5"
-                    disabled={persistent.busy}
-                    selected={false}
-                    onSelect={() => run(persistent.onPause)}
-                  >
-                    <Pause className="size-3.5" />
-                    <span>{persistent.pauseLabel}</span>
-                  </SelectMenuItem>
-                )}
-                {(persistent.paused || persistent.resumable) && (
-                  <SelectMenuItem
-                    className="py-1.5"
-                    disabled={persistent.busy}
-                    selected={false}
-                    onSelect={() => run(persistent.onResume)}
-                  >
-                    <Play className="size-3.5" />
-                    <span>{persistent.resumeLabel}</span>
-                  </SelectMenuItem>
-                )}
-                <SelectMenuItem
-                  className="py-1.5"
-                  disabled={persistent.busy}
-                  selected={false}
-                  onSelect={() => run(persistent.onStop)}
-                >
-                  <Square className="size-3" />
-                  <span>{persistent.stopLabel}</span>
-                </SelectMenuItem>
-              </div>
-            )
-          : null}
       </div>
       {computerUse && (
         <div>

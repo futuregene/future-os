@@ -13,12 +13,12 @@
 | RPC | `persistent_get`, `persistent_control` | 快照与 start/continueExisting/off/pause/resume/stop/setLimits/setSoftLimit/setVerification/rebind/replace；expectedRevision、requestId/taskId/targetRunId 冲突与回执、流事件 `persistent_changed` |
 | Host / 远程协议 | `host/src/persistent.rs`, `host/src/remote_host/business/{mod,settings}.rs`, `packages/remote-protocol/` | 能力 `persistent_v1`；`get_persistent` / `persistent_control` 走远端设置路由并转发 Agent；协议 schema、生成类型和固定 features 同步 |
 | CLI / TUI | `cli/src/commands/persistent.rs`, `tui/src/rpc/grpc_client.rs`, `tui/src/workbench/{live,mod,i18n}.rs` | `future persistent` 完整生命周期命令；TUI `/persistent [status|on [目标]|answer <回答>|off|pause|resume|stop|verify <命令>]`；无目标时自动生成，澄清问题直接回复对话即可（`answer` 仍可用） |
-| 本地桌面 | `desktop/src/features/agent/composer/SessionModesControl.tsx` | 会话工具栏 `∞`；事件与窗口聚焦刷新，无固定轮询；开启时由服务端根据已发送的消息生成目标，澄清问题直接出现在对话中，用户回复对话即可；轮次/Credits/暂停原因详情、暂停/恢复/关闭/停止、`expectedRevision` |
+| 本地桌面 | `desktop/src/features/agent/composer/SessionModesControl.tsx` | 会话工具栏 `∞`；事件与窗口聚焦刷新，无固定轮询；开启时由服务端根据已发送的消息生成目标，澄清问题直接出现在对话中，用户回复对话即可；轮次/Credits/暂停原因详情、单个开关（关闭后仍在运行的本轮自然排空）；会话通用停止会同时退出持续模式，不另设暂停/停止任务按钮；`expectedRevision` |
 | 远程桌面 | `desktop/src/features/remote-peer/RemoteSessionModesControl.tsx` | 能力门控的 `∞` 与详情面板，调用远端 `get_persistent` / `persistent_control`；复用同一自动目标与对话澄清流 |
-| 移动端 | `mobile/src/features/chat/composer/SessionModesComposerControl.tsx`, `ComposerToolbar.tsx`, `mobile/src/remote/RemoteContext.tsx` | 能力门控的 `∞` 与状态 Modal；点一下开启，由服务端根据已发送的消息生成目标，澄清问题在对话中回答；预算/进展/暂停原因、暂停/恢复/关闭/停止；回到应用时刷新 |
+| 移动端 | `mobile/src/features/chat/composer/SessionModesComposerControl.tsx`, `ComposerToolbar.tsx`, `mobile/src/remote/RemoteContext.tsx` | 能力门控的 `∞` 与状态 Modal；点一下开启，由服务端根据已发送的消息生成目标，澄清问题在对话中回答；预算/进展/暂停原因、单个开关（无单独暂停/停止任务按钮）；会话停止后持续模式同步关闭；回到应用时刷新 |
 | 实现文档 | 本文件 | 实现与验收证据；真实模型成本/质量对照和真机验收仍保留为发布门槛 |
 
-默认关闭；12 轮、30 分钟，Credits 默认不设上限，可按任务显式设置。关闭只取消后续自动续跑，暂停/停止才会中断当前运行。目标完成自动退出持续模式。Agent 重启把 Active/Waiting 转为 Paused，保留目标和进度，必须显式 Resume 才继续；普通人工消息不会恢复已暂停任务。
+默认关闭；12 轮、30 分钟，Credits 默认不设上限，可按任务显式设置。关闭开关只取消后续自动续跑；会话的通用停止（或 Esc）取消当前运行并把持续模式关停为 `stopped`，不再自动续跑。目标完成自动退出持续模式。Agent 重启把 Active/Waiting 转为 Paused，保留目标和进度，必须显式 Resume 才继续；普通人工消息不会恢复已暂停任务。
 
 ## 自动生成目标与澄清
 

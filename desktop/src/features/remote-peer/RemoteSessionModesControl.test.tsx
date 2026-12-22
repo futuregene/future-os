@@ -120,15 +120,18 @@ it("toggles the remote session Computer Use switch through the new command", asy
   expect(toggle.getAttribute("aria-checked")).toBe("true");
 });
 
-it("controls the remote persistent task from the same menu", async () => {
+it("controls the remote persistent task from the same switch without pause or stop actions", async () => {
   await render();
   await act(async () => trigger().click());
-  const pause = [...container.querySelectorAll<HTMLButtonElement>("button")]
-    .find(button => button.textContent?.trim() === "persistentPause")!;
-  await act(async () => pause.click());
+  const labels = [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .map(button => button.textContent?.trim());
+  expect(labels).not.toContain("persistentPause");
+  expect(labels).not.toContain("persistentStop");
+  const toggle = container.querySelector<HTMLButtonElement>("button[role='switch'][aria-label*='persistentOff']")!;
+  await act(async () => toggle.click());
   expect(request).toHaveBeenCalledWith(
     "d1",
-    { type: "persistent_control", sessionId: "s1", persistent: { action: "pause", reason: "user_pause", expectedRevision: 9 } },
+    { type: "persistent_control", sessionId: "s1", persistent: { action: "off", expectedRevision: 9 } },
     "list",
   );
 });

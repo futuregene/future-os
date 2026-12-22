@@ -216,16 +216,12 @@ export function RemoteSessionModesControl({
           : undefined,
         pauseReason: task?.pauseReason ? t("persistentPausedReason", { reason: task.pauseReason }) : undefined,
         startLabel: t("persistentStart"),
-        pauseLabel: t("persistentPause"),
         resumeLabel: t("persistentResume"),
         offLabel: t("persistentOff"),
-        stopLabel: t("persistentStop"),
         startDisabled: disabled || !persistentSupported,
         onStart: start,
-        onPause: () => void controlPersistent({ action: "pause", reason: "user_pause", expectedRevision: task?.revision }),
         onResume: resume,
         onOff: () => void controlPersistent({ action: "off", expectedRevision: task?.revision }),
-        onStop: () => void controlPersistent({ action: "stop", expectedRevision: task?.revision }),
       }}
       onOpen={() => {
         loadPersistent();

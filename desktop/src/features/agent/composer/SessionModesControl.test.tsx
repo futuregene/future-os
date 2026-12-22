@@ -123,16 +123,20 @@ it("shows a session that is enabled while the global Computer Use switch is off"
   expect(container.textContent).toContain("全局 Computer Use 开关");
 });
 
-it("pauses the authoritative persistent revision from the menu", async () => {
+it("keeps the persistent menu to a switch with no pause or stop-task actions", async () => {
   const { persistentAction } = await render();
   expect(invoke).toHaveBeenCalledWith("persistent_get", { sessionId: "s1" });
   await openMenu();
-  const pause = [...container.querySelectorAll<HTMLButtonElement>("button")]
-    .find(button => button.textContent?.trim() === "暂停")!;
-  await act(async () => pause.click());
+  const labels = [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .map(button => button.textContent?.trim());
+  expect(labels).not.toContain("暂停");
+  expect(labels).not.toContain("停止任务");
+  const off = [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .find(button => button.getAttribute("aria-label")?.includes("关闭持续模式"));
+  await act(async () => off!.click());
   expect(persistentAction).toHaveBeenCalledWith({
     sessionId: "s1",
-    input: { action: "pause", reason: "user_pause", expectedRevision: 7 },
+    input: { action: "off", expectedRevision: 7 },
   });
 });
 

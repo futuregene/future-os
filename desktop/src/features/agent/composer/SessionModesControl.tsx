@@ -35,8 +35,8 @@ export interface SessionComputerUseState {
 
 /**
  * One compact icon for the conversation's execution modes: Persistent Mode and
- * Computer Use. The menu owns both switches and the persistent task's controls;
- * the global Computer Use setting remains the outer gate.
+ * Computer Use. Both are plain switches; stopping the session turns Persistent
+ * Mode off server-side. The global Computer Use setting remains the outer gate.
  */
 export function SessionModesControl({
   sessionId,
@@ -213,16 +213,12 @@ export function SessionModesControl({
             : undefined,
           pauseReason: task?.pauseReason ? (zh ? `暂停原因：${task.pauseReason}` : `Paused: ${task.pauseReason}`) : undefined,
           startLabel: zh ? "开启持续执行" : "Start Persistent Mode",
-          pauseLabel: zh ? "暂停" : "Pause",
           resumeLabel: zh ? "恢复" : "Resume",
           offLabel: zh ? "关闭持续模式（本轮正常结束）" : "Turn mode off after this round",
-          stopLabel: zh ? "停止任务" : "Stop task",
           startDisabled: disabled,
           onStart: startPersistent,
-          onPause: () => void controlPersistent({ action: "pause", reason: "user_pause", expectedRevision: task?.revision }),
           onResume: resumePersistent,
           onOff: () => void controlPersistent({ action: "off", expectedRevision: task?.revision }),
-          onStop: () => void controlPersistent({ action: "stop", expectedRevision: task?.revision }),
         }}
         computerUse={{
           title: "Computer Use",

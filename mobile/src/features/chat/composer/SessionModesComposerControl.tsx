@@ -149,18 +149,6 @@ export function SessionModesComposerControl({
       : t("chat.computerUseHintOff");
   const lit = on || paused || computerUse?.enabled === true;
 
-  const action = (name: string, input: Record<string, unknown>, text = t(`chat.persistentAction.${name}`)) => (
-    <Pressable
-      accessibilityRole="button"
-      disabled={busy}
-      key={name}
-      onPress={() => void control(input)}
-      style={{ paddingVertical: 8, opacity: busy ? 0.5 : 1 }}
-    >
-      <Text style={{ color: name === "stop" ? colors.danger : colors.ink }}>{text}</Text>
-    </Pressable>
-  );
-
   return (
     <>
       <Pressable
@@ -253,13 +241,6 @@ export function SessionModesComposerControl({
                       {task!.softLimitWarned ? " · soft limit" : ""}
                     </Text>
                     {task?.pauseReason ? <Text style={{ color: colors.inkMuted }}>{task.pauseReason}</Text> : null}
-                  </>
-                )}
-                {taskShowing && (
-                  <>
-                    {on && action("pause", { action: "pause", reason: "user_pause", expectedRevision: task.revision })}
-                    {(paused || resumable) && action("resume", { action: "resume", expectedRevision: task?.revision })}
-                    {action("stop", { action: "stop", expectedRevision: task?.revision })}
                   </>
                 )}
               </View>

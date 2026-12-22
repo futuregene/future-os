@@ -632,10 +632,8 @@ export const resources = {
         "persistentDone": "Persistent task complete",
         "persistentFailed": "Persistent Mode request failed",
         "persistentAction": {
-          "pause": "Pause",
-          "resume": "Resume",
           "off": "Turn mode off after this round",
-          "stop": "Stop task"
+          "resume": "Resume"
         },
         "persistentOffStatus": "Off",
         "persistentUnavailable": "Unavailable",
@@ -2139,10 +2137,8 @@ export const resources = {
         "persistentDone": "持续任务已完成",
         "persistentFailed": "持续执行操作失败",
         "persistentAction": {
-          "pause": "暂停",
-          "resume": "恢复",
           "off": "关闭持续模式（本轮正常结束）",
-          "stop": "停止任务"
+          "resume": "恢复"
         },
         "persistentOffStatus": "未开启",
         "persistentUnavailable": "不可用",

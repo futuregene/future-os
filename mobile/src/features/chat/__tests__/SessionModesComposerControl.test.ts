@@ -81,16 +81,6 @@ function press(tree: ReactTestRenderer, label: string) {
   return node!;
 }
 
-function action(tree: ReactTestRenderer, label: string) {
-  const text = tree.root.findAllByType(Text).find(node => node.props.children === label);
-  expect(text).toBeTruthy();
-  let node = text!.parent;
-  while (node && typeof node.props.onPress !== "function")
-    node = node.parent;
-  expect(node).toBeTruthy();
-  return node!;
-}
-
 function openMenu(tree: ReactTestRenderer) {
   act(() => press(tree, "chat.sessionModesTrigger").props.onPress());
 }
@@ -117,8 +107,8 @@ test("one icon opens a menu containing both execution modes", async () => {
   act(() => tree.unmount());
 });
 
-test("an active task opens details and pauses with the revision", async () => {
-  const next = snapshot({ phase: "paused", enabled: true, pauseReason: "user_pause" });
+test("an active task opens details and its switch turns the mode off with the revision", async () => {
+  const next = snapshot({ phase: "paused", enabled: false, pauseReason: "user_off" });
   const getPersistent = jest.fn(async () => snapshot({}));
   const controlPersistent = jest.fn(async () => next);
   const tree = await render(controls(getPersistent, controlPersistent));
@@ -126,24 +116,26 @@ test("an active task opens details and pauses with the revision", async () => {
   openMenu(tree);
   expect(tree.root.findAllByType(Text).some(node => node.props.children === "修复失败的测试")).toBe(true);
   expect(tree.root.findAllByType(Text).some(node => node.props.children === "12.00")).toBe(false);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentAction.pause")).toBe(false);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentAction.stop")).toBe(false);
 
-  const pause = action(tree, "chat.persistentAction.pause");
+  const off = press(tree, "chat.persistentAction.off");
   await act(async () => {
-    await pause.props.onPress();
+    await off.props.onPress();
   });
-  expect(controlPersistent).toHaveBeenCalledWith("s1", { action: "pause", reason: "user_pause", expectedRevision: 4 });
+  expect(controlPersistent).toHaveBeenCalledWith("s1", { action: "off", expectedRevision: 4 });
   act(() => tree.unmount());
 });
 
-test("turning the mode off leaves a resumable task and the menu offers resume", async () => {
+test("turning an off resumable task back on resumes it through the switch", async () => {
   const off = snapshot({ phase: "paused", enabled: false, pauseReason: "user_off" });
   const getPersistent = jest.fn(async () => off);
   const controlPersistent = jest.fn(async () => snapshot({}));
   const tree = await render(controls(getPersistent, controlPersistent));
 
   openMenu(tree);
-  const resume = action(tree, "chat.persistentAction.resume");
-  expect(resume).toBeTruthy();
+  const resume = press(tree, "chat.persistentAction.resume");
+  expect(resume.props.accessibilityRole).toBe("switch");
 
   await act(async () => {
     await resume.props.onPress();

@@ -1028,6 +1028,16 @@ fn plan_after_run(
         ticket,
         settled_delta_micros: settled,
     };
+    // Stopping the conversation's run ends Persistent Mode too. The user's
+    // ordinary Stop button is the only stop control; leaving the switch on
+    // would silently start another round.
+    if status == "cancelled" {
+        record
+            .task
+            .apply(Control::Stop, now)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        return Ok(Some(base(record, None, delta)));
+    }
     // An armed task waiting for the user's answer has no goal to continue.
     if record.task.objective.trim().is_empty() || record.task.clarification.is_some() {
         record.task.revision = record.task.revision.saturating_add(1);
@@ -1095,7 +1105,6 @@ fn plan_after_run(
     }
     if !matches!(status, "completed") {
         let reason = match status {
-            "cancelled" => "cancelled",
             "interrupted" | "interrupted_by_restart" => "interrupted",
             _ => "error",
         };
@@ -2619,6 +2628,31 @@ mod tests {
         assert_eq!(rec2.phase, TaskPhase::Paused);
         assert!(!rec2.finish_pending);
         assert_eq!(rec2.finish_summary, None);
+    }
+
+    #[test]
+    fn stopping_the_session_run_turns_persistent_mode_off() {
+        let mut task = Task::new(
+            "stop-session".into(),
+            "ship the change".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r1".into());
+        task.rounds = 1;
+        let (_dir, mut session) = session_fixture(task, "cancelled");
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec.phase, TaskPhase::Stopped);
+        assert!(!rec.enabled);
+        assert_eq!(rec.current_run_id, None);
     }
 
     #[test]
