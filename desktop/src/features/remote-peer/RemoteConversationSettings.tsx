@@ -102,7 +102,7 @@ export function RemoteConversationSettings({
       <SelectMenu
         open={modelThinkingMenuOpen}
         onDismiss={() => setModelThinkingMenuOpen(false)}
-        panelClassName="max-h-[60vh] w-80 overflow-hidden"
+        panelClassName="flex max-h-[60vh] w-80 flex-col overflow-hidden"
         trigger={(
           <button
             aria-label={`${t("modelAndThinkingLabel")}: ${modelText || modelFallback}, ${thinkingLevelName(activeThinkingLevel)}`}
@@ -128,7 +128,9 @@ export function RemoteConversationSettings({
           activeThinkingLevel={activeThinkingLevel}
           currentModelLabel={modelText || modelFallback}
           currentModelLabelText={t("currentModelLabel")}
+          doneLabel={t("common:done")}
           models={modelRows}
+          onDone={() => setModelThinkingMenuOpen(false)}
           modelsEmptyState={(
             <div className="px-3 py-2 text-sm text-ink-muted">{t("modelsEmpty")}</div>
           )}

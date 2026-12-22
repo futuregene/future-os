@@ -756,6 +756,20 @@ it("offers the host's models, and reports a choice", async () => {
   await view.unmount();
 });
 
+it("closes the menu from its explicit Done action", async () => {
+  const settings = state();
+  const view = await mountPicker(settings);
+
+  await view.open("Model and thinking level (on that computer)");
+  const done = view.container.querySelector<HTMLButtonElement>("[data-thinking-done]")!;
+  expect(done.textContent).toBe("Done");
+  await act(async () => done.click());
+  expect(view.container.querySelector("div.absolute.bottom-9")).toBeNull();
+  expect(settings.setModel).not.toHaveBeenCalled();
+  expect(settings.setThinkingLevel).not.toHaveBeenCalled();
+  await view.unmount();
+});
+
 it("offers the thinking levels, and reports a choice", async () => {
   const settings = state({ thinkingLevel: "off" });
   const view = await mountPicker(settings);

@@ -349,7 +349,7 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
             className="hidden md:block"
             open={modelThinkingMenuOpen}
             onDismiss={() => setModelThinkingMenuOpen(false)}
-            panelClassName="max-h-[60vh] w-80 overflow-hidden"
+            panelClassName="flex max-h-[60vh] w-80 flex-col overflow-hidden"
             trigger={(
               <button
                 aria-label={`${t("composer.modelAndThinking")}: ${modelText}, ${thinkingLevelName(activeThinkingLevel)}`}
@@ -382,10 +382,12 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
               activeThinkingLevel={activeThinkingLevel}
               currentModelLabel={modelText}
               currentModelLabelText={t("composer.currentModel")}
+              doneLabel={t("common:done")}
+              onDone={() => setModelThinkingMenuOpen(false)}
               footer={onOpenModels
                 ? (
                     <SelectMenuItem
-                      className="py-1"
+                      className="min-w-0 py-1"
                       selected={false}
                       title={t("composer.openModelSettings")}
                       onSelect={() => {

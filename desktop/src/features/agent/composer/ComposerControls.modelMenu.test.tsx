@@ -145,3 +145,12 @@ it("leaves a one-run list untitled", async () => {
   expect(text).not.toContain("Platform models");
   expect(text).not.toContain("My models");
 });
+
+it("closes the picker from its explicit Done action", async () => {
+  await mountWith(mixedModels, "future/kimi-k3.1-pro");
+  expect(container.querySelector("[data-model-options]")).not.toBeNull();
+  const done = container.querySelector<HTMLButtonElement>("[data-thinking-done]")!;
+  expect(done.textContent).toBe("Done");
+  await act(async () => done.click());
+  expect(container.querySelector("[data-model-options]")).toBeNull();
+});
