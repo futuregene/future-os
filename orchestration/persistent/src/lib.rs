@@ -44,6 +44,9 @@ pub struct Task {
     pub root_user_entry_id: String,
     pub revision: u64,
     pub generation: u64,
+    /// First control revision of this generation. Legacy records default to
+    /// zero and require an exact match until the next generation.
+    pub generation_revision: u64,
     pub phase: TaskPhase,
     pub enabled: bool,
     pub current_run_id: Option<String>,
@@ -52,6 +55,9 @@ pub struct Task {
     pub spent_micros: u64,
     /// Amount reserved for the model request currently in flight.
     pub reserved_micros: u64,
+    /// Conservative budget hold for interrupted requests with no final usage.
+    /// This is not an actual provider charge.
+    pub unconfirmed_micros: u64,
     pub soft_limit_warned: bool,
     pub pending_ticket: bool,
     pub ticket_id: Option<String>,
@@ -138,6 +144,7 @@ impl Task {
             root_user_entry_id,
             revision: 1,
             generation: 1,
+            generation_revision: 1,
             phase: TaskPhase::Active,
             enabled: true,
             limits: limits.clone(),
@@ -146,17 +153,30 @@ impl Task {
             ..Default::default()
         }
     }
+    fn advance_generation(&mut self) {
+        self.generation = self.generation.saturating_add(1);
+        self.generation_revision = self.revision.saturating_add(1);
+    }
     fn bump(&mut self) {
         self.revision = self.revision.saturating_add(1);
     }
     fn terminal(&self) -> bool {
         matches!(self.phase, TaskPhase::Done | TaskPhase::Stopped)
     }
+    pub fn committed_micros(&self) -> u64 {
+        self.spent_micros
+            .saturating_add(self.reserved_micros)
+            .saturating_add(self.unconfirmed_micros)
+    }
+    fn invalidate_finish(&mut self) {
+        self.finish_pending = false;
+        self.finish_summary = None;
+    }
     fn mark_soft_limit(&mut self) {
         if self
             .limits
             .soft_credit_limit_micros
-            .is_some_and(|limit| self.spent_micros.saturating_add(self.reserved_micros) >= limit)
+            .is_some_and(|limit| self.committed_micros() >= limit)
         {
             self.soft_limit_warned = true;
         }
@@ -167,12 +187,13 @@ impl Task {
                 if matches!(self.phase, TaskPhase::Active | TaskPhase::Waiting)
                     || (self.phase == TaskPhase::Paused && self.enabled)
                 {
+                    self.invalidate_finish();
                     self.pause_reason = Some("user_off".into());
                     self.enabled = false;
                     self.pending_ticket = false;
                     self.ticket_id = None;
                     self.wake_at_ms = None;
-                    self.generation = self.generation.saturating_add(1);
+                    self.advance_generation();
                     if matches!(self.phase, TaskPhase::Active | TaskPhase::Waiting) {
                         self.phase = TaskPhase::Paused;
                         self.paused_at_ms = Some(now_ms);
@@ -185,12 +206,13 @@ impl Task {
                     if self.paused_at_ms.is_none() {
                         self.paused_at_ms = Some(now_ms);
                     }
+                    self.invalidate_finish();
                     self.pause_reason = Some(reason);
                     self.phase = TaskPhase::Paused;
                     self.pending_ticket = false;
                     self.ticket_id = None;
                     self.wake_at_ms = None;
-                    self.generation = self.generation.saturating_add(1);
+                    self.advance_generation();
                     self.bump();
                 }
             }
@@ -208,7 +230,7 @@ impl Task {
                     self.phase = TaskPhase::Active;
                     self.pause_reason = None;
                     self.pending_ticket = false;
-                    self.generation = self.generation.saturating_add(1);
+                    self.advance_generation();
                     self.bump();
                 }
             }
@@ -217,9 +239,10 @@ impl Task {
                     self.enabled = false;
                     self.pending_ticket = false;
                     self.wake_at_ms = None;
+                    self.invalidate_finish();
                     self.phase = TaskPhase::Stopped;
                     self.ticket_id = None;
-                    self.generation = self.generation.saturating_add(1);
+                    self.advance_generation();
                     self.bump();
                 }
             }
@@ -234,10 +257,10 @@ impl Task {
                     .saturating_sub(self.started_at_ms)
                     .saturating_sub(self.human_wait_ms);
                 self.limits = l;
-                self.soft_limit_warned =
-                    self.limits.soft_credit_limit_micros.is_some_and(|limit| {
-                        self.spent_micros.saturating_add(self.reserved_micros) >= limit
-                    });
+                self.soft_limit_warned = self
+                    .limits
+                    .soft_credit_limit_micros
+                    .is_some_and(|limit| self.committed_micros() >= limit);
                 self.deadline_ms = self
                     .started_at_ms
                     .saturating_add(self.human_wait_ms)
@@ -246,6 +269,10 @@ impl Task {
                 self.bump();
             }
             Control::ResumeFromRestart => {
+                if self.finish_pending {
+                    self.invalidate_finish();
+                }
+                self.current_run_id = None;
                 if !self.terminal()
                     && (matches!(self.phase, TaskPhase::Active | TaskPhase::Waiting)
                         || self.pending_ticket)
@@ -254,9 +281,8 @@ impl Task {
                     self.pause_reason = Some("restart".into());
                     self.pending_ticket = false;
                     self.ticket_id = None;
-                    self.current_run_id = None;
                     self.paused_at_ms = Some(now_ms);
-                    self.generation = self.generation.saturating_add(1);
+                    self.advance_generation();
                     self.bump();
                 }
             }
@@ -277,6 +303,7 @@ impl Task {
                 self.bump();
             }
             Control::SetVerification(v) => {
+                self.invalidate_finish();
                 self.verification = v;
                 self.bump();
             }
@@ -287,6 +314,7 @@ impl Task {
                 if objective.trim().is_empty() {
                     return Err("objective cannot be empty");
                 }
+                self.verification = None;
                 self.objective = objective;
                 self.root_user_entry_id = root_user_entry_id;
                 self.progress.clear();
@@ -305,7 +333,7 @@ impl Task {
                 self.phase = TaskPhase::Active;
                 self.pause_reason = None;
                 self.paused_at_ms = None;
-                self.generation = self.generation.saturating_add(1);
+                self.advance_generation();
                 self.bump();
             }
             Control::Charge { micros } => {
@@ -322,22 +350,22 @@ impl Task {
                 }
                 self.bump();
             }
+            // Accounting changes are protected by storage compare-and-swap.
+            // They must not invalidate a client's control revision.
             Control::Reserve { micros } => {
                 if let Some(limit) = self.limits.max_credits_micros {
-                    let committed = self.spent_micros.saturating_add(self.reserved_micros);
+                    let committed = self.committed_micros();
                     if committed.saturating_add(micros) > limit {
                         return Err("credit_limit");
                     }
                 }
                 self.reserved_micros = self.reserved_micros.saturating_add(micros);
                 self.mark_soft_limit();
-                self.bump();
             }
             Control::Settle { micros } => {
                 self.reserved_micros = 0;
                 self.spent_micros = self.spent_micros.saturating_add(micros);
                 self.mark_soft_limit();
-                self.bump();
             }
             Control::Start { .. } => return Err("Start creates a task"),
         }
@@ -356,7 +384,7 @@ impl Task {
         if self
             .limits
             .max_credits_micros
-            .is_some_and(|l| self.spent_micros.saturating_add(self.reserved_micros) >= l)
+            .is_some_and(|l| self.committed_micros() >= l)
         {
             return Err("credit_limit");
         }
@@ -549,9 +577,12 @@ mod tests {
         t.phase = TaskPhase::Waiting;
         t.wake_at_ms = Some(99);
         t.pending_ticket = true;
+        t.finish_pending = true;
+        t.finish_summary = Some("stale".into());
         t.apply(Control::ResumeFromRestart, 20).unwrap();
         assert_eq!(t.phase, TaskPhase::Paused);
         assert!(!t.pending_ticket);
+        assert!(!t.finish_pending && t.finish_summary.is_none());
         assert_eq!(t.current_run_id, None);
     }
     #[test]
@@ -660,6 +691,7 @@ mod tests {
     #[test]
     fn rebind_replaces_objective_but_keeps_spent_budget() {
         let mut t = task();
+        t.verification = Some("old check".into());
         t.spent_micros = 77;
         let old = t.generation;
         t.apply(
@@ -671,6 +703,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.objective, "new task");
+        assert!(t.verification.is_none());
         assert_eq!(t.spent_micros, 77);
         assert!(t.generation > old);
         assert!(t.progress.is_empty());
