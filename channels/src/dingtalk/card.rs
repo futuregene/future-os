@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 use serde_json::json;
+use std::borrow::Cow;
 use tracing::{info, warn};
 
 /// AI Card template ID (same as OpenClaw).
@@ -71,7 +72,8 @@ pub async fn create_ai_card(
         .header("Content-Type", "application/json")
         .json(&create_body)
         .send()
-        .await?;
+        .await?
+        .error_for_status()?;
     info!("[DING CARD] created {}", card_instance_id);
 
     // Step 2: Deliver card
@@ -99,7 +101,8 @@ pub async fn create_ai_card(
         .header("Content-Type", "application/json")
         .json(&deliver_body)
         .send()
-        .await?;
+        .await?
+        .error_for_status()?;
     info!("[DING CARD] delivered {}", card_instance_id);
 
     Ok(AiCard {
@@ -119,6 +122,7 @@ pub async fn stream_ai_card(
     let api = format!("{}/v1.0/card", super::config::base_url(domain));
     let client = crate::tls::http_client();
 
+    let content = normalize_content(content);
     // Set INPUTING state on first call
     if !card.inputing_started {
         let status_body = json!({
@@ -126,7 +130,7 @@ pub async fn stream_ai_card(
             "cardData": {
                 "cardParamMap": {
                     "flowStatus": CardStatus::Inputing.as_str(),
-                    "msgContent": normalize_content(content),
+                    "msgContent": content,
                     "staticMsgContent": "",
                     "sys_full_json_obj": r#"{"order": ["msgContent"]}"#,
                     "config": r#"{"autoLayout": true}"#,
@@ -140,17 +144,16 @@ pub async fn stream_ai_card(
             .header("Content-Type", "application/json")
             .json(&status_body)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
         card.inputing_started = true;
     }
 
     // Stream content update
     let stream_content = if finished {
-        normalize_content(content)
+        content.as_ref()
     } else {
-        normalize_content(content)
-            .trim_end_matches('\n')
-            .to_string()
+        content.trim_end_matches('\n')
     };
 
     let stream_body = json!({
@@ -172,7 +175,8 @@ pub async fn stream_ai_card(
         .header("Content-Type", "application/json")
         .json(&stream_body)
         .send()
-        .await?;
+        .await?
+        .error_for_status()?;
 
     if finished {
         // Set FINISHED state
@@ -181,7 +185,7 @@ pub async fn stream_ai_card(
             "cardData": {
                 "cardParamMap": {
                     "flowStatus": CardStatus::Finished.as_str(),
-                    "msgContent": normalize_content(content),
+                    "msgContent": content,
                     "staticMsgContent": "",
                     "sys_full_json_obj": r#"{"order": ["msgContent"]}"#,
                     "config": r#"{"autoLayout": true}"#,
@@ -196,7 +200,8 @@ pub async fn stream_ai_card(
             .header("Content-Type", "application/json")
             .json(&finish_body)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
     }
 
     Ok(())
@@ -228,6 +233,7 @@ pub async fn close_ai_card(domain: &str, card: &AiCard, error_msg: &str) {
         .json(&body)
         .send()
         .await
+        .and_then(reqwest::Response::error_for_status)
     {
         warn!("[DING CARD] close failed: {}", e);
     }
@@ -247,12 +253,12 @@ fn unique_id() -> String {
 }
 
 /// Normalize markdown content for AI Card display.
-fn normalize_content(s: &str) -> String {
+fn normalize_content(s: &str) -> Cow<'_, str> {
     // AI Card has a text length limit. Keep it reasonable.
     if s.len() > 20000 {
-        format!("{}...", &s[..19950])
+        Cow::Owned(format!("{}...", &s[..s.floor_char_boundary(19_950)]))
     } else {
-        s.to_string()
+        Cow::Borrowed(s)
     }
 }
 
@@ -525,5 +531,49 @@ mod tests {
 
         // Send failure only warns (no panic).
         close_ai_card("http://127.0.0.1:1", &card, "ignored").await;
+    }
+
+    #[test]
+    fn truncation_preserves_mixed_utf8_at_card_boundary() {
+        let prefix = "a".repeat(19_949);
+        for ch in ['字', '🙂', 'é'] {
+            let text = format!("{prefix}{ch}{}", "x".repeat(80));
+            assert_eq!(normalize_content(&text), format!("{prefix}..."));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_card_creation_does_not_attempt_delivery() {
+        ts::ensure_crypto_provider();
+        let (base, recorded) =
+            ts::spawn_http(vec![HttpRoute::json("/v1.0/card/instances", 503, "{}")]).await;
+        let result = create_ai_card(
+            &base,
+            "tok",
+            "robot",
+            &CardTarget::User {
+                user_id: "u".into(),
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(ts::requests_to(&recorded, "/v1.0/card/instances/deliver").is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_status_is_retryable_and_does_not_stream() {
+        ts::ensure_crypto_provider();
+        let (base, recorded) =
+            ts::spawn_http(vec![HttpRoute::json("/v1.0/card/instances", 429, "{}")]).await;
+        let mut card = AiCard {
+            card_instance_id: "id".into(),
+            access_token: "tok".into(),
+            inputing_started: false,
+        };
+        assert!(stream_ai_card(&base, &mut card, "hello", false)
+            .await
+            .is_err());
+        assert!(!card.inputing_started);
+        assert!(ts::requests_to(&recorded, "/v1.0/card/streaming").is_empty());
     }
 }
