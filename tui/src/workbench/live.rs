@@ -1212,6 +1212,24 @@ impl Live {
             self.state_refresh_pending = true;
         }
         match event.r#type.as_str() {
+            "persistent_changed" => {
+                if let (Some(id), Some(question)) = (
+                    event.data["clarificationEntryId"].as_str(),
+                    event
+                        .data
+                        .pointer("/task/clarification")
+                        .and_then(Value::as_str),
+                ) {
+                    if !self.chat.last_message().is_some_and(|m| m.id == id) {
+                        self.chat.add_message(ChatMessage::new(
+                            id.into(),
+                            ChatRole::Assistant,
+                            question,
+                        ));
+                        self.revision = self.revision.wrapping_add(1);
+                    }
+                }
+            }
             "text_chunk" => {
                 self.mark(ActivityKind::Streaming);
                 // A run this client attached to mid-flight never saw its
@@ -2559,6 +2577,10 @@ impl Live {
                             .and_then(serde_json::Value::as_str)
                             .filter(|question| !question.trim().is_empty())
                         {
+                            // The live event posts the question as an assistant message.
+                            if matches!(action, "on" | "answer") {
+                                return Outcome::Continue;
+                            }
                             i18n::render(self.lang, Key::PersistentClarify, &[&question])
                         } else if data
                             .pointer("/task/objective")

@@ -250,6 +250,23 @@ function entryTime(entry: SessionEntry): string | undefined {
     : undefined;
 }
 
+/** An assistant message the system posted on its own (no user prompt). */
+function standaloneAssistantMessage(entry: SessionEntry, now: string): AgentMessage | null {
+  const text = entryText(entry);
+  if (!text.trim()) return null;
+  const key = entryKey(entry);
+  return {
+    id: `m_${key}`,
+    sourceEntryId: entry.id,
+    role: "assistant",
+    authorKey: "author.researchCopilot",
+    content: text,
+    status: "complete",
+    createdAt: entryTime(entry) ?? now,
+    segments: [{ id: `seg_${key}_0`, kind: "text", text }],
+  };
+}
+
 /** Preserve the actual reasoning/text/tool interleaving, including text after tools. */
 function foldAssistantEntry(acc: ExchangeAcc, entry: SessionEntry) {
   const key = entryKey(entry);
@@ -506,6 +523,19 @@ export function entriesToTurns(
         acc.userRunId = entry.runId;
       foldRunOutcome(acc, entry);
     } else if (entry.role === "assistant") {
+      if (entry.metadata?.persistentClarification === true) {
+        // A Persistent Mode clarification question is an assistant turn with
+        // no user prompt: it opens the conversation so the user can answer it
+        // like any other reply. Close the previous exchange first so the
+        // previous reply keeps its own bubble.
+        if (acc) {
+          flush(acc);
+          acc = null;
+        }
+        const message = standaloneAssistantMessage(entry, now);
+        if (message) nodes.push({ kind: "standalone", message });
+        continue;
+      }
       if (!acc) acc = newExchangeAcc();
       foldAssistantEntry(acc, entry);
       foldRunOutcome(acc, entry);

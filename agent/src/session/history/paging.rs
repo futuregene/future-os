@@ -610,20 +610,31 @@ fn read_folded_history_page(
         });
     }
     let start = user_ordinals[0];
+    // Questions posted outside a run form their own display rows. Split only
+    // the selected page, without counting these rows against the prompt limit.
+    let mut questions = db.prepare_cached(
+        "SELECT d.ordinal FROM history_display d \
+         JOIN entries e ON e.session_id=d.session_id AND e.position=d.source_position \
+         WHERE d.session_id=?1 AND d.ordinal>=?2 AND d.ordinal<?3 AND e.entry_type='assistant' \
+         AND json_extract(e.metadata_json,'$.meta.persistentClarification')=1",
+    )?;
+    let mut boundaries = user_ordinals;
+    for row in questions.query_map(params![&stored_session, start, end], |row| {
+        row.get::<_, i64>(0)
+    })? {
+        boundaries.push(row?);
+    }
+    boundaries.sort_unstable();
     let mut exchanges = Vec::new();
-    for (index, &user_ordinal) in user_ordinals.iter().enumerate() {
-        let exchange_end = user_ordinals
-            .get(index + 1)
-            .copied()
-            .unwrap_or(end)
-            .min(total);
+    for (index, &user_ordinal) in boundaries.iter().enumerate() {
+        let exchange_end = boundaries.get(index + 1).copied().unwrap_or(end).min(total);
         let user = load_display_entry_row(db, &stored_session, user_ordinal)?
             .ok_or_else(|| anyhow::anyhow!("folded history prompt row is missing"))?;
         let tail_row: Option<i64> = db
             .query_row(
                 "SELECT d.ordinal FROM history_display d \
                  JOIN entries e ON e.session_id=d.session_id AND e.position=d.source_position \
-                 WHERE d.session_id=?1 AND d.ordinal>=?2 AND d.ordinal<?3 AND e.entry_type='assistant' \
+                 WHERE d.session_id=?1 AND d.ordinal>?2 AND d.ordinal<?3 AND e.entry_type='assistant' \
                  ORDER BY d.ordinal DESC LIMIT 1",
                 params![&stored_session, user_ordinal, exchange_end],
                 |row| row.get(0),
@@ -634,7 +645,7 @@ fn read_folded_history_page(
                 "SELECT d.ordinal FROM history_display d \
                  JOIN entries e ON e.session_id=d.session_id AND e.position=d.source_position \
                  JOIN message_blocks b ON b.session_id=e.session_id AND b.entry_position=e.position \
-                 WHERE d.session_id=?1 AND d.ordinal>=?2 AND d.ordinal<?3 AND e.entry_type='assistant' AND b.kind='text' \
+                 WHERE d.session_id=?1 AND d.ordinal>?2 AND d.ordinal<?3 AND e.entry_type='assistant' AND b.kind='text' \
                    AND (length(COALESCE(b.text,''))>0 OR EXISTS(SELECT 1 FROM content_references r \
                      WHERE r.session_id=e.session_id AND r.owner_kind='entry' AND r.owner_id=e.entry_id \
                        AND r.field='/content/'||b.ordinal||'/text' AND r.byte_length>0)) \

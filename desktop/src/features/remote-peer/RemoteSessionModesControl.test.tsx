@@ -55,13 +55,11 @@ afterEach(() => {
 async function render({
   cua = { enabled: false, globalEnabled: true, effective: false },
   features = peer.features,
-  draft = "整理发布说明",
   persistent = persistentSnapshot("active", true),
   control = persistentSnapshot("paused", true),
 }: {
   cua?: { enabled: boolean; globalEnabled: boolean; effective: boolean };
   features?: string[];
-  draft?: string;
   persistent?: unknown;
   control?: unknown;
 } = {}) {
@@ -86,7 +84,6 @@ async function render({
     root.render(
       <RemoteSessionModesControl
         desktopId="d1"
-        getDraft={() => draft}
         peer={activePeer}
         sessionId="s1"
       />,
@@ -107,13 +104,13 @@ it("puts Persistent Mode and Computer Use behind one icon on the remote composer
   expect(container.textContent).toContain("sessionModes");
   expect(container.textContent).toContain("persistentTitle");
   expect(container.textContent).toContain("computerUse");
-  expect(container.querySelector("button[role='switch']")).toBeTruthy();
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(2);
 });
 
 it("toggles the remote session Computer Use switch through the new command", async () => {
   await render({ cua: { enabled: false, globalEnabled: true, effective: false } });
   await act(async () => trigger().click());
-  const toggle = container.querySelector<HTMLButtonElement>("button[role='switch']")!;
+  const toggle = container.querySelector<HTMLButtonElement>("button[role='switch'][aria-label*='computerUse']")!;
   await act(async () => toggle.click());
   expect(request).toHaveBeenCalledWith(
     "d1",
@@ -136,16 +133,15 @@ it("controls the remote persistent task from the same menu", async () => {
   );
 });
 
-it("starts a remote persistent task from an empty draft without an objective", async () => {
+it("starts a remote persistent task with a single toggle without an objective", async () => {
   await render({
-    draft: "",
     persistent: persistentSnapshot("done", false),
     control: persistentSnapshot("active", true, { objective: "整理发布说明" }),
   });
   await act(async () => trigger().click());
   const start = [...container.querySelectorAll<HTMLButtonElement>("button")]
-    .find(button => button.textContent?.includes("persistentStart"));
-  expect(start).toBeTruthy();
+    .find(button => button.getAttribute("aria-label")?.includes("persistentStart"));
+  expect(start?.getAttribute("aria-checked")).toBe("false");
   await act(async () => start!.click());
   expect(request).toHaveBeenCalledWith(
     "d1",
@@ -158,39 +154,21 @@ it("starts a remote persistent task from an empty draft without an objective", a
   );
 });
 
-it("answers a remote clarification question before starting", async () => {
+it("shows a remote clarification as a chat state, not a menu input", async () => {
   await render({
-    draft: "",
     persistent: persistentSnapshot("active", true, { objective: "", clarification: "你想先处理哪个模块？" }),
     control: persistentSnapshot("active", true, { objective: "修复桌面设置页" }),
   });
   await act(async () => trigger().click());
-  expect(container.textContent).toContain("你想先处理哪个模块？");
-  const input = container.querySelector<HTMLInputElement>("input[aria-label='persistentAnswerPlaceholder']")!;
-  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-  act(() => {
-    setValue.call(input, "修复桌面设置页");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  const submit = [...container.querySelectorAll<HTMLButtonElement>("button")]
-    .find(button => button.textContent?.trim() === "persistentAnswerSubmit");
-  expect(submit).toBeTruthy();
-  await act(async () => submit!.click());
-  expect(request).toHaveBeenCalledWith(
-    "d1",
-    {
-      type: "persistent_control",
-      sessionId: "s1",
-      persistent: { action: "start", answer: "修复桌面设置页", rootUserEntryId: "composer", expectedRevision: 9 },
-    },
-    "list",
-  );
+  expect(container.textContent).toContain("persistentNeedsAnswer");
+  expect(container.textContent).toContain("persistentClarifyChatHint");
+  expect(container.querySelector("input")).toBeNull();
 });
 
 it("refreshes both modes when the menu opens and hides Computer Use on an older host", async () => {
   await render({ features: ["persistent_v1"] });
   expect(request.mock.calls.filter(([, command]) => command.type === "get_session_computer_use")).toHaveLength(0);
   await act(async () => trigger().click());
-  expect(container.querySelector("button[role='switch']")).toBeNull();
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
   expect(request.mock.calls.filter(([, command]) => command.type === "get_persistent")).toHaveLength(2);
 });

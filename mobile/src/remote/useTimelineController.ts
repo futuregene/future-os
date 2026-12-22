@@ -257,6 +257,15 @@ export function useTimelineController({
           void refreshSessions();
         return;
       }
+      if (event.type === "persistent_changed") {
+        try {
+          const data = eventPayload(event, event.data) as Record<string, unknown>;
+          if (data.clarificationEntryId) reconcileSession(sid, "resend");
+        } catch {
+          // Ignore malformed events; opening the session reloads history.
+        }
+        return;
+      }
       if (event.type === "user_message")
         void hydrateAttachmentsRef.current(sid);
       if (event.type === "approval_decision") {

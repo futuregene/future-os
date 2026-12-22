@@ -528,6 +528,30 @@ describe("turnsToMessages / entriesToMessages", () => {
     expect(entriesToMessages([])).toEqual([]);
     expect(turnsToMessages([])).toEqual([]);
   });
+
+  it("renders a persistent clarification question as its own assistant message", () => {
+    const messages = entriesToMessages([
+      entry("u1", "user", { blocks: [textBlock("帮我处理一下")], runId: "r1" }),
+      entry("a1", "assistant", { blocks: [textBlock("需要先确定范围。")], runId: "r1" }),
+      entry("q1", "assistant", {
+        blocks: [textBlock("你想先处理哪个模块？")],
+        metadata: { persistentClarification: true },
+      }),
+      entry("u2", "user", { blocks: [textBlock("桌面设置页")], runId: "r2" }),
+    ]);
+    expect(messages.map(message => [message.role, message.content])).toEqual([
+      ["user", "帮我处理一下"],
+      ["assistant", "需要先确定范围。"],
+      ["assistant", "你想先处理哪个模块？"],
+      ["user", "桌面设置页"],
+    ]);
+    expect(messages[2]).toMatchObject({
+      id: "m_q1",
+      role: "assistant",
+      sourceEntryId: "q1",
+      segments: [{ id: "seg_q1_0", kind: "text", text: "你想先处理哪个模块？" }],
+    });
+  });
 });
 
 it("matches results by real call IDs even when one collides with a generated display ID", () => {

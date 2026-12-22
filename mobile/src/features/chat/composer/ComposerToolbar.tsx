@@ -13,7 +13,6 @@ interface Props {
   remote: RemoteControls;
   t: TFunction;
   compactToolbar: boolean;
-  draft: string;
   compacting: boolean;
   activeModelLabel: string;
   selectorOpen: boolean;
@@ -32,7 +31,7 @@ interface Props {
   onOpenQueueChoice: () => void;
 }
 
-export function ComposerToolbar({ remote, t, compactToolbar, draft, compacting, activeModelLabel, selectorOpen, setSelectorOpen, completion, editable, openAttachmentMenu, stopRequest, skillEvaluating, canSend, send, hasDraft, onOpenQueueChoice }: Props) {
+export function ComposerToolbar({ remote, t, compactToolbar, compacting, activeModelLabel, selectorOpen, setSelectorOpen, completion, editable, openAttachmentMenu, stopRequest, skillEvaluating, canSend, send, hasDraft, onOpenQueueChoice }: Props) {
   const styles = useStyles();
   const { colors } = useTheme();
   // The effort this conversation actually runs at on the selected model. A level
@@ -91,7 +90,6 @@ export function ComposerToolbar({ remote, t, compactToolbar, draft, compacting, 
       </View>
       <SessionModesComposerControl
         disabled={!editable || remote.connectionPresentation.level !== "connected"}
-        draft={draft}
         remote={remote}
         t={t}
       />

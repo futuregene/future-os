@@ -1667,7 +1667,6 @@ export function RemoteComposer({
           <RemoteSessionModesControl
             desktopId={desktopId}
             disabled={locked || archived}
-            getDraft={() => text}
             peer={peer}
             sessionId={sessionId}
           />

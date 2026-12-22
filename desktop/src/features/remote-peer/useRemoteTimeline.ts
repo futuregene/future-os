@@ -820,6 +820,13 @@ export function useRemoteTimeline(
       const type = readString(payload, "type");
       if (!type)
         return;
+      if (type === "persistent_changed") {
+        // Persistent Mode may have posted a clarification question as an
+        // assistant entry; re-read the history so it joins the transcript.
+        if (readString(readJson(payload, "data"), "clarificationEntryId"))
+          void readPage("history", sessionId, desktopId, true);
+        return;
+      }
       // A run's activity and its settlement are the only things `streaming`
       // tracks. Any other family of event — a compaction, a settings change —
       // must leave it alone: the previous `!isTerminal(type)` reading treated

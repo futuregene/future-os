@@ -58,6 +58,13 @@ export function useSessionMessageEvents({ threadId, agentSessionId, isRunActive,
         emitFutureEvent("agent_end", undefined);
         return;
       }
+      if (detail.eventType === "persistent_changed") {
+        // A clarification question is appended as an assistant entry; reload
+        // so it appears in the transcript without waiting for the next run.
+        if (detail.payload?.clarificationEntryId)
+          void reloadThreadHistory(threadId);
+        return;
+      }
       if (detail.eventType === "agent_start") {
         if (isRunActive || attachedRef.current)
           return;

@@ -31,13 +31,11 @@ interface Snapshot { enabled: boolean; task?: Task | null }
 export function RemoteSessionModesControl({
   desktopId,
   disabled,
-  getDraft,
   peer,
   sessionId,
 }: {
   desktopId: string;
   disabled?: boolean;
-  getDraft?: () => string;
   peer: RemotePeer | undefined;
   sessionId: string;
 }) {
@@ -47,7 +45,6 @@ export function RemoteSessionModesControl({
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [computerUse, setComputerUse] = useState<SessionComputerUseState | null>(null);
   const [persistentBusy, setPersistentBusy] = useState(false);
-  const [clarificationDraft, setClarificationDraft] = useState<{ question: string; answer: string } | null>(null);
   const [computerUseBusy, setComputerUseBusy] = useState(false);
   const generationRef = useRef(0);
 
@@ -99,15 +96,8 @@ export function RemoteSessionModesControl({
   const paused = task?.phase === "paused" && task.enabled;
   const resumable = task?.phase === "paused" && !task.enabled;
   const taskShowing = !!task && task.phase !== "done" && task.phase !== "stopped";
-  const awaitingObjective = taskShowing && !task?.objective?.trim();
+  const awaitingObjective = on && !task?.objective?.trim();
   const clarification = task?.clarification;
-  const clarificationAnswer = clarification && clarificationDraft?.question === clarification
-    ? clarificationDraft.answer
-    : "";
-  const setClarificationAnswer = (answer: string) => {
-    if (clarification)
-      setClarificationDraft({ question: clarification, answer });
-  };
 
   const controlPersistent = async (input: Record<string, unknown>) => {
     setPersistentBusy(true);
@@ -117,6 +107,7 @@ export function RemoteSessionModesControl({
         { type: "persistent_control", sessionId, persistent: input },
         "list",
       );
+      generationRef.current += 1;
       setSnapshot({ enabled: next.task.enabled, task: next.task });
       return next.task;
     }
@@ -143,40 +134,15 @@ export function RemoteSessionModesControl({
     }
   };
 
-  const start = async () => {
-    const draft = getDraft?.().trim() ?? "";
-    const objective = draft || (resumable ? task?.objective.trim() ?? "" : "");
-    const action = resumable && objective && objective === task?.objective.trim() ? "resume" : "start";
-    setClarificationDraft(null);
-    const started = await controlPersistent({
-      action,
-      ...(action === "start" ? { ...(objective ? { objective } : {}), rootUserEntryId: "composer" } : {}),
-      expectedRevision: task?.revision,
-    });
-    return !started?.clarification;
-  };
-  const submitClarification = async () => {
-    const answer = clarificationAnswer.trim();
-    if (!answer || !task)
-      return;
-    setClarificationDraft(null);
-    await controlPersistent({
-      action: "start",
-      answer,
-      rootUserEntryId: "composer",
-      expectedRevision: task.revision,
-    });
-  };
-  const resume = () => {
-    if (paused)
-      void controlPersistent({ action: "resume", expectedRevision: task?.revision });
-    else
-      void start();
-  };
-
+  const start = () => void controlPersistent({
+    action: "start",
+    rootUserEntryId: "composer",
+    expectedRevision: task?.revision,
+  });
+  const resume = () => void controlPersistent({ action: "resume", expectedRevision: task?.revision });
   const label = awaitingObjective
     ? clarification
-      ? t("persistentNeedsInput")
+      ? t("persistentNeedsAnswer")
       : t("persistentAwaitingGoal")
     : task?.phase === "waiting"
       ? t("persistentWaiting")
@@ -239,13 +205,11 @@ export function RemoteSessionModesControl({
         running: taskShowing,
         busy: persistentBusy,
         objective: task?.objective,
-        clarification,
-        answer: clarificationAnswer,
-        answerPlaceholder: t("persistentAnswerPlaceholder"),
-        answerSubmitLabel: t("persistentAnswerSubmit"),
-        onAnswerChange: setClarificationAnswer,
-        onAnswerSubmit: () => void submitClarification(),
-        hint: awaitingObjective && !clarification ? t("persistentAwaitingHint") : undefined,
+        hint: awaitingObjective
+          ? clarification
+            ? t("persistentClarifyChatHint")
+            : t("persistentAwaitingHint")
+          : undefined,
         progress: task?.progress,
         meta: taskShowing
           ? `${(task.spentMicros / 1_000_000).toFixed(2)} Credits${task.reservedMicros ? ` + ${(task.reservedMicros / 1_000_000).toFixed(2)} reserved` : ""}${typeof task.limits.maxCreditsMicros === "number" ? ` / ${(task.limits.maxCreditsMicros / 1_000_000).toFixed(2)}` : ""}${task.softLimitWarned ? " · soft limit" : ""}${task.wakeAtMs !== undefined ? ` · ${new Date(task.wakeAtMs).toLocaleTimeString()}` : ""}`

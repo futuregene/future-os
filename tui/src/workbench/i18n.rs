@@ -1122,8 +1122,8 @@ fn pair(key: Key) -> (&'static str, &'static str) {
             "Usage: /persistent [status|on [objective]|answer <text>|off|pause|resume|stop|verify <command>]",
         ),
         PersistentClarify => (
-            "目标还不够明确：{}（用 /persistent answer <回答> 继续）",
-            "Goal needs clarification: {} (answer with /persistent answer <text>)",
+            "目标还不够明确：{}（直接在对话中回复即可）",
+            "Goal needs clarification: {} (just reply in the conversation)",
         ),
         PersistentAwaiting => (
             "已开启持续执行，等待下一条消息作为目标",

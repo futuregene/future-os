@@ -66,10 +66,10 @@ function controls(
   } as unknown as RemoteControls;
 }
 
-async function render(remote: RemoteControls, draft = "把测试修完") {
+async function render(remote: RemoteControls) {
   let tree!: ReactTestRenderer;
   await act(async () => {
-    tree = create(createElement(SessionModesComposerControl, { draft, remote, t }));
+    tree = create(createElement(SessionModesComposerControl, { remote, t }));
     await Promise.resolve();
   });
   return tree;
@@ -157,11 +157,12 @@ test("a completed task starts a fresh run without asking for an objective", asyn
   const started = snapshot({ phase: "active", enabled: true, objective: "整理发布说明" });
   const getPersistent = jest.fn(async () => done);
   const controlPersistent = jest.fn(async () => started);
-  const tree = await render(controls(getPersistent, controlPersistent), "");
+  const tree = await render(controls(getPersistent, controlPersistent));
 
   openMenu(tree);
-  const start = action(tree, "chat.persistentStart");
-  expect(start).toBeTruthy();
+  const start = press(tree, "chat.persistentStart");
+  expect(start.props.accessibilityRole).toBe("switch");
+  expect(start.props["aria-checked"]).toBe(false);
   await act(async () => {
     await start.props.onPress();
   });
@@ -174,26 +175,15 @@ test("a completed task starts a fresh run without asking for an objective", asyn
   act(() => tree.unmount());
 });
 
-test("a clarification question stays open and sends the answer as the start input", async () => {
+test("a clarification question is answered in chat, so the menu only shows the waiting state", async () => {
   const asking = snapshot({ phase: "active", enabled: true, objective: "", clarification: "你想先处理哪个模块？" });
-  const resolved = snapshot({ phase: "active", enabled: true, objective: "修复桌面设置页" });
-  const controlPersistent = jest.fn(async () => resolved);
-  const tree = await render(controls(jest.fn(async () => asking), controlPersistent), "");
+  const tree = await render(controls(jest.fn(async () => asking), jest.fn()));
 
   openMenu(tree);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "你想先处理哪个模块？")).toBe(true);
-  const input = tree.root.findByType(TextInput);
-  act(() => input.props.onChangeText("修复桌面设置页"));
-  const submit = action(tree, "chat.persistentAnswerSubmit");
-  await act(async () => {
-    await submit.props.onPress();
-  });
-  expect(controlPersistent).toHaveBeenCalledWith("s1", {
-    action: "start",
-    answer: "修复桌面设置页",
-    rootUserEntryId: "composer",
-    expectedRevision: 4,
-  });
+  expect(press(tree, "chat.persistentAction.off").props["aria-checked"]).toBe(true);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentNeedsAnswer")).toBe(true);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentClarifyChatHint")).toBe(true);
+  expect(tree.root.findAllByType(TextInput)).toHaveLength(0);
   act(() => tree.unmount());
 });
 
@@ -205,14 +195,14 @@ test("the same menu toggles the conversation Computer Use opt-in", async () => {
   }));
   const tree = await render(controls(jest.fn(async () => snapshot({})), jest.fn(), { setCua }));
   openMenu(tree);
-  const toggle = tree.root.findAll(item => item.props.accessibilityRole === "switch")[0]!;
+  const toggle = tree.root.findAll(item => item.props.accessibilityRole === "switch" && item.props.accessibilityLabel.startsWith("chat.computerUse"))[0]!;
   expect(toggle).toBeTruthy();
-  expect(toggle.props.accessibilityState.checked).toBe(false);
+  expect(toggle.props["aria-checked"]).toBe(false);
   await act(async () => {
     await toggle.props.onPress();
   });
   expect(setCua).toHaveBeenCalledWith("s1", true);
-  expect(tree.root.findAll(item => item.props.accessibilityRole === "switch")[0]!.props.accessibilityState.checked).toBe(true);
+  expect(tree.root.findAll(item => item.props.accessibilityRole === "switch" && item.props.accessibilityLabel.startsWith("chat.computerUse"))[0]!.props["aria-checked"]).toBe(true);
   act(() => tree.unmount());
 });
 
@@ -221,8 +211,8 @@ test("an enabled conversation stays checked while the global Computer Use switch
     cua: { enabled: true, globalEnabled: false, effective: false },
   }));
   openMenu(tree);
-  const toggle = tree.root.findAll(item => item.props.accessibilityRole === "switch")[0]!;
-  expect(toggle.props.accessibilityState.checked).toBe(true);
+  const toggle = tree.root.findAll(item => item.props.accessibilityRole === "switch" && item.props.accessibilityLabel.startsWith("chat.computerUse"))[0]!;
+  expect(toggle.props["aria-checked"]).toBe(true);
   expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseGlobalOff")).toBe(true);
   act(() => tree.unmount());
 });

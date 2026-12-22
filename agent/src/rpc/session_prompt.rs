@@ -1190,19 +1190,32 @@ impl ServerSession {
                 return Err(anyhow::anyhow!("injected post-start failure"));
             }
         }
-        if let Some(request) = scheduled.filter(|_| !self.ephemeral) {
-            if let Err(error) = crate::persistent::activate(
+        let resolve_goal = if let Some(request) = scheduled.filter(|_| !self.ephemeral) {
+            match crate::persistent::activate(
                 self,
                 &run_lease.run_id,
                 prompt.message,
                 automatic_persistent.then_some(request.client_request_id.as_str()),
             ) {
-                let _ = self.runtime.begin_finalizing(&run_lease);
-                let _ = self.runtime.finish(&run_lease);
-                let _ = self.scheduler.finish_active(&run_lease.run_id);
-                return Err(error);
+                Ok(resolve) => resolve,
+                Err(error) => {
+                    let _ = self.runtime.begin_finalizing(&run_lease);
+                    let _ = self.runtime.finish(&run_lease);
+                    let _ = self.scheduler.finish_active(&run_lease.run_id);
+                    return Err(error);
+                }
             }
-        }
+        } else {
+            false
+        };
+        let goal_source = resolve_goal.then(|| {
+            (
+                self.model_registry.clone(),
+                self.session_manager.clone(),
+                self.session_id.clone(),
+                run_lease.run_id.clone(),
+            )
+        });
         self.broadcaster.start_run_with_sequence(
             run_lease.run_id.clone(),
             run_lease.epoch as i64,
@@ -1999,7 +2012,7 @@ impl ServerSession {
                         let source = messages_arc.clone();
                         let interrupt = run_loop.interrupt_flag();
                         let child_work = crate::service::work::process_child_work();
-                        let initial_messages = tokio::task::spawn_blocking(move || {
+                        let (initial_messages, proceed) = tokio::task::spawn_blocking(move || {
                             let _child_work = child_work;
                             let messages = input_boundary.snapshot(&source.read(), &interrupt)?;
                             if let Some(gate) = review_initializer {
@@ -2007,12 +2020,31 @@ impl ServerSession {
                                     &messages[..messages.len().saturating_sub(1)],
                                 );
                             }
-                            anyhow::Ok(messages)
+                            let mut proceed = true;
+                            if let Some((registry, manager, sid, run_id)) = goal_source {
+                                use crate::rpc::commands::persistent_objective as goal;
+                                let context = goal::build_context(&messages, None, None, None)
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!("No text for persistent objective")
+                                    })?;
+                                let proposal = goal::propose(&run_model, &registry, &context)?;
+                                anyhow::ensure!(
+                                    !interrupt.load(std::sync::atomic::Ordering::Relaxed),
+                                    "run cancelled during objective generation"
+                                );
+                                proceed = crate::persistent::resolve_chat_goal(
+                                    &manager, &sid, &run_id, proposal,
+                                )?;
+                            }
+                            anyhow::Ok((messages, proceed))
                         })
                         .await
                         .map_err(|error| {
                             anyhow::anyhow!("run input preparation failed: {error}")
                         })??;
+                        if !proceed {
+                            return Ok(initial_messages);
+                        }
                         let be = broadcaster.clone();
                         let segmented = be.uses_segmented_storage();
                         run_loop
