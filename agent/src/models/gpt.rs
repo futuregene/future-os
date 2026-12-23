@@ -6,11 +6,88 @@
 //! https://openai.com/index/introducing-gpt-6-1-terra/
 //! https://openai.com/index/introducing-gpt-6-2-astra-sol/
 //! https://openai.com/index/introducing-gpt-6-3-astra/
-use super::Cost;
+use super::{Cost, Model};
+use serde::Deserialize;
+use std::{collections::HashMap, sync::LazyLock};
 
 const CNY_PER_USD: f64 = 7.0;
 
+// The embedded file and models.json overrides use the same units and schema.
+// Model aliases are resolved before lookup, not in the accounting loop.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Tariff {
+    input: f64,
+    output: f64,
+    cache_read: f64,
+    cache_write: f64,
+    cache_write12h: Option<f64>,
+    long_context: Option<LongContext>,
+    fast: Option<f64>,
+    ultrafast: Option<f64>,
+    flex: Option<f64>,
+}
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LongContext {
+    after: u64,
+    input: f64,
+    output: f64,
+}
+
+impl Tariff {
+    fn valid(self) -> bool {
+        let valid = |n: f64| n.is_finite() && (0.0..=1_000_000.).contains(&n);
+        [self.input, self.output, self.cache_read, self.cache_write]
+            .into_iter()
+            .all(valid)
+            && [self.cache_write12h, self.fast, self.ultrafast, self.flex]
+                .into_iter()
+                .flatten()
+                .all(valid)
+            && self
+                .long_context
+                .is_none_or(|t| t.after > 0 && valid(t.input) && valid(t.output))
+    }
+    fn cny(self) -> Cost {
+        Cost {
+            input: self.input * CNY_PER_USD,
+            output: self.output * CNY_PER_USD,
+            cache_read: self.cache_read * CNY_PER_USD,
+            cache_write: self.cache_write * CNY_PER_USD,
+        }
+    }
+    pub(crate) fn extra_write_cny(self) -> f64 {
+        (self.cache_write12h.unwrap_or(self.cache_write) - self.cache_write) * CNY_PER_USD
+    }
+    pub(crate) fn multipliers(self, input: i64, tier: Option<&str>) -> [f64; 4] {
+        let speed = match tier {
+            Some("fast" | "priority") => self.fast,
+            Some("ultrafast" | "ultra_fast") => self.ultrafast,
+            Some("batch" | "flex") => self.flex,
+            _ => None,
+        }
+        .unwrap_or(1.);
+        if let Some(t) = self.long_context.filter(|t| input.max(0) as u64 > t.after) {
+            [t.input, t.output, t.input, t.input].map(|rate| rate * speed)
+        } else {
+            [speed; 4]
+        }
+    }
+}
+
+static CATALOG: LazyLock<HashMap<String, Tariff>> = LazyLock::new(|| {
+    let rows: HashMap<String, Tariff> = serde_json::from_str(include_str!("builtin/gpt-usd.json"))
+        .expect("valid bundled GPT pricing");
+    assert!(rows.values().all(|row| row.valid()));
+    rows
+});
+
 pub(crate) fn standard(id: &str) -> Option<Cost> {
+    tariff(id).map(Tariff::cny)
+}
+
+fn tariff(id: &str) -> Option<Tariff> {
     let id = id
         .strip_prefix("openai/")
         .unwrap_or(id)
@@ -33,91 +110,45 @@ pub(crate) fn standard(id: &str) -> Option<Cost> {
         .filter(|s| s.starts_with(|c: char| c.is_ascii_digit()))
         .map(|s| format!("5.{s}"));
     let id = alias.as_deref().unwrap_or(id);
-    // Uncached input, cache read, output, cache write. Older models do not
-    // have a separate write premium; count any reported writes as input.
-    let (input, read, output, write) = match id {
-        "6.3-astra" | "6.2-astra" => (8., 0.40, 40., 10.),
-        "6.2-sol" | "6.1-sol" => (2., 0.10, 10., 2.50),
-        "6.1-terra" => (1., 0.05, 5., 1.25),
-        "6-astra" => (10., 1., 50., 12.50),
-        "6-sol" => (2., 0.20, 10., 2.50),
-        "6-luna" => (0.10, 0.01, 0.50, 0.125),
-        "5.6-sol" => (5., 0.50, 30., 6.25),
-        "5.6-terra" => (2., 0.20, 12., 2.50),
-        "5.6-luna" => (0.20, 0.02, 1.20, 0.25),
-        "5.5" | "5.5-instant" => (5., 0.50, 30., 5.),
-        "5.4-pro" | "5.5-pro" => (30., 30., 180., 30.),
-        "5.4" => (2.50, 0.25, 15., 2.50),
-        "5.4-mini" => (0.75, 0.075, 4.50, 0.75),
-        "5.4-nano" => (0.20, 0.02, 1.25, 0.20),
-        "5.2-pro" => (21., 21., 168., 21.),
-        "5.2" | "5.2-instant" | "5.3-instant" | "5.2-chat" | "5.2-chat-latest" | "5.2-codex"
-        | "5.3-chat" | "5.3-chat-latest" | "5.3-codex" | "5.3-codex-xhigh" => {
-            (1.75, 0.175, 14., 1.75)
-        }
-        "5-pro" => (15., 15., 120., 15.),
-        "5" | "5-chat" | "5-chat-latest" | "5-codex" | "5-thinking" | "5.1" | "5.1-chat"
-        | "5.1-instant" | "5.1-thinking" | "5.1-chat-latest" | "5.1-codex" | "5.1-codex-max" => {
-            (1.25, 0.125, 10., 1.25)
-        }
-        "5-mini" | "5.1-codex-mini" => (0.25, 0.025, 2., 0.25),
-        "5-nano" => (0.05, 0.005, 0.40, 0.05),
-        "4.1" => (2., 0.50, 8., 2.),
-        "4.1-mini" => (0.40, 0.10, 1.60, 0.40),
-        "4.1-nano" => (0.10, 0.025, 0.40, 0.10),
-        "4o-2024-05-13" => (5., 5., 15., 5.),
-        "4o" | "4o-aug" | "4o-search" | "4o-search-preview" => (2.50, 1.25, 10., 2.50),
-        "4o-mini" | "4o-mini-search" | "4o-mini-search-preview" => (0.15, 0.075, 0.60, 0.15),
-        "4-turbo" | "4-turbo-preview" | "4-1106-preview" => (10., 10., 30., 10.),
-        "4" | "4-0314" | "4-classic" | "4-classic-0314" => (30., 30., 60., 30.),
-        "3.5-turbo-16k" => (3., 3., 4., 3.),
-        "3.5-turbo-0613" | "3.5-turbo-instruct" => (1.50, 1.50, 2., 1.50),
-        "3.5-turbo" => (0.50, 0.50, 1.50, 0.50),
-        _ => return None,
-    };
-    Some(Cost {
-        input: input * CNY_PER_USD,
-        cache_read: read * CNY_PER_USD,
-        output: output * CNY_PER_USD,
-        cache_write: write * CNY_PER_USD,
-    })
+    CATALOG.get(&format!("gpt-{id}")).copied()
 }
 
-/// Standard API equivalent, per request (cached input counts toward 272k).
-/// Only explicit service tiers change the rate; reasoning effort is unrelated.
-pub(crate) fn multipliers(model: &str, input: i64, tier: Option<&str>) -> [f64; 4] {
-    let id = model.strip_prefix("codex-cli/").unwrap_or(model);
-    if !matches!(
-        id,
-        "gpt-6.3-astra"
-            | "gpt-6.2-astra"
-            | "gpt-6.2-sol"
-            | "gpt-6.1-terra"
-            | "gpt-6.1-sol"
-            | "gpt-6-astra"
-            | "gpt-6-sol"
-            | "gpt-6-luna"
-            | "gpt-5.6-luna"
-            | "gpt-5.6-sol"
-            | "gpt-5.6-terra"
-    ) {
-        return [1.; 4];
-    }
-    let speed = match tier {
-        Some("fast" | "priority") => 2.,
-        Some("ultrafast" | "ultra_fast") => match id {
-            "gpt-6.2-astra" | "gpt-6.2-sol" => 3.,
-            "gpt-6-astra" | "gpt-6.1-sol" => 6.,
-            _ => 1.,
-        },
-        Some("batch" | "flex") => 0.5,
-        _ => 1.,
+const OVERRIDE: &str = "codexPricingUsd";
+
+/// Parse a full replacement price row, never partially update rates. Keep the
+/// immutable row with the registry snapshot, not a global user/home cache.
+pub(super) fn configure(model: &mut Model, price: Option<serde_json::Value>) {
+    model.compat.remove(OVERRIDE);
+    let Some(price) = price else { return };
+    let Some(t) = serde_json::from_value::<Tariff>(price.clone())
+        .ok()
+        .filter(|t| t.valid())
+    else {
+        tracing::warn!(model=%model.id,"invalid pricingUsd; using bundled rates");
+        return;
     };
-    if input > 272_000 {
-        [2., 1.5, 2., 2.].map(|rate| rate * speed)
-    } else {
-        [speed; 4]
+    let rates = t.cny();
+    if !model.custom_rates[0] {
+        model.cost.input = rates.input;
     }
+    if !model.custom_rates[1] {
+        model.cost.output = rates.output;
+    }
+    if !model.custom_rates[2] {
+        model.cost.cache_read = rates.cache_read;
+    }
+    if !model.custom_rates[3] {
+        model.cost.cache_write = rates.cache_write;
+    }
+    model.compat.insert(OVERRIDE.into(), price);
+}
+
+pub(crate) fn configured(model: &Model) -> Option<Tariff> {
+    model
+        .compat
+        .get(OVERRIDE)
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .or_else(|| tariff(&model.id))
 }
 
 /// Generated third-party catalogues often mirror the USD list prices verbatim.
@@ -139,6 +170,7 @@ mod tests {
 
     #[test]
     fn speed_is_independent_of_context_and_model() {
+        let multipliers = |id: &str, input, tier| tariff(id).unwrap().multipliers(input, tier);
         assert_eq!(multipliers("gpt-6-luna", 272000, Some("priority")), [2.; 4]);
         assert_eq!(
             multipliers("gpt-6.2-sol", 272001, Some("ultrafast")),

@@ -905,6 +905,9 @@ fn load_user_models_with_overrides(
                     m.compat.insert(k.clone(), v.clone());
                 }
             }
+            if m.is_codex() {
+                gpt::configure(&mut m, model.pricing_usd);
+            }
             // A generation whose endpoint fixes the effort vocabulary does not
             // need the entry to spell it out (see `implied_reasoning_effort`);
             // an explicit declaration merged above always wins.
@@ -969,6 +972,8 @@ struct ModelConfig {
     limit: Option<ModelLimit>,
     #[serde(rename = "cost", default)]
     cost: Option<ModelCost>,
+    #[serde(rename = "pricingUsd", default)]
+    pricing_usd: Option<serde_json::Value>,
     /// If true, the model is hidden from model lists but still callable.
     #[serde(default)]
     hide: bool,
@@ -1314,17 +1319,21 @@ fn merge_cli_config(configured: &mut Model, discovered: &Model) {
             .clone()
             .filter(|level| configured.thinking_levels.contains(level));
     }
-    if !configured.custom_rates[0] && configured.cost.input == 0.0 {
-        configured.cost.input = discovered.cost.input;
-    }
-    if !configured.custom_rates[1] && configured.cost.output == 0.0 {
-        configured.cost.output = discovered.cost.output;
-    }
-    if !configured.custom_rates[2] && configured.cost.cache_read == 0.0 {
-        configured.cost.cache_read = discovered.cost.cache_read;
-    }
-    if !configured.custom_rates[3] && configured.cost.cache_write == 0.0 {
-        configured.cost.cache_write = discovered.cost.cache_write;
+    // Explicit USD tariffs may legitimately contain zero. Only inherit the
+    // CLI catalogue where neither a tariff nor a final CNY override was set.
+    if !configured.is_codex() || gpt::configured(configured).is_none() {
+        if !configured.custom_rates[0] && configured.cost.input == 0.0 {
+            configured.cost.input = discovered.cost.input;
+        }
+        if !configured.custom_rates[1] && configured.cost.output == 0.0 {
+            configured.cost.output = discovered.cost.output;
+        }
+        if !configured.custom_rates[2] && configured.cost.cache_read == 0.0 {
+            configured.cost.cache_read = discovered.cost.cache_read;
+        }
+        if !configured.custom_rates[3] && configured.cost.cache_write == 0.0 {
+            configured.cost.cache_write = discovered.cost.cache_write;
+        }
     }
     for (key, value) in &discovered.compat {
         configured

@@ -9,6 +9,7 @@ pub(crate) struct Pricing {
     rates: crate::models::Cost,
     overrides: [bool; 4],
     codex: bool,
+    tariff: Option<crate::models::gpt::Tariff>,
     opencode_priced: bool,
     tiers: Vec<(u64, crate::models::Cost)>,
 }
@@ -36,6 +37,9 @@ impl Pricing {
             rates: model.map(|m| m.cost.clone()).unwrap_or_default(),
             overrides: model.map(|m| m.custom_rates).unwrap_or_default(),
             codex,
+            tariff: model
+                .filter(|_| codex)
+                .and_then(crate::models::gpt::configured),
         }
     }
 
@@ -65,21 +69,17 @@ impl Pricing {
                 }
             }
         }
-        if self.codex {
+        if let Some(tariff) = self.tariff {
             let meta = metadata(usage);
             let ttl12 = meta["cacheWrite12hTokens"]
                 .as_i64()
                 .unwrap_or_default()
                 .clamp(0, writes);
-            let rates = crate::models::gpt::multipliers(
-                &self.model,
-                usage.prompt_tokens,
-                meta["serviceTier"].as_str(),
-            );
+            let rates = tariff.multipliers(usage.prompt_tokens, meta["serviceTier"].as_str());
             for (index, amount) in amounts.iter_mut().enumerate() {
                 if !self.overrides[index] {
                     if index == 3 {
-                        *amount += ttl12 as f64 * self.rates.cache_write / 1_000_000.;
+                        *amount += ttl12 as f64 * tariff.extra_write_cny() / 1_000_000.;
                     }
                     *amount *= rates[index];
                 }
@@ -90,6 +90,7 @@ impl Pricing {
 
     pub fn priced(&self) -> bool {
         self.opencode_priced
+            || self.tariff.is_some()
             || [
                 self.rates.input,
                 self.rates.output,
