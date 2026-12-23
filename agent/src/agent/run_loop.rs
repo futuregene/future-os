@@ -1288,6 +1288,7 @@ impl Loop {
                     &model_event,
                     ModelStreamEvent::Error { message }
                         if message.starts_with(crate::llm::UPSTREAM_DISCONNECTED)
+                            || message.starts_with("[RESPONSE_TIMEOUT] idle_timeout")
                 );
                 if !retryable_disconnect || stream_retry_attempt >= max_stream_retries {
                     on_event(RunEvent::Model(model_event.clone()));
@@ -1685,7 +1686,7 @@ impl Loop {
                     .is_some_and(|irx| irx.try_recv().is_ok());
             let disconnected = matches!(
                 truncation_detected_by,
-                Some("upstream_disconnected" | "eof_no_terminal")
+                Some("upstream_disconnected" | "eof_no_terminal" | "idle_timeout")
             );
             if disconnected
                 && !interrupted_after_stream
@@ -4510,7 +4511,12 @@ mod tests {
                 message: "[RESPONSE_TIMEOUT] idle_timeout 120s elapsed without a byte".to_string(),
             },
         ])]);
-        let mut loop_ = Loop::new(provider, "mock");
+        // Retries have their own test; pin the category with them disabled so
+        // this fixture does not need six scripted streams.
+        let mut loop_ = Loop::new(provider, "mock").with_config(crate::types::AgentConfig {
+            max_retries: 0,
+            ..Default::default()
+        });
         loop_.verbose = true;
         let (text, messages) = loop_
             .run_streaming_with_messages(
@@ -4534,6 +4540,56 @@ mod tests {
             "an idle stall must not be reported as a request timeout"
         );
         assert!(loop_
+            .stream_incomplete
+            .load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn stream_retry_recovers_an_idle_timeout_from_codex() {
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![ModelStreamEvent::Error {
+                message: "[RESPONSE_TIMEOUT] idle_timeout: no reasoning or text for 300 seconds; kind=codex_app_server".to_string(),
+            }]),
+            Script::Events(vec![ev_text("done"), ev_stop()]),
+        ]);
+        let loop_ = Loop::new(provider.clone(), "mock");
+        let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (text, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| events.lock().push(event)
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(text, "done");
+        assert_eq!(
+            provider.requests.lock().len(),
+            2,
+            "initial request plus one retry"
+        );
+        assert_eq!(messages.len(), 2);
+        let events = events.lock();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            RunEvent::StreamRetry {
+                attempt: 1,
+                max_retries: 5,
+                delay_ms: 2000,
+            }
+        )));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, RunEvent::StreamResumed)));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, RunEvent::Model(ModelStreamEvent::Error { .. }))));
+        assert!(!loop_
             .stream_incomplete
             .load(std::sync::atomic::Ordering::SeqCst));
     }

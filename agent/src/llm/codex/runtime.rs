@@ -291,11 +291,15 @@ impl Lease {
             let frame = match early.pop_front() {
                 Some(frame) => Some(frame),
                 None if Instant::now() >= deadline && state.pending_calls() > 0 => None,
-                None if Instant::now() >= deadline => anyhow::bail!("Codex response timed out"),
+                None if Instant::now() >= deadline => {
+                    return Err(response_timeout_error(batch_end.is_some(), content_idle))
+                }
                 None => match timeout_at(deadline, self.server.next()).await {
                     Ok(result) => Some(result?),
                     Err(_) if state.pending_calls() > 0 => None,
-                    Err(_) => anyhow::bail!("Codex response timed out"),
+                    Err(_) => {
+                        return Err(response_timeout_error(batch_end.is_some(), content_idle))
+                    }
                 },
             };
             let before = state.pending_calls();
@@ -391,6 +395,16 @@ impl Lease {
             "Codex thread still subscribed"
         );
         Ok(())
+    }
+}
+
+/// A quiet batch grace is a protocol stall, not the content-idle timeout the
+/// run loop retries; keep it distinguishable.
+fn response_timeout_error(in_tool_batch: bool, content_idle: Duration) -> anyhow::Error {
+    if in_tool_batch {
+        anyhow::anyhow!("Codex response timed out")
+    } else {
+        super::idle_timeout_error(content_idle.as_secs())
     }
 }
 
