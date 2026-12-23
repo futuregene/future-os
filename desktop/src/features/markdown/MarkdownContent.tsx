@@ -3,8 +3,9 @@ import type { ReactNode } from "react";
 import type { StoredFile } from "../../integrations/storage/types";
 import type { ChoiceCardMode, ChoiceCardOption, FutureReference, InlineNode, MarkdownNode } from "./futureMarkdownTypes";
 import type { PreviewFileTarget } from "./PreviewMarkdownContext";
-import { parseSessionReferenceHref } from "@future-os/markdown";
+import { basename, parseSessionReferenceHref } from "@future-os/markdown";
 import { memo, useMemo } from "react";
+import { useRemoteAttachmentOrigin } from "../remote-peer/RemoteAttachmentOrigin";
 import { useChoiceCardsEnabled } from "./ChoiceCardsContext";
 import { useFutureReference, useFutureReferences } from "./futureReferenceStore";
 import { createImageGallery, ImageGalleryContext, useImageGallery } from "./imageGallery";
@@ -439,7 +440,20 @@ function WorkspaceFutureReference({
   workspaceId: string | null | undefined;
   children?: ReactNode;
 }) {
+  const origin = useRemoteAttachmentOrigin();
   const resolved = useFutureReference(workspaceId, reference);
+  // A remote transcript has no workspace in this machine's store; the file
+  // lives on the host (the message was written there), so render the link
+  // straight away and let `FileLink` fetch it through `previewRemoteFile`.
+  if (origin && reference.targetType === "file") {
+    const file: StoredFile = {
+      path: reference.targetId,
+      name: basename(reference.targetId),
+      insideWorkspace: false,
+      relativePath: null,
+    };
+    return <FileLink file={file}>{children}</FileLink>;
+  }
   const fileLink = renderFileReference(reference, resolved, children);
   if (fileLink)
     return fileLink;

@@ -1,12 +1,15 @@
 import type { ReactNode } from "react";
 import type { StoredFile } from "../../../integrations/storage/types";
-import { useCallback, useState } from "react";
+import type { RemotePreviewFile } from "../../remote-peer/remotePeerClient";
+import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { openPath, revealPath } from "../../../integrations/storage/files";
 import { copyText } from "../../../lib/clipboard";
 import { emitFutureEvent } from "../../../lib/futureEvents";
 import { FilePreviewOverlay } from "../../filepreview/FilePreviewOverlay";
 import { previewKindForPath } from "../../filepreview/previewKind";
+import { useRemoteAttachmentOrigin } from "../../remote-peer/RemoteAttachmentOrigin";
+import { previewRemoteFile } from "../../remote-peer/remotePeerClient";
 import { usePreviewMarkdown } from "../PreviewMarkdownContext";
 import { LinkContextMenu } from "./LinkContextMenu";
 import { useLinkContextMenu } from "./useLinkContextMenu";
@@ -35,37 +38,101 @@ function toFileUrl(path: string): string {
  * so the click always routes through our handlers. In-workspace files show
  * their workspace-relative path, files written elsewhere (e.g. `~/Desktop`)
  * show the full path.
+ *
+ * A link inside a remote transcript names a file on the host's disk
+ * (`RemoteAttachmentOrigin`): click fetches it through `previewRemoteFile` and
+ * then previews / opens the fetched copy here, the same way an attachment chip
+ * does. Opening the host path directly would look on this machine's disk.
  */
 export function FileLink({ file, children }: { file: StoredFile; children?: ReactNode }) {
   const { t } = useTranslation("markdown");
   const menu = useLinkContextMenu();
   const preview = usePreviewMarkdown();
+  const origin = useRemoteAttachmentOrigin();
   const [previewing, setPreviewing] = useState(false);
+  const [fetched, setFetched] = useState<RemotePreviewFile | null>(null);
+  const remoteRequestRef = useRef<Promise<RemotePreviewFile | null> | null>(null);
 
   const display = file.insideWorkspace && file.relativePath ? file.relativePath : file.path;
   const previewKind = previewKindForPath(file.path);
 
   // Stable identities so `FilePreviewOverlay` (and its `handleError`) don't get a
   // fresh callback every render — that churn would re-fire the preview loaders.
-  const open = useCallback(async () => {
+  const openLocal = useCallback(async (path: string) => {
     try {
-      await openPath(file.path);
+      await openPath(path);
     }
     catch {
       emitFutureEvent("toast", { message: t("fileLink.notFound", { name: file.name }), tone: "error" });
     }
-  }, [file.path, file.name, t]);
+  }, [file.name, t]);
 
-  const openExternal = useCallback(() => void open(), [open]);
+  const open = useCallback(() => openLocal(file.path), [openLocal, file.path]);
+
+  const fetchRemoteFile = useCallback((): Promise<RemotePreviewFile | null> => {
+    if (fetched)
+      return Promise.resolve(fetched);
+    if (remoteRequestRef.current)
+      return remoteRequestRef.current;
+    if (!origin)
+      return Promise.resolve(null);
+    const request = previewRemoteFile({
+      desktopId: origin.desktopId,
+      path: file.path,
+      name: file.name,
+      sessionId: origin.sessionId,
+    }).then((value) => {
+      setFetched(value);
+      return value;
+    }).catch(() => {
+      emitFutureEvent("toast", { message: t("fileLink.remoteUnavailable", { name: file.name }), tone: "error" });
+      return null;
+    }).finally(() => {
+      remoteRequestRef.current = null;
+    });
+    remoteRequestRef.current = request;
+    return request;
+  }, [fetched, origin, file.path, file.name, t]);
+
+  const openExternal = useCallback(() => {
+    if (origin) {
+      void fetchRemoteFile().then(value => value ? openLocal(value.path) : undefined);
+      return;
+    }
+    void open();
+  }, [fetchRemoteFile, open, openLocal, origin]);
   const closePreview = useCallback(() => setPreviewing(false), []);
-  const openPreview = useCallback(() => setPreviewing(true), []);
+  const openPreview = useCallback(() => {
+    if (origin) {
+      void fetchRemoteFile().then(async (value) => {
+        if (!value)
+          return;
+        if (previewKindForPath(value.name))
+          setPreviewing(true);
+        else
+          await openLocal(value.path);
+      });
+      return;
+    }
+    setPreviewing(true);
+  }, [fetchRemoteFile, openLocal, origin]);
 
   // Reveal is best-effort and silent on failure: the menu entry exists so a user
   // looking at a file name can find the file, and a folder window that will not
   // open is not worth a toast over the message they were reading.
-  const reveal = useCallback(() => void revealPath(file.path).catch(() => {}), [file.path]);
+  const reveal = useCallback(() => {
+    if (origin) {
+      void fetchRemoteFile().then(value => value ? revealPath(value.path).catch(() => {}) : undefined);
+      return;
+    }
+    void revealPath(file.path).catch(() => {});
+  }, [fetchRemoteFile, file.path, origin]);
 
   function activate() {
+    if (origin) {
+      openPreview();
+      return;
+    }
     // In preview mode a previewable target opens one level deeper in the
     // overlay's stack, so the reader walks back out with Escape instead of
     // leaving the app. Everything else — and any target when the host has
@@ -94,6 +161,8 @@ export function FileLink({ file, children }: { file: StoredFile; children?: Reac
     { label: t("fileLink.open"), onSelect: openExternal },
   ];
 
+  const fetchedKind = fetched ? previewKindForPath(fetched.name) : null;
+
   return (
     <>
       <a
@@ -109,18 +178,31 @@ export function FileLink({ file, children }: { file: StoredFile; children?: Reac
         {children ?? display}
       </a>
       {preview ? null : <LinkContextMenu controller={menu} items={items} />}
-      {!preview && previewKind
-        ? (
-            <FilePreviewOverlay
-              kind={previewKind}
-              name={file.name}
-              onClose={closePreview}
-              onOpenExternal={openExternal}
-              open={previewing}
-              path={file.path}
-            />
-          )
-        : null}
+      {origin
+        ? (fetched && fetchedKind
+            ? (
+                <FilePreviewOverlay
+                  kind={fetchedKind}
+                  name={fetched.name}
+                  onClose={closePreview}
+                  onOpenExternal={() => void openLocal(fetched.path)}
+                  open={previewing}
+                  path={fetched.path}
+                />
+              )
+            : null)
+        : (!preview && previewKind
+            ? (
+                <FilePreviewOverlay
+                  kind={previewKind}
+                  name={file.name}
+                  onClose={closePreview}
+                  onOpenExternal={openExternal}
+                  open={previewing}
+                  path={file.path}
+                />
+              )
+            : null)}
     </>
   );
 }
