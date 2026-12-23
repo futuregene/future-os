@@ -868,6 +868,7 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
         codex_window: Default::default(),
         supports_image_detail_original: false,
         max_tokens,
+        custom_rates: [false; 4],
         cost: Cost {
             input: cost_input,
             output: cost_output,

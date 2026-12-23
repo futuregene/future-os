@@ -98,6 +98,8 @@ pub(super) struct Lease {
     pub(super) continuation: Option<Continuation>,
     pub(super) prefix: Option<Prefix>,
     pub(super) resumed: bool,
+    pub(super) tier: Option<String>,
+    pub(super) effort: Option<String>,
 }
 
 pub(super) enum Start {
@@ -146,6 +148,8 @@ pub(super) async fn fresh(binary: PathBuf, epoch: u64, session: String) -> Resul
         account,
         threads: Vec::new(),
         resumed: false,
+        tier: None,
+        effort: None,
         session,
         prefix: None,
         continuation: None,
@@ -277,6 +281,8 @@ impl Lease {
         let turn = turn.as_str();
         let mut state = events::Turn::new(turn.to_owned());
         state.resumed = self.resumed;
+        state.tier.clone_from(&self.tier);
+        state.effort.clone_from(&self.effort);
         let mut reply = Reply::default();
         let content_idle = Duration::from_secs(super::super::llm_idle_timeout_secs());
         let mut deadline = Instant::now() + content_idle;
@@ -285,11 +291,15 @@ impl Lease {
             let frame = match early.pop_front() {
                 Some(frame) => Some(frame),
                 None if Instant::now() >= deadline && state.pending_calls() > 0 => None,
-                None if Instant::now() >= deadline => anyhow::bail!("Codex response timed out"),
+                None if Instant::now() >= deadline => {
+                    return Err(response_timeout_error(batch_end.is_some(), content_idle))
+                }
                 None => match timeout_at(deadline, self.server.next()).await {
                     Ok(result) => Some(result?),
                     Err(_) if state.pending_calls() > 0 => None,
-                    Err(_) => anyhow::bail!("Codex response timed out"),
+                    Err(_) => {
+                        return Err(response_timeout_error(batch_end.is_some(), content_idle))
+                    }
                 },
             };
             let before = state.pending_calls();
@@ -388,6 +398,16 @@ impl Lease {
     }
 }
 
+/// A quiet batch grace is a protocol stall, not the content-idle timeout the
+/// run loop retries; keep it distinguishable.
+fn response_timeout_error(in_tool_batch: bool, content_idle: Duration) -> anyhow::Error {
+    if in_tool_batch {
+        anyhow::anyhow!("Codex response timed out")
+    } else {
+        super::idle_timeout_error(content_idle.as_secs())
+    }
+}
+
 async fn publish(tx: &mpsc::Sender<Event>, events: Vec<Event>) -> Result<()> {
     for event in events {
         timeout(Duration::from_secs(30), tx.send(event))
@@ -482,6 +502,8 @@ read_msg
             server,
             threads: vec!["t".into()],
             resumed: false,
+            tier: None,
+            effort: None,
             session: "s".into(),
             prefix: Some(Prefix::new(&json!({}), "", std::slice::from_ref(&user))),
             continuation: None,
@@ -856,6 +878,8 @@ read_msg
             server,
             threads: vec!["t".into()],
             resumed: false,
+            tier: None,
+            effort: None,
             session: String::new(),
             prefix: None,
             continuation: None,

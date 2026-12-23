@@ -731,6 +731,7 @@ export async function upsertStreamingPreview(
         thinkingActive: projection.thinkingActive,
         reconnecting: projection.reconnecting,
         outputTokens: projection.outputTokens,
+        reasoningTokens: projection.reasoningTokens,
         // A read that just succeeded ends the streak: the note goes away by
         // itself, which is the whole point of it.
         previewStalled: undefined,
@@ -806,6 +807,7 @@ function streamingBubble(
     thinkingActive: projection.thinkingActive,
     reconnecting: projection.reconnecting,
     outputTokens: projection.outputTokens,
+    reasoningTokens: projection.reasoningTokens,
     // Feed MessageMeta's live elapsed timer so a re-attached run keeps
     // ticking instead of dropping its duration stat on switch-back.
     runStartedAt: runStartedAt ?? undefined,
@@ -854,6 +856,7 @@ export async function updatePendingMessageFromRunEvents(
         thinkingActive: projection.thinkingActive,
         reconnecting: projection.reconnecting,
         outputTokens: projection.outputTokens,
+        reasoningTokens: projection.reasoningTokens,
         // The streak is over (see upsertStreamingPreview).
         previewStalled: undefined,
       };

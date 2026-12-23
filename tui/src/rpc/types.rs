@@ -610,11 +610,13 @@ mod tests {
                 output_tokens: 789,
                 cache_read_tokens: 100_000,
                 cache_write_tokens: 0,
+                reasoning_tokens: None,
                 cost_cny: 0.1234,
                 cost_input_cny: 0.01,
                 cost_output_cny: 0.02,
                 cost_cache_read_cny: 0.09,
                 cost_cache_write_cny: 0.0,
+                ..Default::default()
             },
             permission_level: "all".into(),
             parent_session_id: None,

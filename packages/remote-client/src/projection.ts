@@ -147,6 +147,8 @@ export function messageToItems(message: AgentMessage): TimelineItem[] {
     ...(message.cacheReadTokens != null && message.cacheReadTokens > 0
       ? { cacheReadTokens: message.cacheReadTokens }
       : {}),
+    ...(message.cacheWriteTokens != null ? { cacheWriteTokens: message.cacheWriteTokens } : {}),
+    ...(message.reasoningTokens != null ? { reasoningTokens: message.reasoningTokens } : {}),
     ...(message.stopped ? { stopped: true } : {}),
     ...(message.truncated ? { truncated: true } : {}),
     ...(message.historyFold ? { historyFold: message.historyFold } : {}),
@@ -392,6 +394,8 @@ function mergeAssistantItems(
     ...(live.outputTokens !== undefined ? { outputTokens: live.outputTokens } : {}),
     ...(live.inputTokens !== undefined ? { inputTokens: live.inputTokens } : {}),
     ...(live.cacheReadTokens !== undefined ? { cacheReadTokens: live.cacheReadTokens } : {}),
+    ...(live.cacheWriteTokens !== undefined ? { cacheWriteTokens: live.cacheWriteTokens } : {}),
+    ...(live.reasoningTokens !== undefined ? { reasoningTokens: live.reasoningTokens } : {}),
     ...(live.failed ? { failed: true } : {}),
     ...(live.stopped ? { stopped: true } : {}),
     ...(live.truncated ? { truncated: true } : {}),
@@ -1162,6 +1166,7 @@ function buildLiveAssistantItem(
     segments: MessageSegment[];
     activityItems: AgentActivityItem[];
     outputTokens: number;
+    reasoningTokens?: number;
     stopped: boolean;
     truncated: boolean;
   },
@@ -1191,6 +1196,7 @@ function buildLiveAssistantItem(
     ...(segments.length > 0 ? { segments } : {}),
     ...(durationMs != null ? { durationMs } : {}),
     ...(projection.outputTokens > 0 ? { outputTokens: projection.outputTokens } : {}),
+    ...(projection.reasoningTokens !== undefined ? { reasoningTokens: projection.reasoningTokens } : {}),
     ...(projection.stopped ? { stopped: true } : {}),
     ...(projection.truncated ? { truncated: true } : {}),
   };

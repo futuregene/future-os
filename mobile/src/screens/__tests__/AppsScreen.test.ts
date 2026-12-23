@@ -1,9 +1,10 @@
 import { createElement } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { BackHandler, StyleSheet, Text } from "react-native";
+import { BackHandler, Modal, StyleSheet, Text } from "react-native";
 import { AppsScreen } from "../AppsScreen";
 import { ActionMenu } from "../../components/ActionMenu";
+import { Button } from "../../components/Button";
 import type { RemoteAppSnapshot, RemoteAppSummary, LiteApp } from "../../remote/appTypes";
 import { desktopDraftKey } from "../../remote/desktopDraftKey";
 import { loadSessionDraft, saveSessionDraft } from "../../remote/draftStorage";
@@ -46,6 +47,7 @@ function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "ap
     updateAppMeta: jest.fn(async () => ({})),
     setAppPinned: jest.fn(async () => undefined),
     moveApp: jest.fn(async () => undefined),
+    deleteApp: jest.fn(async () => undefined),
     prepareAppModify: jest.fn(async () => ({
       workspace: { id: "ws-watchlist", name: "Watchlist", path: "/apps/watchlist" },
       sessionId: "sess-1",
@@ -103,6 +105,7 @@ jest.mock("lucide-react-native", () => ({
   Plus: "Plus",
   RefreshCw: "RefreshCw",
   Search: "Search",
+  Trash2: "Trash2",
   TriangleAlert: "TriangleAlert",
   X: "X",
 }));
@@ -734,6 +737,54 @@ test("pins and unpins a remote app and refreshes that desktop's list", async () 
   expect(mockScoped.get("d1")!.setAppPinned).toHaveBeenCalledWith("watchlist", true);
   expect(mockScoped.get("d1")!.listApps).toHaveBeenCalledTimes(2);
   expect(mockScoped.get("d1")!.openApp).not.toHaveBeenCalled();
+});
+
+test("deletes a remote app after confirmation and refreshes that desktop's list", async () => {
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  await act(async () => {
+    button("apps.deleteAction: Watchlist").props.onPress({ stopPropagation: jest.fn() });
+  });
+  expect(paintedTexts()).toContain("apps.deleteTitle: Watchlist");
+  const modal = tree.root.findAllByType(Modal).find(node => node.props.visible === true)!;
+  const confirm = modal.findAllByType(Button)
+    .find(node => node.props.label === "apps.deleteConfirmAction")!;
+  act(() => { confirm.props.onPress(); });
+  await act(async () => { modal.props.onDismiss(); });
+  await flush();
+
+  expect(mockScoped.get("d1")!.deleteApp).toHaveBeenCalledWith("watchlist");
+  expect(mockScoped.get("d1")!.listApps).toHaveBeenCalledTimes(2);
+  expect(mockScoped.get("d1")!.openApp).not.toHaveBeenCalled();
+});
+
+test("reports a failed app delete instead of leaving it silent", async () => {
+  mockScoped.get("d1")!.deleteApp.mockRejectedValueOnce(new Error("app is open"));
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  await act(async () => {
+    button("apps.deleteAction: Watchlist").props.onPress({ stopPropagation: jest.fn() });
+  });
+  const modal = tree.root.findAllByType(Modal).find(node => node.props.visible === true)!;
+  const confirm = modal.findAllByType(Button)
+    .find(node => node.props.label === "apps.deleteConfirmAction")!;
+  act(() => { confirm.props.onPress(); });
+  await act(async () => { modal.props.onDismiss(); });
+  await flush();
+
+  expect(paintedTexts()).toContain("apps.deleteFailed: app is open");
+});
+
+test("hides the app delete control without apps_manage_v1", async () => {
+  mockScoped.set("d1", remoteWithApps([app("watchlist", "Watchlist")], ["apps_v1"]));
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  expect(tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.deleteAction: Watchlist",
+  )).toHaveLength(0);
 });
 
 test("drags a remote app handle to reorder within its group", async () => {

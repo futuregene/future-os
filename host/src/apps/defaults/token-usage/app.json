@@ -1,19 +1,19 @@
 {
   "id": "token-usage",
   "title": "Token 消耗",
-  "description": "本机会话的输入、输出、缓存命中与花费统计",
+  "description": "本机会话的输入、输出、缓存命中、API 估价与平台积分",
   "icon": "coins",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 8,
+  "version": 10,
   "widget": {
     "path": "/api/summary",
     "ttlSeconds": 60,
     "updatedAt": "at",
-    "series": "dailyCredits",
+    "series": "dailyTokens",
     "fields": [
       { "label": "Tokens", "key": "tokens" },
-      { "label": "Credits", "key": "credits" }
+      { "label": "会话", "key": "sessions" }
     ]
   },
   "isolate": true,
@@ -28,7 +28,7 @@
     {
       "id": "summary",
       "title": "读取今日用量摘要",
-      "description": "读取今天的 token、缓存命中与花费摘要",
+      "description": "读取今天的 token、缓存、API 估价与平台积分摘要",
       "method": "GET",
       "path": "/api/summary"
     }

@@ -66,8 +66,8 @@ const SVG_NS = "http://www.w3.org/2000/svg";
  * WebKit keeps a GPU compositing surface alive for as long as a focused
  * editable blinks its native caret (roughly 485–510 MiB of `owned unmapped
  * (graphics)` on macOS, regardless of window size). After a short idle period
- * we switch the editor to `-webkit-user-modify: read-only`, which stops that
- * native blink, and draw a tiny composited caret ourselves. Any input wakes the
+ * we draw a composited caret. Only an unfocused editor may become read-only
+ * to release the retained surface without losing focus. Any input wakes the
  * native editable synchronously before the browser's default action.
  */
 const CARET_IDLE_DELAY_MS = 1500;
@@ -583,15 +583,9 @@ export function MentionEditor({
     return () => document.removeEventListener("selectionchange", remember);
   }, []);
 
-  // Keep the editor's native caret from blinking forever while idle: in WebKit
-  // that blink alone holds ~500 MiB of GPU graphics memory. After inactivity we
-  // set the editor read-only (no native caret) and, while it holds focus, show
-  // a small blinking overlay at the same caret position. The class is applied
-  // even when focus has drifted to the document body: WebKit keeps the GPU
-  // surface alive for the editor's retained caret until `user-modify` changes.
-  // Any input or pointer event wakes the editor synchronously, before the
-  // browser's default action, so typing, paste, drop, click, IME composition
-  // and programmatic edits all behave as before.
+  // Hide the native caret while idle. The CSS :not(:focus) guard is essential:
+  // WebKit can blur a focused editor when user-modify becomes read-only, so
+  // its own keydown listener would never receive the next keystroke.
   useEffect(() => {
     const editor = editorRef.current;
     const wrapper = wrapperRef.current;
@@ -695,7 +689,7 @@ export function MentionEditor({
         return;
       if (caretIdleRef.current) {
         // The selection moved while idle: reposition the overlay but keep the
-        // read-only suppression running.
+        // native caret hidden.
         showOverlay();
         return;
       }

@@ -293,6 +293,14 @@ pub struct SessionStatsPayload {
     /// Carried as a raw JSON number: the agent emits an integer literal and
     /// parity must preserve the int-vs-float representation exactly.
     pub cost: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_credits: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits_partial: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_cny: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate_partial: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,6 +309,11 @@ pub struct StatsTokensPayload {
     pub input: i64,
     pub output: i64,
     pub cache_read: i64,
+    #[serde(default)]
+    pub cache_write: i64,
+    pub cache_hit_rate: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<i64>,
     pub total: i64,
 }
 

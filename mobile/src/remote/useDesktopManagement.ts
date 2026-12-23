@@ -360,6 +360,8 @@ export function useDesktopManagement(
       request<void>({ type: "set_app_pinned", appId, appPinned: pinned }, true),
     moveApp: (appId: string, pinned: boolean, index: number) =>
       request<void>({ type: "move_app", appId, appPinned: pinned, appIndex: index }, true),
+    deleteApp: (appId: string) =>
+      request<void>({ type: "delete_app", appId }, true),
     prepareAppModify: async (appId: string): Promise<RemoteAppModifyTarget> => {
       const raw = await request<Record<string, unknown> | null>({ type: "prepare_app_modify", appId });
       const workspace = raw && typeof raw.workspace === "object" && raw.workspace !== null

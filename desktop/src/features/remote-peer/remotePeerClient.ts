@@ -13,9 +13,6 @@ import type {
   AppsRuntimeStatus,
   AppsSnapshot,
   AppSummary,
-  AppWidgetEntry,
-  AppWidgetMetric,
-  AppWidgetSummary,
 } from "../apps/appsClient";
 import type { GitCommitDetail, GitGraphListing } from "../git-history/types";
 import type { RemoteCatalog, RemoteSessionRow, RemoteWorkspaceRow } from "./mergeConversations";
@@ -1656,7 +1653,6 @@ export async function listRemoteApps(desktopId: string): Promise<RemoteAppSnapsh
         draft: row.draft === true,
         actions: parseRemoteAppActions(row.actions),
         lite: parseLiteApp(row.lite),
-        hasWidget: row.hasWidget === true,
       }];
     }),
     serverRunning: raw.serverRunning === true,
@@ -1689,64 +1685,6 @@ export async function callRemoteAppAction(
     ok: raw.ok === true,
     body: raw.body,
   };
-}
-
-/** A paired host's card widget summaries (`apps_v1`). */
-export async function listRemoteWidgetSummaries(
-  desktopId: string,
-  ids: string[],
-): Promise<AppWidgetEntry[]> {
-  if (ids.length === 0)
-    return [];
-  const raw = await requestRemotePeer<unknown>(
-    desktopId,
-    { type: "app_widget_summaries", appRequest: { ids } },
-    "list",
-  );
-  const rows = Array.isArray(raw)
-    ? raw
-    : raw && typeof raw === "object" && Array.isArray((raw as { entries?: unknown }).entries)
-      ? (raw as { entries: unknown[] }).entries
-      : null;
-  if (!rows)
-    throw new Error("remote widget summaries were empty");
-  return rows.flatMap((entry): AppWidgetEntry[] => {
-    if (!entry || typeof entry !== "object")
-      return [];
-    const row = entry as Record<string, unknown>;
-    if (typeof row.appId !== "string" || !row.appId)
-      return [];
-    const rawSummary = row.summary;
-    let summary: AppWidgetSummary | null = null;
-    if (rawSummary && typeof rawSummary === "object") {
-      const summaryRow = rawSummary as Record<string, unknown>;
-      const metrics = (Array.isArray(summaryRow.metrics) ? summaryRow.metrics : [])
-        .flatMap((metric): AppWidgetMetric[] => {
-          if (!metric || typeof metric !== "object")
-            return [];
-          const item = metric as Record<string, unknown>;
-          if (typeof item.label !== "string" || typeof item.value !== "string")
-            return [];
-          return [{ label: item.label, value: item.value }];
-        });
-      summary = {
-        appId: typeof summaryRow.appId === "string" && summaryRow.appId ? summaryRow.appId : row.appId,
-        metrics,
-        text: typeof summaryRow.text === "string" ? summaryRow.text : null,
-        updatedAt: typeof summaryRow.updatedAt === "number" && Number.isFinite(summaryRow.updatedAt)
-          ? summaryRow.updatedAt
-          : null,
-        fetchedAt: typeof summaryRow.fetchedAt === "number" && Number.isFinite(summaryRow.fetchedAt)
-          ? summaryRow.fetchedAt
-          : Date.now(),
-      };
-    }
-    return [{
-      appId: row.appId,
-      summary,
-      error: typeof row.error === "string" ? row.error : null,
-    }];
-  });
 }
 
 /** A paired host's live app diagnostics (`app_status`), same shape as `apps_status`. */

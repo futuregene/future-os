@@ -536,6 +536,7 @@ fn drop_kind_from_entry(
             });
             let mut removed = (before - blocks.len()) as u64;
             if let Some(meta) = entry.meta.as_mut().and_then(|meta| meta.as_object_mut()) {
+                meta.remove(crate::types::AgentMessage::FROZEN_IMAGES_KEY);
                 if meta.remove("attachments").is_some() {
                     removed = removed.max(1);
                 }

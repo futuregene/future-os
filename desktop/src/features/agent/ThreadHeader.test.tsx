@@ -29,9 +29,12 @@ const thread = {
 const usage = {
   inputTokens: 1_000_000,
   outputTokens: 100_000,
+  reasoningTokens: 1234,
   cacheReadTokens: 200_000,
   cacheWriteTokens: 50_000,
-  costCny: 1.2345,
+  costCny: 99,
+  providerCredits: 7.1234,
+  estimatedCostCny: 1.2345,
   costInputCny: 0.75,
   costOutputCny: 0.4,
   costCacheReadCny: 0.08,
@@ -68,6 +71,7 @@ it("opens the breakdown from an icon, and keeps the amount out of the header", a
   const button = container.querySelector<HTMLButtonElement>("[data-testid=thread-usage]")!;
   // An icon, not the figure: the header is for the conversation.
   expect(button.textContent).toBe("");
+  expect(button.getAttribute("aria-label")).toBe("Token usage, credits and estimates");
   expect(button.querySelector("svg")).not.toBeNull();
   expect(container.textContent).not.toContain("¥");
 
@@ -79,13 +83,19 @@ it("opens the breakdown from an icon, and keeps the amount out of the header", a
 
   // The dialog names the conversation and splits the tokens by category, with
   // the non-cached input remainder billed as plain input.
-  expect(document.body.textContent).toContain("Token usage and amount");
+  expect(document.body.textContent).toContain("Token usage, credits and estimates");
   expect(document.body.textContent).toContain("Priced conversation");
   const row = (label: string) =>
     document.querySelector(`[data-testid="usage-row-${label}"]`)?.textContent;
+  expect(document.body.textContent).toContain("Provider credits used");
+  expect(document.body.textContent).toContain("API-equivalent estimate (CNY)");
+  expect(document.body.textContent).not.toContain("¥99");
+  expect(document.querySelector("[data-testid=usage-credits]")!.textContent).toBe("7.1234");
   expect(row("Input")).toContain("750,000");
   expect(row("Input")).toContain("¥0.75");
   expect(row("Output")).toContain("100,000");
+  expect(document.body.textContent).toContain("Cache hit 20.0%");
+  expect(document.body.textContent).toContain("Output includes 1,234 reasoning tokens");
   expect(row("Output")).toContain("¥0.4");
   expect(row("Cache read")).toContain("¥0.08");
   expect(row("Cache write")).toContain("¥0.0045");
@@ -127,18 +137,18 @@ it("closes the usage dialog without unmounting the header", async () => {
     />,
   );
   await act(async () => container.querySelector<HTMLButtonElement>("[data-testid=thread-usage]")!.click());
-  expect(document.body.textContent).toContain("Token usage and amount");
+  expect(document.body.textContent).toContain("Token usage, credits and estimates");
 
   // Escape is the overlay's close gesture.
   await act(async () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" }));
   });
 
-  expect(document.body.textContent).not.toContain("Token usage and amount");
+  expect(document.body.textContent).not.toContain("Token usage, credits and estimates");
   // The header itself is still there, and can open it again.
   expect(container.querySelector("[data-testid=thread-usage]")).not.toBeNull();
   await act(async () => container.querySelector<HTMLButtonElement>("[data-testid=thread-usage]")!.click());
-  expect(document.body.textContent).toContain("Token usage and amount");
+  expect(document.body.textContent).toContain("Token usage, credits and estimates");
 });
 
 it("falls back to the default title and renders with no shell action", async () => {
@@ -162,7 +172,7 @@ it("falls back to the default title and renders with no shell action", async () 
   // Opening the dialog shows the same fallback in its title.
   await act(async () => container.querySelector<HTMLButtonElement>("[data-testid=thread-usage]")!.click());
   expect(document.body.textContent).toContain("FutureOS");
-  expect(document.body.textContent).toContain("Token usage and amount");
+  expect(document.body.textContent).toContain("Token usage, credits and estimates");
 
   // The dialog is named after the conversation, and with no `action` prop the
   // trailing slot contributes no element at all.
@@ -181,20 +191,27 @@ it("falls back to the default title and renders with no shell action", async () 
   expect(withAction.querySelector("[data-action]")?.textContent).toBe("Compact");
 });
 
-it("shows tokens only when the model has no prices configured", async () => {
+const noSplit = { costInputCny: 0, costOutputCny: 0, costCacheReadCny: 0, costCacheWriteCny: 0 };
+
+it.each([
+  { fields: { providerCredits: 0, creditsPartial: true, estimatedCostCny: undefined }, credits: "Some requests only0", estimate: "—", output: "—" },
+  { fields: { providerCredits: undefined, estimatedCostCny: 0 }, credits: "—", estimate: "¥0", output: "¥0" },
+  { fields: { providerCredits: 0.00001, estimatedCostCny: 0.42, estimatePartial: true, costOutputCny: 0.42 }, credits: "<0.0001", estimate: "Some requests only¥0.42", output: "¥0.42" },
+  { fields: { providerCredits: undefined, estimatedCostCny: undefined }, credits: "—", estimate: "—", output: "—" },
+])("keeps credits ($credits) separate from the estimate ($estimate)", async ({ fields, credits, estimate, output }) => {
   const container = render(
     <ThreadHeader
       leftPanelExpanded
       onToggleLeftPanel={() => {}}
       thread={thread}
-      usage={{ ...usage, costInputCny: 0, costOutputCny: 0, costCacheReadCny: 0, costCacheWriteCny: 0 }}
+      usage={{ ...usage, ...noSplit, ...fields }}
     />,
   );
   await act(async () => container.querySelector<HTMLButtonElement>("[data-testid=thread-usage]")!.click());
-  expect(document.querySelector(`[data-testid="usage-row-Output"]`)!.textContent).toContain("—");
-  expect(document.body.textContent).toContain("no prices configured");
-  // The billed total is still shown — it is the provider's own figure.
-  expect(document.querySelector("[data-testid=usage-total]")!.textContent).toBe("¥1.2345");
+  expect(document.querySelector(`[data-testid="usage-row-Output"] td:last-child`)!.textContent).toBe(output);
+  expect(document.querySelector("[data-testid=usage-credits]")!.textContent).toBe(credits);
+  expect(document.querySelector("[data-testid=usage-total]")!.textContent).toBe(estimate);
+  expect(document.body.textContent).not.toContain("¥99");
 });
 
 /**
@@ -320,7 +337,7 @@ it("opens the same account book from the keyboard", async () => {
     // and then shows the same dialog.
     expect(revalidateUsage).toHaveBeenCalledWith("t1");
     await act(async () => {});
-    expect(document.body.textContent).toContain("Token usage and amount");
+    expect(document.body.textContent).toContain("Token usage, credits and estimates");
   }
   finally {
     uninstall();
@@ -341,7 +358,7 @@ it("leaves the usage key unclaimed on a conversation with no agent session", () 
     act(() => window.dispatchEvent(event));
     // Nothing to account for: the press stays free and no empty dialog appears.
     expect(event.defaultPrevented).toBe(false);
-    expect(document.body.textContent).not.toContain("Token usage and amount");
+    expect(document.body.textContent).not.toContain("Token usage, credits and estimates");
   }
   finally {
     uninstall();

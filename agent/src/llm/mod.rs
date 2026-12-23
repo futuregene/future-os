@@ -495,9 +495,13 @@ fn project_media_inputs(request: &mut schema::ModelRequest, caps: &schema::Model
 
         if caps.supports_image_input {
             if !message
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::Image { .. }))
+                .metadata
+                .as_ref()
+                .is_some_and(|m| m.contains_key(crate::types::AgentMessage::FROZEN_IMAGES_KEY))
+                && !message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Image { .. }))
             {
                 for (kind, path) in &attachments {
                     if kind != "image" {

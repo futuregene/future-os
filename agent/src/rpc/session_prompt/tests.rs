@@ -893,12 +893,7 @@ async fn a_fusion_parent_freezes_the_images_its_panel_may_need() {
     let fixture = run_fixture_with_id(provider, "fusion-images", &uuid::Uuid::new_v4().to_string());
     let workspace = fixture.workspace().clone();
     let png = workspace.join("attached.png");
-    // The header bytes a PNG detector accepts; the encoder only needs bytes.
-    std::fs::write(
-        &png,
-        [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0],
-    )
-    .unwrap();
+    image::RgbImage::new(2, 2).save(&png).unwrap();
     let mut session = fixture.session;
     // The fixture's registry holds no catalog entry for `mock`, so the parent
     // model is text-only: the panel's need for the image is what keeps it.
@@ -1133,6 +1128,7 @@ async fn prompt_projects_typed_model_and_tool_events_end_to_end() {
         prompt_tokens: 3,
         completion_tokens: 2,
         total_tokens: 5,
+        reasoning_tokens: Some(1),
         ..Default::default()
     };
     let provider = ScriptedProvider::new(vec![
@@ -1186,6 +1182,9 @@ async fn prompt_projects_typed_model_and_tool_events_end_to_end() {
     let output_path = fixture.workspace().join("typed.txt");
     let mut events = fixture.session.broadcaster.subscribe();
     let mut session = fixture.session;
+    // A prior turn's usage belongs in session totals but not this reply.
+    session.tokens_out.store(9, Ordering::Relaxed);
+    session.tokens_reasoning.lock().record(3);
     session.prompt("write typed", &[], &[], None, None).unwrap();
 
     let mut event_types = Vec::new();
@@ -1208,6 +1207,9 @@ async fn prompt_projects_typed_model_and_tool_events_end_to_end() {
         }
         event_types.push(event.event_type.clone());
         if event.event_type == "agent_end" {
+            let end: serde_json::Value = serde_json::from_str(&event.data).unwrap();
+            assert_eq!(end["usage"]["reasoning_tokens"], 2);
+            assert_eq!(end["usage"]["output_tokens"], 4);
             break;
         }
     }
@@ -1236,6 +1238,39 @@ async fn prompt_projects_typed_model_and_tool_events_end_to_end() {
         ]
     );
     assert_eq!(std::fs::read_to_string(output_path).unwrap(), "typed");
+    let stored = session.session_manager.load("s1").unwrap();
+    assert_eq!(stored.get_session_info().unwrap()["tokens_reasoning"], 5);
+    let terminal = stored
+        .entries
+        .iter()
+        .rev()
+        .find(|e| e.entry_type == "run_terminal")
+        .unwrap();
+    let ledger = terminal.content.as_ref().unwrap()["request_usage"]
+        .as_array()
+        .unwrap();
+    assert_eq!(ledger.len(), 2);
+    assert_ne!(ledger[0]["requestId"], ledger[1]["requestId"]);
+    for request in ledger {
+        assert_eq!(request["inputTokens"], 3);
+        assert_eq!(request["outputTokens"], 2);
+        assert_eq!(request["reasoningTokens"], 1);
+        assert!(request.get("creditCost").is_none());
+    }
+    let page = session
+        .session_manager
+        .history_page("s1", None, Some(0), Some(20))
+        .unwrap();
+    let replies: Vec<_> = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "assistant")
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert!(replies[0]["usage"].get("reasoningTokens").is_none());
+    assert_eq!(replies[1]["usage"]["reasoningTokens"], 2);
+    assert_eq!(replies[1]["usage"]["outputTokens"], 4);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -3390,6 +3425,149 @@ async fn prompt_workspace_permission_routes_through_approval_gate() {
 }
 
 // ── coverage batch 24: per-line residuals ─────────────────────────────────
+
+#[tokio::test(flavor = "current_thread")]
+async fn interrupted_queue_recovers_accepted_image_without_its_source() {
+    let fixture = run_fixture(ScriptedProvider::new(vec![]), "image-receipt");
+    let path = fixture.workspace().join("queued.png");
+    image::RgbImage::from_fn(128, 128, |x, y| {
+        image::Rgb([x as u8, y as u8, (x * y) as u8])
+    })
+    .save(&path)
+    .unwrap();
+    let url = crate::utils::image_data_url_for_model(path.to_str().unwrap()).unwrap();
+    assert!(url.len() > 4096);
+    let mut session = fixture.session;
+    let manager = session.session_manager.clone();
+    let id = session.session_id.clone();
+    let mut saved = crate::session::Session::new(".", "mock");
+    saved.id = id.clone();
+    saved.entries.push(crate::session::SessionEntry::new_user(
+        "user",
+        serde_json::json!("prior"),
+    ));
+    manager.save(&saved).unwrap();
+    session.runtime.begin(Some("held"), None).unwrap();
+    session
+        .enqueue_prompt(
+            "queued",
+            &[],
+            &[crate::types::Attachment {
+                kind: "image".into(),
+                path: path.to_string_lossy().into_owned(),
+                ..Default::default()
+            }],
+            None,
+            "image-receipt",
+            crate::runtime::BusyPolicy::EnqueueIfBusy,
+        )
+        .unwrap();
+    session.scheduled_snapshots.clear();
+    std::fs::remove_file(path).unwrap();
+    manager
+        .storage()
+        .unwrap()
+        .recover_queued_receipts(Some(&id), false)
+        .unwrap();
+    let restored =
+        crate::session::entries_to_agent_messages(&manager.load(&id).unwrap().entries, true);
+    assert!(restored
+        .iter()
+        .flat_map(|m| &m.content)
+        .any(|block| matches!(block,
+            crate::types::ContentBlock::Image { image_url } if image_url.url.as_ref() == Some(&url)
+        )));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queued_images_freeze_per_submission_and_survive_reload() {
+    let provider = ScriptedProvider::new(vec![text_turn("seen")]);
+    let fixture = run_fixture(provider.clone(), "image-snapshots");
+    let path = fixture.workspace().join("capture.png");
+    let mut session = fixture.session;
+    session
+        .model_registry
+        .write()
+        .test_insert(crate::models::Model {
+            id: "mock".into(),
+            provider: "mock".into(),
+            api: "openai-completions".into(),
+            api_key: "fixture".into(),
+            input: vec!["text".into(), "image".into()],
+            output: vec!["text".into()],
+            ..Default::default()
+        });
+    let held = session.runtime.begin(Some("held"), None).unwrap();
+    let attachment = crate::types::Attachment {
+        path: path.to_string_lossy().into_owned(),
+        kind: "image".into(),
+        name: "display.png".into(),
+        ..Default::default()
+    };
+    let capture = |color: u8| {
+        // Larger than the inline extension threshold: exercise the actual content store.
+        image::RgbImage::from_fn(128, 128, |x, y| image::Rgb([x as u8, (x * y) as u8, color]))
+            .save(&path)
+            .unwrap();
+        crate::utils::image_data_url_for_model(&attachment.path).unwrap()
+    };
+    let enqueue = |session: &mut ServerSession| {
+        session.enqueue_prompt(
+            "compare",
+            &[],
+            std::slice::from_ref(&attachment),
+            None,
+            "request-picture",
+            crate::runtime::BusyPolicy::EnqueueIfBusy,
+        )
+    };
+    assert!(
+        enqueue(&mut session).is_err(),
+        "missing image must not be silently queued"
+    );
+    let first = capture(1);
+    let ack = enqueue(&mut session).unwrap();
+    let second = capture(2);
+    session
+        .edit_queued_run_with_attachments(
+            &ack.run_id,
+            "compare both",
+            None,
+            vec![attachment.clone()],
+        )
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        enqueue(&mut session).unwrap().accepted_state,
+        crate::runtime::RunAcceptedState::Existing
+    );
+    session.runtime.begin_finalizing(&held);
+    session.runtime.finish(&held);
+    session.start_next_scheduled().unwrap();
+    wait_for_run_end(&session).await;
+    let check = |messages: &[AgentMessage]| {
+        let user = messages.iter().find(|m| m.role == "user").unwrap();
+        let urls: Vec<_> = user
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                crate::types::ContentBlock::Image { image_url } => image_url.url.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(urls, [first.as_str(), second.as_str()]);
+        let meta = user.metadata.as_ref().unwrap();
+        assert_eq!(meta["attachments"][0]["path"], attachment.path);
+        assert_eq!(meta["attachments"][1]["name"], "display.png");
+    };
+    check(&provider.requests.lock().unwrap()[0].messages);
+    capture(3);
+    let loaded = session.session_manager.load(&session.session_id).unwrap();
+    check(&crate::session::entries_to_agent_messages(
+        &loaded.entries,
+        true,
+    ));
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn queued_run_prompt_uses_accepted_model_and_thinking() {

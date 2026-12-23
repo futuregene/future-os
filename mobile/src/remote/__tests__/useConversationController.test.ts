@@ -454,6 +454,10 @@ describe("session usage", () => {
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
     costCny: 0.5,
+    providerCredits: 0,
+    creditsPartial: true,
+    estimatedCostCny: 0.5,
+    estimatePartial: false,
     costInputCny: 0.3,
     costOutputCny: 0.2,
     costCacheReadCny: 0,
@@ -481,7 +485,7 @@ describe("session usage", () => {
     act(() => current(h).applySessionSettings("s1", { usage }));
     expect(current(h).sessionUsage).toEqual(usage);
     // Every reconnect / run settle read replaces the figures.
-    const later = { ...usage, costCny: 0.9 };
+    const later = { ...usage, providerCredits: 2, estimatedCostCny: 0.9, estimatePartial: true };
     act(() => current(h).applySessionSettings("s1", { usage: later }));
     expect(current(h).sessionUsage).toEqual(later);
     // A model/thinking notification carries no usage: it must not wipe the

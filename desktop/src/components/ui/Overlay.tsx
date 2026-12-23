@@ -13,19 +13,22 @@ export function Overlay({
   backdropBlur = "default",
   children,
   onClose,
+  onNewChat,
   open,
 }: {
   /** File/image previews can request a stronger blur without affecting dialogs. */
   backdropBlur?: "default" | "strong";
   children: ReactNode;
   onClose: () => void;
+  /** File previews can dismiss themselves for the new conversation command. */
+  onNewChat?: () => void;
   open: boolean;
 }) {
   const { t } = useTranslation("common");
   const { isTop } = useOverlayLayer(open);
   // A modal holds the keyboard for as long as it is up: the transcript behind it
   // must not answer an unmodified arrow key (see `lib/keyboardOwners`).
-  useKeyboardOwner(open);
+  useKeyboardOwner(open, onNewChat);
 
   useEffect(() => {
     if (!open) {

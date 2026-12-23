@@ -41,8 +41,6 @@ interface MockApp {
   status: "ok" | "invalid" | "backendError";
   error: string | null;
   lastOpened: number;
-  /** Mirrors `app.json`'s `widget` declaration: the card renders a native summary. */
-  hasWidget?: boolean;
   /** Mirrors `app.json`'s `lite` declaration: the desktop paints it without an iframe. */
   lite?: MockLite | null;
 }
@@ -58,7 +56,6 @@ const APPS: MockApp[] = [
     status: "ok",
     error: null,
     lastOpened: Date.now() - 1000 * 60 * 5,
-    hasWidget: true,
   },
   {
     id: "token-usage",
@@ -240,41 +237,4 @@ export function appsOpenUrl(args: { id?: string; theme?: string } | null | undef
   const id = String(args?.id ?? "");
   const theme = args?.theme === "light" ? "light" : "dark";
   return `${APP_BASE()}/a/${id}/#__token=${APP_TOKEN()}&__theme=${theme}`;
-}
-
-/**
- * Card widget summaries for the harness: what `apps_widget_summaries` returns
- * after reading each app's declared `widget.path`. Only `system-monitor`
- * declares one in the real defaults, so only it carries summary data here;
- * an id without data answers with a per-entry error like the host does.
- */
-export function appsWidgetSummaries(args: { ids?: string[] | null } | null | undefined) {
-  const requested = Array.isArray(args?.ids) && args!.ids!.length > 0 ? args!.ids! : [];
-  const now = Date.now();
-  const summaries: Record<string, {
-    appId: string;
-    metrics: Array<{ label: string; value: string }>;
-    text: string | null;
-    updatedAt: number;
-    fetchedAt: number;
-  }> = {
-    "system-monitor": {
-      appId: "system-monitor",
-      metrics: [
-        { label: "CPU", value: "12%" },
-        { label: "内存", value: "48%" },
-        { label: "GPU", value: "23%" },
-        { label: "磁盘", value: "61%" },
-      ],
-      text: null,
-      updatedAt: now - 1000 * 12,
-      fetchedAt: now,
-    },
-  };
-  return requested.map((id) => {
-    const summary = summaries[id];
-    return summary
-      ? { appId: id, summary, error: null }
-      : { appId: id, summary: null, error: "widget summary unavailable" };
-  });
 }

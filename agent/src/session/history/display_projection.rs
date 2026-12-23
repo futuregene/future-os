@@ -82,6 +82,7 @@ pub(crate) fn project_entries(entries: &[SessionEntry]) -> Vec<serde_json::Value
                 MessageUsage {
                     input_tokens: content["input_tokens"].as_i64(),
                     output_tokens: content["run_tokens"].as_i64(),
+                    reasoning_tokens: content["reasoning_tokens"].as_i64(),
                     cache_read_tokens: content["cache_read_tokens"].as_i64(),
                     cache_write_tokens: content["cache_write_tokens"].as_i64(),
                 },

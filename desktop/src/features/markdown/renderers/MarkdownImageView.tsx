@@ -125,7 +125,7 @@ function ImageLightbox({ images, index: initialIndex, onClose }: OpenPreview & {
     const previousFocus = document.activeElement;
     closeRef.current?.focus();
     return () => {
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected && document.activeElement === document.body)
         previousFocus.focus();
     };
   }, []);
@@ -165,7 +165,7 @@ function ImageLightbox({ images, index: initialIndex, onClose }: OpenPreview & {
       }}
       role="dialog"
     >
-      <Overlay backdropBlur="strong" onClose={onClose} open>
+      <Overlay backdropBlur="strong" onClose={onClose} onNewChat={onClose} open>
         <button
           aria-label={t("filePreview.close")}
           className="fixed right-4 top-4 z-10 inline-flex size-9 items-center justify-center rounded-md bg-surface/80 text-ink shadow-panel hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -194,7 +194,13 @@ function ImageLightbox({ images, index: initialIndex, onClose }: OpenPreview & {
           : null}
         <img
           alt={current.alt}
-          className="relative max-h-[calc(100vh-4rem)] max-w-[calc(100vw-4rem)] rounded-md object-contain shadow-panel"
+          key={current.src}
+          className="relative max-h-[calc(100vh-1.5rem)] max-w-[calc(100vw-1.5rem)] shrink-0 rounded-md object-contain shadow-panel"
+          onLoad={({ currentTarget: image }) => {
+            // Size the element, not just its content, so blank margins still dismiss.
+            if (image.naturalHeight)
+              image.style.width = `min(${2 * image.naturalWidth}px, (100vh - 1.5rem) * ${image.naturalWidth / image.naturalHeight})`;
+          }}
           onContextMenu={current.sourcePath ? menu.open : undefined}
           onError={onClose}
           src={current.src}

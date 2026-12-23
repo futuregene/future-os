@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Overlay } from "../../components/ui/Overlay";
 import { clearCommandHandlers, useCommand } from "./commands";
 import { ShortcutHost } from "./ShortcutHost";
 import { resetAllCommandBindings, setCommandBinding } from "./shortcuts";
@@ -65,6 +66,27 @@ afterEach(() => {
 });
 
 describe("shortcut dispatcher", () => {
+  it("dismisses a sole image preview before starting a chat, but not another dialog", () => {
+    const calls: string[] = [];
+    function Preview({ dialog }: { dialog: boolean }) {
+      useCommand("chat.new", () => calls.push("new"));
+      useCommand("panel.left", () => calls.push("panel"));
+      return (
+        <Overlay open onClose={vi.fn()} onNewChat={() => calls.push("close")}>
+          <Overlay open={dialog} onClose={vi.fn()}>{null}</Overlay>
+        </Overlay>
+      );
+    }
+    act(() => view.render(<Preview dialog />));
+    press(window, { ctrlKey: true, key: "n" });
+    act(() => view.render(<Preview dialog={false} />));
+    press(window, { ctrlKey: true, key: "d" });
+    press(window, { ctrlKey: true, key: "n", isComposing: true });
+    expect(calls).toEqual([]);
+    expect(press(window, { ctrlKey: true, key: "n" }).defaultPrevented).toBe(true);
+    expect(calls).toEqual(["close", "new"]);
+  });
+
   it("runs a registered command and consumes the key", () => {
     const onNewChat = vi.fn();
     mountApp(onNewChat);

@@ -1833,6 +1833,7 @@ function mergeLiveInto(
       ...item,
       durationMs: item.durationMs ?? cached.durationMs,
       outputTokens: item.outputTokens ?? cached.outputTokens,
+      reasoningTokens: item.reasoningTokens ?? cached.reasoningTokens,
     };
   });
   return {

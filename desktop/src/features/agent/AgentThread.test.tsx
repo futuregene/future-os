@@ -370,7 +370,7 @@ function composer() {
 
 /** The connection notice, located by its warning surface (it is internal). */
 function notice(): HTMLElement | null {
-  return container.querySelector<HTMLElement>("div[class*='bg-warning-soft']");
+  return container.querySelector<HTMLElement>("div[class*='bg-warning-soft']:not([data-execution-status])");
 }
 
 function noticeButtonLabels() {
@@ -1829,7 +1829,7 @@ describe("d6 execution presentation", () => {
     const status = container.querySelector<HTMLElement>("[data-execution-status]");
     expect(status?.dataset.freshness).toBe("preview");
     expect(status?.dataset.caughtUp).toBe("false");
-    expect(status?.textContent).toContain("Receiving a reply preview");
+    expect(status?.textContent?.trim()).toBe("Generating a reply…");
   });
 
   it("passes the offline state to the approval prompt without auto-approving", () => {

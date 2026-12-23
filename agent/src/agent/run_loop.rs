@@ -274,6 +274,7 @@ impl Loop {
         for message in messages.iter_mut() {
             message.ensure_journal_entry_id();
         }
+        let mut viewed_images = crate::tools::view_image::RunImages::default();
         let mut active_checkpoint = self.active_checkpoint.lock().clone();
         let mut context_manager = self.context_manager.clone();
         // Validate: a conversation must never reach the model ending on an
@@ -431,11 +432,25 @@ impl Loop {
             // shared Registry before every actual LLM turn. The dynamic LLM
             // client independently resolves protocol, route, headers,
             // modalities and max-output tokens for the request itself.
-            let model_ref = if self.model_ref.is_empty() {
-                ctx.model.as_str()
-            } else {
+            let model_ref = if !self.model_ref.is_empty() {
                 self.model_ref.as_str()
+            } else if !self.model.is_empty() {
+                self.model.as_str()
+            } else {
+                ctx.model.as_str()
             };
+            let pricing = self
+                .model_registry
+                .as_ref()
+                .and_then(|registry| {
+                    let registry = registry.read();
+                    let model = registry
+                        .resolve_request_target(model_ref)
+                        .map(|(_, m, _)| m)
+                        .or_else(|| registry.resolve(model_ref))?;
+                    Some(super::request_usage::Pricing::new(model_ref, Some(&model)))
+                })
+                .unwrap_or_else(|| super::request_usage::Pricing::new(model_ref, None));
             let mut output_reserve = 0;
             if let (Some(registry), Some(manager)) =
                 (&self.model_registry, context_manager.as_mut())
@@ -553,23 +568,10 @@ impl Loop {
             // The summary request is billed to the session, but it is not the user's
             // turn: `last_prompt_tokens` and the prompt anchor must keep describing
             // the conversation the agent actually sent.
-            let compaction_summary_usage: std::sync::Arc<
-                parking_lot::Mutex<Option<crate::types::Usage>>,
-            > = std::sync::Arc::new(parking_lot::Mutex::new(None));
-            let record_summary_usage = {
-                let usage = compaction_summary_usage.clone();
-                let input = self.cumulative_input_tokens.clone();
-                let output = self.cumulative_output_tokens.clone();
-                let cache_read = self.cumulative_cache_read_tokens.clone();
-                let cache_write = self.cumulative_cache_write_tokens.clone();
-                move |reported: &crate::types::Usage| {
-                    // Called once per attempt with that attempt's final usage (a
-                    // billed request each), never per progressive chunk — the
-                    // same one-request-one-record rule the main loop follows.
-                    add_request_usage(&input, &output, &cache_read, &cache_write, reported);
-                    // Keep only the final chunk: providers send progressive cost.
-                    *usage.lock() = Some(reported.clone());
-                }
+            let record_summary_usage = |reported: &crate::types::Usage| {
+                // The observer runs once per billed attempt, including retries.
+                self.charge_request_usage(reported, &pricing);
+                on_event(RunEvent::Model(ModelStreamEvent::Usage(reported.clone())));
             };
             let mut compaction_ticket = None;
             let prepared = if let Some(manager) = &context_manager {
@@ -748,43 +750,12 @@ impl Loop {
                 }
             }
 
-            // `view_image` results: attach the freshly viewed images as an
-            // ephemeral multimodal user message right after the tool results.
-            // Request-only (never persisted); the tool result carries the path
-            // so the model can call view_image again for a later re-look.
-            let last_assistant_view_calls: Vec<String> = work_messages
+            // Request-only; never insert viewed pixels in the transcript.
+            if tool_defs
                 .iter()
-                .rev()
-                .find(|message| message.role == "assistant")
-                .map(|message| {
-                    message
-                        .tool_calls()
-                        .into_iter()
-                        .filter(|call| crate::tools::view_image::is_tool_name(&call.name))
-                        .map(|call| call.id)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !last_assistant_view_calls.is_empty() {
-                let images = ctx.view_image.matching(&last_assistant_view_calls);
-                if !images.is_empty() {
-                    let mut content = Vec::new();
-                    for image in images {
-                        content.push(ContentBlock::text(format!("Image: {}", image.caption)));
-                        content.push(ContentBlock::image(image.data_url));
-                    }
-                    let mut message = AgentMessage {
-                        role: "user".into(),
-                        content,
-                        metadata: Some(serde_json::Map::from_iter([(
-                            "viewImage".into(),
-                            serde_json::json!(true),
-                        )])),
-                        ..Default::default()
-                    };
-                    message.ensure_journal_entry_id();
-                    work_messages.push(message);
-                }
+                .any(|t| crate::tools::view_image::is_tool_name(&t.function.name))
+            {
+                viewed_images.project(&mut work_messages);
             }
 
             // Keep the first action salient after a long self-contained task.
@@ -1330,6 +1301,7 @@ impl Loop {
                     &model_event,
                     ModelStreamEvent::Error { message }
                         if message.starts_with(crate::llm::UPSTREAM_DISCONNECTED)
+                            || message.starts_with("[RESPONSE_TIMEOUT] idle_timeout")
                 );
                 if !retryable_disconnect || stream_retry_attempt >= max_stream_retries {
                     on_event(RunEvent::Model(model_event.clone()));
@@ -1623,36 +1595,6 @@ impl Loop {
                 }
             }
 
-            // Charge the compaction summary once, the same way a model call is
-            // charged: from the final usage chunk, never per progressive chunk.
-            if let Some(summary_usage) = compaction_summary_usage.lock().clone() {
-                // Journal it as the request it is, through the same channel a
-                // model call uses. The session's per-category split is rebuilt
-                // from the journal for any record that lacks one, and
-                // `pricing_event_payloads` only prices `usage`/`model_changed`
-                // rows: a summary charged here but never journaled would leave
-                // that rebuilt split short by a whole request (h1-C2).
-                on_event(RunEvent::Model(ModelStreamEvent::Usage(
-                    summary_usage.clone(),
-                )));
-                let cost = summary_usage
-                    .credit_cost
-                    .unwrap_or_else(|| self.estimate_usage_cost(&summary_usage));
-                if cost > 0.0 {
-                    *self.cumulative_cost.lock() += cost;
-                }
-                self.charge_cost_split(&summary_usage);
-                // Always reported: a zero-priced summary must not look like no request.
-                tracing::info!(
-                    cost,
-                    input = summary_usage.prompt_tokens,
-                    output = summary_usage.completion_tokens,
-                    cache_read = summary_usage.cache_read_tokens.unwrap_or(0),
-                    cache_write = summary_usage.cache_write_tokens.unwrap_or(0),
-                    "charged a compaction summary"
-                );
-            }
-
             // Apply this LLM call's usage to the session exactly once: tokens
             // and cost, from `total_usage` — the call's merged final block, not
             // any progressive chunk. Adding every chunk would inflate the
@@ -1663,7 +1605,7 @@ impl Loop {
             // a token×price estimate so mixed-model sessions still account for
             // every request.
             if let Some(ref u) = total_usage {
-                self.charge_request_usage(u);
+                self.charge_request_usage(u, &pricing);
             }
 
             // Build a partial assistant message from whatever was accumulated
@@ -1757,7 +1699,7 @@ impl Loop {
                     .is_some_and(|irx| irx.try_recv().is_ok());
             let disconnected = matches!(
                 truncation_detected_by,
-                Some("upstream_disconnected" | "eof_no_terminal")
+                Some("upstream_disconnected" | "eof_no_terminal" | "idle_timeout")
             );
             // An idle timeout is the same kind of resumable interruption as a
             // dropped connection: the stream stopped without a terminal event
@@ -2248,8 +2190,10 @@ impl Loop {
                         .join(", ")
                 );
             }
+            let result_start = messages.len();
             self.execute_tools(turn, &tool_calls, messages, &on_event, ctx)
                 .await?;
+            viewed_images.collect(&ctx.view_image, &mut messages[result_start..]);
             if closed_fusion {
                 if self.is_interrupted() {
                     return Ok(String::new());
@@ -2441,52 +2385,30 @@ impl Loop {
     /// from the call's final merged usage rather than from each progressive
     /// chunk. This is the only place a call's tokens reach the session
     /// counters, mirroring what `charge_cost_split` already did for cost.
-    fn charge_request_usage(&self, u: &crate::types::Usage) {
+    fn charge_request_usage(
+        &self,
+        u: &crate::types::Usage,
+        pricing: &super::request_usage::Pricing,
+    ) {
         add_request_usage(
             &self.cumulative_input_tokens,
             &self.cumulative_output_tokens,
             &self.cumulative_cache_read_tokens,
             &self.cumulative_cache_write_tokens,
+            &self.cumulative_reasoning_tokens,
             u,
         );
-        let cost = u.credit_cost.unwrap_or_else(|| self.estimate_usage_cost(u));
+        let parts = pricing.parts(u);
+        if let Some(records) = &self.request_usage {
+            records.lock().push(pricing.record(u, parts));
+        }
+        let cost = u.credit_cost.unwrap_or_else(|| parts.iter().sum());
         if cost > 0.0 {
             *self.cumulative_cost.lock() += cost;
         }
-        self.charge_cost_split(u);
-    }
-
-    /// Estimate the cost of a single request's final usage when the upstream
-    /// API did not report an authoritative `credit_cost` (most non-Future
-    /// providers). Resolves the model's per-1M-token prices from the shared
-    /// registry and returns zero when the model is unknown or unpriced.
-    fn estimate_usage_cost(&self, usage: &crate::types::Usage) -> f64 {
-        let model_ref = if self.model_ref.is_empty() {
-            self.model.as_str()
-        } else {
-            self.model_ref.as_str()
-        };
-        estimate_usage_cost_with(self.model_registry.as_ref(), model_ref, usage)
-    }
-
-    /// Add this request's per-category amounts to the session's running split.
-    ///
-    /// Priced with the rates of the model that served *this* request, which is
-    /// what keeps a session that switches models honest: the tokens of each
-    /// request are billed at the price in force when it ran. The provider's own
-    /// `credit_cost` (when present) is a single number with no breakdown, so the
-    /// split is always our price-list estimate and the total stays authoritative.
-    /// An unpriced model contributes nothing, leaving that request out of the split.
-    fn charge_cost_split(&self, usage: &crate::types::Usage) {
-        let model_ref = if self.model_ref.is_empty() {
-            self.model.as_str()
-        } else {
-            self.model_ref.as_str()
-        };
-        let parts = usage_cost_split_with(self.model_registry.as_ref(), model_ref, usage);
-        if parts.iter().any(|amount| *amount > 0.0) {
-            self.cumulative_cost_split.lock().add(parts);
-        }
+        self.cumulative_cost_split
+            .lock()
+            .record_request(parts, pricing.priced(), u.credit_cost);
     }
 }
 
@@ -2505,11 +2427,15 @@ pub(crate) fn add_request_usage(
     output: &std::sync::atomic::AtomicI64,
     cache_read: &std::sync::atomic::AtomicI64,
     cache_write: &std::sync::atomic::AtomicI64,
+    reasoning: &parking_lot::Mutex<super::ReasoningTokens>,
     usage: &crate::types::Usage,
 ) {
     use std::sync::atomic::Ordering;
     input.fetch_add(usage.prompt_tokens, Ordering::Relaxed);
     output.fetch_add(usage.completion_tokens, Ordering::Relaxed);
+    if let Some(tokens) = usage.reasoning_tokens {
+        reasoning.lock().record(tokens);
+    }
     if let Some(read) = usage.cache_read_tokens {
         cache_read.fetch_add(read, Ordering::Relaxed);
     }
@@ -2532,45 +2458,6 @@ pub(crate) fn add_request_usage(
             "cache_read + cache_write exceeds prompt_tokens for one request: {usage:?}"
         );
     }
-}
-
-/// Estimate a request's cost from the model's per-1M-token prices, for providers
-/// that do not report an authoritative `credit_cost`. Shared so auxiliary requests
-/// (a compaction summary, for example) are priced exactly like a model call.
-pub(crate) fn estimate_usage_cost_with(
-    registry: Option<&std::sync::Arc<parking_lot::RwLock<crate::models::Registry>>>,
-    model_ref: &str,
-    usage: &crate::types::Usage,
-) -> f64 {
-    let Some(model) = registry.and_then(|registry| registry.read().resolve(model_ref)) else {
-        return 0.0;
-    };
-    model.cost.estimate(
-        usage.prompt_tokens,
-        usage.completion_tokens,
-        usage.cache_read_tokens.unwrap_or(0),
-        usage.cache_write_tokens.unwrap_or(0),
-    )
-}
-
-/// The per-category amounts (in yuan) of one request, priced with `model_ref`'s
-/// rates; all-zero when the model is unknown or unpriced. The counterpart of
-/// [`estimate_usage_cost_with`], used to accumulate a session's split request by
-/// request rather than re-pricing its totals at whatever model it runs today.
-pub(crate) fn usage_cost_split_with(
-    registry: Option<&std::sync::Arc<parking_lot::RwLock<crate::models::Registry>>>,
-    model_ref: &str,
-    usage: &crate::types::Usage,
-) -> [f64; 4] {
-    let Some(model) = registry.and_then(|registry| registry.read().resolve(model_ref)) else {
-        return [0.0; 4];
-    };
-    model.cost.parts(
-        usage.prompt_tokens,
-        usage.completion_tokens,
-        usage.cache_read_tokens.unwrap_or(0),
-        usage.cache_write_tokens.unwrap_or(0),
-    )
 }
 
 /// Merge a repeated tool-input start (same tool id at the same stream index)
@@ -3704,6 +3591,9 @@ mod tests {
         // 1M at 1.0 + 1M at 100.0.
         assert!((split.input - 101.0).abs() < 1e-9, "{split:?}");
         assert!((*first.cumulative_cost.lock() - 101.0).abs() < 1e-9);
+        assert_eq!(split.reported().estimated_cost_cny, Some(101.));
+        assert_eq!(split.reported().provider_credits, None);
+        assert!(!split.reported().estimate_partial);
         // What the old derived-from-totals split would have produced.
         assert!(
             (split.input - 200.0).abs() > 1.0,
@@ -3781,78 +3671,76 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn view_image_attaches_only_for_the_next_request_and_not_transcript() {
+    async fn consecutive_view_images_stay_in_request_order_but_not_history_or_next_run() {
         crate::test_support::ensure_fd_headroom();
-        let dir = crate::test_support::unique_temp_path("run-loop-view-image");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("shot.png");
-        image::RgbImage::from_pixel(12, 8, image::Rgb([20, 40, 60]))
-            .save_with_format(&path, image::ImageFormat::Png)
-            .unwrap();
-        let args = serde_json::json!({"path": path.to_string_lossy()}).to_string();
-        let provider = ScriptedProvider::new(vec![
-            Script::Events(vec![
-                ev_toolcall_start(0, "view-1", "view_image", &args),
+        let dir = tempfile::tempdir().unwrap();
+        let mut expected = Vec::new();
+        let mut scripts = Vec::new();
+        for i in 0..3u8 {
+            let path = dir.path().join(format!("shot-{i}.png"));
+            image::RgbImage::from_pixel(12, 8, image::Rgb([20, 40, i]))
+                .save(&path)
+                .unwrap();
+            expected.push(crate::utils::image_data_url_for_model(path.to_str().unwrap()).unwrap());
+            let args = serde_json::json!({"path": path}).to_string();
+            scripts.push(Script::Events(vec![
+                ev_toolcall_start(0, &format!("view-{i}"), "view_image", &args),
                 ev_toolcall_end(),
                 ev_stop(),
-            ]),
+            ]));
+        }
+        scripts.extend([
             Script::Events(vec![
-                ev_toolcall_start(0, "echo-1", "echo", "{\"text\":\"again\"}"),
+                ev_toolcall_start(0, "echo-1", "echo", r#"{"text":"again"}"#),
                 ev_toolcall_end(),
                 ev_stop(),
             ]),
             Script::Events(vec![ev_text("done"), ev_stop()]),
+            Script::Events(vec![ev_text("next"), ev_stop()]),
         ]);
-        let requests = provider.clone();
-        let loop_ = Loop::new(provider, "mock").with_tools(vec![
+        let provider = ScriptedProvider::new(scripts);
+        let loop_ = Loop::new(provider.clone(), "mock").with_tools(vec![
             crate::tools::view_image::view_image_tool(),
             echo_tool(),
         ]);
-        let (_, messages) = loop_
+        let ctx = StreamContext::default();
+        let (_, mut messages) = loop_
             .run_streaming_with_messages(
-                user_messages("look at the screenshot"),
-                &StreamContext::default(),
+                user_messages("look at the screenshots"),
+                &ctx,
                 noop_on_text,
                 noop_on_event,
                 None,
             )
             .await
             .unwrap();
-
-        let requests = requests.requests.lock();
-        assert_eq!(requests.len(), 3);
-        let second = requests[1].last().expect("attached image message");
-        assert_eq!(second.role, "user");
-        assert!(second.text().contains(path.to_string_lossy().as_ref()));
-        let image = second
-            .content
-            .iter()
-            .find_map(|block| match block {
-                ContentBlock::Image { image_url } => image_url.url.clone(),
-                _ => None,
-            })
-            .expect("image block attached to the next request");
-        assert!(image.starts_with("data:image/png;base64,"), "{image:.40}");
-        // The following tool turn replaces the attachment: it is not re-sent.
-        let third = requests[2].last().expect("third request");
-        assert!(third
-            .content
-            .iter()
-            .all(|block| !matches!(block, ContentBlock::Image { .. })));
-        drop(requests);
-        // The durable transcript only has user, assistant call, tool result,
-        // assistant call, tool result, assistant answer — no synthetic image.
-        assert_eq!(messages.len(), 6);
-        assert!(messages.iter().all(|message| message
+        let urls = |messages: &[AgentMessage]| {
+            messages
+                .iter()
+                .flat_map(|m| &m.content)
+                .filter_map(|block| match block {
+                    ContentBlock::Image { image_url } => image_url.url.clone(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(messages.len(), 10);
+        assert!(urls(&messages).is_empty());
+        assert!(messages.iter().all(|m| m
             .metadata
             .as_ref()
-            .and_then(|m| m.get("viewImage"))
-            .is_none()));
-        assert!(messages.iter().all(|message| message
-            .content
-            .iter()
-            .all(|block| !matches!(block, ContentBlock::Image { .. }))));
-        std::fs::remove_dir_all(&dir).ok();
+            .is_none_or(|meta| !meta.contains_key("viewImage"))));
+        messages.extend(user_messages("new run"));
+        loop_
+            .run_streaming_with_messages(messages, &ctx, noop_on_text, noop_on_event, None)
+            .await
+            .unwrap();
+        let requests = provider.requests.lock();
+        assert_eq!(requests.len(), 6);
+        for (i, request) in requests[..5].iter().enumerate() {
+            assert_eq!(urls(request), expected[..i.min(3)]);
+        }
+        assert!(urls(&requests[5]).is_empty());
     }
 
     /// A tool whose handler always fails, for the recorded-failure branch of
@@ -4637,8 +4525,12 @@ mod tests {
                 message: "[RESPONSE_TIMEOUT] idle_timeout 120s elapsed without a byte".to_string(),
             },
         ])]);
-        let mut loop_ = Loop::new(provider, "mock");
-        loop_.config.max_retries = 0;
+        // Retries have their own test; pin the category with them disabled so
+        // this fixture does not need six scripted streams.
+        let mut loop_ = Loop::new(provider, "mock").with_config(crate::types::AgentConfig {
+            max_retries: 0,
+            ..Default::default()
+        });
         loop_.verbose = true;
         let (text, messages) = loop_
             .run_streaming_with_messages(
@@ -4662,6 +4554,56 @@ mod tests {
             "an idle stall must not be reported as a request timeout"
         );
         assert!(loop_
+            .stream_incomplete
+            .load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn stream_retry_recovers_an_idle_timeout_from_codex() {
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![ModelStreamEvent::Error {
+                message: "[RESPONSE_TIMEOUT] idle_timeout: no reasoning or text for 300 seconds; kind=codex_app_server".to_string(),
+            }]),
+            Script::Events(vec![ev_text("done"), ev_stop()]),
+        ]);
+        let loop_ = Loop::new(provider.clone(), "mock");
+        let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (text, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| events.lock().push(event)
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(text, "done");
+        assert_eq!(
+            provider.requests.lock().len(),
+            2,
+            "initial request plus one retry"
+        );
+        assert_eq!(messages.len(), 2);
+        let events = events.lock();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            RunEvent::StreamRetry {
+                attempt: 1,
+                max_retries: 5,
+                delay_ms: 2000,
+            }
+        )));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, RunEvent::StreamResumed)));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, RunEvent::Model(ModelStreamEvent::Error { .. }))));
+        assert!(!loop_
             .stream_incomplete
             .load(std::sync::atomic::Ordering::SeqCst));
     }
@@ -8208,7 +8150,7 @@ mod tests {
             total_tokens: prompt + completion,
             cache_read_tokens: Some(read),
             cache_write_tokens: Some(write),
-            reasoning_tokens: None,
+            reasoning_tokens: Some(completion / 2),
             credit_cost: Some(0.0),
             provider_metadata: None,
         };
@@ -8253,6 +8195,7 @@ mod tests {
         // shaped like a real report so that invariant is never faked away.)
         assert_eq!(read(&loop_.cumulative_input_tokens), 20 + 50);
         assert_eq!(read(&loop_.cumulative_output_tokens), 5 + 17);
+        assert_eq!(loop_.cumulative_reasoning_tokens.lock().total, Some(2 + 8));
         assert_eq!(read(&loop_.cumulative_cache_read_tokens), 7 + 19);
         assert_eq!(read(&loop_.cumulative_cache_write_tokens), 11 + 23);
     }
@@ -8317,6 +8260,7 @@ mod tests {
         // one that explains the request.
         assert_eq!(read(&loop_.cumulative_input_tokens), 526_759);
         assert_eq!(read(&loop_.cumulative_output_tokens), 351);
+        assert_eq!(loop_.cumulative_reasoning_tokens.lock().total, Some(1));
         assert_eq!(read(&loop_.cumulative_cache_read_tokens), 526_336);
         assert_eq!(read(&loop_.cumulative_cache_write_tokens), 256);
         // One request, one cost — and the real one, not the coarse estimate.

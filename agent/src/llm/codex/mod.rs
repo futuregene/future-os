@@ -48,6 +48,12 @@ impl CodexWindow {
     }
 }
 
+fn idle_timeout_error(secs: u64) -> anyhow::Error {
+    anyhow::anyhow!(
+        "[RESPONSE_TIMEOUT] idle_timeout: no reasoning or text for {secs} seconds; kind=codex_app_server"
+    )
+}
+
 pub(crate) fn default_limits(model_id: &str) -> (i32, i32) {
     if model_id.starts_with("gpt-") {
         (GPT_FALLBACK.effective(), crate::models::MAX_OUTPUT_TOKENS)
@@ -92,10 +98,17 @@ impl Server {
             .current_dir(crate::utils::home_dir())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .context("starting codex app-server")?;
+        let stderr = child.stderr.take().context("Codex stderr")?;
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                tracing::info!(stderr = %line, "Codex app-server stderr");
+            }
+        });
         let mut server = Self {
             input: child.stdin.take().context("Codex stdin")?,
             output: BufReader::new(child.stdout.take().context("Codex stdout")?).lines(),
@@ -129,13 +142,11 @@ impl Server {
     }
 
     async fn next(&mut self) -> Result<Value> {
-        let line = timeout(
-            Duration::from_secs(super::llm_idle_timeout_secs()),
-            self.output.next_line(),
-        )
-        .await
-        .context("Codex response timed out")??
-        .context("Codex app-server closed its stream")?;
+        let idle = super::llm_idle_timeout_secs();
+        let line = timeout(Duration::from_secs(idle), self.output.next_line())
+            .await
+            .map_err(|_| idle_timeout_error(idle))??
+            .context("Codex app-server closed its stream")?;
         Ok(serde_json::from_str(&line)?)
     }
 
@@ -303,7 +314,13 @@ pub(super) fn stream(
             biased;
             _ = tx.closed() => {} // Cancellation drops the exclusively leased child.
             result = run(&target, &request, &tx, generation, session) => if let Err(error) = result {
-                let _ = timeout(Duration::from_secs(30), tx.send(ModelStreamEvent::Error { message: format!("Codex: {error:#}") })).await;
+                let message = format!("{error:#}");
+                let message = if message.starts_with('[') {
+                    message
+                } else {
+                    format!("Codex: {message}")
+                };
+                let _ = timeout(Duration::from_secs(30), tx.send(ModelStreamEvent::Error { message })).await;
             }
         }
     });
@@ -318,16 +335,19 @@ async fn run(
     session: String,
 ) -> Result<()> {
     let mut history = Vec::new();
+    let detail = if target.capabilities.original_image {
+        "original"
+    } else {
+        "auto"
+    };
     for message in &request.messages {
-        super::adapters::openai_responses::lower_message_with_detail(
-            message,
-            &mut history,
-            if target.capabilities.original_image {
-                "original"
-            } else {
-                "auto"
-            },
-        )?;
+        if !continuation::lower_view_images(message, &mut history, detail)? {
+            super::adapters::openai_responses::lower_message_with_detail(
+                message,
+                &mut history,
+                detail,
+            )?;
+        }
     }
     // Reasoning metadata from a different account/provider is not portable.
     history.retain(|item| item["type"] != "reasoning");
@@ -392,6 +412,12 @@ async fn run(
         .filter(|id| !id.is_empty())
         .context("missing Codex thread ID")?;
     lease.check_thread(thread)?;
+    lease.tier = started["serviceTier"].as_str().map(str::to_owned);
+    lease.effort = if matches!(effort.as_str(), "" | "default") {
+        started["reasoningEffort"].as_str().map(str::to_owned)
+    } else {
+        Some(effort.clone())
+    };
     lease.inject(thread, history, effort, request, tx).await
 }
 

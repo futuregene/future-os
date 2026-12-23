@@ -277,7 +277,7 @@ fn explicit_terminal_commit_is_atomic_with_replay_and_retries_without_duplicates
     writer
         .persist(&store, "s", &[event(0, "usage", json!({"input_tokens":1}))])
         .unwrap();
-    let terminal = json!({"id":"end","type":"run_terminal","timestamp":"2026-10-26T00:00:01Z","content":{"run_id":"r","state":"completed","run_tokens":17,"run_duration_ms":42}});
+    let terminal = json!({"id":"end","type":"run_terminal","timestamp":"2026-10-26T00:00:01Z","content":{"run_id":"r","state":"completed","run_tokens":17,"reasoning_tokens":0,"run_duration_ms":42}});
     store.db.call(|db| {db.execute_batch("CREATE TRIGGER reject_end BEFORE INSERT ON stream_changes WHEN NEW.event_type='agent_end' BEGIN SELECT RAISE(ABORT,'injected'); END;")?;Ok(())}).unwrap();
     assert!(store
         .commit_terminal_entries("s", vec![terminal.clone()])
@@ -317,6 +317,7 @@ fn explicit_terminal_commit_is_atomic_with_replay_and_retries_without_duplicates
     let data: Value = serde_json::from_str(&end.data).unwrap();
     assert_eq!(data["state"], "completed");
     assert_eq!(data["usage"]["output_tokens"], 17);
+    assert_eq!(data["usage"]["reasoning_tokens"], 0);
     assert_eq!(data["duration_ms"], 42);
     assert!(writer
         .persist(

@@ -8,7 +8,6 @@ import {
   appsSetupStatus,
   appStatus,
   appThreadContext,
-  appWidgetSummaries,
   ensureAppWorkspace,
   listApps,
   matchApps,
@@ -133,13 +132,6 @@ describe("supervisor commands", () => {
       title: "Weekly digest",
       html: "<h1>Hi</h1>",
     });
-  });
-
-  it("batch-fetches widget summaries for the listed apps", async () => {
-    const entries = [{ appId: "system-monitor", summary: { appId: "system-monitor", metrics: [], fetchedAt: 1 }, error: null }];
-    invokeCommand.mockResolvedValueOnce(entries);
-    await expect(appWidgetSummaries(["system-monitor"])).resolves.toBe(entries);
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_widget_summaries", { ids: ["system-monitor"] });
   });
 
   it("opens a app with the theme on screen and returns the session URL", async () => {

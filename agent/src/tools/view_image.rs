@@ -7,11 +7,11 @@
 //! path, letting the model call `view_image` again when it needs a re-look.
 
 use super::{current_tool_call_id, make_tool, workspace_path};
-use crate::types::AgentTool;
+use crate::types::{AgentMessage, AgentTool, ContentBlock};
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -35,16 +35,25 @@ pub struct ViewedImage {
     pub caption: String,
 }
 
-/// Per-run slot holding images produced by the latest tool batch. Entries are
-/// consumed by the next model request and never persisted.
+// Bound both parallel tool staging and the retained request window.
+const MAX_IMAGES: usize = 8;
+const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Default)]
 pub struct ImageSlot {
-    images: Mutex<HashMap<String, ViewedImage>>,
+    images: Mutex<VecDeque<ViewedImage>>,
 }
 
 impl ImageSlot {
     pub fn store(&self, image: ViewedImage) {
-        self.images.lock().insert(image.call_id.clone(), image);
+        let mut images = self.images.lock();
+        images.retain(|old| old.call_id != image.call_id);
+        images.push_back(image);
+        while images.len() > MAX_IMAGES
+            || images.iter().map(|i| i.data_url.len()).sum::<usize>() > MAX_IMAGE_BYTES
+        {
+            images.pop_front();
+        }
     }
 
     /// Images for these tool call ids, in call order.
@@ -52,12 +61,101 @@ impl ImageSlot {
         let images = self.images.lock();
         call_ids
             .iter()
-            .filter_map(|id| images.get(id).cloned())
+            .filter_map(|id| images.iter().find(|i| i.call_id == *id).cloned())
             .collect()
     }
 
     pub fn clear(&self) {
         self.images.lock().clear();
+    }
+}
+
+/// Owned by one invocation of the loop, not by the session or even a reusable
+/// StreamContext. Bind pixels only after a successful finalized result. Entry
+/// identity distinguishes reused call ids and different crops of one file.
+#[derive(Default)]
+pub(crate) struct RunImages(VecDeque<(String, ViewedImage)>);
+
+impl RunImages {
+    pub fn collect(&mut self, slot: &ImageSlot, results: &mut [AgentMessage]) {
+        let mut batch = std::mem::take(&mut *slot.images.lock());
+        if batch.is_empty() {
+            return;
+        }
+        for result in results {
+            if !is_tool_name(&result.name) {
+                continue;
+            }
+            let [ContentBlock::ToolResult {
+                tool_call_id,
+                is_error: false,
+                ..
+            }] = result.content.as_slice()
+            else {
+                continue;
+            };
+            let Some(index) = batch.iter().position(|i| &i.call_id == tool_call_id) else {
+                continue;
+            };
+            let image = batch.remove(index).unwrap();
+            self.0.push_back((result.ensure_journal_entry_id(), image));
+            while self.0.len() > MAX_IMAGES
+                || self.0.iter().map(|(_, i)| i.data_url.len()).sum::<usize>() > MAX_IMAGE_BYTES
+            {
+                self.0.pop_front();
+            }
+        }
+    }
+
+    /// Keep each observation after its own complete tool batch. This preserves
+    /// the request prefix on later turns without touching durable history.
+    pub fn project(&self, messages: &mut Vec<AgentMessage>) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut end = messages.len();
+        while end > 0 {
+            if messages[end - 1].role != "tool" {
+                end -= 1;
+                continue;
+            }
+            let mut start = end - 1;
+            while start > 0 && messages[start - 1].role == "tool" {
+                start -= 1;
+            }
+            let mut content = Vec::new();
+            let mut ids = Vec::new();
+            for result in &messages[start..end] {
+                let Some((_, image)) = self
+                    .0
+                    .iter()
+                    .find(|(entry, _)| result.journal_entry_id() == Some(entry.as_str()))
+                else {
+                    continue;
+                };
+                if !matches!(result.content.as_slice(), [ContentBlock::ToolResult { tool_call_id, is_error: false, .. }] if *tool_call_id == image.call_id)
+                {
+                    continue;
+                }
+                ids.push(&image.call_id);
+                content.push(ContentBlock::text(format!("Image: {}", image.caption)));
+                content.push(ContentBlock::image(image.data_url.clone()));
+            }
+            if !ids.is_empty() {
+                let mut observation = AgentMessage {
+                    role: "user".into(),
+                    content,
+                    metadata: Some(serde_json::Map::from_iter([(
+                        "viewImage".into(),
+                        json!(ids),
+                    )])),
+                    ..Default::default()
+                };
+                observation.ensure_journal_entry_id();
+                messages.insert(end, observation);
+            }
+            end = start;
+        }
     }
 }
 
@@ -167,7 +265,7 @@ fn view_image_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>
             });
         });
         Ok(format!(
-            "Viewed {caption}. Attached to your next turn; call view_image again to re-view it later."
+            "Viewed {caption}. Attached for this task while among recent views."
         ))
     })
 }
@@ -225,6 +323,37 @@ mod tests {
         )
         .await;
         (result, slot)
+    }
+
+    #[test]
+    fn run_window_evicts_old_views_and_skips_failed_results() {
+        let slot = ImageSlot::default();
+        let mut views = RunImages::default();
+        let mut results = Vec::new();
+        for i in 0..MAX_IMAGES + 2 {
+            let id = i.to_string();
+            slot.store(ViewedImage {
+                call_id: id.clone(),
+                path: "same.png".into(),
+                caption: format!("crop {i}"),
+                data_url: format!("data:image/png;base64,{i}"),
+            });
+            results.push(AgentMessage {
+                role: "tool".into(),
+                name: TOOL_NAME.into(),
+                content: vec![ContentBlock::tool_result(id, "result", i == MAX_IMAGES + 1)],
+                ..Default::default()
+            });
+            views.collect(&slot, &mut results[i..]);
+        }
+        views.project(&mut results);
+        let obs = results.last().unwrap();
+        assert_eq!(obs.content.len(), 2 * MAX_IMAGES);
+        assert_eq!(
+            obs.metadata.as_ref().unwrap()["viewImage"],
+            json!(["1", "2", "3", "4", "5", "6", "7", "8"])
+        );
+        assert!(slot.images.lock().is_empty());
     }
 
     #[test]

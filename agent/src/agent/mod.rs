@@ -1,13 +1,15 @@
 //! Agent Loop — 1:1 compatible with Go internal/agent/
 
 mod events;
+mod request_usage;
 mod run_loop;
 
 use crate::types::{AgentMessage, AgentTool, ContentBlock, LLMProvider, ToolCall};
 use anyhow::{anyhow, Result};
 pub use events::RunEvent;
 use parking_lot::Mutex;
-pub(crate) use run_loop::{add_request_usage, estimate_usage_cost_with, usage_cost_split_with};
+pub(crate) use request_usage::Pricing;
+pub(crate) use run_loop::add_request_usage;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -285,6 +287,29 @@ where
     Ok(())
 }
 
+/// Count reports alongside tokens: after a previous nonzero run, a run that
+/// reported zero and a run that never reported reasoning have the same delta.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ReasoningTokens {
+    pub(crate) total: Option<i64>,
+    reports: u64,
+}
+
+impl ReasoningTokens {
+    pub(crate) fn record(&mut self, tokens: i64) {
+        self.total = Some(self.total.unwrap_or_default().saturating_add(tokens));
+        self.reports += 1;
+    }
+
+    pub(crate) fn since(self, baseline: Self) -> Option<i64> {
+        (self.reports != baseline.reports).then(|| {
+            self.total
+                .unwrap_or_default()
+                .saturating_sub(baseline.total.unwrap_or_default())
+        })
+    }
+}
+
 pub struct Loop {
     pub(crate) fusion_context: Option<crate::fusion::ContextScope>,
     pub provider: Arc<dyn LLMProvider>,
@@ -308,10 +333,15 @@ pub struct Loop {
     pub active_checkpoint: Arc<Mutex<Option<crate::compaction::ContextCheckpoint>>>,
     pub cumulative_input_tokens: Arc<std::sync::atomic::AtomicI64>,
     pub cumulative_output_tokens: Arc<std::sync::atomic::AtomicI64>,
+    pub(crate) cumulative_reasoning_tokens: Arc<Mutex<ReasoningTokens>>,
     pub cumulative_cache_read_tokens: Arc<std::sync::atomic::AtomicI64>,
     pub cumulative_cache_write_tokens: Arc<std::sync::atomic::AtomicI64>,
-    /// Cumulative cost as reported by upstream (Future API `credit_cost`).
+    /// Legacy soft-budget counter (reported charge or estimate for each call).
+    /// Never publish this mixed-unit value as credits or CNY. Only the split
+    /// carries user-facing, independent accounting.
     pub cumulative_cost: Arc<parking_lot::Mutex<f64>>,
+    /// Only an executing session snapshot retains final, non-progressive usage.
+    pub(crate) request_usage: Option<Arc<Mutex<Vec<serde_json::Value>>>>,
     /// Cumulative cost split by token category, accumulated per request at the
     /// rates of the model that served it. Charged alongside `cumulative_cost`;
     /// see [`crate::models::CostSplit`] for why it is not derived from totals.
@@ -383,9 +413,11 @@ impl Loop {
             active_checkpoint: Arc::new(Mutex::new(None)),
             cumulative_input_tokens: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             cumulative_output_tokens: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            cumulative_reasoning_tokens: Arc::default(),
             cumulative_cache_read_tokens: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             cumulative_cache_write_tokens: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             cumulative_cost: Arc::new(parking_lot::Mutex::new(0.0)),
+            request_usage: None,
             cumulative_cost_split: Arc::new(parking_lot::Mutex::new(
                 crate::models::CostSplit::default(),
             )),
@@ -1115,6 +1147,20 @@ impl Default for crate::types::AgentConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasoning_delta_distinguishes_zero_from_a_run_without_reports() {
+        let mut counter = ReasoningTokens::default();
+        counter.record(7);
+        let baseline = counter;
+        assert_eq!(counter.since(baseline), None);
+        counter.record(0);
+        assert_eq!(counter.since(baseline), Some(0));
+        counter.record(2);
+        counter.record(3);
+        assert_eq!(counter.since(baseline), Some(5));
+        assert_eq!(counter.total, Some(12));
+    }
 
     // ─── Loop struct (needs mock provider) ──────────────────────────────────
 

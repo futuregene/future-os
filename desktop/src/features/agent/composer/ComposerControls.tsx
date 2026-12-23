@@ -79,6 +79,7 @@ interface Props {
    */
   sendBlocked?: boolean;
   modelId?: string;
+  modelCatalog?: AgentModelOption[];
   modelOptions: AgentModelOption[];
   modelsEmptyReason?: "no_models" | "all_disabled" | "needs_login";
   onModelChange?: (modelId: string) => void;
@@ -130,7 +131,7 @@ interface Props {
   };
 }
 
-export function ComposerControls({ disabled, preparing, sendBlocked, modelId, modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sessionModes, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
+export function ComposerControls({ disabled, preparing, sendBlocked, modelId, modelOptions, modelCatalog = modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sessionModes, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
   const { t, i18n } = useTranslation("agent");
   const sandboxAvailability = useSandboxAvailability();
   const writeOnlySandbox = isWriteOnlySandbox(sandboxAvailability);
@@ -146,13 +147,13 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
   const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
   const providerNames = useProviderNames();
   const activeModelId = modelId || (modelOptions[0] ? modelKey(modelOptions[0]) : "");
-  const activeModel = modelOption(activeModelId, modelOptions);
+  const activeModel = modelOption(activeModelId, modelCatalog);
   // The levels this model offers: the ring, the menu and the enabled state all
   // read this one list, so a model offering exactly one level (`default` alone)
   // is the only case with no choice to make.
-  const thinkingRing = modelThinkingLevels(activeModelId, modelOptions);
+  const thinkingRing = modelThinkingLevels(activeModelId, modelCatalog);
   const supportsThinking = thinkingRing.length > 1;
-  const activeThinkingLevel = resolveThinkingLevel(thinkingLevel, activeModelId, modelOptions);
+  const activeThinkingLevel = resolveThinkingLevel(thinkingLevel, activeModelId, modelCatalog);
   /**
    * Whether a tier can be picked here — the same rule the menu's rows use, so a
    * keyboard step can never land on a row the menu would refuse to offer.
@@ -181,9 +182,9 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
   // The model's own label, with the same empty-catalogue answer the picker used
   // to show: an account that cannot call the raw last-used id needs to be told
   // what the state actually is, not handed a model from another install.
-  const modelText = modelOptions.length === 0
+  const modelText = !activeModel && modelOptions.length === 0
     ? t("composer.modelNotConfigured")
-    : modelLabel(activeModelId, modelOptions) ?? t("common:modelFallback");
+    : modelLabel(activeModelId, modelCatalog) ?? t("common:modelFallback");
 
   const modelRows: ModelThinkingPanelOption[] = [
     ...platformModels.map((model): ModelThinkingPanelOption => {

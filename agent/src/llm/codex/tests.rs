@@ -435,3 +435,101 @@ fn codex_budget_is_advisory_and_video_uses_only_available_tools() {
             .contains("FFmpeg")
     );
 }
+
+#[test]
+fn idle_timeout_errors_name_the_codex_transport_and_the_wait() {
+    let message = format!("{:#}", idle_timeout_error(300));
+    assert!(
+        message.starts_with("[RESPONSE_TIMEOUT] idle_timeout"),
+        "{message}"
+    );
+    assert!(
+        message.contains("no reasoning or text for 300 seconds"),
+        "{message}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn app_server_stderr_is_retained_in_the_log() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+        type Writer = Capture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("fake-codex");
+    std::fs::write(
+        &binary,
+        r#"#!/bin/sh
+set -eu
+IFS= read -r initialize
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r initialized
+i=0
+while [ "$i" -lt 40 ]; do
+  printf '%s\n' 'CODE_STDERR_MARKER' >&2
+  sleep 0.05
+  i=$((i + 1))
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(capture.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    tracing::subscriber::with_default(subscriber, || {
+        // Interest is cached per callsite; recompute it once this thread's
+        // subscriber is the active default rather than when it was built.
+        // Interest is cached per callsite and a parallel test's child can hit
+        // the same callsite before this subscriber is visible to it; recompute
+        // on this thread until a marker line lands in the capture.
+        runtime.block_on(async {
+            let _server = Server::connect(binary.clone()).await.unwrap();
+            for _ in 0..100 {
+                tracing::callsite::rebuild_interest_cache();
+                let text = String::from_utf8_lossy(&capture.0.lock().unwrap().clone()).into_owned();
+                if text.contains("CODE_STDERR_MARKER") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+    });
+    let text = String::from_utf8_lossy(&capture.0.lock().unwrap().clone()).into_owned();
+    assert!(
+        text.contains("Codex app-server stderr"),
+        "{text:?} marker={:?}",
+        std::fs::read_to_string(binary.with_extension("marker"))
+    );
+    assert!(text.contains("CODE_STDERR_MARKER"), "{text:?}");
+}

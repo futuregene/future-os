@@ -82,7 +82,12 @@ pub(crate) fn get_state_to_proto(p: &GetStatePayload) -> proto::SessionState {
             output_tokens: p.usage.output_tokens,
             cache_read_tokens: p.usage.cache_read_tokens,
             cache_write_tokens: p.usage.cache_write_tokens,
+            reasoning_tokens: p.usage.reasoning_tokens,
             cost_cny: p.usage.cost_cny,
+            provider_credits: p.usage.provider_credits,
+            credits_partial: p.usage.credits_partial,
+            estimated_cost_cny: p.usage.estimated_cost_cny,
+            estimate_partial: p.usage.estimate_partial,
             cost_input_cny: p.usage.cost_input_cny,
             cost_output_cny: p.usage.cost_output_cny,
             cost_cache_read_cny: p.usage.cost_cache_read_cny,
@@ -192,6 +197,7 @@ fn run_terminal_to_proto(value: &Value) -> Option<proto::RunTerminalInfo> {
             output_tokens: usage.output_tokens,
             cache_read_tokens: usage.cache_read_tokens,
             cache_write_tokens: usage.cache_write_tokens,
+            reasoning_tokens: usage.reasoning_tokens,
         }),
     })
 }
@@ -353,6 +359,7 @@ pub(crate) fn session_entry_to_proto(entry: &SessionEntryPayload) -> proto::Sess
             output_tokens: u.output_tokens,
             cache_read_tokens: u.cache_read_tokens,
             cache_write_tokens: u.cache_write_tokens,
+            reasoning_tokens: u.reasoning_tokens,
         }),
         run: entry.run.as_ref().map(|r| proto::MessageRun {
             status: r.status.clone(),
@@ -481,6 +488,7 @@ pub fn event_payload(event_type: &str, data_json: &str) -> Option<proto::EventPa
                     state: data.state,
                     error: data.error,
                     duration_ms: data.duration_ms,
+                    reasoning_tokens: data.usage.as_ref().and_then(|usage| usage.reasoning_tokens),
                     output_tokens: data.usage.map(|usage| usage.output_tokens),
                     reason: data.reason,
                     truncation_json: data.truncation.map(|v| v.to_string()),
@@ -811,11 +819,18 @@ fn get_session_stats(data: &Value) -> Option<proto::SessionStatsResponse> {
             input: payload.tokens.input,
             output: payload.tokens.output,
             cache_read: payload.tokens.cache_read,
+            cache_write: payload.tokens.cache_write,
+            cache_hit_rate: payload.tokens.cache_hit_rate,
+            reasoning_tokens: payload.tokens.reasoning_tokens,
             total: payload.tokens.total,
         }),
         // proto carries the number as double; the JSON-path struct keeps the
         // raw Value so the fallback round-trip loses nothing.
         cost: payload.cost.as_f64()?,
+        provider_credits: payload.provider_credits,
+        credits_partial: payload.credits_partial,
+        estimated_cost_cny: payload.estimated_cost_cny,
+        estimate_partial: payload.estimate_partial,
     })
 }
 

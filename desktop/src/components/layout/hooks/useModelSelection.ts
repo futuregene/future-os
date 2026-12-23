@@ -82,15 +82,17 @@ export function useModelSelection({
       : modelOptions.length > 0
         ? "all_disabled"
         : "no_models";
-  // Agent state is authoritative for model/thinking; DB values are fallback.
+  // Visibility limits new choices, not the identity of an existing session.
   // Reactive read: a background prefetch re-renders us the moment it lands, so
   // switching to an old thread doesn't briefly show the model default.
   const agentState = useCachedAgentState(activeThread?.id);
   const sessionApprovalTier = isApprovalTier(agentState?.sandboxTier)
     ? agentState.sandboxTier
     : undefined;
-  const rawThreadModelId = agentState?.model ?? selectedModelId;
-  const activeThreadModel = modelOption(rawThreadModelId, visibleModelOptions);
+  const sessionModel = agentState?.model;
+  const activeThreadModel = sessionModel
+    ? modelOption(sessionModel, modelOptions)
+    : modelOption(selectedModelId, visibleModelOptions);
   const activeThreadModelId = activeThreadModel
     ? modelKey(activeThreadModel)
     : resolveInitialModelId(visibleModelOptions);
@@ -100,9 +102,9 @@ export function useModelSelection({
   const effectiveDraftThinkingLevel = resolveThinkingLevel(selectedThinkingLevel, selectedModelId, visibleModelOptions);
   const activeThinkingLevel = activeThread
     ? resolveThinkingLevel(
-        agentState?.thinkingLevel ?? modelThinkingLevel(activeThreadModelId, visibleModelOptions),
+        agentState?.thinkingLevel ?? modelThinkingLevel(activeThreadModelId, modelOptions),
         activeThreadModelId,
-        visibleModelOptions,
+        modelOptions,
       )
     : effectiveDraftThinkingLevel;
 

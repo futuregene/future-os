@@ -101,7 +101,12 @@ export function zoomAtAnchor(
   };
 }
 
-/** Reset zoom/pan to the fully-fitted state. */
-export function resetZoom(): ZoomState {
-  return { scale: MIN_SCALE, x: 0, y: 0 };
+/**
+ * The initial view may enlarge a small picture, but 1:1 remains reachable.
+ * Large pictures are already scaled down by the image's CSS max dimensions.
+ */
+export function openingScale(container: Size, image: Size): number {
+  if (!image.width || !image.height)
+    return MIN_SCALE;
+  return Math.max(MIN_SCALE, Math.min(2, container.width / image.width, container.height / image.height));
 }

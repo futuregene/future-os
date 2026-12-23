@@ -481,38 +481,10 @@ fn get_state_internal(
     let cache_r = sess.tokens_cache_r.load(Ordering::Relaxed);
     let cache_w = sess.tokens_cache_w.load(Ordering::Relaxed);
 
-    // `cumulative_cost` accumulates the cost of every request: Future
-    // providers report an authoritative `credit_cost`, and other providers
-    // fall back to a token×price estimate inside the run loop. The estimate
-    // below is only a legacy fallback for sessions created before per-request
-    // accumulation existed (their journal records token usage but a zero
-    // cumulative cost).
-    let api_cost = *sess.cumulative_cost.lock();
-    let total_cost = if api_cost > 0.0 {
-        api_cost
-    } else if let Some(model_config) = registry.resolve(&sess.model) {
-        model_config
-            .cost
-            .estimate(tokens_in, tokens_out, cache_r, cache_w)
-    } else {
-        0.0
-    };
-
-    // Per-category split of the amount, accumulated one request at a time with
-    // the rates of the model that served it — so a session that switched models
-    // keeps each request billed at the price in force when it ran. A provider
-    // that bills itself reports one `credit_cost` number with no breakdown, so
-    // the split is always an estimate of where the money went, not a
-    // re-labelling of the provider's invoice. Unpriced models leave every figure
-    // at 0 so clients can show tokens only.
-    //
-    // Never derived from the session's token totals here: pricing the whole
-    // history at whatever model happens to be current re-bills every earlier
-    // request at the wrong rates (a model switched and switched back turns a
-    // ¥8.41 session into a ¥1925 breakdown). Sessions recorded before the split
-    // was accumulated supply one by replaying their journal on load instead —
-    // see `RpcSession::replay_cost_split`.
+    // Never reprice a session's tokens at the currently selected model. The
+    // category split and both totals describe the same snapshot, even mid-run.
     let split = *sess.cumulative_cost_split.lock();
+    let amounts = split.reported();
 
     // Use API-reported prompt_tokens from the last request as actual context usage.
     //
@@ -699,9 +671,14 @@ fn get_state_internal(
         usage: future_rpc::message::SessionUsage {
             input_tokens: tokens_in,
             output_tokens: tokens_out,
+            reasoning_tokens: sess.tokens_reasoning.lock().total,
             cache_read_tokens: cache_r,
             cache_write_tokens: cache_w,
-            cost_cny: total_cost,
+            cost_cny: amounts.estimated_cost_cny.unwrap_or_default(),
+            provider_credits: amounts.provider_credits,
+            estimated_cost_cny: amounts.estimated_cost_cny,
+            credits_partial: Some(amounts.credits_partial),
+            estimate_partial: Some(amounts.estimate_partial),
             cost_input_cny: split.input,
             cost_output_cny: split.output,
             cost_cache_read_cny: split.cache_read,
@@ -1763,8 +1740,10 @@ mod tests {
             state.model_registry.clone(),
             state.queue_budget.clone(),
         );
-        // API-reported cost wins over the token-estimate path.
-        *session.cumulative_cost.lock() = 1.25;
+        session
+            .cumulative_cost_split
+            .lock()
+            .record_request([0.; 4], false, Some(1.25));
         state.create_session(session);
         // Drive one scheduled run to terminal so recentTerminalAcks is
         // populated and its legacy aliases are injected.
@@ -1785,7 +1764,9 @@ mod tests {
         let payload = get_state_internal(&state, "child", None).unwrap();
         let text = payload.to_string();
         assert!(text.contains("\"parent-1\""), "{text}");
-        assert!(text.contains("1.25"), "{text}");
+        assert_eq!(payload["usage"]["providerCredits"], 1.25);
+        assert!(payload["usage"].get("estimatedCostCny").is_none());
+        assert_eq!(payload["usage"]["costCny"], 0.0);
         assert!(text.contains("\"runId\""), "{text}");
         assert!(!text.contains("\"run_id\""), "no legacy alias: {text}");
     }
@@ -1930,9 +1911,8 @@ mod tests {
         let value = get_state_internal(&state, "s-run", Some("run-done")).expect("state");
         assert_eq!(value["activeRun"]["runId"], "run-live");
         assert_eq!(value["requestedRun"]["runId"], "run-done");
-        // deepseek-chat is in the catalog with a non-zero price, so the
-        // estimate replaces the (zero) API cost.
-        assert!(value["usage"]["costCny"].as_f64().unwrap() > 0.0);
+        assert_eq!(value["usage"]["estimatedCostCny"], 0.9);
+        assert_eq!(value["usage"]["costCny"], 0.9);
         // The per-category split is what the session accumulated — never a
         // re-pricing of its token totals at the current model (a session that
         // switched models would have that figure wrong by orders of magnitude).
@@ -1942,6 +1922,14 @@ mod tests {
         assert_eq!(price("costOutputCny"), 0.1);
         assert_eq!(price("costCacheReadCny"), 0.0);
         assert_eq!(price("costCacheWriteCny"), 0.0);
+        // The current model is priced, but the provider explicitly charged zero.
+        let mut split = crate::models::CostSplit::default();
+        split.record_request([0.8, 0.1, 0., 0.], true, Some(0.));
+        *session.read().cumulative_cost_split.lock() = split;
+        let state = get_state_internal(&state, "s-run", None).unwrap();
+        assert_eq!(state["usage"]["providerCredits"], 0.);
+        assert_eq!(state["usage"]["estimatedCostCny"], 0.9);
+        assert_eq!(state["usage"]["creditsPartial"], false);
     }
 
     /// A compaction zeroes the API-reported prompt count (the next request is a

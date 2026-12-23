@@ -2880,9 +2880,16 @@ pub(crate) mod tests {
                                     input: 100,
                                     output: 50,
                                     cache_read: 10,
-                                    total: 160,
+                                    total: 150,
+                                    cache_write: 3,
+                                    cache_hit_rate: Some(0.1),
+                                    reasoning_tokens: Some(7),
                                 }),
                                 cost: 1.5,
+                                estimated_cost_cny: Some(1.5),
+                                estimate_partial: Some(false),
+                                provider_credits: Some(0.),
+                                credits_partial: Some(true),
                             },
                         )),
                     },
@@ -2929,8 +2936,15 @@ pub(crate) mod tests {
         let stats = client.get_session_stats().await.unwrap();
         assert_eq!(stats["sessionId"], "s1");
         assert_eq!(stats["toolCalls"], 4);
-        assert_eq!(stats["tokens"]["total"], 160);
+        assert_eq!(stats["tokens"]["total"], 150);
+        assert_eq!(stats["tokens"]["cacheWrite"], 3);
+        assert_eq!(stats["tokens"]["cacheHitRate"], 0.1);
+        assert_eq!(stats["tokens"]["reasoningTokens"], 7);
         assert_eq!(stats["cost"], 1.5);
+        assert_eq!(stats["providerCredits"], 0.);
+        assert_eq!(stats["estimatedCostCny"], 1.5);
+        assert_eq!(stats["creditsPartial"], true);
+        assert_eq!(stats["estimatePartial"], false);
         client.disconnect();
     }
 

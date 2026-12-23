@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn opening_a_pre_reasoning_database_preserves_unknown_usage() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("agent.db");
+    let db = open_connection(&path).unwrap();
+    db.execute_batch(
+        "ALTER TABLE runs DROP COLUMN reasoning_tokens;
+         INSERT INTO sessions(id) VALUES ('old');
+         INSERT INTO runs(session_id,run_id,status,output_tokens) VALUES ('old','r','completed',12);",
+    ).unwrap();
+    drop(db);
+    let db = open_connection(&path).unwrap();
+    let usage: (i64, Option<i64>) = db
+        .query_row(
+            "SELECT output_tokens,reasoning_tokens FROM runs WHERE run_id='r'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(usage, (12, None));
+}
+
+#[test]
 fn a_startup_token_cannot_interrupt_the_ready_database_writer() {
     let root = tempfile::tempdir().unwrap();
     let cancellation = crate::service::StartupCancellation::default();

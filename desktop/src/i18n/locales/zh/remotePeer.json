@@ -256,7 +256,7 @@
   "slashSkills": "技能",
   "sessionMenuTitle": "对话",
   "noSessionMatches": "没有匹配的对话。",
-  "usageTitle": "Token 用量与金额",
+  "usageTitle": "Token 用量与金额：平台积分和 API 估价",
   "usageUnavailable": "无法从对端获取此对话的用量：{{message}}",
   "workspaceRemove": "从列表中移除工作区",
   "jumpToLatest": "跳到最新",
@@ -296,14 +296,8 @@
   "computerUse": "Computer Use",
   "computerUseOn": "已开启",
   "computerUseOff": "已关闭",
-  "computerUseGlobalOff": "待全局开启",
   "computerUseUnavailable": "不可用",
-  "computerUseHintOn": "仅对当前会话生效，全局开关已开启。",
-  "computerUseHintPending": "请在对方电脑的设置中开启全局 Computer Use 开关后生效。",
-  "computerUseHintOff": "仅对当前会话生效，还需要全局 Computer Use 开关开启。",
-  "computerUseModelNeedsImages": "模型不支持图像输入",
-  "computerUseHintModel": "请切换到支持图像输入的模型，Computer Use 工具才会注入。",
+  "computerUseHint": "仅对当前会话生效。",
   "computerUseToggleOn": "此会话已启用 Computer Use；点击关闭",
-  "computerUseToggleOff": "为此会话开启 Computer Use（还需全局开关也开启）",
-  "computerUsePendingTitle": "此会话已开启，但全局 Computer Use 开关未开启，当前不会生效"
+  "computerUseToggleOff": "为此会话开启 Computer Use"
 }

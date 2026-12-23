@@ -5,7 +5,7 @@ import {
   fitScale,
   MAX_SCALE,
   MIN_SCALE,
-  resetZoom,
+  openingScale,
   zoomAtAnchor,
 } from "./imageZoom";
 
@@ -105,9 +105,11 @@ describe("imageZoom", () => {
     });
   });
 
-  describe("resetZoom", () => {
-    it("returns the fitted state", () => {
-      expect(resetZoom()).toEqual({ scale: MIN_SCALE, x: 0, y: 0 });
-    });
+  it("enlarges to the limiting axis, capped at double size for small images", () => {
+    const box = { width: 1200, height: 900 };
+    expect(openingScale(box, { width: 800, height: 400 })).toBe(1.5);
+    expect(openingScale(box, { width: 400, height: 600 })).toBe(1.5);
+    expect(openingScale(box, { width: 100, height: 100 })).toBe(2);
+    expect(openingScale(box, { width: 1600, height: 900 })).toBe(1);
   });
 });
