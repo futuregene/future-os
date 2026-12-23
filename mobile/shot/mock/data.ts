@@ -186,7 +186,7 @@ export const recentOnlySessions = [
  *
  * The p-value conversation stands in for a model with no prices on file: the
  * agent reports zeros per category, so the sheet shows tokens only and must not
- * invent a ¥0 breakdown — the billed total is still a real figure.
+ * invent a ¥0 breakdown — Future credits are reported independently.
  */
 export const demoSessionUsage = {
   inputTokens: 600_050,
@@ -194,6 +194,8 @@ export const demoSessionUsage = {
   cacheReadTokens: 412_750,
   cacheWriteTokens: 18_900,
   costCny: 1.0904,
+  providerCredits: 8.25,
+  estimatedCostCny: 1.0904,
   costInputCny: 0.6736,
   costOutputCny: 0.1572,
   costCacheReadCny: 0.1651,
@@ -206,6 +208,7 @@ export const demoUnpricedSessionUsage = {
   cacheReadTokens: 51_300,
   cacheWriteTokens: 0,
   costCny: 0.32,
+  providerCredits: 0.32,
   costInputCny: 0,
   costOutputCny: 0,
   costCacheReadCny: 0,
@@ -223,6 +226,9 @@ export const demoRefreshedSessionUsage = {
   cacheReadTokens: 437_750,
   cacheWriteTokens: 20_900,
   costCny: 1.3904,
+  providerCredits: 10.5,
+  creditsPartial: true,
+  estimatedCostCny: 1.3904,
   costInputCny: 0.8736,
   costOutputCny: 0.2372,
   costCacheReadCny: 0.1751,

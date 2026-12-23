@@ -14,22 +14,10 @@ import { layout, radius, spacing } from "../../../theme/tokens";
 import { createThemedStyles, useTheme } from "../../../theme/ThemeContext";
 import { formatCostCny } from "../utils";
 
-/**
- * The conversation's own account book, opened from the spend icon in the chat
- * top bar: the session it accounts for plus the token/amount breakdown.
- *
- * The rows are priced per category by the agent from the model's rates; the
- * total is the agent's authoritative figure when the provider bills itself
- * (the Future platform), so the rows are an estimate and need not add up to it
- * exactly. An unpriced model reports zeros — then rows show tokens only.
- *
- * Two bases, so the table names both: the amount column is labelled as the
- * estimate it is, and the total row says it is what the provider billed. The
- * footnote below says the same in a sentence, but a reader adding the rows up
- * reads the column heading and the total's own label first — and with one
- * label over both (「金额」 / 「合计」) a row that did not reconcile with the
- * total looked like an arithmetic error rather than two different quantities.
- */
+function knownAmount(value: number | undefined): value is number {
+  return value != null && Number.isFinite(value) && value >= 0;
+}
+
 export function SessionUsageSheet({
   title,
   usage,
@@ -49,9 +37,23 @@ export function SessionUsageSheet({
   // insets (see `previewInsets.ts`); the provider's context describes the window
   // the sheet is actually drawn in.
   const insets = useSafeAreaInsets();
-  const priced = usage
-    ? usage.costInputCny + usage.costOutputCny + usage.costCacheReadCny + usage.costCacheWriteCny > 0
-    : false;
+  // Never substitute the mixed legacy costCny for either figure.
+  const credits = usage?.providerCredits;
+  const estimate = usage?.estimatedCostCny;
+  const totals = [
+    {
+      label: t("chat.usageCredits"),
+      value: knownAmount(credits)
+        ? new Intl.NumberFormat("en-US", { maximumSignificantDigits: 12 }).format(credits)
+        : null,
+      partial: usage?.creditsPartial,
+    },
+    {
+      label: t("chat.usageApiEstimate"),
+      value: knownAmount(estimate) ? formatCostCny(estimate) : null,
+      partial: usage?.estimatePartial,
+    },
+  ];
   // `inputTokens` includes the cached subset; bill the remainder as plain input
   // so the categories line up with the same token accounting the agent used.
   const uncachedInput = usage
@@ -66,6 +68,9 @@ export function SessionUsageSheet({
         { label: t("chat.usageCacheWrite"), tokens: usage.cacheWriteTokens, cost: usage.costCacheWriteCny },
       ]
     : [];
+  // Older hosts sent category estimates but no separate API total. All-zero
+  // rows alone don't distinguish a free model from missing prices.
+  const hasBreakdown = knownAmount(estimate) || rows.some(row => row.cost > 0);
 
   return (
     <Modal animationType="slide" onRequestClose={onClose} transparent visible={visible}>
@@ -104,33 +109,31 @@ export function SessionUsageSheet({
                 <View style={[styles.row, styles.headRow]}>
                   <Text style={[styles.headCell, styles.grow]}>{t("chat.usageCategory")}</Text>
                   <Text style={[styles.headCell, styles.numberCell]}>{t("chat.usageTokens")}</Text>
-                  <Text style={[styles.headCell, styles.numberCell]}>
-                    {priced ? t("chat.usageCostEstimate") : t("chat.usageCost")}
-                  </Text>
+                  <Text style={[styles.headCell, styles.numberCell]}>{t("chat.usageCostEstimate")}</Text>
                 </View>
                 {rows.map(row => (
                   <View key={row.label} style={styles.row}>
                     <Text style={[styles.cell, styles.grow]}>{row.label}</Text>
                     <Text style={[styles.cell, styles.numberCell]}>{formatCount(row.tokens)}</Text>
                     <Text style={[styles.cell, styles.numberCell, styles.muted]}>
-                      {priced ? formatCostCny(row.cost) : "—"}
+                      {hasBreakdown && knownAmount(row.cost) ? formatCostCny(row.cost) : "—"}
                     </Text>
                   </View>
                 ))}
-                <View style={[styles.row, styles.totalRow]}>
-                  <Text style={[styles.totalCell, styles.grow]}>{t("chat.usageTotalBilled")}</Text>
-                  <Text style={[styles.totalCell, styles.numberCell]} />
-                  <Text style={[styles.totalCell, styles.numberCell]}>{formatCostCny(usage.costCny)}</Text>
-                </View>
+                {totals.map(total => (
+                  <View key={total.label} style={[styles.row, styles.totalRow]}>
+                    <Text style={[styles.totalCell, styles.grow]}>{total.label}</Text>
+                    {total.value !== null && total.partial ? (
+                      <Text style={styles.headCell}>{t("chat.usagePartial")}</Text>
+                    ) : null}
+                    <Text style={[styles.totalCell, styles.numberCell]}>{total.value ?? t("chat.usageUnknown")}</Text>
+                  </View>
+                ))}
               </View>
             ) : (
               <Text style={styles.hint}>{t("chat.usageUnavailable")}</Text>
             )}
-            {usage ? (
-              <Text style={styles.hint}>
-                {priced ? t("chat.usageHintPriced") : t("chat.usageHintUnpriced")}
-              </Text>
-            ) : null}
+            {usage ? <Text style={styles.hint}>{t("chat.usageHint")}</Text> : null}
           </ScrollView>
         </View>
       </View>
