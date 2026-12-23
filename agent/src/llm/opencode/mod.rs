@@ -374,7 +374,11 @@ async fn dispatch(
     });
     ensure!(POOL.lock().epoch == epoch, "adapter disabled");
     tracing::debug!(step = worker.steps + 1, "OpenCode provider generation");
-    let data = worker.generate(prompt.value, output).await?;
+    // Attach only the locally validated model ID, not a server-supplied label.
+    let data = worker
+        .generate(prompt.value, output)
+        .await
+        .map_err(|error| anyhow::anyhow!("{}: {error}", target.model_id))?;
     protocol::finish(&target, &request, &data)
 }
 
