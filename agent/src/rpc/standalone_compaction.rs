@@ -48,6 +48,7 @@ pub(crate) struct StandaloneCompaction {
     broadcaster: Arc<SseBroadcaster>,
     tokens_in: Arc<std::sync::atomic::AtomicI64>,
     tokens_out: Arc<std::sync::atomic::AtomicI64>,
+    tokens_reasoning: Arc<parking_lot::Mutex<crate::agent::ReasoningTokens>>,
     tokens_cache_r: Arc<std::sync::atomic::AtomicI64>,
     tokens_cache_w: Arc<std::sync::atomic::AtomicI64>,
     cumulative_cost: Arc<parking_lot::Mutex<f64>>,
@@ -82,6 +83,7 @@ impl StandaloneCompaction {
             broadcaster: session.broadcaster.clone(),
             tokens_in: session.tokens_in.clone(),
             tokens_out: session.tokens_out.clone(),
+            tokens_reasoning: session.tokens_reasoning.clone(),
             tokens_cache_r: session.tokens_cache_r.clone(),
             tokens_cache_w: session.tokens_cache_w.clone(),
             cumulative_cost: session.cumulative_cost.clone(),
@@ -281,6 +283,7 @@ impl StandaloneCompaction {
             let usage = summary_usage.clone();
             let tokens_in = self.tokens_in.clone();
             let tokens_out = self.tokens_out.clone();
+            let reasoning = self.tokens_reasoning.clone();
             let cache_r = self.tokens_cache_r.clone();
             let cache_w = self.tokens_cache_w.clone();
             let cumulative_cost = self.cumulative_cost.clone();
@@ -295,6 +298,7 @@ impl StandaloneCompaction {
                     &tokens_out,
                     &cache_r,
                     &cache_w,
+                    &reasoning,
                     reported,
                 );
                 // The observer receives the final usage of EACH attempt, including
@@ -388,6 +392,7 @@ impl StandaloneCompaction {
                 let fields = serde_json::json!({
                     "tokens_in": self.tokens_in.load(Ordering::Relaxed),
                     "tokens_out": self.tokens_out.load(Ordering::Relaxed),
+                    "tokens_reasoning": self.tokens_reasoning.lock().total,
                     "tokens_cache_r": self.tokens_cache_r.load(Ordering::Relaxed),
                     "tokens_cache_w": self.tokens_cache_w.load(Ordering::Relaxed),
                     "total_cost": *self.cumulative_cost.lock(),

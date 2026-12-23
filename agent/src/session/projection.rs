@@ -9,11 +9,9 @@ use crate::utils::generate_entry_id;
 use chrono::Local;
 
 /// Rebuild in-memory messages from persisted entries when a session is loaded
-/// (new_session restore / fork). `supports` gates media re-hydration: GUI
-/// image/audio/video attachments have their base64 stripped from the JSONL (to
-/// keep it small — see `agent_message_to_entry`) and are re-read from their
-/// on-disk paths here so the model still sees them after a reload. Legacy
-/// `images`-field base64 (TUI / channels) is kept on disk and preserved as-is.
+/// (new_session restore / fork). `supports` gates path-based media hydration.
+/// New image attachments and inline inputs carry their own image blocks;
+/// only legacy path-backed images are read from the filesystem.
 /// `bool` converts to image-only, keeping older callers/tests unchanged.
 pub fn entries_to_agent_messages(
     entries: &[SessionEntry],
@@ -77,7 +75,12 @@ pub fn entries_to_agent_messages(
                     };
                     let kind = crate::utils::attachment_media_kind(raw_kind, path);
                     match kind {
-                        "image" if supports.image => {
+                        "image"
+                            if supports.image
+                                && !entry.meta.as_ref().is_some_and(|m| {
+                                    m[crate::types::AgentMessage::FROZEN_IMAGES_KEY] == true
+                                }) =>
+                        {
                             if let Some(url) =
                                 crate::utils::attachment_image_url(path, supports.original_image)
                             {
@@ -229,10 +232,12 @@ pub fn agent_message_to_entry(msg: &crate::types::AgentMessage) -> SessionEntry 
         _ => ENTRY_TYPE_USER,
     };
 
-    // A GUI message records its media in `meta`, so their (multi-MB) base64
-    // blocks are redundant on disk — drop them to keep the JSONL small;
-    // entries_to_agent_messages re-reads them from the attachment paths on load.
-    // Legacy `images`-field images (TUI / channels) have no meta and are kept.
+    // Only strip path-backed media. Frozen image blocks (including any mixed
+    // inline inputs) belong to this entry and use its content-store lifecycle.
+    let frozen = msg
+        .metadata
+        .as_ref()
+        .is_some_and(|m| m.contains_key(crate::types::AgentMessage::FROZEN_IMAGES_KEY));
     let (strip_image_blocks, strip_audio_blocks, strip_video_blocks) = msg
         .metadata
         .as_ref()
@@ -246,7 +251,7 @@ pub fn agent_message_to_entry(msg: &crate::types::AgentMessage) -> SessionEntry 
                 let kind = att.get("kind").and_then(|k| k.as_str()).unwrap_or("file");
                 let path = att.get("path").and_then(|p| p.as_str()).unwrap_or("");
                 match crate::utils::attachment_media_kind(kind, path) {
-                    "image" => image = true,
+                    "image" => image = !frozen,
                     "audio" => audio = true,
                     "video" => video = true,
                     _ => {}

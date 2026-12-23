@@ -318,16 +318,19 @@ async fn run(
     session: String,
 ) -> Result<()> {
     let mut history = Vec::new();
+    let detail = if target.capabilities.original_image {
+        "original"
+    } else {
+        "auto"
+    };
     for message in &request.messages {
-        super::adapters::openai_responses::lower_message_with_detail(
-            message,
-            &mut history,
-            if target.capabilities.original_image {
-                "original"
-            } else {
-                "auto"
-            },
-        )?;
+        if !continuation::lower_view_images(message, &mut history, detail)? {
+            super::adapters::openai_responses::lower_message_with_detail(
+                message,
+                &mut history,
+                detail,
+            )?;
+        }
     }
     // Reasoning metadata from a different account/provider is not portable.
     history.retain(|item| item["type"] != "reasoning");
@@ -392,6 +395,12 @@ async fn run(
         .filter(|id| !id.is_empty())
         .context("missing Codex thread ID")?;
     lease.check_thread(thread)?;
+    lease.tier = started["serviceTier"].as_str().map(str::to_owned);
+    lease.effort = if matches!(effort.as_str(), "" | "default") {
+        started["reasoningEffort"].as_str().map(str::to_owned)
+    } else {
+        Some(effort.clone())
+    };
     lease.inject(thread, history, effort, request, tx).await
 }
 

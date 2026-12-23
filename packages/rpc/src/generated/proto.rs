@@ -895,6 +895,14 @@ pub struct StatsTokens {
     pub cache_read: i64,
     #[prost(int64, tag = "4")]
     pub total: i64,
+    #[prost(int64, tag = "5")]
+    pub cache_write: i64,
+    /// cache_read / input, absent when input is zero.
+    #[prost(double, optional, tag = "6")]
+    pub cache_hit_rate: ::core::option::Option<f64>,
+    /// Reported subset of output; not added again to total.
+    #[prost(int64, optional, tag = "7")]
+    pub reasoning_tokens: ::core::option::Option<i64>,
 }
 /// get_runtime_metrics response.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1023,6 +1031,9 @@ pub struct AgentEnd {
     /// Original structured truncation diagnostics, encoded as JSON.
     #[prost(string, optional, tag = "6")]
     pub truncation_json: ::core::option::Option<::prost::alloc::string::String>,
+    /// Reported subset of usage.output_tokens, if available.
+    #[prost(int64, optional, tag = "7")]
+    pub reasoning_tokens: ::core::option::Option<i64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ToolStart {
@@ -1304,6 +1315,9 @@ pub struct SessionUsage {
     pub cost_cache_read_cny: f64,
     #[prost(double, tag = "9")]
     pub cost_cache_write_cny: f64,
+    /// Reported subset of output_tokens; absent if never reported.
+    #[prost(int64, optional, tag = "10")]
+    pub reasoning_tokens: ::core::option::Option<i64>,
 }
 /// ── get_state sub-objects ───────────────────────────────────────────────────
 /// These typed sub-messages map to the canonical camelCase JSON contract.
@@ -1573,6 +1587,9 @@ pub struct MessageUsage {
     pub cache_read_tokens: ::core::option::Option<i64>,
     #[prost(int64, optional, tag = "4")]
     pub cache_write_tokens: ::core::option::Option<i64>,
+    /// Reported subset of output_tokens; absent if never reported.
+    #[prost(int64, optional, tag = "5")]
+    pub reasoning_tokens: ::core::option::Option<i64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct MessageRun {

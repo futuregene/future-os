@@ -609,7 +609,7 @@ fn info_json(
     cwd: &str,
     counts: &InfoCounts,
 ) -> Value {
-    json!({
+    let mut result = json!({
         "id": session_id,
         "sessionName": session_name,
         "model": model,
@@ -628,11 +628,17 @@ fn info_json(
                 "output": counts.tokens_out,
                 "cacheRead": counts.tokens_cache_r,
                 "cacheWrite": counts.tokens_cache_w,
+                "cacheHitRate": future_agent::models::cache_hit_rate(counts.tokens_in, counts.tokens_cache_r),
+                "total": counts.tokens_in.saturating_add(counts.tokens_out),
             },
             "costCny": counts.total_cost,
         },
         "session": session,
-    })
+    });
+    if let Some(reasoning) = session["usage"]["reasoningTokens"].as_i64() {
+        result["stats"]["tokens"]["reasoningTokens"] = reasoning.into();
+    }
+    result
 }
 
 /// The aggregate counts `session info` reports, text or JSON.
@@ -2262,7 +2268,7 @@ mod tests {
         let _guard = crate::test_env::lock_env().await;
         let agent = crate::test_server::MockAgent::respond(
             "get_session_entries",
-            r#"{"entries":[{"kind":"session_info","role":"system","session":{"sessionName":"Named","cwd":"/work","model":"m1","thinkingLevel":"high","append_system_prompt":"Rule.","usage":{"inputTokens":10,"outputTokens":2,"costCny":0.5}}},{"kind":"user","role":"user"},{"kind":"assistant","role":"assistant","blocks":[{"kind":"tool_call"}]}]}"#,
+            r#"{"entries":[{"kind":"session_info","role":"system","session":{"sessionName":"Named","cwd":"/work","model":"m1","thinkingLevel":"high","append_system_prompt":"Rule.","usage":{"inputTokens":10,"outputTokens":2,"reasoningTokens":1,"cacheReadTokens":8,"costCny":0.5}}},{"kind":"user","role":"user"},{"kind":"assistant","role":"assistant","blocks":[{"kind":"tool_call"}]}]}"#,
         );
         let (_agent, _env) = mock_env(agent).await;
         let (out, cap) = Output::memory();
@@ -2282,6 +2288,9 @@ mod tests {
         assert_eq!(parsed["stats"]["messages"], json!(3));
         assert_eq!(parsed["stats"]["toolCalls"], json!(1));
         assert_eq!(parsed["stats"]["tokens"]["input"], json!(10));
+        assert_eq!(parsed["stats"]["tokens"]["reasoningTokens"], json!(1));
+        assert_eq!(parsed["stats"]["tokens"]["cacheHitRate"], json!(0.8));
+        assert_eq!(parsed["stats"]["tokens"]["total"], json!(12));
         assert_eq!(parsed["stats"]["costCny"], json!(0.5));
         assert_eq!(parsed["session"]["cwd"], json!("/work"));
         // `--json` passes the recorded session object through, so a prompt

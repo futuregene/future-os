@@ -249,7 +249,7 @@ pub(super) fn read_display_page(
         format!("SELECT d.ordinal,
         CASE WHEN r.run_id IS NOT NULL THEN
           CASE WHEN header.entry_type='assistant' AND header.position=(SELECT max(a.position) FROM entries a WHERE a.session_id=header.session_id AND a.run_id=header.run_id AND a.entry_type='assistant')
-          THEN json_set(d.payload,'$.run',{outcome},'$.usage',json((SELECT json_group_object(key,value) FROM json_each(json_object('inputTokens',r.input_tokens,'outputTokens',r.output_tokens,'cacheReadTokens',r.cache_read_tokens,'cacheWriteTokens',r.cache_write_tokens)) WHERE type<>'null')))
+          THEN json_set(d.payload,'$.run',{outcome},'$.usage',json((SELECT json_group_object(key,value) FROM json_each(json_object('inputTokens',r.input_tokens,'outputTokens',r.output_tokens,'reasoningTokens',r.reasoning_tokens,'cacheReadTokens',r.cache_read_tokens,'cacheWriteTokens',r.cache_write_tokens)) WHERE type<>'null')))
           ELSE json_set(d.payload,'$.run',{outcome}) END
         ELSE d.payload END,NULL,header.position,header.entry_id
         FROM history_display d
@@ -551,7 +551,7 @@ fn load_display_entry_row(
     let sql = format!(
         "SELECT CASE WHEN r.run_id IS NOT NULL THEN \
          CASE WHEN e.entry_type='assistant' AND e.position=(SELECT max(a.position) FROM entries a WHERE a.session_id=e.session_id AND a.run_id=e.run_id AND a.entry_type='assistant') \
-         THEN json_set(d.payload,'$.run',{outcome},'$.usage',json((SELECT json_group_object(key,value) FROM json_each(json_object('inputTokens',r.input_tokens,'outputTokens',r.output_tokens,'cacheReadTokens',r.cache_read_tokens,'cacheWriteTokens',r.cache_write_tokens)) WHERE type<>'null'))) \
+         THEN json_set(d.payload,'$.run',{outcome},'$.usage',json((SELECT json_group_object(key,value) FROM json_each(json_object('inputTokens',r.input_tokens,'outputTokens',r.output_tokens,'reasoningTokens',r.reasoning_tokens,'cacheReadTokens',r.cache_read_tokens,'cacheWriteTokens',r.cache_write_tokens)) WHERE type<>'null'))) \
          ELSE json_set(d.payload,'$.run',{outcome}) END \
          ELSE d.payload END, e.position, e.entry_id \
          FROM history_display d JOIN entries e ON e.session_id=d.session_id AND e.position=d.source_position \
@@ -844,7 +844,7 @@ fn read_display_range_page(
         "SELECT d.ordinal,
         CASE WHEN r.run_id IS NOT NULL THEN
           CASE WHEN e.entry_type='assistant' AND e.position=(SELECT max(a.position) FROM entries a WHERE a.session_id=e.session_id AND a.run_id=e.run_id AND a.entry_type='assistant')
-          THEN json_set(d.payload,'$.run',{outcome},'$.usage',json((SELECT json_group_object(key,value) FROM json_each(json_object('inputTokens',r.input_tokens,'outputTokens',r.output_tokens,'cacheReadTokens',r.cache_read_tokens,'cacheWriteTokens',r.cache_write_tokens)) WHERE type<>'null')))
+          THEN json_set(d.payload,'$.run',{outcome},'$.usage',json((SELECT json_group_object(key,value) FROM json_each(json_object('inputTokens',r.input_tokens,'outputTokens',r.output_tokens,'reasoningTokens',r.reasoning_tokens,'cacheReadTokens',r.cache_read_tokens,'cacheWriteTokens',r.cache_write_tokens)) WHERE type<>'null')))
           ELSE json_set(d.payload,'$.run',{outcome}) END
         ELSE d.payload END,NULL,e.position,e.entry_id
         FROM history_display d

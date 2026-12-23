@@ -112,7 +112,7 @@ const EVENT_BODY_KEYS: [&str; 6] = [
 /// The phone sums these into the settled reply's "N tokens" footer. The
 /// provider's other counters and the credit cost are the desktop footer's
 /// business, and the desktop does not read this lane (the agent is its source).
-const USAGE_TOKEN_KEYS: [&str; 2] = ["completion_tokens", "output_tokens"];
+const USAGE_TOKEN_KEYS: [&str; 3] = ["completion_tokens", "output_tokens", "reasoning_tokens"];
 
 #[cfg(any(test, feature = "test-support"))]
 static LEAN_EVENTS: AtomicBool = AtomicBool::new(false);
@@ -221,8 +221,7 @@ pub fn lean_event_data<'a>(event_type: &str, data: &'a str) -> Option<Cow<'a, st
                 Some(without_tool_bodies(data))
             }
         }
-        // The client reads one number out of a usage event; every provider
-        // counter beside it is dead weight on this lane.
+        // Preserve output and its optional reasoning subset.
         "usage" => Some(without_extra_usage(data)),
         _ => Some(Cow::Borrowed(data)),
     }
@@ -380,7 +379,7 @@ fn drop_bodies(fields: serde_json::Map<String, Value>) -> Option<serde_json::Map
 /// A `usage` event reduced to the counters a client reads.
 ///
 /// The phone sums completion tokens for the settled reply's footer, falling back
-/// to the `agent_end` total; the provider's prompt/cache/reasoning counters, the
+/// to the `agent_end` total; the provider's prompt/cache counters, the
 /// credit cost and the stop reason are read by nobody on this lane.
 fn without_extra_usage(data: &str) -> Cow<'_, str> {
     let Ok(mut value) = serde_json::from_str::<Value>(data) else {
@@ -944,10 +943,9 @@ mod tests {
         assert_eq!(args, json!({"path": "e.ts"}));
     }
 
-    /// The phone sums one counter out of a usage event into the settled reply's
-    /// footer; the rest of the provider's report is read by nobody on this lane.
+    /// Preserve the optional reasoning subset without leaking the rest of the report.
     #[test]
-    fn usage_keeps_only_the_counter_a_client_reads() {
+    fn usage_keeps_only_the_counters_a_client_reads() {
         let data = json!({
             "type": "usage",
             "stopReason": "tool_calls",
@@ -962,7 +960,10 @@ mod tests {
         })
         .to_string();
         let lean: Value = serde_json::from_str(&lean_event_data("usage", &data).unwrap()).unwrap();
-        assert_eq!(lean["usage"], json!({"completion_tokens": 276}));
+        assert_eq!(
+            lean["usage"],
+            json!({"completion_tokens": 276, "reasoning_tokens": 182})
+        );
         assert!(lean.get("stopReason").is_none());
 
         // The alias the client also reads, and a payload that already carries

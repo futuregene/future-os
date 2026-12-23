@@ -840,6 +840,11 @@ message StatsTokens {
   int64 output = 2;
   int64 cache_read = 3;
   int64 total = 4;
+  int64 cache_write = 5;
+  // cache_read / input, absent when input is zero.
+  optional double cache_hit_rate = 6;
+  // Reported subset of output; not added again to total.
+  optional int64 reasoning_tokens = 7;
 }
 
 // get_runtime_metrics response.
@@ -926,6 +931,8 @@ message AgentEnd {
   optional string reason = 5;
   // Original structured truncation diagnostics, encoded as JSON.
   optional string truncation_json = 6;
+  // Reported subset of usage.output_tokens, if available.
+  optional int64 reasoning_tokens = 7;
 }
 
 message ToolStart {
@@ -1195,6 +1202,8 @@ message SessionUsage {
   double cost_output_cny = 7;
   double cost_cache_read_cny = 8;
   double cost_cache_write_cny = 9;
+  // Reported subset of output_tokens; absent if never reported.
+  optional int64 reasoning_tokens = 10;
 }
 
 // ── get_state sub-objects ───────────────────────────────────────────────────
@@ -1401,6 +1410,8 @@ message MessageUsage {
   optional int64 output_tokens = 2;
   optional int64 cache_read_tokens = 3;
   optional int64 cache_write_tokens = 4;
+  // Reported subset of output_tokens; absent if never reported.
+  optional int64 reasoning_tokens = 5;
 }
 
 message MessageRun {

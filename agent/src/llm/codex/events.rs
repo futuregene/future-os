@@ -1,7 +1,7 @@
 use super::super::schema::{FinishReason, ModelRequest, ModelStreamEvent as Event};
 use crate::types::Usage;
 use anyhow::{bail, ensure, Context, Result};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub(super) fn usage(u: &Value) -> Option<Usage> {
@@ -34,6 +34,8 @@ pub(super) struct Turn {
     response_complete: bool,
     raw_usage: bool,
     pub(super) resumed: bool,
+    pub(super) tier: Option<String>,
+    pub(super) effort: Option<String>,
 }
 
 impl Turn {
@@ -164,7 +166,39 @@ impl Turn {
             }
             "rawResponse/completed" => {
                 self.response_complete = true;
-                if let Some(usage) = usage(&p["usage"]) {
+                if let Some(mut usage) = usage(&p["usage"]) {
+                    // Whitelist billing fields only: arbitrary upstream metadata
+                    // (including attribution payloads) must not reach the ledger.
+                    let metadata = &p["usageMetadata"]["metadata"];
+                    let mut details = json!({});
+                    let ttl = &metadata["input_tokens_details"]["cache_write_tokens_details"];
+                    for (key, field) in [
+                        ("ttl_30m_tokens", "cacheWrite30mTokens"),
+                        ("ttl_12h_tokens", "cacheWrite12hTokens"),
+                    ] {
+                        if let Some(count) = ttl[key].as_i64().filter(|n| *n >= 0) {
+                            details[field] = json!(count);
+                        }
+                    }
+                    for (key, value) in [
+                        ("responseId", p["responseId"].as_str()),
+                        (
+                            "serviceTier",
+                            metadata["service_tier"].as_str().or(self.tier.as_deref()),
+                        ),
+                        ("reasoningEffort", self.effort.as_deref()),
+                    ] {
+                        if let Some(v) = value.filter(|s| !s.is_empty() && s.len() <= 256) {
+                            details[key] = json!(v);
+                        }
+                    }
+                    if let Some(amount) = p["usageMetadata"]["amount"].as_str().filter(|s| {
+                        s.len() <= 64 && s.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.)
+                    }) {
+                        details["providerAmount"] = json!(amount);
+                    }
+                    usage.provider_metadata =
+                        Some(serde_json::Map::from_iter([("codex".into(), details)]));
                     self.raw_usage = true;
                     self.usage = Some(usage);
                 }
@@ -279,6 +313,27 @@ impl Turn {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preserves_billing_metadata_without_treating_a_provider_amount_as_credits() {
+        let mut turn = Turn::new("u".into());
+        turn.tier = Some("fast".into());
+        turn.effort = Some("high".into());
+        let frame = json!({"method":"rawResponse/completed","params":{"threadId":"t","turnId":"u","responseId":"resp_1","usage":{"inputTokens":300000,"cachedInputTokens":200000,"cacheWriteInputTokens":50},"usageMetadata":{"amount":"0.05","metadata":{"private":"redacted","input_tokens_details":{"cache_write_tokens_details":{"ttl_30m_tokens":40,"ttl_12h_tokens":10}}}}}});
+        let request = ModelRequest {
+            model: "test".into(),
+            system_prompt: String::new(),
+            messages: vec![],
+            tools: vec![],
+        };
+        turn.decode(&frame, "t", &request).unwrap();
+        let u = turn.usage.unwrap();
+        assert_eq!(u.credit_cost, None);
+        assert_eq!(
+            u.provider_metadata.unwrap()["codex"],
+            json!({"responseId":"resp_1","serviceTier":"fast","reasoningEffort":"high","cacheWrite30mTokens":40,"cacheWrite12hTokens":10,"providerAmount":"0.05"})
+        );
+    }
 
     #[test]
     fn legacy_usage_prefers_last_and_resumed_threads_ignore_cumulative_totals() {

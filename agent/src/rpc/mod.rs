@@ -699,6 +699,7 @@ fn get_state_internal(
         usage: future_rpc::message::SessionUsage {
             input_tokens: tokens_in,
             output_tokens: tokens_out,
+            reasoning_tokens: sess.tokens_reasoning.lock().total,
             cache_read_tokens: cache_r,
             cache_write_tokens: cache_w,
             cost_cny: total_cost,

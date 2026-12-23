@@ -301,6 +301,11 @@ pub struct StatsTokensPayload {
     pub input: i64,
     pub output: i64,
     pub cache_read: i64,
+    #[serde(default)]
+    pub cache_write: i64,
+    pub cache_hit_rate: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<i64>,
     pub total: i64,
 }
 

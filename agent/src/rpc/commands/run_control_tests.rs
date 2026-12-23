@@ -911,8 +911,11 @@ fn edit_queued_run_appends_files_without_moving_the_row() {
     // The words are restated, which is what the phone sends: the row already knows
     // what it says, so adding a file cannot blank it.
     edit.message = "queued 1".to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("photo.png");
+    image::RgbImage::new(2, 2).save(&photo).unwrap();
     edit.attachments = vec![crate::types::Attachment {
-        path: "/definitely/not/a/real/photo.png".to_string(),
+        path: photo.to_string_lossy().into_owned(),
         kind: "image".to_string(),
         name: "photo.png".to_string(),
         ..Default::default()

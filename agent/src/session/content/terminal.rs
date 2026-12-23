@@ -47,6 +47,9 @@ pub(crate) fn publish(tx: &Transaction<'_>, session: &str, entry: &Value) -> Res
         "usage":{"output_tokens":content["run_tokens"].as_i64().unwrap_or(0)},
         "duration_ms":content["run_duration_ms"].as_i64().unwrap_or(0),
     });
+    if let Some(tokens) = content["reasoning_tokens"].as_i64() {
+        data["usage"]["reasoning_tokens"] = tokens.into();
+    }
     for field in ["error", "truncation", "interruption_cause"] {
         if let Some(value) = content.get(field) {
             data[field] = value.clone();

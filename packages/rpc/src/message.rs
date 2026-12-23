@@ -60,6 +60,9 @@ pub struct MessageUsage {
     pub cache_read_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<i64>,
+    /// Reported subset of output tokens. Omitted if never reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -69,6 +72,9 @@ pub struct SessionUsage {
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
+    /// Reported subset of output tokens. Omitted if never reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<i64>,
     /// Amount this session has spent (¥): the provider's own billing when it
     /// reports one (the Future platform's `credit_cost`), else the sum of the
     /// per-category estimates below.
@@ -203,6 +209,7 @@ pub fn session_metadata(value: &Value) -> Value {
             .remove("tokens_cache_w")
             .and_then(|v| v.as_i64())
             .unwrap_or(0),
+        reasoning_tokens: object.remove("tokens_reasoning").and_then(|v| v.as_i64()),
         cost_cny: object
             .remove("total_cost")
             .and_then(|v| v.as_f64())
@@ -264,7 +271,13 @@ pub fn run_terminal(value: &Value) -> Value {
         "status": match value["state"].as_str() {Some("error")=>"failed",Some("incomplete"|"interrupted_by_restart")=>"interrupted",Some(state)=>state,None=>"unknown"},
         "durationMs":value["run_duration_ms"],
         "error":value["error"].as_str().filter(|s|!s.is_empty()),
-        "usage":MessageUsage {input_tokens:value["input_tokens"].as_i64(), output_tokens:value["run_tokens"].as_i64(),cache_read_tokens:value["cache_read_tokens"].as_i64(),cache_write_tokens:value["cache_write_tokens"].as_i64()}
+        "usage": MessageUsage {
+            input_tokens: value["input_tokens"].as_i64(),
+            output_tokens: value["run_tokens"].as_i64(),
+            cache_read_tokens: value["cache_read_tokens"].as_i64(),
+            cache_write_tokens: value["cache_write_tokens"].as_i64(),
+            reasoning_tokens: value["reasoning_tokens"].as_i64(),
+        }
     })
 }
 
@@ -272,6 +285,20 @@ pub fn run_terminal(value: &Value) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn canonical_reasoning_is_optional_and_preserves_reported_zero() {
+        let old = session_metadata(&json!({"tokens_out": 7}));
+        assert!(old["usage"].get("reasoningTokens").is_none());
+        let session = session_metadata(&json!({"tokens_out": 7, "tokens_reasoning": 2}));
+        assert!(session.get("tokens_reasoning").is_none());
+        assert_eq!(session["usage"]["reasoningTokens"], 2);
+        let end = run_terminal(&json!({"run_tokens": 7, "reasoning_tokens": 0}));
+        assert_eq!(
+            end["usage"],
+            json!({"outputTokens": 7, "reasoningTokens": 0})
+        );
+    }
 
     fn assistant_entry(
         usage: Option<MessageUsage>,
@@ -308,7 +335,12 @@ mod tests {
         assert_eq!(value["usage"], json!({"outputTokens": 12}));
         assert_eq!(value["run"], json!({"status": "completed"}));
         let usage = value["usage"].as_object().unwrap();
-        for key in ["inputTokens", "cacheReadTokens", "cacheWriteTokens"] {
+        for key in [
+            "inputTokens",
+            "cacheReadTokens",
+            "cacheWriteTokens",
+            "reasoningTokens",
+        ] {
             assert!(
                 !usage.contains_key(key),
                 "unset usage.{key} must be omitted, not null"

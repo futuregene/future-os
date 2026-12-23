@@ -66,6 +66,9 @@ pub struct Model {
     pub max_tokens: i32,
     #[serde(rename = "Cost", default)]
     pub cost: Cost,
+    /// Explicit overrides (including zero) are final rates, not OpenAI list prices.
+    #[serde(skip)]
+    pub custom_rates: [bool; 4],
     #[serde(rename = "Compat", default)]
     pub compat: HashMap<String, serde_json::Value>,
     /// The thinking levels this model accepts, in display order. Each entry is
@@ -431,6 +434,7 @@ fn model_from_builtin(m: builtin::Model) -> Model {
         supports_image_detail_original: false,
         max_tokens: m.max_tokens,
         cost,
+        custom_rates: [false; 4],
         compat: serde_json::from_str(&m.compat_json).unwrap_or_default(),
         // The generated catalog declares the wire values the access path
         // accepts; an empty list means the model offers only `default`.
@@ -754,6 +758,18 @@ fn load_user_models_with_overrides(
                     .max_tokens
                     .or_else(|| model.limit.as_ref().and_then(|l| l.output))
                     .unwrap_or(0),
+                custom_rates: model
+                    .cost
+                    .as_ref()
+                    .map(|c| {
+                        [
+                            c.input.is_some(),
+                            c.output.is_some(),
+                            c.cache_read.is_some(),
+                            c.cache_write.is_some(),
+                        ]
+                    })
+                    .unwrap_or_default(),
                 cost: model.cost.unwrap_or_default().resolve(&model.id),
                 hide: model.hide,
                 ..Default::default()
@@ -1206,16 +1222,16 @@ fn merge_codex_config(configured: &mut Model, discovered: &Model) {
             .clone()
             .filter(|level| configured.thinking_levels.contains(level));
     }
-    if configured.cost.input == 0.0 {
+    if !configured.custom_rates[0] && configured.cost.input == 0.0 {
         configured.cost.input = discovered.cost.input;
     }
-    if configured.cost.output == 0.0 {
+    if !configured.custom_rates[1] && configured.cost.output == 0.0 {
         configured.cost.output = discovered.cost.output;
     }
-    if configured.cost.cache_read == 0.0 {
+    if !configured.custom_rates[2] && configured.cost.cache_read == 0.0 {
         configured.cost.cache_read = discovered.cost.cache_read;
     }
-    if configured.cost.cache_write == 0.0 {
+    if !configured.custom_rates[3] && configured.cost.cache_write == 0.0 {
         configured.cost.cache_write = discovered.cost.cache_write;
     }
     for (key, value) in &discovered.compat {

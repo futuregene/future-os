@@ -245,6 +245,7 @@ pub struct ServerSession {
     /// Cumulative token counters (Arc<AtomicI64> — read lock-free without agent_loop lock)
     pub tokens_in: Arc<std::sync::atomic::AtomicI64>,
     pub tokens_out: Arc<std::sync::atomic::AtomicI64>,
+    pub(crate) tokens_reasoning: Arc<parking_lot::Mutex<crate::agent::ReasoningTokens>>,
     pub tokens_cache_r: Arc<std::sync::atomic::AtomicI64>,
     pub tokens_cache_w: Arc<std::sync::atomic::AtomicI64>,
     /// Cumulative cost as reported by upstream (Future API `credit_cost`).
@@ -439,11 +440,12 @@ impl ServerSession {
             tracing::error!(session_id, "failed to configure event journal: {error:#}");
         }
         // Clone token counter Arcs and queue senders from the agent loop for lock-free access
-        let (ti, to, tcr, tcw, lpt, prompt_anchor, session_context_ceiling, active_checkpoint) =
+        let (ti, to, tr, tcr, tcw, lpt, prompt_anchor, session_context_ceiling, active_checkpoint) =
             if let Ok(loop_) = agent_loop.try_read() {
                 (
                     loop_.cumulative_input_tokens.clone(),
                     loop_.cumulative_output_tokens.clone(),
+                    loop_.cumulative_reasoning_tokens.clone(),
                     loop_.cumulative_cache_read_tokens.clone(),
                     loop_.cumulative_cache_write_tokens.clone(),
                     loop_.last_prompt_tokens.clone(),
@@ -455,6 +457,7 @@ impl ServerSession {
                 (
                     Arc::new(std::sync::atomic::AtomicI64::new(0)),
                     Arc::new(std::sync::atomic::AtomicI64::new(0)),
+                    Arc::default(),
                     Arc::new(std::sync::atomic::AtomicI64::new(0)),
                     Arc::new(std::sync::atomic::AtomicI64::new(0)),
                     Arc::new(std::sync::atomic::AtomicI64::new(0)),
@@ -533,6 +536,7 @@ impl ServerSession {
             ephemeral: false,
             tokens_in: ti,
             tokens_out: to,
+            tokens_reasoning: tr,
             tokens_cache_r: tcr,
             tokens_cache_w: tcw,
             cumulative_cost: Arc::new(parking_lot::Mutex::new(0.0)),
@@ -1801,7 +1805,7 @@ impl ServerSession {
         let output = self.tokens_out.load(Ordering::Relaxed);
         let cache_read = self.tokens_cache_r.load(Ordering::Relaxed);
         let cache_write = self.tokens_cache_w.load(Ordering::Relaxed);
-        serde_json::json!({
+        let mut stats = serde_json::json!({
             "sessionFile": self.session_manager.database_path(),
             "sessionId": self.session_id(),
             "userMessages": msgs.iter().filter(|m| m.role == "user").count(),
@@ -1821,7 +1825,11 @@ impl ServerSession {
                 "cacheHitRate": crate::models::cache_hit_rate(input, cache_read),
             },
             "cost": *self.cumulative_cost.lock(),
-        })
+        });
+        if let Some(tokens) = self.tokens_reasoning.lock().total {
+            stats["tokens"]["reasoningTokens"] = tokens.into();
+        }
+        stats
     }
 
     /// Operational lifecycle/event metrics for this live session. These values
@@ -2122,8 +2130,11 @@ impl ServerSession {
             // handler gate before restoring this session's saved choice.
             self.computer_use_enabled = false;
             self.cua_program.set_enabled(false);
+            // Do not leak a previous session's total into a legacy record.
+            let info = session.get_session_info();
+            self.tokens_reasoning.lock().total = info.and_then(|v| v["tokens_reasoning"].as_i64());
             // Restore metadata from session_info entry
-            if let Some(info) = session.get_session_info() {
+            if let Some(info) = info {
                 if let Some(v) = info.get("system_prompt").and_then(|v| v.as_str()) {
                     self.custom_system_prompt = v.to_string();
                 }
@@ -2503,6 +2514,7 @@ mod tests {
                 completion_tokens: 20,
                 cache_read_tokens: Some(80),
                 cache_write_tokens: Some(10),
+                reasoning_tokens: Some(7),
                 credit_cost: Some(0.125),
                 ..Default::default()
             };
@@ -2971,7 +2983,12 @@ mod tests {
             .tokens_out
             .store(45, std::sync::atomic::Ordering::Relaxed);
         *session.cumulative_cost.lock() = 0.75;
+        assert!(session.get_session_stats()["tokens"]
+            .get("reasoningTokens")
+            .is_none());
+        session.tokens_reasoning.lock().record(0);
         let measured = session.get_session_stats();
+        assert_eq!(measured["tokens"]["reasoningTokens"], 0);
         assert_eq!(measured["tokens"]["total"], 168);
         assert_eq!(measured["cost"], 0.75);
         assert_eq!(
@@ -6344,6 +6361,7 @@ mod tests {
             .unwrap();
         assert_eq!(info["tokens_in"], 200);
         assert_eq!(info["tokens_out"], 40);
+        assert_eq!(info["tokens_reasoning"], 7);
         assert_eq!(info["tokens_cache_r"], 80);
         assert_eq!(info["tokens_cache_w"], 10);
         assert_eq!(info["total_cost"], 0.25);
@@ -6377,6 +6395,10 @@ mod tests {
         );
         restarted.switch_session(&session.session_id).unwrap();
         assert_eq!(*restarted.cumulative_cost.lock(), 0.25);
+        assert_eq!(
+            restarted.get_session_stats()["tokens"]["reasoningTokens"],
+            7
+        );
         assert_eq!(
             *restarted.cumulative_cost_split.lock(),
             charged,

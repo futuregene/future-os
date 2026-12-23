@@ -348,6 +348,7 @@ pub(crate) fn session_state_from_proto(state: &proto::SessionState) -> GetStateP
                 output_tokens: usage.output_tokens,
                 cache_read_tokens: usage.cache_read_tokens,
                 cache_write_tokens: usage.cache_write_tokens,
+                reasoning_tokens: usage.reasoning_tokens,
                 cost_cny: usage.cost_cny,
                 cost_input_cny: usage.cost_input_cny,
                 cost_output_cny: usage.cost_output_cny,
@@ -471,6 +472,7 @@ fn run_terminal_from_proto(info: &proto::RunTerminalInfo) -> Value {
             output_tokens: usage.output_tokens,
             cache_read_tokens: usage.cache_read_tokens,
             cache_write_tokens: usage.cache_write_tokens,
+            reasoning_tokens: usage.reasoning_tokens,
         });
     json!({"runId":info.run_id,"status":info.status,"durationMs":info.duration_ms,"error":info.error,"usage":usage})
 }
@@ -576,6 +578,7 @@ pub(crate) fn session_entry_from_proto(entry: &proto::SessionEntry) -> SessionEn
             output_tokens: u.output_tokens,
             cache_read_tokens: u.cache_read_tokens,
             cache_write_tokens: u.cache_write_tokens,
+            reasoning_tokens: u.reasoning_tokens,
         }),
         run: entry.run.as_ref().map(|r| crate::message::MessageRun {
             status: r.status.clone(),
@@ -840,6 +843,9 @@ fn session_stats_from_proto(
             input: tokens.input,
             output: tokens.output,
             cache_read: tokens.cache_read,
+            cache_write: tokens.cache_write,
+            cache_hit_rate: tokens.cache_hit_rate,
+            reasoning_tokens: tokens.reasoning_tokens,
             total: tokens.total,
         },
         cost: serde_json::Value::from(response.cost),
@@ -999,6 +1005,7 @@ fn typed_event_json_inner(kind: &proto::event_payload::Kind) -> Option<serde_jso
             duration_ms: data.duration_ms,
             usage: data.output_tokens.map(|tokens| ev::AgentEndUsage {
                 output_tokens: tokens,
+                reasoning_tokens: data.reasoning_tokens,
             }),
             reason: data.reason.clone(),
             truncation: data

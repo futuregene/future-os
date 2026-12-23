@@ -35,6 +35,23 @@ pub(super) fn initialize_schema(
         [], |row| row.get(0),
     )?;
     tx.execute_batch(include_str!("schema.sql"))?;
+    // Additive projection of run_terminal. An old run did not report this
+    // subset: keep it NULL rather than inventing a zero or re-reading history.
+    let has_reasoning: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('runs') WHERE name='reasoning_tokens')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_reasoning {
+        tx.execute_batch("ALTER TABLE runs ADD COLUMN reasoning_tokens INTEGER")?;
+    }
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('runs') WHERE name='request_usage_json')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute_batch("ALTER TABLE runs ADD COLUMN request_usage_json TEXT")?;
+    }
     tx.execute_batch(include_str!("../content/schema.sql"))?;
     tx.execute_batch(&crate::session::identity::inspection_views_sql())?;
     if missing_projection {

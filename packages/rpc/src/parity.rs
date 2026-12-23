@@ -66,7 +66,7 @@ fn get_state_fixture() -> Value {
             "contextWindow": 200000,
             "contextTokens": 1234,
             "contextPercent": 0.62,
-            "usage":{"inputTokens":100,"outputTokens":50,"cacheReadTokens":10,"cacheWriteTokens":5,"costCny":0.01,"costInputCny":0.002,"costOutputCny":0.004,"costCacheReadCny":0.003,"costCacheWriteCny":0.001},
+            "usage":{"inputTokens":100,"outputTokens":50,"cacheReadTokens":10,"cacheWriteTokens":5,"reasoningTokens":7,"costCny":0.01,"costInputCny":0.002,"costOutputCny":0.004,"costCacheReadCny":0.003,"costCacheWriteCny":0.001},
             "permissionLevel": "workspace",
             "createdBy": "desktop",
             "sourceMeta": {"threadId": "t1"},
@@ -108,7 +108,7 @@ fn get_state_fixture() -> Value {
             "requestedRun": {
                 "runId": "r0",
                 "status": "completed",
-                "usage": {"outputTokens":123},
+                "usage": {"outputTokens":123,"reasoningTokens":0},
                 "durationMs": 4567,
                 "error":null
             },
@@ -215,6 +215,7 @@ fn get_session_entries_fixture() -> Value {
                 output_tokens: Some(4),
                 cache_read_tokens: Some(2),
                 cache_write_tokens: Some(0),
+                reasoning_tokens: Some(2),
             }),
             run: Some(MessageRun {
                 status: Some("completed".into()),
@@ -606,7 +607,29 @@ fn get_session_stats_wire_parity() {
             "toolCalls": 5,
             "toolResults": 5,
             "totalMessages": 16,
-            "tokens": {"input": 0, "output": 0, "cacheRead": 0, "total": 0},
+            "tokens": {"input": 100, "output": 20, "cacheRead": 75, "cacheWrite": 5,
+                       "cacheHitRate": 0.75, "reasoningTokens": 6, "total": 120},
+            "cost": 0.0
+        }),
+    );
+}
+
+#[test]
+fn legacy_stats_decode_without_inventing_reasoning_or_a_hit_rate() {
+    let legacy: crate::payloads_ext::StatsTokensPayload = serde_json::from_value(json!({
+        "input": 0, "output": 0, "cacheRead": 0, "total": 0
+    }))
+    .unwrap();
+    assert_eq!(legacy.cache_write, 0);
+    assert_eq!(legacy.cache_hit_rate, None);
+    assert_eq!(legacy.reasoning_tokens, None);
+    assert_command_parity(
+        "get_session_stats",
+        json!({
+            "sessionFile": "", "sessionId": "s1", "userMessages": 0,
+            "assistantMessages": 0, "toolCalls": 0, "toolResults": 0, "totalMessages": 0,
+            "tokens": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+                       "cacheHitRate": null, "total": 0},
             "cost": 0.0
         }),
     );
@@ -782,7 +805,7 @@ fn agent_end_event_parity() {
         json!({
             "type": "agent_end",
             "state": "completed",
-            "usage": {"output_tokens": 42},
+            "usage": {"output_tokens": 42, "reasoning_tokens": 9},
             "duration_ms": 1234
         }),
     );
