@@ -24,9 +24,10 @@ pub fn record_thread_source(
     }
     let mut connection = super::db::connect()?;
     // The discovery pass re-proves every existing thread's source once a
-    // minute. When the binding already holds the same identity, an immediate
-    // write transaction would take the store's write lock for a row that does
-    // not change; read the row first and skip it.
+    // minute in batched presence queries. When the binding already holds the
+    // same identity, an immediate write transaction would take the store's
+    // write lock for a row that does not change; read the row first and skip
+    // it.
     let unchanged: Option<(String, String, String, String)> = connection
         .query_row(
             "SELECT ts.session_id,ts.database_id,ts.restore_generation,t.agent_session_id
