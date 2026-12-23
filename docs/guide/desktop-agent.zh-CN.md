@@ -34,9 +34,11 @@ Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据�
 
 ### OpenCode CLI
 
-排查免费模型时，先比较完整 ID 和工作区。`provider.free-limit` 说明本次路由受限，不等于所有免费额度耗尽。`provider.go-active` 表示上游要求手动选择 Go，`provider.auth` 表示访问被拒。错误会保留可用的 HTTP 状态和明确的重试秒数，不回传原始响应体或请求头。
+排查免费模型时，先比较完整 ID 和工作区。`provider.free-limit` 说明本次路由受限，不等于所有免费额度耗尽。`provider.go-active` 表示上游要求手动选择 Go，`provider.auth` 表示访问被拒。普通限流和 Go 额度错误可显示上游给出的重试秒数。Free 的等待时间有随机偏移，不是额度重置时间；不会按此倒计时锁定模型。遇到 Free 或 Go 限额时，如果另一组有符合条件的零价候选，错误提示会给出完整 ID，供你在「设置 → 模型」自行开启并选择。不会自动重发、换模型或回传原始响应体和请求头。
 
-需要主机上的 OpenCode CLI v2（包括 macOS 桌面版内置的 CLI）。沿用 CLI 的登录状态，仅导入 `opencode/` 和 `opencode-go/` 两组聊天模型。完整模型名包含两层前缀，例如 `opencode-cli/opencode-go/subq-savant-1.4-free`。免费标记来自 CLI 名称或目录价格，不保证账号有权限或剩余额度。请求失败不会自动换模型。
+需要主机上的 OpenCode CLI v2（包括 macOS 桌面版内置的 CLI）。沿用 CLI 的登录状态，仅导入 `opencode/` 和 `opencode-go/` 两组聊天模型。完整模型名包含两层前缀，例如 `opencode-cli/opencode-go/subq-savant-1.4-free`。仅在目录基础价及所有阶梯的输入、输出、缓存读写费率均明确为零时显示免费标记。这不保证账号有权限或剩余额度。
+
+「Token 消耗」将 OpenCode 会话记录的美元金额与 FutureOS 的人民币 API 估价、平台积分分开显示，不相加。OpenCode 优先使用服务方上报的金额（包括零），否则也可能按目录估算。未记录不等于零；这些数字都不能代替订阅账单。
 
 FutureOS 在专用子进程的临时工作目录里加载 OpenCode v2 服务端插件，不改全局配置。普通版和 Go 都使用 `/prompt`，订阅 `/event` 接收正文和模型公开的推理文字。只报告推理 token 的模型不会显示推理过程。事件流意外关闭时，用最终消息补齐文本，不重复提交请求。用量只按最终消息记一次，目录估价不是订阅扣款，输出预算不是服务端硬限制。
 

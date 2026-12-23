@@ -43,7 +43,7 @@ function manifest(id) {
 test("starter manifests carry bumped versions, safe actions and matching routes", () => {
   const minimumVersions = {
     "system-monitor": 8,
-    "token-usage": 10,
+    "token-usage": 11,
     minesweeper: 4,
     "daily-toolkit": 3,
   };
@@ -540,6 +540,24 @@ test("token-usage rejects inconsistent ledgers without losing durable counters",
     assert.equal(valid.sessions[0].reasoningTokens, 12);
     assert.equal(valid.daily.find(day => day.tokens).reasoningTokens, 12);
     assert.ok(valid.models.every(model => model.reasoningTokens === null));
+    const oc = { ...a, model: "opencode-cli/opencode-go/demo", providerCostUsd: 0, estimatedCostCny: 1.25 };
+    const missing = { ...b, model: oc.model };
+    const partial = await read([oc, oc, missing]);
+    for (const row of [partial.totals, partial.sessions[0], partial.models[0], partial.daily.find(day => day.tokens)]) {
+      assert.equal(row.openCodeReports, 1);
+      assert.equal(row.openCodeRequests, 2);
+      assert.equal(row.openCodeCostUsd, 0);
+      assert.equal(row.estimatedCostCny, 1.25);
+      assert.equal(row.credits, 0);
+    }
+    const mixed = await read([{ ...oc, providerCostUsd: 0.00732 }, { ...b, providerCostUsd: 10 }]);
+    assert.equal(mixed.totals.openCodeCostUsd, 0.00732);
+    assert.equal(mixed.totals.openCodeRequests, 1);
+    assert.equal(mixed.totals.estimatedCostCny, 1.25);
+    assert.equal(mixed.models.find(row => row.model === b.model).openCodeCostUsd, null);
+    const absent = await read([{ ...oc, providerCostUsd: -1 }, missing]);
+    assert.equal(absent.totals.openCodeCostUsd, null);
+    assert.equal(absent.totals.openCodeReports, 0);
     await mutateFixtureDb(dbPath, db => db.exec(`
       DELETE FROM entries WHERE entry_type='run_terminal';
       UPDATE runs SET cache_read_tokens=110, reasoning_tokens=0;
