@@ -96,6 +96,12 @@ export default Plugin.define({
       if (Object.keys(tools).some(name => !Object.hasOwn(event.tools, name)))
         throw new Error('Missing host tool')
       event.tools = structuredClone(tools)
+      // Model-facing ceiling, not text: only lower a positive host budget.
+      // An absent or invalid value leaves the CLI's context-fitted limit alone.
+      const budget = request.options?.maxTokens
+      if (Number.isSafeInteger(budget) && budget > 0) {
+        event.options.maxTokens = Math.min(event.options?.maxTokens ?? Infinity, budget)
+      }
       writeFileSync(path + '.used', '', { flag: 'wx' })
     })
     // This process only transports generations, never an auxiliary agent task.

@@ -3,7 +3,7 @@
 // no CLI installation, credentials, model calls or project files required.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -17,7 +17,9 @@ async function install(t, tools = {}, hint = null, rows = []) {
   writeFileSync(join(sdk, 'package.json'), JSON.stringify({ type: 'module', exports: './index.js' }))
   writeFileSync(join(sdk, 'index.js'), 'export const Plugin = {define: spec => spec}')
   const path = join(root, 'plugin.mjs')
-  copyFileSync(new URL('../../agent/src/llm/opencode/provider.js', import.meta.url), path)
+  const compiled = readFileSync(new URL('../../agent/src/llm/opencode/provider.js', import.meta.url), 'utf8')
+    .replace('__FUTUREOS_REQUEST_DIR__', () => JSON.stringify(root))
+  writeFileSync(path, compiled)
   const { default: plugin } = await import(pathToFileURL(path).href)
   const hooks = new Map()
   const aliases = new Map()
@@ -124,4 +126,29 @@ test('explicit user keys, opt-outs and unknown protocols are preserved', async t
   assert.equal(capable.body.prompt_cache_key, hint.key)
   await install(t, {}, null, [base])
   assert.equal(base.body, undefined)
+})
+
+test('the context hook applies a host output budget as maxTokens without changing the prompt or raising the CLI limit', async t => {
+  const { root, hooks } = await install(t)
+  const model = { providerID: 'opencode-go', id: 'test' }
+  const clamp = async (host, cli, expected, system = 'Host instructions') => {
+    const id = `futureos-${randomUUID()}`
+    const request = { kind: 'context', session: 's', model, system, messages: [{ role: 'user', content: [{ type: 'text', text: 'actual' }] }], ...(host === undefined ? {} : { options: { maxTokens: host } }) }
+    writeFileSync(join(root, id), JSON.stringify(request))
+    const event = { sessionID: 's', model, tools: {}, system: [], options: cli === undefined ? {} : { maxTokens: cli }, messages: [{ role: 'user', content: [{ type: 'text', text: id }] }] }
+    hooks.get('context')(event)
+    assert.deepEqual(event.system, system ? [{ type: 'text', text: system }] : [])
+    assert.equal(event.messages[0].content[0].text, 'actual')
+    assert.equal(event.options.maxTokens, expected)
+  }
+  await clamp(1024, 32000, 1024)
+  await clamp(1024, undefined, 1024)
+  await clamp(8000, 4096, 4096)
+  await clamp(undefined, 32000, 32000)
+  await clamp(undefined, undefined, undefined)
+  await clamp(0, 32000, 32000)
+  await clamp(-1, 32000, 32000)
+  await clamp(1.5, 32000, 32000)
+  await clamp('1024', 32000, 32000)
+  await clamp(1024, 4096, 1024, '')
 })
