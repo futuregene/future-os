@@ -41,7 +41,7 @@ async fn only_an_unexplained_inline_assertion_gets_diagnostic_guidance() {
     let mut facts = captured(json!({"command":"exit 1"})).await;
     let hint = "[Inline assertion failed.";
     for (frame, expected) in [("<stdin>", true), ("<string>", true), ("suite.py", false)] {
-        facts.attempts[0].output = format!("  File \"{frame}\", line 5, in <module>\nAssertionError\n");
+        facts.attempts[0].output = format!("  File \"{frame}\", line 5\nAssertionError\n");
         assert_eq!(projection::text(&facts).contains(hint), expected);
     }
     facts.attempts[0].output = "File \"<stdin>\", line 1\nAssertionError: 2 != 3".into();
