@@ -619,7 +619,8 @@ it("keeps an enabled but signed-out adapter switchable, rechecks and refreshes t
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(container.textContent).toContain("codex login");
   await act(async () => button(container, "Recheck")!.click());
-  expect(container.textContent).toContain("0.179.0");
+  await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='About Codex CLI']")!.click());
+  expect(document.body.textContent).toContain("0.179.0");
   expect(button(container, "Choose models")).toBeUndefined();
   await act(async () => toggle.click());
   expect(toggle.getAttribute("aria-checked")).toBe("false");

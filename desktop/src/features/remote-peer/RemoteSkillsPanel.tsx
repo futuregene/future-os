@@ -3,12 +3,14 @@ import type {
   RemotePeer,
   RemoteSkillInfo,
 } from "./remotePeerClient";
+import { Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
+import { TextInput } from "../../components/ui/TextInput";
 import { getLanguage } from "../../i18n";
 import { errorMessage } from "../../lib/errors";
-import { SettingsList, SettingsRow, SettingsSection } from "../settings/SettingsPrimitives";
+import { SettingsList, SettingsRow } from "../settings/SettingsPrimitives";
 import {
   installRemoteSkill,
   listRemoteAvailableSkills,
@@ -37,6 +39,9 @@ export function RemoteSkillsPanel({
   peer: RemotePeer;
 }) {
   const { t } = useTranslation("remotePeer");
+  const [market, setMarket] = useState(false);
+  const [query, setQuery] = useState("");
+  const [marketUnavailable, setMarketUnavailable] = useState(false);
   const [installed, setInstalled] = useState<RemoteSkillInfo[]>([]);
   const [catalogue, setCatalogue] = useState<RemoteAvailableSkill[]>([]);
   const [loading, setLoading] = useState(true);
@@ -49,10 +54,11 @@ export function RemoteSkillsPanel({
         listRemoteInstalledSkills(peer.desktopId),
         // A host with no catalogue still has its installed list, so one failure
         // must not blank the other.
-        listRemoteAvailableSkills(peer.desktopId).catch(() => [] as RemoteAvailableSkill[]),
+        listRemoteAvailableSkills(peer.desktopId).catch(() => null),
       ]);
       setInstalled(mine);
-      setCatalogue(theirs);
+      setMarketUnavailable(theirs === null);
+      setCatalogue(theirs ?? []);
       setError(null);
     }
     catch (err) {
@@ -115,57 +121,81 @@ export function RemoteSkillsPanel({
     }, language);
   }
 
+  const needle = query.trim().toLowerCase();
+  const rows = (market ? installable : installed).filter((skill) => {
+    const text = localized(skill);
+    return `${skill.id} ${skill.name} ${text.name} ${text.description}`.toLowerCase().includes(needle);
+  });
+
   return (
-    <SettingsSection description={t("skillsHint")} title={t("skills")}>
-      {error ? <p className="px-3 py-2 text-xs text-danger">{error}</p> : null}
-      {loading ? <p className="px-3 py-2 text-xs text-ink-muted">{t("skillsLoading")}</p> : null}
-      <SettingsList>
-        {!loading && installed.length === 0
-          ? <SettingsRow title={t("skillsNoneInstalled")}><span /></SettingsRow>
-          : null}
-        {installed.map((skill) => {
-          const text = localized(skill);
-          return (
-            <SettingsRow
-              description={text.description}
-              key={skill.id}
-              title={text.name}
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="inline-flex gap-1 rounded-lg bg-surface-subtle p-0.5">
+          {[false, true].map(isMarket => (
+            <button
+              aria-pressed={market === isMarket}
+              className="rounded-md px-3 py-1.5 text-xs font-medium text-ink-soft hover:text-ink aria-pressed:bg-surface aria-pressed:text-ink aria-pressed:shadow-xs"
+              key={String(isMarket)}
+              onClick={() => setMarket(isMarket)}
+              type="button"
             >
-              <Button
-                disabled={!available || busySkill !== null}
-                onClick={() => void change(skill.id, () => uninstallRemoteSkill(peer.desktopId, skill.id))}
-                size="sm"
-                variant="danger-soft"
+              {t(isMarket ? "skillsMarket" : "skillsInstalled")}
+              {!loading && !(isMarket && marketUnavailable) && (
+                <span className="ml-2 text-ink-muted tabular-nums">{isMarket ? installable.length : installed.length}</span>
+              )}
+            </button>
+          ))}
+        </div>
+        <div className="relative min-w-0 flex-[1_1_15rem]">
+          <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted" />
+          <TextInput
+            aria-label={t("skillsSearch")}
+            className="pl-9"
+            onChange={event => setQuery(event.target.value)}
+            placeholder={t("skillsSearch")}
+            type="search"
+            value={query}
+          />
+        </div>
+      </div>
+      {error && <p className="text-xs text-danger" role="alert">{error}</p>}
+      {loading && <p className="text-xs text-ink-muted">{t("skillsLoading")}</p>}
+      {!loading && !error && rows.length === 0 && (
+        <p className="text-sm text-ink-muted">
+          {market && marketUnavailable
+            ? t("skillsMarketUnavailable")
+            : needle ? t("skillsNoMatch") : t(market ? "skillsNoMore" : "skillsNoneInstalled")}
+        </p>
+      )}
+      {rows.length > 0 && (
+        <SettingsList>
+          {rows.map((skill) => {
+            const text = localized(skill);
+            const action = t(market ? "skillsInstall" : "skillsRemove");
+            return (
+              <SettingsRow
+                compact
+                description={<span className="wrap-anywhere">{text.description}</span>}
+                key={skill.id}
+                title={<span className="wrap-anywhere">{text.name}</span>}
               >
-                {busySkill === skill.id ? t("skillsWorking") : t("skillsRemove")}
-              </Button>
-            </SettingsRow>
-          );
-        })}
-        {installable.map((skill) => {
-          const text = localized(skill);
-          return (
-            <SettingsRow
-              description={text.description}
-              key={skill.id}
-              title={text.name}
-            >
-              <Button
-                disabled={!available || busySkill !== null}
-                onClick={() => void change(skill.id, () => installRemoteSkill(
-                  peer.desktopId,
-                  skill.id,
-                  skill.latestVersion ?? "",
-                ))}
-                size="sm"
-                variant="secondary"
-              >
-                {busySkill === skill.id ? t("skillsWorking") : t("skillsInstall")}
-              </Button>
-            </SettingsRow>
-          );
-        })}
-      </SettingsList>
-    </SettingsSection>
+                <Button
+                  aria-label={`${action} · ${text.name}`}
+                  className={market ? undefined : "text-ink-muted hover:text-danger"}
+                  disabled={!available || busySkill !== null}
+                  onClick={() => void change(skill.id, () => market
+                    ? installRemoteSkill(peer.desktopId, skill.id, skill.latestVersion ?? "")
+                    : uninstallRemoteSkill(peer.desktopId, skill.id))}
+                  size="sm"
+                  variant={market ? "secondary" : "ghost"}
+                >
+                  {busySkill === skill.id ? t("skillsWorking") : action}
+                </Button>
+              </SettingsRow>
+            );
+          })}
+        </SettingsList>
+      )}
+    </div>
   );
 }

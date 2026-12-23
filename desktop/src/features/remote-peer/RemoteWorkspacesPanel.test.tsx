@@ -159,6 +159,7 @@ it("adds a workspace at a path on that host", async () => {
   });
   const panel = await mount();
 
+  await act(async () => panel.button("Add workspace")!.click());
   await type(panel.input("Folder path")!, "/code/new");
   await type(panel.input("Name (optional)")!, "new");
   await act(async () => panel.button("Add")!.click());
@@ -170,6 +171,8 @@ it("adds a workspace at a path on that host", async () => {
     lane: "list",
   });
   // The field is cleared so the same path is not added twice by accident.
+  expect(panel.input("Folder path")).toBeNull();
+  await act(async () => panel.button("Add workspace")!.click());
   expect(panel.input("Folder path")!.value).toBe("");
   await panel.unmount();
 });
@@ -178,6 +181,7 @@ it("adds a workspace at a path on that host", async () => {
 it("does not add without a path", async () => {
   const panel = await mount();
 
+  await act(async () => panel.button("Add workspace")!.click());
   expect(panel.button("Add")!.disabled).toBe(true);
   await panel.unmount();
 });
@@ -191,6 +195,7 @@ it("reports a create that came back without a workspace", async () => {
     return SNAPSHOT;
   });
   const panel = await mount();
+  await act(async () => panel.button("Add workspace")!.click());
   await type(panel.input("Folder path")!, "/code/new");
   await act(async () => panel.button("Add")!.click());
   await settle();
@@ -209,17 +214,19 @@ it("reports a create that came back without a workspace", async () => {
 it("confirms before removing, and says what goes with it", async () => {
   const panel = await mount();
   // The remove buttons carry only a trash icon.
-  await act(async () => panel.container.querySelectorAll<HTMLButtonElement>("button")[1]!.click());
+  await act(async () => panel.container.querySelector<HTMLButtonElement>("button[aria-label='Remove · future-os']")!.click());
   await settle();
 
   expect(panel.text()).toContain("/code/future-os");
+  expect(panel.text()).toContain("Unarchived conversations will be deleted");
+  expect(panel.text()).toContain("Archived conversations and files will be kept");
   expect(sent("delete_workspace")).toEqual([]);
   await panel.unmount();
 });
 
 it("removes the workspace on that host once confirmed", async () => {
   const panel = await mount();
-  await act(async () => panel.container.querySelectorAll<HTMLButtonElement>("button")[1]!.click());
+  await act(async () => panel.container.querySelector<HTMLButtonElement>("button[aria-label='Remove · future-os']")!.click());
   await settle();
 
   await act(async () => panel.button("Remove")!.click());
@@ -236,7 +243,7 @@ it("removes the workspace on that host once confirmed", async () => {
 /** Cancelling writes nothing. */
 it("writes nothing when a removal is cancelled", async () => {
   const panel = await mount();
-  await act(async () => panel.container.querySelectorAll<HTMLButtonElement>("button")[1]!.click());
+  await act(async () => panel.container.querySelector<HTMLButtonElement>("button[aria-label='Remove · future-os']")!.click());
   await settle();
 
   await act(async () => panel.button("Cancel")!.click());
@@ -275,5 +282,21 @@ it("reports a failure", async () => {
   const panel = await mount();
 
   expect(panel.text()).toContain("peer_not_connected");
+  await panel.unmount();
+});
+
+it("renames the selected workspace on its host and reloads both lists", async () => {
+  const panel = await mount();
+  await act(async () => panel.button("Rename")!.click());
+  const input = panel.container.querySelector("input")!;
+  expect(input.value).toBe("future-os");
+  await type(input, "Project");
+  await act(async () => panel.button("Save")!.click());
+  expect(sent("rename_workspace")[0]![1]).toMatchObject({
+    desktopId: "desktop_a",
+    command: { type: "rename_workspace", name: "Project", workspaceId: "ws_1" },
+  });
+  expect(panel.onChanged).toHaveBeenCalledTimes(1);
+  expect(invoke.mock.calls.filter(([name]) => name === "remote_peer_workspaces")).toHaveLength(2);
   await panel.unmount();
 });

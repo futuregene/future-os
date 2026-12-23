@@ -1,16 +1,18 @@
 import type { RemotePeer, RemoteWorkspaceRow } from "./remotePeerClient";
-import { Pin, Trash2 } from "lucide-react";
+import { Pin, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { TextInput } from "../../components/ui/TextInput";
 import { SettingsList, SettingsRow, SettingsSection } from "../settings/SettingsPrimitives";
+import { peerBadgeText } from "./peerIcons";
 import {
   createRemoteWorkspace,
   deleteRemoteWorkspace,
   listRemoteWorkspaces,
   setRemoteWorkspacePinned,
 } from "./remotePeerClient";
+import { RemoteWorkspaceRenameDialog } from "./RemoteWorkspaceRenameDialog";
 
 /**
  * Another computer's workspaces.
@@ -39,7 +41,10 @@ export function RemoteWorkspacesPanel({
   const [busy, setBusy] = useState(false);
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
-  const [removing, setRemoving] = useState<RemoteWorkspaceRow | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [renaming, setRenaming] = useState<RemoteWorkspaceRow | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     setError(null);
@@ -48,6 +53,9 @@ export function RemoteWorkspacesPanel({
     }
     catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+    }
+    finally {
+      setLoading(false);
     }
   }, [peer.desktopId]);
 
@@ -76,6 +84,7 @@ export function RemoteWorkspacesPanel({
     // The button is closed without a path, so this only runs with one.
     await run(async () => {
       await createRemoteWorkspace(peer.desktopId, path, name);
+      setAdding(false);
       setPath("");
       setName("");
       setWorkspaces(await listRemoteWorkspaces(peer.desktopId));
@@ -84,103 +93,161 @@ export function RemoteWorkspacesPanel({
 
   const closed = !available || busy;
 
-  return (
-    <SettingsSection description={t("workspacesHint")} title={t("workspacesSection")}>
-      {error ? <p className="text-xs text-danger">{error}</p> : null}
+  const canPin = peer.features.includes("workspace_pinning_v1");
+  const machine = peerBadgeText(peer, peer.desktopId);
 
-      <SettingsList>
-        {workspaces.length === 0
-          ? <SettingsRow title={t("workspacesEmpty")} />
-          : workspaces.map(workspace => (
+  return (
+    <SettingsSection
+      title={loading ? t("workspacesLoading") : t("workspaceCount", { count: workspaces.length })}
+      action={!adding && (
+        <Button
+          disabled={closed || loading}
+          leftIcon={<Plus aria-hidden className="size-3.5" />}
+          onClick={() => {
+            setRemoving(null);
+            setAdding(true);
+          }}
+          size="sm"
+        >
+          {t("workspaceAddAction")}
+        </Button>
+      )}
+    >
+      {error && <p className="text-xs text-danger" role="alert">{error}</p>}
+      {adding && (
+        <form
+          className="flex flex-wrap items-end gap-3 rounded-lg border border-line-soft p-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!closed && path.trim())
+              void add();
+          }}
+        >
+          <label className="min-w-0 flex-[2_1_16rem] space-y-1 text-xs text-ink-soft">
+            {t("workspacesPathLabel")}
+            <TextInput
+              aria-label={t("workspacesPathLabel")}
+              disabled={closed}
+              onChange={event => setPath(event.target.value)}
+              placeholder={t("workspacesPathPlaceholder")}
+              value={path}
+            />
+          </label>
+          <label className="min-w-0 flex-[1_1_10rem] space-y-1 text-xs text-ink-soft">
+            {t("workspacesNameLabel")}
+            <TextInput aria-label={t("workspacesNameLabel")} disabled={closed} onChange={event => setName(event.target.value)} value={name} />
+          </label>
+          <div className="ml-auto flex gap-2">
+            <Button
+              disabled={busy}
+              onClick={() => {
+                setAdding(false);
+                setName("");
+                setPath("");
+              }}
+              size="sm"
+              type="button"
+              variant="ghost"
+            >
+              {t("cancel")}
+            </Button>
+            <Button disabled={closed || !path.trim()} size="sm" type="submit" variant="primary">{t("workspacesAdd")}</Button>
+          </div>
+          <p className="w-full text-xs text-ink-muted">{t("workspacesAddHint")}</p>
+        </form>
+      )}
+      {!loading && !error && workspaces.length === 0 && <p className="text-sm text-ink-muted">{t("workspacesEmpty")}</p>}
+      {workspaces.length > 0 && (
+        <SettingsList>
+          {workspaces.map(workspace => (
+            <div key={workspace.id}>
               <SettingsRow
-                description={workspace.path}
-                key={workspace.id}
+                compact
+                description={<span className="block truncate" title={workspace.path}>{workspace.path}</span>}
                 title={(
                   <span className="flex items-center gap-1.5">
-                    {workspace.pinned
-                      ? <Pin aria-hidden className="size-3 shrink-0 text-accent" />
-                      : null}
-                    {workspace.name}
+                    {workspace.pinned && <Pin aria-hidden className="size-3 shrink-0 text-accent" />}
+                    <span className="truncate" title={workspace.name}>{workspace.name}</span>
                   </span>
                 )}
               >
-                <div className="flex items-center gap-2">
-                  <Button
-                    disabled={closed}
-                    onClick={() => void run(async () => {
-                      await setRemoteWorkspacePinned(peer.desktopId, workspace.id, !workspace.pinned);
-                      setWorkspaces(await listRemoteWorkspaces(peer.desktopId));
-                    })}
-                    size="sm"
-                    variant="ghost"
-                  >
-                    {workspace.pinned ? t("workspacesUnpin") : t("workspacesPin")}
-                  </Button>
-                  <Button
-                    disabled={closed}
-                    onClick={() => setRemoving(workspace)}
-                    size="sm"
-                    variant="danger-soft"
-                  >
-                    <Trash2 aria-hidden className="size-3.5" />
-                  </Button>
-                </div>
+                {removing !== workspace.id && (
+                  <div className="flex items-center gap-1">
+                    {canPin && (
+                      <Button
+                        disabled={closed}
+                        onClick={() => void run(async () => {
+                          await setRemoteWorkspacePinned(peer.desktopId, workspace.id, !workspace.pinned);
+                          setWorkspaces(await listRemoteWorkspaces(peer.desktopId));
+                        })}
+                        size="xs"
+                        variant="ghost"
+                      >
+                        {t(workspace.pinned ? "workspacesUnpin" : "workspacesPin")}
+                      </Button>
+                    )}
+                    <Button
+                      aria-label={t("renameWorkspaceTitle", { name: workspace.name })}
+                      disabled={closed}
+                      onClick={() => {
+                        setRemoving(null);
+                        setRenaming(workspace);
+                      }}
+                      size="xs"
+                      variant="ghost"
+                    >
+                      {t("common:rename")}
+                    </Button>
+                    <Button
+                      aria-label={`${t("workspacesRemove")} · ${workspace.name}`}
+                      className="text-ink-muted hover:text-danger"
+                      disabled={closed}
+                      onClick={() => setRemoving(workspace.id)}
+                      size="xs"
+                      title={t("workspacesRemove")}
+                      variant="ghost"
+                    >
+                      <Trash2 aria-hidden className="size-3.5" />
+                    </Button>
+                  </div>
+                )}
               </SettingsRow>
-            ))}
-      </SettingsList>
-
-      <div className="mt-2 flex items-end gap-2">
-        <label className="min-w-0 flex-1 text-xs text-ink-muted">
-          {t("workspacesPathLabel")}
-          <TextInput
-            aria-label={t("workspacesPathLabel")}
-            disabled={closed}
-            onChange={event => setPath(event.target.value)}
-            placeholder={t("workspacesPathPlaceholder")}
-            value={path}
-          />
-        </label>
-        <label className="w-40 text-xs text-ink-muted">
-          {t("workspacesNameLabel")}
-          <TextInput
-            aria-label={t("workspacesNameLabel")}
-            disabled={closed}
-            onChange={event => setName(event.target.value)}
-            value={name}
-          />
-        </label>
-        <Button disabled={closed || !path.trim()} onClick={() => void add()} size="sm">
-          {t("workspacesAdd")}
-        </Button>
-      </div>
-      <p className="text-xs leading-5 text-ink-muted">{t("workspacesAddHint")}</p>
-
-      {removing
-        ? (
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-line-soft bg-surface px-4 py-3">
-              <span className="text-sm text-ink">
-                {t("workspacesRemoveConfirm", { host: peer.name || peer.desktopId, workspace: removing.name })}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button onClick={() => setRemoving(null)} size="sm" variant="ghost">
-                  {t("cancel")}
-                </Button>
-                <Button
-                  disabled={busy}
-                  onClick={() => void run(async () => {
-                    await deleteRemoteWorkspace(peer.desktopId, removing.id);
-                    setRemoving(null);
-                    setWorkspaces(await listRemoteWorkspaces(peer.desktopId));
-                  })}
-                  size="sm"
-                  variant="danger-soft"
-                >
-                  {t("workspacesRemove")}
-                </Button>
-              </div>
+              {removing === workspace.id && (
+                <div className="flex flex-wrap items-center gap-2 px-4 pb-3">
+                  <p className="min-w-0 flex-[1_1_18rem] text-xs leading-5 wrap-anywhere text-ink-soft">
+                    {t("workspacesRemoveConfirm", { host: machine, workspace: workspace.name })}
+                  </p>
+                  <div className="ml-auto flex gap-2">
+                    <Button disabled={busy} onClick={() => setRemoving(null)} size="sm" variant="ghost">{t("cancel")}</Button>
+                    <Button
+                      disabled={closed}
+                      onClick={() => void run(async () => {
+                        await deleteRemoteWorkspace(peer.desktopId, workspace.id);
+                        setRemoving(null);
+                        setWorkspaces(await listRemoteWorkspaces(peer.desktopId));
+                      })}
+                      size="sm"
+                      variant="danger-soft"
+                    >
+                      {t("workspacesRemove")}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
-          )
-        : null}
+          ))}
+        </SettingsList>
+      )}
+      {renaming && available && (
+        <RemoteWorkspaceRenameDialog
+          onClose={() => setRenaming(null)}
+          onRenamed={() => {
+            onChanged();
+            void load();
+          }}
+          target={{ desktopId: peer.desktopId, name: renaming.name, workspaceId: renaming.id }}
+        />
+      )}
     </SettingsSection>
   );
 }

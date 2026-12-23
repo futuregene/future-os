@@ -115,7 +115,7 @@ function switches(container: HTMLElement) {
 }
 
 function sectionTitles(container: HTMLElement) {
-  return [...container.querySelectorAll("h3")].map(node => node.textContent);
+  return [...container.querySelectorAll("h3 button[aria-expanded]")].map(node => node.getAttribute("aria-label"));
 }
 
 function type(container: HTMLElement, value: string) {
@@ -311,6 +311,19 @@ describe("modelsPage layout", () => {
 
     expect(container.textContent).toContain("No models loaded from the Agent");
     expect(sectionTitles(container)).toEqual([]);
+  });
+
+  it("restores collapsed groups after a search without changing model visibility", async () => {
+    const container = await renderPage();
+    const collapse = [...container.querySelectorAll("button")].find(node => node.textContent === "Collapse all")!;
+    act(() => collapse.click());
+    expect(switches(container)).toHaveLength(3);
+    type(container, "gpt");
+    expect(switches(container).some(node => node.ariaLabel === "GPT-5")).toBe(true);
+    type(container, "");
+    expect(switches(container)).toHaveLength(3);
+    act(() => collapse.click());
+    expect(switches(container).some(node => node.ariaLabel === "GPT-5")).toBe(true);
   });
 
   it("shows the no-match state when a search filters everything out", async () => {

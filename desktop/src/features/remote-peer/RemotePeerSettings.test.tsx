@@ -580,6 +580,12 @@ describe("the long sections are their own pages", () => {
       peer: peer({ features: ["provider_management_v1", "workspace_create_v1"] }),
     });
 
+    expect([...view.container.querySelectorAll("h3")].map(heading => heading.textContent)).toEqual([
+      "Models and tools",
+      "Work management",
+      "Access and control",
+      "Automation",
+    ]);
     // The rows name what is behind them.
     for (const title of ["Models", "Skills", "Providers and keys", "Workspaces", "Scheduled tasks"])
       expect(view.link(title), title).toBeTruthy();

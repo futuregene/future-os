@@ -117,6 +117,12 @@ describe("computerUsePage", () => {
     }));
     act(() => root.render(<ComputerUsePage />));
     await flush();
+    const diagnostics = container.querySelector("details")!;
+    expect(diagnostics.open).toBe(false);
+    expect(container.textContent).toContain("Needs attention");
+    expect([...container.querySelectorAll("div")].some(node => node.textContent === "Helper installed · helper not installed" && !node.closest("details"))).toBe(true);
+    act(() => diagnostics.querySelector("summary")!.click());
+    expect(diagnostics.open).toBe(true);
     expect(container.textContent).toContain("Prerequisites");
     expect(container.textContent).toContain("Helper installed");
     expect(container.textContent).toContain("helper not installed");
