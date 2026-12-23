@@ -70,6 +70,7 @@ export interface DispatchContext {
   hasOpenOverlay: () => boolean;
   /** A modal *or* a floating menu holds the keyboard (`lib/keyboardOwners`). */
   hasKeyboardOwner: () => boolean;
+  canDismissForNewChat?: boolean;
   /** The event belongs to the embedded terminal. */
   inTerminal: boolean;
   /** The press is aimed at a text field (`lib/editableTarget`). */
@@ -114,7 +115,7 @@ export function dispatchShortcut(event: ShortcutEvent, context: DispatchContext)
     return null;
   if (event.repeat && !spec.repeat)
     return null;
-  if (context.hasOpenOverlay() || context.hasKeyboardOwner())
+  if ((context.hasOpenOverlay() || context.hasKeyboardOwner()) && !(hit.id === "chat.new" && context.canDismissForNewChat))
     return null;
   // A modifier-less key is only ever a mode's key, and even inside the mode it
   // belongs to a text field that has the caret — except in the layer whose own

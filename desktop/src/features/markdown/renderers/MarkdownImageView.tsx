@@ -125,7 +125,7 @@ function ImageLightbox({ images, index: initialIndex, onClose }: OpenPreview & {
     const previousFocus = document.activeElement;
     closeRef.current?.focus();
     return () => {
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected && document.activeElement === document.body)
         previousFocus.focus();
     };
   }, []);
@@ -165,7 +165,7 @@ function ImageLightbox({ images, index: initialIndex, onClose }: OpenPreview & {
       }}
       role="dialog"
     >
-      <Overlay backdropBlur="strong" onClose={onClose} open>
+      <Overlay backdropBlur="strong" onClose={onClose} onNewChat={onClose} open>
         <button
           aria-label={t("filePreview.close")}
           className="fixed right-4 top-4 z-10 inline-flex size-9 items-center justify-center rounded-md bg-surface/80 text-ink shadow-panel hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"

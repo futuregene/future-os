@@ -645,7 +645,7 @@ describe("filePreviewOverlay", () => {
   it("renders the image preview with a close button", async () => {
     invokeMock.mockResolvedValue({ path: "/w/a.png", version: "1" });
     const onClose = vi.fn();
-    const { container, cleanup } = mount(createElement(FilePreviewOverlay, {
+    const { cleanup } = mount(createElement(FilePreviewOverlay, {
       path: "/w/a.png",
       name: "a.png",
       kind: "image",
@@ -653,11 +653,12 @@ describe("filePreviewOverlay", () => {
       onClose,
     }));
     await flushAsync();
-    const image = container.querySelector("img")!;
+    const image = document.body.querySelector("img")!;
     act(() => image.dispatchEvent(new Event("load")));
     await flushAsync();
     expect(image.className).toContain("visible");
-    const closeButton = container.querySelector("button[aria-label]")!;
+    expect(image.closest(".fixed.inset-0")?.parentElement).toBe(document.body);
+    const closeButton = document.body.querySelector("button[aria-label='Close preview']")!;
     act(() => {
       closeButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
@@ -667,7 +668,7 @@ describe("filePreviewOverlay", () => {
 
   it("renders the markdown preview", async () => {
     invokeMock.mockResolvedValue({ content: "hello", size: 5, truncated: false });
-    const { container, cleanup } = mount(createElement(FilePreviewOverlay, {
+    const { cleanup } = mount(createElement(FilePreviewOverlay, {
       path: "/w/a.md",
       name: "a.md",
       kind: "markdown",
@@ -675,13 +676,13 @@ describe("filePreviewOverlay", () => {
       onClose: vi.fn(),
     }));
     await flushAsync();
-    expect(container.textContent).toContain("hello");
+    expect(document.body.textContent).toContain("hello");
     cleanup();
   });
 
   it("renders the JSON preview", async () => {
     invokeMock.mockResolvedValue({ content: "{\"ok\":true}", size: 11, truncated: false, validUtf8: true });
-    const { container, cleanup } = mount(createElement(FilePreviewOverlay, {
+    const { cleanup } = mount(createElement(FilePreviewOverlay, {
       path: "/w/a.json",
       name: "a.json",
       kind: "json",
@@ -689,13 +690,13 @@ describe("filePreviewOverlay", () => {
       onClose: vi.fn(),
     }));
     await flushAsync();
-    expect(container.textContent).toContain("\"ok\"");
+    expect(document.body.textContent).toContain("\"ok\"");
     cleanup();
   });
 
   it("renders the text preview", async () => {
     invokeMock.mockResolvedValue({ content: "print('hi')", size: 11, truncated: false, validUtf8: true });
-    const { container, cleanup } = mount(createElement(FilePreviewOverlay, {
+    const { cleanup } = mount(createElement(FilePreviewOverlay, {
       path: "/w/train.py",
       name: "train.py",
       kind: "text",
@@ -703,7 +704,7 @@ describe("filePreviewOverlay", () => {
       onClose: vi.fn(),
     }));
     await flushAsync();
-    expect(container.querySelector("pre")?.textContent).toContain("print('hi')");
+    expect(document.body.querySelector("pre")?.textContent).toContain("print('hi')");
     cleanup();
   });
 
@@ -783,7 +784,7 @@ describe("previewStack", () => {
   it("follows a link one level deeper and steps back out with Escape", async () => {
     serveLinkedDocs();
     const onClose = vi.fn();
-    const { container, cleanup } = mount(createElement(FilePreviewOverlay, {
+    const { cleanup } = mount(createElement(FilePreviewOverlay, {
       path: "/w/a.md",
       name: "a.md",
       kind: "markdown",
@@ -791,22 +792,22 @@ describe("previewStack", () => {
       onClose,
     }));
     await flushAsync();
-    expect(container.textContent).toContain("first doc");
+    expect(document.body.textContent).toContain("first doc");
 
     act(() => {
-      link(container).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      link(document.body).dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushAsync();
-    expect(container.textContent).toContain("second doc");
-    expect(container.textContent).not.toContain("first doc");
+    expect(document.body.textContent).toContain("second doc");
+    expect(document.body.textContent).not.toContain("first doc");
     // The overlay is still up: following a link is not a dismissal.
     expect(onClose).not.toHaveBeenCalled();
-    expect(container.querySelector("button[aria-label='Back']")).not.toBeNull();
+    expect(document.body.querySelector("button[aria-label='Back']")).not.toBeNull();
 
     escape();
     await flushAsync();
-    expect(container.textContent).toContain("first doc");
-    expect(container.textContent).not.toContain("second doc");
+    expect(document.body.textContent).toContain("first doc");
+    expect(document.body.textContent).not.toContain("second doc");
     expect(onClose).not.toHaveBeenCalled();
 
     // The bottom of the stack closes the preview, as it always did.
@@ -821,7 +822,7 @@ describe("previewStack", () => {
     window.addEventListener("futureos:toast", e => events.push(e as CustomEvent));
     const onClose = vi.fn();
     const onOpenExternal = vi.fn();
-    const { container, cleanup } = mount(createElement(FilePreviewOverlay, {
+    const { cleanup } = mount(createElement(FilePreviewOverlay, {
       path: "/w/a.md",
       name: "a.md",
       kind: "markdown",
@@ -831,7 +832,7 @@ describe("previewStack", () => {
     }));
     await flushAsync();
     act(() => {
-      link(container).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      link(document.body).dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushAsync();
     await flushAsync();
@@ -839,14 +840,14 @@ describe("previewStack", () => {
     expect(events[events.length - 1]?.detail.message).toContain("b.md");
     expect(onClose).not.toHaveBeenCalled();
     expect(onOpenExternal).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("first doc");
+    expect(document.body.textContent).toContain("first doc");
     cleanup();
   });
 
   it("starts a fresh stack when the opened file changes under the overlay", async () => {
     serveLinkedDocs();
     const onClose = vi.fn();
-    const { container, root, cleanup } = mount(createElement(FilePreviewOverlay, {
+    const { root, cleanup } = mount(createElement(FilePreviewOverlay, {
       path: "/w/a.md",
       name: "a.md",
       kind: "markdown",
@@ -855,10 +856,10 @@ describe("previewStack", () => {
     }));
     await flushAsync();
     act(() => {
-      link(container).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      link(document.body).dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushAsync();
-    expect(container.textContent).toContain("second doc");
+    expect(document.body.textContent).toContain("second doc");
 
     // The file tree's next/previous picture swaps the root rather than nesting.
     act(() => {
@@ -871,7 +872,7 @@ describe("previewStack", () => {
       }));
     });
     await flushAsync();
-    expect(container.querySelector("button[aria-label='Back']")).toBeNull();
+    expect(document.body.querySelector("button[aria-label='Back']")).toBeNull();
     escape();
     expect(onClose).toHaveBeenCalledTimes(1);
     cleanup();

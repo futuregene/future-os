@@ -2,6 +2,7 @@ import type { ImageNavigation } from "./ImagePreview";
 import type { PreviewKind } from "./previewKind";
 import { ArrowLeft, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { IconButton } from "../../components/ui/IconButton";
 import { Overlay } from "../../components/ui/Overlay";
@@ -65,7 +66,8 @@ export function FilePreviewOverlay({
   if (!open)
     return null;
 
-  return (
+  // Transcript rows use paint containment, which clips even fixed descendants.
+  return createPortal(
     <PreviewStack
       // Keyed by the opened file: a caller that swaps the file under an open
       // overlay (the file tree's next/previous picture) starts a fresh stack
@@ -76,7 +78,8 @@ export function FilePreviewOverlay({
       onOpenExternal={onOpenExternal}
       root={{ kind, name, path }}
       unavailableMessage={unavailableMessage}
-    />
+    />,
+    document.body,
   );
 }
 
@@ -135,11 +138,11 @@ function PreviewStack({
   }, [goBack, nested, onClose]);
 
   return (
-    <Overlay backdropBlur={entry.kind === "image" ? "strong" : "default"} onClose={dismiss} open>
+    <Overlay backdropBlur={entry.kind === "image" ? "strong" : "default"} onClose={dismiss} onNewChat={entry.kind === "image" ? onClose : undefined} open>
       {nested
         ? (
             <IconButton
-              className="fixed left-4 top-4 z-10 bg-surface/80 text-ink shadow-panel hover:bg-surface"
+              className="fixed left-4 top-4 z-20 bg-surface/80 text-ink shadow-panel hover:bg-surface"
               icon={<ArrowLeft className="size-5" />}
               label={t("filePreview.back")}
               onClick={goBack}
@@ -147,7 +150,7 @@ function PreviewStack({
           )
         : null}
       <IconButton
-        className="fixed right-4 top-4 z-10 bg-surface/80 text-ink shadow-panel hover:bg-surface"
+        className="fixed right-4 top-4 z-20 bg-surface/80 text-ink shadow-panel hover:bg-surface"
         icon={<X className="size-5" />}
         label={t("filePreview.close")}
         onClick={onClose}

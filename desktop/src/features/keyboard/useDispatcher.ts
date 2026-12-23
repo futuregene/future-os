@@ -14,7 +14,7 @@
 import { useEffect } from "react";
 import { hasOpenOverlay } from "../../components/ui/overlayStack";
 import { isEditableTarget } from "../../lib/editableTarget";
-import { hasKeyboardOwner } from "../../lib/keyboardOwners";
+import { hasKeyboardOwner, newChatDismissal } from "../../lib/keyboardOwners";
 import { isMacOS } from "../../lib/platform";
 import { hasCommandHandler, runCommand } from "./commands";
 import { dispatchShortcut, TERMINAL_SURFACE_SELECTOR } from "./dispatch";
@@ -37,9 +37,11 @@ export function useShortcutDispatcher(): void {
   useEffect(() => {
     const bindings = resolvedBindings(overrides);
     const onKeyDown = (event: KeyboardEvent) => {
+      const dismiss = newChatDismissal();
       const hit = dispatchShortcut(event, {
         editable: isEditableTarget(event.target),
         hasHandler: hasCommandHandler,
+        canDismissForNewChat: Boolean(dismiss),
         hasKeyboardOwner,
         hasOpenOverlay,
         inTerminal: eventInTerminal(event.target),
@@ -54,6 +56,8 @@ export function useShortcutDispatcher(): void {
       // focused when it was pressed.
       event.preventDefault();
       event.stopPropagation();
+      if (hit.id === "chat.new")
+        dismiss?.();
       runCommand(hit.id, hit.binding);
     };
     window.addEventListener("keydown", onKeyDown, true);

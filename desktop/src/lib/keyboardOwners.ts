@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useCommittedRef } from "./useCommittedRef";
 
 /**
  * The surfaces that hold the keyboard **while they are up**: a modal, or a
@@ -22,11 +23,17 @@ import { useEffect } from "react";
  * whether the terminal's shortcut may fire; folding popovers into it would
  * change both of those, and neither question is this one.
  */
-const owners: symbol[] = [];
+const owners = new Set<{ onNewChat: { current: (() => void) | undefined } }>();
+
+/** A second modal or menu must still block navigation behind it. */
+export function newChatDismissal() {
+  if (owners.size === 1)
+    return owners.values().next().value?.onNewChat.current;
+}
 
 /** True while a modal or a floating menu holds the keyboard. */
 export function hasKeyboardOwner(): boolean {
-  return owners.length > 0;
+  return owners.size > 0;
 }
 
 /**
@@ -34,16 +41,15 @@ export function hasKeyboardOwner(): boolean {
  * open is fine and is the normal case for a menu inside a dialog: releasing one
  * leaves the other in place.
  */
-export function useKeyboardOwner(active: boolean) {
+export function useKeyboardOwner(active: boolean, onNewChat?: () => void) {
+  const dismissal = useCommittedRef(onNewChat);
   useEffect(() => {
     if (!active)
       return;
-    const id = Symbol("keyboard-owner");
-    owners.push(id);
+    const owner = { onNewChat: dismissal };
+    owners.add(owner);
     return () => {
-      const index = owners.lastIndexOf(id);
-      if (index !== -1)
-        owners.splice(index, 1);
+      owners.delete(owner);
     };
-  }, [active]);
+  }, [active, dismissal]);
 }
