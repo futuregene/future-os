@@ -1093,10 +1093,20 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
   const preferredDesktopId = desktopsWithApps.find(desktop => desktop.desktopId === remote.activeDesktopId)?.desktopId
     ?? desktopsWithApps[0]?.desktopId
     ?? null;
+  // A probe briefly losing a desktop — a reconnect hands back an empty
+  // capability set for a moment — must not close the app the reader has open.
+  // The open app's desktop stays selected until the reader leaves the app.
+  const openAppDesktop = openAppDesktopId
+    ? remote.desktops.find(desktop => desktop.desktopId === openAppDesktopId) ?? null
+    : null;
   const effectiveDesktopId = selectedDesktopId && eligible.some(desktop => desktop.desktopId === selectedDesktopId)
     ? selectedDesktopId
-    : preferredDesktopId;
-  const selectedDesktop = eligible.find(desktop => desktop.desktopId === effectiveDesktopId) ?? null;
+    : openAppDesktop?.desktopId ?? preferredDesktopId;
+  const selectedDesktop = eligible.find(desktop => desktop.desktopId === effectiveDesktopId)
+    ?? openAppDesktop
+    ?? (openAppDesktopId && effectiveDesktopId === openAppDesktopId
+      ? { desktopId: openAppDesktopId, pairId: "" }
+      : null);
   const selectedState = selectedDesktop ? appsByDesktop[selectedDesktop.desktopId] : undefined;
   const fullScreenApp = selectedDesktop !== null && openAppDesktopId === selectedDesktop.desktopId;
   const selectedName = selectedDesktop ? desktopName(selectedDesktop) : "";
