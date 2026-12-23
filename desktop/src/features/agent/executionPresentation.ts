@@ -178,7 +178,6 @@ export function executionPresentation(input: ExecutionPresentationInput): Execut
   }
   else if (freshness === "preview") {
     statusTitleKey = "thread.execution.preview";
-    statusDetailKey = "thread.execution.previewDetail";
   }
   else if (freshness === "loading") {
     statusTitleKey = "thread.execution.loading";

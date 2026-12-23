@@ -464,6 +464,7 @@ export function AgentThread({
     receipt: pendingPrompt ? "sending" : "idle",
     stopState: isReplyStreaming ? stopState : "idle",
   });
+  const generatingReply = execution.statusTitleKey === "thread.execution.preview";
   const composerDisabled = !execution.canSend;
 
   useEffect(() => {
@@ -878,9 +879,11 @@ export function AgentThread({
           aria-live="polite"
           className={cn(
             "mx-auto w-full max-w-3xl",
-            execution.showStatus
-              ? "pointer-events-auto rounded-lg border border-line-soft bg-surface px-3.5 py-2 text-xs leading-5 text-ink-soft shadow-panel"
-              : "sr-only",
+            !execution.showStatus && "sr-only",
+            execution.showStatus && "pointer-events-auto rounded-lg px-3.5 py-2 text-xs leading-5",
+            execution.showStatus && (generatingReply
+              ? "bg-warning-soft text-center text-warning"
+              : "border border-line-soft bg-surface text-ink-soft shadow-panel"),
           )}
           data-caught-up={String(execution.caughtUp)}
           data-connection={execution.connection}
@@ -894,7 +897,7 @@ export function AgentThread({
           {execution.showStatus
             ? (
                 <>
-                  <span className="font-medium text-ink">
+                  <span className={generatingReply ? undefined : "font-medium text-ink"}>
                     {t(execution.statusTitleKey, { count: execution.failedItemCount })}
                   </span>
                   {" "}
