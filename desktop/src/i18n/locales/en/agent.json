@@ -115,8 +115,10 @@
     "cacheRead": "Cache read",
     "cacheWrite": "Cache write",
     "total": "Total",
-    "hintPriced": "Per-category amounts are estimated from the model's prices; the total is what the provider actually billed.",
-    "hintUnpriced": "This model has no prices configured, so only the total billed is known. Add input/output/cache prices in the provider settings for a breakdown.",
+    "cacheHit": "Cache hit {{rate}}",
+    "reasoningSubset": "Output includes {{value}} reasoning tokens",
+    "hintPriced": "Category prices are estimates. The total can include API-equivalent estimates, not subscription charges or remaining quota.",
+    "hintUnpriced": "This model has no prices configured. Unreported amounts are shown as —.",
     "unavailable": "No usage recorded for this conversation yet."
   },
   "failure": {

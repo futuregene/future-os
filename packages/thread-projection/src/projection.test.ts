@@ -314,12 +314,14 @@ describe("entriesToTurns — run outcome", () => {
         blocks: [textBlock("partial")],
         run: { durationMs: 1200, error: "boom", status: "failed" },
         runId: "r1",
-        usage: { cacheReadTokens: 3, inputTokens: 10, outputTokens: 5 },
+        usage: { cacheReadTokens: 3, cacheWriteTokens: 2, inputTokens: 10, outputTokens: 5, reasoningTokens: 0 },
       }),
     ]);
     expect(turn.outcome).toEqual({ durationMs: 1200, error: "boom", status: "failed" });
     expect(turn.assistant).toMatchObject({
       cacheReadTokens: 3,
+      cacheWriteTokens: 2,
+      reasoningTokens: 0,
       durationMs: 1200,
       inputTokens: 10,
       outputTokens: 5,

@@ -1,14 +1,5 @@
-// Token usage as a app backend: how many tokens this machine's agent sessions
-// have spent, read straight from the agent's own SQLite store.
-//
-// The durable record is `runs`: one row per settled run with its input, cached
-// read and output token totals and its start time — that is what remains after
-// an older stream gets compacted. Per-request `usage` events in `stream_changes`
-// only survive for the live stream window, so they are used for per-request
-// credit pricing when still present, not as the source of the history.
-//
-// Nothing here is a dependency: `node:sqlite` (Node >= 22.5, stable in 24),
-// `bun:sqlite`, or the `sqlite3` CLI as a last resort.
+// Token usage from the local agent store, grouped by the run's start day.
+// Prefer request_usage in run_terminal; reconcile older journals with runs.
 
 import { execFile } from "node:child_process";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -16,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-type Request = { dataDir: string; query: URLSearchParams; json?: () => unknown };
+type Request = { headers?: Record<string, string | string[] | undefined>; dataDir: string; query: URLSearchParams; json?: () => unknown };
 type Row = Record<string, unknown>;
 type Param = number | string;
 
@@ -26,6 +17,7 @@ const RANGES: Record<string, number> = { today: 1, "7d": 7, "30d": 30 };
 const MAX_DAYS = 30;
 
 interface SqliteDb {
+  begin?(): void;
   all(sql: string, params?: Param[]): Promise<Row[]>;
   close(): void;
 }
@@ -95,10 +87,11 @@ async function openDb(path: string): Promise<SqliteDb> {
       DatabaseSync: new (
         path: string,
         options?: { readOnly?: boolean },
-      ) => { prepare(sql: string): { all(...params: unknown[]): unknown[] }; close(): void };
+      ) => { exec(sql: string): void; prepare(sql: string): { all(...params: unknown[]): unknown[] }; close(): void };
     };
     const db = new mod.DatabaseSync(path, { readOnly: true });
     return {
+      begin: () => db.exec("BEGIN"),
       all: async (sql, params = []) => db.prepare(sql).all(...params) as Row[],
       close: () => db.close(),
     };
@@ -111,10 +104,11 @@ async function openDb(path: string): Promise<SqliteDb> {
       Database: new (
         path: string,
         options?: { readonly?: boolean },
-      ) => { query(sql: string): { all(...params: unknown[]): unknown[] }; close(): void };
+      ) => { exec(sql: string): void; query(sql: string): { all(...params: unknown[]): unknown[] }; close(): void };
     };
     const db = new mod.Database(path, { readonly: true });
     return {
+      begin: () => db.exec("BEGIN"),
       all: async (sql, params = []) => db.query(sql).all(...params) as Row[],
       close: () => db.close(),
     };
@@ -136,10 +130,6 @@ function timezoneOf(query: URLSearchParams): number {
   return Math.max(-840, Math.min(840, Math.round(raw)));
 }
 
-function isoUtc(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 19);
-}
-
 /** UTC instant of local midnight for the day `ms` falls on. */
 function localMidnightUtc(ms: number, tzMinutes: number): number {
   const shifted = new Date(ms + tzMinutes * 60_000);
@@ -153,754 +143,430 @@ function localDay(ms: number, tzMinutes: number): string {
 
 // ── Queries ─────────────────────────────────────────────────────────────────
 
-// Token totals live in `runs` (one row per run, written when the run settles).
-// `stream_changes` / `run_pricing` only retain per-request events for the live
-// stream window, so older history is compacted away; the runs row is what
-// stays. Requests come from the assistant entries recorded for each run, and
-// credits are the billed cost: per-request events when still present, else the
-// session's own cost_split unit rates applied to the run's token mix.
+// The terminal ledger is authoritative. A run can have many requests and
+// several models. Older runs only have totals and sometimes a pricing journal.
+const UNKNOWN_MODEL = "模型未记录";
 
-function num(value: unknown): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
+function numberOrNull(value: unknown): number | null {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
-interface DailyRow {
-  day: string;
-  prompt: number;
-  cacheRead: number;
-  completion: number;
-  tokens: number;
-  credits: number;
-  requests: number;
-  sessions: number;
-}
-
-interface ModelRow {
-  model: string;
-  prompt: number;
-  cacheRead: number;
-  completion: number;
-  tokens: number;
-  credits: number;
-  requests: number;
-}
-
-interface SessionRow {
-  id: string;
-  title: string;
-  model: string;
-  prompt: number;
-  cacheRead: number;
-  completion: number;
-  tokens: number;
-  credits: number;
-  requests: number;
-  runs: number;
-  lastAt: string;
-}
-
-interface Overview {
-  available: true;
-  range: string;
-  tz: number;
-  generatedAt: number;
-  updatedAt: string | null;
-  totals: {
-    prompt: number;
-    cacheRead: number;
-    uncached: number;
-    completion: number;
-    tokens: number;
-    credits: number;
-    requests: number;
-    sessions: number;
-    runs: number;
-    cacheHitRate: number;
-  };
-  daily: DailyRow[];
-  models: ModelRow[];
-  sessions: SessionRow[];
-  db?: { path: string };
-}
-
-interface UsageRow {
-  /** UTC epoch ms of the run start; used to keep incremental scans ordered. */
-  started: number;
-  day: string;
-  id: string;
-  rid: string;
-  model: string;
-  title: string;
-  requests: number;
-  prompt: number;
-  cacheRead: number;
-  completion: number;
-  credits: number;
-  lastAt: string;
-}
-
-interface RunFingerprint {
-  count: number;
-  maxStarted: number;
-  startedMod: number;
-  prompt: number;
-  cacheRead: number;
-  completion: number;
-  cacheWrite: number;
-}
-
-interface UsageBundle {
-  at: number;
-  dbPath: string;
-  tz: number;
-  /** The UTC start of the 30-day window the rows were filtered to (epoch ms). */
-  from: number;
-  /** SQLite `PRAGMA data_version` of the connection that scanned, plus its identity. */
-  dataVersion: number;
-  dbGeneration: number;
-  /** Incremental-scan watermark: newest run start covered by `rows`. */
-  cursor: number;
-  /** Number of qualifying runs at the cursor, used to detect deletions. */
-  runCount: number;
-  /** Content summary of every qualifying run at the cursor. */
-  anchor: RunFingerprint;
-  /** When the bundle was last persisted, so an old cache gets a full refresh. */
-  savedAt: number;
-  rows: UsageRow[];
-}
-
-interface PersistedUsageBundle {
-  version: 2;
-  key: string;
-  dbPath: string;
-  tz: number;
-  from: number;
-  cursor: number;
-  runCount: number;
-  anchor: RunFingerprint;
-  savedAt: number;
-  rows: UsageRow[];
-}
-
-const USAGE_CACHE_FILE = "usage-bundle-cache.json";
-const USAGE_CACHE_VERSION = 2;
-/** A persisted cache older than this is rebuilt, catching edits to old rows. */
-const PERSISTED_MAX_AGE_MS = 10 * 60_000;
-let persistedBundle: PersistedUsageBundle | null | undefined;
-
-function isRunFingerprint(value: unknown): value is RunFingerprint {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Record<string, unknown>;
-  return ["count", "maxStarted", "startedMod", "prompt", "cacheRead", "completion", "cacheWrite"]
-    .every(key => typeof candidate[key] === "number" && Number.isFinite(candidate[key]));
-}
-
-function sameFingerprint(left: RunFingerprint, right: RunFingerprint): boolean {
-  return left.count === right.count
-    && left.maxStarted === right.maxStarted
-    && left.startedMod === right.startedMod
-    && left.prompt === right.prompt
-    && left.cacheRead === right.cacheRead
-    && left.completion === right.completion
-    && left.cacheWrite === right.cacheWrite;
-}
-
-async function readPersistedBundle(): Promise<PersistedUsageBundle | null> {
-  if (persistedBundle !== undefined) return persistedBundle;
+function object(value: unknown): Row {
   try {
-    const raw = JSON.parse(await readFile(join(selfDataDir, USAGE_CACHE_FILE), "utf8")) as Partial<PersistedUsageBundle>;
-    if (
-      raw.version === USAGE_CACHE_VERSION
-      && typeof raw.key === "string"
-      && typeof raw.dbPath === "string"
-      && typeof raw.tz === "number"
-      && typeof raw.from === "number"
-      && typeof raw.cursor === "number"
-      && typeof raw.runCount === "number"
-      && isRunFingerprint(raw.anchor)
-      && typeof raw.savedAt === "number"
-      && Array.isArray(raw.rows)
-    ) {
-      persistedBundle = raw as PersistedUsageBundle;
-    } else {
-      persistedBundle = null;
-    }
-  } catch {
-    persistedBundle = null;
-  }
-  return persistedBundle;
+    const parsed = typeof value === "string" ? JSON.parse(value) : value;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch { /* unreadable legacy record */ }
+  return {};
 }
 
-async function persistBundle(key: string, bundle: UsageBundle): Promise<void> {
-  const persisted: PersistedUsageBundle = {
-    version: USAGE_CACHE_VERSION,
-    key,
-    dbPath: bundle.dbPath,
-    tz: bundle.tz,
-    from: bundle.from,
-    cursor: bundle.cursor,
-    runCount: bundle.runCount,
-    anchor: bundle.anchor,
-    savedAt: bundle.savedAt,
-    rows: bundle.rows,
-  };
-  persistedBundle = persisted;
-  try {
-    await mkdir(selfDataDir, { recursive: true });
-    await writeFile(join(selfDataDir, USAGE_CACHE_FILE), JSON.stringify(persisted), "utf8");
-  } catch {
-    // A read-only data directory only loses cross-reload reuse.
-  }
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
 }
 
-async function runFingerprint(
-  db: SqliteDb,
-  from: number,
-  through?: number,
-): Promise<RunFingerprint> {
-  // Count + max alone miss a long run that finishes after the cursor moved
-  // past its start, an edited old run, or a deletion paired with a new row.
-  // Summarising the metrics (and a bounded start-time checksum) makes any
-  // change to the already-covered history force a full rebuild. The SQL
-  // aggregate still avoids loading those rows or their entries into JS.
-  const rows = await db.all(
-    `SELECT COUNT(*) AS n,
-            COALESCE(MAX(r.started_at_ms), 0) AS max_started,
-            COALESCE(SUM(r.started_at_ms % 1000003), 0) AS started_mod,
-            COALESCE(SUM(CAST(r.input_tokens AS INTEGER)), 0) AS prompt,
-            COALESCE(SUM(COALESCE(CAST(r.cache_read_tokens AS INTEGER), 0)), 0) AS cache_read,
-            COALESCE(SUM(COALESCE(CAST(r.output_tokens AS INTEGER), 0)), 0) AS completion,
-            COALESCE(SUM(COALESCE(CAST(r.cache_write_tokens AS INTEGER), 0)), 0) AS cache_write
-     FROM runs r
-     WHERE r.input_tokens IS NOT NULL
-       AND r.started_at_ms >= ?
-       AND (COALESCE(r.input_tokens, 0) + COALESCE(r.output_tokens, 0)) > 0
-       ${through === undefined ? "" : "AND r.started_at_ms <= ?"}`,
-    through === undefined ? [from] : [from, through],
-  );
+type Counts = { prompt: number; cacheRead: number; cacheWrite: number; completion: number };
+type Charge = Counts & {
+  model: string;
+  requests: number;
+  requestsEstimated: boolean;
+  credits: number | null;
+  estimatedCostCny: number | null;
+  reasoningTokens: number | null;
+};
+
+type UsageRow = Charge & { id: string; rid: string; title: string; day: string; lastAt: string };
+
+function charge(item: Row, model = UNKNOWN_MODEL): Charge {
   return {
-    count: num(rows[0]?.n),
-    maxStarted: num(rows[0]?.max_started),
-    startedMod: num(rows[0]?.started_mod),
-    prompt: num(rows[0]?.prompt),
-    cacheRead: num(rows[0]?.cache_read),
-    completion: num(rows[0]?.completion),
-    cacheWrite: num(rows[0]?.cache_write),
+    model: text(item.model) || model,
+    prompt: numberOrNull(item.inputTokens ?? item.prompt_tokens ?? item.input_tokens) ?? 0,
+    completion: numberOrNull(item.outputTokens ?? item.completion_tokens ?? item.output_tokens) ?? 0,
+    cacheRead: numberOrNull(item.cacheReadTokens ?? item.cache_read_tokens) ?? 0,
+    cacheWrite: numberOrNull(item.cacheWriteTokens ?? item.cache_write_tokens) ?? 0,
+    reasoningTokens: numberOrNull(item.reasoningTokens ?? item.reasoning_tokens),
+    credits: numberOrNull(item.creditCost ?? item.credit_cost),
+    estimatedCostCny: numberOrNull(item.estimatedCostCny ?? item.estimated_cost_cny),
+    requests: 1,
+    requestsEstimated: false,
   };
 }
 
-const overviewCache = new Map<string, { at: number; value: Overview }>();
-const bundleCache = new Map<string, UsageBundle>();
-let bundleFlight: { key: string; promise: Promise<UsageBundle> } | null = null;
-// `import.meta.url` is the app's server.ts, so the warm-up below can find the
-// database before the first request hands over `req.dataDir`.
-const selfDataDir = join(dirname(fileURLToPath(import.meta.url)), "data");
+function ledger(items: unknown): Charge[] {
+  if (!Array.isArray(items)) return [];
+  const byRequest = new Map<string, Charge>();
+  for (const item of items) {
+    const id = text(item?.requestId);
+    if (!id || [item.inputTokens, item.outputTokens, item.cacheReadTokens, item.cacheWriteTokens]
+      .some(value => !Number.isSafeInteger(value) || value < 0)) return [];
+    byRequest.set(id, charge(item));
+  }
+  return [...byRequest.values()];
+}
 
-/**
- * The 30-day bundle for one (database, timezone), single-flight: the warm-up
- * started at import and the first `/overview` request share one scan instead
- * of racing two.
- */
-async function ensureBundle(
-  dbPath: string,
-  tz: number,
-  from: number,
-  now: number,
-  refresh: boolean,
-): Promise<UsageBundle> {
-  const key = `${dbPath}:${tz}`;
-  const cached = bundleCache.get(key);
-  if (!refresh && cached && cached.from === from && now - cached.at < CACHE_MS) return cached;
-  if (!refresh && bundleFlight && bundleFlight.key === key) return bundleFlight.promise;
-  const promise = (async () => {
-    const db = await getDb(dbPath);
-    const dataVersion = await readDataVersion(db);
-    // The bundle is a pure function of the database content, the window start
-    // and the timezone. If no other connection has committed to agent.db since
-    // the last scan, the old rows are still exact — skip the 30-day scan when
-    // the 45 s response TTL expires instead of blocking the event loop again.
-    const reusable = !refresh && cached
-      && cached.dbPath === dbPath
-      && cached.from === from
-      && cached.dbGeneration === dbGeneration
-      && dataVersion >= 0
-      && cached.dataVersion === dataVersion;
-    if (reusable) {
-      const next: UsageBundle = { ...cached, at: now };
-      bundleCache.set(key, next);
-      return next;
+function totals() {
+  return {
+    prompt: 0, cacheRead: 0, cacheWrite: 0, uncached: 0, completion: 0, tokens: 0,
+    requests: 0, requestsEstimated: false,
+    credits: null as number | null, estimatedCostCny: null as number | null, reasoningTokens: null as number | null,
+    missingCredits: false, missingEstimate: false, missingReasoning: false,
+  };
+}
+
+function add(sum: ReturnType<typeof totals>, row: Charge) {
+  sum.prompt += row.prompt;
+  sum.cacheRead += row.cacheRead;
+  sum.cacheWrite += row.cacheWrite;
+  sum.uncached += Math.max(0, row.prompt - row.cacheRead - row.cacheWrite);
+  sum.completion += row.completion;
+  sum.tokens += row.prompt + row.completion;
+  sum.requests += row.requests;
+  sum.requestsEstimated ||= row.requestsEstimated;
+  // Add only known amounts, with explicit coverage. A true zero is a report.
+  if (row.credits == null) sum.missingCredits = true;
+  else sum.credits = (sum.credits ?? 0) + row.credits;
+  if (row.estimatedCostCny == null) sum.missingEstimate = true;
+  else sum.estimatedCostCny = (sum.estimatedCostCny ?? 0) + row.estimatedCostCny;
+  if (row.reasoningTokens == null) sum.missingReasoning = true;
+  else sum.reasoningTokens = (sum.reasoningTokens ?? 0) + row.reasoningTokens;
+}
+
+function matches(run: Counts, items: Charge[]): boolean {
+  const sum = totals();
+  for (const item of items) add(sum, item);
+  return items.length > 0 && sum.prompt === run.prompt && sum.completion === run.completion
+    && sum.cacheRead === run.cacheRead && sum.cacheWrite === run.cacheWrite;
+}
+
+// Session cost_split is an API estimate, never credits. Only use the recorded
+// amount if this whole session is one run: prorating an average rate across
+// requests would invent prices for model switches and long-context tiers.
+function legacyEstimate(run: Counts, metadata: unknown): number | null {
+  const meta = object(metadata);
+  if (meta.cost_split_complete === false || meta.tokens_in !== run.prompt || meta.tokens_out !== run.completion
+      || (meta.tokens_cache_r ?? 0) !== run.cacheRead || (meta.tokens_cache_w ?? 0) !== run.cacheWrite) return null;
+  const split = object(meta.cost_split);
+  const sum = [split.input, split.output, split.cache_read, split.cache_write]
+    .reduce<number>((total, value) => total + (numberOrNull(value) ?? 0), 0);
+  return sum > 0 ? sum : null; // old builds also wrote an all-zero split for unpriced models
+}
+
+function legacyCharges(run: Charge, events: Row[], assistants: number, metadata: unknown): Charge[] {
+  let model = run.model;
+  const frames = new Map<string | number, { item: Charge; final: boolean; detailed: boolean }>();
+  for (const event of events) {
+    const envelope = object(event.payload);
+    const data = object(envelope.data);
+    const kind = event.kind ?? envelope.event_type;
+    if (kind === "model_changed") {
+      model = text(data.model) || UNKNOWN_MODEL;
+      continue;
     }
-    // A forced refresh skips the early TTL return but may still append to the
-    // previous bundle; it must not turn every refresh into a 30-day rebuild.
-    const persisted = await readPersistedBundle();
-    const previous = (cached && cached.dbPath === dbPath && cached.from === from && cached.tz === tz ? cached : null)
-      ?? (persisted && persisted.key === key && persisted.dbPath === dbPath
-        && persisted.from === from && persisted.tz === tz
-        && now - persisted.savedAt < PERSISTED_MAX_AGE_MS
-        ? { ...persisted, at: persisted.savedAt, dataVersion, dbGeneration }
-        : null);
-    const fingerprint = await runFingerprint(db, from);
-    // Increment only when the already-covered history is byte-for-byte the
-    // same and new rows strictly extend it. A late-settling run with an old
-    // start, edits/deletions, a moved window or an old cache fall back to one
-    // full 30-day pass.
-    const covered = previous && previous.cursor > 0
-      ? await runFingerprint(db, from, previous.cursor)
-      : null;
-    const appendedOnly = previous && covered
-      && sameFingerprint(previous.anchor, covered)
-      && fingerprint.count > previous.runCount
-      && fingerprint.maxStarted > previous.cursor;
-    if (appendedOnly && previous) {
-      const fresh = await loadUsageRows(db, tz, previous.cursor);
-      const merged = new Map<string, UsageRow>();
-      for (const row of previous.rows) {
-        if (row.started >= from && typeof row.started === "number") merged.set(`${row.id}/${row.rid}`, row);
+    const usage = object(data.usage);
+    if (kind !== "usage" || !Object.keys(usage).length) continue;
+    const id = text(usage.requestId ?? usage.request_id ?? data.requestId ?? data.request_id) || frames.size;
+    const previous = frames.get(id);
+    const detailed = usage.cache_read_tokens != null || usage.cache_write_tokens != null;
+    const item = charge(usage, text(data.model) || model);
+    if (previous) {
+      if (item.model === UNKNOWN_MODEL) item.model = previous.item.model;
+      // Multiple chunks with the same explicit request id: prefer a cache
+      // breakdown and preserve a price reported on a different chunk.
+      if (previous.detailed && !detailed) {
+        previous.item.credits ??= item.credits;
+        previous.item.estimatedCostCny ??= item.estimatedCostCny;
+        continue;
       }
-      for (const row of fresh) {
-        if (row.started >= from) merged.set(`${row.id}/${row.rid}`, row);
-      }
-      const rows = [...merged.values()].sort((left, right) => left.started - right.started);
-      const cursor = rows.reduce((max, row) => Math.max(max, row.started), fingerprint.maxStarted);
-      const next: UsageBundle = {
-        at: now,
-        dbPath,
-        tz,
-        from,
-        dataVersion,
-        dbGeneration,
-        cursor,
-        runCount: fingerprint.count,
-        anchor: fingerprint,
-        savedAt: now,
-        rows,
-      };
-      bundleCache.set(key, next);
-      void persistBundle(key, next);
-      return next;
+      item.credits ??= previous.item.credits;
+      item.estimatedCostCny ??= previous.item.estimatedCostCny;
+      item.reasoningTokens ??= previous.item.reasoningTokens;
     }
-    const rows = await loadUsageRows(db, tz, from);
-    const cursor = rows.reduce((max, row) => Math.max(max, row.started), fingerprint.maxStarted);
-    const next: UsageBundle = {
-      at: now,
-      dbPath,
-      tz,
-      from,
-      dataVersion,
-      dbGeneration,
-      cursor,
-      runCount: fingerprint.count,
-      anchor: fingerprint,
-      savedAt: now,
-      rows,
-    };
-    bundleCache.set(key, next);
-    void persistBundle(key, next);
-    return next;
-  })().finally(() => {
-    if (bundleFlight?.key === key) bundleFlight = null;
+    frames.set(id, { item, detailed, final: data.stopReason != null });
+  }
+  // Old journals can contain provisional and final frames without ids. Never
+  // infer boundaries from timing: require exact reconciliation with all four
+  // durable counters, otherwise retain the unsplit run, not guessed charges.
+  const rows = [...frames.values()];
+  for (const candidate of [rows, rows.filter(row => row.final), rows.filter(row => row.detailed)]) {
+    const items = candidate.map(row => row.item);
+    if (!matches(run, items)) continue;
+    // A whole-run estimate is still usable for a single model group, but
+    // never spread it over requests or over different models.
+    const estimate = legacyEstimate(run, metadata);
+    if (estimate != null && items.every(item => item.model === items[0].model && item.estimatedCostCny == null)) {
+      const sum = totals();
+      for (const item of items) add(sum, item);
+      if ((!sum.missingCredits || sum.credits == null)
+          && (!sum.missingReasoning || sum.reasoningTokens == null || run.reasoningTokens != null)) {
+        return [{ ...run, model: items[0].model, requests: items.length, credits: sum.credits,
+          reasoningTokens: run.reasoningTokens ?? sum.reasoningTokens, estimatedCostCny: estimate }];
+      }
+    }
+    if (items.length === 1) items[0].reasoningTokens ??= run.reasoningTokens;
+    return items;
+  }
+  // Some old frames contain only a charge, without a token breakdown. A
+  // single such frame can be retained at run scope without inventing a split.
+  if (rows.length === 1 && !rows[0].item.prompt && !rows[0].item.completion) {
+    run.credits = rows[0].item.credits;
+    run.estimatedCostCny = rows[0].item.estimatedCostCny;
+  }
+  run.requests = assistants;
+  run.requestsEstimated = true;
+  run.estimatedCostCny ??= legacyEstimate(run, metadata);
+  return [run];
+}
+
+const runKey = (row: Row) => `${row.id}/${row.rid}`;
+
+async function journals(db: SqliteDb, from: number, tables: Set<string>, needed: Set<string>) {
+  const result = new Map<string, Row[]>();
+  if (!needed.size) return result;
+  // A retired stream can coexist with its copy in run_pricing. Pick a single
+  // journal per run, using the same binary-safe key on every side of the join.
+  const sources: { sql: string; where?: string; order?: string }[] = [];
+  if (tables.has("run_pricing")) sources.push({ sql: "p.sequence AS ord, p.payload FROM run_pricing p" });
+  if (tables.has("stream_changes") && tables.has("stream_runs")) sources.push({
+    sql: `p.id AS stream, c.first_cursor AS ord, c.metadata_json AS payload, c.event_type AS kind
+          FROM stream_runs p JOIN stream_changes c ON c.stream_id = p.id`,
+    where: "AND c.event_type IN ('usage','model_changed')",
+    order: "stream, ord",
   });
-  bundleFlight = { key, promise };
+  if (tables.has("run_snapshots")) sources.push({
+    sql: `json_extract(j.value, '$.sequence') AS ord, json_extract(j.value, '$.payload') AS payload
+          FROM run_snapshots p JOIN json_each(p.pricing_payloads) j`,
+  });
+  if (tables.has("run_events")) sources.push({
+    sql: "p.sequence AS ord, p.payload FROM run_events p",
+    where: "AND json_extract(p.payload, '$.event_type') IN ('usage','model_changed')",
+  });
+  for (const { sql, where = "", order = "ord" } of sources) {
+    if (!needed.size) break;
+    const rows = await db.all(`SELECT lower(hex(p.session_id)) AS id, lower(hex(p.run_id)) AS rid, ${sql}
+      JOIN runs r ON r.session_id=p.session_id AND r.run_id=p.run_id
+      WHERE r.started_at_ms >= ? ${where} ORDER BY ${order}`, [from]);
+    for (const row of rows) {
+      const key = runKey(row);
+      if (!needed.has(key)) continue;
+      const events = result.get(key) ?? [];
+      events.push(row);
+      result.set(key, events);
+    }
+    for (const key of result.keys()) needed.delete(key);
+  }
+  return result;
+}
+
+async function loadUsageRows(db: SqliteDb, tz: number, from: number): Promise<UsageRow[]> {
+  const tables = new Set((await db.all("SELECT name FROM sqlite_master WHERE type='table'")).map(row => String(row.name)));
+  const columns = async (table: string) => new Set((await db.all(`PRAGMA table_xinfo(${table})`)).map(row => row.name));
+  const entry = await columns("entries");
+  const run = await columns("runs");
+  const session = await columns("sessions");
+  const scope = "e.session_id=r.session_id AND e.run_id=r.run_id";
+  const terminal = entry.has("content_json") ? `(SELECT e.content_json FROM entries e
+    WHERE ${scope} AND e.entry_type='run_terminal' ORDER BY e.${entry.has("position") ? "position" : "timestamp_ms"} DESC LIMIT 1)` : "NULL";
+  // Read session snapshots once, not once per run. title is a generated
+  // column in agent.db and is only returned by table_xinfo, not table_info.
+  const meta = new Map<string, Row>();
+  for (const row of await db.all(`SELECT lower(hex(s.id)) AS id,
+      ${session.has("title") ? "s.title" : "NULL"} AS title,
+      ${session.has("current_metadata_json") ? `CASE WHEN NOT EXISTS (
+        SELECT 1 FROM runs prior WHERE prior.session_id=s.id
+        AND (prior.input_tokens > 0 OR prior.output_tokens > 0) LIMIT 1 OFFSET 1
+      ) THEN s.current_metadata_json END` : "NULL"} AS meta
+    FROM sessions s JOIN (SELECT DISTINCT session_id FROM runs WHERE started_at_ms >= ?) r ON r.session_id=s.id`, [from])) {
+    meta.set(String(row.id), row);
+  }
+  const runs = await db.all(`SELECT lower(hex(r.session_id)) AS id, lower(hex(r.run_id)) AS rid,
+      r.started_at_ms AS started, r.duration_ms AS duration, r.input_tokens, r.output_tokens, r.cache_read_tokens,
+      ${run.has("cache_write_tokens") ? "r.cache_write_tokens" : "NULL"} AS cache_write_tokens,
+      ${terminal} AS terminal,
+      ${run.has("request_usage_json") ? "r.request_usage_json" : "NULL"} AS overflow,
+      ${entry.size ? `(SELECT COUNT(*) FROM entries e WHERE ${scope} AND e.entry_type='assistant')` : "0"} AS assistants
+    FROM runs r WHERE r.started_at_ms >= ?`, [from]);
+  const needed = new Set<string>();
+  const prepared = runs.map(row => {
+    const terminal = object(row.terminal);
+    let items = ledger(terminal.request_usage);
+    if (!items.length && typeof row.overflow === "string") {
+      try { items = ledger(JSON.parse(row.overflow)); } catch { /* fall back to journal */ }
+    }
+    const fallback = charge(row, text(terminal.model) || UNKNOWN_MODEL);
+    fallback.reasoningTokens = numberOrNull(terminal.reasoning_tokens);
+    if (!items.length && fallback.prompt + fallback.completion > 0) needed.add(runKey(row));
+    return { row, items, fallback };
+  });
+  const events = await journals(db, from, tables, needed);
+  const result: UsageRow[] = [];
+  for (const { row, items, fallback } of prepared) {
+    if (!items.length && !fallback.prompt && !fallback.completion) continue;
+    const session = meta.get(String(row.id));
+    const charges = items.length ? items : legacyCharges(fallback, events.get(runKey(row)) ?? [], Number(row.assistants), session?.meta);
+    const started = Number(row.started);
+    const info = {
+      day: localDay(started, tz), id: String(row.id), rid: String(row.rid), title: text(session?.title),
+      lastAt: new Date(started + (numberOrNull(row.duration) ?? 0)).toISOString(),
+    };
+    for (const item of charges) result.push({ ...info, ...item });
+  }
+  return result;
+}
+
+function summarizeRange(rows: UsageRow[], range: string, tz: number, days: number, startToday: number, generatedAt: number) {
+  const daily = Array.from({ length: days }, (_, i) => ({
+    day: localDay(startToday - (days - 1 - i) * DAY_MS, tz), ...totals(), sessions: new Set<string>(),
+  }));
+  const byDay = new Map(daily.map(day => [day.day, day]));
+  const models = new Map<string, ReturnType<typeof totals>>();
+  const sessions = new Map<string, ReturnType<typeof totals> & {
+    title: string; models: Set<string>; runs: Set<string>; lastAt: string;
+  }>();
+  const total = totals();
+  let runs = 0;
+  let lastAt = "";
+  for (const row of rows) {
+    const day = byDay.get(row.day);
+    if (!day) continue;
+    add(total, row);
+    add(day, row);
+    day.sessions.add(row.id);
+    const model = models.get(row.model) ?? totals();
+    add(model, row);
+    models.set(row.model, model);
+    const session = sessions.get(row.id) ?? {
+      ...totals(), title: row.title || row.id.slice(0, 8), models: new Set<string>(), runs: new Set<string>(), lastAt: "",
+    };
+    add(session, row);
+    session.models.add(row.model);
+    if (!session.runs.has(row.rid)) runs++;
+    session.runs.add(row.rid);
+    if (row.lastAt > session.lastAt) session.lastAt = row.lastAt;
+    sessions.set(row.id, session);
+    if (row.lastAt > lastAt) lastAt = row.lastAt;
+  }
+  return {
+    available: true as const, range, tz, generatedAt, updatedAt: lastAt || null,
+    totals: { ...total, runs, sessions: sessions.size, cacheHitRate: total.prompt ? total.cacheRead / total.prompt : null },
+    daily: daily.map(day => ({ ...day, sessions: day.sessions.size })),
+    models: [...models].map(([model, sum]) => ({ model, ...sum })).sort((a, b) => b.tokens - a.tokens),
+    sessions: [...sessions].map(([id, { models, runs, ...sum }]) => ({
+      id, ...sum, model: [...models].join(" / "), runs: runs.size,
+    })).sort((a, b) => b.tokens - a.tokens).slice(0, 8),
+  };
+}
+
+type Overview = ReturnType<typeof summarizeRange> & { db: { path: string } };
+
+// A change to an old terminal, a journal or a session need not affect any
+// run counters. Never append to a runs-only fingerprint. Cache the three
+// small projections (not individual request records), and only reuse them
+// across reloads when both the database and its WAL are unchanged.
+const selfDataDir = join(dirname(fileURLToPath(import.meta.url)), "data");
+const cachePath = join(selfDataDir, "usage-bundle-cache.json");
+const CACHE_VERSION = 3;
+type Bundle = { key: string; at: number; version: number; stamp: string; views: Record<string, Overview> };
+let cached: Bundle | undefined;
+let generation = 0;
+const flights = new Map<string, Promise<Bundle>>();
+
+async function dbStamp(path: string) {
+  const stamp = async (file: string) => {
+    const info = await stat(file, { bigint: true });
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  };
+  try {
+    const wal = await stamp(`${path}-wal`).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return "-";
+    });
+    return `${await stamp(path)}:${wal}`;
+  } catch { return ""; }
+}
+
+async function readBundle(path: string, tz: number, start: number, now: number, key: string, refresh: boolean, epoch: number) {
+  const stamp = await dbStamp(path);
+  if (!refresh && stamp) {
+    try {
+      const previous: Bundle = cached?.key === key ? cached : JSON.parse(await readFile(cachePath, "utf8"));
+      if (previous.version === CACHE_VERSION && previous.key === key && previous.stamp === stamp
+          && now - previous.at < 10 * 60_000
+          && Object.keys(RANGES).every(range => previous.views[range]?.available)) return previous;
+    } catch { /* no valid persistent cache */ }
+  }
+  const db = await openDb(path);
+  let rows: UsageRow[];
+  try {
+    // A single read snapshot keeps a concurrently retiring stream coherent.
+    await db.begin?.();
+    rows = await loadUsageRows(db, tz, start - (MAX_DAYS - 1) * DAY_MS);
+  } finally {
+    db.close();
+  }
+  const views: Record<string, Overview> = {};
+  for (const [range, days] of Object.entries(RANGES)) {
+    views[range] = { ...summarizeRange(rows, range, tz, days, start, now), db: { path } };
+  }
+  const bundle = { key, at: now, version: CACHE_VERSION, stamp, views };
+  if (epoch === generation && stamp && stamp === await dbStamp(path)) {
+    try {
+      await mkdir(selfDataDir, { recursive: true });
+      await writeFile(cachePath, JSON.stringify(bundle), "utf8");
+    } catch { /* a read-only data directory only loses cross-reload reuse */ }
+  }
+  return bundle;
+}
+
+async function ensureBundle(path: string, tz: number, refresh: boolean) {
+  const now = Date.now();
+  const start = localMidnightUtc(now, tz);
+  const key = `${path}:${tz}:${start}`;
+  if (refresh) {
+    generation++;
+    cached = undefined;
+  }
+  if (cached?.key === key && now - cached.at < CACHE_MS) return cached;
+  const epoch = generation;
+  const flightKey = `${key}:${epoch}`;
+  const pending = flights.get(flightKey);
+  if (pending) return pending;
+  const promise = readBundle(path, tz, start, now, key, refresh, epoch).then(bundle => {
+    if (epoch === generation) cached = bundle;
+    return bundle;
+  }).finally(() => flights.delete(flightKey));
+  flights.set(flightKey, promise);
   return promise;
 }
 
-let dbHandle: SqliteDb | null = null;
-let dbHandlePath: string | null = null;
-/** Incremented whenever the cached read-only connection is replaced. */
-let dbGeneration = 0;
-
-async function readDataVersion(db: SqliteDb): Promise<number> {
-  try {
-    const rows = await db.all("PRAGMA data_version");
-    const version = num(rows[0]?.data_version);
-    return Number.isFinite(version) ? version : -1;
-  } catch {
-    return -1;
-  }
-}
-
-async function getDb(path: string): Promise<SqliteDb> {
-  if (dbHandle && dbHandlePath === path) return dbHandle;
-  try {
-    dbHandle?.close();
-  } catch {
-    // already closed
-  }
-  dbHandle = await openDb(path);
-  dbHandlePath = path;
-  dbGeneration += 1;
-  return dbHandle;
-}
-
-interface SessionMeta {
-  model: string;
-  title: string;
-  rates: { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
-}
-
-/** Unit prices derived from a session's own cost_split (cost per token). */
-function costRates(metaJson: unknown): SessionMeta["rates"] {
-  if (typeof metaJson !== "string" || !metaJson) return null;
-  let meta: Record<string, unknown>;
-  try {
-    meta = JSON.parse(metaJson) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  const split = meta.cost_split as Record<string, unknown> | undefined;
-  if (!split) return null;
-  const tokensIn = num(meta.tokens_in);
-  const tokensOut = num(meta.tokens_out);
-  const cacheRead = num(meta.tokens_cache_r);
-  const cacheWrite = num(meta.tokens_cache_w);
-  const uncached = Math.max(0, tokensIn - cacheRead);
-  const rates = {
-    input: uncached > 0 ? num(split.input) / uncached : 0,
-    output: tokensOut > 0 ? num(split.output) / tokensOut : 0,
-    cacheRead: cacheRead > 0 ? num(split.cache_read) / cacheRead : 0,
-    cacheWrite: cacheWrite > 0 ? num(split.cache_write) / cacheWrite : 0,
-  };
-  if (!rates.input && !rates.output && !rates.cacheRead && !rates.cacheWrite) return null;
-  return rates;
-}
-
-/**
- * One read of the last 30 days, whatever range was asked for. One range can
- * then be derived in memory, so switching 今天 / 7 天 / 30 天 costs no further
- * database pass.
- */
-async function loadUsageRows(db: SqliteDb, tz: number, fromMs: number): Promise<UsageRow[]> {
-  const fromIso = isoUtc(fromMs);
-  // One row per settled run: the durable token totals the event store drops
-  // once its stream window compacts.
-  const runs = await db.all(
-    `SELECT lower(hex(r.session_id)) AS id,
-            lower(hex(r.run_id)) AS rid,
-            r.started_at_ms AS started,
-            r.duration_ms AS duration,
-            CAST(r.input_tokens AS INTEGER) AS prompt,
-            CAST(r.cache_read_tokens AS INTEGER) AS cache_read,
-            CAST(r.output_tokens AS INTEGER) AS completion,
-            CAST(r.cache_write_tokens AS INTEGER) AS cache_write
-     FROM runs r
-     WHERE r.input_tokens IS NOT NULL
-       AND r.started_at_ms >= ?
-       AND (COALESCE(r.input_tokens, 0) + COALESCE(r.output_tokens, 0)) > 0`,
-    [fromMs],
-  );
-  const meta = new Map<string, SessionMeta>();
-  for (const session of await db.all(
-    `SELECT lower(hex(id)) AS id,
-            COALESCE(NULLIF(model, ''), '未知') AS model,
-            COALESCE(title, '') AS title,
-            current_metadata_json AS meta
-     FROM sessions`,
-  )) {
-    meta.set(String(session.id ?? ""), {
-      model: String(session.model ?? "未知"),
-      title: String(session.title ?? ""),
-      rates: costRates(session.meta),
-    });
-  }
-  // One assistant entry is written per model request, so counting them gives
-  // request counts for every run, including compacted history.
-  const requests = new Map<string, number>();
-  for (const entry of await db.all(
-    `SELECT lower(hex(session_id)) AS id, lower(hex(run_id)) AS rid, COUNT(*) AS n
-     FROM entries
-     WHERE entry_type = 'assistant' AND timestamp_ms >= ?
-     GROUP BY hex(session_id), hex(run_id)`,
-    [fromMs],
-  )) {
-    requests.set(`${String(entry.id ?? "")}/${String(entry.rid ?? "")}`, num(entry.n));
-  }
-  // Per-request credit_cost survives only while the stream events are live;
-  // use it when present and fall back to the session's unit rates otherwise.
-  // One model call arrives as a pair of usage events milliseconds apart (the
-  // provisional one, then the final one with cache accounting), so collapse
-  // consecutive events within one run and 1 s into one call and keep only the
-  // last event. Summing the pair would double the credits.
-  const priced = new Map<string, number>();
-  for (const row of await db.all(
-    `WITH raw AS (
-       SELECT sr.session_id AS sid, sr.run_id AS rid, c.stream_id AS stream_key,
-              c.first_cursor AS ord,
-              json_extract(c.metadata_json, '$.timestamp') AS ts,
-              CAST(json_extract(c.metadata_json, '$.data.usage.credit_cost') AS REAL) AS credits
-       FROM stream_changes c JOIN stream_runs sr ON sr.id = c.stream_id
-       WHERE c.event_type = 'usage'
-         AND substr(json_extract(c.metadata_json, '$.timestamp'), 1, 19) >= ?
-     ),
-     ordered AS (
-       SELECT raw.*,
-              LAG(ts) OVER (PARTITION BY sid, rid, stream_key ORDER BY ord) AS prev_ts
-       FROM raw
-     ),
-     marked AS (
-       SELECT ordered.*,
-              CASE WHEN prev_ts IS NULL OR ts IS NULL OR
-                        (julianday(ts) - julianday(prev_ts)) * 86400 >= 1
-                   THEN 1 ELSE 0 END AS starts_call
-       FROM ordered
-     ),
-     clustered AS (
-       SELECT marked.*,
-              SUM(starts_call) OVER (
-                PARTITION BY sid, rid, stream_key ORDER BY ord
-                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-              ) AS call_idx
-       FROM marked
-     ),
-     ranked AS (
-       SELECT clustered.*,
-              ROW_NUMBER() OVER (
-                PARTITION BY sid, rid, stream_key, call_idx ORDER BY ord DESC
-              ) AS rn
-       FROM clustered
-     )
-     SELECT lower(hex(sid)) AS id, rid,
-            SUM(COALESCE(credits, 0)) AS credits
-     FROM ranked WHERE rn = 1
-     GROUP BY sid, rid`,
-    [fromIso],
-  )) {
-    priced.set(`${String(row.id ?? "")}/${String(row.rid ?? "")}`, num(row.credits));
-  }
-  return runs.map((row) => {
-    const id = String(row.id ?? "");
-    const rid = String(row.rid ?? "");
-    const key = `${id}/${rid}`;
-    const session = meta.get(id);
-    const prompt = num(row.prompt);
-    const cacheRead = num(row.cache_read);
-    const completion = num(row.completion);
-    const cacheWrite = num(row.cache_write);
-    const started = num(row.started);
-    let credits = priced.get(key);
-    if (credits == null && session?.rates) {
-      const rates = session.rates;
-      credits = Math.max(0, prompt - cacheRead) * rates.input
-        + completion * rates.output
-        + cacheRead * rates.cacheRead
-        + cacheWrite * rates.cacheWrite;
-    }
-    return {
-      started,
-      day: localDay(started, tz),
-      id,
-      rid,
-      model: session?.model ?? "未知",
-      title: session?.title ?? "",
-      requests: requests.get(key) ?? 0,
-      prompt,
-      cacheRead,
-      completion,
-      credits: credits ?? 0,
-      lastAt: new Date(started + Math.max(0, num(row.duration))).toISOString(),
-    };
-  });
-}
-
-function summarizeRange(
-  rows: UsageRow[],
-  range: string,
-  tz: number,
-  days: number,
-  startToday: number,
-  generatedAt: number,
-): Overview {
-  const startDay = localDay(startToday - (days - 1) * DAY_MS, tz);
-  const scoped = rows.filter((row) => row.day >= startDay);
-
-  const dayTotals = new Map<string, { prompt: number; cacheRead: number; completion: number; credits: number; requests: number; sessions: Set<string> }>();
-  const modelTotals = new Map<string, { requests: number; prompt: number; cacheRead: number; completion: number; credits: number }>();
-  const sessionTotals = new Map<string, { title: string; model: string; requests: number; runs: Set<string>; prompt: number; cacheRead: number; completion: number; credits: number; lastAt: string }>();
-  const sessions = new Set<string>();
-  const runs = new Set<string>();
-  let prompt = 0;
-  let cacheRead = 0;
-  let completion = 0;
-  let credits = 0;
-  let requests = 0;
-  let lastAt = "";
-
-  for (const row of scoped) {
-    prompt += row.prompt;
-    cacheRead += row.cacheRead;
-    completion += row.completion;
-    credits += row.credits;
-    requests += row.requests;
-    sessions.add(row.id);
-    runs.add(`${row.id}/${row.rid}`);
-    if (row.lastAt > lastAt) lastAt = row.lastAt;
-
-    let daily = dayTotals.get(row.day);
-    if (!daily) {
-      daily = { prompt: 0, cacheRead: 0, completion: 0, credits: 0, requests: 0, sessions: new Set() };
-      dayTotals.set(row.day, daily);
-    }
-    daily.prompt += row.prompt;
-    daily.cacheRead += row.cacheRead;
-    daily.completion += row.completion;
-    daily.credits += row.credits;
-    daily.requests += row.requests;
-    daily.sessions.add(row.id);
-
-    let model = modelTotals.get(row.model);
-    if (!model) {
-      model = { requests: 0, prompt: 0, cacheRead: 0, completion: 0, credits: 0 };
-      modelTotals.set(row.model, model);
-    }
-    model.requests += row.requests;
-    model.prompt += row.prompt;
-    model.cacheRead += row.cacheRead;
-    model.completion += row.completion;
-    model.credits += row.credits;
-
-    let session = sessionTotals.get(row.id);
-    if (!session) {
-      session = { title: row.title, model: row.model, requests: 0, runs: new Set(), prompt: 0, cacheRead: 0, completion: 0, credits: 0, lastAt: "" };
-      sessionTotals.set(row.id, session);
-    }
-    session.requests += row.requests;
-    session.runs.add(row.rid);
-    session.prompt += row.prompt;
-    session.cacheRead += row.cacheRead;
-    session.completion += row.completion;
-    session.credits += row.credits;
-    if (row.lastAt > session.lastAt) session.lastAt = row.lastAt;
-  }
-
-  const daily: DailyRow[] = [];
-  for (let offset = 0; offset < days; offset += 1) {
-    const day = localDay(startToday - (days - 1 - offset) * DAY_MS, tz);
-    const row = dayTotals.get(day);
-    const dayPrompt = row?.prompt ?? 0;
-    const dayCompletion = row?.completion ?? 0;
-    daily.push({
-      day,
-      prompt: dayPrompt,
-      cacheRead: row?.cacheRead ?? 0,
-      completion: dayCompletion,
-      tokens: dayPrompt + dayCompletion,
-      credits: row?.credits ?? 0,
-      requests: row?.requests ?? 0,
-      sessions: row?.sessions.size ?? 0,
-    });
-  }
-
-  const models: ModelRow[] = [...modelTotals.entries()]
-    .map(([model, totals]) => ({
-      model,
-      prompt: totals.prompt,
-      cacheRead: totals.cacheRead,
-      completion: totals.completion,
-      tokens: totals.prompt + totals.completion,
-      credits: totals.credits,
-      requests: totals.requests,
-    }))
-    .sort((a, b) => b.prompt - a.prompt)
-    .slice(0, 8);
-
-  const sessionRows: SessionRow[] = [...sessionTotals.entries()]
-    .map(([id, totals]) => ({
-      id,
-      title: totals.title || id.slice(0, 8),
-      model: totals.model,
-      prompt: totals.prompt,
-      cacheRead: totals.cacheRead,
-      completion: totals.completion,
-      tokens: totals.prompt + totals.completion,
-      credits: totals.credits,
-      requests: totals.requests,
-      runs: totals.runs.size,
-      lastAt: totals.lastAt,
-    }))
-    .sort((a, b) => b.credits - a.credits || b.prompt - a.prompt)
-    .slice(0, 8);
-
-  return {
-    available: true,
-    range,
-    tz,
-    generatedAt,
-    updatedAt: lastAt || null,
-    totals: {
-      prompt,
-      cacheRead,
-      uncached: Math.max(0, prompt - cacheRead),
-      completion,
-      tokens: prompt + completion,
-      credits,
-      requests,
-      sessions: sessions.size,
-      runs: runs.size,
-      cacheHitRate: prompt > 0 ? cacheRead / prompt : 0,
-    },
-    daily,
-    models,
-    sessions: sessionRows,
-  };
-}
-
-async function overview(request: Request): Promise<unknown> {
+async function overview(request: Request) {
   const query = request.query;
   const range = Object.hasOwn(RANGES, query.get("range") ?? "") ? String(query.get("range")) : "7d";
-  const days = RANGES[range] ?? 7;
-  const tz = timezoneOf(query);
-  const refresh = query.get("refresh") === "1";
-  const key = `${range}:${tz}`;
-  if (!refresh) {
-    const hit = overviewCache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-  }
-
   const dbPath = await resolveDbPath(request.dataDir);
-  if (!dbPath) {
-    return {
-      available: false,
-      reason: "没有找到本机的 agent.db",
-      db: { path: sqlitePaths(request.dataDir)[0] },
-    };
-  }
-
+  if (!dbPath) return { available: false as const, reason: "没有找到本机的 agent.db", db: { path: sqlitePaths(request.dataDir)[0] } };
   try {
-    const now = Date.now();
-    const startToday = localMidnightUtc(now, tz);
-    const from = startToday - (MAX_DAYS - 1) * DAY_MS;
-    const bundle = await ensureBundle(dbPath, tz, from, now, refresh);
-    const value: Overview = {
-      ...summarizeRange(bundle.rows, range, tz, days, startToday, now),
-      db: { path: dbPath },
-    };
-    overviewCache.set(key, { at: now, value });
-    return value;
+    const refresh = query.get("refresh") === "1" || request.headers?.["x-app-refresh"] === "1";
+    return (await ensureBundle(dbPath, timezoneOf(query), refresh)).views[range];
   } catch (error) {
-    return {
-      available: false,
-      reason: `读取用量库失败：${(error as Error).message}`,
-      db: { path: dbPath },
-    };
+    return { available: false as const, reason: `读取用量库失败：${(error as Error).message}`, db: { path: dbPath } };
   }
 }
 
 export const routes = {
   "GET /overview": {
-    handler: (request: Request) => overview(request),
-    cacheMs: 45_000,
-    staleMs: 600_000,
+    handler: overview,
+    cacheMs: CACHE_MS,
+    cacheKey: ({ query }: Request) => `${generation}:${localDay(Date.now(), timezoneOf(query))}:${query}`,
   },
   "GET /summary": async (request: Request) => {
-    const [result, week] = await Promise.all([
-      overview({ ...request, query: new URLSearchParams("range=today") }),
-      overview({ ...request, query: new URLSearchParams("range=7d") }),
-    ]) as [Overview | { available: false }, Overview | { available: false }];
+    const tz = -new Date().getTimezoneOffset();
+    const [result, week] = await Promise.all(["today", "7d"].map(range =>
+      overview({ ...request, query: new URLSearchParams(`range=${range}&tz=${tz}`) })));
     if (!result.available) return result;
     return {
       at: new Date().toISOString(),
       ...result.totals,
-      dailyCredits: week.available ? week.daily.slice(-7).map(day => day.credits) : [],
+      dailyTokens: week.available ? week.daily.map(day => day.tokens) : [],
+      dailyCredits: week.available ? week.daily.map(day => day.credits) : [],
     };
   },
   "POST /refresh": async (request: Request) => {
@@ -936,10 +602,6 @@ setTimeout(() => {
   void (async () => {
     const dbPath = await resolveDbPath(selfDataDir);
     if (!dbPath) return;
-    const now = Date.now();
-    const tz = -new Date().getTimezoneOffset();
-    const startToday = localMidnightUtc(now, tz);
-    const from = startToday - (MAX_DAYS - 1) * DAY_MS;
-    await ensureBundle(dbPath, tz, from, now, false);
+    await ensureBundle(dbPath, -new Date().getTimezoneOffset(), false);
   })().catch(() => {});
 }, 25);

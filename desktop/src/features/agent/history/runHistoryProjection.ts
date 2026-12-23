@@ -331,6 +331,7 @@ export function applyRecoveredEvents(
       segments: projection.segments.length > 0 ? projection.segments : message.segments,
       activityItems: projection.activityItems,
       outputTokens: projection.outputTokens,
+      reasoningTokens: projection.reasoningTokens ?? message.reasoningTokens,
     };
   });
 }

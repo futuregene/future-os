@@ -14,6 +14,8 @@ import { invokeCommand } from "../tauri/invoke";
 export interface AgentSessionUsage {
   inputTokens: number;
   outputTokens: number;
+  /** Provider-reported subset of outputTokens. Missing is not zero. */
+  reasoningTokens?: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
   /** Total spent (¥): the provider's own billing, or the priced estimate. */
@@ -191,6 +193,9 @@ function parseUsage(value: unknown): AgentSessionUsage | undefined {
   return {
     inputTokens: count("inputTokens"),
     outputTokens: count("outputTokens"),
+    ...(typeof usage.reasoningTokens === "number" && Number.isFinite(usage.reasoningTokens)
+      ? { reasoningTokens: usage.reasoningTokens }
+      : {}),
     cacheReadTokens: count("cacheReadTokens"),
     cacheWriteTokens: count("cacheWriteTokens"),
     costCny: count("costCny"),

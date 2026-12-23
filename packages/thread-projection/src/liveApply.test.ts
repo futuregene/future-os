@@ -175,6 +175,17 @@ describe("text and thinking", () => {
 });
 
 describe("usage and terminal events", () => {
+  it("preserves unknown vs zero and replaces partial reasoning with the terminal total", () => {
+    const projector = createRunProjector();
+    expect(projector.ingest([event("usage", {})]).reasoningTokens).toBeUndefined();
+    expect(projector.ingest([event("usage", { usage: { reasoning_tokens: 0 } })]).reasoningTokens).toBe(0);
+    expect(projector.ingest([
+      event("usage", { usage: { reasoning_tokens: 2 } }),
+      event("usage", { usage: { reasoning_tokens: 3 } }),
+    ]).reasoningTokens).toBe(5);
+    expect(projector.ingest([event("agent_end", { usage: { reasoning_tokens: 8 } })]).reasoningTokens).toBe(8);
+  });
+
   it("sums per-call usage and prefers it over the agent_end total", () => {
     const projection = buildAssistantRunProjection([
       event("usage", { usage: { completion_tokens: 3 } }),

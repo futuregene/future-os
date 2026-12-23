@@ -90,6 +90,9 @@ function parseRemoteUsage(value: unknown): AgentSessionUsage | undefined {
   return {
     inputTokens: count("inputTokens"),
     outputTokens: count("outputTokens"),
+    ...(typeof record.reasoningTokens === "number" && Number.isFinite(record.reasoningTokens)
+      ? { reasoningTokens: record.reasoningTokens }
+      : {}),
     cacheReadTokens: count("cacheReadTokens"),
     cacheWriteTokens: count("cacheWriteTokens"),
     costCny: count("costCny"),

@@ -24,6 +24,8 @@ export interface AssistantRunProjection {
    * every LLM call in the run (0 when the provider returned no usage).
    */
   outputTokens: number;
+  /** Subset of outputTokens. Absent until reported, including on legacy runs. */
+  reasoningTokens?: number;
   /**
    * The model's reasoning/thinking text for this exchange (empty when none). Blocks
    * separated by blank lines. Extracted from `thinking_delta` events — always
@@ -146,6 +148,7 @@ interface ProjectorCheckpoint {
   sawVisibleWork: boolean;
   activeToolCallId: string | null;
   usageOutputSum: number;
+  reasoningTokens?: number;
   sawUsageEvent: boolean;
   agentEndOutput: number;
   startedAtMs?: number;
@@ -182,6 +185,7 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
   // Output tokens: prefer summing per-call `usage` events; fall back to the
   // `agent_end` total only when no per-call usage was streamed.
   let usageOutputSum = 0;
+  let reasoningTokens: number | undefined;
   let sawUsageEvent = false;
   let agentEndOutput = 0;
   // The run's own clock, from the log rather than from this client's arrival
@@ -215,6 +219,7 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
     sawVisibleWork = initial.sawVisibleWork;
     activeToolCallId = initial.activeToolCallId;
     usageOutputSum = initial.usageOutputSum;
+    reasoningTokens = initial.reasoningTokens;
     sawUsageEvent = initial.sawUsageEvent;
     agentEndOutput = initial.agentEndOutput;
     startedAtMs = initial.startedAtMs;
@@ -246,6 +251,9 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
 
     if (event.eventType === "usage") {
       usageOutputSum += usageOutputTokens(payload);
+      const reasoning = usageReasoningTokens(payload);
+      if (reasoning !== undefined)
+        reasoningTokens = (reasoningTokens ?? 0) + reasoning;
       sawUsageEvent = true;
       return;
     }
@@ -261,6 +269,8 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
 
     if (event.eventType === "agent_end") {
       agentEndOutput = usageOutputTokens(payload);
+      // The final total replaces a possibly partial sum after a late attach.
+      reasoningTokens = usageReasoningTokens(payload) ?? reasoningTokens;
       // Zero *is* a duration here (a run that finished inside the same
       // millisecond), so absence and zero must not be conflated.
       const elapsed = optionalNumberFromPayload(payload, ["duration_ms", "durationMs"]);
@@ -614,6 +624,7 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
       outputTokens: options?.preferEndTokens
         ? (agentEndOutput || usageOutputSum)
         : (sawUsageEvent ? usageOutputSum : agentEndOutput),
+      ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
       thinking: thinkingText,
       thinkingActive,
       ...(reconnecting ? { reconnecting: { ...reconnecting } } : {}),
@@ -649,7 +660,7 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
       openThinkingIndex: openThinking ? slots.indexOf(openThinking) : -1,
       activeThinkingIndices: [...activeThinking].map(([id, slot]) => [id, slots.indexOf(slot)]),
       content, thinking, sawVisibleWork, activeToolCallId,
-      usageOutputSum, sawUsageEvent, agentEndOutput, startedAtMs, durationMs, truncated, stopped,
+      usageOutputSum, reasoningTokens, sawUsageEvent, agentEndOutput, startedAtMs, durationMs, truncated, stopped,
       reconnecting, lastSequence,
     }),
     get lastSequence() {
@@ -692,6 +703,11 @@ function optionalNumberFromPayload(payload: unknown, keys: string[]): number | u
       return value;
   }
   return undefined;
+}
+
+function usageReasoningTokens(payload: unknown): number | undefined {
+  const usage = isRecord(payload) && isRecord(payload.usage) ? payload.usage : payload;
+  return optionalNumberFromPayload(usage, ["reasoning_tokens"]);
 }
 
 function blockIdFromPayload(payload: unknown): string | undefined {

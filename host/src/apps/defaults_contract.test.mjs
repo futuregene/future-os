@@ -43,7 +43,7 @@ function manifest(id) {
 test("starter manifests carry bumped versions, safe actions and matching routes", () => {
   const minimumVersions = {
     "system-monitor": 8,
-    "token-usage": 8,
+    "token-usage": 9,
     minesweeper: 4,
     "daily-toolkit": 3,
   };
@@ -142,7 +142,7 @@ function writeFixtureDb(dbPath, now) {
         session_id BLOB, run_id BLOB, started_at_ms INTEGER, duration_ms INTEGER,
         input_tokens INTEGER, cache_read_tokens INTEGER, output_tokens INTEGER, cache_write_tokens INTEGER
       );
-      CREATE TABLE entries (session_id BLOB, run_id BLOB, entry_type TEXT, timestamp_ms INTEGER);
+      CREATE TABLE entries (session_id BLOB, run_id BLOB, entry_type TEXT, timestamp_ms INTEGER, content_json TEXT);
       CREATE TABLE stream_runs (id INTEGER PRIMARY KEY, session_id BLOB, run_id BLOB);
       CREATE TABLE stream_changes (stream_id INTEGER, event_type TEXT, first_cursor INTEGER, metadata_json TEXT);
     `);
@@ -296,6 +296,7 @@ test("isolated token-usage keeps SQLite reads, route cache and health working", 
     cpSync(join(defaultsDir, "token-usage"), join(appsRoot, "token-usage"), { recursive: true });
     const now = Date.now();
     const session = await writeFixtureDb(dbPath, now);
+    await mutateFixtureDb(dbPath, db => db.exec("ALTER TABLE entries DROP COLUMN content_json"));
     host = await startHost(home, appsRoot);
     const token = (await control(host, "/__apps/session", { app: "token-usage" })).token;
 
@@ -312,9 +313,11 @@ test("isolated token-usage keeps SQLite reads, route cache and health working", 
     const summary = await api(host, token, "/summary");
     assert.equal(summary.status, 200, host.stderr());
     const summaryBody = await summary.json();
-    assert.equal(summaryBody.tokens, 150, JSON.stringify(summaryBody));
-    assert.equal(summaryBody.dailyCredits.length, 7, "widget sparkline keeps a week of daily credits");
-    assert.ok(summaryBody.dailyCredits.every(value => typeof value === "number"), JSON.stringify(summaryBody.dailyCredits));
+    const todayTokens = new Date(now - 5000).toDateString() === new Date().toDateString() ? 150 : 0;
+    assert.equal(summaryBody.tokens, todayTokens, JSON.stringify(summaryBody));
+    assert.equal(summaryBody.dailyTokens.length, 7, "widget uses a week of daily tokens");
+    assert.equal(summaryBody.dailyTokens.at(-1), todayTokens);
+    assert.deepEqual(summaryBody.dailyCredits, Array(7).fill(null), "missing credits are not zero");
 
     const first = await api(host, token, "/overview?range=30d&tz=0");
     assert.equal(first.status, 200, host.stderr());
@@ -326,7 +329,10 @@ test("isolated token-usage keeps SQLite reads, route cache and health working", 
     assert.equal(firstBody.totals.completion, 50);
     assert.equal(firstBody.totals.tokens, 150);
     assert.equal(firstBody.totals.requests, 2);
-    assert.equal(firstBody.models[0].model, "test-model");
+    assert.equal(firstBody.models[0].model, "模型未记录", "not the session's current model");
+    assert.equal(firstBody.totals.requestsEstimated, true);
+    assert.equal(firstBody.totals.credits, null);
+    assert.equal(firstBody.totals.estimatedCostCny, null);
     assert.equal(firstBody.sessions[0].title, "Test session");
 
     const second = await api(host, token, "/overview?range=30d&tz=0");
@@ -411,6 +417,126 @@ test("isolated token-usage keeps SQLite reads, route cache and health working", 
     assert.ok(isolation.workers.includes("token-usage"), JSON.stringify(isolation));
     assert.ok(isolation.spawns >= 1, JSON.stringify(isolation));
     assert.equal(isolation.fallbacks, 0, JSON.stringify(isolation));
+  } finally {
+    if (host) await stopHost(host);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+
+test("token-usage reconciles legacy journals and prioritizes the terminal request ledger", async t => {
+  try { await import("node:sqlite"); } catch { return t.skip("requires node:sqlite"); }
+  const home = mkdtempSync(join(tmpdir(), "future-token-ledger-"));
+  const appsRoot = join(home, "apps");
+  const dbPath = join(home, "agent", "agent.db");
+  const now = Date.now();
+  let host;
+  try {
+    cpSync(join(defaultsDir, "token-usage"), join(appsRoot, "token-usage"), { recursive: true });
+    const session = await writeFixtureDb(dbPath, now);
+    const rid = "run-111";
+    const data = (n, credit, extra = {}) => ({ usage: {
+      prompt_tokens: n, completion_tokens: n / 2, cache_read_tokens: n / 5, cache_write_tokens: n / 10,
+      credit_cost: credit, ...extra,
+    } });
+    await mutateFixtureDb(dbPath, db => {
+      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE run_pricing(session_id BLOB, run_id TEXT, sequence INTEGER, payload TEXT)");
+      db.prepare("UPDATE runs SET run_id=?,cache_write_tokens=10").run(rid);
+      db.prepare("UPDATE entries SET run_id=?").run(rid);
+      db.prepare("INSERT INTO stream_runs VALUES(1,?,?)").run(session, rid);
+      const stream = db.prepare("INSERT INTO stream_changes VALUES(1,?,?,?)");
+      const frame = (i, kind, data) => stream.run(kind, i, JSON.stringify({ data, timestamp: new Date(now + i).toISOString() }));
+      frame(1, "usage", data(40, "0.125", { model: "old/a", request_id: "a" }));
+      frame(2, "usage", { request_id: "a", usage: { prompt_tokens: 39, completion_tokens: 19 } });
+      frame(3, "model_changed", { model: "old/b" });
+      frame(4, "usage", data(60, 0.25));
+    });
+    host = await startHost(home, appsRoot);
+    const token = (await control(host, "/__apps/session", { app: "token-usage" })).token;
+    const read = async (query = "") => {
+      const response = await api(host, token, `/overview?range=7d&tz=0${query}`);
+      assert.equal(response.status, 200, host.stderr());
+      const body = await response.json();
+      assert.equal(body.available, true, JSON.stringify(body));
+      return body;
+    };
+    const legacy = await read();
+    assert.equal(legacy.totals.credits, 0.375, "same millisecond range does not merge separate requests");
+    assert.equal(legacy.totals.requests, 2);
+    assert.equal(legacy.totals.requestsEstimated, false);
+    assert.equal(legacy.totals.estimatedCostCny, null);
+    assert.deepEqual(legacy.models.map(m => m.model), ["old/b", "old/a"]);
+    assert.equal(legacy.totals.cacheWrite, 10);
+    assert.equal(legacy.totals.uncached, 70);
+    assert.equal(legacy.totals.tokens, 150);
+
+    // A compacted journal may still have live copies. Session totals must not
+    // be re-priced as credits; an explicit provider zero is not an absence.
+    await mutateFixtureDb(dbPath, db => {
+      db.prepare("INSERT INTO run_pricing VALUES(?,?,1,?)").run(session, rid,
+        JSON.stringify({ event_type: "usage", data: JSON.stringify(data(100, 0)) }));
+      db.prepare("UPDATE sessions SET current_metadata_json=?").run(JSON.stringify({
+        tokens_in: 100, tokens_out: 50, tokens_cache_r: 20, tokens_cache_w: 10,
+        cost_split: { input: 7, output: 2, cache_read: 1, cache_write: 3 },
+      }));
+    });
+    const compacted = await read("&refresh=1");
+    assert.equal(compacted.totals.requests, 1);
+    assert.equal(compacted.totals.credits, 0);
+    assert.equal(compacted.totals.estimatedCostCny, 13);
+    assert.equal(compacted.models[0].model, "模型未记录");
+    assert.equal((await read()).totals.credits, 0, "refresh invalidates regular route keys");
+
+    const item = (requestId, model, extra) => ({ requestId, model, source: "test", inputTokens: 50,
+      outputTokens: 25, cacheReadTokens: 10, cacheWriteTokens: 5, ...extra });
+    const a = item("1", "codex-cli/a", { estimatedCostCny: 0.005, reasoningTokens: 8 });
+    const b = item("2", "future/b", { creditCost: 1.5, estimatedCostCny: 0 });
+    await mutateFixtureDb(dbPath, db => {
+      db.prepare("INSERT INTO entries VALUES(?,?,'run_terminal',?,?)").run(session, rid, now,
+        JSON.stringify({ request_usage: [a, b, a] }));
+    });
+    const actual = await read("&refresh=1");
+    assert.equal(actual.totals.runs, 1);
+    assert.equal(actual.totals.sessions, 1);
+    assert.equal(actual.totals.requests, 2);
+    assert.equal(actual.totals.tokens, 150);
+    assert.equal(actual.totals.reasoningTokens, 8);
+    assert.equal(actual.totals.missingReasoning, true);
+    assert.equal(actual.totals.cacheHitRate, 0.2);
+    assert.equal(actual.totals.uncached, 70);
+    assert.equal(actual.totals.estimatedCostCny, 0.005);
+    assert.equal(actual.totals.credits, 1.5);
+    assert.equal(actual.totals.missingCredits, true);
+    assert.equal(actual.totals.missingEstimate, false);
+    assert.equal(actual.models.find(m => m.model === a.model).credits, null);
+    assert.equal(actual.models.find(m => m.model === b.model).estimatedCostCny, 0);
+    assert.equal(actual.sessions[0].model, "codex-cli/a / future/b");
+    assert.equal(actual.daily.find(day => day.tokens).cacheWrite, 10);
+    assert.equal(actual.sessions[0].runs, 1);
+
+    // Same token totals and timestamps: a ledger-only edit plus append must
+    // not leave an old price cached in the prefix or merge the two models.
+    await mutateFixtureDb(dbPath, db => {
+      db.prepare("UPDATE entries SET content_json=? WHERE entry_type='run_terminal'")
+        .run(JSON.stringify({ request_usage: [a, { ...b, creditCost: 0 }] }));
+    });
+    await addFixtureRun(dbPath, session, now);
+    const refreshed = await (await api(host, token, "/refresh", { method: "POST", body: JSON.stringify({ range: "7d" }) })).json();
+    assert.equal(refreshed.totals.tokens, 300);
+    assert.equal(refreshed.totals.credits, 0);
+    assert.equal((await read()).totals.credits, 0);
+
+    // No force refresh on restart. A persistent cache from before a ledger
+    // edit must not be reused even if every runs column is identical.
+    await stopHost(host);
+    await mutateFixtureDb(dbPath, db => {
+      db.prepare("UPDATE entries SET content_json=? WHERE entry_type='run_terminal'")
+        .run(JSON.stringify({ request_usage: [a, { ...b, creditCost: 2.25 }] }));
+    });
+    host = await startHost(home, appsRoot);
+    const nextToken = (await control(host, "/__apps/session", { app: "token-usage" })).token;
+    const result = await (await api(host, nextToken, "/overview?range=7d&tz=0")).json();
+    assert.equal(result.totals.credits, 2.25);
   } finally {
     if (host) await stopHost(host);
     rmSync(home, { recursive: true, force: true });

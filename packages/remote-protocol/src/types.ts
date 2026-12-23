@@ -605,6 +605,8 @@ export function modelLabelForReference<M extends Pick<RemoteModel, "id" | "provi
 export interface RemoteSessionUsage {
   inputTokens: number;
   outputTokens: number;
+  /** Provider-reported subset of outputTokens. Missing is not zero. */
+  reasoningTokens?: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
   /** Total spent (¥): the provider's own billing, or the priced estimate. */

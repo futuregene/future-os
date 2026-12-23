@@ -285,6 +285,7 @@ export async function runSendPipeline(
                 status: storedAssistantMessage.status,
                 createdAt: runStartedAt,
                 outputTokens: abortedRender.outputTokens,
+                reasoningTokens: abortedRender.reasoningTokens,
                 stopped: true,
                 terminationNotice: userStoppedNotice(),
               };
@@ -380,6 +381,7 @@ export async function runSendPipeline(
             status: storedAssistantMessage.status,
             createdAt: storedTimeToIso(storedAssistantMessage.createdAt),
             outputTokens: partialRender.outputTokens,
+            reasoningTokens: partialRender.reasoningTokens,
             terminationNotice: interruptedNotice,
             terminationTitle: interruptedTitle,
             runError: interruptedMessage,
@@ -424,6 +426,7 @@ export async function runSendPipeline(
           modelId: settledRun?.modelId ?? modelId,
           durationMs,
           outputTokens: finalRender.outputTokens,
+          reasoningTokens: finalRender.reasoningTokens,
         };
       });
       onThreadActivity();

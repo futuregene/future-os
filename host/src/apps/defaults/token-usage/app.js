@@ -19,6 +19,8 @@ const ui = {
   content: $("content"),
   kpiTokens: $("kpi-tokens"),
   kpiTokensSub: $("kpi-tokens-sub"),
+  kpiEstimate: $("kpi-estimate"),
+  kpiEstimateSub: $("kpi-estimate-sub"),
   kpiCredits: $("kpi-credits"),
   kpiCreditsSub: $("kpi-credits-sub"),
   kpiCache: $("kpi-cache"),
@@ -57,21 +59,36 @@ function formatTokens(value) {
   return String(Math.round(n));
 }
 
-function formatCredits(value) {
-  const n = Number(value) || 0;
-  return n.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function amount(n, short = false) {
+  if (n == null) return "—";
+  if (n > 0 && n < 0.00001) return "<0.00001";
+  if (short && n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  return n.toLocaleString("zh-CN", { maximumFractionDigits: n < 1 ? 5 : 2 });
 }
 
-function formatCreditsShort(value) {
-  const n = Number(value) || 0;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
-  if (n >= 100) return n.toFixed(0);
-  if (n >= 10) return n.toFixed(1);
-  return n.toFixed(2);
+function price(row, cny) {
+  const value = cny ? row.estimatedCostCny : row.credits;
+  if (value == null) return "—";
+  const partial = cny ? row.missingEstimate : row.missingCredits;
+  return `${cny ? "¥" : ""}${amount(value)}${partial ? "（部分）" : ""}`;
+}
+
+function prices(row) {
+  return [row.estimatedCostCny != null && `API 估价 ${price(row, true)}`,
+    row.credits != null && `积分 ${price(row, false)}`].filter(Boolean).join(" · ");
+}
+
+function requests(row) {
+  if (row.requestsEstimated && !row.requests) return "请求数未知";
+  return `${row.requestsEstimated ? "约 " : ""}${row.requests.toLocaleString("zh-CN")} 次请求`;
 }
 
 function formatPercent(ratio) {
-  return `${((Number(ratio) || 0) * 100).toFixed(1)}%`;
+  return ratio == null ? "—" : `${(ratio * 100).toFixed(2)}%`;
+}
+
+function localDate() {
+  return new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 }
 
 function shortTime(iso) {
@@ -90,18 +107,22 @@ function renderKpis(totals) {
   ui.kpiTokens.textContent = formatTokens(totals.tokens);
   ui.kpiTokensSub.textContent = `输入 ${formatTokens(totals.prompt)} · 输出 ${formatTokens(totals.completion)}`;
 
-  ui.kpiCredits.textContent = formatCredits(totals.credits);
-  ui.kpiCreditsSub.textContent = `credits · 本机记录`;
+  ui.kpiEstimate.textContent = amount(totals.estimatedCostCny);
+  ui.kpiEstimateSub.textContent = totals.estimatedCostCny == null ? "无估价记录" :
+    `${totals.missingEstimate ? "部分请求 · " : ""}非实际扣款`;
+  ui.kpiCredits.textContent = amount(totals.credits);
+  ui.kpiCreditsSub.textContent = totals.credits == null ? "平台未上报" :
+    totals.missingCredits ? "仅含已上报的请求" : "平台实报";
 
   ui.kpiCache.textContent = formatPercent(totals.cacheHitRate);
-  ui.kpiCacheSub.textContent = `缓存读取 ${formatTokens(totals.cacheRead)} / 新增 ${formatTokens(totals.uncached)}`;
+  ui.kpiCacheSub.textContent = `读取 ${formatTokens(totals.cacheRead)} · 写入 ${formatTokens(totals.cacheWrite)}`;
 
   ui.kpiSessions.textContent = String(totals.sessions);
-  ui.kpiSessionsSub.textContent = `${formatTokens(totals.runs)} 次运行 · ${formatTokens(totals.requests)} 次请求`;
+  ui.kpiSessionsSub.textContent = `${formatTokens(totals.runs)} 次运行 · ${requests(totals)}`;
 }
 
 function buildBars(daily, segments, className) {
-  const max = Math.max(1, ...daily.map((day) => segments.reduce((sum, key) => sum + (Number(day[key]) || 0), 0)));
+  const max = Math.max(0, ...daily.map((day) => segments.reduce((sum, key) => sum + (Number(day[key]) || 0), 0)));
   const wrap = el("div", `bars ${className}`);
   for (const day of daily) {
     const column = el("div", "bar-col");
@@ -120,7 +141,7 @@ function buildBars(daily, segments, className) {
       stack.appendChild(segment);
     }
     column.appendChild(stack);
-    const title = `${day.day} · Tokens ${formatTokens(day.tokens)} · 输出 ${formatTokens(day.completion)} · ${formatCredits(day.credits)} credits`;
+    const title = `${day.day} · Tokens ${formatTokens(day.tokens)} · 输出 ${formatTokens(day.completion)} · ${prices(day) || "无金额记录"}`;
     column.title = title;
     column.setAttribute("aria-label", title);
     wrap.appendChild(column);
@@ -141,43 +162,47 @@ function renderAxis(daily) {
 }
 
 function renderCharts(daily) {
-  // `uncached` is derived, not a field on the daily rows; attach it first.
-  const enriched = daily.map((day) => ({ ...day, uncached: Math.max(0, day.prompt - day.cacheRead) }));
-  lastDays = enriched;
-  if (!selectedDay || !enriched.some((day) => day.day === selectedDay)) {
-    selectedDay = enriched.length ? enriched[enriched.length - 1].day : null;
+  lastDays = daily;
+  if (!selectedDay || !daily.some((day) => day.day === selectedDay)) {
+    selectedDay = daily.length ? daily[daily.length - 1].day : null;
   }
-  const stackChart = buildBars(enriched, ["completion", "uncached", "cacheRead"], "bars-tokens");
-  ui.tokensChart.replaceChildren(stackChart.wrap, renderAxis(enriched));
+  const stackChart = buildBars(daily, ["completion", "uncached", "cacheWrite", "cacheRead"], "bars-tokens");
+  ui.tokensChart.replaceChildren(stackChart.wrap, renderAxis(daily));
   ui.trendSub.textContent = `${RANGE_LABELS[range]} · 峰值 ${formatTokens(stackChart.max)} / 天`;
 
-  const creditMax = Math.max(1, ...enriched.map((day) => day.credits));
-  const dense = enriched.length > 14;
+  const cny = daily.some(day => day.estimatedCostCny != null);
+  const field = cny ? "estimatedCostCny" : "credits";
+  const hidden = daily.every(day => day[field] == null);
+  $("amount-head").hidden = ui.creditsChart.hidden = hidden;
+  $("amount-title").textContent = cny ? "每日 API 估价 · 元" : "每日 Future 积分";
+  const creditMax = Math.max(...daily.map(day => day[field] ?? 0));
+  const dense = daily.length > 14 || (daily.length > 1 && daily.some(day => amount(day[field], true).length > 6));
   const credits = el("div", `bars bars-credits${dense ? " is-dense" : ""}`);
-  for (const day of enriched) {
+  for (const day of daily) {
     const column = el("div", "bar-col");
     column.dataset.day = day.day;
     column.tabIndex = 0;
     column.setAttribute("role", "button");
     column.setAttribute("aria-pressed", String(day.day === selectedDay));
     if (day.day === selectedDay) column.classList.add("is-selected");
-    if (day.credits > 0) {
-      const valueLabel = el("span", "bar-value", dense ? formatCreditsShort(day.credits) : formatCredits(day.credits));
+    const value = day[field];
+    if (day.tokens || value != null) {
+      const valueLabel = el("span", "bar-value", amount(value, true));
       valueLabel.setAttribute("aria-hidden", "true");
       column.appendChild(valueLabel);
     }
     const stack = el("div", "bar-stack");
     const segment = el("div", "seg seg-credits");
-    segment.style.height = `${day.credits > 0 ? Math.max(2, (day.credits / creditMax) * 100) : 0}%`;
+    segment.style.height = `${value > 0 ? Math.max(2, (value / creditMax) * 100) : 0}%`;
     stack.appendChild(segment);
     column.appendChild(stack);
-    const title = `${day.day} · ${formatCredits(day.credits)} credits`;
+    const title = `${day.day} · ${prices(day) || "无金额记录"}`;
     column.title = title;
     column.setAttribute("aria-label", title);
     credits.appendChild(column);
   }
-  ui.creditsChart.replaceChildren(credits, renderAxis(enriched));
-  ui.creditsSub.textContent = RANGE_LABELS[range];
+  ui.creditsChart.replaceChildren(credits, renderAxis(daily));
+  ui.creditsSub.textContent = "仅含有记录的请求";
   renderDayDetail(lastDays.find((day) => day.day === selectedDay));
 }
 
@@ -189,16 +214,20 @@ function renderDayDetail(day) {
   const hit = day.prompt > 0 ? formatPercent(day.cacheRead / day.prompt) : "—";
   const header = el("div", "day-detail-head");
   header.appendChild(el("span", "day-detail-date", day.day));
-  header.appendChild(el("span", "sub", `${day.sessions} 个会话 · ${Number(day.requests).toLocaleString("zh-CN")} 次请求`));
+  header.appendChild(el("span", "sub", `${day.sessions} 个会话 · ${requests(day)}`));
   const grid = el("div", "day-detail-grid");
+  const count = n => n == null ? "—" : n.toLocaleString("zh-CN");
   const items = [
-    ["Tokens", formatTokens(day.tokens), null],
-    ["输入", formatTokens(day.prompt), null],
-    ["缓存读取", formatTokens(day.cacheRead), "seg-cacheRead"],
-    ["新增输入", formatTokens(day.uncached), "seg-uncached"],
-    ["输出", formatTokens(day.completion), "seg-completion"],
-    ["Credits", formatCredits(day.credits), null],
-    ["缓存命中", hit, null],
+    ["Tokens", count(day.tokens)],
+    ["输入", count(day.prompt)],
+    ["缓存读取", count(day.cacheRead), "seg-cacheRead"],
+    ["缓存写入", count(day.cacheWrite), "seg-cacheWrite"],
+    ["普通输入", count(day.uncached), "seg-uncached"],
+    ["缓存命中", hit],
+    ["输出", count(day.completion), "seg-completion"],
+    ["其中推理", count(day.reasoningTokens) + (day.missingReasoning && day.reasoningTokens != null ? "（部分）" : "")],
+    ["API 估价", price(day, true)],
+    ["Future 积分", price(day, false)],
   ];
   for (const [label, value, seg] of items) {
     const item = el("div", "day-detail-item");
@@ -223,7 +252,7 @@ function selectDay(day) {
 }
 
 function renderModels(models, totalTokens) {
-  ui.modelsSub.textContent = `${models.length} 个模型`;
+  ui.modelsSub.textContent = `${models.length} 组`;
   if (!models.length) {
     ui.models.replaceChildren(el("p", "placeholder", "这个时间段里没有记录。"));
     return;
@@ -233,22 +262,23 @@ function renderModels(models, totalTokens) {
     const row = el("div", "row");
     const head = el("div", "row-head");
     head.appendChild(el("span", "row-title mono", model.model));
-    head.appendChild(el("span", "mono row-stat", `${formatTokens(model.tokens)} · ${formatCredits(model.credits)}`));
+    head.appendChild(el("span", "mono row-stat", `${formatTokens(model.tokens)} Tokens`));
     row.appendChild(head);
     const bar = el("div", "bar bar-thin");
     const fill = el("div", "bar-fill bar-accent");
     fill.style.width = `${Math.max(2, (model.tokens / max) * 100)}%`;
     bar.appendChild(fill);
     row.appendChild(bar);
+    if (prices(model)) row.appendChild(el("div", "row-price", prices(model)));
     const share = totalTokens > 0 ? ((model.tokens / totalTokens) * 100).toFixed(1) : "0";
     const hit = model.prompt > 0 ? formatPercent(model.cacheRead / model.prompt) : "—";
-    row.appendChild(el("div", "row-foot", `${share}% 用量 · 命中 ${hit} · ${formatTokens(model.requests)} 次请求`));
+    row.appendChild(el("div", "row-foot", `${share}% 用量 · 命中 ${hit} · ${requests(model)}`));
     return row;
   }));
 }
 
 function renderSessions(sessions, totalTokens) {
-  ui.sessionsSub.textContent = `${sessions.length} 个会话`;
+  ui.sessionsSub.textContent = sessions.length ? `前 ${sessions.length} 个` : "无记录";
   if (!sessions.length) {
     ui.sessions.replaceChildren(el("p", "placeholder", "这个时间段里没有记录。"));
     return;
@@ -258,15 +288,16 @@ function renderSessions(sessions, totalTokens) {
     const row = el("div", "row");
     const head = el("div", "row-head");
     head.appendChild(el("span", "row-title", session.title || session.id.slice(0, 8)));
-    head.appendChild(el("span", "mono row-stat", `${formatTokens(session.tokens)} · ${formatCredits(session.credits)}`));
+    head.appendChild(el("span", "mono row-stat", `${formatTokens(session.tokens)} Tokens`));
     row.appendChild(head);
     const bar = el("div", "bar bar-thin");
     const fill = el("div", "bar-fill bar-accent");
     fill.style.width = `${Math.max(2, (session.tokens / max) * 100)}%`;
     bar.appendChild(fill);
     row.appendChild(bar);
+    if (prices(session)) row.appendChild(el("div", "row-price", prices(session)));
     const share = totalTokens > 0 ? ((session.tokens / totalTokens) * 100).toFixed(1) : "0";
-    row.appendChild(el("div", "row-foot", `${share}% 用量 · ${session.model} · ${formatTokens(session.requests)} 次请求`));
+    row.appendChild(el("div", "row-foot", `${share}% 用量 · ${session.model} · ${requests(session)}`));
     row.title = `${session.title || session.id} · ${formatTokens(session.runs)} 次运行`;
     return row;
   }));
@@ -297,20 +328,25 @@ function render(data) {
 // from its TTL cache, shows older cached data immediately while one background
 // refresh runs, and persists the latest small result under this app's id.
 const query = createQuery(async ({ key, force, signal }) => {
-  const separator = key.indexOf(":");
-  const rangeKey = separator === -1 ? key : key.slice(0, separator);
-  const tz = separator === -1 ? String(-new Date().getTimezoneOffset()) : key.slice(separator + 1);
+  const [rangeKey, tz] = key.split(":");
   const params = new URLSearchParams({ range: rangeKey, tz });
   if (force) params.set("refresh", "1");
-  const response = await fetch(`./api/overview?${params.toString()}`, { signal });
+  const response = await fetch(`./api/overview?${params.toString()}`, { signal, headers: force ? { "x-app-refresh": "1" } : {} });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }, {
   key: () => `${range}:${-new Date().getTimezoneOffset()}`,
   ttlMs: 30_000,
   staleMs: 24 * 60 * 60 * 1000,
-  persist: { maxBytes: 256 * 1024 },
-  onData: (data) => render(data),
+  persist: { key: "ledger-v9", maxBytes: 256 * 1024 },
+  onData: (data, meta) => {
+    if (meta.key !== query.key) return;
+    if (meta.fromCache && data.available && data.daily.at(-1)?.day !== localDate()) {
+      void query.force().catch(() => {});
+      return;
+    }
+    render(data);
+  },
   onError: (error) => {
     setStatus("error");
     ui.subtitle.textContent = `读取失败：${error.message}`;
@@ -338,6 +374,7 @@ ui.ranges.addEventListener("click", (event) => {
 
 ui.refresh.addEventListener("click", () => {
   ui.refresh.disabled = true;
+  for (const key of Object.keys(RANGE_LABELS)) query.invalidate(`${key}:${-new Date().getTimezoneOffset()}`);
   load(true).finally(() => {
     ui.refresh.disabled = false;
   });

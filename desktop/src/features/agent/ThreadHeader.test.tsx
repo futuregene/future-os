@@ -29,6 +29,7 @@ const thread = {
 const usage = {
   inputTokens: 1_000_000,
   outputTokens: 100_000,
+  reasoningTokens: 1234,
   cacheReadTokens: 200_000,
   cacheWriteTokens: 50_000,
   costCny: 1.2345,
@@ -86,6 +87,8 @@ it("opens the breakdown from an icon, and keeps the amount out of the header", a
   expect(row("Input")).toContain("750,000");
   expect(row("Input")).toContain("¥0.75");
   expect(row("Output")).toContain("100,000");
+  expect(document.body.textContent).toContain("Cache hit 20.0%");
+  expect(document.body.textContent).toContain("Output includes 1,234 reasoning tokens");
   expect(row("Output")).toContain("¥0.4");
   expect(row("Cache read")).toContain("¥0.08");
   expect(row("Cache write")).toContain("¥0.0045");

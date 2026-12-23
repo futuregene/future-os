@@ -111,8 +111,10 @@
     "cacheRead": "缓存读取",
     "cacheWrite": "缓存写入",
     "total": "合计",
-    "hintPriced": "各类别金额按模型价格估算，合计为服务商实际计费金额。",
-    "hintUnpriced": "该模型未配置价格，只能显示实际计费总额；如需分类明细，请在提供商设置中填写输入/输出/缓存价格。",
+    "cacheHit": "缓存命中 {{rate}}",
+    "reasoningSubset": "输出含 {{value}} 个推理 Token",
+    "hintPriced": "分类金额按模型价格估算。合计可能包含 API 等价估算，不代表订阅扣费或剩余额度。",
+    "hintUnpriced": "没有模型单价。未上报的金额显示为「—」。",
     "unavailable": "本会话尚无用量记录。"
   },
   "failure": {

@@ -79,9 +79,13 @@ export function SessionUsageDialog({
                   <span className="flex-1">{t("usage.total")}</span>
                   <span className="w-24" />
                   <span className="w-20 text-right tabular-nums" data-testid="usage-total">
-                    {formatCostCny(usage.costCny)}
+                    {usage.costCny > 0 || priced ? formatCostCny(usage.costCny) : "—"}
                   </span>
                 </div>
+              </div>
+              <div className="flex flex-wrap justify-between gap-2 text-xs text-ink-muted">
+                <span>{t("usage.cacheHit", { rate: usage.inputTokens > 0 ? `${(100 * Math.min(1, usage.cacheReadTokens / usage.inputTokens)).toFixed(1)}%` : "—" })}</span>
+                {usage.reasoningTokens != null && <span>{t("usage.reasoningSubset", { value: formatNumber(usage.reasoningTokens, i18n.language) })}</span>}
               </div>
               <p className="text-xs text-ink-muted">
                 {priced ? t("usage.hintPriced") : t("usage.hintUnpriced")}

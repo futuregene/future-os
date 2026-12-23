@@ -151,6 +151,7 @@ describe("agentStateCache fetch/cache", () => {
       usage: {
         inputTokens: 100,
         outputTokens: 20,
+        reasoningTokens: 0,
         cacheReadTokens: 5,
         cacheWriteTokens: 1,
         costCny: 0.01,
@@ -163,6 +164,7 @@ describe("agentStateCache fetch/cache", () => {
     expect((await getAgentState("t-usage")).usage).toEqual({
       inputTokens: 100,
       outputTokens: 20,
+      reasoningTokens: 0,
       cacheReadTokens: 5,
       cacheWriteTokens: 1,
       costCny: 0.01,

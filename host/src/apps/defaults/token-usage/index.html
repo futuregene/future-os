@@ -30,7 +30,7 @@
       <h2>读不到本机的用量记录</h2>
       <p id="empty-reason">—</p>
       <p class="empty-path" id="empty-path"></p>
-      <p class="empty-hint">在任意一次对话之后，这里会显示输入、输出、缓存命中与花费。也可以等几秒再点「刷新」。</p>
+      <p class="empty-hint">在任意一次对话之后，这里会显示输入、输出、缓存、API 估价和平台积分。也可以等几秒再点「刷新」。</p>
     </section>
 
     <div id="content">
@@ -44,7 +44,13 @@
         </section>
 
         <section class="card kpi">
-          <span class="eyebrow">Credits</span>
+          <span class="eyebrow">API 估价 · 人民币</span>
+          <div class="metric"><span class="value" id="kpi-estimate">—</span></div>
+          <p class="kpi-sub" id="kpi-estimate-sub">非实际扣款</p>
+        </section>
+
+        <section class="card kpi">
+          <span class="eyebrow">Future 积分</span>
           <div class="metric">
             <span class="value" id="kpi-credits">—</span>
           </div>
@@ -76,14 +82,15 @@
           </div>
           <div class="legend">
             <span><i style="background: var(--accent-soft)"></i>缓存读取</span>
-            <span><i style="background: var(--accent)"></i>新增输入</span>
+            <span><i style="background: var(--accent)"></i>普通输入</span>
+            <span><i class="seg-cacheWrite"></i>缓存写入</span>
             <span><i style="background: var(--ok)"></i>输出</span>
           </div>
           <div class="chart" id="tokens-chart"></div>
           <div class="day-detail" id="day-detail"></div>
 
-          <div class="card-head chart-head">
-            <span class="eyebrow">每日 Credits</span>
+          <div class="card-head chart-head" id="amount-head">
+            <span class="eyebrow" id="amount-title">每日积分</span>
             <span class="sub" id="credits-sub">—</span>
           </div>
           <div class="chart chart-small" id="credits-chart"></div>
@@ -99,7 +106,7 @@
 
         <section class="card sessions">
           <div class="card-head">
-            <span class="eyebrow">会话排行</span>
+            <span class="eyebrow">会话排行 · 按 Tokens</span>
             <span class="sub" id="sessions-sub">—</span>
           </div>
           <div class="rows" id="sessions"></div>

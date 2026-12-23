@@ -439,6 +439,7 @@ export const sessionUsage = {
 export const refreshedSessionUsage = {
   inputTokens: 677_050,
   outputTokens: 14_825,
+  reasoningTokens: 3240,
   cacheReadTokens: 437_750,
   cacheWriteTokens: 20_900,
   costCny: 1.3904,

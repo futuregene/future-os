@@ -53,6 +53,8 @@ interface ExchangeAcc {
   outputTokens?: number;
   inputTokens?: number;
   cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
   durationMs?: number;
   /** Set only from an assistant entry finalized by the Agent. */
   runId?: string;
@@ -295,6 +297,10 @@ function foldAssistantEntry(acc: ExchangeAcc, entry: SessionEntry) {
     acc.inputTokens = entry.usage.inputTokens;
   if (entry.usage?.cacheReadTokens != null)
     acc.cacheReadTokens = entry.usage.cacheReadTokens;
+  if (entry.usage?.cacheWriteTokens != null)
+    acc.cacheWriteTokens = entry.usage.cacheWriteTokens;
+  if (entry.usage?.reasoningTokens != null)
+    acc.reasoningTokens = entry.usage.reasoningTokens;
   if (entry.run?.durationMs != null) acc.durationMs = entry.run.durationMs;
   if (entry.runId) acc.runId = entry.runId;
   for (const [index, block] of entry.blocks.entries()) {
@@ -433,6 +439,8 @@ function turnFromAcc(acc: ExchangeAcc): SessionTurn | null {
       outputTokens: acc.outputTokens,
       inputTokens: acc.inputTokens,
       cacheReadTokens: acc.cacheReadTokens,
+      cacheWriteTokens: acc.cacheWriteTokens,
+      reasoningTokens: acc.reasoningTokens,
       durationMs: acc.durationMs ?? outcome?.durationMs,
       runId: canonicalConflict
         ? undefined
