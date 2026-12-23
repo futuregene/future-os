@@ -1707,8 +1707,11 @@ impl Loop {
             // once (bounded separately from the connection budget) so a slow
             // provider that stalls does not require a manual "retry".
             let idle_timed_out = truncation_detected_by == Some("idle_timeout");
-            let retryable_stream_interruption =
-                disconnected || (idle_timed_out && idle_retry_attempt < max_idle_retries);
+            let retryable_stream_interruption = if idle_timed_out {
+                idle_retry_attempt < max_idle_retries
+            } else {
+                disconnected
+            };
             if retryable_stream_interruption
                 && !interrupted_after_stream
                 && stream_retry_attempt < max_stream_retries
