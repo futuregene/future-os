@@ -34,7 +34,8 @@
     "copyFilename": "复制文件名",
     "revealInFolder": "在文件夹中显示",
     "open": "打开",
-    "notFound": "文件找不到了：{{name}}"
+    "notFound": "文件找不到了：{{name}}",
+    "remoteUnavailable": "无法从那台电脑读取文件：{{name}}"
   },
   "filePreview": {
     "back": "返回",

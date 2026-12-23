@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { flushAsync } from "../../test/renderHook";
+import { RemoteAttachmentProvider } from "../remote-peer/RemoteAttachmentOrigin";
 
 import { MarkdownContent } from "./MarkdownContent";
 
@@ -127,6 +128,14 @@ describe("markdownContent block rendering", () => {
       workspaceId: "w1",
     }));
     expect(html).toContain("report");
+  });
+
+  it("renders a local-file link in a remote transcript without a workspace", () => {
+    const html = renderToStaticMarkup(createElement(RemoteAttachmentProvider, {
+      value: { desktopId: "desk", sessionId: "sess" },
+    }, createElement(MarkdownContent, { content: "[查看](/abs/pic.png)" })));
+    expect(html).toContain("href=\"file:///abs/pic.png\"");
+    expect(html).toContain("查看");
   });
 });
 
