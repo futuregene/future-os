@@ -620,9 +620,10 @@ export const resources = {
           "single": "Single participant"
         },
         "persistentTitle": "Persistent Mode",
+        "persistentHint": "When on, the assistant keeps working toward one goal over multiple rounds until it's done, needs your decision, or hits a limit. Best for multi-step tasks that need repeated checks.",
         "persistentStart": "Start persistent execution",
         "persistentDraftOff": "Turn off persistent execution",
-        "persistentDraftHint": "When enabled, the assistant uses your first message to set the goal and keeps working toward it.",
+        "persistentDraftHint": "When on, the assistant uses your first message to set the goal and keeps working toward it over multiple rounds until it's done, needs your decision, or hits a limit.",
         "persistentObjective": "Objective for persistent execution",
         "persistentActive": "Persistent",
         "persistentWaiting": "Waiting",
@@ -2195,9 +2196,10 @@ export const resources = {
           "single": "单模型意见"
         },
         "persistentTitle": "持续执行模式",
+        "persistentHint": "开启后，助手会围绕一个目标连续做多轮，直到完成、需要你决定或达到上限。适合步骤多、需要反复验证的任务。",
         "persistentStart": "开启持续执行",
         "persistentDraftOff": "关闭持续执行",
-        "persistentDraftHint": "开启后，助手会根据第一条消息确定目标，并持续执行。",
+        "persistentDraftHint": "开启后，会根据第一条消息确定目标，并围绕目标连续做多轮，直到完成、需要你决定或达到上限。",
         "persistentObjective": "持续执行的目标",
         "persistentActive": "持续执行中",
         "persistentWaiting": "等待中",

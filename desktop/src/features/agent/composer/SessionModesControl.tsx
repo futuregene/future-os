@@ -208,6 +208,9 @@ export function SessionModesControl({
               ? (zh ? "在对话中回答澄清问题" : "Answer the clarification in the chat")
               : (zh ? "发消息后，助手会根据对话自动确定目标" : "After you send a message, the assistant will infer the goal from the conversation.")
             : undefined,
+          tip: zh
+            ? "开启后，助手会围绕一个目标连续做多轮，直到完成、需要你决定或达到上限。适合步骤多、需要反复验证的任务。"
+            : "When on, the assistant keeps working toward one goal over multiple rounds until it's done, needs your decision, or hits a limit. Best for multi-step tasks that need repeated checks.",
           progress: task?.progress,
           meta: taskShowing
             ? `${(task.spentMicros / 1_000_000).toFixed(2)} Credits${task.reservedMicros ? ` + ${(task.reservedMicros / 1_000_000).toFixed(2)} reserved` : ""}${typeof task.limits.maxCreditsMicros === "number" ? ` / ${(task.limits.maxCreditsMicros / 1_000_000).toFixed(2)}` : ""}${task.softLimitWarned ? " · soft limit" : ""}${task.wakeAtMs !== undefined ? ` · ${new Date(task.wakeAtMs).toLocaleTimeString()}` : ""}`
