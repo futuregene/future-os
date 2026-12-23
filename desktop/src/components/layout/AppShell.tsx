@@ -41,7 +41,7 @@ import { ShortcutCheatSheet } from "../../features/palette/ShortcutCheatSheet";
 import { DeviceChoiceDialog } from "../../features/remote-peer/DeviceChoiceDialog";
 import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
 import { peerBadgeText } from "../../features/remote-peer/peerIcons";
-import { peerDrivable, peerStatus } from "../../features/remote-peer/peerStatus";
+import { peerDrivable, peerHolderName, peerStatus } from "../../features/remote-peer/peerStatus";
 import { RemoteComposer } from "../../features/remote-peer/RemoteComposer";
 import { saveRemoteComposerDraft } from "../../features/remote-peer/remoteComposerDraft";
 import { rememberRemoteIdentities, remoteConversationIdentity } from "../../features/remote-peer/remoteConversationIdentity";
@@ -1066,9 +1066,12 @@ function ReadyAppShell({
       ? (
           <RemoteTerminalPanel
             desktopId={terminalTarget.desktopId}
+            held={activeRemotePeer?.control === "standby"}
+            holderName={activeRemotePeer ? peerHolderName(activeRemotePeer) : null}
             hostLabel={activeRemotePeer
               ? peerBadgeText(activeRemotePeer, terminalTarget.desktopId)
               : terminalTarget.desktopId}
+            onTakeControl={() => takeOverRemotePeer(terminalTarget.desktopId)}
             panel={terminalPanel}
             sessionId={terminalTarget.sessionId}
           />

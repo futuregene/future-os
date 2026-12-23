@@ -66,6 +66,7 @@ const children = vi.hoisted(() => ({
   onboardingGate: null as unknown,
   remoteComposer: null as unknown,
   remoteConversationView: null as unknown,
+  remoteTerminalPanel: null as unknown,
   remoteHub: null as unknown,
   commandPalette: null as unknown,
   settingsDialog: null as unknown,
@@ -102,6 +103,7 @@ const mocks = vi.hoisted(() => ({
   approvalsThreadIds: [] as (string | null)[],
   tauriEvents: {} as Record<string, (payload: unknown) => void>,
   terminalTarget: null as string | null,
+  remoteTerminalTarget: null as { desktopId: string; sessionId: string } | null,
 }));
 
 vi.mock("../../features/agent/AgentThread", async () => {
@@ -258,6 +260,10 @@ vi.mock("../../features/tasks/TasksView", async () => {
 vi.mock("../../features/terminal/TerminalPanel", async () => {
   const { createElement } = await import("react");
   return {
+    RemoteTerminalPanel: (props: unknown) => {
+      children.remoteTerminalPanel = props;
+      return createElement("div", { "data-child": "remote-terminal-panel" });
+    },
     TerminalPanel: (props: unknown) => {
       children.terminalPanel = props;
       return createElement("div", { "data-child": "terminal-panel" });
@@ -473,9 +479,15 @@ vi.mock("../../features/terminal/panelTarget", async (importOriginal) => {
   // the shell does with its answer, so only the answer is stubbed.
   return {
     ...actual,
-    terminalScope: () => (mocks.terminalTarget
-      ? { kind: "local", threadId: mocks.terminalTarget, key: mocks.terminalTarget }
-      : null),
+    terminalScope: () => (mocks.remoteTerminalTarget
+      ? {
+          kind: "remote",
+          ...mocks.remoteTerminalTarget,
+          key: `remote:${mocks.remoteTerminalTarget.desktopId}:${mocks.remoteTerminalTarget.sessionId}`,
+        }
+      : mocks.terminalTarget
+        ? { kind: "local", threadId: mocks.terminalTarget, key: mocks.terminalTarget }
+        : null),
   };
 });
 
@@ -797,6 +809,7 @@ function installPerTestState() {
   mocks.stopRemote.mockClear();
   mocks.tauriEvents = {};
   mocks.terminalTarget = null;
+  mocks.remoteTerminalTarget = null;
   // The new-conversation target is remembered in webview storage, so without
   // this one test's created workspace would be the next one's default.
   localStorage.clear();
@@ -2929,6 +2942,41 @@ describe("app shell collapsed-panel affordances", () => {
 
       expect(children.remoteConversationView).not.toBeNull();
       expect(composer().sessionId).toBe("sess_1");
+      view.unmount();
+    });
+
+    it("tells the remote terminal panel when another device holds the host", () => {
+      mocks.remoteTerminalTarget = { desktopId: "desktop_a", sessionId: "sess_1" };
+      mocks.store.terminalOpen = true;
+      mocks.remotePeers = {
+        catalogs: [],
+        peers: [{
+          agentAvailable: true,
+          bridgeInstanceId: "bridge_1",
+          connected: true,
+          control: "standby",
+          desktopId: "desktop_a",
+          error: null,
+          features: ["terminal_v1"],
+          holder: { name: "Hui's phone" },
+          icon: "laptop",
+          name: "Studio iMac",
+          pairId: "pair_1",
+          stopped: false,
+        }],
+      };
+      const view = mount(<AppShell />);
+      act(() => rail().onOpenRemoteConversation?.(remoteConversation()));
+
+      // The host refuses terminal commands with `superseded` while another
+      // device drives it; the panel is given the holder and the way back.
+      expect(children.remoteTerminalPanel).toMatchObject({
+        desktopId: "desktop_a",
+        held: true,
+        holderName: "Hui's phone",
+        sessionId: "sess_1",
+      });
+      expect((children.remoteTerminalPanel as { onTakeControl?: unknown }).onTakeControl).toEqual(expect.any(Function));
       view.unmount();
     });
 
