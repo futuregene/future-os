@@ -30,7 +30,11 @@ Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据�
 
 会话历史以 FutureOS 为准。两个适配器都不接管你在 CLI 中已有的会话，也不依赖 CLI 历史恢复聊天。Codex 使用隔离的临时线程；历史前缀和配置一致时增量续接，否则从 FutureOS 上下文重建。OpenCode 的每一步推理使用独立的临时会话。切换模型、实际重置历史、删除会话或正常关闭 Agent 时，会释放对应的空闲 CLI 进程，不会重置其他会话的连接。
 
+`future models opencode status --json` 和 `future models codex status --json` 分开报告 `contextWindow`（总窗口）、`inputLimit` / `outputLimit`（上游独立上限，未声明时为 `null`）与 `outputReserve`（Agent 预留）。输入预算取「总窗口减去输出预留」和独立输入上限的较小值，再留出安全余量；自动压缩不会晚于这个阈值。独立输入上限不重复扣减输出预留。
+
 ### OpenCode CLI
+
+排查免费模型时，先比较完整 ID 和工作区。`provider.free-limit` 说明本次路由受限，不等于所有免费额度耗尽。`provider.go-active` 表示上游要求手动选择 Go，`provider.auth` 表示访问被拒。错误会保留可用的 HTTP 状态和明确的重试秒数，不回传原始响应体或请求头。
 
 需要主机上的 OpenCode CLI v2（包括 macOS 桌面版内置的 CLI）。沿用 CLI 的登录状态，仅导入 `opencode/` 和 `opencode-go/` 两组聊天模型。完整模型名包含两层前缀，例如 `opencode-cli/opencode-go/subq-savant-1.4-free`。免费标记来自 CLI 名称或目录价格，不保证账号有权限或剩余额度。请求失败不会自动换模型。
 
@@ -49,6 +53,16 @@ OpenCode 子进程使用 CLI 原有的登录状态。新建的临时会话先归
 - `contextWindow` 表示有效上下文。Agent 按模型报告的比例换算，只设置本次 Codex 线程，不改全局配置。`maxTokens` 用于预留上下文；较小的预算也会作为回复长度指引发给模型。Codex CLI 不提供硬性输出上限，实际用量可能超过预算。
 - `future models --json` 中的 `supportsAudio` 和 `supportsVideo` 表示直接输入能力。音频只发给声明支持的 Codex 模型。支持原图的模型可接收长边不超过 6,000 像素、总像素不超过 1,000 万的图片，仍受文件和编码大小限制。
 - 视频按路径传递。询问画面时，若模型可看图、主机装有 FFmpeg 且会话允许 `shell` 和 `view_image`，Agent 可自行抽帧检查。抽帧可能遗漏短暂动作，不能据此判断声音。
+
+### 更新 Codex 估价
+
+默认价来自 [GPT 价格目录](../../agent/src/models/builtin/gpt-usd.json)。要在不编译的情况下更新价格，在 `~/.future/agent/models.json` 的 `providers.codex-cli.models` 数组中合并对应模型的 `pricingUsd`，不要替换整个文件。例如：
+
+```json
+{"id":"gpt-6-luna","pricingUsd":{"input":0.1,"output":0.5,"cacheRead":0.01,"cacheWrite":0.125,"cacheWrite12h":0.25,"longContext":{"after":272000,"input":2,"output":1.5},"fast":2,"flex":0.5}}
+```
+
+重载模型配置或重启 Agent 后生效。`pricingUsd` 整行替换，不补齐可选档位。前四项必填，单位为美元/百万 token，`cacheWrite` 是短期写入价；未填 `cacheWrite12h` 时沿用短期价格。单次总输入（含缓存）严格超过 `after` 后，输入和缓存乘 `input`，输出乘 `output`。速度倍率 `fast`、`ultrafast`、`flex` 可选，默认 1。无效价格行回退到内置目录；已有 `cost` 字段按人民币终价逐项优先，包括零值。更新不改历史或进行中请求的估价，也不更改订阅扣费。
 
 ## 退出、重启与升级
 

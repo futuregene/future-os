@@ -439,6 +439,7 @@ impl Loop {
                 })
                 .unwrap_or_else(|| super::request_usage::Pricing::new(model_ref, None));
             let mut output_reserve = 0;
+            let mut provider_input_limit = None;
             if let (Some(registry), Some(manager)) =
                 (&self.model_registry, context_manager.as_mut())
             {
@@ -446,6 +447,7 @@ impl Loop {
                     registry.read().resolve_request_target(model_ref)
                 {
                     output_reserve = crate::models::effective_max_tokens(&model);
+                    provider_input_limit = model.declared_input_limit;
                     manager.context_window = model.context_window.max(1);
                     let (reserve_tokens, keep_recent_tokens) =
                         crate::compaction::context_token_budgets(manager.context_window);
@@ -498,6 +500,7 @@ impl Loop {
             // committing a checkpoint could not push the next request past admission; with
             // the guidance gone there is nothing to reserve and nothing to keep in step.
             let budget_system = request_system_prompt.as_str();
+            projected.usage.provider_input_limit = provider_input_limit;
             crate::compaction::set_request_budget(
                 &mut projected,
                 budget_system,
@@ -1000,6 +1003,7 @@ impl Loop {
                                 None,
                                 manager.context_window.max(1) as u64,
                             );
+                            projected.usage.provider_input_limit = provider_input_limit;
                             crate::compaction::set_request_budget(
                                 &mut projected,
                                 budget_system,

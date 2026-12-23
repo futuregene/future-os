@@ -71,7 +71,11 @@ Alternatively, use `future models opencode enable` and `future models opencode s
 
 FutureOS owns conversation history. Neither adapter resumes your existing CLI chats or relies on CLI history to restore a conversation. Codex reuses an isolated ephemeral thread only for a matching prefix and configuration; otherwise it rebuilds from FutureOS. OpenCode uses a separate transport session per inference step. A model change, applied history reset, session deletion or orderly Agent shutdown releases the affected idle CLI workers without resetting other conversations.
 
+`future models opencode status --json` and `future models codex status --json` separate `contextWindow` (combined window), `inputLimit` / `outputLimit` (independent provider caps, `null` when not advertised) and `outputReserve` (Agent budget). Admission and automatic compaction use the lower of the independent input cap and the window minus the reserve, less a safety margin. The reserve is not subtracted twice.
+
 ### OpenCode CLI
+
+Compare the full model ID and workspace when diagnosing a free model. `provider.free-limit` concerns this route, not necessarily the entire account. `provider.go-active` asks you to select a Go model explicitly; `provider.auth` indicates access was refused. Errors can include a reported HTTP status and explicit retry delay in seconds, never raw bodies or headers.
 
 The host needs OpenCode CLI v2, such as the CLI bundled with the macOS desktop app. FutureOS uses the CLI's login and imports only `opencode/` and `opencode-go/` chat models. Full model references include both prefixes, e.g. `opencode-cli/opencode-go/subq-savant-1.4-free`. A free label reflects the CLI name or catalogue rate, not account access or remaining quota. A failed request does not switch models.
 
@@ -90,6 +94,16 @@ Enable Codex CLI in Settings → Providers to discover models for the host's sig
 - `contextWindow` is the usable context. The Agent converts it using the model's reported percentage for this Codex thread only, without editing global settings. `maxTokens` reserves context space. Smaller budgets also guide the model's reply length. Codex CLI does not enforce a hard output cap; actual usage can exceed this budget.
 - `supportsAudio` and `supportsVideo` in `future models --json` describe direct inputs. Only Codex models that advertise audio receive inline audio. Models supporting original image detail can receive images up to 6,000 pixels on the long edge and 10 megapixels, subject to file and encoded size limits.
 - Videos are passed by path. For visual questions, a vision model can sample frames using local FFmpeg when the session permits `shell` and `view_image`. Samples may miss brief actions and do not establish what was audible.
+
+### Updating Codex estimates
+
+The [bundled GPT price list](../../agent/src/models/builtin/gpt-usd.json) supplies defaults. To update a model without rebuilding, merge a `pricingUsd` row into its entry under `providers.codex-cli.models` in `~/.future/agent/models.json`, then reload models or restart the Agent. Do not replace the whole file. Example entry:
+
+```json
+{"id":"gpt-6-luna","pricingUsd":{"input":0.1,"output":0.5,"cacheRead":0.01,"cacheWrite":0.125,"cacheWrite12h":0.25,"longContext":{"after":272000,"input":2,"output":1.5},"fast":2,"flex":0.5}}
+```
+
+The row replaces the whole tariff. The first four fields are required USD prices per million tokens; `cacheWrite12h` defaults to the short write rate `cacheWrite`. Above `longContext.after` total input tokens per request (including cache), multiply input and cache prices by `input` and output by `output`. Optional `fast`, `ultrafast`, `flex` multipliers default to 1. Invalid rows fall back to bundled rates. Existing `cost` fields are final CNY overrides, including zero. Updates do not reprice in-flight or historical requests or change subscription charges.
 
 ## Exit, restart and updates
 

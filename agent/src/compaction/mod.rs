@@ -156,6 +156,9 @@ pub struct ContextUsage {
     pub fixed_input_tokens: u64,
     #[serde(default)]
     pub output_reserve_tokens: u64,
+    /// Independent provider prompt limit, including system, tools and media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_input_limit: Option<u64>,
     /// Anchor for the compaction trigger: the provider's count and the local
     /// estimate of the same request; see [`Self::admission_estimate`]. Absent
     /// until a request completes, and cleared when a checkpoint invalidates it.

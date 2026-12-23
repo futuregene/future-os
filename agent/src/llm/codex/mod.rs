@@ -285,6 +285,11 @@ fn model_with_cache(row: &Value, cache: &discovery::Windows) -> Option<Model> {
         output: vec!["text".into()],
         context_window: codex_window.map_or(fallback, CodexWindow::effective),
         codex_window: codex_window.unwrap_or_default(),
+        declared_input_limit: row["maxInputTokens"].as_u64().filter(|n| *n > 0),
+        declared_output_limit: row["maxOutputTokens"]
+            .as_u64()
+            .and_then(|n| i32::try_from(n).ok())
+            .filter(|n| *n > 0),
         supports_image_detail_original: row["supportsImageDetailOriginal"]
             .as_bool()
             .or(cached.original_image)

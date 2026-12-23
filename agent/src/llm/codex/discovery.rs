@@ -104,6 +104,10 @@ impl Status {
                     "label": if m.name.is_empty() { &m.id } else { &m.name },
                     "enabled": enabled,
                     "free": free,
+                    "contextWindow":m.context_window,
+                    "inputLimit":m.declared_input_limit,
+                    "outputLimit":m.declared_output_limit,
+                    "outputReserve":crate::models::effective_max_tokens(m),
                     "supportsImages": media.image, "supportsAudio": media.audio, "supportsVideo": media.video,
                 })
             })

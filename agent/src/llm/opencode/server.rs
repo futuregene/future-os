@@ -129,8 +129,12 @@ impl Server {
                 .as_str()
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            if reason.contains("free usage limit") {
-                bail!("free usage limit reached; select another model or check your OpenCode quota")
+            let detail = value
+                .get("error")
+                .filter(|v| v.is_object())
+                .unwrap_or(&value);
+            if let Some(message) = provider_diagnostic(detail, Some(status.as_u16())) {
+                bail!("{message}")
             }
             if reason.contains("model unavailable") || status == StatusCode::NOT_FOUND {
                 bail!("model unavailable; check OpenCode login and model access")
@@ -611,6 +615,60 @@ fn active_plugin(plugins: &Value, dir: &Path) -> bool {
             .is_some_and(|p| same_directory(p, dir))
 }
 
+// Never forward arbitrary errors, request bodies, headers, account IDs or URLs.
+// Free is a catalogue price, not a guarantee of access. Classify only signals
+// actually present on this route, never infer account-wide exhaustion.
+fn provider_diagnostic(error: &Value, http: Option<u16>) -> Option<String> {
+    let kind = error["type"].as_str().unwrap_or_default();
+    let message = error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let (code, action) = match kind {
+        "provider.go-active" => (
+            "provider.go-active",
+            "OpenCode Go is active; select a Go model explicitly",
+        ),
+        "provider.auth" => (
+            "provider.auth",
+            "model access refused; check your OpenCode account and plan",
+        ),
+        "provider.invalid-request" => (
+            "provider.invalid-request",
+            "provider rejected this request or model variant",
+        ),
+        "provider.rate-limit" => (
+            "provider.rate-limit",
+            "request rate limited; wait before retrying",
+        ),
+        _ if kind == "provider.free-limit" || message.contains("free usage limit") => {
+            let action = if message.contains("opencode go is active") {
+                "OpenCode Go is active; select a Go model explicitly"
+            } else {
+                "free usage limited on this route; compare the exact provider/model and workspace in OpenCode"
+            };
+            ("provider.free-limit", action)
+        }
+        _ => return None,
+    };
+    let mut msg = format!("{code}: {action}");
+    if let Some(status) = http
+        .map(u64::from)
+        .or_else(|| error["statusCode"].as_u64())
+        .or_else(|| error["status"].as_u64())
+        .filter(|s| (400..600).contains(s))
+    {
+        msg.push_str(&format!(" (HTTP {status})"));
+    }
+    if let Some(seconds) = error["retryAfterSeconds"]
+        .as_u64()
+        .filter(|s| (1..=2_678_400).contains(s))
+    {
+        msg.push_str(&format!("; retry after {seconds}s"));
+    }
+    Some(msg)
+}
+
 fn native_reply(model: &Value, messages: &Value) -> Result<Value> {
     let mut replies = messages
         .as_array()
@@ -628,19 +686,8 @@ fn native_reply(model: &Value, messages: &Value) -> Result<Value> {
             && (model["variant"].is_null() || reply["model"]["variant"] == model["variant"]),
         "unexpected reply model"
     );
-    // Never relay arbitrary provider error bodies (may contain request data).
-    match reply["error"]["type"].as_str() {
-        Some("provider.go-active") => {
-            bail!("OpenCode Go is active (429); select a Go model explicitly")
-        }
-        Some("provider.free-limit") => bail!("free usage limit reached; check OpenCode quota"),
-        Some("provider.auth") => {
-            bail!("model access refused; check your OpenCode account and plan")
-        }
-        Some("provider.invalid-request") => {
-            bail!("provider rejected this request or model variant")
-        }
-        _ => (),
+    if let Some(message) = provider_diagnostic(&reply["error"], None) {
+        bail!("{message}")
     }
     ensure!(
         matches!(
@@ -793,6 +840,26 @@ mod tests {
             .to_string();
         assert!(error.contains("Go is active") && !error.contains("do not echo"));
     }
+    #[test]
+    fn quota_diagnostics_are_route_specific_and_redacted() {
+        let mut error = json!({"type":"provider.free-limit", "statusCode":429,"retryAfterSeconds":60,
+            "message":"free usage limit; private", "headers":{"X":"private"},"accountID":"private"});
+        let msg = provider_diagnostic(&error, None).unwrap();
+        for part in ["provider.free-limit", "this route", "HTTP 429", "60s"] {
+            assert!(msg.contains(part));
+        }
+        assert!(!msg.contains("private"));
+        error["message"] = json!("OpenCode Go is active. private");
+        let msg = provider_diagnostic(&error, None).unwrap();
+        assert!(msg.contains("Go is active") && !msg.contains("private"));
+        assert!(provider_diagnostic(&json!({"message":"private"}), None).is_none());
+        assert!(
+            provider_diagnostic(&json!({"message":"Free usage limit: private"}), Some(429))
+                .unwrap()
+                .contains("HTTP 429")
+        );
+    }
+
     #[test]
     fn accept_only_a_numeric_loopback_port() {
         assert_eq!(

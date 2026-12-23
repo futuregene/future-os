@@ -105,6 +105,12 @@ pub struct Model {
     pub context_window: i32,
     #[serde(skip)]
     pub codex_window: CodexWindow,
+    /// Independent limits from a CLI catalogue, not the user's generation
+    /// preference or the output space reserved during compaction.
+    #[serde(skip)]
+    pub declared_input_limit: Option<u64>,
+    #[serde(skip)]
+    pub declared_output_limit: Option<i32>,
     #[serde(skip)]
     pub supports_image_detail_original: bool,
     #[serde(rename = "MaxTokens", default)]
@@ -529,6 +535,8 @@ fn model_from_builtin(m: builtin::Model) -> Model {
         output: m.output,
         context_window: m.context_window,
         codex_window: Default::default(),
+        declared_input_limit: None,
+        declared_output_limit: None,
         supports_image_detail_original: false,
         max_tokens: m.max_tokens,
         cost,
@@ -612,7 +620,10 @@ pub fn effective_max_tokens(model: &Model) -> i32 {
     } else {
         16384
     };
-    capped_output_tokens(declared, model.context_window)
+    let bounded = model
+        .declared_output_limit
+        .map_or(declared, |cap| cap.min(declared));
+    capped_output_tokens(bounded, model.context_window)
 }
 
 /// UserModelsPath returns ~/.future/agent/models.json.
@@ -894,6 +905,9 @@ fn load_user_models_with_overrides(
                     m.compat.insert(k.clone(), v.clone());
                 }
             }
+            if m.is_codex() {
+                gpt::configure(&mut m, model.pricing_usd);
+            }
             // A generation whose endpoint fixes the effort vocabulary does not
             // need the entry to spell it out (see `implied_reasoning_effort`);
             // an explicit declaration merged above always wins.
@@ -958,6 +972,8 @@ struct ModelConfig {
     limit: Option<ModelLimit>,
     #[serde(rename = "cost", default)]
     cost: Option<ModelCost>,
+    #[serde(rename = "pricingUsd", default)]
+    pricing_usd: Option<serde_json::Value>,
     /// If true, the model is hidden from model lists but still callable.
     #[serde(default)]
     hide: bool,
@@ -1282,6 +1298,8 @@ fn merge_cli_config(configured: &mut Model, discovered: &Model) {
     if configured.output.is_empty() {
         configured.output = discovered.output.clone();
     }
+    configured.declared_input_limit = discovered.declared_input_limit;
+    configured.declared_output_limit = discovered.declared_output_limit;
     configured.codex_window = CodexWindow {
         explicit: configured.codex_window.explicit,
         ..discovered.codex_window
@@ -1301,17 +1319,21 @@ fn merge_cli_config(configured: &mut Model, discovered: &Model) {
             .clone()
             .filter(|level| configured.thinking_levels.contains(level));
     }
-    if !configured.custom_rates[0] && configured.cost.input == 0.0 {
-        configured.cost.input = discovered.cost.input;
-    }
-    if !configured.custom_rates[1] && configured.cost.output == 0.0 {
-        configured.cost.output = discovered.cost.output;
-    }
-    if !configured.custom_rates[2] && configured.cost.cache_read == 0.0 {
-        configured.cost.cache_read = discovered.cost.cache_read;
-    }
-    if !configured.custom_rates[3] && configured.cost.cache_write == 0.0 {
-        configured.cost.cache_write = discovered.cost.cache_write;
+    // Explicit USD tariffs may legitimately contain zero. Only inherit the
+    // CLI catalogue where neither a tariff nor a final CNY override was set.
+    if !configured.is_codex() || gpt::configured(configured).is_none() {
+        if !configured.custom_rates[0] && configured.cost.input == 0.0 {
+            configured.cost.input = discovered.cost.input;
+        }
+        if !configured.custom_rates[1] && configured.cost.output == 0.0 {
+            configured.cost.output = discovered.cost.output;
+        }
+        if !configured.custom_rates[2] && configured.cost.cache_read == 0.0 {
+            configured.cost.cache_read = discovered.cost.cache_read;
+        }
+        if !configured.custom_rates[3] && configured.cost.cache_write == 0.0 {
+            configured.cost.cache_write = discovered.cost.cache_write;
+        }
     }
     for (key, value) in &discovered.compat {
         configured

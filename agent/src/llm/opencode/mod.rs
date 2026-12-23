@@ -179,6 +179,8 @@ fn model(row: &Value) -> Option<Model> {
         api: "openai-completions".into(),
         base_url: ENDPOINT.into(),
         context_window: limit("context")?,
+        declared_input_limit: limit("input").map(|n| n as u64),
+        declared_output_limit: limit("output"),
         max_tokens: limit("output").unwrap_or_default(),
         input,
         output: vec!["text".into()],
@@ -372,7 +374,11 @@ async fn dispatch(
     });
     ensure!(POOL.lock().epoch == epoch, "adapter disabled");
     tracing::debug!(step = worker.steps + 1, "OpenCode provider generation");
-    let data = worker.generate(prompt.value, output).await?;
+    // Attach only the locally validated model ID, not a server-supplied label.
+    let data = worker
+        .generate(prompt.value, output)
+        .await
+        .map_err(|error| anyhow::anyhow!("{}: {error}", target.model_id))?;
     protocol::finish(&target, &request, &data)
 }
 
