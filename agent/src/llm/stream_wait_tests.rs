@@ -581,6 +581,71 @@ async fn content_progress_survives_beyond_the_previous_total_deadline() {
     server.await.unwrap();
 }
 
+/// A large tool call (e.g. writing a long file) can stream its arguments for
+/// minutes without sending new reasoning or text. Those `ToolInputDelta`
+/// chunks are progress and must extend the same content-idle deadline.
+#[tokio::test(flavor = "current_thread")]
+async fn tool_argument_progress_extends_content_idle_deadline() {
+    let (base, tx, server) = controlled_server().await;
+    let client = Client::from_target(schema::ResolvedModelTarget::openai_chat_compatible(
+        "mock", &base, "secret", None, None,
+    ));
+    tx.send(concat!(
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"write","arguments":"{\"path\":"}}]}}]}"#,
+        "\n\n",
+    ))
+    .await
+    .unwrap();
+    let mut stream = client.stream_model(canonical_request()).await.unwrap();
+    loop {
+        match stream.next().await {
+            Some(ModelStreamEvent::ToolInputDelta { .. }) => break,
+            Some(ModelStreamEvent::Error { message }) => {
+                panic!("initial tool argument failed: {message}")
+            }
+            None => panic!("stream closed before initial tool argument"),
+            _ => {}
+        }
+    }
+    for _ in 0..8 {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(240)).await;
+        tokio::task::yield_now().await;
+        tokio::time::resume();
+        tx.send(concat!(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"x"}}]}}]}"#,
+            "\n\n",
+        ))
+        .await
+        .unwrap();
+        loop {
+            match stream.next().await {
+                Some(ModelStreamEvent::ToolInputDelta { .. }) => break,
+                Some(ModelStreamEvent::Error { message }) => {
+                    panic!("tool argument progress timed out: {message}")
+                }
+                None => panic!("stream closed before tool argument progress"),
+                _ => {}
+            }
+        }
+    }
+    tx.send(concat!(
+        r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        "\n\ndata: [DONE]\n\n",
+    ))
+    .await
+    .unwrap();
+    let events: Vec<_> = stream.collect().await;
+    assert!(events
+        .iter()
+        .any(|x| matches!(x, ModelStreamEvent::Finish { .. })));
+    assert!(!events
+        .iter()
+        .any(|x| matches!(x, ModelStreamEvent::Error { .. })));
+    drop(tx);
+    server.await.unwrap();
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn heartbeat_empty_delta_and_usage_do_not_extend_content_idle_deadline() {
     let (base, tx, server) = controlled_server().await;
