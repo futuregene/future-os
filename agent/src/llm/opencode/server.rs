@@ -100,11 +100,25 @@ impl Server {
     }
 
     async fn call(&self, method: Method, path: &str, body: &Value) -> Result<Value> {
+        self.call_at(method, path, body, None).await
+    }
+
+    async fn call_at(
+        &self,
+        method: Method,
+        path: &str,
+        body: &Value,
+        location: Option<&Path>,
+    ) -> Result<Value> {
         let interrupt = method == Method::POST && path.ends_with("/interrupt");
         let req = self
             .http
             .request(method, format!("{}/{}", self.url, path))
             .basic_auth("opencode", Some(&self.password));
+        let req = match location {
+            Some(dir) => req.query(&[("location[directory]", dir)]),
+            None => req,
+        };
         let req = if body.is_null() { req } else { req.json(body) };
         let mut response = req
             .send()
@@ -122,7 +136,7 @@ impl Server {
             );
             bytes.extend_from_slice(&chunk);
         }
-        let value: Value = serde_json::from_slice(&bytes).context("invalid OpenCode response")?;
+        let mut value: Value = serde_json::from_slice(&bytes).context("invalid OpenCode response")?;
         if !status.is_success() {
             // Upstream errors can contain authorization headers or raw input.
             let reason = value["message"]
@@ -147,11 +161,22 @@ impl Server {
             }
             bail!("generation failed ({status}); check OpenCode model access and quota")
         }
+        if let Some(dir) = location {
+            ensure!(
+                value["location"]["directory"]
+                    .as_str()
+                    .is_some_and(|p| same_directory(p, dir)),
+                "unexpected warmup location"
+            );
+        }
         // The interrupt acknowledgement is a bare object, unlike other v2 responses.
         if interrupt && value["interrupted"].is_boolean() {
             return Ok(value);
         }
-        value.get("data").cloned().context("missing response data")
+        value
+            .get_mut("data")
+            .map(Value::take)
+            .context("missing response data")
     }
 }
 
@@ -264,6 +289,56 @@ fn same_directory(path: &str, expected: &Path) -> bool {
         && std::fs::canonicalize(path).is_ok_and(|p| expected.canonicalize().is_ok_and(|d| d == p))
 }
 
+fn private_dir() -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(builder.prefix("futureos-provider-").tempdir()?)
+}
+
+// A spare cannot generate. Only warm the CLI's location services in a
+// sibling of the still-empty workspace. The first real request installs
+// its own plugin, tools and session-bound cache hint before opening it.
+pub(super) struct Spare {
+    server: Server,
+    dir: tempfile::TempDir,
+    binary: std::path::PathBuf,
+    modified: std::time::SystemTime,
+    account: String,
+}
+
+impl Spare {
+    pub(super) async fn warm() -> Result<Self> {
+        let binary = super::executable().context("missing OpenCode CLI")?;
+        let modified = binary.metadata()?.modified()?;
+        let dir = private_dir()?;
+        let cwd = dir.path().join("workspace");
+        let warm = dir.path().join("warm");
+        tokio::fs::create_dir(&cwd).await?;
+        tokio::fs::create_dir(&warm).await?;
+        let server = Server::start(&binary, &cwd, dir.path()).await?;
+        let account = loop {
+            let rows = server
+                .call_at(Method::GET, "integration", &Value::Null, Some(&warm))
+                .await?;
+            if let Some(account) = identity(&rows) {
+                break account;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
+        Ok(Self {
+            server,
+            dir,
+            binary,
+            modified,
+            account,
+        })
+    }
+}
+
 pub(super) struct Worker {
     server: Server,
     transport: Option<Transport>,
@@ -304,23 +379,17 @@ impl Worker {
         target: &ResolvedModelTarget,
         tools: Value,
         session: &str,
+        epoch: u64,
     ) -> Result<Self> {
         let path = super::executable().context("install OpenCode CLI v2 on the host")?;
         let model = model_ref(target)?;
         // No global plugin installation or project config. Only the child can
         // see this overlay. The private spool is outside its work directory.
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        let dir = builder.prefix("futureos-provider-").tempdir()?;
-        let cwd = dir.path().join("workspace");
-        let plugin = cwd.join(PLUGIN_PATH);
-        tokio::fs::create_dir_all(&plugin).await?;
-        tokio::fs::write(plugin.join("index.js"), include_str!("provider.js")).await?;
-        tokio::fs::write(dir.path().join("tools.json"), serde_json::to_vec(&tools)?).await?;
+        let spare = if session.is_empty() {
+            None
+        } else {
+            super::take_spare(epoch).await
+        };
         let account = if session.is_empty() {
             None
         } else {
@@ -329,14 +398,37 @@ impl Worker {
                 .ok()
                 .flatten()
         };
+        let modified = path.metadata().and_then(|m| m.modified()).ok();
+        let (dir, server) = match spare
+            .filter(|child| {
+                child.binary == path
+                    && modified == Some(child.modified)
+                    && account.as_ref() == Some(&child.account)
+            })
+            .and_then(|mut child| {
+                matches!(child.server._child.try_wait(), Ok(None)).then_some(child)
+            }) {
+            Some(child) => (child.dir, Some(child.server)),
+            _ => (private_dir()?, None),
+        };
+        let cwd = dir.path().join("workspace");
+        let plugin = cwd.join(PLUGIN_PATH);
+        tokio::fs::create_dir_all(&plugin).await?;
+        tokio::fs::write(plugin.join("index.js"), include_str!("provider.js")).await?;
+        tokio::fs::write(dir.path().join("tools.json"), serde_json::to_vec(&tools)?).await?;
         let hint = cache_hint(session, account.as_deref(), &model);
         tokio::fs::write(dir.path().join("cache.json"), serde_json::to_vec(&hint)?).await?;
-        let server = timeout(
-            Duration::from_secs(15),
-            Server::start(&path, &cwd, dir.path()),
-        )
-        .await
-        .context("private server startup timed out")??;
+        let warm = server.is_some();
+        let server = match server {
+            Some(server) => server,
+            None => timeout(
+                Duration::from_secs(15),
+                Server::start(&path, &cwd, dir.path()),
+            )
+            .await
+            .context("private server startup timed out")??,
+        };
+        tracing::debug!(warm, "OpenCode private server acquired");
 
         // OpenCode publishes the unauthenticated model list before the Go
         // catalogue. Wait for the exact route *before* issuing any inference.
@@ -353,13 +445,12 @@ impl Worker {
                 }) {
                     return Ok::<_, anyhow::Error>(());
                 }
-                tokio::time::sleep(Duration::from_millis(400)).await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
             }
         };
         timeout(Duration::from_secs(12), ready)
             .await
             .context("model unavailable; check OpenCode login and model access")??;
-        let modified = path.metadata().and_then(|m| m.modified()).ok();
         Ok(Self {
             server,
             transport: None,
@@ -421,6 +512,7 @@ impl Worker {
         let Some(transport) = self.transport.as_ref() else {
             return;
         };
+        let started = std::time::Instant::now();
         let cleanup = async {
             let route = format!("session/{}", transport.id);
             let workspace = self.dir.path().join("workspace");
@@ -471,7 +563,11 @@ impl Worker {
         match timeout(Duration::from_secs(3), cleanup).await {
             Ok(Ok(())) => {
                 self.retired_id = self.transport.take().map(|t| t.id);
-                tracing::debug!(interrupted, "OpenCode temporary session released");
+                tracing::debug!(
+                    interrupted,
+                    cleanup_ms = started.elapsed().as_millis(),
+                    "OpenCode temporary session released"
+                );
             }
             Ok(Err(error)) => {
                 tracing::warn!(%error, "OpenCode temporary session cleanup unconfirmed; dropping worker")
@@ -506,14 +602,17 @@ impl Worker {
     }
 
     pub(super) async fn generate(&mut self, mut body: Value, output: &mut Output) -> Result<Value> {
-        self.verify_plugin().await?;
+        let started = std::time::Instant::now();
         if self.steps == 0 {
-            let child = self.server.identity().await;
+            let (verified, child) = tokio::join!(self.verify_plugin(), self.server.identity());
+            verified?;
             ensure!(
                 self.account.is_none() || self.account == child,
                 "OpenCode account changed during startup; retry"
             );
             self.account = child;
+        } else {
+            self.verify_plugin().await?;
         }
         self.steps += 1;
         // /generate does not publish deltas. Each step has a fresh archived
@@ -527,9 +626,20 @@ impl Worker {
         let files = body["files"].take();
         let input = self.dir.path().join(&id);
         let receipt = self.dir.path().join(format!("{id}.used"));
-        tokio::fs::write(&input, serde_json::to_vec(&body)?).await?;
+        let payload = serde_json::to_vec(&body)?;
         drop(body);
-        let mut response = self.server.subscribe().await?;
+        // Both must succeed before the only billable POST. The event feed
+        // does not consume the payload, so its handshake need not wait for I/O.
+        let (written, response) = tokio::join!(
+            tokio::fs::write(&input, payload),
+            self.server.subscribe()
+        );
+        written?;
+        let mut response = response?;
+        tracing::debug!(
+            prepare_ms = started.elapsed().as_millis(),
+            "OpenCode transport ready"
+        );
         self.server
             .call(
                 Method::POST,
