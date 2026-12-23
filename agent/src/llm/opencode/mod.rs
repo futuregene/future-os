@@ -357,14 +357,18 @@ async fn take(session: &str) -> Option<server::Worker> {
     rx.await.ok()
 }
 
-fn park(session: String, epoch: u64, worker: server::Worker) {
-    if session.is_empty() || !worker.reusable() {
-        return;
+type Pending = oneshot::Receiver<oneshot::Sender<server::Worker>>;
+
+// Publish a rendezvous before delivering a tool batch, never the worker
+// itself. Even an immediate next step must wait for confirmed removal.
+fn reserve_worker(session: String, epoch: u64) -> Option<Pending> {
+    if session.is_empty() {
+        return None;
     }
     let (tx, rx) = oneshot::channel::<oneshot::Sender<server::Worker>>();
     let mut pool = POOL.lock();
     if pool.epoch != epoch {
-        return;
+        return None;
     }
     pool.idle
         .retain(|(s, _, tx)| s != &session && !tx.is_closed());
@@ -373,6 +377,13 @@ fn park(session: String, epoch: u64, worker: server::Worker) {
     }
     pool.idle
         .push_back((session, tokio::runtime::Handle::current().id(), tx));
+    Some(rx)
+}
+
+fn park(rx: Pending, worker: server::Worker) {
+    if !worker.reusable() {
+        return;
+    }
     tokio::spawn(async move {
         if let Ok(Ok(reply)) = timeout(Duration::from_secs(600), rx).await {
             let _ = reply.send(worker);
@@ -390,6 +401,14 @@ struct Output {
     progress: tokio::sync::watch::Sender<tokio::time::Instant>,
 }
 impl Output {
+    async fn deliver(mut self, events: Vec<Event>) {
+        for event in events {
+            if self.send(event).await.is_err() {
+                break;
+            }
+        }
+    }
+
     async fn send(&mut self, event: Event) -> Result<()> {
         if let Some(start) = self.start.take() {
             let _ = start.send(Ok(()));
@@ -444,6 +463,16 @@ async fn dispatch(
     protocol::finish(&target, &request, &data)
 }
 
+fn is_tool_batch(events: &[Event]) -> bool {
+    matches!(
+        events.last(),
+        Some(Event::Finish {
+            reason: super::schema::FinishReason::ToolCalls,
+            ..
+        })
+    )
+}
+
 pub(super) async fn stream(
     target: ResolvedModelTarget,
     request: ModelRequest,
@@ -483,24 +512,32 @@ pub(super) async fn stream(
             _=idle=>Some(Err(anyhow::anyhow!("generation idle timeout"))),
         };
         if let Some(mut worker) = active {
-            let cleanup = std::time::Instant::now();
-            worker.release(!matches!(result, Some(Ok(_)))).await;
-            tracing::debug!(cleanup_ms = cleanup.elapsed().as_millis(), "OpenCode cleanup");
-            if !tx.is_closed()
-                && matches!(&result,Some(Ok(events)) if matches!(events.last(),Some(Event::Finish{..})))
-            {
-                park(session, epoch, worker);
+            match result {
+                Some(Ok(events)) if !tx.is_closed() && is_tool_batch(&events) => {
+                    let pending = reserve_worker(session, epoch);
+                    // Drop both senders as soon as delivery completes. Keep the
+                    // work guard until cleanup finishes, even on receiver drop.
+                    drop(tx);
+                    tokio::join!(output.deliver(events), worker.release(false));
+                    if let Some(rx) = pending {
+                        park(rx, worker);
+                    }
+                    return;
+                }
+                Some(Ok(ref events)) => {
+                    worker.release(false).await;
+                    if !tx.is_closed() && matches!(events.last(), Some(Event::Finish { .. })) {
+                        if let Some(rx) = reserve_worker(session, epoch) {
+                            park(rx, worker);
+                        }
+                    }
+                }
+                _ => worker.release(true).await,
             }
         }
         let Some(result) = result else { return };
         match result {
-            Ok(events) => {
-                for event in events {
-                    if output.send(event).await.is_err() {
-                        break;
-                    }
-                }
-            }
+            Ok(events) => output.deliver(events).await,
             Err(e) => {
                 let error = RequestError(e.to_string());
                 if let Some(start) = output.start.take() {

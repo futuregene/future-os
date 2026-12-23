@@ -136,7 +136,7 @@ impl Server {
             );
             bytes.extend_from_slice(&chunk);
         }
-        let value: Value = serde_json::from_slice(&bytes).context("invalid OpenCode response")?;
+        let mut value: Value = serde_json::from_slice(&bytes).context("invalid OpenCode response")?;
         if !status.is_success() {
             // Upstream errors can contain authorization headers or raw input.
             let reason = value["message"]
@@ -173,7 +173,10 @@ impl Server {
         if interrupt && value["interrupted"].is_boolean() {
             return Ok(value);
         }
-        value.get("data").cloned().context("missing response data")
+        value
+            .get_mut("data")
+            .map(Value::take)
+            .context("missing response data")
     }
 }
 
@@ -509,6 +512,7 @@ impl Worker {
         let Some(transport) = self.transport.as_ref() else {
             return;
         };
+        let started = std::time::Instant::now();
         let cleanup = async {
             let route = format!("session/{}", transport.id);
             let workspace = self.dir.path().join("workspace");
@@ -559,7 +563,11 @@ impl Worker {
         match timeout(Duration::from_secs(3), cleanup).await {
             Ok(Ok(())) => {
                 self.retired_id = self.transport.take().map(|t| t.id);
-                tracing::debug!(interrupted, "OpenCode temporary session released");
+                tracing::debug!(
+                    interrupted,
+                    cleanup_ms = started.elapsed().as_millis(),
+                    "OpenCode temporary session released"
+                );
             }
             Ok(Err(error)) => {
                 tracing::warn!(%error, "OpenCode temporary session cleanup unconfirmed; dropping worker")
@@ -594,14 +602,17 @@ impl Worker {
     }
 
     pub(super) async fn generate(&mut self, mut body: Value, output: &mut Output) -> Result<Value> {
-        self.verify_plugin().await?;
+        let started = std::time::Instant::now();
         if self.steps == 0 {
-            let child = self.server.identity().await;
+            let (verified, child) = tokio::join!(self.verify_plugin(), self.server.identity());
+            verified?;
             ensure!(
                 self.account.is_none() || self.account == child,
                 "OpenCode account changed during startup; retry"
             );
             self.account = child;
+        } else {
+            self.verify_plugin().await?;
         }
         self.steps += 1;
         // /generate does not publish deltas. Each step has a fresh archived
@@ -615,9 +626,20 @@ impl Worker {
         let files = body["files"].take();
         let input = self.dir.path().join(&id);
         let receipt = self.dir.path().join(format!("{id}.used"));
-        tokio::fs::write(&input, serde_json::to_vec(&body)?).await?;
+        let payload = serde_json::to_vec(&body)?;
         drop(body);
-        let mut response = self.server.subscribe().await?;
+        // Both must succeed before the only billable POST. The event feed
+        // does not consume the payload, so its handshake need not wait for I/O.
+        let (written, response) = tokio::join!(
+            tokio::fs::write(&input, payload),
+            self.server.subscribe()
+        );
+        written?;
+        let mut response = response?;
+        tracing::debug!(
+            prepare_ms = started.elapsed().as_millis(),
+            "OpenCode transport ready"
+        );
         self.server
             .call(
                 Method::POST,

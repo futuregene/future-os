@@ -172,6 +172,8 @@ fn only_confirmed_native_tool_batches_are_actionable() {
     let call = json!({"type":"tool","name":"fos_read","id":"call1","executed":false,"state":{"status":"completed","input":{"path":"a"},"content":[{"type":"text","text":"pending-futureos"}]}});
     data["calls"] = json!([call]);
     let events = protocol::finish(&target, &request, &data).unwrap();
+    assert!(is_tool_batch(&events));
+    assert!(!is_tool_batch(&events[..2]));
     assert!(
         matches!(events.as_slice(),[Event::ToolInputStart{id,..},Event::ToolInputEnd{id:end,name,arguments,..},Event::Finish{reason:FinishReason::ToolCalls,..}] if id==end && name=="read" && arguments["path"]=="a")
     );
@@ -185,10 +187,10 @@ fn only_confirmed_native_tool_batches_are_actionable() {
         bad["id"] = json!("call2");
         bad[key] = value;
         data["calls"] = json!([call, bad]);
+        let rejected = protocol::finish(&target, &request, &data).unwrap();
+        assert!(!is_tool_batch(&rejected));
         assert!(matches!(
-            protocol::finish(&target, &request, &data)
-                .unwrap()
-                .as_slice(),
+            rejected.as_slice(),
             [Event::Usage(_), Event::Error { .. }]
         ));
     }
@@ -237,6 +239,7 @@ fn history_uses_native_calls_and_tool_results_without_prompt_wrapping() {
 fn free_usage_reconciles_disjoint_buckets_without_inventing_credits() {
     let (target, request) = fixture();
     let events = protocol::finish(&target, &request, &response("hello")).unwrap();
+    assert!(!is_tool_batch(&events));
     let Some(Event::Finish {
         usage: Some(u),
         reason: FinishReason::Stop,
