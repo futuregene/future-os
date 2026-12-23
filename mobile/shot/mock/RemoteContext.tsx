@@ -660,7 +660,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     setModel: async (value: string) => setModelId(value),
     setThinkingLevel: async (value: string) => setThinkingLevel(value),
     // The amount in the top bar, refreshed by every state read in the app.
-    sessionUsage: usageOverride ?? (selectedSessionId === "sess_chat_pvalue" ? demoUnpricedSessionUsage : demoSessionUsage),
+    sessionUsage: selectedSessionId === "sess_chat_pvalue" ? demoUnpricedSessionUsage : (usageOverride ?? demoSessionUsage),
     approvalTier: "off",
     sandboxAvailable: true,
     busy: false,
@@ -721,7 +721,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     // would — the top bar and the sheet share this state, so a capture shows
     // both moving to the refreshed amount.
     refreshSessionUsage: async () => {
-      setUsageOverride(demoRefreshedSessionUsage);
+      if (selectedSessionId !== "sess_chat_pvalue") setUsageOverride(demoRefreshedSessionUsage);
     },
     newConversation,
     // Creating on a machine that was named outright. The harness holds one

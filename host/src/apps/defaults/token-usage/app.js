@@ -21,6 +21,9 @@ const ui = {
   kpiTokensSub: $("kpi-tokens-sub"),
   kpiEstimate: $("kpi-estimate"),
   kpiEstimateSub: $("kpi-estimate-sub"),
+  ocCard: $("oc-card"),
+  ocAmount: $("kpi-oc"),
+  ocSub: $("kpi-oc-sub"),
   kpiCredits: $("kpi-credits"),
   kpiCreditsSub: $("kpi-credits-sub"),
   kpiCache: $("kpi-cache"),
@@ -53,9 +56,9 @@ function el(tag, className, text) {
 
 function formatTokens(value) {
   const n = Number(value) || 0;
-  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} B`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} M`;
-  if (n >= 1e3) return `${(n / 1e3).toFixed(1)} K`;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
   return String(Math.round(n));
 }
 
@@ -73,8 +76,14 @@ function price(row, cny) {
   return `${cny ? "¥" : ""}${amount(value)}${partial ? "（部分）" : ""}`;
 }
 
+function openCodeAmount(row) {
+  if (row.openCodeCostUsd == null) return "—";
+  return `$${amount(row.openCodeCostUsd)}${row.openCodeReports < row.openCodeRequests ? "（部分）" : ""}`;
+}
+
 function prices(row) {
   return [row.estimatedCostCny != null && `API 估价 ${price(row, true)}`,
+    row.openCodeRequests > 0 && `OpenCode 记录 ${openCodeAmount(row)}`,
     row.credits != null && `积分 ${price(row, false)}`].filter(Boolean).join(" · ");
 }
 
@@ -110,6 +119,10 @@ function renderKpis(totals) {
   ui.kpiEstimate.textContent = amount(totals.estimatedCostCny);
   ui.kpiEstimateSub.textContent = totals.estimatedCostCny == null ? "无估价记录" :
     `${totals.missingEstimate ? "部分请求 · " : ""}非实际扣款`;
+  ui.ocCard.hidden = !(totals.openCodeRequests > 0);
+  ui.ocAmount.textContent = amount(totals.openCodeCostUsd);
+  ui.ocSub.textContent = totals.openCodeCostUsd == null ? "未记录美元金额" :
+    `${totals.openCodeReports < totals.openCodeRequests ? "部分请求 · " : ""}可能含估价，非账单`;
   ui.kpiCredits.textContent = amount(totals.credits);
   ui.kpiCreditsSub.textContent = totals.credits == null ? "平台未上报" :
     totals.missingCredits ? "仅含已上报的请求" : "平台实报";
@@ -227,6 +240,7 @@ function renderDayDetail(day) {
     ["输出", count(day.completion), "seg-completion"],
     ["其中推理", count(day.reasoningTokens) + (day.missingReasoning && day.reasoningTokens != null ? "（部分）" : "")],
     ["API 估价", price(day, true)],
+    ...(day.openCodeRequests > 0 ? [["OpenCode 记录", openCodeAmount(day)]] : []),
     ["Future 积分", price(day, false)],
   ];
   for (const [label, value, seg] of items) {
@@ -261,7 +275,9 @@ function renderModels(models, totalTokens) {
   ui.models.replaceChildren(...models.map((model) => {
     const row = el("div", "row");
     const head = el("div", "row-head");
-    head.appendChild(el("span", "row-title mono", model.model));
+    const name = el("span", "row-title mono", model.model.replace(/^opencode-cli\//, ""));
+    name.title = model.model;
+    head.appendChild(name);
     head.appendChild(el("span", "mono row-stat", `${formatTokens(model.tokens)} Tokens`));
     row.appendChild(head);
     const bar = el("div", "bar bar-thin");
@@ -297,7 +313,7 @@ function renderSessions(sessions, totalTokens) {
     row.appendChild(bar);
     if (prices(session)) row.appendChild(el("div", "row-price", prices(session)));
     const share = totalTokens > 0 ? ((session.tokens / totalTokens) * 100).toFixed(1) : "0";
-    row.appendChild(el("div", "row-foot", `${share}% 用量 · ${session.model} · ${requests(session)}`));
+    row.appendChild(el("div", "row-foot", `${share}% 用量 · ${session.model.replaceAll("opencode-cli/", "")} · ${requests(session)}`));
     row.title = `${session.title || session.id} · ${formatTokens(session.runs)} 次运行`;
     return row;
   }));
@@ -356,7 +372,7 @@ const query = createQuery(async ({ key, force, signal }) => {
   key: () => `${range}:${-new Date().getTimezoneOffset()}`,
   ttlMs: 30_000,
   staleMs: 24 * 60 * 60 * 1000,
-  persist: { key: "ledger-v10", maxBytes: 256 * 1024 },
+  persist: { key: "ledger-v11", maxBytes: 256 * 1024 },
   onData: (data, meta) => {
     if (meta.key !== query.key) return;
     if (meta.fromCache && data.available && data.daily.at(-1)?.day !== localDate()) {

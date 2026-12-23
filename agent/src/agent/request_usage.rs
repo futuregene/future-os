@@ -102,6 +102,34 @@ impl Pricing {
             || self.overrides.iter().all(|v| *v)
     }
 
+    fn open_code_usd(&self, usage: &Usage) -> Option<f64> {
+        if !self.model.starts_with("opencode-cli/") {
+            return None;
+        }
+        usage.provider_metadata.as_ref()?.get("opencode")?["providerCostUsd"]
+            .as_f64()
+            .filter(|amount| amount.is_finite() && *amount >= 0.)
+    }
+
+    /// Commit one final request under the same lock as the category split.
+    /// A different provider never makes the OpenCode subtotal partial.
+    pub(crate) fn record_session(
+        &self,
+        split: &mut crate::models::CostSplit,
+        usage: &Usage,
+        parts: [f64; 4],
+    ) {
+        split.record_request(parts, self.priced(), usage.credit_cost);
+        if self.model.starts_with("opencode-cli/") {
+            let amounts = split.amounts.get_or_insert_default();
+            let usd = self.open_code_usd(usage);
+            *amounts.open_code_partial.get_or_insert(false) |= usd.is_none();
+            if let Some(cost) = usd {
+                *amounts.open_code_cost_usd.get_or_insert(0.) += cost;
+            }
+        }
+    }
+
     pub fn record(&self, u: &Usage, parts: [f64; 4]) -> Value {
         let meta = metadata(u);
         let mut row = json!({
@@ -121,13 +149,8 @@ impl Pricing {
             row["creditCost"] = json!(cost);
             row["source"] = json!("provider");
         }
-        // OpenCode reports USD, not platform credits. Preserve even a true zero.
-        if let Some(cost) = u
-            .provider_metadata
-            .as_ref()
-            .and_then(|m| m.get("opencode"))
-            .and_then(|v| v["providerCostUsd"].as_f64())
-        {
+        // OpenCode's USD record may itself be an estimate. Preserve a true zero.
+        if let Some(cost) = self.open_code_usd(u) {
             row["providerCostUsd"] = json!(cost);
         }
         if self.codex {

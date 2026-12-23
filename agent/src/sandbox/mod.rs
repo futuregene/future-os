@@ -495,8 +495,7 @@ impl Default for ResolvedSandbox {
 /// The platform shell invocation for one command string — the single source of
 /// truth for how a shell command is executed on this OS.
 ///
-/// Unix: `bash -c <command>` — the command arrives pre-wrapped by the caller
-/// when stderr merging is wanted (`( … ) 2>&1`).
+/// Unix: pass the original script to the resolved shell with `-c`.
 ///
 /// Windows: the resolved PowerShell (pwsh 7+ when available, else Windows
 /// PowerShell 5.1 — see [`windows_shell`]) with a wrapper script delivered via
@@ -698,10 +697,9 @@ fn pwsh_in_path(path: Option<std::ffi::OsString>) -> bool {
 }
 
 /// The shell used to execute commands on Unix, resolved once. Honors the
-/// user's `$SHELL` when it is bash or zsh (both POSIX-compatible with the
-/// `( … ) 2>&1` wrapper the caller applies); otherwise probes for bash then
-/// zsh on PATH, falling back to `sh`. Never fish/nu — their syntax would break
-/// the wrapper. Returns a program name or absolute path for `Command::new`.
+/// user's `$SHELL` when it is bash or zsh; otherwise probes for bash then
+/// zsh on PATH, falling back to `sh`. Avoid incompatible fish/nu syntax.
+/// Returns a program name or absolute path for `Command::new`.
 #[cfg(not(target_os = "windows"))]
 pub fn unix_shell() -> &'static str {
     use std::sync::OnceLock;

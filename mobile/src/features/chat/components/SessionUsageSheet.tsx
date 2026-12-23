@@ -14,6 +14,11 @@ import { layout, radius, spacing } from "../../../theme/tokens";
 import { createThemedStyles, useTheme } from "../../../theme/ThemeContext";
 import { formatCostCny } from "../utils";
 
+function formatUsd(value: number): string {
+  if (value > 0 && value < 0.000001) return "$<0.000001";
+  return `$${value.toLocaleString("en-US", { maximumFractionDigits: 6 })}`;
+}
+
 function knownAmount(value: number | undefined): value is number {
   return value != null && Number.isFinite(value) && value >= 0;
 }
@@ -37,22 +42,31 @@ export function SessionUsageSheet({
   // insets (see `previewInsets.ts`); the provider's context describes the window
   // the sheet is actually drawn in.
   const insets = useSafeAreaInsets();
-  // Never substitute the mixed legacy costCny for either figure.
+  // Never substitute the legacy mixed total. The host supplies both currencies.
   const credits = usage?.providerCredits;
   const estimate = usage?.estimatedCostCny;
+  const usd = usage?.estimatedCostUsd;
+  const openCode = usage?.openCodeCostUsd;
+  const hasOpenCode = knownAmount(openCode) || usage?.openCodePartial === true;
   const totals = [
-    {
-      label: t("chat.usageCredits"),
-      value: knownAmount(credits)
-        ? new Intl.NumberFormat("en-US", { maximumSignificantDigits: 12 }).format(credits)
-        : null,
-      partial: usage?.creditsPartial,
-    },
     {
       label: t("chat.usageApiEstimate"),
       value: knownAmount(estimate) ? formatCostCny(estimate) : null,
+      usd: knownAmount(estimate) && knownAmount(usd) ? formatUsd(usd) : null,
       partial: usage?.estimatePartial,
     },
+    ...(hasOpenCode ? [{
+      label: t("chat.usageOpenCode"),
+      value: knownAmount(openCode) ? formatUsd(openCode) : null,
+      partial: usage?.openCodePartial,
+      usd: null,
+    }] : []),
+    ...(knownAmount(credits) ? [{
+      label: t("chat.usageCredits"),
+      value: new Intl.NumberFormat("en-US", { maximumSignificantDigits: 12 }).format(credits),
+      partial: usage?.creditsPartial,
+      usd: null,
+    }] : []),
   ];
   // `inputTokens` includes the cached subset; bill the remainder as plain input
   // so the categories line up with the same token accounting the agent used.
@@ -122,18 +136,28 @@ export function SessionUsageSheet({
                 ))}
                 {totals.map(total => (
                   <View key={total.label} style={[styles.row, styles.totalRow]}>
-                    <Text style={[styles.totalCell, styles.grow]}>{total.label}</Text>
-                    {total.value !== null && total.partial ? (
-                      <Text style={styles.headCell}>{t("chat.usagePartial")}</Text>
-                    ) : null}
-                    <Text style={[styles.totalCell, styles.numberCell]}>{total.value ?? t("chat.usageUnknown")}</Text>
+                    <View style={styles.totalLabel}>
+                      <Text style={styles.totalCell}>{total.label}</Text>
+                      {total.value !== null && total.partial ? (
+                        <Text style={styles.headCell}>{t("chat.usagePartial")}</Text>
+                      ) : null}
+                    </View>
+                    <View style={styles.amounts}>
+                      <Text style={styles.totalCell}>{total.value ?? t("chat.usageUnknown")}</Text>
+                      {total.usd ? (
+                        <Text style={styles.totalCell}>
+                          <Text style={styles.muted}>/ </Text>
+                          <Text>{total.usd}</Text>
+                        </Text>
+                      ) : null}
+                    </View>
                   </View>
                 ))}
               </View>
             ) : (
               <Text style={styles.hint}>{t("chat.usageUnavailable")}</Text>
             )}
-            {usage ? <Text style={styles.hint}>{t("chat.usageHint")}</Text> : null}
+            {usage ? <Text style={styles.hint}>{t("chat.usageHint")}{hasOpenCode ? ` ${t("chat.usageOpenCodeHint")}` : null}</Text> : null}
           </ScrollView>
         </View>
       </View>
@@ -175,7 +199,9 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
   table: { borderRadius: radius.md, overflow: "hidden", borderWidth: 1, borderColor: theme.colors.line },
   row: { flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   headRow: { backgroundColor: theme.colors.surfaceSubtle },
-  totalRow: { borderTopWidth: 1, borderTopColor: theme.colors.line, backgroundColor: theme.colors.surfaceSubtle },
+  totalLabel: { flexGrow: 1, flexShrink: 0, maxWidth: "100%" },
+  amounts: { marginLeft: "auto", flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: spacing.xs, maxWidth: "100%" },
+  totalRow: { flexWrap: "wrap", borderTopWidth: 1, borderTopColor: theme.colors.line, backgroundColor: theme.colors.surfaceSubtle },
   headCell: { color: theme.colors.inkMuted, fontSize: theme.font(12), fontWeight: "600" },
   cell: { color: theme.colors.ink, fontSize: theme.font(14) },
   totalCell: { color: theme.colors.inkStrong, fontSize: theme.font(14), fontWeight: "600" },

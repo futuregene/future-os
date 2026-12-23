@@ -4,6 +4,44 @@ use crate::llm::schema::FinishReason;
 use crate::types::{AgentMessage, ContentBlock, FunctionDef, ToolDef, Usage};
 use serde_json::json;
 
+#[test]
+fn spare_is_exclusive_runtime_local_and_revoked_on_reset() {
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    };
+    let owner = runtime();
+    let other = runtime();
+    let _guard = owner.enter();
+    let mut pool = Pool {
+        epoch: 7,
+        idle: VecDeque::new(),
+        spare: None,
+    };
+    let mut first = pool.reserve(7).unwrap();
+    assert!(pool.reserve(7).is_none());
+    assert!(pool.claim(6).is_none());
+    {
+        let _other = other.enter();
+        assert!(pool.claim(7).is_none());
+    }
+    let claim = pool.claim(7).unwrap();
+    assert!(pool.claim(7).is_none());
+    let (tx, _rx) = oneshot::channel();
+    assert!(claim.send(tx).is_ok());
+    assert!(first.try_recv().is_ok());
+    drop(pool.reserve(7).unwrap()); // a failed warmup must not block the next
+    let mut waiting = pool.reserve(7).unwrap();
+    pool.reset();
+    assert!(matches!(
+        waiting.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert!(pool.reserve(7).is_none());
+    assert!(pool.reserve(8).is_some());
+}
+
 fn row() -> Value {
     json!({"providerID":"opencode-go","id":"demo-free","type":"chat","enabled":true,
         "name":"Demo","headers":{"private":"do not forward"},"settings":{"baseURL":"https://unused.invalid"},
@@ -138,6 +176,8 @@ fn only_confirmed_native_tool_batches_are_actionable() {
     let call = json!({"type":"tool","name":"fos_read","id":"call1","executed":false,"state":{"status":"completed","input":{"path":"a"},"content":[{"type":"text","text":"pending-futureos"}]}});
     data["calls"] = json!([call]);
     let events = protocol::finish(&target, &request, &data).unwrap();
+    assert!(is_tool_batch(&events));
+    assert!(!is_tool_batch(&events[..2]));
     assert!(
         matches!(events.as_slice(),[Event::ToolInputStart{id,..},Event::ToolInputEnd{id:end,name,arguments,..},Event::Finish{reason:FinishReason::ToolCalls,..}] if id==end && name=="read" && arguments["path"]=="a")
     );
@@ -151,10 +191,10 @@ fn only_confirmed_native_tool_batches_are_actionable() {
         bad["id"] = json!("call2");
         bad[key] = value;
         data["calls"] = json!([call, bad]);
+        let rejected = protocol::finish(&target, &request, &data).unwrap();
+        assert!(!is_tool_batch(&rejected));
         assert!(matches!(
-            protocol::finish(&target, &request, &data)
-                .unwrap()
-                .as_slice(),
+            rejected.as_slice(),
             [Event::Usage(_), Event::Error { .. }]
         ));
     }
@@ -203,6 +243,7 @@ fn history_uses_native_calls_and_tool_results_without_prompt_wrapping() {
 fn free_usage_reconciles_disjoint_buckets_without_inventing_credits() {
     let (target, request) = fixture();
     let events = protocol::finish(&target, &request, &response("hello")).unwrap();
+    assert!(!is_tool_batch(&events));
     let Some(Event::Finish {
         usage: Some(u),
         reason: FinishReason::Stop,
@@ -226,6 +267,15 @@ fn free_usage_reconciles_disjoint_buckets_without_inventing_credits() {
     let p = Pricing::new("", Some(&m));
     let record = p.record(u, p.parts(u));
     assert_eq!(record["providerCostUsd"], 0.0);
+    let mut split = crate::models::CostSplit::default();
+    p.record_session(&mut split, u, p.parts(u));
+    assert_eq!(split.reported().open_code_cost_usd, Some(0.));
+    assert_eq!(split.reported().open_code_partial, Some(false));
+    let other = Pricing::new("codex-cli/test", None);
+    other.record_session(&mut split, &Usage::default(), [0.; 4]);
+    assert_eq!(split.reported().open_code_partial, Some(false));
+    p.record_session(&mut split, &Usage::default(), [0.; 4]);
+    assert_eq!(split.reported().open_code_partial, Some(true));
     assert_eq!(record["estimatedCostCny"], 0.0);
     assert!(record.get("creditCost").is_none());
     let mut invalid = response("hello");

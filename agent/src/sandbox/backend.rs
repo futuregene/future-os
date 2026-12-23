@@ -130,10 +130,8 @@ impl PreparedShell {
                             return Err(std::io::Error::last_os_error());
                         }
                     }
-                    // The user's `(command) 2>&1` starts too late to capture
-                    // helper/bwrap initialization errors. Share the stdout pipe
-                    // at the OS boundary; no extra pipe reader or buffering is
-                    // needed, and the existing timeout/output handling applies.
+                    // Keep helper/bwrap initialization errors on stdout even
+                    // for callers that have not already merged the streams.
                     if libc::dup2(libc::STDOUT_FILENO, libc::STDERR_FILENO) < 0 {
                         return Err(std::io::Error::last_os_error());
                     }

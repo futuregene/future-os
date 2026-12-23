@@ -88,6 +88,9 @@ pub(crate) fn get_state_to_proto(p: &GetStatePayload) -> proto::SessionState {
             credits_partial: p.usage.credits_partial,
             estimated_cost_cny: p.usage.estimated_cost_cny,
             estimate_partial: p.usage.estimate_partial,
+            estimated_cost_usd: p.usage.estimated_cost_usd,
+            open_code_cost_usd: p.usage.open_code_cost_usd,
+            open_code_partial: p.usage.open_code_partial,
             cost_input_cny: p.usage.cost_input_cny,
             cost_output_cny: p.usage.cost_output_cny,
             cost_cache_read_cny: p.usage.cost_cache_read_cny,
@@ -831,6 +834,9 @@ fn get_session_stats(data: &Value) -> Option<proto::SessionStatsResponse> {
         credits_partial: payload.credits_partial,
         estimated_cost_cny: payload.estimated_cost_cny,
         estimate_partial: payload.estimate_partial,
+        estimated_cost_usd: payload.estimated_cost_usd,
+        open_code_cost_usd: payload.open_code_cost_usd,
+        open_code_partial: payload.open_code_partial,
     })
 }
 

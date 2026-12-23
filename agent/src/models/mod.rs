@@ -354,6 +354,11 @@ impl Model {
 pub struct SessionAmounts {
     pub provider_credits: Option<f64>,
     pub estimated_cost_cny: Option<f64>,
+    /// Two denominations of the same estimate, never added together.
+    pub estimated_cost_usd: Option<f64>,
+    /// Only OpenCode requests participate. None in both fields means not used.
+    pub open_code_cost_usd: Option<f64>,
+    pub open_code_partial: Option<bool>,
     pub credits_partial: bool,
     pub estimate_partial: bool,
 }
@@ -383,16 +388,20 @@ pub struct CostSplit {
 impl CostSplit {
     /// Pre-coverage snapshots can prove an estimate, never a credit charge.
     pub fn reported(&self) -> SessionAmounts {
-        self.amounts.unwrap_or_else(|| {
+        let mut amounts = self.amounts.unwrap_or_else(|| {
             let known = !self.is_unset();
             SessionAmounts {
                 estimated_cost_cny: known
                     .then_some(self.input + self.output + self.cache_read + self.cache_write),
-                provider_credits: None,
                 credits_partial: known,
                 estimate_partial: known,
+                ..Default::default()
             }
-        })
+        });
+        // Pre-USD snapshots used the same fixed conversion. Only convert the
+        // explicit API estimate, never the old mixed total or provider credits.
+        amounts.estimated_cost_usd = amounts.estimated_cost_cny.map(|n| n / gpt::CNY_PER_USD);
+        amounts
     }
 
     pub(crate) fn record_request(&mut self, parts: [f64; 4], priced: bool, credits: Option<f64>) {
@@ -404,8 +413,9 @@ impl CostSplit {
         }
         if priced {
             self.add(parts);
-            amounts.estimated_cost_cny =
-                Some(self.input + self.output + self.cache_read + self.cache_write);
+            let estimate = self.input + self.output + self.cache_read + self.cache_write;
+            amounts.estimated_cost_cny = Some(estimate);
+            amounts.estimated_cost_usd = Some(estimate / gpt::CNY_PER_USD);
         } else {
             amounts.estimate_partial = true;
         }

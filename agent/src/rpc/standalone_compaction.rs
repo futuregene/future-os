@@ -317,11 +317,7 @@ impl StandaloneCompaction {
                 if cost > 0.0 {
                     *cumulative_cost.lock() += cost;
                 }
-                cumulative_cost_split.lock().record_request(
-                    parts,
-                    pricing.priced(),
-                    reported.credit_cost,
-                );
+                pricing.record_session(&mut cumulative_cost_split.lock(), reported, parts);
                 *usage.lock() = Some(reported.clone());
             }
         };

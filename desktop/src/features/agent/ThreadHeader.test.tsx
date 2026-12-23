@@ -35,6 +35,8 @@ const usage = {
   costCny: 99,
   providerCredits: 7.1234,
   estimatedCostCny: 1.2345,
+  estimatedCostUsd: 1.2345 / 7,
+  openCodeCostUsd: 0.00732,
   costInputCny: 0.75,
   costOutputCny: 0.4,
   costCacheReadCny: 0.08,
@@ -88,7 +90,9 @@ it("opens the breakdown from an icon, and keeps the amount out of the header", a
   const row = (label: string) =>
     document.querySelector(`[data-testid="usage-row-${label}"]`)?.textContent;
   expect(document.body.textContent).toContain("Provider credits used");
-  expect(document.body.textContent).toContain("API-equivalent estimate (CNY)");
+  expect(document.body.textContent).toContain("API-equivalent estimate");
+  expect(document.querySelector("[data-testid=usage-usd]")!.textContent).toContain("$0.176357");
+  expect(document.querySelector("[data-testid=usage-opencode]")!.textContent).toBe("$0.00732");
   expect(document.body.textContent).not.toContain("¥99");
   expect(document.querySelector("[data-testid=usage-credits]")!.textContent).toBe("7.1234");
   expect(row("Input")).toContain("750,000");
@@ -195,21 +199,21 @@ const noSplit = { costInputCny: 0, costOutputCny: 0, costCacheReadCny: 0, costCa
 
 it.each([
   { fields: { providerCredits: 0, creditsPartial: true, estimatedCostCny: undefined }, credits: "Some requests only0", estimate: "—", output: "—" },
-  { fields: { providerCredits: undefined, estimatedCostCny: 0 }, credits: "—", estimate: "¥0", output: "¥0" },
+  { fields: { providerCredits: undefined, estimatedCostCny: 0 }, credits: undefined, estimate: "¥0", output: "¥0" },
   { fields: { providerCredits: 0.00001, estimatedCostCny: 0.42, estimatePartial: true, costOutputCny: 0.42 }, credits: "<0.0001", estimate: "Some requests only¥0.42", output: "¥0.42" },
-  { fields: { providerCredits: undefined, estimatedCostCny: undefined }, credits: "—", estimate: "—", output: "—" },
+  { fields: { providerCredits: undefined, estimatedCostCny: undefined }, credits: undefined, estimate: "—", output: "—" },
 ])("keeps credits ($credits) separate from the estimate ($estimate)", async ({ fields, credits, estimate, output }) => {
   const container = render(
     <ThreadHeader
       leftPanelExpanded
       onToggleLeftPanel={() => {}}
       thread={thread}
-      usage={{ ...usage, ...noSplit, ...fields }}
+      usage={{ ...usage, ...noSplit, estimatedCostUsd: undefined, openCodeCostUsd: undefined, ...fields }}
     />,
   );
   await act(async () => container.querySelector<HTMLButtonElement>("[data-testid=thread-usage]")!.click());
   expect(document.querySelector(`[data-testid="usage-row-Output"] td:last-child`)!.textContent).toBe(output);
-  expect(document.querySelector("[data-testid=usage-credits]")!.textContent).toBe(credits);
+  expect(document.querySelector("[data-testid=usage-credits]")?.textContent).toBe(credits);
   expect(document.querySelector("[data-testid=usage-total]")!.textContent).toBe(estimate);
   expect(document.body.textContent).not.toContain("¥99");
 });
