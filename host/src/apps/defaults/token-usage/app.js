@@ -324,6 +324,24 @@ function render(data) {
   renderSessions(data.sessions || [], data.totals.tokens);
 }
 
+let retryTimer = null;
+let errorCount = 0;
+
+function stopRetry() {
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  errorCount = 0;
+}
+
+function scheduleRetry() {
+  if (retryTimer !== null || ++errorCount > 10) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    // Don't let a cached result hide a failed refresh or reset the backoff.
+    load(true);
+  }, Math.min(8000, 1000 * 2 ** (errorCount - 1)));
+}
+
 // One cached query per range + timezone: the shared SDK serves fresh results
 // from its TTL cache, shows older cached data immediately while one background
 // refresh runs, and persists the latest small result under this app's id.
@@ -338,19 +356,30 @@ const query = createQuery(async ({ key, force, signal }) => {
   key: () => `${range}:${-new Date().getTimezoneOffset()}`,
   ttlMs: 30_000,
   staleMs: 24 * 60 * 60 * 1000,
-  persist: { key: "ledger-v9", maxBytes: 256 * 1024 },
+  persist: { key: "ledger-v10", maxBytes: 256 * 1024 },
   onData: (data, meta) => {
     if (meta.key !== query.key) return;
     if (meta.fromCache && data.available && data.daily.at(-1)?.day !== localDate()) {
       void query.force().catch(() => {});
       return;
     }
+    if (!meta.fromCache) stopRetry();
     render(data);
   },
-  onError: (error) => {
+  onError: (error, meta) => {
+    if (meta.key !== query.key) return;
     setStatus("error");
     ui.subtitle.textContent = `读取失败：${error.message}`;
+    scheduleRetry();
   },
+});
+
+// The host installs the replacement token before this listener runs.
+window.addEventListener("message", ({ source, data }) => {
+  if (source !== window.parent || data?.type !== "future-app:token") return;
+  if (typeof data.token !== "string" || !data.token.trim()) return;
+  stopRetry();
+  load(true);
 });
 
 async function load(refresh = false) {
@@ -365,6 +394,7 @@ async function load(refresh = false) {
 ui.ranges.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-range]");
   if (!button) return;
+  stopRetry();
   range = button.dataset.range;
   for (const other of ui.ranges.querySelectorAll("button[data-range]")) {
     other.setAttribute("aria-selected", String(other === button));
@@ -373,6 +403,7 @@ ui.ranges.addEventListener("click", (event) => {
 });
 
 ui.refresh.addEventListener("click", () => {
+  stopRetry();
   ui.refresh.disabled = true;
   for (const key of Object.keys(RANGE_LABELS)) query.invalidate(`${key}:${-new Date().getTimezoneOffset()}`);
   load(true).finally(() => {

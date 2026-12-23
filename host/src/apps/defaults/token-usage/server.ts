@@ -6,6 +6,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 type Request = { headers?: Record<string, string | string[] | undefined>; dataDir: string; query: URLSearchParams; json?: () => unknown };
 type Row = Record<string, unknown>;
@@ -143,8 +144,8 @@ function localDay(ms: number, tzMinutes: number): string {
 
 // ── Queries ─────────────────────────────────────────────────────────────────
 
-// The terminal ledger is authoritative. A run can have many requests and
-// several models. Older runs only have totals and sometimes a pricing journal.
+// A run can have many requests and several models. Use a breakdown only
+// when it agrees with the independently stored run counters.
 const UNKNOWN_MODEL = "模型未记录";
 
 function numberOrNull(value: unknown): number | null {
@@ -175,7 +176,7 @@ type Charge = Counts & {
   reasoningTokens: number | null;
 };
 
-type UsageRow = Charge & { id: string; rid: string; title: string; day: string; lastAt: string };
+type UsageRow = Charge & { id: string; rid: string; title: string; day: string; lastAt: string; runReasoning?: number };
 
 function charge(item: Row, model = UNKNOWN_MODEL): Charge {
   return {
@@ -192,16 +193,27 @@ function charge(item: Row, model = UNKNOWN_MODEL): Charge {
   };
 }
 
-function ledger(items: unknown): Charge[] {
+function validBreakdown(item: Charge): boolean {
+  return [item.prompt, item.completion, item.cacheRead, item.cacheWrite].every(Number.isSafeInteger)
+    && item.cacheRead + item.cacheWrite <= item.prompt
+    && (item.reasoningTokens == null || (Number.isSafeInteger(item.reasoningTokens) && item.reasoningTokens <= item.completion));
+}
+
+function ledger(items: unknown, run: Charge): Charge[] {
   if (!Array.isArray(items)) return [];
-  const byRequest = new Map<string, Charge>();
+  const byRequest = new Map<string, Row>();
   for (const item of items) {
     const id = text(item?.requestId);
-    if (!id || [item.inputTokens, item.outputTokens, item.cacheReadTokens, item.cacheWriteTokens]
-      .some(value => !Number.isSafeInteger(value) || value < 0)) return [];
-    byRequest.set(id, charge(item));
+    const counts = [item?.inputTokens, item?.outputTokens, item?.cacheReadTokens, item?.cacheWriteTokens];
+    if (item?.reasoningTokens != null) counts.push(item.reasoningTokens);
+    if (!id || counts.some(value => !Number.isSafeInteger(value) || value < 0)) return [];
+    // A replay is harmless, but even a price-only conflict makes the split
+    // ambiguous. Compare before normalization and independently of key order.
+    if (byRequest.has(id) && !isDeepStrictEqual(byRequest.get(id), item)) return [];
+    byRequest.set(id, item);
   }
-  return [...byRequest.values()];
+  const rows = [...byRequest.values()].map(item => charge(item));
+  return matches(run, rows) ? rows : [];
 }
 
 function totals() {
@@ -213,7 +225,7 @@ function totals() {
   };
 }
 
-function add(sum: ReturnType<typeof totals>, row: Charge) {
+function add(sum: ReturnType<typeof totals>, row: Charge, reasoning = row.reasoningTokens) {
   sum.prompt += row.prompt;
   sum.cacheRead += row.cacheRead;
   sum.cacheWrite += row.cacheWrite;
@@ -227,15 +239,20 @@ function add(sum: ReturnType<typeof totals>, row: Charge) {
   else sum.credits = (sum.credits ?? 0) + row.credits;
   if (row.estimatedCostCny == null) sum.missingEstimate = true;
   else sum.estimatedCostCny = (sum.estimatedCostCny ?? 0) + row.estimatedCostCny;
-  if (row.reasoningTokens == null) sum.missingReasoning = true;
-  else sum.reasoningTokens = (sum.reasoningTokens ?? 0) + row.reasoningTokens;
+  if (reasoning == null) sum.missingReasoning = true;
+  else sum.reasoningTokens = (sum.reasoningTokens ?? 0) + reasoning;
 }
 
-function matches(run: Counts, items: Charge[]): boolean {
+function matches(run: Charge, items: Charge[]): boolean {
   const sum = totals();
-  for (const item of items) add(sum, item);
+  for (const item of items) {
+    if (!validBreakdown(item)) return false;
+    add(sum, item);
+  }
   return items.length > 0 && sum.prompt === run.prompt && sum.completion === run.completion
-    && sum.cacheRead === run.cacheRead && sum.cacheWrite === run.cacheWrite;
+    && sum.cacheRead === run.cacheRead && sum.cacheWrite === run.cacheWrite
+    && (run.reasoningTokens == null || (sum.missingReasoning
+      ? (sum.reasoningTokens ?? 0) <= run.reasoningTokens : sum.reasoningTokens === run.reasoningTokens));
 }
 
 // Session cost_split is an API estimate, never credits. Only use the recorded
@@ -307,7 +324,7 @@ function legacyCharges(run: Charge, events: Row[], assistants: number, metadata:
   }
   // Some old frames contain only a charge, without a token breakdown. A
   // single such frame can be retained at run scope without inventing a split.
-  if (rows.length === 1 && !rows[0].item.prompt && !rows[0].item.completion) {
+  if (rows.length === 1 && validBreakdown(rows[0].item) && !rows[0].item.prompt && !rows[0].item.completion) {
     run.credits = rows[0].item.credits;
     run.estimatedCostCny = rows[0].item.estimatedCostCny;
   }
@@ -381,6 +398,7 @@ async function loadUsageRows(db: SqliteDb, tz: number, from: number): Promise<Us
   const runs = await db.all(`SELECT lower(hex(r.session_id)) AS id, lower(hex(r.run_id)) AS rid,
       r.started_at_ms AS started, r.duration_ms AS duration, r.input_tokens, r.output_tokens, r.cache_read_tokens,
       ${run.has("cache_write_tokens") ? "r.cache_write_tokens" : "NULL"} AS cache_write_tokens,
+      ${run.has("reasoning_tokens") ? "r.reasoning_tokens" : "NULL"} AS reasoning_tokens,
       ${terminal} AS terminal,
       ${run.has("request_usage_json") ? "r.request_usage_json" : "NULL"} AS overflow,
       ${entry.size ? `(SELECT COUNT(*) FROM entries e WHERE ${scope} AND e.entry_type='assistant')` : "0"} AS assistants
@@ -388,12 +406,19 @@ async function loadUsageRows(db: SqliteDb, tz: number, from: number): Promise<Us
   const needed = new Set<string>();
   const prepared = runs.map(row => {
     const terminal = object(row.terminal);
-    let items = ledger(terminal.request_usage);
+    const fallback = charge({
+      input_tokens: row.input_tokens ?? terminal.input_tokens,
+      output_tokens: row.output_tokens ?? terminal.run_tokens,
+      cache_read_tokens: row.cache_read_tokens ?? terminal.cache_read_tokens,
+      cache_write_tokens: row.cache_write_tokens ?? terminal.cache_write_tokens,
+      model: terminal.model,
+    });
+    fallback.reasoningTokens = [row.reasoning_tokens, terminal.reasoning_tokens].map(numberOrNull)
+      .find(n => n != null && Number.isSafeInteger(n) && n <= fallback.completion) ?? null;
+    let items = ledger(terminal.request_usage, fallback);
     if (!items.length && typeof row.overflow === "string") {
-      try { items = ledger(JSON.parse(row.overflow)); } catch { /* fall back to journal */ }
+      try { items = ledger(JSON.parse(row.overflow), fallback); } catch { /* fall back to journal */ }
     }
-    const fallback = charge(row, text(terminal.model) || UNKNOWN_MODEL);
-    fallback.reasoningTokens = numberOrNull(terminal.reasoning_tokens);
     if (!items.length && fallback.prompt + fallback.completion > 0) needed.add(runKey(row));
     return { row, items, fallback };
   });
@@ -408,7 +433,19 @@ async function loadUsageRows(db: SqliteDb, tz: number, from: number): Promise<Us
       day: localDay(started, tz), id: String(row.id), rid: String(row.rid), title: text(session?.title),
       lastAt: new Date(started + (numberOrNull(row.duration) ?? 0)).toISOString(),
     };
-    for (const item of charges) result.push({ ...info, ...item });
+    // Never distribute run-only reasoning across different models. At run
+    // scope include it once, even when the request records omit this field.
+    const reasoning = fallback.reasoningTokens;
+    if (charges.length === 1) charges[0].reasoningTokens ??= reasoning;
+    const useRun = reasoning != null && charges.some(item => item.reasoningTokens == null)
+      && (charges.every(item => item.reasoningTokens == null)
+        || charges.reduce((sum, item) => sum + (item.reasoningTokens ?? 0), 0) < reasoning);
+    for (const item of charges) {
+      // Discard an impossible cache split only after reconciliation, so the
+      // replacement zeros can't legitimize an unrelated journal or price.
+      if (item.cacheRead + item.cacheWrite > item.prompt) item.cacheRead = item.cacheWrite = 0;
+      result.push({ ...info, ...item, runReasoning: useRun ? (item === charges[0] ? reasoning : 0) : undefined });
+    }
   }
   return result;
 }
@@ -428,8 +465,8 @@ function summarizeRange(rows: UsageRow[], range: string, tz: number, days: numbe
   for (const row of rows) {
     const day = byDay.get(row.day);
     if (!day) continue;
-    add(total, row);
-    add(day, row);
+    add(total, row, row.runReasoning);
+    add(day, row, row.runReasoning);
     day.sessions.add(row.id);
     const model = models.get(row.model) ?? totals();
     add(model, row);
@@ -437,7 +474,7 @@ function summarizeRange(rows: UsageRow[], range: string, tz: number, days: numbe
     const session = sessions.get(row.id) ?? {
       ...totals(), title: row.title || row.id.slice(0, 8), models: new Set<string>(), runs: new Set<string>(), lastAt: "",
     };
-    add(session, row);
+    add(session, row, row.runReasoning);
     session.models.add(row.model);
     if (!session.runs.has(row.rid)) runs++;
     session.runs.add(row.rid);
@@ -464,7 +501,7 @@ type Overview = ReturnType<typeof summarizeRange> & { db: { path: string } };
 // across reloads when both the database and its WAL are unchanged.
 const selfDataDir = join(dirname(fileURLToPath(import.meta.url)), "data");
 const cachePath = join(selfDataDir, "usage-bundle-cache.json");
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 type Bundle = { key: string; at: number; version: number; stamp: string; views: Record<string, Overview> };
 let cached: Bundle | undefined;
 let generation = 0;

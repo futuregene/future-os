@@ -5,7 +5,7 @@
   "icon": "coins",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 9,
+  "version": 10,
   "widget": {
     "path": "/api/summary",
     "ttlSeconds": 60,
