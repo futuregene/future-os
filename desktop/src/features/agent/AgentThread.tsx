@@ -88,6 +88,7 @@ export interface AgentThreadProps {
   leftPanelExpanded: boolean;
   loadingStore: boolean;
   modelId: string;
+  modelCatalog?: AgentModelOption[];
   modelOptions: AgentModelOption[];
   onModelChange: (modelId: string) => void;
   thinkingLevel: string;
@@ -231,6 +232,7 @@ export function AgentThread({
   loadingStore,
   modelId,
   modelOptions,
+  modelCatalog,
   onModelChange,
   thinkingLevel,
   onThinkingLevelChange,
@@ -1024,6 +1026,7 @@ export function AgentThread({
           className="pointer-events-auto mx-auto w-full max-w-3xl"
           disabled={composerDisabled}
           modelId={modelId}
+          modelCatalog={modelCatalog}
           modelOptions={modelOptions}
           sendBlocked={sendBlocked}
           onSendBlocked={onNeedsModel}

@@ -2888,6 +2888,7 @@ function ReadyAppShell({
                                           approvalTier={approvalChipTier}
                                           loadingStore={loadingStore}
                                           modelId={activeThreadModelId}
+                                          modelCatalog={modelOptions}
                                           modelOptions={visibleModelOptions}
                                           onModelChange={changeModel}
                                           onChangeApprovalTier={value => void changeSettings({ approvalTier: value })}

@@ -51,3 +51,32 @@ it("keeps a single-option model on its only level, and follows the list once it 
     localStorage.clear();
   }
 });
+
+it("keeps each session's model and reasoning even when hidden from the picker", () => {
+  const hidden = { id: "luna", provider: "azure1", label: "Luna", thinkingLevels: ["default", "high"] };
+  const visible = { id: "astra", provider: "codex-cli", label: "Astra", thinkingLevels: ["default"] };
+  let id = "hidden-child";
+  updateCachedAgentState(id, { model: "azure1/luna", thinkingLevel: "high" });
+  updateCachedAgentState("visible-child", { model: "codex-cli/astra" });
+  const hook = renderHook(() => useModelSelection({
+    activeThread: { id } as StoredThread,
+    selectedModelId: "codex-cli/astra",
+    setSelectedModelId: vi.fn(),
+    modelOptions: [hidden, visible],
+    visibleModelOptions: [visible],
+    refreshStore: vi.fn(),
+  }));
+  try {
+    expect(hook.current.activeThreadModelId).toBe("azure1/luna");
+    expect(hook.current.activeThinkingLevel).toBe("high");
+    id = "visible-child";
+    hook.rerender();
+    expect(hook.current.activeThreadModelId).toBe("codex-cli/astra");
+    id = "hidden-child";
+    hook.rerender();
+    expect(hook.current.activeThreadModelId).toBe("azure1/luna");
+  }
+  finally {
+    hook.unmount();
+  }
+});

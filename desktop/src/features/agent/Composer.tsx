@@ -149,6 +149,7 @@ interface ComposerProps {
   /** What pressing send means while `sendBlocked` (sign in / configure a model). */
   onSendBlocked?: () => void;
   modelId?: string;
+  modelCatalog?: AgentModelOption[];
   modelOptions: AgentModelOption[];
   /**
    * Why the picker list is empty, to tailor its empty-state copy: nothing
@@ -291,6 +292,7 @@ function ComposerImpl({
   onSendBlocked,
   modelId,
   modelOptions,
+  modelCatalog = modelOptions,
   modelsEmptyReason,
   onModelChange,
   onOpenModels,
@@ -565,7 +567,7 @@ function ComposerImpl({
   }, [attachments, saveDraft]);
 
   const activeModelId = modelId || (modelOptions[0] ? modelKey(modelOptions[0]) : "");
-  const activeModel = modelOption(activeModelId, modelOptions);
+  const activeModel = modelOption(activeModelId, modelCatalog);
   // Whether the active model consumes images as vision (inline image blocks).
   // Images are always *accepted* now — a model that can't take them still gets
   // the file path and can read it with its tools — but when this is false the
@@ -1187,6 +1189,7 @@ function ComposerImpl({
                 preparing={preparing}
                 sendBlocked={sendBlocked}
                 modelId={modelId}
+                modelCatalog={modelCatalog}
                 modelOptions={modelOptions}
                 modelsEmptyReason={modelsEmptyReason}
                 onModelChange={onModelChange}
