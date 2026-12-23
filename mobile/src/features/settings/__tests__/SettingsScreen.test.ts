@@ -45,6 +45,50 @@ const mockRemote = {
   sandboxCode: undefined as string | undefined,
   getDesktopSettings: jest.fn(async () => ({ ...stored })),
   updateDesktopSettings: jest.fn(async (patch: Partial<DesktopSettings>) => { stored = { ...stored, ...patch }; return stored; }),
+  getComputerUseStatus: jest.fn(async () => ({
+    enabled: false,
+    platformSupported: true,
+    permissionsRequired: true,
+    helperInstalled: true,
+    helperPath: "/helper",
+    socketPath: "/socket",
+    running: false,
+    permissions: { screenRecording: false, accessibility: false },
+    helperVersion: "1.0.0",
+  })),
+  setComputerUseEnabled: jest.fn(async (enabled: boolean) => ({
+    enabled,
+    platformSupported: true,
+    permissionsRequired: true,
+    helperInstalled: true,
+    helperPath: "/helper",
+    socketPath: "/socket",
+    running: false,
+    permissions: { screenRecording: false, accessibility: false },
+    helperVersion: "1.0.0",
+  })),
+  requestComputerUsePermissions: jest.fn(async () => ({
+    enabled: true,
+    platformSupported: true,
+    permissionsRequired: true,
+    helperInstalled: true,
+    helperPath: "/helper",
+    socketPath: "/socket",
+    running: false,
+    permissions: { screenRecording: false, accessibility: false },
+    helperVersion: "1.0.0",
+  })),
+  openComputerUseSettings: jest.fn(async () => ({
+    enabled: true,
+    platformSupported: true,
+    permissionsRequired: true,
+    helperInstalled: true,
+    helperPath: "/helper",
+    socketPath: "/socket",
+    running: false,
+    permissions: { screenRecording: false, accessibility: false },
+    helperVersion: "1.0.0",
+  })),
   setApprovalTier: jest.fn(async () => {}),
   switchDesktop: jest.fn(async () => {}),
   listSettingsModels: jest.fn(async () => [{ id: "same", provider: "one" }, { id: "same", provider: "two" }]),
@@ -220,7 +264,7 @@ test("a taken-over desktop offers no way into its settings", async () => {
   await mountDevice("other-desktop");
 
   const labels = tree.root.findAllByType(SettingsLink).map(node => node.props.label);
-  for (const page of ["permission", "reply", "storage", "models", "providers", "skills", "tasks"])
+  for (const page of ["permission", "reply", "storage", "computerUse", "models", "providers", "skills", "tasks"])
     expect(labels).not.toContain(`desktopSettings.${page}`);
 
   // The machine's settings are not offered while somebody else is driving it,
@@ -276,6 +320,25 @@ test("the reply page writes the choice-card switch the desktop's agent reads", a
   expect(mockRemote.updateDesktopSettings).toHaveBeenCalledWith({ choiceCards: true });
   expect(stored.choiceCards).toBe(true);
   expect(toggle("desktopSettings.choiceCards").props.value).toBe(true);
+});
+
+test("the Computer Use page opens on a desktop that advertises its settings capability", async () => {
+  mockRemote.capabilities = new Set(["desktop_settings_v1"]);
+  await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
+  await flush();
+  const capped = link("desktopSettings.computerUse");
+  expect(capped.props.disabled).toBe(true);
+  expect(capped.props.description).toBe("desktopSettings.updateDesktop");
+
+  mockRemote.capabilities = new Set(["desktop_settings_v1", "computer_use_settings_v1"]);
+  await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
+  await flush();
+  expect(link("desktopSettings.computerUse").props.disabled).toBe(false);
+
+  await act(async () => link("desktopSettings.computerUse").props.onPress());
+  await flush();
+  expect(link("desktopSettings.storage")).toBeUndefined();
+  expect(toggle("desktopSettings.computerUse").props.value).toBe(false);
 });
 
 test("the fusion editor opens on a desktop that advertises it, and is named for an older one", async () => {

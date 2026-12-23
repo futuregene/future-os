@@ -1,0 +1,285 @@
+diff --git a/desktop/shot/mock/backend.ts b/desktop/shot/mock/backend.ts
+index f6f40eb04..a62382ced 100644
+--- a/desktop/shot/mock/backend.ts
++++ b/desktop/shot/mock/backend.ts
+@@ -1210,6 +1210,21 @@ const handlers: Record<string, (args: any) => unknown> = {
+     const run = runs.find(candidate => candidate.id === args?.runId);
+     if (!run)
+       return null;
++    // tenx UI audit knobs: `?auditAbortFail=1` rejects the stop (stop-failed),
++    // `?auditAbortDelay=<ms>` holds the confirmation so "stopping" is visible.
++    const audit = typeof window === "undefined" ? null : new URLSearchParams(window.location.search);
++    if (audit?.get("auditAbortFail") === "1")
++      return Promise.reject(new Error("agent unreachable"));
++    const auditDelay = Number(audit?.get("auditAbortDelay") ?? 0);
++    if (Number.isFinite(auditDelay) && auditDelay > 0) {
++      return new Promise((resolve) => {
++        setTimeout(() => {
++          Object.assign(run as unknown as Record<string, unknown>, { status: "cancelled", endedAt: Date.now(), updatedAt: Date.now() });
++          publishShotRun(run.threadId, run.id, "cancelled");
++          resolve(run);
++        }, auditDelay);
++      });
++    }
+     setTimeout(() => {
+       Object.assign(run as unknown as Record<string, unknown>, { status: "cancelled", endedAt: Date.now(), updatedAt: Date.now() });
+       publishShotRun(run.threadId, run.id, "cancelled");
+@@ -1449,7 +1464,18 @@ const handlers: Record<string, (args: any) => unknown> = {
+   prepare_image_preview: args => ({ path: assetUrl(args?.path ?? ""), version: "1" }),
+ 
+   // ── Agent: models, providers, account ──────────────────────────────────
+-  list_agent_models: () => settingsModels(),
++  list_agent_models: () => {
++    // tenx UI audit knobs: `?auditOffline=1` reports an unreachable Agent (so
++    // the conversation stays cached but offline); `?auditModelsDelay=<ms>` holds
++    // the first catalogue read so the connecting state is visible.
++    const audit = typeof window === "undefined" ? null : new URLSearchParams(window.location.search);
++    if (audit?.get("auditOffline") === "1")
++      throw new Error("Unable to connect to Future Agent");
++    const delay = Number(audit?.get("auditModelsDelay") ?? 0);
++    if (Number.isFinite(delay) && delay > 0)
++      return new Promise(resolve => setTimeout(resolve, delay, settingsModels()));
++    return settingsModels();
++  },
+   /**
+    * A local prompt, answered as a streamed run (see `streamShotRun`).
+    *
+diff --git a/desktop/shot/mock/data.ts b/desktop/shot/mock/data.ts
+index b3d445bfa..aff0d07a8 100644
+--- a/desktop/shot/mock/data.ts
++++ b/desktop/shot/mock/data.ts
+@@ -2405,3 +2405,234 @@ index 0000000..c4f8a21
+ +  );
+ +}
+ `;
++
++// ─── tenx UI audit fixtures (temporary; ?auditUi=<id>) ───────────────────
++// Harness-only fixture threads for the D4/D6 real-UI audit. They are added to
++// the existing demo dataset only when the URL asks for them, so every other
++// capture stays unchanged.
++const auditUiParam = typeof window === "undefined"
++  ? null
++  : new URLSearchParams(window.location.search).get("auditUi");
++
++function auditRun(
++  threadId: string,
++  runId: string,
++  startedMs: number,
++  endedMs: number,
++  status = "completed",
++  errorMessage: string | null = null,
++): void {
++  runs.push({
++    id: runId,
++    threadId,
++    status,
++    modelProvider: "future",
++    modelId: "deepseek-v4-pro",
++    startedAt: startedMs,
++    endedAt: endedMs,
++    createdAt: startedMs,
++    updatedAt: endedMs,
++    ...(errorMessage ? { errorMessage } : {}),
++  } as never);
++}
++
++if (auditUiParam === "long") {
++  const auditThreadId = "th_audit_long";
++  threads.unshift(thread(auditThreadId, "ws_dopamine", pick("长会话 · 30 轮虚拟列表验收", "Long Session · 30-Exchange Virtual List Audit"), 0));
++  const entries: MockEntry[] = [];
++  for (let index = 1; index <= 30; index += 1) {
++    const runId = `run_audit_long_${index}`;
++    const startedMs = now - (70 - index * 1.5) * minute;
++    entries.push({
++      id: `au_u_${index}`,
++      kind: "message",
++      role: "user",
++      createdAtMs: startedMs,
++      runId,
++      blocks: [{
++        kind: "text",
++        text: pick(
++          `第 ${index} 轮问题：继续核对第 ${index} 组数据，并说明它对总体结论的影响。`,
++          `Exchange ${index} question: keep checking data set ${index} and explain how it affects the overall conclusion.`,
++        ),
++      }],
++      metadata: {},
++    });
++    const body = index % 5 === 0
++      ? pick(
++          `## 第 ${index} 轮结果\n\n| 指标 | 数值 | 说明 |\n| --- | --- | --- |\n| 效应量 | 0.${30 + index} | 第 ${index} 组 |\n| 样本量 | ${100 + index * 7} | 已剔除缺失 |\n| 置信区间 | [0.12, 0.${50 + (index % 9)}] | 95% |\n\n- 结论一：第 ${index} 组与总体方向一致。\n- 结论二：组间差异不显著，保留原始记录。`,
++          `## Exchange ${index} result\n\n| Metric | Value | Note |\n| --- | --- | --- |\n| Effect | 0.${30 + index} | Set ${index} |\n| Sample | ${100 + index * 7} | Missing removed |\n| Interval | [0.12, 0.${50 + (index % 9)}] | 95% |\n\n- Finding one: set ${index} agrees with the overall direction.\n- Finding two: the gap is not significant; raw rows are kept.`,
++        )
++      : index % 4 === 0
++        ? pick(
++            `第 ${index} 轮用脚本复核了分组统计：\n\n\`\`\`python\nimport pandas as pd\ndf = pd.read_csv("data/group_${index}.csv")\nprint(df.describe())\n\`\`\`\n\n结果与上一轮一致，输出已写入 \`notes/round-${index}.md\`，表格里保留了 ${index} 条样本记录。`,
++            `Exchange ${index} rechecked the grouped statistics with a script:\n\n\`\`\`python\nimport pandas as pd\ndf = pd.read_csv("data/group_${index}.csv")\nprint(df.describe())\n\`\`\`\n\nThe result matches the previous round; the output is in \`notes/round-${index}.md\` with ${index} sample rows kept in the table.`,
++          )
++        : pick(
++            `第 ${index} 轮的核对已经完成。第 ${index} 组数据与预期一致，没有发现新的异常值；有两条记录的时间戳比其余样本晚了约 ${index} 分钟，已在说明里标注。\n\n接下来可以把这一组并入总表，并检查交叉验证的每一折是否都覆盖到了。`,
++            `Exchange ${index} is checked. Set ${index} matches expectations and no new outliers appeared; two rows have timestamps about ${index} minutes later than the rest and are flagged in the notes.\n\nNext we can fold this set into the summary table and confirm every cross-validation fold is covered.`,
++          );
++    entries.push({
++      id: `au_a_${index}`,
++      kind: "message",
++      role: "assistant",
++      createdAtMs: startedMs + 20_000,
++      runId,
++      usage: { inputTokens: 4200, outputTokens: 380, cacheReadTokens: 2100 },
++      run: { status: "completed", durationMs: 18_000 },
++      blocks: [
++        { kind: "reasoning", text: pick("先核对本轮的输入，再给出结论。", "Check this exchange's inputs first, then conclude.") },
++        { kind: "text", text: body },
++      ],
++      metadata: {},
++    });
++    auditRun(auditThreadId, runId, startedMs, startedMs + 20_000);
++  }
++  entriesByThread[auditThreadId] = entries;
++}
++
++if (auditUiParam === "simple") {
++  const auditThreadId = "th_audit_simple";
++  threads.unshift(thread(auditThreadId, "ws_dopamine", pick("流式状态验收会话", "Streaming State Audit Session"), 0));
++  const startedMs = now - 8 * minute;
++  entriesByThread[auditThreadId] = [
++    {
++      id: "as_u_1",
++      kind: "message",
++      role: "user",
++      createdAtMs: startedMs,
++      runId: "run_audit_simple_1",
++      blocks: [{ kind: "text", text: pick("先给我一个简短结论。", "Give me a short conclusion first.") }],
++      metadata: {},
++    },
++    {
++      id: "as_a_1",
++      kind: "message",
++      role: "assistant",
++      createdAtMs: startedMs + 12_000,
++      runId: "run_audit_simple_1",
++      usage: { inputTokens: 1800, outputTokens: 120, cacheReadTokens: 900 },
++      run: { status: "completed", durationMs: 12_000 },
++      blocks: [{
++        kind: "text",
++        text: pick(
++          "结论：两组数据方向一致，差异不显著。下面可以在同一份报告里继续补充细节。",
++          "Conclusion: both sets point the same way and the gap is not significant. Details can be added to the same report next.",
++        ),
++      }],
++      metadata: {},
++    },
++  ];
++  auditRun(auditThreadId, "run_audit_simple_1", startedMs, startedMs + 12_000);
++}
++
++if (auditUiParam === "partial") {
++  const auditThreadId = "th_audit_partial";
++  threads.unshift(thread(auditThreadId, "ws_dopamine", pick("部分完成状态验收", "Partial Result State Audit"), 0));
++  const startedMs = now - 9 * minute;
++  const answeredMs = startedMs + 15_000;
++  entriesByThread[auditThreadId] = [
++    {
++      id: "ap_u_1",
++      kind: "message",
++      role: "user",
++      createdAtMs: startedMs,
++      runId: "run_audit_partial_1",
++      blocks: [{ kind: "text", text: pick("帮我同时跑两个脚本：一个整理表格，一个更新图注。", "Run two scripts for me: one tidies the table, the other updates the captions.") }],
++      metadata: {},
++    },
++    {
++      id: "ap_a_1",
++      kind: "message",
++      role: "assistant",
++      createdAtMs: answeredMs,
++      runId: "run_audit_partial_1",
++      usage: { inputTokens: 3000, outputTokens: 420, cacheReadTokens: 1200 },
++      run: { status: "completed", durationMs: 15_000 },
++      blocks: [
++        { kind: "reasoning", text: pick("两个工具调用都返回了错误，但文字结果已经写出。", "Both tool calls returned errors, but the written reply is already saved.") },
++        { kind: "tool_call", toolCallId: "tc_ap_1", name: "shell", arguments: { command: "python scripts/tidy_table.py" } },
++        { kind: "tool_call", toolCallId: "tc_ap_2", name: "edit", arguments: { path: "figures/captions.md" } },
++        {
++          kind: "text",
++          text: pick(
++            "表格已经整理好并写回 `notes/table.md`；图注的修改脚本报错，失败信息已保留。\n\n你可以先查看已保存的表格，再只重试失败的那一步。",
++            "The table was tidied and written back to `notes/table.md`; the caption script errored and its failure is kept.\n\nReview the saved table first, then retry only the failed step.",
++          ),
++        },
++      ],
++      metadata: {},
++    },
++    {
++      id: "ap_t_1",
++      kind: "tool",
++      role: "tool",
++      createdAtMs: answeredMs + 4000,
++      runId: "run_audit_partial_1",
++      blocks: [
++        { kind: "tool_result", toolCallId: "tc_ap_1", isError: true },
++        { kind: "tool_result", toolCallId: "tc_ap_2", isError: true },
++      ],
++      metadata: {},
++    },
++  ];
++  auditRun(auditThreadId, "run_audit_partial_1", startedMs, answeredMs + 4000);
++}
++
++if (auditUiParam === "stopped") {
++  const auditThreadId = "th_audit_stopped";
++  threads.unshift(thread(auditThreadId, "ws_dopamine", pick("已停止状态验收", "Stopped State Audit"), 0));
++  const startedMs = now - 10 * minute;
++  const answeredMs = startedMs + 12_000;
++  entriesByThread[auditThreadId] = [
++    {
++      id: "at_u_1",
++      kind: "message",
++      role: "user",
++      createdAtMs: startedMs,
++      runId: "run_audit_stopped_1",
++      blocks: [{ kind: "text", text: pick("先把结论写一半，剩下的等我确认后再继续。", "Write half the conclusion first; I will confirm before the rest.") }],
++      metadata: {},
++    },
++    {
++      id: "at_a_1",
++      kind: "message",
++      role: "assistant",
++      createdAtMs: startedMs + 6000,
++      runId: "run_audit_stopped_1",
++      run: { status: "cancelled", durationMs: 12_000 },
++      blocks: [{ kind: "text", text: pick("已保留的部分回复：两组数据的总体方向一致，差异集中在…", "Kept partial reply: both sets point the same way, and the gap is concentrated in…") }],
++      metadata: {},
++    },
++  ];
++  auditRun(auditThreadId, "run_audit_stopped_1", startedMs, answeredMs, "cancelled");
++}
++
++if (auditUiParam === "failed") {
++  const auditThreadId = "th_audit_failed";
++  threads.unshift(thread(auditThreadId, "ws_dopamine", pick("运行失败状态验收", "Failed Run State Audit"), 0));
++  const startedMs = now - 11 * minute;
++  const answeredMs = startedMs + 4000;
++  entriesByThread[auditThreadId] = [
++    {
++      id: "af_u_1",
++      kind: "message",
++      role: "user",
++      createdAtMs: startedMs,
++      runId: "run_audit_failed_1",
++      blocks: [{ kind: "text", text: pick("帮我检查一下这份数据。", "Check this data set for me.") }],
++      metadata: {},
++    },
++    {
++      id: "af_a_1",
++      kind: "message",
++      role: "assistant",
++      createdAtMs: answeredMs,
++      runId: "run_audit_failed_1",
++      run: { status: "failed", errorMessage: "upstream timeout", durationMs: 4000 },
++      blocks: [],
++      metadata: {},
++    },
++  ];
++  auditRun(auditThreadId, "run_audit_failed_1", startedMs, answeredMs, "failed", "upstream timeout");
++}

@@ -175,6 +175,21 @@ pub async fn remote_peer_request<R: tauri::Runtime>(
     runtime::request(&desktop_id, command, lane.as_deref().unwrap_or("list")).await
 }
 
+/// Enabling or rechecking may wait for Codex discovery on the paired host.
+#[tauri::command]
+pub async fn remote_peer_codex_adapter(
+    desktop_id: String,
+    action: String,
+) -> Result<Value, crate::AppError> {
+    runtime::request_within(
+        &desktop_id,
+        serde_json::json!({ "type": "codex_adapter", "action": action }),
+        "list",
+        std::time::Duration::from_secs(40),
+    )
+    .await
+}
+
 /// Ask a host whether one thinking level works for the provider its user is
 /// editing.
 ///
@@ -414,6 +429,7 @@ mod tests {
                 remote_peer_download_file,
                 remote_peer_preview_file,
                 remote_peer_upload_file,
+                remote_peer_codex_adapter,
                 remote_peer_request,
             ],
             &[
@@ -441,6 +457,10 @@ mod tests {
                     serde_json::json!({ "desktopId": "d", "cursor": 1 }),
                 ),
                 ("remote_peer_workspaces", serde_json::json!({})),
+                (
+                    "remote_peer_codex_adapter",
+                    serde_json::json!({ "desktopId": "d" }),
+                ),
                 (
                     "remote_peer_list_files",
                     serde_json::json!({ "desktopId": "d", "sessionId": "s", "path": 1 }),
@@ -713,6 +733,27 @@ mod tests {
             .expect_err("an unpaired host has no catalogue");
         assert!(error.to_string().contains("peer_not_paired"), "{error}");
         teardown(&fx.pair_id).await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn codex_adapter_returns_the_paired_agents_snapshot() {
+        let _lock = crate::remote::test_support::mock_agent_lock();
+        let (_home, fx) = start("peer-cmd-codex").await;
+        let agent = crate::remote::test_support::ensure_mock_agent();
+        let desktop_id = fx.paired.creds.desktop_id.clone();
+        let snapshot = serde_json::json!({
+            "enabled": true, "state": "ready", "version": "1.2.3",
+            "modelCount": 2, "checkedAtMs": 1234,
+        });
+        agent.script("codex_adapter", true, snapshot.clone(), "");
+        let result = remote_peer_codex_adapter(desktop_id, "recheck".into()).await;
+        teardown(&fx.pair_id).await;
+
+        assert_eq!(result.expect("remote recheck"), snapshot);
+        let sent = agent.last_full_request("codex_adapter").unwrap();
+        assert_eq!(sent.message, "recheck");
+        assert!(sent.session_id.is_empty());
     }
 
     /// The file list command addresses a session and defaults the path to the

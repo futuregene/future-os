@@ -10,9 +10,10 @@ export interface ApprovalDecisionDisabled {
 export function approvalDecisionDisabled(
   submitting: boolean,
   malformedCapability: boolean,
+  offline = false,
 ): ApprovalDecisionDisabled {
   return {
-    approved: submitting || malformedCapability,
-    rejected: submitting,
+    approved: submitting || malformedCapability || offline,
+    rejected: submitting || offline,
   };
 }

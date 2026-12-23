@@ -12,6 +12,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -115,16 +116,65 @@ const ACTIVE_STATE_LOCK: &str = "ACTIVE_GOAL_STATE.md.lock";
 const EMPTY_LOCK_WAIT: Duration = Duration::from_millis(250);
 
 /// How long to wait for a live holder to release the lock before reporting it
-/// as held. The lock covers one projection write, so this only ever waits for
-/// a concurrent writer to finish.
-const LIVE_HOLDER_WAIT: Duration = Duration::from_millis(500);
+/// as held. The lock covers one projection write, so this only waits for a
+/// concurrent writer to finish — but that writer can be descheduled (a loading
+/// CI runner, a slow disk), so the budget must be generous enough that a
+/// scheduling stall is not mistaken for a stuck holder. The budget belongs to
+/// one observed holder: a new lock file (a different holder) gets its own.
+const LIVE_HOLDER_WAIT: Duration = Duration::from_secs(5);
 
 /// Poll interval while waiting on a holder or an empty lock.
 const LIVE_HOLDER_POLL: Duration = Duration::from_millis(5);
 
 /// Bound on the acquire loop, so a pathological remove/create interleaving
-/// cannot spin forever. Reaching it means heavy contention, not a stuck lock.
-const MAX_LOCK_ATTEMPTS: usize = 512;
+/// cannot spin forever. Must comfortably cover `LIVE_HOLDER_WAIT` at
+/// `LIVE_HOLDER_POLL` (5 s / 5 ms = 1000 polls) plus the contention retries;
+/// reaching it means pathological contention, not a stuck lock.
+const MAX_LOCK_ATTEMPTS: usize = 2048;
+
+/// Suite-wide counter making the temporary publish file name unique even when
+/// threads in one process publish the lock concurrently.
+static TEMP_LOCK_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Identity of one lock file (inode on Unix, creation/modification stamps
+/// elsewhere). A waiter uses it to tell a continuously held lock from a lock
+/// that was released and re-acquired in between polls — most visibly when the
+/// old and new holder share a pid (threads of one process), where the pid in
+/// the file cannot distinguish them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LockIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(not(unix))]
+    created: Option<std::time::SystemTime>,
+    #[cfg(not(unix))]
+    modified: Option<std::time::SystemTime>,
+    #[cfg(not(unix))]
+    len: u64,
+}
+
+impl LockIdentity {
+    fn of(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                created: metadata.created().ok(),
+                modified: metadata.modified().ok(),
+                len: metadata.len(),
+            }
+        }
+    }
+}
 
 /// Windows `ERROR_ACCESS_DENIED`, reported by every operation on a file another
 /// writer is concurrently unlinking (see [`delete_pending_retry`]).
@@ -208,41 +258,56 @@ pub fn acquire_active_state_lock(goal_dir: &Path) -> Result<PathBuf> {
 
 /// Testable variant: `empty_wait` overrides [`EMPTY_LOCK_WAIT`].
 fn acquire_active_state_lock_with(goal_dir: &Path, empty_wait: Duration) -> Result<PathBuf> {
+    acquire_active_state_lock_with_waits(goal_dir, empty_wait, LIVE_HOLDER_WAIT)
+}
+
+/// Full testable variant: overrides both wait budgets.
+fn acquire_active_state_lock_with_waits(
+    goal_dir: &Path,
+    empty_wait: Duration,
+    live_wait: Duration,
+) -> Result<PathBuf> {
     fs::create_dir_all(goal_dir)?;
     let lock_path = goal_dir.join(ACTIVE_STATE_LOCK);
-    // Both deadlines start when the state is first observed, not when the call
-    // begins, so a wait for an earlier holder does not eat the later one's budget.
-    let mut live_deadline: Option<std::time::Instant> = None;
-    let mut empty_deadline: Option<std::time::Instant> = None;
+    // Each deadline is tied to one observed lock file (by identity), not to the
+    // whole call: a holder that releases and is replaced by the next holder
+    // starts a fresh budget instead of eating the later waiter's.
+    let mut live_watch: Option<(Option<LockIdentity>, std::time::Instant)> = None;
+    let mut empty_watch: Option<(Option<LockIdentity>, std::time::Instant)> = None;
     let mut delete_pending_retries = 0usize;
     for _ in 0..MAX_LOCK_ATTEMPTS {
-        // Publishing the pid is what makes us the holder; `create_new` is the
-        // atomic part. The file is briefly visible without a pid — a reader has
-        // to tolerate that instead of waiting for it to age out.
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                writeln!(file, "{}", std::process::id()).context("write pid into lock")?;
-                return Ok(lock_path);
-            }
-            Err(error) if create_is_contention(&error) => {}
-            Err(error) => return Err(error).context(format!("create {ACTIVE_STATE_LOCK}")),
+        if create_lock_file(&lock_path)? {
+            return Ok(lock_path);
         }
-        match classify_lock(&lock_path) {
-            LockState::Released => continue,
+        let (state, identity) = classify_lock(&lock_path);
+        match state {
+            LockState::Released => {
+                live_watch = None;
+                empty_watch = None;
+            }
             LockState::Live(pid) => {
-                let deadline = *live_deadline
-                    .get_or_insert_with(|| std::time::Instant::now() + LIVE_HOLDER_WAIT);
-                if std::time::Instant::now() >= deadline {
+                empty_watch = None;
+                let started = match live_watch {
+                    Some((seen, started)) if seen == identity => started,
+                    _ => {
+                        let now = std::time::Instant::now();
+                        live_watch = Some((identity, now));
+                        now
+                    }
+                };
+                if std::time::Instant::now() >= started + live_wait {
                     bail!("{ACTIVE_STATE_LOCK} held by pid {pid}");
                 }
                 std::thread::sleep(LIVE_HOLDER_POLL);
             }
             LockState::Dead => {
+                live_watch = None;
+                empty_watch = None;
+                // Take over the exact dead file we classified; a fresh live
+                // lock that replaced it in the meantime must not be unlinked.
+                if !still_replaceable(&lock_path, identity, LockStateKind::Dead) {
+                    continue;
+                }
                 if let Err(error) = remove_lock_file(&lock_path) {
                     if delete_pending_retry(&mut delete_pending_retries, &error) {
                         continue;
@@ -251,16 +316,27 @@ fn acquire_active_state_lock_with(goal_dir: &Path, empty_wait: Duration) -> Resu
                 }
             }
             LockState::Empty => {
-                let deadline =
-                    *empty_deadline.get_or_insert_with(|| std::time::Instant::now() + empty_wait);
-                if std::time::Instant::now() >= deadline {
-                    // Still no pid after the grace period: the writer that created
-                    // it is gone, not slow.
-                    if let Err(error) = remove_lock_file(&lock_path) {
-                        if delete_pending_retry(&mut delete_pending_retries, &error) {
-                            continue;
+                live_watch = None;
+                let started = match empty_watch {
+                    Some((seen, started)) if seen == identity => started,
+                    _ => {
+                        let now = std::time::Instant::now();
+                        empty_watch = Some((identity, now));
+                        now
+                    }
+                };
+                if std::time::Instant::now() >= started + empty_wait {
+                    // Still no pid after the grace period, on the same file: the
+                    // writer that created it is gone, not slow. Re-checking the
+                    // identity keeps a writer that wrote its pid meanwhile safe.
+                    if still_replaceable(&lock_path, identity, LockStateKind::Empty) {
+                        if let Err(error) = remove_lock_file(&lock_path) {
+                            if delete_pending_retry(&mut delete_pending_retries, &error) {
+                                continue;
+                            }
+                            return Err(error).context("remove abandoned lock");
                         }
-                        return Err(error).context("remove abandoned lock");
+                        empty_watch = None;
                     }
                 } else {
                     std::thread::sleep(LIVE_HOLDER_POLL);
@@ -271,21 +347,124 @@ fn acquire_active_state_lock_with(goal_dir: &Path, empty_wait: Duration) -> Resu
     bail!("could not acquire {ACTIVE_STATE_LOCK} (contended)")
 }
 
-/// Read the lock file and say what it means. Classification is a pure read; the
-/// waiting happens in the acquire loop.
-fn classify_lock(lock_path: &Path) -> LockState {
-    let raw = match fs::read_to_string(lock_path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return LockState::Released,
+/// Create the lock file with this process's pid already inside it.
+///
+/// The pid is written to a private temp file and hard-linked into place, so the
+/// lock is published atomically *with* its content: no acquirer can observe a
+/// freshly published lock before its pid is readable. That closes the window in
+/// which a waiter used to age out an "empty" lock and delete the winner's lock
+/// underneath it. `Ok(false)` means another writer holds the lock (contention).
+fn create_lock_file(lock_path: &Path) -> Result<bool> {
+    use std::io::Write;
+
+    let dir = lock_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let sequence = TEMP_LOCK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp_path = dir.join(format!(
+        ".{ACTIVE_STATE_LOCK}.{}.{}.tmp",
+        std::process::id(),
+        sequence
+    ));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
+    {
+        Ok(mut file) => {
+            let write_result = writeln!(file, "{}", std::process::id());
+            drop(file);
+            if let Err(error) = write_result {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error).context("write pid into lock");
+            }
+            let link_result = fs::hard_link(&temp_path, lock_path);
+            let _ = fs::remove_file(&temp_path);
+            match link_result {
+                Ok(()) => Ok(true),
+                Err(error) if create_is_contention(&error) => Ok(false),
+                // Filesystems without hard links fall back to the direct
+                // create-new path; the lock still works, just without the
+                // atomic publication.
+                Err(_) => direct_create_lock(lock_path),
+            }
+        }
+        // The directory refused even a private temp file (read-only dir or a
+        // path where the lock name is a directory). Fall back to the direct
+        // create so the existing path still reports the error or held-lock
+        // classification the caller expects.
+        Err(_) => direct_create_lock(lock_path),
+    }
+}
+
+/// Direct `create_new` publication, used when a temp file cannot be created.
+fn direct_create_lock(lock_path: &Path) -> Result<bool> {
+    use std::io::Write;
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(lock_path)
+    {
+        Ok(mut file) => {
+            writeln!(file, "{}", std::process::id()).context("write pid into lock")?;
+            Ok(true)
+        }
+        Err(error) if create_is_contention(&error) => Ok(false),
+        Err(error) => Err(error).context(format!("create {ACTIVE_STATE_LOCK}")),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LockStateKind {
+    Dead,
+    Empty,
+}
+
+/// Is the lock still the same replaceable file we just classified? Guards the
+/// takeover unlink against a concurrent release/re-create or a pid write.
+fn still_replaceable(
+    lock_path: &Path,
+    expected_identity: Option<LockIdentity>,
+    expected_kind: LockStateKind,
+) -> bool {
+    let (state, identity) = classify_lock(lock_path);
+    identity == expected_identity
+        && matches!(
+            (expected_kind, state),
+            (LockStateKind::Dead, LockState::Dead) | (LockStateKind::Empty, LockState::Empty)
+        )
+}
+
+/// Read the lock file and say what it means (and which file it was).
+/// Classification is a pure read; the waiting happens in the acquire loop.
+fn classify_lock(lock_path: &Path) -> (LockState, Option<LockIdentity>) {
+    let mut file = match fs::File::open(lock_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (LockState::Released, None)
+        }
         // Unreadable for any other reason: treat like empty, so a permissions
         // oddity cannot wedge the projection forever.
-        Err(_) => String::new(),
+        Err(_) => {
+            let identity = fs::metadata(lock_path).ok().map(|m| LockIdentity::of(&m));
+            return (LockState::Empty, identity);
+        }
     };
-    match raw.trim().parse::<u32>() {
+    let identity = file.metadata().ok().map(|m| LockIdentity::of(&m));
+    let mut raw = String::new();
+    use std::io::Read;
+    if file.read_to_string(&mut raw).is_err() {
+        // e.g. a directory squatting on the lock name (Unix opens it fine but
+        // cannot read it as text).
+        raw.clear();
+    }
+    let state = match raw.trim().parse::<u32>() {
         Ok(pid) if pid_alive(pid) => LockState::Live(pid),
         Ok(_) => LockState::Dead,
         Err(_) => LockState::Empty,
-    }
+    };
+    (state, identity)
 }
 
 /// Remove a lock file we decided to take over; a concurrent cleanup is fine.
@@ -814,6 +993,68 @@ mod tests {
                 handle.join().unwrap();
             }
         }
+    }
+
+    /// The wait budget belongs to one observed lock file, not to the whole
+    /// acquire. A live holder that releases and is replaced by the next holder
+    /// (same pid — threads of one process, or a pid reused across processes)
+    /// must not consume the budget of the next one: under load the old
+    /// `live_deadline` started at the first observation and never reset, so an
+    /// acquire could bail "held by pid" while the lock was changing hands
+    /// underneath it.
+    #[test]
+    fn a_live_holder_turnover_resets_the_wait_budget() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_path(dir.path());
+        let own_pid = std::process::id();
+        std::fs::write(&lock, format!("{own_pid}\n")).unwrap();
+
+        // Pretend to be a live holder handing the lock over to the next live
+        // holder (threads in this process share `own_pid`). Renaming a fresh
+        // temp file over the lock keeps the lock continuously present with a
+        // new file identity each time.
+        let stop = Arc::new(AtomicBool::new(false));
+        let toggler = {
+            let stop = Arc::clone(&stop);
+            let path = lock.clone();
+            std::thread::spawn(move || {
+                let mut sequence = 0u32;
+                while !stop.load(Ordering::Relaxed) {
+                    sequence += 1;
+                    let temp = path.with_file_name(format!(".handover-{sequence}.tmp"));
+                    std::fs::write(&temp, format!("{own_pid}\n")).unwrap();
+                    std::fs::rename(&temp, &path).unwrap();
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+            })
+        };
+        let live_wait = Duration::from_millis(250);
+        let acquire = {
+            let dir = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                acquire_active_state_lock_with_waits(&dir, Duration::ZERO, live_wait)
+            })
+        };
+        // Hand over for several budgets on one holder, then release. The
+        // budget is deliberately well above a loaded macOS runner's scheduling
+        // jitter: 60 ms flaked under the full library matrix when the toggler
+        // was descheduled past the waiter's live-holder budget. This still
+        // exceeds a single budget by 4x, so the old fixed `live_deadline`
+        // implementation would bail while the lock changes hands.
+        std::thread::sleep(Duration::from_millis(1_000));
+        stop.store(true, Ordering::Relaxed);
+        toggler.join().unwrap();
+        std::fs::remove_file(&lock).unwrap();
+
+        let acquired = acquire.join().unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&acquired).unwrap().trim(),
+            own_pid.to_string()
+        );
+        release_active_state_lock(&acquired);
     }
 
     /// A directory squatting on the lock name is not a lock: no pid can be

@@ -753,3 +753,76 @@ fn folded_first_paint_keeps_only_prompts_and_final_answers_then_expands_the_exch
     );
     assert_eq!(expanded_entries[4]["blocks"][0]["kind"], json!("tool_call"));
 }
+
+#[test]
+fn tenx_followup_measures_folded_first_paint() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Manager::new(dir.path().join("sessions"));
+    let store = manager.storage().unwrap();
+    store.reserve_segmented("s").unwrap();
+    let large = "tool output line\n".repeat(12_000);
+    let mut entries = Vec::new();
+    for i in 0..12 {
+        entries.push(json!({"id": format!("u{i}"), "type": "user", "role": "user",
+            "timestamp": format!("2026-01-01T00:00:{i:02}Z"), "content": [{"type": "text", "text": format!("question {i}")}]}));
+        entries.push(json!({"id": format!("a{i}"), "type": "assistant", "role": "assistant",
+            "timestamp": format!("2026-01-01T00:01:{i:02}Z"),
+            "content": [{"type": "reasoning", "text": "thinking"},
+                {"type": "tool_call", "id": format!("call-{i}"), "name": "read", "args": {"path": "/synthetic"}}]}));
+        entries.push(json!({"id": format!("t{i}"), "type": "tool", "role": "tool",
+            "timestamp": format!("2026-01-01T00:02:{i:02}Z"),
+            "content": [{"type": "tool_result", "tool_call_id": format!("call-{i}"), "content": large}]}));
+        entries.push(
+            json!({"id": format!("f{i}"), "type": "assistant", "role": "assistant",
+            "timestamp": format!("2026-01-01T00:03:{i:02}Z"),
+            "content": [{"type": "text", "text": format!("final answer {i}")}]}),
+        );
+    }
+    store.replace("s", entries).unwrap();
+    let started = std::time::Instant::now();
+    let full = manager
+        .history_page("s", Some(i64::MAX), None, Some(10))
+        .unwrap();
+    let full_ms = started.elapsed().as_millis();
+    let full_bytes = serde_json::to_string(&full).unwrap().len();
+    let started = std::time::Instant::now();
+    let folded3 = manager
+        .read_folded_history_page("s", None, Some(3))
+        .unwrap();
+    let folded3_ms = started.elapsed().as_millis();
+    let folded3_bytes = serde_json::to_string(&folded3).unwrap().len();
+    let started = std::time::Instant::now();
+    let folded10 = manager
+        .read_folded_history_page("s", None, Some(10))
+        .unwrap();
+    let folded10_ms = started.elapsed().as_millis();
+    let folded10_bytes = serde_json::to_string(&folded10).unwrap().len();
+    eprintln!("TENX_D3_MEASURE full_bytes={full_bytes} full_ms={full_ms} full_entries={} folded3_bytes={folded3_bytes} folded3_ms={folded3_ms} folded3_entries={} folded10_bytes={folded10_bytes} folded10_ms={folded10_ms} folded10_entries={}",
+        full["entries"].as_array().unwrap().len(),
+        folded3["entries"].as_array().unwrap().len(),
+        folded10["entries"].as_array().unwrap().len());
+    assert!(folded10_bytes < full_bytes);
+}
+
+#[test]
+fn folded_history_keeps_a_standalone_question_after_the_previous_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Manager::new(dir.path().join("sessions"));
+    let store = manager.storage().unwrap();
+    store.reserve_segmented("s").unwrap();
+    store.replace("s",vec![
+        json!({"id":"u","type":"user","role":"user","content":[{"type":"text","text":"help"}]}),
+        json!({"id":"a","type":"assistant","role":"assistant","content":[{"type":"text","text":"previous answer"}]}),
+        json!({"id":"q","type":"assistant","role":"assistant","meta":{"persistentClarification":true},"content":[{"type":"text","text":"which one?"}]}),
+    ]).unwrap();
+    let page = manager
+        .read_folded_history_page("s", None, Some(1))
+        .unwrap();
+    assert_eq!(page["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(page["entries"][1]["blocks"][0]["text"], "previous answer");
+    assert_eq!(page["entries"][2]["blocks"][0]["text"], "which one?");
+    assert_eq!(
+        page["entries"][2]["metadata"]["persistentClarification"],
+        true
+    );
+}

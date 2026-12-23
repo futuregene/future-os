@@ -56,7 +56,15 @@ pub fn advertised_features(terminal: bool) -> Vec<&'static str> {
         "compaction_v1",
         "fusion_v1",
         "fusion_settings_v1",
+        "persistent_v1",
+        "persistent_prompt_v1",
+        "computer_use_v1",
+        // The host-side global Computer Use switch, helper status and permission
+        // prompts. Separate from `computer_use_v1`, which only gates the
+        // per-conversation opt-in on a session.
+        "computer_use_settings_v1",
         "provider_management_v1",
+        "codex_adapter_v1",
         "fork_v1",
         "tasks_v1",
         "task_deps_v1",

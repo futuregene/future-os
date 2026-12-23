@@ -116,7 +116,7 @@ function buttonByText(container: HTMLElement, text: string) {
 // they switch: "Workspaces" and "Recent" are one property of the list, and the
 // switch is drawn in the nav's own column. They are in this set on purpose — the
 // assertion's job is to make every addition here deliberate.
-const EXPECTED_NAV_ENTRIES = ["New Chat", "Models", "Skills", "Scheduled tasks", "Remote", "Workspaces", "Recent", "Alpha", "Aalice"];
+const EXPECTED_NAV_ENTRIES = ["New Chat", "Models", "Skills", "Scheduled tasks", "Remote", "Search", "Workspaces", "Recent", "Alpha", "Aalice"];
 
 beforeEach(() => {
   localStorage.clear();

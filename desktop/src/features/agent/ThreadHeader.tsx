@@ -85,7 +85,12 @@ export function ThreadHeader({
           onToggle={onToggleLeftPanel}
         />
         <div className="flex min-w-0 flex-1 items-center">
-          <div className="min-w-0 truncate text-sm font-semibold text-ink">{thread?.title ?? t("thread.defaultTitle")}</div>
+          {/* Keep the conversation title readable when the qualifier badges
+              compete for space: the title keeps a minimum width on the
+              narrow/medium header (the badges truncate first, and are
+              hidden below `sm`), while wide headers keep their natural
+              content width. */}
+          <div className="min-w-0 truncate text-sm font-semibold text-ink sm:min-w-24 lg:min-w-0">{thread?.title ?? t("thread.defaultTitle")}</div>
           {machine}
           {workspace}
         </div>

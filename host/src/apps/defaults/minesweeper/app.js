@@ -1,4 +1,6 @@
-// Minesweeper app: no dependencies, no inline script (app CSP).
+// Run `bun build.mjs` after edits. Remote pages cannot resolve nested JS imports.
+import { appIsActive, createLifecycle } from "../shared/app-lifecycle.js";
+import { createRenderLoop, detectRenderBudget } from "../shared/render-budget.js";
 
 const LEVELS = {
   beginner: { name: "初级", cols: 9, rows: 9, mines: 10, maxCell: 46 },
@@ -51,12 +53,12 @@ let exploded = -1;
 let elapsedMs = 0;
 let since = null;
 let tickId = null;
-let appActive = true;
+const renderBudget = detectRenderBudget();
+let appActive = appIsActive();
 let resizeQueued = false;
 
-let confettiFrame = null;
+let confettiLoop = null;
 let confettiPieces = [];
-let confettiLast = 0;
 let confettiStart = 0;
 let confettiDuration = 0;
 let confettiSize = { w: 0, h: 0 };
@@ -284,6 +286,74 @@ function newGame(nextLevel) {
   buildBoard();
 }
 
+function snapshotGame() {
+  return {
+    levelKey,
+    elapsedMs: currentElapsed(),
+    started,
+    over,
+    won,
+    mine: Array.from(mine),
+    adj: Array.from(adj),
+    revealed: Array.from(revealed),
+    flagged: Array.from(flagged),
+    flagCount,
+    revealedCount,
+    exploded,
+  };
+}
+
+function restoreGame(state) {
+  if (!state || typeof state !== "object" || !LEVELS[state.levelKey]) return false;
+  const nextCfg = LEVELS[state.levelKey];
+  const total = nextCfg.cols * nextCfg.rows;
+  const validBytes = (value) => Array.isArray(value)
+    && value.length === total
+    && value.every((entry) => entry === 0 || entry === 1);
+  if (!validBytes(state.mine) || !validBytes(state.adj) || !validBytes(state.revealed) || !validBytes(state.flagged)) {
+    return false;
+  }
+  levelKey = state.levelKey;
+  cfg = nextCfg;
+  stopTimer();
+  stopCelebration();
+  elapsedMs = Number.isFinite(state.elapsedMs) ? Math.max(0, state.elapsedMs) : 0;
+  since = null;
+  started = Boolean(state.started);
+  over = Boolean(state.over);
+  won = Boolean(state.won);
+  mine = Uint8Array.from(state.mine);
+  adj = Uint8Array.from(state.adj);
+  revealed = Uint8Array.from(state.revealed);
+  flagged = Uint8Array.from(state.flagged);
+  flagCount = Number.isFinite(state.flagCount) ? state.flagCount : 0;
+  revealedCount = Number.isFinite(state.revealedCount) ? state.revealedCount : 0;
+  exploded = Number.isInteger(state.exploded) ? state.exploded : -1;
+  updateMineCounter();
+  updateTimerDisplay();
+  subtitleEl.textContent = cfg.name + " · " + cfg.cols + " × " + cfg.rows + " · " + cfg.mines + " 颗雷";
+  for (const btn of levelButtons) {
+    const on = btn.dataset.level === levelKey;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  buildBoard();
+  for (let i = 0; i < cells.length; i++) updateCell(i);
+  if (won) {
+    const seconds = Math.max(1, Math.floor(elapsedMs / 1000));
+    setFace("won");
+    setStatus("通关！用时 " + seconds + " 秒", "win");
+  } else if (over) {
+    setFace("lost");
+    setStatus("踩到雷了，点笑脸或换一局重来", "lose");
+  } else {
+    setFace("playing");
+    setStatus(DEFAULTS_HINT);
+    if (started && appActive) resumeTimer();
+  }
+  return true;
+}
+
 function floodReveal(startIndex) {
   const stack = [startIndex];
   while (stack.length) {
@@ -385,14 +455,12 @@ function winGame() {
 }
 
 function prefersReducedMotion() {
-  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return renderBudget.reducedMotion
+    || (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 }
 
 function stopCelebration() {
-  if (confettiFrame !== null) {
-    cancelAnimationFrame(confettiFrame);
-    confettiFrame = null;
-  }
+  if (confettiLoop) confettiLoop.stop();
   confettiPieces = [];
   if (confettiCtx && confettiCanvas) {
     confettiCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -400,11 +468,61 @@ function stopCelebration() {
   }
 }
 
+function drawConfetti(dt, now) {
+  if (!confettiPieces.length || !confettiCtx) {
+    stopCelebration();
+    return;
+  }
+  const step = Math.min(0.032, Math.max(0.001, dt));
+  const t = now - confettiStart;
+  const fade = Math.max(0, Math.min(1, (confettiDuration - t) / 700));
+  const ctx = confettiCtx;
+  ctx.clearRect(0, 0, confettiSize.w, confettiSize.h);
+  ctx.globalAlpha = fade;
+  for (const p of confettiPieces) {
+    p.vy += 1150 * step;
+    p.vx *= Math.pow(0.45, step);
+    p.x += p.vx * step;
+    p.y += p.vy * step;
+    p.rot += p.vr * step;
+    p.wobble += step * 9;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rot);
+    ctx.fillStyle = p.color;
+    if (p.shape === 0) {
+      ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+    } else if (p.shape === 1) {
+      ctx.beginPath();
+      ctx.arc(0, 0, p.w * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const thin = 0.35 + 0.65 * Math.abs(Math.sin(p.wobble));
+      ctx.fillRect(-p.w / 2, (-p.h * thin) / 2, p.w, p.h * thin);
+    }
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+  if (t >= confettiDuration) stopCelebration();
+}
+
+function ensureConfettiLoop() {
+  if (!confettiLoop) {
+    confettiLoop = createRenderLoop(drawConfetti, {
+      fps: renderBudget.fps,
+      idleMs: 0,
+      isBusy: () => confettiPieces.length > 0,
+      wakeEvents: false,
+    });
+  }
+  return confettiLoop;
+}
+
 function celebrate() {
   stopCelebration();
   if (!confettiCtx || !confettiCanvas || prefersReducedMotion() || !appActive) return;
 
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const dpr = Math.min(renderBudget.dprCap, window.devicePixelRatio || 1);
   const w = Math.max(1, window.innerWidth);
   const h = Math.max(1, window.innerHeight);
   confettiCanvas.width = Math.round(w * dpr);
@@ -441,51 +559,10 @@ function celebrate() {
   }
   confettiPieces = pieces;
   confettiStart = performance.now();
-  confettiLast = confettiStart;
   confettiDuration = 3000;
-
-  const frame = (now) => {
-    confettiFrame = null;
-    if (!appActive) {
-      stopCelebration();
-      return;
-    }
-    const dt = Math.min(0.032, Math.max(0.001, (now - confettiLast) / 1000));
-    confettiLast = now;
-    const t = now - confettiStart;
-    const fade = Math.max(0, Math.min(1, (confettiDuration - t) / 700));
-    const ctx = confettiCtx;
-    ctx.clearRect(0, 0, confettiSize.w, confettiSize.h);
-    ctx.globalAlpha = fade;
-    for (const p of pieces) {
-      p.vy += 1150 * dt;
-      p.vx *= Math.pow(0.45, dt);
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.rot += p.vr * dt;
-      p.wobble += dt * 9;
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.rot);
-      ctx.fillStyle = p.color;
-      if (p.shape === 0) {
-        ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
-      } else if (p.shape === 1) {
-        ctx.beginPath();
-        ctx.arc(0, 0, p.w * 0.55, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        const thin = 0.35 + 0.65 * Math.abs(Math.sin(p.wobble));
-        ctx.fillRect(-p.w / 2, (-p.h * thin) / 2, p.w, p.h * thin);
-      }
-      ctx.restore();
-    }
-    ctx.globalAlpha = 1;
-    if (t < confettiDuration) confettiFrame = requestAnimationFrame(frame);
-    else stopCelebration();
-  };
-
-  confettiFrame = requestAnimationFrame(frame);
+  const loop = ensureConfettiLoop();
+  loop.wake();
+  loop.start();
 }
 
 async function loadScores() {
@@ -602,18 +679,18 @@ function setAppActive(active) {
   }
 }
 
-if (typeof window.futureApp !== "undefined" && typeof window.futureApp.active === "boolean") {
-  appActive = window.futureApp.active;
-}
-window.addEventListener("futureapp:visibilitychange", (event) => {
-  const active = event && event.detail && typeof event.detail.active === "boolean"
-    ? event.detail.active
-    : !(window.futureApp && window.futureApp.active === false);
-  setAppActive(active);
-});
-document.addEventListener("visibilitychange", () => {
-  setAppActive(!document.hidden && !(window.futureApp && window.futureApp.active === false));
+// Persist the board across hide/reload and pause the timer and confetti while
+// the app is off screen (shared helper tracks futureApp.active and document).
+let restoredGame = false;
+createLifecycle({
+  storageKey: "game",
+  saveState: snapshotGame,
+  restoreState: (state) => {
+    restoredGame = restoreGame(state);
+  },
+  onSuspend: () => setAppActive(false),
+  onResume: () => setAppActive(true),
 });
 
-newGame();
+if (!restoredGame) newGame();
 loadScores();

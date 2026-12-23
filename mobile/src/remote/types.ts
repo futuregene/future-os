@@ -146,3 +146,63 @@ export interface MobileAttachment {
   uploadId?: string;
   contentHash?: string;
 }
+
+/** Server-owned Persistent Mode task, as answered by `get_persistent`. */
+export interface PersistentTask {
+  id: string;
+  revision: number;
+  generation: number;
+  phase: "active" | "waiting" | "paused" | "done" | "stopped";
+  enabled: boolean;
+  objective: string;
+  clarification?: string;
+  progress?: string;
+  rounds: number;
+  spentMicros: number;
+  reservedMicros?: number;
+  softLimitWarned?: boolean;
+  wakeAtMs?: number;
+  pauseReason?: string;
+  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number | null; softCreditLimitMicros?: number | null };
+  finishSummary?: string;
+}
+export interface PersistentSnapshot {
+  enabled: boolean;
+  task?: PersistentTask | null;
+}
+
+/** Per-conversation Computer Use opt-in, as answered by `get_session_computer_use`. */
+export interface SessionComputerUseState {
+  enabled: boolean;
+  globalEnabled: boolean;
+  effective: boolean;
+  modelSupportsImages?: boolean;
+}
+
+export interface ComputerUsePrerequisite {
+  id: string;
+  ok: boolean;
+  required: boolean;
+  detail: string;
+}
+
+/** Global Computer Use switch, helper and OS permission status on the desktop. */
+export interface ComputerUseStatus {
+  enabled: boolean;
+  platformSupported: boolean;
+  permissionsRequired?: boolean;
+  helperInstalled: boolean;
+  helperPath: string;
+  socketPath: string;
+  running: boolean;
+  permissions: { screenRecording: boolean; accessibility: boolean; secureInput?: boolean };
+  helperVersion: string;
+  frontmost?: { app?: string; title?: string } | null;
+  error?: string | null;
+  backend?: string | { name?: string; id?: string; kind?: string; platform?: string; route?: string } | null;
+  capabilities?: Record<string, boolean | string | number | string[] | null | undefined> | string[] | null;
+  features?: Record<string, boolean | string | number | string[] | null | undefined> | string[] | null;
+  degradation?: string | string[] | { active?: boolean; degraded?: boolean; reason?: string; reasons?: string[]; detail?: string } | null;
+  lastRequestMs?: number | null;
+  prerequisites?: ComputerUsePrerequisite[];
+}

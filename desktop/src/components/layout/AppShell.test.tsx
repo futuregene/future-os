@@ -22,6 +22,7 @@ interface HookSpies {
   installAgentEventListener: () => void;
   /** The backend's own list of runs still in flight (archive asks it first). */
   listActiveThreads: () => Promise<StoredThread[]>;
+  listThreads: () => Promise<StoredThread[]>;
   markThreadOpened: (threadId: string) => void;
   openExternalUrl: (url: string) => void;
   pinThread: (input: unknown) => void;
@@ -40,6 +41,7 @@ interface HookSpies {
   revalidateAgentState: (threadId: string) => void;
   saveComposerDraft: (key: string, draft: unknown) => void;
   setSelectedModelId: (modelId: string) => void;
+  stagePromptForThread: (threadId: string, content: string, attachments?: unknown[]) => void;
   startNewConversation: (input: unknown) => Promise<void>;
   toggleTerminal: () => void;
   useAgentStatus: () => unknown;
@@ -54,6 +56,7 @@ interface HookSpies {
 const children = vi.hoisted(() => ({
   activityRail: null as unknown,
   agentThread: null as unknown,
+  appsView: null as unknown,
   appShellDialogs: null as unknown,
   contextPanel: null as unknown,
   conversationSettings: null as unknown,
@@ -107,6 +110,15 @@ vi.mock("../../features/agent/AgentThread", async () => {
     AgentThread: (props: unknown) => {
       children.agentThread = props;
       return createElement("div", { "data-child": "agent-thread" });
+    },
+  };
+});
+vi.mock("../../features/apps/AppsView", async () => {
+  const { createElement } = await import("react");
+  return {
+    AppsView: (props: unknown) => {
+      children.appsView = props;
+      return createElement("div", { "data-child": "apps-view" });
     },
   };
 });
@@ -399,6 +411,7 @@ vi.mock("./hooks/useNewConversation", () => ({
   useNewConversation: () => ({
     consumePendingPrompt: vi.fn(),
     pendingPrompt: null,
+    stagePromptForThread: mocks.hooks.stagePromptForThread,
     startNewConversation: mocks.hooks.startNewConversation,
   }),
 }));
@@ -418,6 +431,26 @@ vi.mock("./hooks/useRemotePeers", () => ({
     peers: mocks.remotePeers?.peers ?? [],
     refresh: mocks.hooks.refreshRemotePeers,
     refreshPeers: mocks.hooks.refreshRemotePeerLabels,
+  }),
+}));
+vi.mock("../../features/apps/useApps", () => ({
+  // The shell decides when the list is active; this suite only hands it a
+  // snapshot so the palette's app rows and open request can be measured.
+  useApps: (enabled: boolean) => ({
+    error: null,
+    loading: false,
+    reload: vi.fn(),
+    snapshot: enabled ? ((mocks.store.appsSnapshot as unknown) ?? null) : null,
+  }),
+}));
+vi.mock("../../features/apps/useRemoteApps", () => ({
+  // Mirrors the real hook's gate: enabled + open palette. The shell's rows are
+  // what this suite measures; host reads have their own test file.
+  useRemoteApps: (_peers: unknown[], enabled: boolean, active: boolean) => ({
+    errors: {},
+    loading: false,
+    reload: vi.fn(),
+    snapshots: enabled && active ? ((mocks.store.remoteAppsSnapshots as unknown) ?? {}) : {},
   }),
 }));
 vi.mock("./hooks/useThreadStore", () => ({ useThreadStore: () => mocks.store.threadStore }));
@@ -492,6 +525,7 @@ vi.mock("../../integrations/storage/threadStore", () => ({
   archiveWorkspace: (workspaceId: string) => mocks.hooks.archiveWorkspace?.(workspaceId),
   createWorkspace: (input: { createDirectory: boolean; path: string }) => mocks.hooks.createWorkspace?.(input),
   listActiveThreads: () => mocks.hooks.listActiveThreads?.() ?? Promise.resolve([]),
+  listThreads: () => mocks.hooks.listThreads?.() ?? Promise.resolve([]),
   markThreadOpened: (threadId: string) => mocks.hooks.markThreadOpened?.(threadId),
   setForegroundThread: () => {},
   pinThread: (input: unknown) => mocks.hooks.pinThread?.(input),
@@ -733,6 +767,7 @@ function installPerTestState() {
     createWorkspace: vi.fn(async () => chatWorkspace),
     installAgentEventListener: vi.fn(),
     listActiveThreads: vi.fn(async () => []),
+    listThreads: vi.fn(async () => []),
     markThreadOpened: vi.fn(async () => {}),
     openExternalUrl: vi.fn(async () => {}),
     pinThread: vi.fn(async () => {}),
@@ -750,6 +785,7 @@ function installPerTestState() {
     revalidateAgentState: vi.fn(),
     saveComposerDraft: vi.fn(),
     setSelectedModelId: vi.fn(),
+    stagePromptForThread: vi.fn(),
     startNewConversation: vi.fn(async () => {}),
     stopThreads: vi.fn(async () => {}),
     toggleTerminal: vi.fn(),
@@ -4194,6 +4230,348 @@ describe("app shell keyboard commands", () => {
     expect(setActiveThreadId).toHaveBeenLastCalledWith("t0");
     expect(rail().active).toBe("workspace");
     view.unmount();
+  });
+
+  it("lists apps in the palette and opens the chosen one in the apps section", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.store.appsSnapshot = {
+      apps: [
+        { description: "Live CPU, GPU and memory", hasBackend: true, icon: "gauge", id: "system-monitor", pinned: true, status: "ok", title: "System monitor" },
+        { description: "Quotes, macro and a watchlist", hasBackend: true, icon: "chart-line", id: "trade-os", pinned: false, status: "ok", title: "Trade OS" },
+      ],
+      serverRunning: true,
+    };
+    const view = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    const targets = (children.commandPalette as {
+      targets: Array<{ icon?: string; key: string; kind: string; run: () => void; subtitle?: string; title: string }>;
+    }).targets;
+    const appRow = targets.find(target => target.key === "app:system-monitor");
+    expect(appRow).toMatchObject({
+      icon: "gauge",
+      kind: "app",
+      subtitle: "Live CPU, GPU and memory",
+      title: "System monitor",
+    });
+
+    await act(async () => {
+      appRow!.run();
+      await Promise.resolve();
+    });
+    expect(rail().active).toBe("apps");
+    await vi.waitFor(() => expect(children.appsView).toBeTruthy());
+    expect((children.appsView as { openRequest: { id: string } }).openRequest).toMatchObject({
+      id: "system-monitor",
+    });
+    view.unmount();
+  });
+
+  it("continues only the conversation bound to the modified app", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.store.appsSnapshot = {
+      apps: [
+        { description: "Alpha", hasBackend: false, icon: "app", id: "alpha", pinned: false, status: "ok", title: "Alpha" },
+        { description: "Beta", hasBackend: false, icon: "app", id: "beta", pinned: false, status: "ok", title: "Beta" },
+      ],
+      serverRunning: true,
+    };
+    const workspace: StoredWorkspace = {
+      cleanupStatus: "active",
+      createdAt: 1,
+      id: "ws-apps",
+      kind: "user",
+      name: "应用",
+      path: "/tmp/apps",
+      updatedAt: 1,
+    };
+    const threadFor = (appId: string, updatedAt: number) => ({
+      appId,
+      createdAt: updatedAt,
+      id: `t-${appId}`,
+      mode: "workspace",
+      pinned: false,
+      readonly: false,
+      status: "active",
+      title: appId,
+      updatedAt,
+      workspaceId: workspace.id,
+    }) as StoredThread;
+    const alphaThread = threadFor("alpha", 10);
+    const betaThread = threadFor("beta", 20);
+    mocks.hooks.listThreads = vi.fn(async () => [alphaThread, betaThread]);
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "apps_ensure_workspace")
+        return workspace;
+      if (command === "apps_thread_context")
+        return { entries: 3, threadId: alphaThread.id, tooLong: false };
+      return undefined;
+    });
+    const view = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    const targets = (children.commandPalette as {
+      targets: Array<{ key: string; run: () => void }>;
+    }).targets;
+    const appRow = targets.find(target => target.key === "app:alpha")!;
+    await act(async () => {
+      appRow.run();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(children.appsView).toBeTruthy());
+    const onSendModify = (children.appsView as {
+      onSendModify: (appId: string, prompt: string) => Promise<void>;
+    }).onSendModify;
+    await act(async () => {
+      await onSendModify("alpha", "Make the header blue");
+      await Promise.resolve();
+    });
+    // Beta has the newer activity; alpha must still reuse alpha's own conversation.
+    expect(mocks.hooks.stagePromptForThread).toHaveBeenCalledWith(alphaThread.id, "Make the header blue", undefined);
+    expect(mocks.hooks.startNewConversation).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("runs a local app action from the palette and shows its response", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.store.appsSnapshot = {
+      apps: [
+        {
+          actions: [
+            { description: "Read the current summary", id: "summary", method: "GET", path: "/api/summary", title: "Read summary" },
+          ],
+          description: "Live CPU, GPU and memory",
+          hasBackend: true,
+          icon: "gauge",
+          id: "system-monitor",
+          pinned: true,
+          status: "ok",
+          title: "System monitor",
+        },
+      ],
+      serverRunning: true,
+    };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "apps_call_action") {
+        return {
+          action: { id: "summary", method: "GET", path: "/api/summary", title: "Read summary" },
+          app: "system-monitor",
+          body: "{\"cpu\":12}",
+          ok: true,
+          status: 200,
+        };
+      }
+      return undefined;
+    });
+    const view = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    const targets = (children.commandPalette as {
+      targets: Array<{ key: string; run: () => void }>;
+    }).targets;
+    const actionRow = targets.find(target => target.key === "app-action:system-monitor:summary");
+    expect(actionRow).toBeDefined();
+    await act(async () => {
+      actionRow!.run();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("apps_call_action", {
+        actionId: "summary",
+        body: undefined,
+        id: "system-monitor",
+      });
+      expect(document.body.textContent).toContain("\"cpu\": 12");
+    });
+    view.unmount();
+  });
+
+  it("runs a paired desktop's app action from the palette and shows its response", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.store.remoteAppsSnapshots = {
+      desktop_studio: {
+        apps: [
+          {
+            actions: [
+              { description: "Read the current summary", id: "summary", method: "GET", path: "/api/summary", title: "Read summary" },
+            ],
+            description: "Live CPU, GPU and memory",
+            hasBackend: true,
+            icon: "gauge",
+            id: "system-monitor",
+            pinned: true,
+            status: "ok",
+            title: "System monitor",
+          },
+        ],
+        serverRunning: true,
+      },
+    };
+    mocks.remotePeers = {
+      catalogs: [],
+      peers: [{
+        agentAvailable: true,
+        bridgeInstanceId: "bridge_1",
+        connected: true,
+        desktopId: "desktop_studio",
+        error: null,
+        features: ["apps_v1", "apps_edit_v1"],
+        icon: "laptop",
+        name: "Studio iMac",
+        pairId: "pair_1",
+        stopped: false,
+      }],
+    };
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      const request = args as { command?: { type?: string } } | undefined;
+      if (command === "remote_peer_request" && request?.command?.type === "app_action") {
+        return {
+          action: { id: "summary", method: "GET", path: "/api/summary", title: "Read summary" },
+          app: "system-monitor",
+          body: "{\"cpu\":12}",
+          ok: true,
+          status: 200,
+        };
+      }
+      return undefined;
+    });
+    const view = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    const targets = (children.commandPalette as {
+      targets: Array<{ key: string; run: () => void }>;
+    }).targets;
+    const actionRow = targets.find(target => target.key === "remote-app-action:desktop_studio:system-monitor:summary");
+    expect(actionRow).toBeDefined();
+    await act(async () => {
+      actionRow!.run();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("remote_peer_request", {
+        command: {
+          appActionBody: "",
+          appActionId: "summary",
+          appId: "system-monitor",
+          type: "app_action",
+        },
+        desktopId: "desktop_studio",
+        lane: "list",
+      });
+      expect(document.body.textContent).toContain("\"cpu\": 12");
+    });
+    view.unmount();
+  });
+
+  it("lists remote apps in the palette with their source and opens one on its desktop", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.store.remoteAppsSnapshots = {
+      desktop_studio: {
+        apps: [
+          { description: "Live CPU, GPU and memory", hasBackend: true, icon: "gauge", id: "system-monitor", pinned: true, status: "ok", title: "System monitor" },
+          { description: "Quotes, macro and a watchlist", hasBackend: true, icon: "chart-line", id: "trade-os", pinned: false, status: "ok", title: "Trade OS" },
+        ],
+        serverRunning: true,
+      },
+    };
+    mocks.remotePeers = {
+      catalogs: [],
+      peers: [{
+        agentAvailable: true,
+        bridgeInstanceId: "bridge_1",
+        connected: true,
+        desktopId: "desktop_studio",
+        error: null,
+        features: ["apps_v1", "apps_edit_v1"],
+        icon: "laptop",
+        name: "Studio iMac",
+        pairId: "pair_1",
+        stopped: false,
+      }],
+    };
+    const view = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    const targets = (children.commandPalette as {
+      targets: Array<{ aliases?: string[]; icon?: string; key: string; kind: string; run: () => void; subtitle?: string; title: string }>;
+    }).targets;
+    const rows = targets.filter(target => target.kind === "app");
+    expect(rows.map(row => row.key)).toEqual([
+      "remote-app:desktop_studio:system-monitor",
+      "remote-app:desktop_studio:trade-os",
+    ]);
+    expect(rows[1]).toMatchObject({
+      icon: "chart-line",
+      kind: "app",
+      subtitle: "On Studio iMac · Quotes, macro and a watchlist",
+      title: "Trade OS",
+    });
+    expect(rows[1]!.aliases).toContain("Quotes, macro and a watchlist");
+    expect(rows[1]!.aliases).toContain("Studio iMac");
+
+    await act(async () => {
+      rows[1]!.run();
+      await Promise.resolve();
+    });
+    expect(rail().active).toBe("apps");
+    await vi.waitFor(() => expect(children.appsView).toBeTruthy());
+    expect((children.appsView as { openRequest: { desktopId?: string; id: string } }).openRequest).toMatchObject({
+      desktopId: "desktop_studio",
+      id: "trade-os",
+    });
+    view.unmount();
+  });
+
+  it("leaves out remote apps from offline, unsupported or empty hosts, and when apps are off", () => {
+    const app = { description: "Remote only", hasBackend: false, id: "remote-one", pinned: false, status: "ok", title: "Remote one" };
+    mocks.store.remoteAppsSnapshots = {
+      desktop_empty: { apps: [], serverRunning: true },
+      desktop_off: { apps: [app], serverRunning: true },
+      desktop_old: { apps: [app], serverRunning: true },
+    };
+    mocks.remotePeers = {
+      catalogs: [],
+      peers: [
+        { connected: false, desktopId: "desktop_off", features: ["apps_v1"], name: "Offline PC" },
+        { connected: true, desktopId: "desktop_old", features: ["apps_edit_v1"], name: "Old PC" },
+        { connected: true, desktopId: "desktop_empty", features: ["apps_v1"], name: "Empty PC" },
+      ],
+    };
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    const view = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    const appTargets = () => (children.commandPalette as { targets: Array<{ kind: string }> }).targets.filter(target => target.kind === "app");
+    expect(appTargets()).toEqual([]);
+    view.unmount();
+
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: false,
+    };
+    mocks.remotePeers = {
+      catalogs: [],
+      peers: [{ connected: true, desktopId: "desktop_empty", features: ["apps_v1"], name: "Empty PC" }],
+    };
+    mocks.store.remoteAppsSnapshots = {
+      desktop_empty: { apps: [app], serverRunning: true },
+    };
+    const disabled = mount(<AppShell />);
+    press({ code: "KeyP", ctrlKey: true, key: "p" });
+    expect(appTargets()).toEqual([]);
+    disabled.unmount();
   });
 
   it("opens the cheat sheet on mod+/, and closes it again", () => {

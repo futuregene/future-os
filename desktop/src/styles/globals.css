@@ -1707,6 +1707,49 @@ body {
   scrollbar-width: none;
 }
 
+/* Isolate each transcript row's painting on its own. Without this, WebKit
+   keeps the tiles of rows the virtualizer has already unmounted on the
+   scroller's layer: a 10k session scrolling through 30 older pages retained
+   ~1.1 GiB of graphics backing store in WebContent. Paint containment lets
+   those tiles be dropped as rows leave the window. */
+[data-message-id] {
+  contain: paint;
+}
+
+/* Idle native caret suppression for WKWebView: a blinking native caret in a
+   focused editable keeps ~500 MiB of WebKit GPU graphics memory resident on
+   macOS even when nothing else changes. MentionEditor marks the wrapper while
+   the focused box is idle, stopping the native caret; the overlay draws the
+   same blinking caret as a tiny composited element. */
+.composer-caret-idle > [role="textbox"] {
+  /* stylelint-disable-next-line property-no-deprecated -- native caret blink is the GPU cost we suppress. */
+  -webkit-user-modify: read-only;
+  caret-color: transparent;
+}
+
+.composer-idle-caret {
+  position: absolute;
+  z-index: 10;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--color-ink);
+  pointer-events: none;
+  animation: composer-caret-blink 1.2s step-end infinite;
+  will-change: opacity;
+}
+
+@keyframes composer-caret-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
 .floating-scrollbar::-webkit-scrollbar {
   width: 0;
   height: 0;

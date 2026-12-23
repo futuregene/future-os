@@ -768,10 +768,13 @@ fn is_effort_level(level: &str) -> bool {
 pub struct ModelCapabilities {
     pub supports_text_input: bool,
     pub supports_image_input: bool,
+    pub supports_audio_input: bool,
+    pub supports_video_input: bool,
     pub supports_tools: bool,
     pub supports_parallel_tools: bool,
     pub reasoning: ReasoningCapabilities,
     pub context_window: i32,
+    pub codex_window: crate::models::CodexWindow,
     pub max_output_tokens: i32,
 }
 
@@ -965,6 +968,7 @@ impl ResolvedModelTarget {
             }
             ProtocolConfig::AnthropicMessages(_) => {}
         }
+        let inline_av = crate::models::accepts_inline_audio_video(&model.provider, &model.id);
         Ok(Self {
             model_id: model.id.clone(),
             route: ProviderRoute {
@@ -983,6 +987,11 @@ impl ResolvedModelTarget {
             capabilities: ModelCapabilities {
                 supports_text_input: model.input.iter().any(|kind| kind == "text"),
                 supports_image_input: model.input.iter().any(|kind| kind == "image"),
+                // Inline audio/video is limited to the models the catalogue
+                // override names (Future's Astra); other models declaring
+                // audio/video keep the path-manifest projection.
+                supports_audio_input: inline_av && model.input.iter().any(|kind| kind == "audio"),
+                supports_video_input: inline_av && model.input.iter().any(|kind| kind == "video"),
                 supports_tools: true,
                 supports_parallel_tools: true,
                 reasoning: ReasoningCapabilities {
@@ -995,6 +1004,7 @@ impl ResolvedModelTarget {
                         .any(|level| level.as_str() != "off"),
                 },
                 context_window: model.context_window,
+                codex_window: model.codex_window,
                 max_output_tokens: model.max_tokens,
             },
             generation: GenerationConfig {
@@ -2162,5 +2172,66 @@ mod tests {
             .insert("toolStream".into(), Value::String("yes".into()));
         let error = ResolvedModelTarget::from_model(&model, "key".into(), None, None).unwrap_err();
         assert!(error.to_string().contains("toolStream must be a boolean"));
+    }
+
+    #[test]
+    fn inline_audio_video_capabilities_are_limited_to_future_astra() {
+        let media_model = |provider: &str, id: &str| crate::models::Model {
+            id: id.into(),
+            provider: provider.into(),
+            api: "openai-completions".into(),
+            base_url: "https://example.test/v1".into(),
+            input: vec![
+                "text".into(),
+                "image".into(),
+                "audio".into(),
+                "video".into(),
+            ],
+            ..Default::default()
+        };
+
+        // A third-party catalogue entry declaring audio/video keeps image input
+        // but no inline audio/video capability.
+        let gemini = ResolvedModelTarget::from_model(
+            &media_model("gemini", "gemini-2.5-flash"),
+            "key".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(gemini.capabilities.supports_image_input);
+        assert!(!gemini.capabilities.supports_audio_input);
+        assert!(!gemini.capabilities.supports_video_input);
+
+        // Another Future model declaring audio/video is not Astra either.
+        let future_other = ResolvedModelTarget::from_model(
+            &media_model("future", "gemini-2.5-flash"),
+            "key".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!future_other.capabilities.supports_audio_input);
+        assert!(!future_other.capabilities.supports_video_input);
+
+        // The Astra wiring is the Future platform's model only.
+        let astra = ResolvedModelTarget::from_model(
+            &media_model("future", "gpt-6.3-astra"),
+            "key".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(astra.capabilities.supports_audio_input);
+        assert!(astra.capabilities.supports_video_input);
+        let custom_astra = ResolvedModelTarget::from_model(
+            &media_model("custom", "gpt-6.3-astra"),
+            "key".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!custom_astra.capabilities.supports_audio_input);
+        assert!(!custom_astra.capabilities.supports_video_input);
     }
 }

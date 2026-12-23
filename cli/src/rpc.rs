@@ -371,6 +371,35 @@ impl RunClient {
         .await
     }
 
+    /// Persistent Mode snapshot for one session.
+    pub async fn persistent_get(&self, session_id: &str) -> Result<Value, String> {
+        self.execute_command(
+            "persistent_get",
+            RpcCommand::default(),
+            Some(session_id),
+            10,
+        )
+        .await
+    }
+
+    /// Persistent Mode lifecycle control; `payload` is canonical camelCase JSON.
+    pub async fn persistent_control(
+        &self,
+        session_id: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        self.execute_command(
+            "persistent_control",
+            RpcCommand {
+                message: payload.to_string(),
+                ..Default::default()
+            },
+            Some(session_id),
+            10,
+        )
+        .await
+    }
+
     /// `listModels()` — `list_models` → `{models, defaultModel}`.
     pub async fn fusion_settings(
         &self,
@@ -395,6 +424,19 @@ impl RunClient {
     pub async fn list_models(&self) -> Result<Value, String> {
         self.execute_command("list_models", RpcCommand::default(), None, 5)
             .await
+    }
+
+    pub async fn codex_adapter(&self, action: &str) -> Result<Value, String> {
+        self.execute_command(
+            "codex_adapter",
+            RpcCommand {
+                message: action.into(),
+                ..Default::default()
+            },
+            None,
+            20,
+        )
+        .await
     }
 
     /// Pull the Future platform catalogue into the agent: it fetches, warms the
@@ -753,6 +795,24 @@ impl RunClient {
             ..Default::default()
         };
         self.execute_command("set_thinking_level", cmd, Some(session_id), 5)
+            .await?;
+        Ok(())
+    }
+
+    /// `setSessionComputerUse(enabled, sessionId?)` — opt this conversation
+    /// into Computer Use. The global `computerUse.enabled` setting is a second
+    /// gate; this flag is the per-session choice the desktop toggle normally
+    /// sets.
+    pub async fn set_session_computer_use(
+        &self,
+        enabled: bool,
+        session_id: &str,
+    ) -> Result<(), String> {
+        let cmd = RpcCommand {
+            enabled,
+            ..Default::default()
+        };
+        self.execute_command("set_session_computer_use", cmd, Some(session_id), 5)
             .await?;
         Ok(())
     }
@@ -1391,6 +1451,12 @@ impl RunClient {
             }
             self.set_thinking_level(thinking, &session_id).await?;
         }
+        if config.computer_use {
+            if verbose {
+                out.write_err("Computer Use: on\n");
+            }
+            self.set_session_computer_use(true, &session_id).await?;
+        }
         if let Some(tools) = &config.tools {
             if !tools.is_empty() {
                 self.set_tools(tools, &session_id).await?;
@@ -1861,6 +1927,7 @@ pub struct RunConfig {
     pub thinking: Option<String>,
     pub tools: Option<Vec<String>>,
     pub no_tools: bool,
+    pub computer_use: bool,
     pub no_builtin_tools: bool,
     pub system_prompt: Option<String>,
     pub append_system_prompt: Option<String>,
@@ -1904,6 +1971,7 @@ impl Default for RunConfig {
             thinking: None,
             tools: None,
             no_tools: false,
+            computer_use: false,
             no_builtin_tools: false,
             system_prompt: None,
             append_system_prompt: None,
@@ -2167,6 +2235,7 @@ mod tests {
             "delete_session",
             "set_model",
             "set_thinking_level",
+            "set_session_computer_use",
             "set_tools",
             "disable_tools",
             "disable_builtin_tools",
@@ -3561,6 +3630,7 @@ mod tests {
         config.thinking = Some("max".to_string());
         config.tools = Some(vec!["bash".to_string()]);
         config.no_builtin_tools = true;
+        config.computer_use = true;
         config.system_prompt = Some("sys".to_string());
         config.append_system_prompt = Some("app".to_string());
         config.permission = Some("strict".to_string());
@@ -3568,6 +3638,7 @@ mod tests {
         for t in [
             "set_model",
             "set_thinking_level",
+            "set_session_computer_use",
             "set_tools",
             "disable_builtin_tools",
             "set_system_prompt",
@@ -3577,6 +3648,7 @@ mod tests {
         ] {
             assert_eq!(agent.seen_of(t).len(), 1, "missing {t}");
         }
+        assert!(agent.seen_of("set_session_computer_use")[0].enabled);
         let stderr_config = agent.seen_of("set_model");
         assert_eq!(stderr_config[0].model_id, "m-x");
         // tools Some(empty) → no set_tools call; no_tools → disable_tools.

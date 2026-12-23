@@ -111,6 +111,7 @@ interface ContextPanelProps {
   onResizeNudge: (deltaPx: number) => void;
   onTabChange: (tab: ContextTab) => void;
   onToggleExpanded: () => void;
+  onOpenApp?: (id: string) => void;
 }
 
 export function ContextPanel({
@@ -124,6 +125,7 @@ export function ContextPanel({
   onResizeNudge,
   onTabChange,
   onToggleExpanded,
+  onOpenApp,
 }: ContextPanelProps) {
   const { t } = useTranslation("layout");
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
@@ -592,6 +594,7 @@ export function ContextPanel({
                       artifact={selectedArtifact}
                       onBack={() => setSelectedArtifactId(null)}
                       onChanged={refreshContext}
+                      onOpenApp={onOpenApp}
                     />
                   )
                 : (

@@ -5,6 +5,15 @@
   "icon": "bomb",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 2,
-  "draft": false
+  "version": 4,
+  "draft": false,
+  "actions": [
+    {
+      "id": "scores",
+      "title": "读取最佳成绩",
+      "description": "读取各难度的最佳通关时间",
+      "method": "GET",
+      "path": "/api/scores"
+    }
+  ]
 }

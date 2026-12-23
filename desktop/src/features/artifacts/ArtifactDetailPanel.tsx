@@ -1,7 +1,7 @@
 import type { StoredArtifact } from "../../integrations/storage/threadStore";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, Download, ExternalLink, Maximize2, Trash2 } from "lucide-react";
+import { ArrowLeft, Download, ExternalLink, Maximize2, Puzzle, Trash2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -20,6 +20,8 @@ import { formatDateTime } from "../../lib/date";
 import { errorMessage } from "../../lib/errors";
 import { useAsyncResource } from "../../lib/useAsyncResource";
 import { pathBasename } from "../../lib/workspacePath";
+import { saveArtifactAsApp } from "../apps/appsClient";
+import { notifyAppsChanged } from "../apps/appsEvents";
 import { FilePreviewOverlay } from "../filepreview/FilePreviewOverlay";
 import { codeLanguageForPath, isTextReadablePath, previewKindForPath } from "../filepreview/previewKind";
 import { HighlightedCode } from "../markdown/HighlightedCode";
@@ -39,15 +41,18 @@ interface ArtifactDetailPanelProps {
   artifact: StoredArtifact;
   onBack: () => void;
   onChanged: () => void;
+  /** Open the app produced by "Save as app" in the Apps view. */
+  onOpenApp?: (id: string) => void;
 }
 
-export function ArtifactDetailPanel({ artifact, onBack, onChanged }: ArtifactDetailPanelProps) {
+export function ArtifactDetailPanel({ artifact, onBack, onChanged, onOpenApp }: ArtifactDetailPanelProps) {
   const { i18n, t } = useTranslation("artifacts");
   const { t: tMarkdown } = useTranslation("markdown");
   const imageMenu = useLinkContextMenu();
   const saveImage = useSaveImage(artifact.path, artifact.title);
   const [error, setError] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<"delete" | "export" | "open" | null>(null);
+  const [savedAppId, setSavedAppId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<"delete" | "export" | "open" | "saveApp" | null>(null);
   const { copiedKey, copy } = useCopyState<"content" | "path">();
   const [imageFailed, setImageFailed] = useState(false);
   const [enlarged, setEnlarged] = useState(false);
@@ -134,7 +139,12 @@ export function ArtifactDetailPanel({ artifact, onBack, onChanged }: ArtifactDet
     setImageFailed(false);
   }, [artifact.path]);
 
-  async function runAction(action: "delete" | "export" | "open", task: () => Promise<void>) {
+  useEffect(() => {
+    setSavedAppId(null);
+    setError(null);
+  }, [artifact.id, artifact.path]);
+
+  async function runAction(action: "delete" | "export" | "open" | "saveApp", task: () => Promise<void>) {
     setBusyAction(action);
     setError(null);
     try {
@@ -152,6 +162,22 @@ export function ArtifactDetailPanel({ artifact, onBack, onChanged }: ArtifactDet
     finally {
       setBusyAction(null);
     }
+  }
+
+  const saveAppContent = filePreview?.content ?? artifact.content ?? "";
+  const canSaveAsApp = Boolean(saveAppContent.trim())
+    && !fileMissing
+    && (isTextPreviewArtifact(artifact) || Boolean(artifact.content))
+    && !isImageArtifact(artifact)
+    && !isPdfArtifact(artifact);
+
+  async function handleSaveAsApp() {
+    if (!saveAppContent.trim())
+      return;
+    setSavedAppId(null);
+    const appId = await saveArtifactAsApp(artifact.title, saveAppContent);
+    setSavedAppId(appId);
+    notifyAppsChanged();
   }
 
   async function handleExport() {
@@ -315,6 +341,26 @@ export function ArtifactDetailPanel({ artifact, onBack, onChanged }: ArtifactDet
           : null}
         {!fileMissing && previewError ? <div className="mt-3 rounded-md bg-warning-soft p-2 text-xs leading-5 text-warning">{previewError}</div> : null}
         {error ? <div className="mt-3 rounded-md bg-danger-soft p-2 text-xs leading-5 text-danger">{error}</div> : null}
+        {savedAppId
+          ? (
+              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-success-soft p-2 text-xs leading-5 text-success">
+                <span className="min-w-0 flex-1">{t("detail.saveAsAppSuccess", { id: savedAppId })}</span>
+                {onOpenApp
+                  ? (
+                      <Button
+                        data-testid="artifact-open-saved-app"
+                        leftIcon={<ExternalLink className="size-3.5" />}
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => savedAppId && onOpenApp(savedAppId)}
+                      >
+                        {t("detail.openSavedApp")}
+                      </Button>
+                    )
+                  : null}
+              </div>
+            )
+          : null}
       </section>
 
       <div className="flex flex-wrap gap-2">
@@ -340,6 +386,19 @@ export function ArtifactDetailPanel({ artifact, onBack, onChanged }: ArtifactDet
         >
           {busyAction === "export" ? t("detail.exporting") : t("detail.export")}
         </Button>
+        {canSaveAsApp
+          ? (
+              <Button
+                disabled={busyAction !== null || !saveAppContent.trim()}
+                leftIcon={<Puzzle className="size-3.5" />}
+                onClick={() => void runAction("saveApp", handleSaveAsApp)}
+                size="sm"
+                variant="toolbar"
+              >
+                {busyAction === "saveApp" ? t("detail.savingAsApp") : t("detail.saveAsApp")}
+              </Button>
+            )
+          : null}
         <Button
           disabled={busyAction !== null}
           leftIcon={<Trash2 className="size-3.5" />}

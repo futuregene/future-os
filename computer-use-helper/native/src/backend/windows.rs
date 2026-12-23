@@ -7,10 +7,11 @@ use crate::protocol::{HelperError, Permissions};
 use image::RgbaImage;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows::core::GUID;
@@ -18,26 +19,35 @@ use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Ole::{
+    SafeArrayCreateVector, SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound,
+    SafeArrayGetUBound, SafeArrayPutElement,
+};
+use windows::Win32::System::Variant::{VARENUM, VARIANT, VT_ARRAY, VT_I4};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
-    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
-    TextUnit_Character, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
-    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
+    AutomationElementMode_Full, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest,
+    IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern,
+    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId,
+    UIA_CalendarControlTypeId, UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId,
+    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_CustomControlTypeId,
     UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
     UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId,
-    UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId,
-    UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
-    UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_HasKeyboardFocusPropertyId, UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId,
+    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_InvokePatternId,
+    UIA_IsEnabledPropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
     UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
-    UIA_RangeValuePatternId, UIA_ScrollBarControlTypeId, UIA_SelectionItemPatternId,
-    UIA_SemanticZoomControlTypeId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId,
-    UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
-    UIA_TextPatternId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
-    UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
-    UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
+    UIA_RangeValuePatternId, UIA_RuntimeIdPropertyId, UIA_ScrollBarControlTypeId,
+    UIA_SelectionItemPatternId, UIA_SemanticZoomControlTypeId, UIA_SeparatorControlTypeId,
+    UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId,
+    UIA_StatusBarControlTypeId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
+    UIA_TableControlTypeId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_ThumbControlTypeId,
+    UIA_TitleBarControlTypeId, UIA_TogglePatternId, UIA_ToolBarControlTypeId,
+    UIA_ToolTipControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+    UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID, UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::Shell::IVirtualDesktopManager;
 use windows_sys::Win32::Foundation::{
@@ -127,14 +137,32 @@ pub struct WindowsBackend {
     action_target_rect: Option<(i32, i32, i32, i32)>,
     uia: Option<IUIAutomation>,
     ax_elements: HashMap<String, WindowsAxTarget>,
+    /// HWND whose tree produced `ax_elements`; used to resolve worker-produced
+    /// targets by runtime id without re-walking the tree in-process.
+    ax_target_hwnd: Option<usize>,
     /// Stable AutomationId strings mapped to actionable positional ids from
     /// the latest tree, so `invoke("WpfButton")` works across tree refreshes.
     ax_aliases: HashMap<String, Vec<String>>,
+    /// Session owning the active AX maps above.
+    ax_session: String,
+    /// Suspended AX maps for other helper sessions. Switching sessions swaps
+    /// these in instead of resolving an id against another session's tree.
+    ax_sessions: HashMap<String, WindowsAxSession>,
+}
+
+#[derive(Default)]
+struct WindowsAxSession {
+    elements: HashMap<String, WindowsAxTarget>,
+    aliases: HashMap<String, Vec<String>>,
+    target_hwnd: Option<usize>,
 }
 
 #[derive(Clone)]
 struct WindowsAxTarget {
-    element: IUIAutomationElement,
+    /// Present for targets built in-process; `None` when the tree/worker
+    /// returned only a runtime id that is resolved lazily on action.
+    element: Option<IUIAutomationElement>,
+    runtime_id: Option<Vec<i32>>,
     role: String,
 }
 
@@ -170,7 +198,36 @@ impl WindowsBackend {
             action_target_rect: None,
             uia: None,
             ax_elements: HashMap::new(),
+            ax_target_hwnd: None,
             ax_aliases: HashMap::new(),
+            ax_session: String::new(),
+            ax_sessions: HashMap::new(),
+        }
+    }
+
+    fn switch_ax_session(&mut self, session: &str) {
+        let session = session.trim();
+        if session == self.ax_session {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.ax_session, session.to_string());
+        let old = WindowsAxSession {
+            elements: std::mem::take(&mut self.ax_elements),
+            aliases: std::mem::take(&mut self.ax_aliases),
+            target_hwnd: self.ax_target_hwnd.take(),
+        };
+        if !old.elements.is_empty() || !old.aliases.is_empty() || old.target_hwnd.is_some() {
+            self.ax_sessions.insert(previous, old);
+        }
+        if self.ax_sessions.len() > 64 {
+            if let Some(evict) = self.ax_sessions.keys().find(|key| *key != session).cloned() {
+                self.ax_sessions.remove(&evict);
+            }
+        }
+        if let Some(next) = self.ax_sessions.remove(session) {
+            self.ax_elements = next.elements;
+            self.ax_aliases = next.aliases;
+            self.ax_target_hwnd = next.target_hwnd;
         }
     }
 
@@ -250,7 +307,12 @@ impl WindowsBackend {
     /// seen. Restricting the comparison to the foreground window ignores
     /// animations in other windows (streaming text, clocks, video) that are
     /// unrelated to the action that triggered the wait.
-    fn changed_sample_count(&self, baseline: &[u32], limit: usize) -> Option<usize> {
+    fn changed_sample_count(
+        &self,
+        baseline: &[u32],
+        limit: usize,
+        changed_bounds: Option<dxgi::RectI>,
+    ) -> Option<usize> {
         let capture = self.dxgi.as_ref()?;
         let (ptr, pitch) = capture.pixels()?;
         let width = capture.width() as usize;
@@ -279,16 +341,46 @@ impl WindowsBackend {
                 None
             }
         });
-        if let Some((left, top, right, bottom)) = target_rect {
-            let left = left.max(0) as usize;
-            let top = top.max(0) as usize;
-            let right = (right.max(0) as usize).min(width);
-            let bottom = (bottom.max(0) as usize).min(height);
-            if right > left && bottom > top {
-                sx0 = (left / 4).min(cols);
-                sx1 = right.div_ceil(4).min(cols);
-                sy0 = (top / 4).min(rows);
-                sy1 = bottom.div_ceil(4).min(rows);
+        let target_rect_set = target_rect.is_some();
+        let target_i = target_rect.and_then(|(left, top, right, bottom)| {
+            let rect = dxgi::RectI {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            dxgi::sample_grid_bounds(rect, cols, rows).map(|grid| (rect, grid))
+        });
+        if let Some((_, (a, b, c, d))) = target_i {
+            sx0 = a;
+            sx1 = b;
+            sy0 = c;
+            sy1 = d;
+        }
+        // Restrict the comparison to the DXGI dirty/move region when the
+        // frame carried validated rect metadata. The sample grid is rounded
+        // outward so every sample touching a changed rect is included; this
+        // is a superset, never missing a changed sample and still a valid
+        // baseline comparison. When both a target window and changed bounds
+        // exist, compare their intersection; a disjoint pair means no sampled
+        // change within the target.
+        if let Some(bounds) = changed_bounds {
+            let region = match target_i {
+                Some((target, _)) => match target.intersect(bounds) {
+                    Some(intersection) => intersection,
+                    None => return Some(0),
+                },
+                None if target_rect_set => bounds,
+                None => bounds,
+            };
+            match dxgi::sample_grid_bounds(region, cols, rows) {
+                Some((a, b, c, d)) => {
+                    sx0 = sx0.max(a);
+                    sx1 = sx1.min(b);
+                    sy0 = sy0.max(c);
+                    sy1 = sy1.min(d);
+                }
+                None => return Some(0),
             }
         }
         let mut changed = 0usize;
@@ -321,7 +413,22 @@ impl WindowsBackend {
         match refresh {
             Refresh::NewFrame => {
                 let signature = self.current_frame_signature();
-                if signature.is_some() && signature == self.generation_signature {
+                let (metadata_trusted, metadata_has_changes) = match self.dxgi.as_ref() {
+                    Some(capture) => (
+                        capture.has_trusted_change_metadata(),
+                        capture.last_change_has_rects(),
+                    ),
+                    None => (false, false),
+                };
+                let signature_available = signature.is_some();
+                let signature_changed =
+                    signature.is_some() && signature != self.generation_signature;
+                if !dxgi::frame_requires_refetch(
+                    metadata_trusted,
+                    metadata_has_changes,
+                    signature_available,
+                    signature_changed,
+                ) {
                     return false;
                 }
                 self.generation_signature = signature;
@@ -423,6 +530,11 @@ impl WindowsBackend {
             return false;
         }
         let baseline_samples = self.current_frame_samples();
+        // Accumulated dirty/move bounds since the baseline snapshot. A new
+        // frame whose rect metadata is unavailable switches this wait back to
+        // full-frame comparison.
+        let mut observed_bounds: Option<dxgi::RectI> = None;
+        let mut full_frame_compare = false;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -442,13 +554,50 @@ impl WindowsBackend {
             match refresh {
                 Refresh::NewFrame => {
                     let signature = self.current_frame_signature();
-                    if signature.is_some() && signature != self.generation_signature {
+                    let (metadata_trusted, metadata_has_changes) = match self.dxgi.as_ref() {
+                        Some(capture) => (
+                            capture.has_trusted_change_metadata(),
+                            capture.last_change_has_rects(),
+                        ),
+                        None => (false, false),
+                    };
+                    let signature_available = signature.is_some();
+                    let signature_changed =
+                        signature.is_some() && signature != self.generation_signature;
+                    if dxgi::frame_requires_refetch(
+                        metadata_trusted,
+                        metadata_has_changes,
+                        signature_available,
+                        signature_changed,
+                    ) {
                         self.generation_signature = signature;
                         self.mark_new_frame();
                     }
+                    let frame_bounds = self.dxgi.as_ref().and_then(|c| c.changed_bounds());
+                    match frame_bounds {
+                        Some(bounds) if !full_frame_compare => {
+                            observed_bounds = Some(match observed_bounds {
+                                Some(current) => current.union(bounds),
+                                None => bounds,
+                            });
+                        }
+                        _ => {
+                            full_frame_compare = true;
+                            observed_bounds = None;
+                        }
+                    }
+                    let compare_bounds = if full_frame_compare {
+                        None
+                    } else {
+                        observed_bounds
+                    };
                     let changed = baseline_samples.as_ref().map_or(usize::MAX, |baseline| {
-                        self.changed_sample_count(baseline, MIN_POST_ACTION_CHANGED_SAMPLES)
-                            .unwrap_or(usize::MAX)
+                        self.changed_sample_count(
+                            baseline,
+                            MIN_POST_ACTION_CHANGED_SAMPLES,
+                            compare_bounds,
+                        )
+                        .unwrap_or(usize::MAX)
                     });
                     if changed >= MIN_POST_ACTION_CHANGED_SAMPLES {
                         return true;
@@ -503,9 +652,7 @@ impl WindowsBackend {
 
     fn clamp_to_screen(x: f64, y: f64) -> (i32, i32) {
         let (vx, vy, vw, vh) = Self::virtual_screen().unwrap_or((0, 0, 1920, 1080));
-        let px = x.round().clamp(vx as f64, (vx + vw - 1).max(vx) as f64) as i32;
-        let py = y.round().clamp(vy as f64, (vy + vh - 1).max(vy) as f64) as i32;
-        (px, py)
+        clamp_point_to_virtual_screen(x, y, vx, vy, vw, vh)
     }
 }
 
@@ -794,6 +941,10 @@ fn tap_key(vk: u16, extended: bool) -> Result<(), HelperError> {
 }
 
 impl Backend for WindowsBackend {
+    fn set_request_context(&mut self, session_id: Option<&str>, _request_id: Option<&str>) {
+        self.switch_ax_session(session_id.unwrap_or(""));
+    }
+
     fn platform(&self) -> &'static str {
         "windows"
     }
@@ -1151,6 +1302,12 @@ impl Backend for WindowsBackend {
                 ),
             ));
         }
+        let frame_bounds = ScreenBounds {
+            x: rect.left as f64,
+            y: rect.top as f64,
+            width: width as f64,
+            height: height as f64,
+        };
         let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
         if screen_dc.is_null() {
             return Err(HelperError::new(
@@ -1196,27 +1353,101 @@ impl Backend for WindowsBackend {
                 blank = surface_is_blank(surface.bits, len);
             }
         }
-        for flag in [2u32, 0u32] {
-            if captured != 0 && !blank {
-                break;
-            }
-            let ok = unsafe {
-                PrintWindow(
-                    windows::Win32::Foundation::HWND(hwnd),
-                    windows::Win32::Graphics::Gdi::HDC(surface.mem_dc.0),
-                    PRINT_WINDOW_FLAGS(flag),
-                )
-                .as_bool()
-            };
-            if ok {
-                captured = 1;
-                blank = surface_is_blank(surface.bits, len);
-                if !blank {
-                    break;
+        let mut image_override: Option<RgbaImage> = None;
+        // Windows Graphics Capture dedicated-window path: works for occluded
+        // windows and GPU-composited surfaces without PrintWindow's hangs.
+        // Best-effort: any failure falls through to PrintWindow/BitBlt below.
+        if (captured == 0 || blank) && !minimized && worker_enabled("FUTURE_CUA_WGC") {
+            let timeout = worker_timeout(
+                "FUTURE_CUA_WGC_TIMEOUT_MS",
+                DEFAULT_WGC_TIMEOUT_MS,
+                100,
+                5_000,
+            );
+            match crate::backend::windows_wgc::capture_window(hwnd, timeout) {
+                Ok((image, w, h)) if w as i32 == width && h as i32 == height => {
+                    if !surface_is_blank(image.as_raw().as_ptr(), image.as_raw().len()) {
+                        image_override = Some(image);
+                    }
+                }
+                Ok((_, w, h)) => {
+                    eprintln!(
+                        "future-computer-use-helper: Windows Graphics Capture size {}x{} differs from window bounds {}x{}; falling back",
+                        w, h, width, height
+                    );
+                }
+                Err(error) => {
+                    eprintln!(
+                        "future-computer-use-helper: Windows Graphics Capture unavailable ({}); falling back to PrintWindow/BitBlt",
+                        error.message
+                    );
                 }
             }
         }
-        if (captured == 0 || blank) && !minimized {
+        let mut skip_local_print_window = false;
+        let mut worker_timed_out = false;
+        if image_override.is_none()
+            && (captured == 0 || blank)
+            && worker_enabled("FUTURE_CUA_WINDOW_WORKER")
+        {
+            let timeout = worker_timeout(
+                "FUTURE_CUA_PRINTWINDOW_WORKER_TIMEOUT_MS",
+                DEFAULT_PRINTWINDOW_WORKER_TIMEOUT_MS,
+                200,
+                60_000,
+            );
+            match request_print_window_worker(hwnd, width, height, timeout) {
+                PrintWindowWorker::Image(image, w, h)
+                    if w as i32 == width && h as i32 == height =>
+                {
+                    image_override = Some(image);
+                }
+                PrintWindowWorker::Image(_, w, h) => {
+                    eprintln!(
+                        "future-computer-use-helper: PrintWindow worker returned {}x{}, expected {}x{}; using in-process fallback",
+                        w, h, width, height
+                    );
+                }
+                PrintWindowWorker::Blank => {
+                    captured = 1;
+                    blank = true;
+                    skip_local_print_window = true;
+                }
+                PrintWindowWorker::TimedOut => {
+                    worker_timed_out = true;
+                    skip_local_print_window = true;
+                }
+                PrintWindowWorker::Failed(message) => {
+                    eprintln!(
+                        "future-computer-use-helper: PrintWindow worker failed ({}); using in-process fallback",
+                        message
+                    );
+                }
+            }
+        }
+        if image_override.is_none() && !skip_local_print_window {
+            for flag in [2u32, 0u32] {
+                if captured != 0 && !blank {
+                    break;
+                }
+                let ok = unsafe {
+                    PrintWindow(
+                        windows::Win32::Foundation::HWND(hwnd),
+                        windows::Win32::Graphics::Gdi::HDC(surface.mem_dc.0),
+                        PRINT_WINDOW_FLAGS(flag),
+                    )
+                    .as_bool()
+                };
+                if ok {
+                    captured = 1;
+                    blank = surface_is_blank(surface.bits, len);
+                    if !blank {
+                        break;
+                    }
+                }
+            }
+        }
+        if image_override.is_none() && (captured == 0 || blank) && !minimized {
             let copied = unsafe {
                 BitBlt(
                     surface.mem_dc.0,
@@ -1234,41 +1465,46 @@ impl Backend for WindowsBackend {
                 captured = 1;
             }
         }
-        if captured == 0 {
-            return Err(HelperError::new(
-                "capture_failed",
-                format!(
-                    "PrintWindow/BitBlt failed for {} (Win32 error {})",
-                    app.unwrap_or("window"),
-                    unsafe { GetLastError() }
-                ),
-            ));
-        }
-        let pixels = unsafe { std::slice::from_raw_parts(surface.bits, len) };
-        let mut rgba = vec![0u8; len];
-        for (src, dst) in pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
-        {
-            dst[0] = src[2];
-            dst[1] = src[1];
-            dst[2] = src[0];
-            dst[3] = 255;
-        }
-        let image = RgbaImage::from_raw(width as u32, height as u32, rgba).ok_or_else(|| {
-            HelperError::new("capture_failed", "could not construct window image")
-        })?;
+        let image = if let Some(image) = image_override {
+            image
+        } else {
+            if captured == 0 {
+                let detail = if worker_timed_out {
+                    "PrintWindow worker timed out and was reclaimed; BitBlt fallback unavailable"
+                } else {
+                    "PrintWindow/BitBlt failed"
+                };
+                return Err(HelperError::new(
+                    "capture_failed",
+                    format!(
+                        "{} for {} (Win32 error {})",
+                        detail,
+                        app.unwrap_or("window"),
+                        unsafe { GetLastError() }
+                    ),
+                ));
+            }
+            let pixels = unsafe { std::slice::from_raw_parts(surface.bits, len) };
+            let mut rgba = vec![0u8; len];
+            for (src, dst) in pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+            {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+                dst[3] = 255;
+            }
+            RgbaImage::from_raw(width as u32, height as u32, rgba).ok_or_else(|| {
+                HelperError::new("capture_failed", "could not construct window image")
+            })?
+        };
         self.remember_window_rect(hwnd);
         Ok(CapturedFrame {
             image,
-            bounds: ScreenBounds {
-                x: rect.left as f64,
-                y: rect.top as f64,
-                width: width as f64,
-                height: height as f64,
-            },
+            bounds: frame_bounds,
         })
     }
 
@@ -1621,15 +1857,91 @@ impl Backend for WindowsBackend {
         max_elements: usize,
         max_depth: usize,
     ) -> Result<AxTree, HelperError> {
-        let uia = self.uia_client()?;
         let hwnd = find_window_for_target(app, window_id)?;
-        let root = unsafe { uia.ElementFromHandle(windows::Win32::Foundation::HWND(hwnd)) }
-            .map_err(|error| {
-                HelperError::new(
-                    "ax_unavailable",
-                    format!("UI Automation ElementFromHandle failed: {error}"),
-                )
-            })?;
+        if worker_enabled("FUTURE_CUA_UIA_WORKER") {
+            let request = json!({
+                "op": "uia_tree",
+                "hwnd": hwnd as usize as u64,
+                "maxElements": max_elements,
+                "maxDepth": max_depth,
+            });
+            let timeout = worker_timeout(
+                "FUTURE_CUA_UIA_WORKER_TIMEOUT_MS",
+                DEFAULT_UIA_WORKER_TIMEOUT_MS,
+                500,
+                60_000,
+            );
+            match run_mta_worker_request(&request, timeout) {
+                WorkerWait::Response(response) => {
+                    if response.header.get("ok").and_then(Value::as_bool) == Some(true) {
+                        match parse_worker_uia_tree(&response.header) {
+                            Ok((tree, targets, aliases)) => {
+                                self.ax_elements = targets;
+                                self.ax_aliases = aliases;
+                                self.ax_target_hwnd = Some(hwnd as usize);
+                                return Ok(tree);
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "future-computer-use-helper: UIA worker response invalid ({}); using in-process UIA",
+                                    error.message
+                                );
+                            }
+                        }
+                    } else {
+                        let message = response
+                            .header
+                            .get("error")
+                            .and_then(|error| error.get("message"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("worker returned an error");
+                        eprintln!(
+                            "future-computer-use-helper: UIA worker failed ({}); using in-process UIA",
+                            message
+                        );
+                    }
+                }
+                WorkerWait::Failed(message) => {
+                    eprintln!(
+                        "future-computer-use-helper: UIA worker unavailable ({}); using in-process UIA",
+                        message
+                    );
+                }
+                WorkerWait::TimedOut => {
+                    return Err(HelperError::new(
+                        "ax_timeout",
+                        format!(
+                            "UI Automation worker timed out after {}ms and was reclaimed. Retry action=tree; the main helper stayed responsive.",
+                            timeout.as_millis()
+                        ),
+                    ));
+                }
+            }
+        }
+        let uia = self.uia_client()?;
+        // Batch every node's properties and pattern availability into one
+        // BuildCache round trip. If the cache request cannot be configured
+        // (or the root cannot be built with it), walk_uia falls back to the
+        // live Current* / GetCurrentPattern* path.
+        let from_handle = || {
+            unsafe { uia.ElementFromHandle(windows::Win32::Foundation::HWND(hwnd)) }.map_err(
+                |error| {
+                    HelperError::new(
+                        "ax_unavailable",
+                        format!("UI Automation ElementFromHandle failed: {error}"),
+                    )
+                },
+            )
+        };
+        let (root, cache_request) = match build_uia_cache_request(&uia) {
+            Some(cache) => match unsafe {
+                uia.ElementFromHandleBuildCache(windows::Win32::Foundation::HWND(hwnd), &cache)
+            } {
+                Ok(root) => (root, Some(cache)),
+                Err(_) => (from_handle()?, None),
+            },
+            None => (from_handle()?, None),
+        };
         let walker = unsafe { uia.ControlViewWalker() }.map_err(|error| {
             HelperError::new(
                 "ax_unavailable",
@@ -1643,6 +1955,7 @@ impl Backend for WindowsBackend {
         let mut next_id = 0usize;
         walk_uia(
             &root,
+            cache_request.as_ref(),
             &walker,
             0,
             max_elements,
@@ -1669,6 +1982,7 @@ impl Backend for WindowsBackend {
         }
         self.ax_aliases = aliases;
         self.ax_elements = targets;
+        self.ax_target_hwnd = Some(hwnd as usize);
         let lines = nodes.iter().map(ax_line).collect();
         let actionable_count = self.ax_elements.len();
         Ok(AxTree {
@@ -1683,10 +1997,9 @@ impl Backend for WindowsBackend {
 
     fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
         let (id, target) = self.resolve_ax_target(id)?;
+        let element = self.resolve_ax_element(&target)?;
         if let Ok(pattern) = unsafe {
-            target
-                .element
-                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
         } {
             unsafe { pattern.Invoke() }.map_err(|error| {
                 HelperError::new(
@@ -1697,9 +2010,7 @@ impl Backend for WindowsBackend {
             return Ok(format!("{} [{}] with UIA Invoke", target.role, id));
         }
         if let Ok(pattern) = unsafe {
-            target
-                .element
-                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
         } {
             unsafe { pattern.Toggle() }.map_err(|error| {
                 HelperError::new(
@@ -1710,11 +2021,9 @@ impl Backend for WindowsBackend {
             return Ok(format!("{} [{}] with UIA Toggle", target.role, id));
         }
         if let Ok(pattern) = unsafe {
-            target
-                .element
-                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
-                    UIA_SelectionItemPatternId,
-                )
+            element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                UIA_SelectionItemPatternId,
+            )
         } {
             unsafe { pattern.Select() }.map_err(|error| {
                 HelperError::new(
@@ -1735,12 +2044,11 @@ impl Backend for WindowsBackend {
 
     fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
         let (id, target) = self.resolve_ax_target(id)?;
+        let element = self.resolve_ax_element(&target)?;
         let pattern = unsafe {
-            target
-                .element
-                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
-                    UIA_SelectionItemPatternId,
-                )
+            element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                UIA_SelectionItemPatternId,
+            )
         }
         .map_err(|_| {
             HelperError::new(
@@ -1759,6 +2067,7 @@ impl Backend for WindowsBackend {
 
     fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
         let (id, target) = self.resolve_ax_target(id)?;
+        let element = self.resolve_ax_element(&target)?;
         let text = match value {
             Value::String(text) => text.clone(),
             Value::Number(number) => number.to_string(),
@@ -1770,11 +2079,9 @@ impl Backend for WindowsBackend {
                 ));
             }
         };
-        if let Ok(pattern) = unsafe {
-            target
-                .element
-                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-        } {
+        if let Ok(pattern) =
+            unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
+        {
             let value = windows::core::BSTR::from(text.clone());
             unsafe { pattern.SetValue(&value) }.map_err(|error| {
                 HelperError::new(
@@ -1790,7 +2097,7 @@ impl Backend for WindowsBackend {
             if target.role == "textfield" && text.trim().parse::<f64>().is_ok() {
                 // Focus the edited control first so the Tab reaches this
                 // window even when it was not the foreground target.
-                let _ = unsafe { target.element.SetFocus() };
+                let _ = unsafe { element.SetFocus() };
                 let _ = self.key("tab");
                 return Ok(format!(
                     "{} [{}] with UIA Value.SetValue and commit",
@@ -1802,8 +2109,7 @@ impl Backend for WindowsBackend {
         let numeric = value.as_f64().or_else(|| text.trim().parse::<f64>().ok());
         if let Some(number) = numeric {
             if let Ok(pattern) = unsafe {
-                target
-                    .element
+                element
                     .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
             } {
                 match unsafe { pattern.SetValue(number) } {
@@ -1817,7 +2123,7 @@ impl Backend for WindowsBackend {
                         // Some WinForms NumericUpDown providers reject RangeValue
                         // even for an in-range value. Focus the spinner, select
                         // its edit text, and type the value through real input.
-                        let focused = unsafe { target.element.SetFocus() }.is_ok()
+                        let focused = unsafe { element.SetFocus() }.is_ok()
                             || unsafe { pattern.SetValue(number) }.is_ok();
                         if focused && self.key("ctrl+a").is_ok() && self.type_text(&text).is_ok() {
                             return Ok(format!(
@@ -1849,13 +2155,12 @@ impl Backend for WindowsBackend {
         argument: Option<&Value>,
     ) -> Result<String, HelperError> {
         let (id, target) = self.resolve_ax_target(id)?;
+        let element = self.resolve_ax_element(&target)?;
         let normalized = action.trim().to_ascii_lowercase();
         match normalized.as_str() {
             "invoke" => {
                 let pattern = unsafe {
-                    target
-                        .element
-                        .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
                 }
                 .map_err(|_| {
                     HelperError::new(
@@ -1872,9 +2177,7 @@ impl Backend for WindowsBackend {
             }
             "toggle" => {
                 let pattern = unsafe {
-                    target
-                        .element
-                        .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                    element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
                 }
                 .map_err(|_| {
                     HelperError::new(
@@ -1891,11 +2194,9 @@ impl Backend for WindowsBackend {
             }
             "select" => {
                 let pattern = unsafe {
-                    target
-                        .element
-                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
-                            UIA_SelectionItemPatternId,
-                        )
+                    element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                        UIA_SelectionItemPatternId,
+                    )
                 }
                 .map_err(|_| {
                     HelperError::new(
@@ -1912,11 +2213,9 @@ impl Backend for WindowsBackend {
             }
             "expand" | "collapse" => {
                 let pattern = unsafe {
-                    target
-                        .element
-                        .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
-                            UIA_ExpandCollapsePatternId,
-                        )
+                    element.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                        UIA_ExpandCollapsePatternId,
+                    )
                 }
                 .map_err(|_| {
                     HelperError::new(
@@ -1964,10 +2263,11 @@ impl Backend for WindowsBackend {
 
     fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
         let (_, target) = self.resolve_ax_target(id)?;
+        let element = self.resolve_ax_element(&target)?;
         let mut actions = Vec::new();
         macro_rules! has_pattern {
             ($ty:ty, $id:expr, $name:literal) => {
-                if unsafe { target.element.GetCurrentPatternAs::<$ty>($id).is_ok() } {
+                if unsafe { element.GetCurrentPatternAs::<$ty>($id).is_ok() } {
                     actions.push($name.to_string());
                 }
             };
@@ -2007,20 +2307,18 @@ impl Backend for WindowsBackend {
         selection_type: &str,
     ) -> Result<String, HelperError> {
         let (id, target) = self.resolve_ax_target(id)?;
-        let pattern = unsafe {
-            target
-                .element
-                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-        }
-        .map_err(|_| {
-            HelperError::new(
-                "unsupported_action",
-                format!(
-                    "{} [{}] exposes no UI Automation Text pattern",
-                    target.role, id
-                ),
-            )
-        })?;
+        let element = self.resolve_ax_element(&target)?;
+        let pattern =
+            unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
+                .map_err(|_| {
+                HelperError::new(
+                    "unsupported_action",
+                    format!(
+                        "{} [{}] exposes no UI Automation Text pattern",
+                        target.role, id
+                    ),
+                )
+            })?;
         let document = unsafe { pattern.DocumentRange() }.map_err(|error| {
             HelperError::new(
                 "action_failed",
@@ -2562,6 +2860,54 @@ impl WindowsBackend {
         ))
     }
 
+    /// Obtain the live UI Automation element for a target. In-process trees
+    /// carry the element directly; worker-built trees carry a runtime id that
+    /// is resolved on demand against the window root.
+    fn resolve_ax_element(
+        &mut self,
+        target: &WindowsAxTarget,
+    ) -> Result<IUIAutomationElement, HelperError> {
+        if let Some(element) = &target.element {
+            return Ok(element.clone());
+        }
+        let runtime_id = target.runtime_id.as_deref().ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                "Element has neither a live UI Automation element nor a runtime id; call action=tree again.",
+            )
+        })?;
+        let hwnd_value = self.ax_target_hwnd.ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                "No window is associated with the latest accessibility tree; call action=tree again.",
+            )
+        })?;
+        let uia = self.uia_client()?;
+        let root = unsafe {
+            uia.ElementFromHandle(windows::Win32::Foundation::HWND(
+                hwnd_value as *mut core::ffi::c_void,
+            ))
+        }
+        .map_err(|error| {
+            HelperError::new(
+                "ax_unavailable",
+                format!("UI Automation ElementFromHandle failed: {error}"),
+            )
+        })?;
+        let condition = runtime_id_condition(&uia, runtime_id)?;
+        let element =
+            unsafe { root.FindFirst(TreeScope_Subtree, &condition) }.map_err(|error| {
+                HelperError::new(
+                    "unknown_element",
+                    format!(
+                        "Element runtime id {:?} is no longer present in the window tree: {error}",
+                        runtime_id
+                    ),
+                )
+            })?;
+        Ok(element)
+    }
+
     fn uia_client(&mut self) -> Result<IUIAutomation, HelperError> {
         if let Some(uia) = &self.uia {
             return Ok(uia.clone());
@@ -3039,9 +3385,90 @@ fn uia_role(control_type: i32) -> String {
     .to_string()
 }
 
+fn uia_toggle_state_label(state: i32) -> String {
+    match state {
+        1 => "true",
+        0 => "false",
+        _ => "indeterminate",
+    }
+    .to_string()
+}
+
+fn non_empty_uia_text(text: String) -> Option<String> {
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// Builds the per-traversal cache request: the six element properties read by
+/// `walk_uia` plus the control patterns it probes. Properties that the walk
+/// never reads (e.g. BoundingRectangle) stay out so each node caches only
+/// what it consumes. `AutomationElementMode_Full` keeps the returned elements
+/// usable for later actions through `GetCurrentPatternAs`.
+const UIA_CACHE_PROPERTY_IDS: [UIA_PROPERTY_ID; 7] = [
+    UIA_ControlTypePropertyId,
+    UIA_NamePropertyId,
+    UIA_AutomationIdPropertyId,
+    UIA_ClassNamePropertyId,
+    UIA_HasKeyboardFocusPropertyId,
+    UIA_IsEnabledPropertyId,
+    UIA_RuntimeIdPropertyId,
+];
+
+const UIA_CACHE_PATTERN_IDS: [UIA_PATTERN_ID; 7] = [
+    UIA_InvokePatternId,
+    UIA_TogglePatternId,
+    UIA_SelectionItemPatternId,
+    UIA_ExpandCollapsePatternId,
+    UIA_ValuePatternId,
+    UIA_RangeValuePatternId,
+    UIA_TextPatternId,
+];
+
+fn build_uia_cache_request(uia: &IUIAutomation) -> Option<IUIAutomationCacheRequest> {
+    let cache = unsafe { uia.CreateCacheRequest() }.ok()?;
+    for property in UIA_CACHE_PROPERTY_IDS {
+        unsafe { cache.AddProperty(property) }.ok()?;
+    }
+    for pattern in UIA_CACHE_PATTERN_IDS {
+        unsafe { cache.AddPattern(pattern) }.ok()?;
+    }
+    unsafe { cache.SetAutomationElementMode(AutomationElementMode_Full) }.ok()?;
+    Some(cache)
+}
+
+fn uia_pattern_state<P, T>(
+    element: &IUIAutomationElement,
+    pattern: &P,
+    pattern_id: UIA_PATTERN_ID,
+    prefer_cached: bool,
+    read_cached: impl FnOnce(&P) -> windows::core::Result<T>,
+    read_current: impl Fn(&P) -> windows::core::Result<T>,
+) -> Option<T>
+where
+    P: windows::core::Interface,
+{
+    if prefer_cached {
+        if let Ok(value) = read_cached(pattern) {
+            return Some(value);
+        }
+    }
+    if let Ok(value) = read_current(pattern) {
+        return Some(value);
+    }
+    if prefer_cached {
+        let live = unsafe { element.GetCurrentPatternAs::<P>(pattern_id) }.ok()?;
+        return read_current(&live).ok();
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_uia(
     element: &IUIAutomationElement,
+    cache_request: Option<&IUIAutomationCacheRequest>,
     walker: &IUIAutomationTreeWalker,
     depth: usize,
     max_elements: usize,
@@ -3061,103 +3488,139 @@ fn walk_uia(
         *truncated = true;
         return;
     }
-    let role = unsafe { element.CurrentControlType() }
+    let has_cache = cache_request.is_some();
+    macro_rules! element_property {
+        ($cached:ident, $current:ident) => {{
+            if has_cache {
+                unsafe { element.$cached() }.or_else(|_| unsafe { element.$current() })
+            } else {
+                unsafe { element.$current() }
+            }
+        }};
+    }
+    macro_rules! cached_pattern {
+        ($ty:ty, $id:expr) => {{
+            unsafe {
+                if has_cache {
+                    element.GetCachedPatternAs::<$ty>($id).ok()
+                } else {
+                    element.GetCurrentPatternAs::<$ty>($id).ok()
+                }
+            }
+        }};
+    }
+    let role = element_property!(CachedControlType, CurrentControlType)
         .map(|control_type| uia_role(control_type.0))
         .unwrap_or_else(|_| "element".to_string());
-    let name = unsafe { element.CurrentName() }
+    let name = element_property!(CachedName, CurrentName)
         .map(|value| value.to_string())
         .unwrap_or_default();
-    let automation_id = unsafe { element.CurrentAutomationId() }
+    let automation_id = element_property!(CachedAutomationId, CurrentAutomationId)
         .map(|value| value.to_string())
         .ok()
         .filter(|value| !value.trim().is_empty());
-    let class_name = unsafe { element.CurrentClassName() }
+    let class_name = element_property!(CachedClassName, CurrentClassName)
         .map(|value| value.to_string())
         .ok()
         .filter(|value| !value.trim().is_empty());
     let mut patterns: Vec<String> = Vec::new();
-    let invoke = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-            .ok()
-    };
+    let invoke = cached_pattern!(IUIAutomationInvokePattern, UIA_InvokePatternId);
     if invoke.is_some() {
         patterns.push("Invoke".to_string());
     }
-    let toggle = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-            .ok()
-    };
+    let toggle = cached_pattern!(IUIAutomationTogglePattern, UIA_TogglePatternId);
     let mut toggle_value = None;
     if let Some(pattern) = &toggle {
         patterns.push("Toggle".to_string());
-        if let Ok(state) = unsafe { pattern.CurrentToggleState() } {
-            toggle_value = Some(match state.0 {
-                1 => "true".to_string(),
-                0 => "false".to_string(),
-                _ => "indeterminate".to_string(),
-            });
+        if let Some(state) = uia_pattern_state(
+            element,
+            pattern,
+            UIA_TogglePatternId,
+            has_cache,
+            |pattern| unsafe { pattern.CachedToggleState() },
+            |pattern| unsafe { pattern.CurrentToggleState() },
+        ) {
+            toggle_value = Some(uia_toggle_state_label(state.0));
         }
     }
-    let selection = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
-            .ok()
-    };
+    let selection = cached_pattern!(
+        IUIAutomationSelectionItemPattern,
+        UIA_SelectionItemPatternId
+    );
     let selectable = selection.is_some();
     if selectable {
         patterns.push("SelectionItem".to_string());
     }
-    let expand = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
-            .ok()
-    };
+    let expand = cached_pattern!(
+        IUIAutomationExpandCollapsePattern,
+        UIA_ExpandCollapsePatternId
+    );
     if expand.is_some() {
         patterns.push("ExpandCollapse".to_string());
     }
-    let value_pattern = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-            .ok()
-    };
+    let value_pattern = cached_pattern!(IUIAutomationValuePattern, UIA_ValuePatternId);
     let mut value_writable = None;
     let mut value = None;
     if let Some(pattern) = &value_pattern {
         patterns.push("Value".to_string());
-        value = unsafe { pattern.CurrentValue().ok() }
-            .map(|value| value.to_string())
-            .filter(|value| !value.trim().is_empty());
-        value_writable =
-            unsafe { pattern.CurrentIsReadOnly().ok() }.map(|read_only| !read_only.as_bool());
+        value = uia_pattern_state(
+            element,
+            pattern,
+            UIA_ValuePatternId,
+            has_cache,
+            |pattern| unsafe { pattern.CachedValue() },
+            |pattern| unsafe { pattern.CurrentValue() },
+        )
+        .map(|value| value.to_string())
+        .and_then(non_empty_uia_text);
+        value_writable = uia_pattern_state(
+            element,
+            pattern,
+            UIA_ValuePatternId,
+            has_cache,
+            |pattern| unsafe { pattern.CachedIsReadOnly() },
+            |pattern| unsafe { pattern.CurrentIsReadOnly() },
+        )
+        .map(|read_only| !read_only.as_bool());
     }
-    let range_pattern = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
-            .ok()
-    };
+    let range_pattern = cached_pattern!(IUIAutomationRangeValuePattern, UIA_RangeValuePatternId);
     if let Some(pattern) = &range_pattern {
         patterns.push("RangeValue".to_string());
         if value.is_none() {
-            value = unsafe { pattern.CurrentValue().ok() }.map(|number| number.to_string());
+            value = uia_pattern_state(
+                element,
+                pattern,
+                UIA_RangeValuePatternId,
+                has_cache,
+                |pattern| unsafe { pattern.CachedValue() },
+                |pattern| unsafe { pattern.CurrentValue() },
+            )
+            .map(|number| number.to_string());
         }
     }
-    let text_pattern = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-            .ok()
-    };
+    let text_pattern = cached_pattern!(IUIAutomationTextPattern, UIA_TextPatternId);
     if let Some(pattern) = &text_pattern {
         patterns.push("Text".to_string());
         if value.is_none() {
-            if let Ok(document) = unsafe { pattern.DocumentRange() } {
-                if let Ok(text) = unsafe { document.GetText(2000) } {
-                    let text = text.to_string();
-                    if !text.trim().is_empty() {
-                        value = Some(text);
+            let read_document = |pattern: &IUIAutomationTextPattern| unsafe {
+                pattern
+                    .DocumentRange()
+                    .ok()
+                    .and_then(|document| document.GetText(2000).ok())
+            };
+            let text = read_document(pattern).or_else(|| {
+                if has_cache {
+                    unsafe {
+                        element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                     }
+                    .ok()
+                    .and_then(|live| read_document(&live))
+                } else {
+                    None
                 }
+            });
+            if let Some(text) = text {
+                value = non_empty_uia_text(text.to_string());
             }
         }
     }
@@ -3166,7 +3629,16 @@ fn walk_uia(
     }
     let selected = selection
         .as_ref()
-        .and_then(|pattern| unsafe { pattern.CurrentIsSelected().ok() })
+        .and_then(|pattern| {
+            uia_pattern_state(
+                element,
+                pattern,
+                UIA_SelectionItemPatternId,
+                has_cache,
+                |pattern| unsafe { pattern.CachedIsSelected() },
+                |pattern| unsafe { pattern.CurrentIsSelected() },
+            )
+        })
         .map(|value| value.as_bool())
         .unwrap_or(false);
     let invokable = invoke.is_some() || toggle.is_some();
@@ -3176,10 +3648,10 @@ fn walk_uia(
         || range_pattern.is_some()
         || text_pattern.is_some()
         || expand.is_some();
-    let focused = unsafe { element.CurrentHasKeyboardFocus() }
+    let focused = element_property!(CachedHasKeyboardFocus, CurrentHasKeyboardFocus)
         .map(|value| value.as_bool())
         .unwrap_or(false);
-    let enabled = unsafe { element.CurrentIsEnabled() }
+    let enabled = element_property!(CachedIsEnabled, CurrentIsEnabled)
         .map(|value| value.as_bool())
         .unwrap_or(true);
     let mut node = AxNode::new(depth, role.clone());
@@ -3219,7 +3691,8 @@ fn walk_uia(
             targets.insert(
                 id,
                 WindowsAxTarget {
-                    element: element.clone(),
+                    element: Some(element.clone()),
+                    runtime_id: None,
                     role,
                 },
             );
@@ -3230,7 +3703,10 @@ fn walk_uia(
         return;
     }
     let child_depth = depth + usize::from(!transparent);
-    let mut child = unsafe { walker.GetFirstChildElement(element).ok() };
+    let mut child = match cache_request {
+        Some(cache) => unsafe { walker.GetFirstChildElementBuildCache(element, cache).ok() },
+        None => unsafe { walker.GetFirstChildElement(element).ok() },
+    };
     while let Some(current) = child {
         if *visited >= max_elements {
             *truncated = true;
@@ -3238,6 +3714,7 @@ fn walk_uia(
         }
         walk_uia(
             &current,
+            cache_request,
             walker,
             child_depth,
             max_elements,
@@ -3248,8 +3725,773 @@ fn walk_uia(
             targets,
             next_id,
         );
-        child = unsafe { walker.GetNextSiblingElement(&current).ok() };
+        child = match cache_request {
+            Some(cache) => unsafe { walker.GetNextSiblingElementBuildCache(&current, cache).ok() },
+            None => unsafe { walker.GetNextSiblingElement(&current).ok() },
+        };
     }
+}
+
+const DEFAULT_UIA_WORKER_TIMEOUT_MS: u64 = 8_000;
+const DEFAULT_PRINTWINDOW_WORKER_TIMEOUT_MS: u64 = 2_500;
+const DEFAULT_WGC_TIMEOUT_MS: u64 = 500;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn worker_enabled(env_name: &str) -> bool {
+    match std::env::var(env_name) {
+        Ok(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
+        Err(_) => true,
+    }
+}
+
+fn parse_timeout_ms(raw: Option<&str>, default_ms: u64, min: u64, max: u64) -> u64 {
+    let parsed = raw
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(default_ms);
+    parsed.clamp(min, max)
+}
+
+fn worker_timeout(env_name: &str, default_ms: u64, min: u64, max: u64) -> Duration {
+    let raw = std::env::var(env_name).ok();
+    Duration::from_millis(parse_timeout_ms(raw.as_deref(), default_ms, min, max))
+}
+
+/// Parse a mutable timeout env value (testable without touching the process
+/// environment).
+#[cfg_attr(not(test), allow(dead_code))]
+fn worker_timeout_for(
+    env_name: &str,
+    raw: Option<&str>,
+    default_ms: u64,
+    min: u64,
+    max: u64,
+) -> u64 {
+    let _ = env_name;
+    parse_timeout_ms(raw, default_ms, min, max)
+}
+
+struct WorkerResponse {
+    header: Value,
+    raw: Vec<u8>,
+}
+
+enum WorkerWait {
+    Response(WorkerResponse),
+    Failed(String),
+    TimedOut,
+}
+
+fn reap_worker_child(child: &mut std::process::Child) {
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+}
+
+/// Run one request in an isolated, reclaimable MTA worker process. The worker
+/// is `current_exe --mta-worker`: it initializes COM as multi-threaded, reads
+/// one JSON-line request, writes a JSON-line response header (+ optional raw
+/// bytes), and exits. On timeout the child is killed and reaped so a stuck UIA
+/// provider or PrintWindow call cannot block the main helper. Returns
+/// `WorkerWait::Failed` when spawning/protocol fails (caller falls back to its
+/// existing in-process path) and `WorkerWait::TimedOut` when the deadline hit.
+fn run_mta_worker_request(request: &Value, timeout: Duration) -> WorkerWait {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => return WorkerWait::Failed(format!("current_exe failed: {error}")),
+    };
+    let mut child = match Command::new(exe)
+        .arg("--mta-worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => return WorkerWait::Failed(format!("spawn failed: {error}")),
+    };
+    let mut payload = request.to_string();
+    payload.push('\n');
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(error) = stdin.write_all(payload.as_bytes()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return WorkerWait::Failed(format!("write request failed: {error}"));
+        }
+    }
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return WorkerWait::Failed("worker stdout missing".to_string());
+        }
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<Result<WorkerResponse, String>>();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        if let Err(error) = reader.read_line(&mut line) {
+            let _ = tx.send(Err(format!("read header failed: {error}")));
+            return;
+        }
+        let header: Value = match serde_json::from_str(line.trim()) {
+            Ok(header) => header,
+            Err(error) => {
+                let _ = tx.send(Err(format!("invalid worker JSON: {error}")));
+                return;
+            }
+        };
+        let raw_len = header.get("rawBytes").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let mut raw = vec![0u8; raw_len];
+        if raw_len > 0 {
+            if let Err(error) = reader.read_exact(&mut raw) {
+                let _ = tx.send(Err(format!("read raw bytes failed: {error}")));
+                return;
+            }
+        }
+        let _ = tx.send(Ok(WorkerResponse { header, raw }));
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(response)) => {
+            reap_worker_child(&mut child);
+            WorkerWait::Response(response)
+        }
+        Ok(Err(message)) => {
+            reap_worker_child(&mut child);
+            WorkerWait::Failed(message)
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            WorkerWait::TimedOut
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            WorkerWait::Failed("worker response channel disconnected".to_string())
+        }
+    }
+}
+
+/// Entry point for `future-computer-use-helper --mta-worker`. Returns the
+/// process exit code.
+pub fn run_mta_worker() -> i32 {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let mut line = String::new();
+    if let Err(error) = std::io::stdin().read_line(&mut line) {
+        eprintln!("future-computer-use-helper worker: read request failed: {error}");
+        return 1;
+    }
+    let request: Value = match serde_json::from_str(line.trim()) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("future-computer-use-helper worker: invalid request JSON: {error}");
+            return 1;
+        }
+    };
+    let op = request.get("op").and_then(Value::as_str).unwrap_or("");
+    let mut stdout = std::io::stdout().lock();
+    match op {
+        "uia_tree" => match worker_uia_tree(&request) {
+            Ok(response) => {
+                if writeln!(stdout, "{response}").is_err() {
+                    return 1;
+                }
+                let _ = stdout.flush();
+                0
+            }
+            Err(error) => {
+                let response = json!({
+                    "ok": false,
+                    "error": {"code": error.code, "message": error.message},
+                });
+                let _ = writeln!(stdout, "{response}");
+                let _ = stdout.flush();
+                1
+            }
+        },
+        "print_window" => match worker_print_window(&request) {
+            Ok((header, raw)) => {
+                if writeln!(stdout, "{header}").is_err()
+                    || (!raw.is_empty() && stdout.write_all(&raw).is_err())
+                    || stdout.flush().is_err()
+                {
+                    return 1;
+                }
+                0
+            }
+            Err(error) => {
+                let response = json!({
+                    "ok": false,
+                    "error": {"code": error.code, "message": error.message},
+                });
+                let _ = writeln!(stdout, "{response}");
+                let _ = stdout.flush();
+                1
+            }
+        },
+        other => {
+            let response = json!({
+                "ok": false,
+                "error": {"code": "bad_request", "message": format!("Unknown worker op: {other}")},
+            });
+            let _ = writeln!(stdout, "{response}");
+            let _ = stdout.flush();
+            1
+        }
+    }
+}
+
+fn worker_uia_tree(request: &Value) -> Result<Value, HelperError> {
+    let hwnd = request
+        .get("hwnd")
+        .and_then(Value::as_u64)
+        .map(|raw| raw as usize as HWND)
+        .ok_or_else(|| HelperError::new("bad_request", "uia_tree request is missing hwnd"))?;
+    let max_elements = request
+        .get("maxElements")
+        .and_then(Value::as_u64)
+        .unwrap_or(300) as usize;
+    let max_depth = request
+        .get("maxDepth")
+        .and_then(Value::as_u64)
+        .unwrap_or(12) as usize;
+    let uia = worker_uia_client()?;
+    let (root, cache_request) = match build_uia_cache_request(&uia) {
+        Some(cache) => match unsafe {
+            uia.ElementFromHandleBuildCache(windows::Win32::Foundation::HWND(hwnd), &cache)
+        } {
+            Ok(root) => (root, Some(cache)),
+            Err(_) => (
+                unsafe { uia.ElementFromHandle(windows::Win32::Foundation::HWND(hwnd)) }.map_err(
+                    |error| {
+                        HelperError::new(
+                            "ax_unavailable",
+                            format!("UI Automation ElementFromHandle failed: {error}"),
+                        )
+                    },
+                )?,
+                None,
+            ),
+        },
+        None => (
+            unsafe { uia.ElementFromHandle(windows::Win32::Foundation::HWND(hwnd)) }.map_err(
+                |error| {
+                    HelperError::new(
+                        "ax_unavailable",
+                        format!("UI Automation ElementFromHandle failed: {error}"),
+                    )
+                },
+            )?,
+            None,
+        ),
+    };
+    let walker = unsafe { uia.ControlViewWalker() }.map_err(|error| {
+        HelperError::new(
+            "ax_unavailable",
+            format!("UI Automation ControlViewWalker failed: {error}"),
+        )
+    })?;
+    let mut visited = 0usize;
+    let mut truncated = false;
+    let mut nodes: Vec<AxNode> = Vec::new();
+    let mut targets: HashMap<String, WindowsAxTarget> = HashMap::new();
+    let mut next_id = 0usize;
+    walk_uia(
+        &root,
+        cache_request.as_ref(),
+        &walker,
+        0,
+        max_elements,
+        max_depth,
+        &mut visited,
+        &mut truncated,
+        &mut nodes,
+        &mut targets,
+        &mut next_id,
+    );
+    let mut aliases: HashMap<String, Vec<String>> = HashMap::new();
+    for node in &nodes {
+        if let (Some(id), Some(automation_id)) = (node.id.as_deref(), node.automation_id.as_deref())
+        {
+            let automation_id = automation_id.trim();
+            if !id.is_empty() && !automation_id.is_empty() {
+                aliases
+                    .entry(automation_id.to_string())
+                    .or_default()
+                    .push(id.to_string());
+            }
+        }
+    }
+    let lines: Vec<String> = nodes.iter().map(ax_line).collect();
+    let mut serialized_targets: Vec<Value> = targets
+        .iter()
+        .map(|(id, target)| {
+            let runtime_id = target
+                .element
+                .as_ref()
+                .and_then(runtime_id_to_vec)
+                .unwrap_or_default();
+            json!({
+                "id": id,
+                "role": target.role,
+                "runtimeId": runtime_id,
+            })
+        })
+        .collect();
+    serialized_targets.sort_by(|a, b| {
+        let left = a["id"].as_str().unwrap_or("");
+        let right = b["id"].as_str().unwrap_or("");
+        left.cmp(right)
+    });
+    Ok(json!({
+        "ok": true,
+        "tree": {
+            "app": windows_app_info_for_hwnd(hwnd),
+            "windowTitle": windows_window_title(hwnd),
+            "lines": lines,
+            "elementCount": nodes.len(),
+            "actionableCount": targets.len(),
+            "truncated": truncated,
+        },
+        "aliases": aliases,
+        "targets": serialized_targets,
+    }))
+}
+
+fn worker_uia_client() -> Result<IUIAutomation, HelperError> {
+    unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(|error| {
+        HelperError::new(
+            "ax_unavailable",
+            format!("UI Automation is unavailable: {error}"),
+        )
+    })
+}
+
+fn runtime_id_to_vec(element: &IUIAutomationElement) -> Option<Vec<i32>> {
+    unsafe {
+        let array = element.GetRuntimeId().ok()?;
+        if array.is_null() {
+            return None;
+        }
+        let result = (|| {
+            let lower = SafeArrayGetLBound(array, 1).ok()?;
+            let upper = SafeArrayGetUBound(array, 1).ok()?;
+            if upper < lower {
+                return Some(Vec::new());
+            }
+            let mut values = Vec::with_capacity((upper - lower + 1) as usize);
+            for index in lower..=upper {
+                let indices = [index];
+                let mut value = 0i32;
+                SafeArrayGetElement(
+                    array,
+                    indices.as_ptr(),
+                    &mut value as *mut i32 as *mut core::ffi::c_void,
+                )
+                .ok()?;
+                values.push(value);
+            }
+            Some(values)
+        })();
+        let _ = SafeArrayDestroy(array);
+        result
+    }
+}
+
+fn runtime_id_condition(
+    uia: &IUIAutomation,
+    runtime_id: &[i32],
+) -> Result<windows::Win32::UI::Accessibility::IUIAutomationCondition, HelperError> {
+    if runtime_id.is_empty() {
+        return Err(HelperError::new(
+            "unknown_element",
+            "Cannot resolve an empty UI Automation runtime id",
+        ));
+    }
+    let array = unsafe { SafeArrayCreateVector(VT_I4, 0, runtime_id.len() as u32) };
+    if array.is_null() {
+        return Err(HelperError::new(
+            "ax_unavailable",
+            "SafeArrayCreateVector failed for a UI Automation runtime id",
+        ));
+    }
+    let build = (|| -> Result<VARIANT, HelperError> {
+        for (index, value) in runtime_id.iter().enumerate() {
+            let index = index as i32;
+            unsafe {
+                SafeArrayPutElement(
+                    array,
+                    &index,
+                    value as *const i32 as *const core::ffi::c_void,
+                )
+            }
+            .map_err(|error| {
+                HelperError::new(
+                    "ax_unavailable",
+                    format!("SafeArrayPutElement failed: {error}"),
+                )
+            })?;
+        }
+        let mut variant = VARIANT::default();
+        unsafe {
+            let inner = &mut *variant.Anonymous.Anonymous;
+            inner.vt = VARENUM(VT_I4.0 | VT_ARRAY.0);
+            inner.Anonymous.parray = array;
+        }
+        Ok(variant)
+    })();
+    let variant = match build {
+        Ok(variant) => variant,
+        Err(error) => {
+            let _ = unsafe { SafeArrayDestroy(array) };
+            return Err(error);
+        }
+    };
+    // `VARIANT` owns `parray` and `VariantClear`s it on drop (windows-rs
+    // implements Drop for VARIANT). Do not also call SafeArrayDestroy here:
+    // freeing the array twice corrupts the heap, which crashed every
+    // invoke/set_value that resolved an element by runtime id.
+    unsafe { uia.CreatePropertyCondition(UIA_RuntimeIdPropertyId, &variant) }.map_err(|error| {
+        HelperError::new(
+            "ax_unavailable",
+            format!("UI Automation CreatePropertyCondition failed: {error}"),
+        )
+    })
+}
+
+type WorkerUiaTree = (
+    AxTree,
+    HashMap<String, WindowsAxTarget>,
+    HashMap<String, Vec<String>>,
+);
+
+fn parse_worker_uia_tree(header: &Value) -> Result<WorkerUiaTree, HelperError> {
+    let tree_json = header
+        .get("tree")
+        .ok_or_else(|| HelperError::new("worker_invalid", "worker response has no tree"))?;
+    let lines = tree_json
+        .get("lines")
+        .and_then(Value::as_array)
+        .ok_or_else(|| HelperError::new("worker_invalid", "worker tree has no lines"))?
+        .iter()
+        .map(|line| line.as_str().unwrap_or("").to_string())
+        .collect::<Vec<_>>();
+    let app = tree_json.get("app").cloned().unwrap_or_else(|| json!({}));
+    let window_title = tree_json
+        .get("windowTitle")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let element_count = tree_json
+        .get("elementCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(lines.len() as u64) as usize;
+    let actionable_count = tree_json
+        .get("actionableCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let truncated = tree_json
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut targets = HashMap::new();
+    if let Some(items) = header.get("targets").and_then(Value::as_array) {
+        for item in items {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let role = item
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("element")
+                .to_string();
+            let runtime_id = item
+                .get("runtimeId")
+                .and_then(Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_i64)
+                        .map(|value| value as i32)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|values| !values.is_empty());
+            if runtime_id.is_none() {
+                return Err(HelperError::new(
+                    "worker_invalid",
+                    format!("worker target {id} has no runtime id"),
+                ));
+            }
+            targets.insert(
+                id.to_string(),
+                WindowsAxTarget {
+                    element: None,
+                    runtime_id,
+                    role,
+                },
+            );
+        }
+    }
+    if targets.len() != actionable_count {
+        return Err(HelperError::new(
+            "worker_invalid",
+            format!(
+                "worker returned {} targets for {} actionable elements",
+                targets.len(),
+                actionable_count
+            ),
+        ));
+    }
+    let mut aliases = HashMap::new();
+    if let Some(entries) = header.get("aliases").and_then(Value::as_object) {
+        for (key, value) in entries {
+            let ids = value
+                .as_array()
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            aliases.insert(key.clone(), ids);
+        }
+    }
+    Ok((
+        AxTree {
+            app,
+            window_title,
+            lines,
+            element_count,
+            actionable_count,
+            truncated,
+        },
+        targets,
+        aliases,
+    ))
+}
+
+enum PrintWindowWorker {
+    Image(RgbaImage, u32, u32),
+    Blank,
+    TimedOut,
+    Failed(String),
+}
+
+fn worker_print_window(request: &Value) -> Result<(Value, Vec<u8>), HelperError> {
+    let hwnd = request
+        .get("hwnd")
+        .and_then(Value::as_u64)
+        .map(|raw| raw as usize as HWND)
+        .ok_or_else(|| HelperError::new("bad_request", "print_window request is missing hwnd"))?;
+    let width = request
+        .get("width")
+        .and_then(Value::as_i64)
+        .and_then(|value| i32::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .ok_or_else(|| HelperError::new("bad_request", "print_window width must be positive"))?;
+    let height = request
+        .get("height")
+        .and_then(Value::as_i64)
+        .and_then(|value| i32::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .ok_or_else(|| HelperError::new("bad_request", "print_window height must be positive"))?;
+    let (image, blank) = print_window_pixels(hwnd, width, height)?;
+    if blank {
+        return Ok((
+            json!({
+                "ok": true,
+                "blank": true,
+                "width": width,
+                "height": height,
+                "rawBytes": 0,
+            }),
+            Vec::new(),
+        ));
+    }
+    let raw = image.into_raw();
+    Ok((
+        json!({
+            "ok": true,
+            "blank": false,
+            "width": width,
+            "height": height,
+            "rawBytes": raw.len(),
+        }),
+        raw,
+    ))
+}
+
+/// Allocate a DIB sized `width`x`height` and run PrintWindow with
+/// PW_RENDERFULLCONTENT then the legacy flag. Shared by the isolated worker.
+fn print_window_pixels(
+    hwnd: HWND,
+    width: i32,
+    height: i32,
+) -> Result<(RgbaImage, bool), HelperError> {
+    let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
+    if screen_dc.is_null() {
+        return Err(HelperError::new(
+            "capture_failed",
+            "GetDC(NULL) failed while running PrintWindow",
+        ));
+    }
+    let screen_dc = ScreenDc(screen_dc);
+    let surface = CaptureSurface::create(screen_dc.0, width, height)?;
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(|| HelperError::new("capture_failed", "window dimensions overflow"))?;
+    let mut captured = false;
+    let mut blank = true;
+    for flag in [2u32, 0u32] {
+        let ok = unsafe {
+            PrintWindow(
+                windows::Win32::Foundation::HWND(hwnd),
+                windows::Win32::Graphics::Gdi::HDC(surface.mem_dc.0),
+                PRINT_WINDOW_FLAGS(flag),
+            )
+            .as_bool()
+        };
+        if ok {
+            captured = true;
+            blank = surface_is_blank(surface.bits, len);
+            if !blank {
+                break;
+            }
+        }
+    }
+    if !captured {
+        return Err(HelperError::new(
+            "capture_failed",
+            format!("PrintWindow failed (Win32 error {})", unsafe {
+                GetLastError()
+            }),
+        ));
+    }
+    let pixels = unsafe { std::slice::from_raw_parts(surface.bits, len) };
+    let mut rgba = vec![0u8; len];
+    for (src, dst) in pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+    {
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = 255;
+    }
+    let image = RgbaImage::from_raw(width as u32, height as u32, rgba)
+        .ok_or_else(|| HelperError::new("capture_failed", "could not construct window image"))?;
+    Ok((image, blank))
+}
+
+fn parse_print_window_response(
+    header: &Value,
+    raw: &[u8],
+    width: i32,
+    height: i32,
+) -> Result<Option<RgbaImage>, String> {
+    if header.get("ok").and_then(Value::as_bool) != Some(true) {
+        let message = header
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("worker returned an error");
+        return Err(message.to_string());
+    }
+    if header.get("blank").and_then(Value::as_bool) == Some(true) {
+        return Ok(None);
+    }
+    let raw_bytes = header.get("rawBytes").and_then(Value::as_u64).unwrap_or(0) as usize;
+    if raw_bytes != raw.len() {
+        return Err(format!(
+            "worker announced {} raw bytes but sent {}",
+            raw_bytes,
+            raw.len()
+        ));
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| "window dimensions overflow".to_string())?;
+    if raw.len() != expected {
+        return Err(format!(
+            "worker sent {} bytes for {}x{} (expected {})",
+            raw.len(),
+            width,
+            height,
+            expected
+        ));
+    }
+    RgbaImage::from_raw(width as u32, height as u32, raw.to_vec())
+        .map(Some)
+        .ok_or_else(|| "could not construct worker window image".to_string())
+}
+
+fn request_print_window_worker(
+    hwnd: HWND,
+    width: i32,
+    height: i32,
+    timeout: Duration,
+) -> PrintWindowWorker {
+    let request = json!({
+        "op": "print_window",
+        "hwnd": hwnd as usize as u64,
+        "width": width,
+        "height": height,
+    });
+    match run_mta_worker_request(&request, timeout) {
+        WorkerWait::Response(response) => {
+            match parse_print_window_response(&response.header, &response.raw, width, height) {
+                Ok(Some(image)) => PrintWindowWorker::Image(image, width as u32, height as u32),
+                Ok(None) => PrintWindowWorker::Blank,
+                Err(message) => PrintWindowWorker::Failed(message),
+            }
+        }
+        WorkerWait::Failed(message) => PrintWindowWorker::Failed(message),
+        WorkerWait::TimedOut => PrintWindowWorker::TimedOut,
+    }
+}
+
+fn clamp_point_to_virtual_screen(x: f64, y: f64, vx: i32, vy: i32, vw: i32, vh: i32) -> (i32, i32) {
+    let max_x = (vx as i64 + (vw as i64).max(1) - 1).min(i32::MAX as i64) as f64;
+    let max_y = (vy as i64 + (vh as i64).max(1) - 1).min(i32::MAX as i64) as f64;
+    (
+        x.round().clamp(vx as f64, max_x) as i32,
+        y.round().clamp(vy as f64, max_y) as i32,
+    )
+}
+
+fn rect_within_virtual_screen(rect: RECT, vx: i32, vy: i32, vw: i32, vh: i32) -> bool {
+    if rect.right <= rect.left || rect.bottom <= rect.top || vw <= 0 || vh <= 0 {
+        return false;
+    }
+    let right = vx as i64 + vw as i64;
+    let bottom = vy as i64 + vh as i64;
+    rect.left as i64 >= vx as i64
+        && rect.top as i64 >= vy as i64
+        && (rect.right as i64) <= right
+        && (rect.bottom as i64) <= bottom
 }
 
 const CF_UNICODETEXT: u32 = 13;
@@ -3389,7 +4631,7 @@ fn window_composited_capture_usable(hwnd: HWND, rect: RECT) -> bool {
             GetSystemMetrics(SM_CYVIRTUALSCREEN),
         )
     };
-    if rect.left < vx || rect.top < vy || rect.right > vx + vw || rect.bottom > vy + vh {
+    if !rect_within_virtual_screen(rect, vx, vy, vw, vh) {
         return false;
     }
     let width = rect.right - rect.left;
@@ -4984,6 +6226,247 @@ mod tests {
     }
 
     #[test]
+    fn clamp_points_handle_negative_virtual_origin_and_edges() {
+        // Secondary monitor to the left/above the primary: virtual origin is
+        // negative and physical pixel coordinates are preserved (mixed-DPI
+        // layouts still use physical pixels here).
+        assert_eq!(
+            clamp_point_to_virtual_screen(-500.4, -200.6, -1920, -1080, 3840, 2160),
+            (-500, -201)
+        );
+        // Exact outer boundary clamps to the last physical pixel.
+        assert_eq!(
+            clamp_point_to_virtual_screen(1920.0, 1080.0, 0, 0, 1920, 1080),
+            (1919, 1079)
+        );
+        assert_eq!(
+            clamp_point_to_virtual_screen(-9999.0, 9999.0, -1920, 0, 3840, 1080),
+            (-1920, 1079)
+        );
+        // Degenerate virtual size never panics and pins to the origin.
+        assert_eq!(
+            clamp_point_to_virtual_screen(50.0, 50.0, 10, 20, 0, 0),
+            (10, 20)
+        );
+    }
+
+    #[test]
+    fn virtual_screen_rect_checks_respect_edges_and_mixed_dpi_physical_bounds() {
+        // A 225%-scaled window on a negative-origin secondary monitor fits
+        // entirely in physical virtual-screen coordinates.
+        let rect = RECT {
+            left: -1656,
+            top: -300,
+            right: -330,
+            bottom: 700,
+        };
+        assert!(rect_within_virtual_screen(rect, -1920, -1080, 3840, 2160));
+        // Exact right/bottom edges are inclusive; one physical pixel past is not.
+        let touching = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert!(rect_within_virtual_screen(touching, 0, 0, 1920, 1080));
+        assert!(!rect_within_virtual_screen(
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1921,
+                bottom: 1080,
+            },
+            0,
+            0,
+            1920,
+            1080
+        ));
+        // Negative-origin monitor boundary: left/top inclusive.
+        assert!(rect_within_virtual_screen(rect, -1656, -300, 1656, 1000));
+        assert!(!rect_within_virtual_screen(rect, -1655, -300, 2000, 1000));
+        // Degenerate or empty rectangles are rejected.
+        assert!(!rect_within_virtual_screen(
+            RECT {
+                left: 10,
+                top: 10,
+                right: 10,
+                bottom: 20,
+            },
+            0,
+            0,
+            100,
+            100
+        ));
+        assert!(!rect_within_virtual_screen(touching, 0, 0, 0, 1080));
+    }
+
+    #[test]
+    fn uia_cache_request_lists_stay_scoped_to_walk_consumers() {
+        // Seven element properties (including RuntimeId for the isolated
+        // worker's lazy target resolution) and seven control patterns, no
+        // duplicates.
+        assert_eq!(UIA_CACHE_PROPERTY_IDS.len(), 7);
+        assert_eq!(UIA_CACHE_PATTERN_IDS.len(), 7);
+        let property_ids: Vec<i32> = UIA_CACHE_PROPERTY_IDS.iter().map(|id| id.0).collect();
+        let mut unique = property_ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), property_ids.len());
+        for required in [
+            UIA_ControlTypePropertyId.0,
+            UIA_NamePropertyId.0,
+            UIA_AutomationIdPropertyId.0,
+            UIA_ClassNamePropertyId.0,
+            UIA_HasKeyboardFocusPropertyId.0,
+            UIA_IsEnabledPropertyId.0,
+            UIA_RuntimeIdPropertyId.0,
+        ] {
+            assert!(
+                property_ids.contains(&required),
+                "missing property {required}"
+            );
+        }
+        // BoundingRectangle is intentionally not cached by the walk.
+        assert!(!property_ids
+            .contains(&windows::Win32::UI::Accessibility::UIA_BoundingRectanglePropertyId.0));
+        let pattern_ids: Vec<i32> = UIA_CACHE_PATTERN_IDS.iter().map(|id| id.0).collect();
+        let mut unique_patterns = pattern_ids.clone();
+        unique_patterns.sort_unstable();
+        unique_patterns.dedup();
+        assert_eq!(unique_patterns.len(), pattern_ids.len());
+        for required in [
+            UIA_InvokePatternId.0,
+            UIA_TogglePatternId.0,
+            UIA_SelectionItemPatternId.0,
+            UIA_ExpandCollapsePatternId.0,
+            UIA_ValuePatternId.0,
+            UIA_RangeValuePatternId.0,
+            UIA_TextPatternId.0,
+        ] {
+            assert!(
+                pattern_ids.contains(&required),
+                "missing pattern {required}"
+            );
+        }
+        // BuildCache roles still map from control type ids.
+        assert_eq!(uia_role(UIA_ButtonControlTypeId.0), "button");
+        assert_eq!(uia_role(UIA_EditControlTypeId.0), "textfield");
+        assert_eq!(uia_role(UIA_WindowControlTypeId.0), "window");
+    }
+
+    #[test]
+    fn worker_timeout_env_parsing_clamps_and_defaults() {
+        assert_eq!(parse_timeout_ms(None, 8000, 500, 60000), 8000);
+        assert_eq!(parse_timeout_ms(Some("2500"), 8000, 500, 60000), 2500);
+        assert_eq!(parse_timeout_ms(Some("10"), 8000, 500, 60000), 500);
+        assert_eq!(parse_timeout_ms(Some("999999"), 8000, 500, 60000), 60000);
+        assert_eq!(parse_timeout_ms(Some("0"), 8000, 500, 60000), 8000);
+        assert_eq!(parse_timeout_ms(Some("abc"), 8000, 500, 60000), 8000);
+        assert_eq!(
+            worker_timeout_for(
+                "FUTURE_CUA_UIA_WORKER_TIMEOUT_MS",
+                Some("1234"),
+                8000,
+                500,
+                60000
+            ),
+            1234
+        );
+    }
+
+    #[test]
+    fn worker_uia_tree_response_parses_targets_runtime_ids_and_aliases() {
+        let header = json!({
+            "ok": true,
+            "tree": {
+                "app": {"app": "notepad.exe", "bundleId": "notepad.exe", "pid": 42},
+                "windowTitle": "Notes",
+                "lines": ["button [0] Save"],
+                "elementCount": 1,
+                "actionableCount": 1,
+                "truncated": false
+            },
+            "aliases": {"Save": ["0"]},
+            "targets": [{"id": "0", "role": "button", "runtimeId": [42, 7, -1]}]
+        });
+        let (tree, targets, aliases) =
+            parse_worker_uia_tree(&header).expect("parse worker tree response");
+        assert_eq!(tree.window_title, "Notes");
+        assert_eq!(tree.lines, vec!["button [0] Save".to_string()]);
+        assert_eq!(tree.app["app"], "notepad.exe");
+        assert_eq!(tree.element_count, 1);
+        assert_eq!(tree.actionable_count, 1);
+        assert!(!tree.truncated);
+        assert_eq!(aliases.get("Save"), Some(&vec!["0".to_string()]));
+        let target = targets.get("0").expect("target 0");
+        assert_eq!(target.role, "button");
+        assert_eq!(target.runtime_id.as_deref(), Some(&[42, 7, -1][..]));
+        assert!(target.element.is_none());
+
+        // Missing runtime id is rejected so the caller falls back in-process.
+        let missing_runtime = json!({
+            "ok": true,
+            "tree": {
+                "app": {},
+                "windowTitle": "",
+                "lines": [],
+                "elementCount": 1,
+                "actionableCount": 1,
+                "truncated": false
+            },
+            "aliases": {},
+            "targets": [{"id": "0", "role": "button"}]
+        });
+        assert!(parse_worker_uia_tree(&missing_runtime).is_err());
+
+        // Actionable count mismatch is rejected as an untrustworthy response.
+        let mismatched = json!({
+            "ok": true,
+            "tree": {
+                "app": {},
+                "windowTitle": "",
+                "lines": [],
+                "elementCount": 1,
+                "actionableCount": 2,
+                "truncated": false
+            },
+            "aliases": {},
+            "targets": [{"id": "0", "role": "button", "runtimeId": [1]}]
+        });
+        assert!(parse_worker_uia_tree(&mismatched).is_err());
+    }
+
+    #[test]
+    fn print_window_worker_response_checks_blank_errors_and_byte_counts() {
+        let width = 2;
+        let height = 1;
+        let pending_blank = json!({"ok": true, "blank": true, "rawBytes": 0});
+        assert_eq!(
+            parse_print_window_response(&pending_blank, &[], width, height),
+            Ok(None)
+        );
+        let pixels = vec![1u8; 8];
+        let header = json!({"ok": true, "blank": false, "rawBytes": 8});
+        let image = parse_print_window_response(&header, &pixels, width, height)
+            .expect("parse image")
+            .expect("non-blank image");
+        assert_eq!(image.dimensions(), (2, 1));
+        assert_eq!(image.as_raw(), &pixels);
+
+        // Byte-count mismatch and unexpected image size are rejected.
+        let wrong_len = json!({"ok": true, "blank": false, "rawBytes": 8});
+        assert!(parse_print_window_response(&wrong_len, &pixels[..4], width, height).is_err());
+        assert!(parse_print_window_response(&header, &pixels, 3, 1).is_err());
+
+        // Worker-level errors carry through for the in-process fallback.
+        let failed = json!({"ok": false, "error": {"code": "capture_failed", "message": "hung"}});
+        assert_eq!(
+            parse_print_window_response(&failed, &[], width, height),
+            Err("hung".to_string())
+        );
+    }
+
+    #[test]
     fn clipboard_snapshot_round_trips_text_and_custom_binary_format() {
         let Some(original) = capture_clipboard() else {
             // No interactive clipboard (headless session): nothing to assert.
@@ -5170,5 +6653,23 @@ mod tests {
         let mut painted = [0u8; 16];
         painted[7] = 1;
         assert!(!surface_is_blank(painted.as_ptr(), painted.len()));
+    }
+
+    #[test]
+    fn uia_toggle_state_labels_match_protocol_values() {
+        assert_eq!(uia_toggle_state_label(0), "false");
+        assert_eq!(uia_toggle_state_label(1), "true");
+        assert_eq!(uia_toggle_state_label(2), "indeterminate");
+        assert_eq!(uia_toggle_state_label(-1), "indeterminate");
+    }
+
+    #[test]
+    fn non_empty_uia_text_drops_blank_document_text() {
+        assert_eq!(non_empty_uia_text(String::new()), None);
+        assert_eq!(non_empty_uia_text("  \r\n\t ".to_string()), None);
+        assert_eq!(
+            non_empty_uia_text("  hello \u{4f60}\u{597d}  ".to_string()),
+            Some("  hello \u{4f60}\u{597d}  ".to_string())
+        );
     }
 }

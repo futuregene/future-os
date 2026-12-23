@@ -141,10 +141,11 @@ export function checkResult({ needs, jobs } = {}) {
 
 const API = (process.env.GITHUB_API_URL ?? 'https://api.github.com').replace(/\/+$/, '');
 
-// Statuses that only say the anonymous read was refused or throttled; the jobs
-// behind them are public and their outcome is still read through `needs`. A token
-// is never optional in that sense: with one, the same status is a real failure.
-const ANONYMOUS_UNAVAILABLE = new Set([403, 429]);
+// Statuses that only say the anonymous read was refused, throttled, or could not
+// be served; the jobs behind them are public and their outcome is still read
+// through `needs`. A token is never optional in that sense: with one, the same
+// status is a real failure.
+const ANONYMOUS_UNAVAILABLE = new Set([403, 429, 500, 502, 503, 504]);
 
 async function get(path, { token, fetch: fetchImpl, retryDelayMs = 1000 }) {
   for (let attempt = 1; ; attempt += 1) {

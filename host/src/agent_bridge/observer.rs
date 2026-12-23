@@ -119,6 +119,7 @@ const FORWARDED_EVENTS: &[&str] = &[
     // stop advertising a tier the session does not have.
     "sandbox_policy_changed",
     "session_name_changed",
+    "persistent_changed",
     "cwd_changed",
     "config_reloaded",
 ];
@@ -1333,7 +1334,7 @@ async fn handle_event_from(
         // observer is projecting it, so the row must say `running` — a view
         // reads `queued` as "nothing is streaming here" and would keep its live
         // preview off the very reply these events are building.
-        promote_queued_run(&local_run_id, &thread_id);
+        promote_queued_run(session_id, run_id, &local_run_id, &thread_id).await;
         stream::persist_run_event_off_thread(
             &thread_id,
             Some(&local_run_id),
@@ -1463,7 +1464,12 @@ async fn replay_session_events(
 /// run at all), so it holds no run id to subscribe with. Without this signal
 /// the reply streamed with nobody watching and appeared in full at the turn
 /// boundary — the "queued send does not stream" report.
-fn promote_queued_run(local_run_id: &str, thread_id: &str) {
+async fn promote_queued_run(
+    session_id: &str,
+    canonical_run_id: &str,
+    local_run_id: &str,
+    thread_id: &str,
+) {
     if !crate::store::get_run(local_run_id)
         .ok()
         .flatten()
@@ -1477,6 +1483,26 @@ fn promote_queued_run(local_run_id: &str, thread_id: &str) {
         error_message: None,
         error_type: None,
     });
+    // The Agent appends a queued prompt's user entry only when the run starts,
+    // so the acceptance-time mirror usually found nothing. Backfill its idx-0
+    // `user_message` now that the entry is durable; a genuine read failure is
+    // only a warning, never the run's failure.
+    match super::prompt::persist_queued_user_entry(session_id, canonical_run_id).await {
+        Ok(super::prompt::QueuedUserEntryPersist::Persisted) => {}
+        Ok(super::prompt::QueuedUserEntryPersist::NotYetVisible) => {
+            tracing::debug!(
+                event = "promote_queued_run",
+                session_id,
+                run_id = canonical_run_id,
+                "FutureOS queued run started but its user entry is still not visible"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(event = "promote_queued_run", session_id, run_id = canonical_run_id, %error,
+                "FutureOS queued user-entry backfill failed: {error}"
+            );
+        }
+    }
     // The row is live again, and the open view has to learn that: it pulls the
     // thread's current run and arms the live preview from it. `remote-activity`
     // is exactly this signal — "this conversation moved outside the view you
@@ -2868,6 +2894,7 @@ mod tests {
             "model_changed",
             "thinking_level_changed",
             "session_name_changed",
+            "persistent_changed",
             "cwd_changed",
             "config_reloaded",
             // The approval tier is a value on the session, and the composer
@@ -2875,6 +2902,7 @@ mod tests {
             // badge agree with the agent after a reconnect.
             "sandbox_policy_changed",
         ] {
+            assert!(forwards_to_webview(event_type, EventOrigin::Live));
             assert!(
                 forwards_to_webview(event_type, EventOrigin::Replay),
                 "{event_type} states a value, so a replay may repeat it"
@@ -3224,6 +3252,59 @@ mod tests {
         );
         assert!(run.ended_at.is_none(), "nothing settled it yet");
         assert_eq!(state.active_run.as_deref(), Some("run-promote"));
+    }
+
+    /// The queued prompt's user entry is appended by the Agent only when the
+    /// run starts. The observer's queued->running promotion is that moment, so
+    /// it must read the entry back and complete the idx-0 user_message mirror
+    /// the acceptance-time pass could not write yet.
+    #[tokio::test]
+    async fn handle_event_promotes_a_queued_run_and_backfills_its_user_entry() {
+        let home = TestHome::new("observer-promote-backfill");
+        let mock = mock_agent();
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-promote-backfill"));
+        let shared = Arc::new(ObserverShared::new(thread.id.clone()));
+        let mut state = ObserverState::default();
+        crate::store::create_run(crate::store::CreateRunInput {
+            id: Some("run-promote-backfill".to_string()),
+            thread_id: thread.id.clone(),
+            trigger_message_id: None,
+            model_provider: None,
+            model_id: None,
+        })
+        .expect("seed the run row");
+        crate::store::mark_run_queued("run-promote-backfill");
+        mock.push_typed_data(
+            "get_session_entries",
+            serde_json::json!({"entries": [{
+                "id": "e-promote-backfill",
+                "kind": "user",
+                "role": "user",
+                "createdAtMs": 1000,
+                "runId": "run-promote-backfill",
+                "blocks": [{"kind": "text", "text": "held prompt"}],
+            }]}),
+        );
+
+        let mut event = stream_event("user_message", "run-promote-backfill", 0);
+        event.data = serde_json::json!({
+            "text": "held prompt",
+            "entry_id": "e-promote-backfill",
+            "run_id": "run-promote-backfill",
+        })
+        .to_string();
+        assert!(handle_event("sess-promote-backfill", &shared, &mut state, event).await);
+
+        assert_eq!(
+            mock.requests_of("get_session_entries").len(),
+            1,
+            "promotion must read the Agent's user entry back"
+        );
+        let run = crate::store::get_run("run-promote-backfill")
+            .expect("get")
+            .expect("some");
+        assert_eq!(run.status, "running");
     }
 
     #[tokio::test]

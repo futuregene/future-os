@@ -55,6 +55,9 @@ async fn scheduler_wake_worker(
             SchedulerWake::CompactionFinished => {
                 session.write().on_compaction_finished();
             }
+            SchedulerWake::PersistentWake(generation) => {
+                session.write().on_persistent_wake(generation);
+            }
         }
         schedule_idle_history_release(std::sync::Arc::downgrade(&session));
     }
@@ -147,6 +150,11 @@ pub struct ServerSession {
     pub auto_retry: bool,
     /// Session-local opt-out of project instruction discovery (not workspace memory).
     pub no_context_files: bool,
+    /// Whether this conversation has opted into Computer Use. Off by default:
+    /// the global `computerUse.enabled` setting alone must not inject the tool
+    /// schema and prompt into every conversation. Effective only together with
+    /// the global setting; persisted in `session_info` as `computer_use_enabled`.
+    pub computer_use_enabled: bool,
     /// Whether this session's reader draws `futureos-choice` cards.
     ///
     /// Not persisted with the session: it is the *client's* saved preference
@@ -204,6 +212,7 @@ pub struct ServerSession {
     /// Short-lock authoritative lifecycle and task owner. This prevents abort
     /// from making a session reusable before the matching task actually exits.
     pub runtime: Arc<crate::runtime::SessionRuntime>,
+    persistent_timer: parking_lot::Mutex<Option<tokio::task::AbortHandle>>,
     /// One recovery transaction per fault, including concurrent abort readers.
     fault_recovery: parking_lot::Mutex<()>,
     /// Process-local queued-run state. It deliberately resets when the Agent
@@ -469,6 +478,12 @@ impl ServerSession {
         ));
         let persistence =
             crate::session::SessionPersistence::new(manager.clone(), session_id.clone());
+        let cua_program = Arc::new(crate::computer_use::program::ProgramSession::with_cwd(
+            Arc::new(crate::computer_use::call),
+            cwd,
+        ));
+        // A new conversation starts opted out, matching `computer_use_enabled`.
+        cua_program.set_enabled(false);
         Self {
             service_work: Arc::new(crate::service::work::ServiceWork::default()),
             scheduler_task: parking_lot::Mutex::new(None),
@@ -488,13 +503,11 @@ impl ServerSession {
             auto_compaction: true,
             auto_retry: true,
             no_context_files: false,
+            computer_use_enabled: false,
             choice_cards: false,
             tools_customized: false,
             custom_tool_names: None,
-            cua_program: Arc::new(crate::computer_use::program::ProgramSession::with_cwd(
-                Arc::new(crate::computer_use::call),
-                cwd,
-            )),
+            cua_program,
             custom_system_prompt: String::new(),
             append_system_prompt: String::new(),
             compaction_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -505,6 +518,7 @@ impl ServerSession {
             cwd: cwd.to_string(),
             is_streaming,
             runtime,
+            persistent_timer: parking_lot::Mutex::new(None),
             fault_recovery: parking_lot::Mutex::new(()),
             scheduler,
             scheduled_snapshots: HashMap::new(),
@@ -631,10 +645,144 @@ impl ServerSession {
         if self.service_work.is_closed() {
             return;
         }
+        // Persistent continuation is decided from the committed terminal.
+        // Enqueue before the ordinary boundary so a waiting human prompt keeps
+        // priority, while an empty queue can start the continuation immediately.
+        self.advance_persistent_after_run(&finished.run_id);
         // The turn boundary: whatever waited behind the run that just ended is
         // drained here, and its wait was that run's — a long turn does not age
         // out the messages written into it.
         self.start_queued_after_boundary(crate::runtime::QueueBoundary::AfterRun);
+    }
+
+    pub(crate) fn cancel_persistent_timer(&self) {
+        if let Some(handle) = self.persistent_timer.lock().take() {
+            handle.abort();
+        }
+    }
+
+    pub(crate) fn arm_persistent_timer(&self, until_ms: i64, generation: u64) {
+        self.cancel_persistent_timer();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let runtime = self.runtime.clone();
+        let task = handle.spawn(async move {
+            let delay = (until_ms - crate::persistent::now_ms()).max(0) as u64;
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            runtime.notify_persistent_wake(generation);
+        });
+        *self.persistent_timer.lock() = Some(task.abort_handle());
+    }
+
+    fn advance_persistent_after_run(&mut self, run_id: &str) {
+        let outcome = match crate::persistent::after_run(self, run_id) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tracing::warn!(%error, run_id, "persistent continuation decision failed");
+                return;
+            }
+        };
+        match outcome {
+            crate::persistent::AfterRun::Idle => {
+                self.cancel_persistent_timer();
+            }
+            crate::persistent::AfterRun::Wait {
+                until_ms,
+                generation,
+            } => {
+                self.arm_persistent_timer(until_ms, generation);
+            }
+            crate::persistent::AfterRun::Continue { prompt, ticket_id } => {
+                self.cancel_persistent_timer();
+                if let Err(error) = self.enqueue_persistent_continuation(&prompt, Some(&ticket_id))
+                {
+                    tracing::warn!(%error, run_id, "persistent continuation could not be enqueued");
+                    if let Ok(Some(task)) = crate::persistent::pause_after_schedule_failure(
+                        &self.session_manager,
+                        &self.session_id,
+                        "enqueue_failed",
+                    ) {
+                        crate::persistent::emit_for_session(
+                            &self.broadcaster,
+                            &self.session_id,
+                            Some(&task),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn cancel_queued_persistent(&mut self) {
+        for request in self.scheduler.queued() {
+            if self
+                .scheduled_snapshots
+                .get(&request.run_id)
+                .is_some_and(|s| s.automatic_persistent)
+            {
+                // Even if durable cancellation fails the activation guard
+                // rejects this ticket after a generation change.
+                if let Err(error) = self.cancel_queued_run(
+                    &request.run_id,
+                    crate::runtime::QueuedCancellationReason::Cancelled,
+                ) {
+                    tracing::warn!(%error,"failed to remove revoked persistent continuation");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn enqueue_persistent_continuation(
+        &mut self,
+        message: &str,
+        ticket_id: Option<&str>,
+    ) -> Result<()> {
+        // Let an already queued human turn consume the boundary. Its final
+        // edited/coalesced payload binds to the task at activation.
+        if self.scheduler.next_startable().is_some() {
+            return Ok(());
+        }
+        let task = crate::persistent::load(&self.session_manager, &self.session_id)?
+            .ok_or_else(|| anyhow::anyhow!("persistent task disappeared"))?;
+        let request_id = crate::persistent::next_ticket_id(&task);
+        anyhow::ensure!(
+            ticket_id.is_none_or(|id| id == request_id),
+            "stale persistent ticket"
+        );
+        self.enqueue_prompt_with_model_context(
+            crate::rpc::session_prompt::PromptText::continuation(message),
+            &[],
+            &[],
+            None,
+            &request_id,
+            crate::runtime::BusyPolicy::EnqueueIfBusy,
+        )?;
+        Ok(())
+    }
+
+    fn on_persistent_wake(&mut self, generation: u64) {
+        match crate::persistent::claim_wake(self, Some(generation)) {
+            Ok(Some((message, ticket_id))) => {
+                if let Err(error) = self.enqueue_persistent_continuation(&message, Some(&ticket_id))
+                {
+                    tracing::warn!(%error, "persistent wake could not start");
+                    if let Ok(Some(task)) = crate::persistent::pause_after_schedule_failure(
+                        &self.session_manager,
+                        &self.session_id,
+                        "enqueue_failed",
+                    ) {
+                        crate::persistent::emit_for_session(
+                            &self.broadcaster,
+                            &self.session_id,
+                            Some(&task),
+                        );
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "persistent wake claim failed"),
+        }
     }
 
     /// A manual compaction's fence just opened.
@@ -1396,6 +1544,28 @@ impl ServerSession {
         self.agent_loop.try_write().unwrap().output_continuation = enabled;
     }
 
+    /// Toggle Computer Use for this conversation only. The global
+    /// `computerUse.enabled` setting remains the outer gate. The change is
+    /// persisted in session_info and applied to the live tool/program gate so
+    /// an in-flight run stops calling the helper immediately when switched off.
+    pub fn set_computer_use_enabled(&mut self, enabled: bool) {
+        self.computer_use_enabled = enabled;
+        self.cua_program.set_enabled(enabled);
+        // A never-run session has no row yet; its first-run session_info will
+        // carry this value. An existing session persists it immediately so a
+        // restart restores the same opt-in.
+        if !self.initializing
+            && !matches!(self.session_manager.contains(&self.session_id), Ok(false))
+        {
+            if let Err(error) = self
+                .persistence
+                .update_info("computer_use_enabled", serde_json::Value::Bool(enabled))
+            {
+                tracing::warn!("Failed to persist session Computer Use switch: {error:#}");
+            }
+        }
+    }
+
     pub fn set_system_prompt(&mut self, prompt: &str) {
         self.approval_gate.invalidate();
         // Stored with the session and fed to `build_prompt` as `custom_prompt`
@@ -1781,7 +1951,7 @@ impl ServerSession {
                 let supports_images = current
                     .model_registry
                     .read()
-                    .request_model_accepts_images(&current.model);
+                    .request_model_input_modalities(&current.model);
                 (
                     current.session_manager.clone(),
                     current.session_id.clone(),
@@ -1889,7 +2059,7 @@ impl ServerSession {
         let supports_images = self
             .model_registry
             .read()
-            .request_model_accepts_images(&self.model);
+            .request_model_input_modalities(&self.model);
         *self.messages.write() =
             crate::session::entries_to_agent_messages(&session.entries, supports_images);
         *self.active_checkpoint.lock() =
@@ -1915,7 +2085,7 @@ impl ServerSession {
             let supports_images = self
                 .model_registry
                 .read()
-                .request_model_accepts_images(&effective_model);
+                .request_model_input_modalities(&effective_model);
             let msgs = if load_history {
                 crate::session::entries_to_agent_messages(&session.entries, supports_images)
             } else {
@@ -1947,6 +2117,11 @@ impl ServerSession {
             // for one whose entry predates the field.
             self.append_system_prompt = String::new();
             self.custom_system_prompt = String::new();
+            // Computer Use is opted in per conversation and off when absent,
+            // including for older records. Reset both the field and the live
+            // handler gate before restoring this session's saved choice.
+            self.computer_use_enabled = false;
+            self.cua_program.set_enabled(false);
             // Restore metadata from session_info entry
             if let Some(info) = session.get_session_info() {
                 if let Some(v) = info.get("system_prompt").and_then(|v| v.as_str()) {
@@ -1965,6 +2140,10 @@ impl ServerSession {
                 // applied it (the old inner fallback arm was unreachable).
                 if let Some(v) = info.get("auto_compaction").and_then(|v| v.as_bool()) {
                     self.auto_compaction = v;
+                }
+                if let Some(v) = info.get("computer_use_enabled").and_then(|v| v.as_bool()) {
+                    self.computer_use_enabled = v;
+                    self.cua_program.set_enabled(v);
                 }
                 // Restore the persistent system-prompt append segment.
                 if let Some(v) = info.get("append_system_prompt").and_then(|v| v.as_str()) {

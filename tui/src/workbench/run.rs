@@ -74,6 +74,8 @@ struct DriverIo<'a> {
     /// no door waits for the agent or for `git`, and drained by the loop that
     /// owns the surface.
     load_rx: tokio::sync::mpsc::UnboundedReceiver<super::live::Loaded>,
+    /// Step state carried across the loop's invocations (see [`StepWait`]).
+    steps: &'a mut StepWait,
 }
 
 /// The layout a stored [`TuiSettings`] stands for, before the first frame.
@@ -204,6 +206,7 @@ pub async fn run(options: Options) -> Result<(), String> {
         })));
     }
     let mut notifications = crate::notifications::NotifyCenter::default();
+    let mut steps = StepWait::default();
     let outcome = event_loop(
         &mut DriverIo {
             terminal: &mut terminal,
@@ -211,6 +214,7 @@ pub async fn run(options: Options) -> Result<(), String> {
             theme_explicit: &mut theme_explicit,
             update_rx: &mut update_rx,
             load_rx,
+            steps: &mut steps,
         },
         &mut workbench,
         &mut live,
@@ -254,6 +258,24 @@ pub async fn run(options: Options) -> Result<(), String> {
     }
 }
 
+/// What the loop remembers between passes about a step in flight.
+///
+/// It lives outside [`event_loop`] because the driver's tests run the loop in
+/// timed slices (`Driver::step` cancels it at the slice's budget): a step
+/// whose key has been handled but whose scheduled open has not fired yet must
+/// survive the slice ending between the two, or the step is lost — the cursor
+/// moved but nothing opens. One real run never restarts the loop, so for it
+/// this is loop-local state with the same lifetime.
+#[derive(Default)]
+struct StepWait {
+    /// A stepped conversation the reader has not stopped on yet (see
+    /// [`OPEN_SETTLE`]).
+    pending_open: Option<PendingOpen>,
+    /// When the last step landed, so the next one can tell a tap from a repeat
+    /// (see [`STEP_TAP_GAP`]).
+    last_step: Option<Instant>,
+}
+
 async fn event_loop(
     io: &mut DriverIo<'_>,
     workbench: &mut Workbench,
@@ -269,6 +291,7 @@ async fn event_loop(
         theme_explicit,
         update_rx,
         load_rx,
+        steps,
     } = io;
     // The first frame is composed for the size the terminal has *now*. The
     // cached size dates from `Terminal::new()`/`start()`, and a pane a terminal
@@ -297,12 +320,6 @@ async fn event_loop(
     // rebuilding `WorkbenchData`, which asks the transcript for every row it
     // has rendered (see `Live::data`).
     let mut paint = true;
-    // A stepped conversation the reader has not stopped on yet (see
-    // [`OPEN_SETTLE`]).
-    let mut pending_open: Option<PendingOpen> = None;
-    // When the last step landed, so the next one can tell a tap from a repeat
-    // (see [`STEP_TAP_GAP`]).
-    let mut last_step: Option<Instant> = None;
     let mut painted = FrameCache::default();
     let mut telemetry_activity = crate::telemetry::ActivityTracker::new();
 
@@ -326,7 +343,7 @@ async fn event_loop(
             paint = true;
             continue;
         }
-        let open_due = pending_open.as_ref().map(|open| open.due);
+        let open_due = steps.pending_open.as_ref().map(|open| open.due);
 
         // `paint` belongs to the *next* frame: every arm below assigns it — an
         // input or agent event paints, and the ticker asks the clock. Assign,
@@ -385,7 +402,7 @@ async fn event_loop(
                     // land the step first, or `enter` would submit to the one
                     // they have already left. A step from this same burst counts
                     // — the cursor is already on it.
-                    if let Some(open) = pending_open.take() {
+                    if let Some(open) = steps.pending_open.take() {
                         show_conversation(&open.id, terminal, workbench, live, &frame, &mut clock, &mut painted)?;
                     } else if let Some(id) =
                         resolve_step(&mut session_steps, workbench, live, &frame)
@@ -405,15 +422,17 @@ async fn event_loop(
                     // hold, and it does not pay that window: the read starts now
                     // and the window becomes time the agent has already spent.
                     let now = Instant::now();
-                    let tapped = last_step.is_none_or(|last| now.duration_since(last) >= STEP_TAP_GAP);
-                    last_step = Some(now);
+                    let tapped = steps
+                        .last_step
+                        .is_none_or(|last| now.duration_since(last) >= STEP_TAP_GAP);
+                    steps.last_step = Some(now);
                     if live.is_cached(&id) {
-                        pending_open = None;
+                        steps.pending_open = None;
                         show_conversation(&id, terminal, workbench, live, &frame, &mut clock, &mut painted)?;
                     } else if tapped {
-                        pending_open = Some(PendingOpen::now(id));
+                        steps.pending_open = Some(PendingOpen::now(id));
                     } else {
-                        pending_open = Some(PendingOpen::stepped(id, now));
+                        steps.pending_open = Some(PendingOpen::stepped(id, now));
                     }
                 }
                 paint = true;
@@ -421,7 +440,7 @@ async fn event_loop(
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(
                     open_due.unwrap_or_else(Instant::now),
                 )), if open_due.is_some() => {
-                if let Some(open) = pending_open.take() {
+                if let Some(open) = steps.pending_open.take() {
                     show_conversation(&open.id, terminal, workbench, live, &frame, &mut clock, &mut painted)?;
                 }
                 paint = true;
@@ -3571,7 +3590,7 @@ mod driver_tests {
     use tokio::sync::mpsc;
 
     use super::super::live::Live;
-    use super::{event_loop, frame_of, quit, DriverIo, InputIo, TerminalEvent};
+    use super::{event_loop, frame_of, quit, DriverIo, InputIo, StepWait, TerminalEvent};
     use crate::rpc::types::AgentEvent;
     use crate::settings::TuiSettings;
     use crate::terminal::Terminal;
@@ -3648,6 +3667,8 @@ mod driver_tests {
         /// the agent events a script injects come through `agent_tx` instead, so a
         /// test can say exactly what the agent said and when.
         _agent_stream: mpsc::UnboundedReceiver<AgentEvent>,
+        /// Step state the loop carries across the slices `step` runs it in.
+        steps: StepWait,
         /// Kept so the directory outlives the driver (the settings file lives in
         /// it).
         _dir: tempfile::TempDir,
@@ -3823,6 +3844,7 @@ mod driver_tests {
                 settings_path,
                 seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 seen_sessions: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                steps: StepWait::default(),
                 _agent_stream: agent_stream,
                 _dir: dir,
             }
@@ -3924,6 +3946,7 @@ mod driver_tests {
                 theme_explicit: &mut self.theme_explicit,
                 update_rx: &mut self.update_rx,
                 load_rx,
+                steps: &mut self.steps,
             };
             let outcome = tokio::time::timeout(
                 budget,

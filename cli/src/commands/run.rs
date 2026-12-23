@@ -17,7 +17,16 @@ use std::path::Path;
 /// pickers send the declared values verbatim — these are just the names a user
 /// can type on the command line.
 pub(crate) const VALID_THINKING_LEVELS: &[&str] = &[
-    "default", "off", "minimal", "low", "medium", "high", "xhigh", "max",
+    "default",
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
 ];
 pub(crate) const VALID_PERMISSION_LEVELS: &[&str] = &["all", "workspace", "none"];
 /// Product approval modes; auto maps to tier sandbox plus reviewer model. The OS probe is the agent's job, not ours — a tier
@@ -35,6 +44,7 @@ struct RunArgs {
     thinking: Option<String>,
     tools: Option<Vec<String>>,
     no_tools: bool,
+    computer_use: bool,
     no_builtin_tools: bool,
     system_prompt: Option<String>,
     append_system_prompt: Option<Vec<String>>,
@@ -93,13 +103,16 @@ Model & behavior:
                            Supports model:thinking shorthand, e.g. "sonnet:high" or
                            "sonnet:max".
   --thinking <level>       Thinking/reasoning level: default (send no thinking
-                           parameter), off, minimal, low, medium, high, xhigh, max
+                           parameter), off, minimal, low, medium, high, xhigh, max,
+                           ultra, persistent (where supported by the model)
   --permission <level>     Tool permission: all (unrestricted; fresh-session default),
                            workspace (approval-gated access), none (deny all tools).
                            Separate from the desktop OS sandbox policy.
 
 Tool control:
   --tools, -t <names>      Comma-separated tool names to enable (e.g. "read,shell")
+  --computer-use           Opt this session into Computer Use (requires the
+                           global computerUse.enabled setting)
   --no-tools, -nt          Disable all tools
   --no-builtin-tools, -nbt Disable built-in tools only (keep MCP extensions active)
 
@@ -181,6 +194,7 @@ fn parse_run_args(args: &[String], out: &Output) -> Option<RunArgs> {
         thinking: None,
         tools: None,
         no_tools: false,
+        computer_use: false,
         no_builtin_tools: false,
         system_prompt: None,
         append_system_prompt: None,
@@ -258,6 +272,7 @@ fn parse_run_args(args: &[String], out: &Output) -> Option<RunArgs> {
                     result.tools = Some(args[i].split(',').map(|s| s.trim().to_string()).collect());
                 }
             }
+            "--computer-use" => result.computer_use = true,
             "--no-tools" | "-nt" => result.no_tools = true,
             "--no-builtin-tools" | "-nbt" => result.no_builtin_tools = true,
             "--system-prompt" => {
@@ -515,6 +530,7 @@ pub async fn run_command(args: &[String], out: &Output) -> Result<(), String> {
         thinking: parsed.thinking,
         tools: parsed.tools,
         no_tools: parsed.no_tools,
+        computer_use: parsed.computer_use,
         no_builtin_tools: parsed.no_builtin_tools,
         system_prompt: parsed.system_prompt,
         append_system_prompt: parsed.append_system_prompt.map(|lines| lines.join("\n")),
@@ -630,7 +646,11 @@ mod tests {
     fn parse_valid_thinking_and_permission_levels() {
         let parsed = parse(&["--thinking", "high", "hi"]).unwrap();
         assert_eq!(parsed.thinking.as_deref(), Some("high"));
-        for level in ["default", "max"] {
+        for level in ["default", "max", "ultra", "persistent"] {
+            let shorthand = format!("codex-cli/test:{level}");
+            let parsed = parse(&["--model", &shorthand, "hi"]).unwrap();
+            assert_eq!(parsed.model.as_deref(), Some("codex-cli/test"));
+            assert_eq!(parsed.thinking.as_deref(), Some(level));
             let parsed = parse(&["--thinking", level, "hi"]).unwrap();
             assert_eq!(parsed.thinking.as_deref(), Some(level));
         }
@@ -676,6 +696,12 @@ mod tests {
         assert!(parsed.no_wait);
         // No flag → false (the default wait-for-completion path).
         assert!(!parse(&["hi"]).unwrap().no_wait);
+    }
+
+    #[test]
+    fn parse_computer_use_flag() {
+        assert!(parse(&["--computer-use", "hi"]).unwrap().computer_use);
+        assert!(!parse(&["hi"]).unwrap().computer_use);
     }
 
     #[test]

@@ -27,6 +27,8 @@ interface PendingApprovalCardProps {
   payload: ApprovalPayload;
   submitting: boolean;
   error: string | null;
+  /** The Agent is unreachable: keep the request readable, but lock decisions. */
+  offline?: boolean;
   onDecision(decision: "approved" | "rejected"): void;
 }
 
@@ -37,6 +39,7 @@ export function PendingApprovalCard({
   payload,
   submitting,
   error,
+  offline = false,
   onDecision,
 }: PendingApprovalCardProps) {
   const styles = useStyles();
@@ -49,7 +52,7 @@ export function PendingApprovalCard({
   const capabilityTarget = capabilityTargets?.length === 1 ? capabilityTargets[0] : undefined;
   const malformedCapability = (payload.kind === "windows_write_capability" || payload.kind === "file_permissions")
     && (!capabilityTargets || action?.category !== payload.kind);
-  const decisionDisabled = approvalDecisionDisabled(submitting, malformedCapability);
+  const decisionDisabled = approvalDecisionDisabled(submitting, malformedCapability, offline);
   const kindI18n = APPROVAL_KIND_I18N[payload.kind ?? ""];
   const titleText = action?.category === "file_permissions"
     ? t("approval.filePermissionsTitle")
@@ -160,6 +163,11 @@ export function PendingApprovalCard({
           ) : null}
         </View>
       ) : null}
+      {offline ? (
+        <Text style={styles.approvalSummary} testID="approval-offline-hint">
+          {t("approval.offlineHint")}
+        </Text>
+      ) : null}
       {malformedCapability ? (
         <View style={styles.approvalError}>
           <AlertTriangle color={colors.danger} size={13} />
@@ -180,7 +188,7 @@ export function PendingApprovalCard({
             icon={<X color={colors.ink} size={15} />}
             label={submitting ? t("approval.denying") : t("approval.deny")}
             loading={submitting}
-            onPress={() => onDecision("rejected")}
+            onPress={() => { if (!offline) onDecision("rejected"); }}
             variant="secondary"
           />
         </View>
@@ -191,7 +199,7 @@ export function PendingApprovalCard({
             icon={<Check color={colors.surface} size={15} />}
             label={submitting ? t("approval.allowing") : t("approval.allowOnce")}
             loading={submitting}
-            onPress={() => onDecision("approved")}
+            onPress={() => { if (!offline) onDecision("approved"); }}
             variant="primary"
           />
         </View>

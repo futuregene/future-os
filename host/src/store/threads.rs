@@ -20,6 +20,8 @@ pub struct ThreadRecord {
     /// replace it; `None` for a thread that arrived with a conversation's own
     /// name. See `store::schema`'s `threads.title_seed`.
     pub title_seed: Option<String>,
+    /// The app this conversation modifies, in the shared apps workspace.
+    pub app_id: Option<String>,
     pub status: String,
     pub pinned: bool,
     pub readonly: bool,
@@ -39,12 +41,12 @@ pub struct ThreadRecord {
 // `pinned`/`readonly` are `bool` fields; rusqlite's `FromSql for bool` maps the
 // stored 0/1 integers (same as the prior explicit `i64 != 0`).
 sql_record!(pub(super) THREAD_COLUMNS, thread_from_row -> ThreadRecord {
-    id, workspace_id, mode, title, title_seed, status, pinned, readonly,
+    id, workspace_id, mode, title, title_seed, app_id, status, pinned, readonly,
     agent_session_id, parent_session_id, asset_root_id, last_message_at, last_opened_at,
     created_at, updated_at, archived_at, restored_at, deleted_at,
 });
 
-const THREAD_COLUMNS_WITHOUT_RESTORE: &str = "id, workspace_id, mode, title, title_seed, status, pinned, readonly, agent_session_id, parent_session_id, asset_root_id, last_message_at, last_opened_at, created_at, updated_at, archived_at, NULL AS restored_at, deleted_at";
+const THREAD_COLUMNS_WITHOUT_RESTORE: &str = "id, workspace_id, mode, title, title_seed, app_id, status, pinned, readonly, agent_session_id, parent_session_id, asset_root_id, last_message_at, last_opened_at, created_at, updated_at, archived_at, NULL AS restored_at, deleted_at";
 
 pub(super) fn thread_columns(conn: &Connection) -> Result<&'static str, crate::Error> {
     Ok(if column_exists(conn, "threads", "restored_at")? {
@@ -220,6 +222,29 @@ pub fn get_or_create_thread_for_agent_session(
 pub fn get_thread(thread_id: &str) -> Result<Option<ThreadRecord>, crate::Error> {
     let conn = connect()?;
     get_thread_in(&conn, thread_id)
+}
+
+/// Bind a conversation to the app it modifies in the shared apps workspace.
+///
+/// Every app shares one workspace, so the workspace alone cannot say which
+/// app a conversation belongs to. An empty app id is ignored so ordinary
+/// sends need not check first; a later prompt naming another app moves the
+/// conversation to that app.
+pub fn set_thread_app(thread_id: &str, app_id: &str) -> Result<(), crate::Error> {
+    let app_id = app_id.trim();
+    if app_id.is_empty() {
+        return Ok(());
+    }
+    let conn = connect()?;
+    if conn.execute(
+        "UPDATE threads SET app_id = ?1 WHERE id = ?2 AND status != 'deleted'",
+        params![app_id, thread_id],
+    )? == 0
+    {
+        return Err("Thread could not be loaded.".to_string().into());
+    }
+    mark_catalog_dirty();
+    Ok(())
 }
 
 /// Make a fork share the ancestor's durable attachment root. The root id is

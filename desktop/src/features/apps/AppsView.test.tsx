@@ -8,6 +8,8 @@ import i18n from "../../i18n";
 import { ShortcutHost } from "../keyboard/ShortcutHost";
 import { APP_MODIFY_GUIDE_KEY, APPS_LIST_GUIDE_KEY } from "./appsGuideState";
 import { AppsView } from "./AppsView";
+import { clearRemoteAppsCache, fetchRemoteApps } from "./remoteAppsCache";
+import { clearAppWidgetCache } from "./useAppWidgets";
 
 /**
  * The app list and the frame it opens.
@@ -61,6 +63,8 @@ beforeEach(async () => {
   deleteTempAttachment.mockClear();
   readNativeClipboardImage.mockReset().mockResolvedValue(null);
   window.localStorage.clear();
+  clearRemoteAppsCache();
+  clearAppWidgetCache();
   // The first-run tours have their own describe block; every other test starts
   // with them already seen so they do not appear over the UI under test.
   window.localStorage.setItem(APPS_LIST_GUIDE_KEY, "1");
@@ -71,6 +75,8 @@ beforeEach(async () => {
   invokeCommand.mockImplementation(async (command) => {
     if (command === "apps_open")
       return SESSION_URL;
+    if (command === "apps_widget_summaries")
+      return [];
     return undefined;
   });
 });
@@ -116,6 +122,41 @@ const APPS: AppsSnapshot["apps"] = [
 
 function snapshot(apps: AppsSnapshot["apps"]): AppsSnapshot {
   return { apps, serverRunning: true, runtime: { kind: "node", program: "node", version: "26.3.0" } };
+}
+
+function remotePeer() {
+  return {
+    desktopId: "desktop_studio",
+    pairId: "pair_studio",
+    name: "Studio iMac",
+    icon: "laptop",
+    connected: true,
+    stopped: false,
+    error: null,
+    bridgeInstanceId: "bridge_studio",
+    features: ["apps_v1", "apps_edit_v1", "apps_manage_v1"],
+    agentAvailable: true,
+  };
+}
+
+async function flushRemote() {
+  for (let i = 0; i < 6; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+}
+
+async function selectDesktop(desktopId: string) {
+  const switcher = container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(switcher, desktopId);
+    switcher.dispatchEvent(new Event("change", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await flushRemote();
 }
 
 function view(data: AppsSnapshot | null, over: Partial<Parameters<typeof AppsView>[0]> = {}) {
@@ -617,6 +658,164 @@ describe("opening a app", () => {
     expect(list.hidden).toBe(true);
   });
 
+  it("opens the app the shell requests, switching between kept-alive frames without remounting", async () => {
+    view(snapshot(APPS), { openRequest: { id: "trade-os", nonce: 1 } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(invokeCommand).toHaveBeenCalledWith("apps_open", { id: "trade-os", theme: "dark" });
+    const first = appFrame();
+    expect(container.querySelector<HTMLElement>("[data-testid='app-list']")!.hidden).toBe(true);
+
+    view(snapshot(APPS), { openRequest: { id: "system-monitor", nonce: 2 } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(invokeCommand).toHaveBeenCalledWith("apps_open", { id: "system-monitor", theme: "dark" });
+    const second = appFrame();
+    expect(second).not.toBe(first);
+    expect(container.contains(first)).toBe(true);
+
+    view(snapshot(APPS), { openRequest: { id: "trade-os", nonce: 3 } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(appFrame()).toBe(first);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(2);
+  });
+
+  it("switches to a remote app requested by the shell and opens its frame", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { appId?: string; type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot(APPS);
+        if (payload.command.type === "open_app")
+          return { appId: payload.command.appId, html: "<!doctype html><html><body>trade</body></html>", title: "Trade OS", token: "tok-1" };
+      }
+      return undefined;
+    });
+    view(snapshot([]), {
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 1 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+    expect(container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!.value).toBe("desktop_studio");
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+    expect(invokeCommand).toHaveBeenCalledWith("remote_peer_request", {
+      command: { appId: "trade-os", appTheme: "dark", type: "open_app" },
+      desktopId: "desktop_studio",
+      lane: "list",
+    });
+  });
+
+  it("reuses the remote list the palette fetched instead of asking the host twice", async () => {
+    let listCalls = 0;
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { appId?: string; type: string } };
+        if (payload.command.type === "list_apps") {
+          listCalls += 1;
+          return snapshot(APPS);
+        }
+        if (payload.command.type === "open_app")
+          return { appId: payload.command.appId, html: "<!doctype html><html><body>trade</body></html>", title: "Trade OS", token: "tok-1" };
+      }
+      return undefined;
+    });
+    // The palette reads the list before the row is chosen.
+    await act(async () => {
+      await fetchRemoteApps("desktop_studio");
+    });
+    expect(listCalls).toBe(1);
+    view(snapshot([]), {
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 1 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+    expect(listCalls).toBe(1);
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+  });
+
+  it("keeps kept-alive local frames intact when a remote app opens from the palette", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_open")
+        return SESSION_URL;
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { appId?: string; type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot(APPS);
+        if (payload.command.type === "open_app")
+          return { appId: payload.command.appId, html: "<!doctype html><html><body>trade</body></html>", title: "Trade OS", token: "tok-1" };
+      }
+      return undefined;
+    });
+    const peers = [remotePeer()];
+    view(snapshot(APPS), { remotePeers: peers });
+    await click(openButton("System monitor"));
+    await flushRemote();
+    const localFrame = appFrame();
+    expect(localFrame).toBeTruthy();
+
+    view(snapshot(APPS), {
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 1 },
+      remotePeers: peers,
+    });
+    await flushRemote();
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+    expect(container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!.value).toBe("desktop_studio");
+    // The local kept-alive document remains mounted (hidden) behind the remote one.
+    expect(container.contains(localFrame)).toBe(true);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(1);
+
+    view(snapshot(APPS), {
+      openRequest: { desktopId: "local", id: "trade-os", nonce: 2 },
+      remotePeers: peers,
+    });
+    await flushRemote();
+    expect(container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!.value).toBe("local");
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(2);
+    const frames = [...container.querySelectorAll<HTMLIFrameElement>("iframe[data-testid='app-frame']")];
+    expect(frames).toHaveLength(2);
+    // The earlier local frame was reactivated, not remounted.
+    expect(frames[0]).toBe(localFrame);
+  });
+
+  it("shows a remote error or empty list without crashing when the requested app is missing", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return { apps: [], error: "host list failed", serverRunning: false };
+      }
+      return undefined;
+    });
+    view(snapshot(APPS), {
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 1 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+    expect(container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!.value).toBe("desktop_studio");
+    expect(container.textContent).toContain("host list failed");
+    expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
+
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "remote_peer_request")
+        throw new Error("desktop is offline");
+      return undefined;
+    });
+    view(snapshot(APPS), {
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 2 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+    expect(container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!.value).toBe("desktop_studio");
+    expect(container.textContent).toContain("desktop is offline");
+  });
+
   it("restores the same document when coming back to a app from the list", async () => {
     view(snapshot(APPS));
     await click(openButton("System monitor"));
@@ -667,6 +866,84 @@ describe("opening a app", () => {
     expect(appFrame()).toBe(first);
     expect(appFrame().closest("section")!.getAttribute("aria-label")).toBe("System monitor");
     expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(2);
+  });
+
+  it("keeps frames by LRU activation rather than mount order", async () => {
+    const fourth: AppsSnapshot["apps"][number] = {
+      id: "notes",
+      title: "Notes",
+      description: "Scratch notes",
+      icon: "notebook",
+      hasBackend: false,
+      pinned: false,
+      status: "ok",
+      lastOpened: null,
+    };
+    view(snapshot([...APPS, fourth]));
+
+    async function openFromList(title: string) {
+      await click(openButton(title));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      return appFrame();
+    }
+    async function loadedFrame(frame: HTMLIFrameElement) {
+      // The injected runtime acknowledges a state flush synchronously. Test
+      // frames must do the same before their page may be discarded.
+      const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      return post;
+    }
+
+    // Open A, B, C in turn (each leaving the previous one hidden).
+    const frameA = await openFromList("System monitor");
+    const postA = await loadedFrame(frameA);
+    await click(backButton());
+    expect(postA.mock.calls.map(call => call[0])).toContainEqual({ type: "future-app:visibility", active: false });
+
+    const frameB = await openFromList("Trade OS");
+    await loadedFrame(frameB);
+    await click(backButton());
+
+    const frameC = await openFromList("Nebula");
+    await loadedFrame(frameC);
+    await click(backButton());
+
+    // Reactivate A: it is already mounted, so it is shown again in place and
+    // becomes the most recently used frame.
+    postA.mockClear();
+    const openedAgain = await openFromList("System monitor");
+    expect(openedAgain).toBe(frameA);
+    expect(postA.mock.calls.map(call => call[0])).toContainEqual({ type: "future-app:visibility", active: true });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(3);
+    await click(backButton());
+
+    // Opening D flushes and evicts B (least recently used), not A (oldest
+    // mounted): activation order was A, B, C, then A -> LRU is B.
+    const frameD = await openFromList("Notes");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(frameD).not.toBe(frameA);
+    expect(container.contains(frameB)).toBe(false);
+    expect(container.contains(frameA)).toBe(true);
+    expect(container.contains(frameC)).toBe(true);
+    expect(container.contains(frameD)).toBe(true);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(4);
   });
 
   it("drops a removed app's kept-alive frame so its slot is free again", async () => {
@@ -811,6 +1088,53 @@ describe("opening a app", () => {
     expect(container.querySelector("iframe[data-testid='app-frame']")).not.toBeNull();
   });
 
+  it("prompts before reloading when the agent commits an update", async () => {
+    vi.useFakeTimers();
+    try {
+      const onSendModify = vi.fn();
+      let commits = [{ sha: "oldsha", subject: "Old version", date: "2026-01-01" }];
+      invokeCommand.mockImplementation(async (command) => {
+        if (command === "apps_open")
+          return SESSION_URL;
+        if (command === "apps_history")
+          return commits;
+        return undefined;
+      });
+      view(snapshot(APPS), { onSendModify });
+      await click(openButton("System monitor"));
+      const opensBefore = invokeCommand.mock.calls.filter(([command]) => command === "apps_open").length;
+
+      await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
+      typeTextarea("Make the cards larger");
+      await click(buttonByText(container, "Send to agent"));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onSendModify).toHaveBeenCalledTimes(1);
+      expect(container.querySelector("[data-testid='app-update-banner']")).toBeNull();
+
+      commits = [
+        { sha: "newsha", subject: "Make cards larger", date: "2026-01-02" },
+        { sha: "oldsha", subject: "Old version", date: "2026-01-01" },
+      ];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(container.querySelector("[data-testid='app-update-banner']")?.textContent)
+        .toContain("A new version is ready");
+      // The old page stays mounted until the reader accepts.
+      expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(opensBefore);
+
+      await click(container.querySelector<HTMLButtonElement>("[data-testid='app-update-accept']")!);
+      expect(container.querySelector("[data-testid='app-update-banner']")).toBeNull();
+      expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(opensBefore + 1);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends the app's resolved theme tokens with the annotate message", async () => {
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty("--color-surface", "#102030");
@@ -911,6 +1235,169 @@ describe("opening a app", () => {
   });
 });
 
+describe("app history and rollback", () => {
+  const COMMITS = [
+    {
+      sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      shortSha: "bbbbbbb",
+      time: "2026-12-20T10:30:00Z",
+      author: "FutureOS",
+      subject: "app(system-monitor): v2",
+      body: "",
+    },
+    {
+      sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      shortSha: "aaaaaaa",
+      time: "2026-12-19T09:15:00Z",
+      author: "FutureOS",
+      subject: "Create app",
+      body: "",
+    },
+  ];
+
+  function rollbackReport(applied: boolean) {
+    return {
+      appId: "system-monitor",
+      target: COMMITS[1]!.sha,
+      targetShort: COMMITS[1]!.shortSha,
+      targetSubject: COMMITS[1]!.subject,
+      targetTime: COMMITS[1]!.time,
+      current: COMMITS[0]!.sha,
+      commit: applied ? "dddddddddddddddddddddddddddddddddddddddd" : null,
+      files: [{ path: "system-monitor/index.html", status: "modified" }],
+      applied,
+    };
+  }
+
+  async function settleDialog() {
+    for (let index = 0; index < 6; index += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  }
+
+  it("opens the history dialog from the toolbar, previews the dry run, confirms rollback and reloads the iframe with a fresh session", async () => {
+    let opens = 0;
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_open") {
+        opens += 1;
+        return opens === 1
+          ? SESSION_URL
+          : "http://127.0.0.1:4321/a/system-monitor/#__token=fresh&__theme=dark";
+      }
+      if (command === "apps_history")
+        return COMMITS;
+      if (command === "apps_rollback") {
+        const { apply } = args as { apply: boolean };
+        return rollbackReport(apply);
+      }
+      return undefined;
+    });
+    view(snapshot(APPS));
+    await click(openButton("System monitor"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(appFrame().getAttribute("src")).toBe(SESSION_URL);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-button']")!);
+    await settleDialog();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_history", { id: "system-monitor", limit: undefined });
+    expect(container.querySelectorAll("[data-testid='app-history-commit']")).toHaveLength(2);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-previous']")!);
+    await settleDialog();
+    expect(container.querySelector("[data-testid='app-history-confirm']")?.textContent).toContain("aaaaaaa");
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "system-monitor",
+      commit: COMMITS[1]!.sha,
+      apply: false,
+    });
+    expect(container.querySelector("[data-testid='app-history-preview-file']")?.textContent)
+      .toContain("system-monitor/index.html");
+    // The preview alone has not reloaded the page or changed the runner URL yet.
+    expect(appFrame().getAttribute("src")).toBe(SESSION_URL);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await settleDialog();
+
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "system-monitor",
+      commit: COMMITS[1]!.sha,
+      apply: true,
+    });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_history")).toHaveLength(2);
+    expect(appFrame().getAttribute("src")).toContain("__token=fresh");
+    expect(container.querySelector("[data-testid='app-history-success']")?.textContent).toContain("aaaaaaa");
+  });
+
+  it("undoes the last change from the toolbar and reloads only that kept-alive frame", async () => {
+    let systemOpens = 0;
+    const tradeUrl = "http://127.0.0.1:4321/a/trade-os/#__token=trade&__theme=dark";
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_open") {
+        const { id } = args as { id: string };
+        if (id === "trade-os")
+          return tradeUrl;
+        systemOpens += 1;
+        return systemOpens === 1
+          ? SESSION_URL
+          : "http://127.0.0.1:4321/a/system-monitor/#__token=undone&__theme=dark";
+      }
+      if (command === "apps_history")
+        return COMMITS;
+      if (command === "apps_rollback") {
+        const { apply } = args as { apply: boolean };
+        return rollbackReport(apply);
+      }
+      return undefined;
+    });
+    view(snapshot(APPS));
+    await click(openButton("System monitor"));
+    await settleDialog();
+    expect(appFrame().getAttribute("src")).toBe(SESSION_URL);
+
+    // Keep a second app alive; undoing in the first must reload only its frame.
+    view(snapshot(APPS), { openRequest: { id: "trade-os", nonce: 2 } });
+    await settleDialog();
+    const tradeFrame = appFrame();
+    expect(tradeFrame.getAttribute("src")).toBe(tradeUrl);
+
+    view(snapshot(APPS), { openRequest: { id: "system-monitor", nonce: 3 } });
+    await settleDialog();
+    const beforeUndo = appFrame();
+    expect(beforeUndo.getAttribute("src")).toBe(SESSION_URL);
+    expect(container.contains(tradeFrame)).toBe(true);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-undo-button']")!);
+    await settleDialog();
+    // Opening undo previews the previous version straight away (dry run only).
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "system-monitor",
+      commit: COMMITS[1]!.sha,
+      apply: false,
+    });
+    expect(container.querySelector("[data-testid='app-history-confirm']")?.textContent).toContain("aaaaaaa");
+    expect(container.querySelector("[data-testid='app-history-preview-file']")?.textContent)
+      .toContain("system-monitor/index.html");
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await settleDialog();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "system-monitor",
+      commit: COMMITS[1]!.sha,
+      apply: true,
+    });
+    expect(appFrame().getAttribute("src")).toContain("__token=undone");
+    // The other kept-alive document and the frame slot stay untouched.
+    expect(container.contains(tradeFrame)).toBe(true);
+    expect(tradeFrame.getAttribute("src")).toBe(tradeUrl);
+    expect(tradeFrame.closest("[hidden]")).not.toBeNull();
+    expect(container.querySelectorAll("[data-app-frame-active='true']")).toHaveLength(1);
+  });
+});
+
 async function press(key: string) {
   await act(async () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
@@ -935,6 +1422,11 @@ function appFrame(): HTMLIFrameElement {
 
 function backButton(): HTMLButtonElement {
   return container.querySelector<HTMLButtonElement>("[data-app-frame-active='true'] button[aria-label='Back to the list']")!;
+}
+
+function lastAppOpen() {
+  const calls = invokeCommand.mock.calls.filter(([command]) => command === "apps_open");
+  return calls[calls.length - 1];
 }
 
 async function forwardKey(frame: HTMLIFrameElement, key: string, over: Partial<{ source: Window; origin: string }> = {}) {
@@ -991,18 +1483,18 @@ describe("keyboard shortcuts", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "system-monitor", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "system-monitor", theme: "dark" }]);
 
     await press("ArrowRight");
     await act(async () => {
       await Promise.resolve();
     });
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "trade-os", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "trade-os", theme: "dark" }]);
     await press("ArrowRight");
     await act(async () => {
       await Promise.resolve();
     });
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "nebula", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "nebula", theme: "dark" }]);
     // Coming back to a visited app restores its kept-alive page: no new
     // session is minted, the old document is simply shown again.
     await press("ArrowRight");
@@ -1055,7 +1547,7 @@ describe("keyboard shortcuts", () => {
     expect(frame.closest("section")!.getAttribute("data-fullscreen")).toBeNull();
 
     await forwardKey(frame, "ArrowRight");
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "trade-os", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "trade-os", theme: "dark" }]);
 
     // A message from anywhere else is not a key press from this app.
     const opened = invokeCommand.mock.calls.filter(([command]) => command === "apps_open").length;
@@ -1070,7 +1562,7 @@ describe("keyboard shortcuts", () => {
     await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
     expect(container.querySelector("[data-testid='app-modify-app']")).not.toBeNull();
     await press("ArrowRight");
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "trade-os", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "trade-os", theme: "dark" }]);
     expect(container.querySelector("[data-testid='app-modify-app']")).toBeNull();
   });
 
@@ -1079,7 +1571,7 @@ describe("keyboard shortcuts", () => {
     await click(openButton("System monitor"));
     await press("f");
     await press("ArrowRight");
-    expect(invokeCommand).toHaveBeenLastCalledWith("apps_open", { id: "trade-os", theme: "dark" });
+    expect(lastAppOpen()).toEqual(["apps_open", { id: "trade-os", theme: "dark" }]);
     expect(appFrame().closest("section")!.getAttribute("data-fullscreen")).toBe("true");
   });
 });
@@ -1279,6 +1771,236 @@ describe("live app updates", () => {
     expect(post.mock.calls.map(call => call[0])).toContainEqual({ type: "future-app:theme", theme: "light" });
   });
 
+  it("keeps a hidden frame mounted when its state flush is unacknowledged or fails", async () => {
+    const fourth: AppsSnapshot["apps"][number] = {
+      id: "notes",
+      title: "Notes",
+      description: "Scratch notes",
+      icon: "notebook",
+      hasBackend: false,
+      pinned: false,
+      status: "ok",
+      lastOpened: null,
+    };
+    view(snapshot([...APPS, fourth]));
+    const origin = new URL(SESSION_URL).origin;
+    async function openAndLoad(title: string, answer: { registered: boolean; ok: boolean }) {
+      await click(openButton(title));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, ...answer },
+          origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      return frame;
+    }
+
+    const frameA = await openAndLoad("System monitor", { registered: true, ok: true });
+    await click(backButton());
+    await openAndLoad("Trade OS", { registered: false, ok: false });
+    await click(backButton());
+    await openAndLoad("Nebula", { registered: true, ok: true });
+    await click(backButton());
+    // Reactivate A, so the least recently used hidden frame is Trade OS.
+    await click(openButton("System monitor"));
+    expect(appFrame()).toBe(frameA);
+    await click(backButton());
+
+    await openAndLoad("Notes", { registered: true, ok: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Trade OS never confirmed its flush. It stays mounted instead of losing
+    // whatever was in the page; the other acknowledged frames remain intact.
+    expect(container.querySelectorAll("iframe[data-testid='app-frame']")).toHaveLength(4);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(4);
+  });
+
+  it("uses the backend grace period after returning to the app list", async () => {
+    vi.useFakeTimers();
+    try {
+      view(snapshot(APPS));
+      await click(openButton("Trade OS"));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      await click(backButton());
+      expect(container.contains(frame)).toBe(true);
+      // No app is open on the list, but the hidden backend page still gets its
+      // own 20 s grace period instead of the plain 60 s one.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(19_000);
+      });
+      expect(container.contains(frame)).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(container.contains(frame)).toBe(false);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the suspend timer when Chromium heap samples change", async () => {
+    vi.useFakeTimers();
+    const originalMemory = Object.getOwnPropertyDescriptor(performance, "memory");
+    Object.defineProperty(performance, "memory", {
+      configurable: true,
+      value: { usedJSHeapSize: 10_000_000, jsHeapSizeLimit: 100_000_000 },
+    });
+    try {
+      view(snapshot(APPS));
+      await click(openButton("Trade OS"));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      await click(backButton());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      // An unrelated render samples a different heap size but keeps the same
+      // not-under-pressure decision; the 20 s grace period must not restart.
+      Object.defineProperty(performance, "memory", {
+        configurable: true,
+        value: { usedJSHeapSize: 20_000_000, jsHeapSizeLimit: 100_000_000 },
+      });
+      view(snapshot(APPS));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_000);
+      });
+      expect(container.contains(frame)).toBe(false);
+    }
+    finally {
+      if (originalMemory)
+        Object.defineProperty(performance, "memory", originalMemory);
+      else
+        delete (performance as Performance & { memory?: unknown }).memory;
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases a hidden frame after its grace period only when the flush succeeds", async () => {
+    vi.useFakeTimers();
+    try {
+      view(snapshot(APPS));
+      await click(openButton("Trade OS"));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      // Switch to another backend app: the hidden heavy page gets its short
+      // grace period, and the visible page remains warm.
+      await act(async () => {
+        openButton("System monitor").click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const visible = appFrame();
+      expect(container.contains(frame)).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(21_000);
+      });
+      expect(container.contains(frame)).toBe(false);
+      expect(container.contains(visible)).toBe(true);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps the warm pool immediately when the host reports OS memory pressure", async () => {
+    vi.useFakeTimers();
+    try {
+      invokeCommand.mockImplementation(async (command) => {
+        if (command === "apps_open")
+          return SESSION_URL;
+        if (command === "apps_widget_summaries")
+          return [];
+        if (command === "apps_memory_status")
+          return { totalBytes: 100, availableBytes: 5, underPressure: true };
+        return undefined;
+      });
+      view(snapshot(APPS));
+      await click(openButton("Trade OS"));
+      const frame = appFrame();
+      vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
+        const data = message as { type?: string; requestId?: number } | null;
+        if (data?.type !== "future-app:flush-state" || typeof data.requestId !== "number")
+          return;
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-app:state", requestId: data.requestId, registered: true, ok: true },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+      });
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        openButton("System monitor").click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const visible = appFrame();
+      // The pressure policy shrinks the pool to the visible frame; the hidden
+      // backend app is released as soon as it confirms its state instead of
+      // waiting out the normal 20 s grace period.
+      expect(container.contains(frame)).toBe(false);
+      expect(container.contains(visible)).toBe(true);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("tells a kept-alive frame when it leaves the screen and when it returns", async () => {
     const { frame, post } = await openedFrame();
     post.mockClear();
@@ -1476,6 +2198,483 @@ it("keeps the header and desktop switcher visible on a remote desktop's app list
   expect(remoteSwitcher.value).toBe("desktop_studio");
   expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
   expect(container.querySelectorAll("[data-testid='app-card']").length).toBe(APPS.length);
+  expect(container.querySelector("[data-testid='apps-diagnostics-open']")).not.toBeNull();
+});
+
+it("opens the app diagnostics panel from the local list header", async () => {
+  const runtimeStatus = {
+    server: { running: true, pid: 4242, port: 5555, startedAt: 1_700_000_000_000 },
+    caches: {
+      route: { entries: 1, bytes: 1024, budgetEntries: 100, budgetAppBytes: 1024, budgetTotalBytes: 4096 },
+      html: { entries: 0, bytes: 0, budgetEntries: 10, budgetBytes: 1024 },
+      remoteResource: { entries: 0, bytes: 0, budgetEntries: 10, budgetBytes: 1024 },
+    },
+    idle: { thresholdMs: 300000, unloaded: 1, dbsClosed: 1, loadedApps: ["system-monitor"] },
+    isolation: { enabled: true, idleMs: 60000, workers: ["system-monitor"], spawns: 2, requests: 5, crashes: 0, idleExits: 1, fallbacks: 0 },
+    apps: [
+      {
+        id: "system-monitor",
+        title: "System monitor",
+        status: "ok" as const,
+        draft: false,
+        hasBackend: true,
+        ok: true,
+        error: null,
+        isolated: true,
+        loaded: true,
+        workerRunning: true,
+        data: { path: "/home/.future/apps/system-monitor/data", bytes: 2048, files: 2 },
+      },
+    ],
+  };
+  invokeCommand.mockImplementation(async (command, args) => {
+    if (command === "apps_status") {
+      expect(args).toEqual({ ids: null });
+      return runtimeStatus;
+    }
+    if (command === "apps_widget_summaries")
+      return [];
+    if (command === "apps_open")
+      return SESSION_URL;
+    return undefined;
+  });
+  view(snapshot(APPS));
+
+  await click(container.querySelector<HTMLElement>("[data-testid='apps-diagnostics-open']")!);
+  await flushRemote();
+
+  expect(invokeCommand).toHaveBeenCalledWith("apps_status", { ids: null });
+  expect(container.querySelector("[data-testid='app-diagnostics-service']")?.textContent).toContain("Running");
+  expect(container.querySelector("[data-testid='app-diagnostics-app']")?.textContent).toContain("System monitor");
+  expect(container.querySelector("[data-testid='app-diagnostics-app']")?.textContent).toContain("2.0 KiB in 2 file(s)");
+
+  await click(container.querySelector<HTMLElement>("[data-testid='app-diagnostics-close']")!);
+  expect(container.querySelector("[data-testid='app-diagnostics-service']")).toBeNull();
+});
+
+describe("remote app diagnostics", () => {
+  function runtimeStatus(overrides: Record<string, unknown> = {}) {
+    return {
+      server: { running: true, pid: 4242, port: 5555, startedAt: 1_700_000_000_000 },
+      caches: {
+        route: { entries: 1, bytes: 1024, budgetEntries: 100, budgetAppBytes: 1024, budgetTotalBytes: 4096 },
+        html: { entries: 0, bytes: 0, budgetEntries: 10, budgetBytes: 1024 },
+        remoteResource: { entries: 0, bytes: 0, budgetEntries: 10, budgetBytes: 1024 },
+      },
+      idle: { thresholdMs: 300000, unloaded: 1, dbsClosed: 1, loadedApps: ["system-monitor"] },
+      isolation: {
+        enabled: true,
+        idleMs: 60000,
+        workers: ["system-monitor"],
+        spawns: 2,
+        requests: 5,
+        crashes: 0,
+        idleExits: 1,
+        fallbacks: 0,
+      },
+      apps: [
+        {
+          id: "system-monitor",
+          title: "System monitor",
+          status: "ok" as const,
+          draft: false,
+          hasBackend: true,
+          ok: true,
+          error: null,
+          isolated: true,
+          loaded: true,
+          workerRunning: true,
+          data: { path: "/home/.future/apps/system-monitor/data", bytes: 1024, files: 2 },
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  it("opens remote diagnostics through app_status and never calls the local command", async () => {
+    const requests: string[] = [];
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        requests.push(payload.command.type);
+        if (payload.command.type === "list_apps")
+          return snapshot(APPS);
+        if (payload.command.type === "app_status")
+          return runtimeStatus();
+      }
+      if (command === "apps_status")
+        throw new Error("a remote list must not call the local status command");
+      if (command === "apps_widget_summaries")
+        return [];
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+    expect(requests).not.toContain("app_status");
+
+    await click(container.querySelector<HTMLElement>("[data-testid='apps-diagnostics-open']")!);
+    await flushRemote();
+
+    const statusCall = invokeCommand.mock.calls.find(([command, args]) =>
+      command === "remote_peer_request"
+      && (args as { command: { type: string } }).command.type === "app_status");
+    expect(statusCall?.[1]).toEqual({
+      desktopId: "desktop_studio",
+      command: { type: "app_status" },
+      lane: "list",
+    });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_status")).toHaveLength(0);
+    expect(container.querySelector("[data-testid='app-diagnostics-service']")?.textContent).toContain("Running");
+    expect(container.querySelector("[data-testid='app-diagnostics-service']")?.textContent).toContain("4,242");
+    expect(container.querySelector("[data-testid='app-diagnostics-app']")?.textContent).toContain("System monitor");
+    expect(container.querySelector("[data-testid='app-diagnostics-app']")?.textContent).toContain("1.0 KiB in 2 file(s)");
+  });
+
+  it("shows the remote service-down state and retries app_status", async () => {
+    let calls = 0;
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot(APPS);
+        if (payload.command.type === "app_status") {
+          calls += 1;
+          if (calls === 1)
+            throw new Error("app service is not running (start it with `future app open <id>`)");
+          return runtimeStatus();
+        }
+      }
+      if (command === "apps_widget_summaries")
+        return [];
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+    await click(container.querySelector<HTMLElement>("[data-testid='apps-diagnostics-open']")!);
+    await flushRemote();
+
+    expect(container.querySelector("[data-testid='app-diagnostics-service-down']")?.textContent)
+      .toContain("App service is not running");
+    await click(container.querySelector<HTMLElement>("[data-testid='app-diagnostics-retry']")!);
+    await flushRemote();
+    expect(calls).toBe(2);
+    expect(container.querySelector("[data-testid='app-diagnostics-service-down']")).toBeNull();
+    expect(container.querySelector("[data-testid='app-diagnostics-service']")?.textContent).toContain("Running");
+  });
+
+  it("shows the remote empty state when the host reports no apps", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot([]);
+        if (payload.command.type === "app_status")
+          return runtimeStatus({ apps: [] });
+      }
+      if (command === "apps_widget_summaries")
+        return [];
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+    await click(container.querySelector<HTMLElement>("[data-testid='apps-diagnostics-open']")!);
+    await flushRemote();
+
+    expect(container.querySelector("[data-testid='app-diagnostics-empty']")?.textContent)
+      .toContain("No apps to diagnose");
+  });
+
+  it("shows a retryable error when the host rejects app_status", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot(APPS);
+        if (payload.command.type === "app_status")
+          throw new Error("Unsupported command: app_status");
+      }
+      if (command === "apps_widget_summaries")
+        return [];
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+    await click(container.querySelector<HTMLElement>("[data-testid='apps-diagnostics-open']")!);
+    await flushRemote();
+
+    expect(container.querySelector("[data-testid='app-diagnostics-error']")?.textContent)
+      .toContain("Could not read app status: Unsupported command: app_status");
+    expect(container.querySelector("[data-testid='app-diagnostics-retry']")).not.toBeNull();
+  });
+});
+
+describe("app widget cards", () => {
+  const widgetApp = {
+    id: "system-monitor",
+    title: "System monitor",
+    description: "Live CPU, GPU and memory",
+    icon: "gauge",
+    hasBackend: true,
+    pinned: true,
+    status: "ok" as const,
+    lastOpened: 200,
+    hasWidget: true,
+  };
+  const plainApp = {
+    id: "trade-os",
+    title: "Trade OS",
+    description: "Quotes, macro and a watchlist",
+    icon: "chart-line",
+    hasBackend: true,
+    pinned: false,
+    status: "ok" as const,
+    lastOpened: 100,
+    hasWidget: false,
+  };
+
+  it("renders a declared widget from the host without an iframe or kept-alive frame", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "apps_open")
+        return SESSION_URL;
+      if (command === "apps_widget_summaries") {
+        return [{
+          appId: "system-monitor",
+          summary: {
+            appId: "system-monitor",
+            metrics: [{ label: "CPU", value: "12%" }],
+            text: "Host ready",
+            updatedAt: 1_700_000_000_000,
+            fetchedAt: 1_700_000_000_000,
+          },
+          error: null,
+        }];
+      }
+      return undefined;
+    });
+    view(snapshot([widgetApp, plainApp]));
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_widget_summaries", { ids: ["system-monitor"] });
+    const widget = card("System monitor").querySelector<HTMLElement>("[data-testid='app-widget']")!;
+    expect(widget.textContent).toContain("CPU");
+    expect(widget.textContent).toContain("12%");
+    expect(widget.textContent).toContain("Host ready");
+    expect(card("Trade OS").querySelector("[data-testid='app-widget']")).toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(0);
+  });
+
+  it("keeps the ordinary card when the summary fails", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "apps_widget_summaries") {
+        return [{ appId: "system-monitor", summary: null, error: "widget route returned 500" }];
+      }
+      return undefined;
+    });
+    view(snapshot([widgetApp]));
+    await flushRemote();
+    const target = card("System monitor");
+    expect(target.textContent).toContain("Live CPU, GPU and memory");
+    expect(openButton("System monitor")).toBeTruthy();
+    const error = target.querySelector<HTMLElement>("[data-testid='app-widget-error']")!;
+    expect(error.textContent).toContain("Summary unavailable");
+    expect(error.getAttribute("title")).toBe("widget route returned 500");
+  });
+
+  it("does not ask for widgets while an app is open over the list", async () => {
+    window.localStorage.setItem("future.apps.openId", "system-monitor");
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "apps_open")
+        return SESSION_URL;
+      if (command === "apps_widget_summaries")
+        return [];
+      return undefined;
+    });
+    view(snapshot([widgetApp]));
+    await flushRemote();
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_widget_summaries")).toHaveLength(0);
+  });
+
+  it("renders remote widget summaries on the paired desktop's cards without opening an app", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot([widgetApp, plainApp]);
+        if (payload.command.type === "app_widget_summaries") {
+          return [{
+            appId: "system-monitor",
+            summary: {
+              appId: "system-monitor",
+              metrics: [{ label: "CPU", value: "37%" }],
+              text: "Remote host ready",
+              updatedAt: 1_700_000_000_000,
+              fetchedAt: 1_700_000_000_000,
+            },
+            error: null,
+          }];
+        }
+        if (payload.command.type === "open_app")
+          throw new Error("widget cards must not open an app");
+      }
+      if (command === "apps_widget_summaries")
+        throw new Error("a remote list must not call the local widget command");
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+
+    expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
+    const widget = card("System monitor").querySelector<HTMLElement>("[data-testid='app-widget']")!;
+    expect(widget.textContent).toContain("CPU");
+    expect(widget.textContent).toContain("37%");
+    expect(widget.textContent).toContain("Remote host ready");
+    expect(card("Trade OS").querySelector("[data-testid='app-widget']")).toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    const widgetCall = invokeCommand.mock.calls.find(([command, args]) =>
+      command === "remote_peer_request"
+      && (args as { command: { type: string } }).command.type === "app_widget_summaries");
+    expect(widgetCall?.[1]).toEqual({
+      desktopId: "desktop_studio",
+      command: { type: "app_widget_summaries", appRequest: { ids: ["system-monitor"] } },
+      lane: "list",
+    });
+  });
+
+  it("keeps remote cards usable when the widget batch fails", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot([widgetApp, plainApp]);
+        if (payload.command.type === "app_widget_summaries")
+          throw new Error("desktop refused widget summaries");
+      }
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+
+    const target = card("System monitor");
+    expect(target.textContent).toContain("Live CPU, GPU and memory");
+    expect(openButton("System monitor")).toBeTruthy();
+    const error = target.querySelector<HTMLElement>("[data-testid='app-widget-error']")!;
+    expect(error.textContent).toContain("Summary unavailable");
+    expect(error.getAttribute("title")).toBe("desktop refused widget summaries");
+    expect(card("Trade OS")).toBeTruthy();
+  });
+
+  it("does not request remote widgets when no listed remote app declares one", async () => {
+    const requests: string[] = [];
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        requests.push(payload.command.type);
+        if (payload.command.type === "list_apps")
+          return snapshot([plainApp]);
+      }
+      if (command === "apps_widget_summaries")
+        requests.push("local_widgets");
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+
+    expect(requests).toContain("list_apps");
+    expect(requests).not.toContain("app_widget_summaries");
+    expect(requests).not.toContain("local_widgets");
+  });
+
+  it("pauses remote widget polling while one of its apps is open", async () => {
+    let widgetCalls = 0;
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot([widgetApp]);
+        if (payload.command.type === "app_widget_summaries") {
+          widgetCalls += 1;
+          return [{
+            appId: "system-monitor",
+            summary: {
+              appId: "system-monitor",
+              metrics: [{ label: "CPU", value: "21%" }],
+              updatedAt: 1_700_000_000_000,
+              fetchedAt: 1_700_000_000_000,
+            },
+            error: null,
+          }];
+        }
+        if (payload.command.type === "open_app") {
+          return {
+            appId: "system-monitor",
+            html: "<!doctype html><html><body>remote</body></html>",
+            title: "System monitor",
+            token: "tok-1",
+          };
+        }
+      }
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+    expect(widgetCalls).toBe(1);
+    expect(card("System monitor").querySelector("[data-testid='app-widget']")?.textContent).toContain("21%");
+
+    await click(openButton("System monitor"));
+    await flushRemote();
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+    const before = widgetCalls;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+    });
+    await flushRemote();
+    expect(widgetCalls).toBe(before);
+  });
+
+  it("keeps each desktop's widget summary in its own scope when switching back", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_widget_summaries") {
+        return [{
+          appId: "system-monitor",
+          summary: {
+            appId: "system-monitor",
+            metrics: [{ label: "CPU", value: "12%" }],
+            updatedAt: 1_700_000_000_000,
+            fetchedAt: 1_700_000_000_000,
+          },
+          error: null,
+        }];
+      }
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot([widgetApp]);
+        if (payload.command.type === "app_widget_summaries") {
+          return [{
+            appId: "system-monitor",
+            summary: {
+              appId: "system-monitor",
+              metrics: [{ label: "CPU", value: "37%" }],
+              updatedAt: 1_700_000_000_000,
+              fetchedAt: 1_700_000_000_000,
+            },
+            error: null,
+          }];
+        }
+      }
+      return undefined;
+    });
+    view(snapshot([widgetApp]), { remotePeers: [remotePeer()] });
+    await flushRemote();
+    expect(card("System monitor").querySelector("[data-testid='app-widget']")?.textContent).toContain("12%");
+
+    await selectDesktop("desktop_studio");
+    expect(card("System monitor").querySelector("[data-testid='app-widget']")?.textContent).toContain("37%");
+
+    await selectDesktop("local");
+    expect(card("System monitor").querySelector("[data-testid='app-widget']")?.textContent).toContain("12%");
+  });
 });
 
 it("always opens on this computer even when a remote desktop was chosen before", () => {
@@ -1680,4 +2879,324 @@ it("keeps a self-paired desktop in the switcher and takes over before listing it
   expect(requests).toContain("list_apps");
   expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
   expect(container.querySelectorAll("[data-testid='app-card']").length).toBe(APPS.length);
+});
+
+describe("lite apps", () => {
+  const liteApp: AppsSnapshot["apps"][number] = {
+    id: "quick-reference",
+    title: "Quick reference",
+    description: "Handy numbers",
+    icon: "book",
+    hasBackend: false,
+    pinned: false,
+    status: "ok",
+    lastOpened: null,
+    lite: {
+      title: "Around here",
+      components: [
+        { type: "metric", label: "Tokens", value: 1200, unit: "today" },
+        { type: "text", title: "Cheat sheet", text: "First step" },
+      ],
+    },
+  };
+
+  const sourcedLite: AppsSnapshot["apps"][number] = {
+    id: "quick-reference",
+    title: "Quick reference",
+    description: "Live numbers",
+    icon: "book",
+    hasBackend: true,
+    pinned: false,
+    status: "ok",
+    lastOpened: null,
+    lite: {
+      components: [
+        { type: "metric", label: "Today", source: { api: "/api/stats", path: "summary.today" } },
+      ],
+    },
+  };
+
+  it("opens natively without apps_open or an iframe, and returns to the list", async () => {
+    view(snapshot([...APPS, liteApp]));
+    await click(openButton("Quick reference"));
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect(container.querySelector("iframe[data-testid='app-frame']")).toBeNull();
+    expect(container.querySelector<HTMLElement>("[data-testid='app-list']")!.hidden).toBe(true);
+    expect(invokeCommand).not.toHaveBeenCalledWith("apps_open", expect.anything());
+    expect(container.textContent).toContain("Around here");
+    expect(container.textContent).toContain("Cheat sheet");
+    expect(container.textContent).toContain("1200");
+
+    const back = container.querySelector<HTMLButtonElement>("[data-testid='lite-app-frame'] button[aria-label='Back to the list']")!;
+    await click(back);
+    expect(container.querySelector("[data-testid='lite-app-frame']")).toBeNull();
+    expect(container.querySelector<HTMLElement>("[data-testid='app-list']")!.hidden).toBe(false);
+  });
+
+  it("opens a shell-requested lite app natively", async () => {
+    view(snapshot([...APPS, liteApp]), { openRequest: { id: "quick-reference", nonce: 1 } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+
+  it("does not occupy a kept-alive iframe slot", async () => {
+    const extraA: AppsSnapshot["apps"][number] = { ...APPS[1]!, id: "alpha", title: "Alpha", pinned: false };
+    const extraB: AppsSnapshot["apps"][number] = { ...APPS[1]!, id: "beta", title: "Beta", pinned: false };
+    const apps = [...APPS, liteApp, extraA, extraB];
+    view(snapshot(apps));
+    await click(openButton("Quick reference"));
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+
+    await click(openButton("System monitor"));
+    const first = appFrame();
+    await click(openButton("Trade OS"));
+    await click(openButton("Alpha"));
+    expect([...container.querySelectorAll("iframe[data-testid='app-frame']")]).toHaveLength(3);
+    expect(container.querySelector("[data-testid='lite-app-frame']")).toBeNull();
+
+    // The three iframe apps are all still mounted and reactivation reuses the
+    // original document; re-opening the lite app does not evict any of them.
+    await click(openButton("Quick reference"));
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect([...container.querySelectorAll("iframe[data-testid='app-frame']")]).toHaveLength(3);
+    await click(openButton("System monitor"));
+    expect(appFrame()).toBe(first);
+  });
+
+  it("adds no kept-alive slot when opened from the shell palette either", async () => {
+    const extraA: AppsSnapshot["apps"][number] = { ...APPS[1]!, id: "alpha", title: "Alpha", pinned: false };
+    const extraB: AppsSnapshot["apps"][number] = { ...APPS[1]!, id: "beta", title: "Beta", pinned: false };
+    const apps = [...APPS, liteApp, extraA, extraB];
+    view(snapshot(apps), { openRequest: { id: "quick-reference", nonce: 1 } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+
+    await click(openButton("System monitor"));
+    await click(openButton("Trade OS"));
+    await click(openButton("Alpha"));
+    expect([...container.querySelectorAll("iframe[data-testid='app-frame']")]).toHaveLength(3);
+  });
+
+  it("opens a remote lite app natively from its host's list without opening a bundle", async () => {
+    const remoteApps = [...APPS.filter(app => app.id !== "system-monitor"), liteApp];
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot(remoteApps);
+      }
+      return undefined;
+    });
+    view(snapshot([]), {
+      openRequest: { desktopId: "desktop_studio", id: "quick-reference", nonce: 1 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='remote-app-frame']")).toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.textContent).toContain("1200");
+    expect(invokeCommand).not.toHaveBeenCalledWith("remote_peer_request", expect.objectContaining({
+      command: expect.objectContaining({ type: "open_app" }),
+    }));
+  });
+
+  it("fetches a sourced component through the app session and renders it natively", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ summary: { today: 7 } }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      view(snapshot([...APPS, sourcedLite]));
+      await click(openButton("Quick reference"));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(invokeCommand).toHaveBeenCalledWith("apps_open", { id: "quick-reference", theme: "dark" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe("http://127.0.0.1:4321/a/quick-reference/api/stats");
+      expect((init.headers as Record<string, string>).Authorization).toBe("Bearer abc");
+      expect(container.querySelector("iframe")).toBeNull();
+      expect(container.querySelector("[data-testid='lite-component-metric']")!.textContent).toContain("7");
+    }
+    finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("marks lite cards with a Lite badge", async () => {
+    view(snapshot([...APPS, liteApp]));
+    expect(card("Quick reference").querySelector("[data-testid='lite-badge']")?.textContent).toBe("Lite");
+    expect(card("System monitor").querySelector("[data-testid='lite-badge']")).toBeNull();
+  });
+
+  it("sends a modification from a lite app's Modify composer", async () => {
+    const onSendModify = vi.fn();
+    view(snapshot([...APPS, liteApp]), { onSendModify });
+    await click(openButton("Quick reference"));
+    const modify = container.querySelector<HTMLButtonElement>("[data-testid='lite-modify-button']")!;
+    expect(modify.textContent).toBe("Modify");
+    await click(modify);
+    const textarea = container.querySelector<HTMLTextAreaElement>("[data-testid='lite-modify-input']")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      setValue.call(textarea, "Add a compact view of today's spend");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='lite-modify-send']")!);
+    expect(onSendModify).toHaveBeenCalledTimes(1);
+    expect(onSendModify.mock.calls[0]?.[0]).toBe("quick-reference");
+    const prompt = String(onSendModify.mock.calls[0]?.[1] ?? "");
+    expect(prompt).toContain("Modify the app \"Quick reference\" (subdirectory `quick-reference/`):");
+    expect(prompt).toContain("Add a compact view of today's spend");
+    expect(container.querySelector("[data-testid='lite-modify-app']")).toBeNull();
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+
+  it("opens lite version history, previews rollback and refreshes the app list after applying", async () => {
+    const COMMITS = [
+      {
+        sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        shortSha: "bbbbbbb",
+        time: "2026-12-20T10:30:00Z",
+        author: "FutureOS",
+        subject: "app(quick-reference): v2",
+        body: "",
+      },
+      {
+        sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        shortSha: "aaaaaaa",
+        time: "2026-12-19T09:15:00Z",
+        author: "FutureOS",
+        subject: "Create app",
+        body: "",
+      },
+    ];
+    const rollbackReport = (applied: boolean) => ({
+      appId: "quick-reference",
+      target: COMMITS[1]!.sha,
+      targetShort: COMMITS[1]!.shortSha,
+      targetSubject: COMMITS[1]!.subject,
+      targetTime: COMMITS[1]!.time,
+      current: COMMITS[0]!.sha,
+      commit: applied ? "dddddddddddddddddddddddddddddddddddddddd" : null,
+      files: [{ path: "quick-reference/app.json", status: "modified" }],
+      applied,
+    });
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_history")
+        return COMMITS;
+      if (command === "apps_rollback") {
+        const { apply } = args as { apply: boolean };
+        return rollbackReport(apply);
+      }
+      return undefined;
+    });
+    const onReload = vi.fn();
+    view(snapshot([...APPS, liteApp]), { onReload });
+    await click(openButton("Quick reference"));
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-button']")!);
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_history", { id: "quick-reference", limit: undefined });
+    expect(container.querySelectorAll("[data-testid='app-history-commit']")).toHaveLength(2);
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-previous']")!);
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "quick-reference",
+      commit: COMMITS[1]!.sha,
+      apply: false,
+    });
+    expect(container.querySelector("[data-testid='app-history-preview-file']")?.textContent)
+      .toContain("quick-reference/app.json");
+    expect(onReload).not.toHaveBeenCalled();
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "quick-reference",
+      commit: COMMITS[1]!.sha,
+      apply: true,
+    });
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-testid='app-history-success']")?.textContent).toContain("aaaaaaa");
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+  });
+
+  it("undoes the last lite change straight from the toolbar", async () => {
+    const COMMITS = [
+      {
+        sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        shortSha: "bbbbbbb",
+        time: "2026-12-20T10:30:00Z",
+        author: "FutureOS",
+        subject: "app(quick-reference): v2",
+        body: "",
+      },
+      {
+        sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        shortSha: "aaaaaaa",
+        time: "2026-12-19T09:15:00Z",
+        author: "FutureOS",
+        subject: "Create app",
+        body: "",
+      },
+    ];
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "apps_history")
+        return COMMITS;
+      if (command === "apps_rollback") {
+        const { apply } = args as { apply: boolean };
+        return {
+          appId: "quick-reference",
+          target: COMMITS[1]!.sha,
+          targetShort: COMMITS[1]!.shortSha,
+          targetSubject: COMMITS[1]!.subject,
+          targetTime: COMMITS[1]!.time,
+          current: COMMITS[0]!.sha,
+          commit: apply ? "dddddddddddddddddddddddddddddddddddddddd" : null,
+          files: [{ path: "quick-reference/app.json", status: "modified" }],
+          applied: apply,
+        };
+      }
+      return undefined;
+    });
+    const onReload = vi.fn();
+    view(snapshot([...APPS, liteApp]), { onReload });
+    await click(openButton("Quick reference"));
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-undo-button']")!);
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "quick-reference",
+      commit: COMMITS[1]!.sha,
+      apply: false,
+    });
+    expect(container.querySelector("[data-testid='app-history-confirm']")?.textContent).toContain("aaaaaaa");
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    await flushRemote();
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "quick-reference",
+      commit: COMMITS[1]!.sha,
+      apply: true,
+    });
+    expect(onReload).toHaveBeenCalledTimes(1);
+  });
 });

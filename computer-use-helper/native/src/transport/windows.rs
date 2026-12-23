@@ -7,6 +7,7 @@
 
 use crate::app::App;
 use crate::backend::Backend;
+use crate::transport::TransportError;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::ptr::null_mut;
@@ -221,10 +222,16 @@ pub fn run_server<B: Backend>(app: &mut App<B>) -> Result<(), String> {
                 let response = app.handle_line(&text);
                 let mut out = response.to_string().into_bytes();
                 out.push(b'\n');
-                write_all_handle(handle, &out)?;
+                let wrote = write_all_handle(handle, &out);
                 unsafe {
                     FlushFileBuffers(handle);
                 }
+                if wrote.is_err() {
+                    if let Ok(request) = serde_json::from_str::<serde_json::Value>(text.trim()) {
+                        app.release_held_for_request(&request);
+                    }
+                }
+                wrote?;
             }
             Ok(())
         })();
@@ -360,13 +367,17 @@ pub fn request_once(payload: &str) -> Result<String, String> {
 }
 
 pub fn request_once_timeout(payload: &str, wait_ms: u32) -> Result<String, String> {
+    request_once_detailed(payload, wait_ms).map_err(|error| error.message)
+}
+
+pub fn request_once_detailed(payload: &str, wait_ms: u32) -> Result<String, TransportError> {
     let name = pipe_name();
-    let handle = connect_pipe(&name, wait_ms)?;
+    let handle = connect_pipe(&name, wait_ms).map_err(TransportError::not_connected)?;
     let result = send_request_handle(handle, payload);
     unsafe {
         CloseHandle(handle);
     }
-    result
+    result.map_err(TransportError::after_connect)
 }
 
 #[cfg(test)]

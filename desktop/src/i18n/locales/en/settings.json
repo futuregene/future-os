@@ -298,10 +298,32 @@
     "noMatch": "No matching models.",
     "modality": {
       "text": "Text",
-      "image": "Image"
+      "image": "Image",
+      "audio": "Audio",
+      "video": "Video"
     }
   },
   "providers": {
+    "codex": {
+      "title": "Codex CLI",
+      "hint": "Use the host’s Codex login. Shared by all clients and off by default. Codex CLI determines how Ultra and Persistent work.",
+      "checked": "Checked {{time}}",
+      "recheck": "Recheck",
+      "unavailable": "Could not read the host’s Codex settings. Try again.",
+      "saveFailed": "Could not apply the change. Check the host connection and try again.",
+      "state": {
+        "disabled": "Off",
+        "checking": "Checking…",
+        "ready": "Ready",
+        "not_installed": "Install Codex CLI on the host, then recheck.",
+        "login_required": "Run codex login on the host, then recheck.",
+        "incompatible": "Update Codex CLI on the host, then recheck.",
+        "no_models": "Codex returned no models. Check the account on the host.",
+        "timeout": "Codex timed out. Check the host’s connection and retry.",
+        "failed": "Could not start Codex. Check the CLI on the host and retry.",
+        "conflict": "Another provider uses the ID codex-cli. Resolve the conflict on the host."
+      }
+    },
     "loading": "Loading providers…",
     "builtinTitle": "Built-in",
     "customTitle": "Custom",
@@ -387,6 +409,8 @@
     "modalityLabel": "Modality",
     "modalityText": "Text",
     "modalityImage": "Image",
+    "modalityAudio": "Audio",
+    "modalityVideo": "Video",
     "priceHeading": "Prices (per 1M tokens)",
     "priceInput": "Input",
     "priceOutput": "Output",
@@ -570,8 +594,21 @@
   "computerUse": {
     "title": "Computer Use",
     "description": "Let the assistant view the screen and control the mouse and keyboard. Off by default; while off no helper starts and the tools and system prompt stay exactly as they are.",
-    "enabledNote": "While on, models with image input get the computer tool and its system-prompt section. The first control of an app asks for your approval.",
+    "enabledNote": "Global master switch: a conversation also needs its own Computer Use switch beside Persistent Mode in the composer. Only then do models with image input get the computer tool and its system-prompt section. The first control of an app asks for your approval.",
     "loading": "Reading status…",
+    "prerequisitesTitle": "Prerequisites",
+    "prerequisitesDescription": "Checked before the helper runs: platform, helper installation and version, system permissions, runtime tools, and the optional future CLI.",
+    "prerequisitePlatform": "Platform",
+    "prerequisiteHelper": "Helper installed",
+    "prerequisiteHelperRunning": "Helper running",
+    "prerequisiteHelperVersion": "Helper version",
+    "prerequisitePermissions": "System permissions",
+    "prerequisiteEnvironment": "Runtime environment and tools",
+    "prerequisiteFutureCli": "future CLI",
+    "prerequisiteReady": "Ready",
+    "prerequisiteOptionalReady": "Optional, available",
+    "prerequisiteMissing": "Missing",
+    "prerequisiteOptionalMissing": "Optional, not found",
     "error": "The Computer Use setting did not take effect: {{message}}",
     "platformUnsupported": {
       "title": "Not available on this platform yet",
@@ -598,6 +635,15 @@
     "notRunning": "Not running",
     "frontmost": "Frontmost application",
     "recheck": "Recheck",
-    "note": "Note"
+    "note": "Note",
+    "diagnosticsTitle": "Backend & diagnostics",
+    "backend": "Backend",
+    "backendFallback": "Default backend",
+    "capabilities": "Capabilities",
+    "notReported": "Not reported",
+    "degradation": "Degradation",
+    "degradationNone": "None",
+    "lastRequest": "Last request",
+    "refresh": "Refresh"
   }
 }

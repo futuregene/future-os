@@ -21,6 +21,7 @@ import { useCommand } from "../keyboard/commands";
 import { splitFileName } from "./attachments";
 import { answerFromPick, answerOrNull } from "./composer/choiceAnswer";
 import { ComposerControls } from "./composer/ComposerControls";
+import { SessionModesControl } from "./composer/SessionModesControl";
 import { useComposerAttachments } from "./composer/useComposerAttachments";
 import { clearComposerDraft, loadComposerDraft, saveComposerDraft } from "./composerDraft";
 import { createComposerHistoryCursor } from "./composerHistory";
@@ -256,6 +257,7 @@ interface ComposerProps {
    * Absent everywhere else: there, a send during a run is simply not a send, and no
    * message is taken away from the reader.
    */
+  persistentSessionId?: string;
   onQueue?: (payload: ComposerSendPayload) => boolean;
   /**
    * This conversation's send queue — the other answer to "a send while the run is
@@ -314,6 +316,7 @@ function ComposerImpl({
   onEmptySubmit,
   triggers = true,
   controls = "full",
+  persistentSessionId,
   onQueue,
   onEnqueue,
   queueCount = 0,
@@ -569,6 +572,8 @@ function ComposerImpl({
   // attachment chip is flagged so the user knows the image may not be understood.
   // Unknown model (not in the catalog yet) → treat as vision-capable.
   const supportsImages = activeModel ? activeModel.supportsImages !== false : true;
+  const supportsAudio = activeModel ? activeModel.supportsAudio !== false : true;
+  const supportsVideo = activeModel ? activeModel.supportsVideo !== false : true;
   // The file tree's "attach to context" action inserts a mention pill into the
   // active thread's composer. editorRef is stable, so subscribe once.
   useEffect(() => onFutureEvent("attach-file-to-context", (detail) => {
@@ -1091,11 +1096,18 @@ function ComposerImpl({
         ? (
             <div className="flex flex-wrap gap-1.5 px-1 pb-2">
               {attachments.map((attachment) => {
-                // Image attached to a model that can't see it: still sent (as a
+                // Media attached to a model that can't take it: still sent (as a
                 // path the agent can read), but flagged amber so the user knows
                 // it may not be understood. Reverts when switching back to a
-                // vision model, since `supportsImages` is recomputed on render.
-                const unsupportedImage = attachment.kind === "image" && !supportsImages;
+                // capable model, since the flags are recomputed on render.
+                const unsupportedMedia = (attachment.kind === "image" && !supportsImages)
+                  || (attachment.kind === "audio" && !supportsAudio)
+                  || (attachment.kind === "video" && !supportsVideo);
+                const unsupportedHint = attachment.kind === "audio"
+                  ? t("composer.attachAudioUnsupportedHint")
+                  : attachment.kind === "video"
+                    ? t("composer.attachVideoUnsupportedHint")
+                    : t("composer.attachImageUnsupportedHint");
                 // Middle-truncate: the stem shrinks with an ellipsis while the
                 // extension stays pinned, so "pasted-…0000.png" keeps its suffix.
                 const { stem, ext } = splitFileName(attachment.name);
@@ -1103,14 +1115,14 @@ function ComposerImpl({
                   <span
                     className={cn(
                       "inline-flex max-w-64 items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
-                      unsupportedImage
+                      unsupportedMedia
                         ? "border-warning-line bg-warning-soft text-warning"
                         : "border-transparent bg-surface-subtle text-ink-soft",
                     )}
                     key={attachment.path}
-                    title={unsupportedImage ? t("composer.attachImageUnsupportedHint") : attachment.name}
+                    title={unsupportedMedia ? unsupportedHint : attachment.name}
                   >
-                    {unsupportedImage
+                    {unsupportedMedia
                       ? <TriangleAlert className="size-3 shrink-0" />
                       : <Paperclip className="size-3 shrink-0" />}
                     <span className="flex min-w-0 items-center">
@@ -1121,7 +1133,7 @@ function ComposerImpl({
                       aria-label={t("composer.removeAttachment", { name: attachment.name })}
                       className={cn(
                         "inline-flex size-4 shrink-0 items-center justify-center rounded transition-colors",
-                        unsupportedImage
+                        unsupportedMedia
                           ? "text-warning hover:bg-warning-line hover:text-warning"
                           : "text-ink-muted hover:bg-surface hover:text-ink",
                       )}
@@ -1169,40 +1181,45 @@ function ComposerImpl({
       {controls === "none"
         ? null
         : (
-            <ComposerControls
-              disabled={disabled}
-              preparing={preparing}
-              sendBlocked={sendBlocked}
-              modelId={modelId}
-              modelOptions={modelOptions}
-              modelsEmptyReason={modelsEmptyReason}
-              onModelChange={onModelChange}
-              onOpenModels={onOpenModels}
-              thinkingLevel={thinkingLevel}
-              onThinkingLevelChange={onThinkingLevelChange}
-              approvalTier={approvalTier}
-              futureSessionStatus={futureSessionStatus}
-              subscriptionActive={subscriptionActive}
-              onChangeApprovalTier={onChangeApprovalTier}
-              sending={sending}
-              onAbort={onAbort}
-              handleAttachFiles={handleAttachFiles}
-              inputEmpty={inputEmpty}
-              attachmentCount={attachments.length}
-              sendPending={sendPending}
-              recommendPending={recommendPending}
-              compactionPending={Boolean(compactionPending)}
-              sendHolding={holdingSend}
-              queue={onEnqueue
-                ? {
-                    choiceOpen: queueChoiceOpen,
-                    count: queueCount,
-                    onChoiceOpenChange: setQueueChoiceOpen,
-                    onEnqueue: () => queueDraft(false),
-                    onInterruptAndSend: () => queueDraft(true),
-                  }
-                : undefined}
-            />
+            <>
+              <ComposerControls
+                disabled={disabled}
+                preparing={preparing}
+                sendBlocked={sendBlocked}
+                modelId={modelId}
+                modelOptions={modelOptions}
+                modelsEmptyReason={modelsEmptyReason}
+                onModelChange={onModelChange}
+                onOpenModels={onOpenModels}
+                thinkingLevel={thinkingLevel}
+                onThinkingLevelChange={onThinkingLevelChange}
+                approvalTier={approvalTier}
+                futureSessionStatus={futureSessionStatus}
+                subscriptionActive={subscriptionActive}
+                onChangeApprovalTier={onChangeApprovalTier}
+                sessionModes={persistentSessionId
+                  ? <SessionModesControl sessionId={persistentSessionId} disabled={disabled} />
+                  : undefined}
+                sending={sending}
+                onAbort={onAbort}
+                handleAttachFiles={handleAttachFiles}
+                inputEmpty={inputEmpty}
+                attachmentCount={attachments.length}
+                sendPending={sendPending}
+                recommendPending={recommendPending}
+                compactionPending={Boolean(compactionPending)}
+                sendHolding={holdingSend}
+                queue={onEnqueue
+                  ? {
+                      choiceOpen: queueChoiceOpen,
+                      count: queueCount,
+                      onChoiceOpenChange: setQueueChoiceOpen,
+                      onEnqueue: () => queueDraft(false),
+                      onInterruptAndSend: () => queueDraft(true),
+                    }
+                  : undefined}
+              />
+            </>
           )}
     </form>
   );

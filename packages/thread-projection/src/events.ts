@@ -39,7 +39,7 @@ export interface SessionEntry {
     attachments?: Array<{
       path: string;
       name: string;
-      kind?: "image" | "file" | null;
+      kind?: "image" | "audio" | "video" | "file" | null;
       thumbnail?: string | null;
     }>;
     [key: string]: unknown;

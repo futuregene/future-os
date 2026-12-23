@@ -17,18 +17,6 @@ import type { RemoteSession } from "../../remote/types";
  * does the header's menu item actually reach it?
  */
 
-let mockApps = [{
-  id: "watchlist",
-  title: "Watchlist",
-  description: null,
-  icon: null,
-  hasBackend: false,
-  pinned: false,
-  status: "ok" as const,
-  error: null,
-  lastOpened: null,
-  draft: false,
-}];
 const mockRemote = {
   desktops: [{ desktopId: "desktop_1", pairId: "p1", name: "Studio" }],
   credentials: { pairId: "p1", expectedDesktopId: "desktop_1" },
@@ -45,7 +33,7 @@ const mockRemote = {
   },
   desktopOnline: true,
   capabilities: new Set<string>(["apps_v1"]),
-  listApps: jest.fn(async () => ({ apps: mockApps, serverRunning: true })),
+  listApps: jest.fn(async () => ({ apps: [], serverRunning: true })),
   desktopSettingsRevision: 0,
   skillsRevision: 0,
   phase: "connected",
@@ -55,6 +43,7 @@ const mockRemote = {
   catalogs: {
     catalogs: [],
     machines: [] as MachineSummary[],
+    appsAvailable: true,
     refresh: async () => {},
     reconnect: () => {},
     commandsFor: () => null,
@@ -151,24 +140,11 @@ const headerMenu = () => tree.root
 
 beforeEach(async () => {
   jest.clearAllMocks();
-  mockApps = [{
-    id: "watchlist",
-    title: "Watchlist",
-    description: null,
-    icon: null,
-    hasBackend: false,
-    pinned: false,
-    status: "ok",
-    error: null,
-    lastOpened: null,
-    draft: false,
-  }];
-  mockRemote.capabilities = new Set<string>(["apps_v1"]);
+  mockRemote.catalogs.appsAvailable = true;
   act(() => {
     tree = create(createElement(SessionsScreen, { onManageDesktops, onOpenApps }));
   });
-  // The folds read the store on mount and the paired desktop's apps are probed;
-  // let both land inside act().
+  // Let the folds read the store on mount.
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 });
 afterEach(() => act(() => tree.unmount()));
@@ -195,29 +171,16 @@ test("the list opens on the recency page", () => {
   expect(tree.root.findByType(SessionList).props.tab).toBe("recent");
 });
 
-test("the header's More menu opens the apps destination", () => {
+test("the More menu opens Apps without fetching a catalogue, even when empty", () => {
   openHeaderMenu();
+  expect(mockRemote.listApps).not.toHaveBeenCalled();
   pressItem("desktopSettings.apps");
   expect(onOpenApps).toHaveBeenCalledTimes(1);
 });
 
-test("the header keeps the apps destination on an app-capable desktop with no apps", async () => {
-  act(() => tree.unmount());
-  mockApps = [];
-  act(() => {
-    tree = create(createElement(SessionsScreen, { onManageDesktops, onOpenApps }));
-  });
-  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-
-  openHeaderMenu();
-  expect(headerMenu().props.actions.map((action: { label: string }) => action.label))
-    .toContain("desktopSettings.apps");
-});
-
 test("the header hides the apps destination when no paired desktop advertises apps", async () => {
   act(() => tree.unmount());
-  mockApps = [];
-  mockRemote.capabilities = new Set<string>();
+  mockRemote.catalogs.appsAvailable = false;
   act(() => {
     tree = create(createElement(SessionsScreen, { onManageDesktops, onOpenApps }));
   });

@@ -177,7 +177,7 @@ impl StandaloneCompaction {
                 let supports_images = self
                     .model_registry
                     .read()
-                    .request_model_accepts_images(&self.model);
+                    .request_model_input_modalities(&self.model);
                 messages =
                     crate::session::entries_to_agent_messages(&session.entries, supports_images);
                 loaded_checkpoint = crate::session::latest_context_checkpoint(&session.entries);

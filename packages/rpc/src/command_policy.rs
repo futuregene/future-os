@@ -67,6 +67,7 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "approval_decision",
     "cancel_queued_run",
     "clone",
+    "codex_adapter",
     "compact",
     "cycle_model",
     "cycle_thinking_level",
@@ -81,12 +82,15 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "generate_session_title",
     "get_fusion_settings",
     "update_fusion_settings",
+    "persistent_get",
+    "persistent_control",
     "get_fusion_status",
     "get_fusion",
     "get_agent_info",
     "get_agent_readiness",
     "get_commands",
     "get_computer_use_status",
+    "get_session_computer_use",
     "get_events_since",
     "get_event_content_range",
     "get_run_snapshot",
@@ -147,6 +151,7 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "set_auto_retry",
     "set_choice_cards",
     "set_computer_use_enabled",
+    "set_session_computer_use",
     "set_context_files",
     "set_cwd",
     "set_default_model",
@@ -186,7 +191,9 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
             RetryPolicy::SameRequestId,
             ExecutionKind::AsyncAck,
         ),
-        "get_fusion_settings"
+        "persistent_get"
+        | "get_session_computer_use"
+        | "get_fusion_settings"
         | "get_fusion_status"
         | "get_agent_info"
         | "get_agent_readiness"
@@ -205,7 +212,7 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
             RetryPolicy::SafeRead,
             ExecutionKind::Immediate,
         ),
-        "update_fusion_settings" => {
+        "update_fusion_settings" | "persistent_control" => {
             policy(STORAGE_TIMEOUT, RetryPolicy::Never, ExecutionKind::Bounded)
         }
         "prompt" => policy(
@@ -213,7 +220,9 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
             RetryPolicy::SameRequestId,
             ExecutionKind::Bounded,
         ),
-        "sync_future_models" => policy(NETWORK_TIMEOUT, RetryPolicy::Never, ExecutionKind::Bounded),
+        "codex_adapter" | "sync_future_models" => {
+            policy(NETWORK_TIMEOUT, RetryPolicy::Never, ExecutionKind::Bounded)
+        }
         // Non-blocking catalogue refresh: it only starts a background fetch, so
         // it answers immediately and a timeout has nothing to retry.
         "request_future_models_refresh" => policy(
@@ -337,6 +346,7 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
         | "set_auth"
         | "set_auto_compaction"
         | "set_auto_retry"
+        | "set_session_computer_use"
         | "set_choice_cards"
         | "set_computer_use_enabled"
         | "set_context_files"

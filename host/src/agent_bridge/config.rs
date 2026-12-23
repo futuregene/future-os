@@ -15,7 +15,7 @@
 use crate::Error as AppError;
 use future_rpc::proto::{AuthUpdate, RpcCommand};
 
-use super::client::{base_command, connect_agent, RpcResponseExt};
+use super::client::{base_command, connect_agent, map_rpc_error, RpcResponseExt};
 
 /// Read the Agent-owned, secret-redacted provider snapshot. This deliberately
 /// does not inspect Desktop's filesystem, so a custom Agent endpoint or HOME
@@ -184,6 +184,26 @@ pub async fn upsert_provider(config: future_rpc::proto::ProviderUpsert) -> Resul
         "upsert_provider",
     )
     .await
+}
+
+/// The Agent owns both the adapter preference and the discovery snapshot.
+/// All four actions return that snapshot, not the full provider catalogue.
+pub(crate) async fn codex_adapter(action: &str) -> Result<serde_json::Value, AppError> {
+    let mut client = connect_agent().await?;
+    let response = client
+        .execute_command(RpcCommand {
+            message: action.to_owned(),
+            ..base_command("codex_adapter", String::new())
+        })
+        .await
+        .map_err(|status| map_rpc_error("Codex adapter request failed", status))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent rejected the Codex adapter request.")?;
+    let data = future_rpc::decode::response_data(&response);
+    if !data.is_object() {
+        return Err("Invalid Codex adapter response.".into());
+    }
+    Ok(data)
 }
 
 /// Ask the Agent one thinking-level question about a provider the GUI is still
@@ -480,6 +500,24 @@ mod tests {
         assert!(
             error.to_string().contains("invalid provider snapshot"),
             "error: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_adapter_reports_invalid_data_and_transport_failures() {
+        let mock = mock_agent();
+        mock.push_data("codex_adapter", serde_json::Value::Null);
+        let error = codex_adapter("status").await.unwrap_err();
+        assert_eq!(error.to_string(), "Invalid Codex adapter response.");
+
+        mock.push(
+            "codex_adapter",
+            Reply::Status(tonic::Code::Unavailable, "connection reset"),
+        );
+        let error = codex_adapter("enable").await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Codex adapter request failed: connection reset"
         );
     }
 

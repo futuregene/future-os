@@ -38,12 +38,16 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                     upload_references: cmd.attachments.clone(),
                     command_id: cmd.id.clone(),
                     busy_policy,
+                    app_id: cmd.app_id.clone(),
+                    start_persistent: cmd.persistent["action"] == "start",
                     choice: parse_command_choice(cmd.choice.as_ref()),
                 },
             )
             .await
             {
-                Ok(prepared) => acknowledge_prepared(prepared, sink, "prompt processing").await,
+                Ok(prepared) => {
+                    std::mem::drop(acknowledge_prepared(prepared, sink, "prompt processing").await);
+                }
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
         }
@@ -143,6 +147,8 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                     // Continuing a run is a fresh turn of its own; it never
                     // overtakes a queue the reader already built.
                     busy_policy: String::new(),
+                    app_id: String::new(),
+                    start_persistent: false,
                     // A continuation answers no card: it is the same run, with
                     // no new question put to the reader.
                     choice: None,
@@ -150,7 +156,9 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             )
             .await
             {
-                Ok(prepared) => acknowledge_prepared(prepared, sink, "continue_run").await,
+                Ok(prepared) => {
+                    std::mem::drop(acknowledge_prepared(prepared, sink, "continue_run").await);
+                }
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
         }
@@ -216,19 +224,27 @@ async fn acknowledge_prepared(
     prepared: crate::agent_bridge::PreparedPrompt,
     sink: &dyn ReplySink,
     failure_context: &'static str,
-) {
+) -> crate::runtime::TaskHandle {
     let ack = json!({
         "sessionId": prepared.session_id,
         "threadId": prepared.thread_id,
         "runId": prepared.run_id,
     });
     let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
-    crate::runtime::spawn(async move {
-        let thread_id = prepared.thread_id.clone();
-        if let Err(error) =
-            crate::agent_bridge::run_prepared_prompt_with_acceptance(prepared, accepted_tx).await
+    let thread_id = prepared.thread_id.clone();
+    let task = crate::runtime::spawn(async move {
+        match crate::agent_bridge::run_prepared_prompt_with_acceptance(prepared, accepted_tx).await
         {
-            tracing::error!(event = "acknowledge_prepared", failure_context = %failure_context, error = %error,"remote: {failure_context} failed: {error}");
+            Ok(()) => {}
+            // A turn the Agent accepted QUEUED behind an older run is alive and
+            // owned by the session observer from here. The headless wrapper
+            // still reports it as `Err` so callers never record a finished
+            // answer, but nothing failed — logging it as "failed" was a false
+            // ERROR on every queued send.
+            Err(error) if crate::agent_bridge::is_queued_run_error(&error) => {}
+            Err(error) => {
+                tracing::error!(event = "acknowledge_prepared", failure_context = %failure_context, error = %error,"remote: {failure_context} failed: {error}");
+            }
         }
         crate::emit_remote_activity(&thread_id);
     });
@@ -245,6 +261,7 @@ async fn acknowledge_prepared(
             .await
         }
     }
+    task
 }
 
 pub(crate) fn new_chat_thread_input() -> crate::store::CreateThreadInput {
@@ -415,6 +432,11 @@ pub(crate) struct RemotePromptOptions {
     /// What this send means while the session still runs something, as an Agent
     /// `BusyPolicy` value. Empty keeps the refusal below.
     pub(crate) busy_policy: String,
+    /// The app this conversation modifies in the shared apps workspace. Empty
+    /// leaves the thread unbound; a non-empty value binds it so later app
+    /// modifications reuse only that app's conversation.
+    pub(crate) app_id: String,
+    pub(crate) start_persistent: bool,
     /// The answer a `futureos-choice` card gave this message, already parsed from
     /// the command's own JSON carrier. `None` when the message answered no card
     /// (and, for `edit_queued_run`, when the accepted answer must stay as it is).
@@ -544,12 +566,14 @@ pub(crate) async fn prepare_remote_prompt(
         upload_references,
         command_id,
         busy_policy,
+        app_id,
+        start_persistent,
         choice,
     } = options;
     // TEMPORARY: the remote layer's own share of a send's wall clock.
     let mut seg = crate::send_probe::Segmenter::new();
-    let thread = match crate::store::find_thread_by_agent_session(session_id)? {
-        Some(thread) => thread,
+    let (thread, start_persistent) = match crate::store::find_thread_by_agent_session(session_id)? {
+        Some(thread) => (thread, false),
         None if !session_id.trim().is_empty() => {
             return Err(crate::Error::Message(format!(
                 "{UNKNOWN_SESSION_CODE}: this conversation is not on this desktop. \
@@ -595,7 +619,7 @@ pub(crate) async fn prepare_remote_prompt(
                     return Err(e);
                 }
             }
-            thread
+            (thread, start_persistent)
         }
     };
     // A session that is already running takes a prompt only from a client that
@@ -623,9 +647,22 @@ pub(crate) async fn prepare_remote_prompt(
             "{SESSION_BUSY_CODE}: this session is still running; wait for it to finish or abort it first."
         )));
     }
+    if !app_id.trim().is_empty() {
+        crate::store::set_thread_app(&thread.id, &app_id)?;
+    }
     seg.step("remote_thread_and_guard");
     let attachments = crate::remote_host::files::claim_uploads(&upload_references, &thread.id)?;
     seg.step("remote_uploads");
+    // Arm the empty session before persisting a receipt or dispatching the first
+    // turn. A control sent after the ack can miss the turn's activation entirely.
+    if start_persistent {
+        let start = json!({ "action": "start", "rootUserEntryId": "composer" });
+        if let Err(error) = crate::persistent::control(&resolved_session_id, start).await {
+            crate::remote_host::files::rollback_claimed(&attachments);
+            let _ = crate::store::delete_thread(&thread.id);
+            return Err(error);
+        }
+    }
     let prepared = crate::agent_bridge::prepare_prompt_persisted_busy_with_choice(
         &thread,
         message,
@@ -642,6 +679,9 @@ pub(crate) async fn prepare_remote_prompt(
         Ok(prepared) => prepared,
         Err(error) => {
             crate::remote_host::files::rollback_claimed(&attachments);
+            if start_persistent {
+                let _ = crate::store::delete_thread(&thread.id);
+            }
             return Err(error);
         }
     };
@@ -675,6 +715,55 @@ pub(crate) fn derive_thread_title(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+        type Writer = Capture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl Capture {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|error| error.into_inner()))
+                .into_owned()
+        }
+    }
+
+    /// ERROR records from the prompt task, which runs on the shared runtime
+    /// rather than the test's thread (so a thread-local subscriber would miss
+    /// it). Installed once for the whole test binary at ERROR level only.
+    fn error_log_capture() -> Capture {
+        static CAPTURE: std::sync::OnceLock<Capture> = std::sync::OnceLock::new();
+        CAPTURE
+            .get_or_init(|| {
+                let capture = Capture::default();
+                let subscriber = tracing_subscriber::fmt()
+                    .with_writer(capture.clone())
+                    .with_ansi(false)
+                    .with_max_level(tracing::Level::ERROR)
+                    .finish();
+                let _ = tracing::subscriber::set_global_default(subscriber);
+                capture
+            })
+            .clone()
+    }
 
     /// Files named by an edit are claimed against the conversation they are added
     /// to — and an edit that names none claims nothing, which is the words-only
@@ -763,6 +852,8 @@ mod tests {
             upload_references: Vec::new(),
             command_id: "cmd-busy".to_string(),
             busy_policy: policy.to_string(),
+            app_id: String::new(),
+            start_persistent: false,
             choice: None,
         };
 
@@ -935,6 +1026,8 @@ mod tests {
                 upload_references: Vec::new(),
                 command_id: "cmd-draft-session".to_string(),
                 busy_policy: String::new(),
+                app_id: String::new(),
+                start_persistent: false,
                 choice: None,
             },
         )
@@ -1264,5 +1357,133 @@ mod tests {
             ..Default::default()
         };
         execute(&cmd, &sink).await;
+    }
+
+    /// A remote prompt the Agent accepts QUEUED behind a running run is alive,
+    /// not failed. The headless wrapper still reports `run_queued` as `Err`
+    /// (so its callers never record a finished answer), but the remote layer
+    /// must acknowledge it and must not log "prompt processing failed".
+    ///
+    /// Removing the queued-outcome arm in `acknowledge_prepared` turns this
+    /// red: the captured log carries `remote: prompt processing failed:
+    /// [RUN_QUEUED] ...`.
+    #[tokio::test]
+    async fn a_queued_remote_prompt_is_acknowledged_without_a_prompt_processing_error() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{
+            mock_agent, seed_thread, seed_workspace, StreamScript, TestHome,
+        };
+
+        let home = TestHome::new("business-prompt-queued");
+        let mock = mock_agent();
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-business-queued"));
+        mock.push_data(
+            "get_state",
+            serde_json::json!({"sessionId": "sess-business-queued", "cwd": workspace.path}),
+        );
+        let prepared = crate::agent_bridge::prepare_prompt_persisted_with_trigger(
+            &thread,
+            "second question".to_string(),
+            None,
+            None,
+            Vec::new(),
+            Some("cmd-remote-queued".to_string()),
+        )
+        .expect("prepare");
+        let run_id = prepared.run_id.clone();
+        mock.push_stream(StreamScript::AttachError(
+            tonic::Code::FailedPrecondition,
+            "run is not the active run",
+        ));
+        mock.push_run_state(
+            &run_id,
+            serde_json::json!({"queuedRuns": [{"runId": run_id, "queuePosition": 1}]}),
+        );
+        mock.push_typed_data(
+            "get_session_entries",
+            serde_json::json!({"entries": [{
+                "id": "e-queued-remote",
+                "kind": "user",
+                "role": "user",
+                "createdAtMs": 1000,
+                "runId": run_id,
+                "blocks": [{"kind": "text", "text": "second question"}],
+            }]}),
+        );
+
+        let capture = error_log_capture();
+        let start = capture.text().len();
+        let sink = RecordingSink::default();
+        let task = acknowledge_prepared(prepared, &sink, "prompt processing").await;
+        let (success, data, error) = sink.only();
+        assert!(
+            success,
+            "a queued prompt is accepted, not failed: {error:?}"
+        );
+        assert_eq!(error, None);
+        assert_eq!(data["runId"], json!(run_id));
+        assert_eq!(data["threadId"], json!(thread.id));
+        assert_eq!(data["sessionId"], json!("sess-business-queued"));
+        task.await.expect("prompt task");
+        let logged = capture.text();
+        let new_logs = &logged[start..];
+        assert!(
+            !new_logs.contains("prompt processing failed"),
+            "a queued turn must not be logged as a prompt failure: {new_logs}"
+        );
+        assert_eq!(
+            crate::store::get_run(&run_id)
+                .expect("run")
+                .expect("some")
+                .status,
+            crate::store::QUEUED_RUN_STATUS,
+            "the row stays queued for the observer to promote on run start"
+        );
+    }
+
+    /// A remote prompt naming an app binds its conversation to that app, so the
+    /// next app modification reuses it; an ordinary prompt leaves it unbound.
+    #[tokio::test]
+    async fn a_prompt_for_an_app_binds_its_conversation() {
+        use crate::test_support::agent::{seed_thread, seed_workspace, TestHome};
+
+        let home = TestHome::new("business-prompt-app-binding");
+        let workspace = seed_workspace(home.path(), "apps");
+        let thread = seed_thread(&workspace.id, Some("sess-app-bound"));
+        let options = |app_id: &str| RemotePromptOptions {
+            model_id: None,
+            thinking_level: None,
+            mode: "workspace".to_string(),
+            workspace_id: workspace.id.clone(),
+            upload_references: Vec::new(),
+            command_id: String::new(),
+            busy_policy: "enqueue_coalescing".to_string(),
+            app_id: app_id.to_string(),
+            start_persistent: false,
+            choice: None,
+        };
+        prepare_remote_prompt("sess-app-bound", "edit alpha".to_string(), options(""))
+            .await
+            .expect("unbound prompt");
+        assert_eq!(
+            crate::store::get_thread(&thread.id)
+                .expect("thread")
+                .expect("some")
+                .app_id,
+            None,
+            "a chat prompt must not bind a conversation to an app"
+        );
+        prepare_remote_prompt("sess-app-bound", "edit alpha".to_string(), options("alpha"))
+            .await
+            .expect("app prompt");
+        assert_eq!(
+            crate::store::get_thread(&thread.id)
+                .expect("thread")
+                .expect("some")
+                .app_id
+                .as_deref(),
+            Some("alpha")
+        );
     }
 }

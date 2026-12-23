@@ -195,7 +195,8 @@ describe("activity rail conversation search", () => {
     });
     await flushAsync();
     const list = container.querySelector("[data-activity-rail-content]")!;
-    expect(list.textContent).toContain("No matching conversations");
+    expect(list.textContent?.match(/No matching conversations/g)).toHaveLength(1);
+    expect(list.textContent).not.toContain("No chats");
   });
 
   it("clears search when Escape is pressed", async () => {
@@ -306,7 +307,10 @@ describe("activity rail conversation search", () => {
     const list = container.querySelector("[data-activity-rail-content]")!;
     expect(list.textContent).not.toContain("Beta chat");
 
-    act(() => container.querySelector<HTMLButtonElement>("button[aria-label='Clear search']")!.click());
+    const clear = container.querySelector<HTMLButtonElement>("button[aria-label='Clear search']")!;
+    clear.focus();
+    act(() => clear.click());
+    expect(document.activeElement).toBe(input);
     await flushAsync();
 
     // The filter is gone (both titles are back), the field is empty again, and
@@ -463,8 +467,7 @@ describe("activity rail conversation search", () => {
    * The pinned and chat sections are read first and can both be empty; the answer
    * then comes from the workspace groups. Reading only the first two tells a
    * reader their conversation does not exist while it is drawn under a heading
-   * further down the list. (The chat *section's* own empty hint is a different
-   * element and stays: that section really is empty.)
+   * further down the list.
    */
   it("counts a matching workspace row as a result", async () => {
     const p = props([workspaceThread("ws_row", "ws_a", "the needle")], [storedWorkspace("ws_a", "Alpha")]);
@@ -483,7 +486,13 @@ describe("activity rail conversation search", () => {
     expect(list.textContent).toContain("the needle");
     // The list's own no-matches banner is the first thing it draws; it must not
     // be there when a workspace group answered the search.
-    expect(list.firstElementChild?.getAttribute("data-testid")).not.toBe("no-matches");
+    expect(list.querySelector("[data-testid=no-matches]")).toBeNull();
+    expect(list.textContent).not.toContain("No matching conversations");
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true })));
+    expect(p.onSelectThread).not.toHaveBeenCalled();
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(p.onSelectThread).toHaveBeenCalledWith(expect.objectContaining({ id: "ws_row" }));
+    expect(input.isConnected).toBe(false);
   });
 
   /**

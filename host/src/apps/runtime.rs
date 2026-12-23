@@ -3,15 +3,17 @@
 //! The TypeScript runtime is compiled into the binary and written to
 //! `<apps>/.runtime/<version>/` on first use. That keeps development and
 //! packaged builds identical and avoids a Tauri resource path that differs per
-//! platform. Bump [`RUNTIME_VERSION`] whenever `runtime/main.ts` changes.
+//! platform. Bump [`RUNTIME_VERSION`] whenever `runtime/main.ts` or
+//! `runtime/worker.ts` changes.
 
 use std::path::{Path, PathBuf};
 
 use crate::Error;
 
-const RUNTIME_VERSION: &str = "17";
+const RUNTIME_VERSION: &str = "23";
 
 const MAIN_TS: &str = include_str!("runtime/main.ts");
+const WORKER_TS: &str = include_str!("runtime/worker.ts");
 const RUNTIME_PACKAGE: &str = r#"{"type":"module","private":true}
 "#;
 
@@ -43,6 +45,7 @@ pub fn ensure_runtime(root: &Path) -> Result<PathBuf, Error> {
     let dir = root.join(".runtime").join(RUNTIME_VERSION);
     let main = dir.join("main.ts");
     write_if_changed(&main, MAIN_TS)?;
+    write_if_changed(&dir.join("worker.ts"), WORKER_TS)?;
     write_if_changed(&dir.join("package.json"), RUNTIME_PACKAGE)?;
     let root_package = root.join("package.json");
     if !root_package.exists() {
@@ -76,6 +79,11 @@ mod tests {
             root.join(".runtime").join(RUNTIME_VERSION).join("main.ts")
         );
         assert!(main.is_file());
+        assert!(root
+            .join(".runtime")
+            .join(RUNTIME_VERSION)
+            .join("worker.ts")
+            .is_file());
         assert!(root
             .join(".runtime")
             .join(RUNTIME_VERSION)

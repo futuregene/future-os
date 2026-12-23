@@ -61,6 +61,7 @@ mod menu;
 mod native_dialog;
 mod remote;
 mod remote_peer;
+mod renderer_recycle;
 mod runtime;
 mod scheduler;
 #[cfg_attr(not(feature = "gui"), allow(unused_imports))]
@@ -85,6 +86,8 @@ pub use commands::dispatch_update_helper;
 #[cfg(feature = "gui")]
 use commands::*;
 use error::AppError;
+#[cfg(feature = "gui")]
+use renderer_recycle::recycle_renderer;
 #[cfg(all(test, feature = "gui"))]
 fn install_rustls_provider() {
     future_host::install_rustls_provider();
@@ -1262,6 +1265,10 @@ mod gui {
                 get_fusion,
                 get_fusion_settings,
                 update_fusion_settings,
+                persistent_get,
+                persistent_control,
+                get_session_computer_use,
+                set_session_computer_use,
                 check_app_update,
                 app_maintenance_status,
                 acknowledge_update_repair,
@@ -1292,6 +1299,7 @@ mod gui {
                 telemetry_upgrade_prompt_clicked,
                 telemetry_upgrade_target,
                 telemetry_webview_error,
+                recycle_renderer,
                 generate_thread_title,
                 clear_app_data,
                 organize_agent_database,
@@ -1303,6 +1311,7 @@ mod gui {
                 update_builtin_provider,
                 set_builtin_provider_base_url,
                 delete_custom_provider,
+                codex_adapter,
                 probe_thinking_level,
                 start_future_login,
                 poll_future_login,
@@ -1335,6 +1344,7 @@ mod gui {
                 get_thread,
                 get_recent_thread,
                 mark_thread_opened,
+                set_thread_app,
                 set_foreground_thread,
                 create_thread,
                 rename_thread,
@@ -1352,6 +1362,7 @@ mod gui {
                 fork_thread,
                 get_session_entries,
                 get_session_entries_page,
+                get_thread_exchange_entries,
                 begin_session_history_transfer,
                 read_session_history_transfer,
                 release_session_history_transfer,
@@ -1424,10 +1435,19 @@ mod gui {
                 list_task_revisions,
                 apply_task_revision,
                 apps_list,
+                apps_memory_status,
+                apps_status,
+                apps_release_loaded,
                 apps_open,
+                apps_history,
+                apps_rollback,
+                apps_preview_document,
                 apps_set_pinned,
                 apps_move,
                 apps_update_meta,
+                apps_save_as_app,
+                apps_widget_summaries,
+                apps_call_action,
                 apps_remove,
                 apps_restart,
                 apps_doctor,
@@ -1471,6 +1491,7 @@ mod gui {
                 remote_peer_preview_file,
                 remote_peer_upload_file,
                 remote_peer_request,
+                remote_peer_codex_adapter,
                 remote_peer_probe_thinking_level,
                 terminal_server_info,
                 open_url

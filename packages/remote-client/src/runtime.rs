@@ -3521,7 +3521,20 @@ impl Client {
         command: Value,
         lane: &str,
     ) -> Result<Value, crate::Error> {
-        self.request_bound(desktop_id, command, lane, None).await
+        self.request_within(desktop_id, command, lane, session::COMMAND_TIMEOUT)
+            .await
+    }
+    /// Use the live pairing's command lane with a custom initial round-trip
+    /// budget. Subsequent page reads keep their ordinary per-chunk timeout.
+    pub async fn request_within(
+        &self,
+        desktop_id: &str,
+        command: Value,
+        lane: &str,
+        timeout: Duration,
+    ) -> Result<Value, crate::Error> {
+        self.request_bound(desktop_id, command, lane, None, timeout)
+            .await
     }
     pub(crate) async fn request_for_transfer(
         &self,
@@ -3530,8 +3543,14 @@ impl Client {
         command: Value,
         lane: &str,
     ) -> Result<Value, crate::Error> {
-        self.request_bound(desktop_id, command, lane, Some(epoch))
-            .await
+        self.request_bound(
+            desktop_id,
+            command,
+            lane,
+            Some(epoch),
+            session::COMMAND_TIMEOUT,
+        )
+        .await
     }
     async fn request_bound(
         &self,
@@ -3539,6 +3558,7 @@ impl Client {
         command: Value,
         lane: &str,
         expected: Option<u64>,
+        timeout: Duration,
     ) -> Result<Value, crate::Error> {
         // Read before the command is consumed: the chunk fetches have to name the
         // same session and run as the page they are completing.
@@ -3547,7 +3567,7 @@ impl Client {
         // applied once the answer is whole (see `note_control_active`).
         let takeover = asks_for_control(&command);
         let reply = self
-            .send_request_bound(desktop_id, command, lane, expected)
+            .send_request_bound(desktop_id, command, lane, expected, timeout)
             .await?;
         // A chunked reply: put the page back together before returning it, so no
         // caller has to know a page can arrive in pieces. The chunk's bytes come
@@ -3629,6 +3649,7 @@ impl Client {
         mut command: Value,
         lane: &str,
         expected: Option<u64>,
+        timeout: Duration,
     ) -> Result<session::Reply, crate::Error> {
         if expected.is_none() {
             self.ensure_connected(desktop_id).await?;
@@ -3670,7 +3691,7 @@ impl Client {
         };
         let subject = session.command_subject(&key);
         let result = self
-            .while_running(session.request(&subject, command, session::COMMAND_TIMEOUT))
+            .while_running(session.request(&subject, command, timeout))
             .await;
         if let Err(error) = &result {
             let mut live = self.inner.state.lock().await;
@@ -3745,8 +3766,14 @@ impl Client {
         if let Some(run) = &owner.run {
             command["runId"] = json!(run);
         }
-        self.send_request_bound(desktop_id, command, lane, expected)
-            .await
+        self.send_request_bound(
+            desktop_id,
+            command,
+            lane,
+            expected,
+            session::COMMAND_TIMEOUT,
+        )
+        .await
     }
     fn on_transport_failure(&self, live: &mut Runtime, desktop_id: &str, error: &crate::Error) {
         // Only a transport fault means the socket is gone. A host that answered and

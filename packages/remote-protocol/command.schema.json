@@ -249,7 +249,7 @@
       "default": false,
       "x-ts-type": "boolean",
       "type": "boolean",
-      "description": "set_task_enabled"
+      "description": "set_task_enabled / set_computer_use_enabled"
     },
     "upstreamTaskId": {
       "x-rust-name": "upstream_task_id",
@@ -294,6 +294,14 @@
       "default": null,
       "x-ts-type": "CustomProviderUpsert | BuiltinProviderUpdate",
       "description": "Provider configuration: one whole provider write (see `list_providers` in `remote_host::business`)."
+    },
+    "action": {
+      "x-rust-name": "action",
+      "x-rust-type": "String",
+      "default": "",
+      "x-ts-type": "\"status\" | \"enable\" | \"disable\" | \"recheck\"",
+      "type": "string",
+      "description": "codex_adapter: read or change the host Agent's Codex CLI adapter (codex_adapter_v1)."
     },
     "probe": {
       "x-rust-name": "probe",
@@ -564,6 +572,13 @@
       "x-ts-type": "Record<string, unknown>",
       "description": "Host-owned Fusion settings patch with expected_revision."
     },
+    "persistent": {
+      "x-rust-name": "persistent",
+      "x-rust-type": "serde_json::Value",
+      "default": null,
+      "x-ts-type": "Record<string, unknown>",
+      "description": "Persistent Mode control payload. On a new-session `prompt`, `{ action: \"start\" }` arms the first turn (persistent_prompt_v1)."
+    },
     "terminalId": {
       "x-rust-name": "terminal_id",
       "x-rust-type": "String",
@@ -626,7 +641,7 @@
       "default": "",
       "x-ts-type": "string",
       "type": "string",
-      "description": "Remote apps: the app a command addresses (`open_app` / `app_http`)."
+      "description": "Remote apps: the app a command addresses (`open_app` / `app_http`); on prompt, the app this conversation modifies in the shared apps workspace, binding the thread to that app."
     },
     "appToken": {
       "x-rust-name": "app_token",
@@ -650,6 +665,21 @@
       "default": null,
       "x-ts-type": "Record<string, unknown>",
       "description": "Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url)."
+    },
+    "appActionId": {
+      "x-rust-name": "app_action_id",
+      "x-rust-type": "String",
+      "default": "",
+      "x-ts-type": "string",
+      "type": "string",
+      "description": "Remote apps: the manifest-declared action an `app_action` command invokes."
+    },
+    "appActionBody": {
+      "x-rust-name": "app_action_body",
+      "x-rust-type": "String",
+      "default": "",
+      "x-ts-type": "string",
+      "description": "Remote apps: optional request body for `app_action` (raw UTF-8 JSON or text)."
     },
     "appMeta": {
       "x-rust-name": "app_meta",

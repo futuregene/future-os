@@ -34,20 +34,26 @@ it("disables the picker for a single-level model, and enables it once the agent 
   };
   try {
     await render();
-    const button = container.querySelector<HTMLButtonElement>("button[aria-label=\"Thinking level\"]")!;
+    const button = container.querySelector<HTMLButtonElement>("button[title=\"Model and thinking level\"]")!;
     expect(button).not.toBeNull();
-    expect(button.disabled).toBe(true);
+    expect(button.disabled).toBe(false);
     expect(button.textContent).toContain("default");
-    expect(button.title).toContain("no thinking-level choices");
     act(() => button.click());
+    const trigger = container.querySelector<HTMLButtonElement>("[data-thinking-trigger]")!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    act(() => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const thinkingRows = () => [...container.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button")];
+    expect(thinkingRows()).toHaveLength(1);
+    expect(thinkingRows()[0]!.disabled).toBe(true);
     expect(onThinkingLevelChange).not.toHaveBeenCalled();
 
     model.thinkingLevels = ["default", "off", "low", "high"];
     await render();
-    expect(button.disabled).toBe(false);
     expect(button.textContent).toContain("high");
-    act(() => button.click());
-    const low = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.includes("low"));
+    expect(thinkingRows()).toHaveLength(4);
+    expect(thinkingRows().every(row => !row.disabled)).toBe(true);
+    const low = thinkingRows().find(item => item.textContent?.includes("low"));
     expect(low).toBeTruthy();
     act(() => low!.click());
     expect(onThinkingLevelChange).toHaveBeenCalledWith("low");

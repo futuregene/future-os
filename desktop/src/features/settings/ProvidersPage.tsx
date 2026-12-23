@@ -6,6 +6,7 @@ import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { syncFutureModels } from "../../integrations/agent/agentClient";
 import {
+  codexAdapter,
   deleteCustomProvider,
   listAgentProviders,
   peekAgentProviders,
@@ -17,6 +18,7 @@ import { errorMessage } from "../../lib/errors";
 import { emitFutureEvent, onFutureEvent } from "../../lib/futureEvents";
 import { useAsyncResource } from "../../lib/useAsyncResource";
 import { BuiltinProviderKeyDialog } from "./BuiltinProviderKeyDialog";
+import { CodexAdapterSettings } from "./CodexAdapterSettings";
 import { CustomProviderDialog } from "./CustomProviderDialog";
 import { SettingsList, SettingsRow, SettingsSection } from "./SettingsPrimitives";
 
@@ -171,6 +173,7 @@ export function ProvidersPage({
       {actionError ? <p className="text-sm text-danger">{actionError}</p> : null}
       {hint ? <p className="text-sm text-ink-soft">{hint}</p> : null}
 
+      <CodexAdapterSettings request={codexAdapter} onChanged={onProvidersChanged} />
       <SettingsSection title={t("providers.builtinTitle")}>
         <SettingsList>
           {visibleBuiltinProviders.map(provider => (

@@ -65,6 +65,8 @@
     "tasks": "定时任务",
     "openSearch": "搜索会话",
     "closeSearch": "关闭搜索",
+    "searchShort": "搜索",
+    "searchHint": "试试其他会话标题或工作区名称。",
     "searchConversations": "搜索会话",
     "clearSearch": "清除搜索",
     "noMatches": "没有匹配的会话",

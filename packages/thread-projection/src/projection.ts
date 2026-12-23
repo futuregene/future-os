@@ -58,12 +58,10 @@ interface ExchangeAcc {
   runId?: string;
   outcome?: SessionRunOutcome;
   historyFold?: HistoryFold;
-  /**
-   * Tool activities awaiting their result entry, in call order. A `tool` result
-   * entry updates the oldest one's status (the agent executes and appends
-   * results in order), so a failed tool doesn't reload as "completed".
-   */
-  pendingTools: AgentActivityItem[];
+  // Results may arrive out of order. Only calls with the same wire ID
+  // share a FIFO. A missing ID stays unmatched, even if its display ID
+  // happens to equal another call's wire ID.
+  pendingTools?: Map<string, { items: AgentActivityItem[]; next: number }>;
 }
 
 export interface SessionRunOutcome {
@@ -205,7 +203,7 @@ function dividerMessage(entry: SessionEntry, now: string): AgentMessage {
 }
 
 function newExchangeAcc(): ExchangeAcc {
-  return { segments: [], finalText: "", pendingTools: [] };
+  return { segments: [], finalText: "" };
 }
 
 function userMessageFromEntry(entry: SessionEntry, now: string): AgentMessage {
@@ -250,6 +248,23 @@ function entryTime(entry: SessionEntry): string | undefined {
   return Number.isFinite(entry.createdAtMs)
     ? new Date(entry.createdAtMs).toISOString()
     : undefined;
+}
+
+/** An assistant message the system posted on its own (no user prompt). */
+function standaloneAssistantMessage(entry: SessionEntry, now: string): AgentMessage | null {
+  const text = entryText(entry);
+  if (!text.trim()) return null;
+  const key = entryKey(entry);
+  return {
+    id: `m_${key}`,
+    sourceEntryId: entry.id,
+    role: "assistant",
+    authorKey: "author.researchCopilot",
+    content: text,
+    status: "complete",
+    createdAt: entryTime(entry) ?? now,
+    segments: [{ id: `seg_${key}_0`, kind: "text", text }],
+  };
 }
 
 /** Preserve the actual reasoning/text/tool interleaving, including text after tools. */
@@ -311,23 +326,26 @@ function foldAssistantEntry(acc: ExchangeAcc, entry: SessionEntry) {
         ...(entry.runId ? { runId: entry.runId } : {}),
       };
       acc.segments.push({ id, kind: "activity", item });
-      acc.pendingTools.push(item);
+      const callId = block.toolCallId ?? "";
+      const pending = acc.pendingTools ??= new Map();
+      const queue = pending.get(callId);
+      if (queue) queue.items.push(item);
+      else pending.set(callId, { items: [item], next: 0 });
     }
   }
 }
 
 /** Results match by identity, never by whichever call happens to be first. */
 function foldToolEntry(acc: ExchangeAcc | null, entry: SessionEntry) {
-  if (!acc) return;
+  const pending = acc?.pendingTools;
+  if (!pending?.size) return;
   for (const block of entry.blocks) {
     if (block.kind !== "tool_result" || !block.toolCallId) continue;
-    const index = acc.pendingTools.findIndex(
-      (item) => item.id === block.toolCallId,
-    );
-    if (index < 0) continue;
-    const [item] = acc.pendingTools.splice(index, 1);
+    const queue = pending.get(block.toolCallId);
+    if (!queue) continue;
+    const item = queue.items[queue.next++]!;
+    if (queue.next === queue.items.length) pending.delete(block.toolCallId);
     const facts = shellResult(entry.metadata?.shell_result);
-    if (!item) continue;
     if (facts) {
       item.shellResult = facts;
       item.status = facts.is_error ? "failed" : "completed";
@@ -347,8 +365,11 @@ function turnFromAcc(acc: ExchangeAcc): SessionTurn | null {
   // is what decides: once the run is over the call was cut off with it
   // (`interrupted`); while the run is still going it is still running and the
   // live lane is what shows it.
-  for (const item of acc.pendingTools)
-    item.status = acc.outcome ? "interrupted" : "running";
+  if (acc.outcome && acc.pendingTools) {
+    for (const { items, next } of acc.pendingTools.values()) {
+      for (let i = next; i < items.length; i++) items[i]!.status = "interrupted";
+    }
+  }
   const textSegments = acc.segments.filter((s) => s.kind === "text") as {
     kind: "text";
     id: string;
@@ -502,6 +523,19 @@ export function entriesToTurns(
         acc.userRunId = entry.runId;
       foldRunOutcome(acc, entry);
     } else if (entry.role === "assistant") {
+      if (entry.metadata?.persistentClarification === true) {
+        // A Persistent Mode clarification question is an assistant turn with
+        // no user prompt: it opens the conversation so the user can answer it
+        // like any other reply. Close the previous exchange first so the
+        // previous reply keeps its own bubble.
+        if (acc) {
+          flush(acc);
+          acc = null;
+        }
+        const message = standaloneAssistantMessage(entry, now);
+        if (message) nodes.push({ kind: "standalone", message });
+        continue;
+      }
       if (!acc) acc = newExchangeAcc();
       foldAssistantEntry(acc, entry);
       foldRunOutcome(acc, entry);

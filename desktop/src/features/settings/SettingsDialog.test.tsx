@@ -126,13 +126,6 @@ vi.mock("./FusionSettingsPage", async () => {
 });
 vi.mock("./EnvironmentPage", () => ({ EnvironmentPage: () => <div data-page="environment" /> }));
 vi.mock("./ComputerUsePage", () => ({ ComputerUsePage: () => <div data-page="computerUse" /> }));
-vi.mock("./CommunityEditionSection", () => ({
-  CommunityEditionSection: (props: { communityEdition: boolean; onChangeCommunityEdition: (v: boolean) => void }) => (
-    <div data-page="community-edition" data-community={String(props.communityEdition)}>
-      <button data-community-switch onClick={() => props.onChangeCommunityEdition(true)}>switch</button>
-    </div>
-  ),
-}));
 vi.mock("./ResetPage", () => ({ ResetPage: () => <div data-page="reset" /> }));
 
 const APP_SETTINGS: AppSettings = {
@@ -417,16 +410,16 @@ describe("settingsDialog dev-only environment tab", () => {
     ]);
   });
 
-  it("shows the environment tab (and its community-edition section) on a dev build", () => {
+  it("shows the environment tab on a dev build without the community-edition switch", () => {
     const { container } = mount();
 
     expect(navLabels(container)).toContain("Environment");
 
     act(() => navButton(container, "Environment").click());
     expect(container.querySelector("[data-page=environment]")).not.toBeNull();
-    expect(container.querySelector("[data-page=community-edition]")).not.toBeNull();
+    expect(container.querySelector("[data-page=community-edition]")).toBeNull();
     // No other tab body leaks into the environment view.
-    expect(container.querySelectorAll("[data-page]")).toHaveLength(2);
+    expect(container.querySelectorAll("[data-page]")).toHaveLength(1);
   });
 
   it("falls back to Appearance when the build turns out to be a release while the environment tab is open", () => {
@@ -792,19 +785,5 @@ describe("settingsDialog settings wiring", () => {
 
     act(() => navButton(container, "Providers").click());
     expect(() => act(() => container.querySelector<HTMLButtonElement>("[data-providers-changed]")!.click())).not.toThrow();
-  });
-
-  it("maps the community-edition switch onto communityEdition", async () => {
-    const onChangeSettings = vi.fn().mockResolvedValue(undefined);
-    const { container } = mount({ onChangeSettings });
-
-    act(() => navButton(container, "Environment").click());
-    expect(container.querySelector("[data-page=community-edition]")!.getAttribute("data-community")).toBe("true");
-
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-community-switch]")!.click();
-    });
-
-    expect(onChangeSettings).toHaveBeenCalledExactlyOnceWith({ communityEdition: true });
   });
 });

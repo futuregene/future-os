@@ -2016,6 +2016,38 @@ mod pipeline_tests {
         run: crate::store::RunRecord,
     }
 
+    /// A `MakeWriter` that keeps everything the subscriber formats, so a test
+    /// can assert on the line an operator would read in the host log.
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = LogCapture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl LogCapture {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|error| error.into_inner()))
+                .into_owned()
+        }
+    }
+
     /// Thread + run with a fresh (unstored) agent session; the observer the
     /// pipeline spawns parks on the default plain Hang stream.
     fn pipeline_fixture(tag: &str, title: &str) -> PipelineFixture {
@@ -2930,10 +2962,10 @@ mod pipeline_tests {
         );
     }
 
-    /// A queued run whose user entry is *not* in the Agent's page is a failed
-    /// session read, not evidence of a missing entry: the pass leaves the journal
-    /// as the source of truth rather than persisting a stub, and the run stays
-    /// alive for the observer to settle.
+    /// A queued run whose user entry is *not* in the Agent's page yet is normal
+    /// timing, not a failed session read: the pass leaves the journal as the
+    /// source of truth rather than persisting a stub, and the run stays alive
+    /// for the observer to settle.
     #[tokio::test]
     async fn agent_prompt_queued_run_without_its_entry_persists_no_stub() {
         let fixture = pipeline_fixture("pipe-queued-no-entry", "t");
@@ -2981,6 +3013,85 @@ mod pipeline_tests {
                 .status,
             crate::store::QUEUED_RUN_STATUS,
             "a held prompt is queued, not running: nothing is streaming for it"
+        );
+    }
+
+    /// A queued prompt's user entry is appended by the Agent only when the run
+    /// starts, so acceptance-time absence is normal timing: it must not log the
+    /// "queued user-entry persistence failed" ERROR, and once the entry appears
+    /// the run-start backfill still mirrors it into the run-event log.
+    ///
+    /// Reverting the missing-entry branch to `Err` turns this red: the capture
+    /// then carries the ERROR line.
+    #[tokio::test]
+    async fn agent_prompt_queued_run_with_late_user_entry_logs_no_error_and_backfills() {
+        let fixture = pipeline_fixture("pipe-queued-late-entry", "t");
+        let (message, thread_id, run_id) = prompt_args(&fixture);
+        fixture
+            .mock
+            .push_data("new_session", serde_json::json!({"sessionId": "sess-pqle"}));
+        fixture.mock.push_stream(StreamScript::AttachError(
+            tonic::Code::FailedPrecondition,
+            "run is not the active run",
+        ));
+        fixture.mock.push_run_state(
+            &run_id,
+            serde_json::json!({"queuedRuns": [{"runId": run_id, "queuePosition": 1}]}),
+        );
+        // Acceptance-time page: the run's user entry is still only in the
+        // Agent's queued receipt, not yet in the session journal.
+        fixture
+            .mock
+            .push_typed_data("get_session_entries", serde_json::json!({"entries": []}));
+
+        let capture = LogCapture::default();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(capture.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::ERROR)
+                .finish(),
+        );
+        let response = agent_prompt(
+            message,
+            None,
+            thread_id,
+            None,
+            Some(run_id.clone()),
+            None,
+            None,
+        )
+        .await
+        .expect("a queued prompt is not a failure");
+
+        assert_eq!(response.termination_kind.as_deref(), Some("run_queued"));
+        let logged = capture.text();
+        assert!(
+            !logged.contains("queued user-entry persistence failed"),
+            "a not-yet-visible queued entry is normal timing, not an ERROR: {logged}"
+        );
+
+        // The run starts: the Agent appends the user entry to the session
+        // journal and journals its user_message at idx 0. The run-start
+        // backfill finds it and completes the mirror.
+        fixture.mock.push_typed_data(
+            "get_session_entries",
+            serde_json::json!({"entries": [{
+                "id": "e-queued-late",
+                "kind": "user",
+                "role": "user",
+                "createdAtMs": 1000,
+                "runId": run_id,
+                "blocks": [{"kind": "text", "text": "hello from the test"}],
+            }]}),
+        );
+        let outcome = super::prompt::persist_queued_user_entry("sess-pqle", &run_id)
+            .await
+            .expect("the late entry is mirrorable");
+        assert_eq!(
+            outcome,
+            super::prompt::QueuedUserEntryPersist::Persisted,
+            "the entry that appeared at run start must still be backfilled"
         );
     }
 

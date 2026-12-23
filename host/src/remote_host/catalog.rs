@@ -34,7 +34,9 @@ struct VersionedCatalog {
 }
 static CATALOG: LazyLock<Mutex<VersionedCatalog>> = LazyLock::new(|| {
     Mutex::new(VersionedCatalog {
-        epoch: nkeys::KeyPair::new_user().public_key(),
+        // Clients compare this process generation only for equality. A compact
+        // UUID leaves room for first-turn capabilities in the 1 KiB handshake.
+        epoch: uuid::Uuid::new_v4().simple().to_string(),
         sessions: (0, String::new()),
         workspaces: (0, String::new()),
     })

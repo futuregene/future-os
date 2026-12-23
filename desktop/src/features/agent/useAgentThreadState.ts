@@ -310,9 +310,9 @@ export function useAgentThreadState({
   // streaming bubble to the partial reply (see the cancelled branch in the send
   // pipeline), and refreshing `recentRun` clears `activeRunId` so the resume
   // effect reconciles. Safe to call when nothing is running (resolves to a no-op).
-  const handleAbort = useCallback(async () => {
+  const handleAbort = useCallback(async (): Promise<boolean> => {
     if (!threadId)
-      return;
+      return true;
     const runId
       = activeRunIdOf(recentRun)
         ?? messagesRef.current.find(
@@ -321,15 +321,18 @@ export function useAgentThreadState({
         )?.runId
         ?? null;
     if (!runId)
-      return;
+      return true;
+    let stopped = true;
     try {
       await abortRun({ threadId, runId });
     }
     catch {
       // The run may already have finished; the refresh below still reconciles.
+      stopped = false;
     }
     await refreshRecentRun(threadId);
     onThreadActivity();
+    return stopped;
   }, [threadId, recentRun, messagesRef, refreshRecentRun, onThreadActivity]);
 
   useEffect(() => {

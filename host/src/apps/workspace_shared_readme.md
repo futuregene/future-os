@@ -67,6 +67,120 @@ Import paths:
 5. **Verify.** Run `future app check <id>`, test at ~375 px and in touch
    emulation, and confirm the committed bundle contains the latest source.
 
+## `app-lifecycle.js` — visibility, state persistence and polling
+
+Kept-alive app frames stay mounted while another app or the list is on screen,
+so `document.hidden` alone is not enough: FutureOS sets `window.futureApp.active`
+and dispatches `futureapp:visibilitychange`. This dependency-free ES module
+handles both that event and `document`'s `visibilitychange`:
+
+- `createLifecycle({ saveState, restoreState, storageKey, appId, onSuspend, onResume })`
+  restores persisted state at startup, saves `JSON.stringify(saveState())` to
+  `localStorage` under `futureapp:lifecycle:<appId>:<storageKey>` when the app
+  hides, and calls `onSuspend` / `onResume` on visibility changes. Storage and
+  serialization errors are caught. When `window.futureApp.registerLifecycle` is
+  available it registers a flusher with the runtime. The desktop sends
+  `future-app:flush-state` before releasing a hidden iframe; the helper writes
+  its snapshot immediately and verifies it with a read-back, and the runtime
+  replies `future-app:state` with `{ requestId, registered, ok }` to the parent.
+  Only an explicit `registered: true, ok: true` lets the desktop discard the
+  page. A missing/flaky storage write, serialization error, or a page without
+  this registration stays mounted instead of losing unsaved input. The
+  acknowledgement covers in-process suspension only: `localStorage` is still
+  cleared when the app service restarts. Returns `{ key, active, isActive, save,
+  load, clear, dispose }`.
+- `createPoller(fn, { intervalMs, immediate, onError })` runs `fn` on an
+  interval, pauses while hidden, refreshes once immediately on show, and never
+  runs two calls concurrently (a trigger during a call is coalesced into one
+  follow-up). Returns `{ start, stop, dispose, run, pause, resume, active,
+  isRunning }`.
+
+```js
+// app.js (loaded as an ES module)
+import { createLifecycle, createPoller } from "./_shared/app-lifecycle.js";
+
+const lifecycle = createLifecycle({
+  storageKey: "view",
+  saveState: () => ({ range, selectedDay }),
+  restoreState: (state) => { /* apply saved state */ },
+});
+const poller = createPoller(() => load(), { intervalMs: 60_000 });
+poller.start();
+```
+
+`appId` defaults to `window.futureApp.id`, so persisted keys stay scoped per app.
+
+## `app-query.js` — cached queries, stale refresh and persistence
+
+Data-backed apps (dashboards, monitors, lists) read the same endpoint from a
+poller, from range switches and from an explicit refresh button. This
+dependency-free ES module wraps that fetch in one cache layer:
+
+- `createQuery(fetcher, { key, ttlMs, staleMs, persist, appId, onData, onLoading, onError })`
+  returns `{ load, force, peek, invalidate, getState, dispose, key, data,
+  loading, error, updatedAt }`.
+- `fetcher` receives `{ key, force, signal }` and returns the data (or a
+  promise). The request is passed the `AbortSignal`, so `fetch(url, { signal })`
+  participates in cancellation.
+- **TTL + stale window.** A cached result younger than `ttlMs` (default 30 s)
+  is returned without a request. For `staleMs` past that, `load()` resolves the
+  cached result immediately and starts one background refresh (single-flight);
+  older results wait for the fresh fetch.
+- **Single-flight and force.** Concurrent `load()` calls for the same key share
+  one request. `force()` / `load({ force: true })` bypasses the cache and
+  supersedes an in-flight request; a per-key generation counter drops late
+  responses from older requests so they never overwrite newer data.
+- **Cancellation.** `load({ signal })` rejects with an `AbortError` when the
+  signal aborts; when that caller was the only waiter the underlying request
+  signal is aborted too. An already-aborted signal starts no request.
+- **Callbacks and state.** `onData(data, { key, fromCache, stale, updatedAt })`,
+  `onLoading(loading, { key })` and `onError(error, { key })` fire alongside
+  the returned object's `data` / `loading` / `error` / `updatedAt` getters.
+  `peek(key)` reads cached data, `invalidate(key)` clears memory and storage
+  (and ignores in-flight responses), and `dispose()` aborts requests and
+  silences callbacks.
+- **Optional persistence.** `persist: true` or
+  `persist: { key, appId, storage, maxBytes }` stores the latest small JSON
+  result (`maxBytes` default 64 KiB) in `localStorage` under
+  `futureapp:query:<appId>:<key>` (with `persist.key` inserted before `<key>`).
+  Malformed JSON, circular data, quota errors and disabled storage are caught;
+  `persist: false` (the default) turns persistence off.
+- **Visibility-aware polling.** Pair `load` with `createPoller` from
+  `app-lifecycle.js` instead of writing another timer.
+
+```js
+// app.js (loaded as an ES module)
+import { createLifecycle, createPoller } from "./_shared/app-lifecycle.js";
+import { createQuery } from "./_shared/app-query.js";
+
+let range = "7d";
+const query = createQuery(async ({ key, force, signal }) => {
+  const params = new URLSearchParams({ range: key, tz: String(-new Date().getTimezoneOffset()) });
+  if (force) params.set("refresh", "1");
+  const response = await fetch(`./api/overview?${params.toString()}`, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}, {
+  key: () => range,
+  ttlMs: 30_000,
+  staleMs: 10 * 60_000,
+  persist: { maxBytes: 128 * 1024 },
+  onData: (data) => render(data),
+  onError: (error) => showError(error),
+});
+
+const poller = createPoller(() => query.load(), { intervalMs: 60_000 });
+poller.start();
+
+refreshButton.addEventListener("click", () => query.force());
+```
+
+Import paths:
+
+- Unbundled app: `./_shared/app-query.js` from the app root, or
+  `../_shared/app-query.js` from `src/`.
+- Bundled app (esbuild): `../shared/app-query.js`.
+
 ## `chunked-response.ts` + `chunked-fetch.js` — large responses over remote
 
 The remote bridge carries one app HTTP response in a single message and caps it
@@ -101,6 +215,64 @@ const html = await fetchChunkedText("./api/page");
 `fetchChunkedText` tries gzip when `DecompressionStream` exists and retries
 uncompressed (some WebViews lack it), joins parts as bytes before UTF-8
 decoding, and has `fetchChunkedBytes` / `fetchChunkedJson` companions.
+
+## Remote incremental resources (`_shared/` included)
+
+Remote clients can sync an app's static files by content hash instead of
+re-downloading the whole inlined HTML page. The app runtime exposes:
+
+- `GET /a/<id>/__future_remote_manifest?theme=…&have=<sha256,...>` — the
+  resource inventory (`{ path, hash, size, mime, url }`) plus `revision`,
+  `entry`, `missing` and `unchanged`. `_shared/<path>` files appear with their
+  logical `_shared/...` path and are hashed like app files. The response
+  supports `If-None-Match: W/"<revision>"` (`304`).
+- `GET /a/<id>/__future_remote_asset/<sha256>` — immutable content-addressed
+  bytes (`ETag: "<hash>"`, `304` on `If-None-Match`; malformed or unknown
+  hashes are `404`).
+- `GET /a/<id>/__future_remote_bridge?token=…&theme=…` — the remote bridge
+  script (token, theme, fetch/XHR override, element picker) with
+  `Cache-Control: no-store`, used by incremental clients that assemble the
+  page themselves.
+
+Clients keep a hash → bytes cache, send cached hashes as `have`, and fetch only
+`missing` hashes; any change to an app or `_shared/` asset changes only its
+hash and the manifest `revision`. The existing full bundle
+(`/a/<id>/__future_remote`) is unchanged for older clients, and
+`GET /__apps/remote-resource-cache` reports the runtime's resource cache
+statistics. Remote commands `app_manifest`, `app_resource` (one resource per
+call, body base64url, capped at 512 KiB) and `app_bridge` expose this protocol
+to paired clients; clients validate hashes, reuse unchanged blobs, expire the
+cache on manifest failure or deletion, and fall back to `open_app` on failure.
+
+## App UI kit (`app-ui.js`, `app-chart.js`, `app-table.js`, `app-form.js`)
+
+Dependency-free browser helpers for common app surfaces. They are copied to
+`shared/` and available as `_shared/app-*.js`:
+
+- `app-ui.js`: `el(tag, props, children)`, `button(label, onClick, options)`,
+  `field(label, input)`, `toast(message, { durationMs })`, `mount(root, node)`.
+- `app-chart.js`: `downsampleSeries(values, maxPoints)`, `linePoints(...)`,
+  `sparkline(values, options)` and `seriesSummary(values)` for finite,
+  bounded SVG trends.
+- `app-table.js`: `windowRows(rows, { offset, limit })`, `pageInfo`,
+  `sortRows(rows, valueOf, direction)` and `createTable` for virtual windows
+  without mutating source arrays.
+- `app-form.js`: `readForm(form, schema)`, `validateForm(values, schema)` and
+  `showFormErrors(form, errors)` for required/range/pattern validation.
+
+## App runtime SDK (`app-storage.js`, `app-tasks.js`, `app-diagnostics.js`)
+
+- `app-storage.js`: `createStorage({ appId, prefix, storage, maxBytes })`
+  namespaces JSON values, bounds stored size and degrades when storage is full.
+- `app-tasks.js`: `runPool(tasks, concurrency)` bounds concurrent async work;
+  `createBackgroundTasks({ intervalMs, isVisible })` coalesces scheduled jobs
+  and pauses when the app is hidden.
+- `app-diagnostics.js`: `createDiagnostics({ appId, maxErrors })` records timing
+  marks, counters and recent errors; `summarizeTimings(samples)` reports
+  count/min/median/p95/max.
+
+All seven files are installed automatically into the shared workspace, alongside
+`app-lifecycle.js` and `app-query.js`.
 
 ## Wrapping an existing local web page / service
 

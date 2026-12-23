@@ -1,31 +1,25 @@
-import type { StreamingMarkdownBlock } from "./streamingMarkdownBlocks";
-import { createStreamingMarkdownProjector } from "./streamingMarkdownBlocks";
+import type { StreamingMarkdownWorkerRequest } from "./streamingMarkdownWorkerProtocol";
+import { createStreamingMarkdownWorkerResponder } from "./streamingMarkdownWorkerProtocol";
 
-export interface StreamingMarkdownWorkerRequest {
-  id: number;
-  live: boolean;
-  text: string;
-}
-
-export interface StreamingMarkdownWorkerResponse {
-  blocks: StreamingMarkdownBlock[];
-  id: number;
-  text: string;
-}
+export type {
+  LegacyStreamingMarkdownWorkerRequest,
+  LegacyStreamingMarkdownWorkerResponse,
+  StreamingMarkdownAppendRequest,
+  StreamingMarkdownBlocksResponse,
+  StreamingMarkdownFinalizeRequest,
+  StreamingMarkdownInitRequest,
+  StreamingMarkdownResyncResponse,
+  StreamingMarkdownWorkerRequest,
+  StreamingMarkdownWorkerResponse,
+} from "./streamingMarkdownWorkerProtocol";
 
 const workerScope = globalThis as unknown as {
   onmessage: ((event: MessageEvent<StreamingMarkdownWorkerRequest>) => void) | null;
-  postMessage: (message: StreamingMarkdownWorkerResponse) => void;
+  postMessage: (message: unknown) => void;
 };
 
-const project = createStreamingMarkdownProjector();
+const respond = createStreamingMarkdownWorkerResponder();
 
 workerScope.onmessage = (event: MessageEvent<StreamingMarkdownWorkerRequest>) => {
-  const { id, live, text } = event.data;
-  const response: StreamingMarkdownWorkerResponse = {
-    blocks: project(text, live),
-    id,
-    text,
-  };
-  workerScope.postMessage(response);
+  workerScope.postMessage(respond(event.data));
 };

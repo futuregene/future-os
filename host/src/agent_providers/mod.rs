@@ -101,6 +101,12 @@ pub struct CustomProviderModel {
     /// `modalities` array (`["text"]` or `["text","image"]`) that the agent reads.
     #[serde(default)]
     pub supports_images: bool,
+    /// Whether the model accepts audio/video input. Persisted alongside image
+    /// in the same `modalities` array (`["text","audio","video"]`).
+    #[serde(default)]
+    pub supports_audio: bool,
+    #[serde(default)]
+    pub supports_video: bool,
     /// Legacy capability flag: kept so an older desktop's "supports thinking"
     /// checkbox round-trips unchanged. Nothing branches on it anymore — the
     /// list below is what says whether the model has thinking controls.
@@ -209,6 +215,14 @@ pub struct UpdateBuiltinProviderInput {
 
 pub async fn list_agent_providers() -> Result<ProvidersView, crate::Error> {
     crate::agent_bridge::config::list_providers().await
+}
+
+/// Accept the same explicit actions from local Settings and paired clients.
+pub async fn codex_adapter(action: &str) -> Result<serde_json::Value, crate::Error> {
+    if !matches!(action, "status" | "enable" | "disable" | "recheck") {
+        return Err("Invalid Codex adapter action.".into());
+    }
+    crate::agent_bridge::config::codex_adapter(action).await
 }
 
 /// Re-read the config files and rebuild the view with an already-fetched
@@ -326,6 +340,20 @@ fn build_providers_view(
                                     items.iter().any(|item| item.as_str() == Some("image"))
                                 })
                                 .unwrap_or(false);
+                            let supports_audio = model
+                                .get("modalities")
+                                .and_then(Value::as_array)
+                                .map(|items| {
+                                    items.iter().any(|item| item.as_str() == Some("audio"))
+                                })
+                                .unwrap_or(false);
+                            let supports_video = model
+                                .get("modalities")
+                                .and_then(Value::as_array)
+                                .map(|items| {
+                                    items.iter().any(|item| item.as_str() == Some("video"))
+                                })
+                                .unwrap_or(false);
                             let cost = model.get("cost");
                             let price = |field: &str| {
                                 cost.and_then(|cost| cost.get(field))
@@ -354,6 +382,8 @@ fn build_providers_view(
                                 id,
                                 name,
                                 supports_images,
+                                supports_audio,
+                                supports_video,
                                 thinking_levels: Some(thinking_levels),
                                 context_window: model
                                     .get("contextWindow")

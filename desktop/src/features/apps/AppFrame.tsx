@@ -1,9 +1,9 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
-import type { ClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { ClipboardEvent, PointerEvent as ReactPointerEvent, Ref } from "react";
 import type { AppSummary } from "./appsClient";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { CircleHelp, ExternalLink, Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { deleteTempAttachment, openExternalUrl, readNativeClipboardImage, savePastedImage } from "../../integrations/storage/files";
@@ -11,12 +11,22 @@ import { cn } from "../../lib/cn";
 import { useResolvedTheme, useThemePalette } from "../../lib/theme";
 import { imageExtensionFromMime, MAX_IMAGES_PER_TURN, READ_SOURCE_MAX_BYTES } from "../agent/attachments";
 import { useCommand } from "../keyboard/commands";
-import { openApp } from "./appsClient";
+import { AppHistoryButton, AppHistoryDialog, AppUndoButton } from "./AppHistoryDialog";
+import { appHistory, openApp } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APP_MODIFY_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
 
+const STATE_FLUSH_TIMEOUT_MS = 1_000;
+
+/** Lets the app list release a hidden page only after its state is safe. */
+export interface AppFrameHandle {
+  flushState: () => Promise<boolean>;
+}
+
 interface AppFrameProps {
   app: AppSummary;
+  /** Lets the app list flush page state before it releases a hidden iframe. */
+  ref?: Ref<AppFrameHandle>;
   /** Whether this frame is the one on screen (kept-alive frames stay mounted hidden). */
   active: boolean;
   /** Full screen is one state for the whole app page, so the view owns it. */
@@ -113,7 +123,9 @@ function sessionTokenFromUrl(url: string): string {
   }
 }
 
-export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, onSendModify }: AppFrameProps) {
+export function AppFrame(
+  { app, active, fullscreen, onFullscreenChange, onBack, onSendModify, ref }: AppFrameProps,
+) {
   const { t } = useTranslation("apps");
   const theme = useResolvedTheme();
   const palette = useThemePalette();
@@ -131,6 +143,11 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const rootRef = useRef<HTMLElement | null>(null);
   const [appGuideOpen, setAppGuideOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyUndo, setHistoryUndo] = useState(false);
+  const [updateReady, setUpdateReady] = useState(false);
+  const [watchingModify, setWatchingModify] = useState(false);
+  const modifyBaselineRef = useRef<string | null>(null);
   const modifyOpenRef = useRef(false);
   const guideOpenedModifyRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -144,6 +161,8 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   themeRef.current = theme;
   const renewingRef = useRef(false);
   const lastRenewRef = useRef(0);
+  const flushSeqRef = useRef(0);
+  const pendingFlushRef = useRef(new Map<number, { resolve: (ok: boolean) => void; timer: number }>());
   // A app whose manifest still says `draft: true` is being built right now:
   // the scaffold `future app new` writes is not what the reader should see.
   // Once the agent clears the flag, the list snapshot flips `app.draft` and
@@ -153,6 +172,44 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   useEffect(() => {
     modifyOpenRef.current = modifyOpen;
   }, [modifyOpen]);
+
+  // A fresh app starts without any pending update review.
+  useEffect(() => {
+    modifyBaselineRef.current = null;
+    setWatchingModify(false);
+    setUpdateReady(false);
+  }, [app.id]);
+
+  // After a modify request, keep the current page visible until the user has
+  // seen the new commit. Compare against the commit that existed when the
+  // request was sent, so unrelated later edits still count as an update.
+  useEffect(() => {
+    if (!active || building || !watchingModify || updateReady)
+      return;
+    let cancelled = false;
+    const check = async () => {
+      const commits = await appHistory(app.id, 2).catch(() => null);
+      if (cancelled || !Array.isArray(commits) || commits.length === 0)
+        return;
+      const latest = commits[0]?.sha;
+      if (!latest)
+        return;
+      if (!modifyBaselineRef.current) {
+        modifyBaselineRef.current = latest;
+        return;
+      }
+      if (latest !== modifyBaselineRef.current) {
+        setUpdateReady(true);
+        setWatchingModify(false);
+      }
+    };
+    const timer = window.setInterval(() => void check(), 3000);
+    void check();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [active, app.id, building, updateReady, watchingModify]);
 
   // The modify box docks back to the bottom whenever it closes or the app
   // behind it changes.
@@ -273,6 +330,51 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
     }
     return true;
   }, [url]);
+
+  /** Ask the page to persist its state; an unanswered request is not safe to discard. */
+  const flushState = useCallback(() => {
+    if (!loaded || !url || building || !iframeRef.current?.contentWindow)
+      return Promise.resolve(false);
+    const requestId = ++flushSeqRef.current;
+    return new Promise<boolean>((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingFlushRef.current.delete(requestId);
+        resolve(false);
+      }, STATE_FLUSH_TIMEOUT_MS);
+      pendingFlushRef.current.set(requestId, { resolve, timer });
+      postToFrame({ type: "future-app:flush-state", requestId });
+    });
+  }, [building, loaded, postToFrame, url]);
+
+  useImperativeHandle(ref, () => ({ flushState }), [flushState]);
+
+  // Settle pending flushes when this frame reloads or goes away. A missing
+  // acknowledgement leaves the app warm rather than guessing it is safe.
+  useEffect(() => () => {
+    for (const pending of pendingFlushRef.current.values()) {
+      window.clearTimeout(pending.timer);
+      pending.resolve(false);
+    }
+    pendingFlushRef.current.clear();
+  }, [url, nonce]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!isAppMessage(event))
+        return;
+      const data = event.data as { type?: unknown; requestId?: unknown; registered?: unknown; ok?: unknown } | null;
+      if (data?.type !== "future-app:state" || typeof data.requestId !== "number")
+        return;
+      const pending = pendingFlushRef.current.get(data.requestId);
+      if (!pending)
+        return;
+      pendingFlushRef.current.delete(data.requestId);
+      window.clearTimeout(pending.timer);
+      pending.resolve(data.registered === true && data.ok === true);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [isAppMessage]);
 
   // Keys pressed while the app's frame has focus never reach this window
   // (separate origin). Its injected runtime forwards them, and the ones the
@@ -449,6 +551,8 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   // survives the switch; the modify box belongs to the app that was open.
   useEffect(() => {
     setModifyOpen(false);
+    setHistoryOpen(false);
+    setHistoryUndo(false);
     setAnnotations([]);
     setDraft("");
     setAttachError(null);
@@ -540,8 +644,11 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
   // Leaving the app closes its modify composer (the app's page state stays
   // exactly as it was in the kept-alive iframe).
   useEffect(() => {
-    if (!active)
+    if (!active) {
       closeModify();
+      setHistoryOpen(false);
+      setHistoryUndo(false);
+    }
   }, [active, closeModify]);
 
   function commitDraft() {
@@ -670,8 +777,26 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
     setAttachError(null);
     attachmentsRef.current = [];
     setAttachments([]);
+    modifyBaselineRef.current = null;
+    setUpdateReady(false);
+    setWatchingModify(true);
+    void appHistory(app.id, 1).then((commits) => {
+      if (modifyBaselineRef.current === null && Array.isArray(commits) && commits[0]?.sha)
+        modifyBaselineRef.current = commits[0].sha;
+    }).catch(() => {});
     void onSendModify(app.id, lines.join("\n"), files.length > 0 ? files : undefined);
   }
+
+  const clearUpdateReview = () => {
+    modifyBaselineRef.current = null;
+    setWatchingModify(false);
+    setUpdateReady(false);
+  };
+
+  const acceptUpdate = () => {
+    clearUpdateReview();
+    setNonce(value => value + 1);
+  };
 
   const back = () => {
     leaveFullscreen();
@@ -721,6 +846,18 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
                       >
                         {t("modify")}
                       </Button>
+                      <AppHistoryButton
+                        onClick={() => {
+                          setHistoryUndo(false);
+                          setHistoryOpen(true);
+                        }}
+                      />
+                      <AppUndoButton
+                        onClick={() => {
+                          setHistoryUndo(true);
+                          setHistoryOpen(true);
+                        }}
+                      />
                       <Button
                         aria-label={t("reload")}
                         size="xs"
@@ -812,6 +949,33 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
                 src={url}
                 title={app.title}
               />
+            )
+          : null}
+        {active && updateReady && !building && !error
+          ? (
+              <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center p-3">
+                <div
+                  className="pointer-events-auto flex w-full max-w-2xl flex-wrap items-center gap-2 rounded-lg border border-line bg-surface/95 px-3 py-2 text-xs shadow-lg backdrop-blur-sm"
+                  data-testid="app-update-banner"
+                  role="status"
+                >
+                  <span className="min-w-0 flex-1 text-ink-soft">{t("updateReady")}</span>
+                  <Button
+                    data-testid="app-update-preview"
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => {
+                      setHistoryUndo(true);
+                      setHistoryOpen(true);
+                    }}
+                  >
+                    {t("updatePreview")}
+                  </Button>
+                  <Button data-testid="app-update-accept" size="xs" variant="primary" onClick={acceptUpdate}>
+                    {t("updateAccept")}
+                  </Button>
+                </div>
+              </div>
             )
           : null}
         {modifyOpen && !building && !error
@@ -930,6 +1094,19 @@ export function AppFrame({ app, active, fullscreen, onFullscreenChange, onBack, 
             />
           )
         : null}
+      <AppHistoryDialog
+        app={app}
+        open={active && historyOpen && !building}
+        startWithPrevious={historyUndo}
+        onClose={() => {
+          setHistoryOpen(false);
+          setHistoryUndo(false);
+        }}
+        onRolledBack={() => {
+          clearUpdateReview();
+          setNonce(value => value + 1);
+        }}
+      />
     </section>
   );
 }

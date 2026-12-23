@@ -2,7 +2,7 @@
 
 mod approval;
 mod broadcaster;
-mod commands;
+pub(crate) mod commands;
 mod control_plane;
 pub use control_plane::ControlPlane;
 mod export_html;

@@ -563,6 +563,18 @@ describe("useRemoteTimeline run state", () => {
     return hook;
   }
 
+  it("only reloads history for newly posted clarification questions", async () => {
+    const hook = await openTimeline();
+    requestMock.mockClear();
+    push(event("persistent_changed"));
+    expect(requestMock).not.toHaveBeenCalled();
+    push(event("persistent_changed", { clarificationEntryId: "q" }));
+    await settle();
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    expect(hook.current.streaming).toBe(false);
+    hook.unmount();
+  });
+
   it("runs from the first activity frame to the settling one", async () => {
     const hook = await openTimeline();
     expect(hook.current.streaming).toBe(false);

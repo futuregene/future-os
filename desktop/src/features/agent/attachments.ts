@@ -15,10 +15,13 @@ export const MAX_IMAGES_PER_TURN = 4;
 // reads its source with its tools.
 const IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "gif", "webp", "bmp"] as const;
 
+const AUDIO_EXTENSIONS = ["mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "pcm"] as const;
+const VIDEO_EXTENSIONS = ["mp4", "m4v", "mov", "webm", "mkv", "avi", "mpg", "mpeg", "3gp"] as const;
+
 /** Per-image byte cap. Non-image files carry no size limit. */
 export const READ_SOURCE_MAX_BYTES = 25 * 1024 * 1024;
 
-type AttachmentKind = "image" | "file";
+export type AttachmentKind = "image" | "audio" | "video" | "file";
 
 const IMAGE_MIME_EXTENSIONS: Record<string, string> = {
   "image/bmp": "bmp",
@@ -58,11 +61,30 @@ export function isImageExtension(path: string) {
   return IMAGE_EXTENSIONS.includes(extOf(path) as (typeof IMAGE_EXTENSIONS)[number]);
 }
 
+export function isAudioExtension(path: string) {
+  return AUDIO_EXTENSIONS.includes(extOf(path) as (typeof AUDIO_EXTENSIONS)[number]);
+}
+
+export function isVideoExtension(path: string) {
+  return VIDEO_EXTENSIONS.includes(extOf(path) as (typeof VIDEO_EXTENSIONS)[number]);
+}
+
+/** Classify a path by extension into the attachment kind the agent consumes. */
+export function attachmentKindForPath(path: string): AttachmentKind {
+  if (isImageExtension(path))
+    return "image";
+  if (isAudioExtension(path))
+    return "audio";
+  if (isVideoExtension(path))
+    return "video";
+  return "file";
+}
+
 /**
- * Classify a local attachment by path into `image` | `file`. Only the directory
- * check needs Rust (`inspect_attachment`) — the webview can't stat arbitrary
- * paths. Non-image files are never restricted by type or content: the agent
- * reads them with its own tools.
+ * Classify a local attachment by path into `image` | `audio` | `video` | `file`.
+ * Only the directory check needs Rust (`inspect_attachment`) — the webview
+ * can't stat arbitrary paths. Non-media files are never restricted by type or
+ * content: the agent reads them with its own tools.
  */
 export async function classifyAttachment(
   path: string,
@@ -93,5 +115,5 @@ export async function classifyAttachment(
       };
     }
   }
-  return { kind: isImageExtension(path) ? "image" : "file" };
+  return { kind: attachmentKindForPath(path) };
 }

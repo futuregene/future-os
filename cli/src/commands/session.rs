@@ -68,7 +68,8 @@ Recorded with the session:
                           not exist is reported as a note, after the change.
   --model <id>            Model ID
   --thinking <level>      Thinking level: default (provider default), off, minimal,
-                          low, medium, high, xhigh, max
+                          low, medium, high, xhigh, max, ultra, persistent
+                          (where supported by the model)
   --system-prompt <text>  Replace this session's system prompt: the text
                           becomes the prompt's opening section instead of the
                           built-in identity. Stored with the session, so it
@@ -92,6 +93,8 @@ Applied to the live session (until this agent stops):
   --tools <names>         Enable exactly these tools (comma-separated).
   --no-tools              Disable every tool.
   --no-builtin-tools      Disable built-in tools only (keep extensions).
+  --computer-use <on|off> Opt this session into Computer Use (also requires the
+                          global computerUse.enabled setting).
   --permission <level>    Tool permission: all|workspace|none. This is the
                           approval gate; it is not the OS sandbox.
   --sandbox <tier>        Approval mode: off|manual|sandbox|auto. `sandbox` is
@@ -703,6 +706,7 @@ struct SessionOptions {
     thinking: Option<String>,
     /// `--tools` (a list) and the two disable switches are mutually exclusive.
     tools: Option<ToolsChoice>,
+    computer_use: Option<bool>,
     system_prompt: Option<String>,
     append_system_prompt: Option<String>,
     permission: Option<String>,
@@ -732,6 +736,7 @@ impl SessionOptions {
             && self.model.is_none()
             && self.thinking.is_none()
             && self.tools.is_none()
+            && self.computer_use.is_none()
             && self.system_prompt.is_none()
             && self.append_system_prompt.is_none()
             && self.permission.is_none()
@@ -780,6 +785,7 @@ fn parse_session_options(args: &[String], out: &Output) -> Result<SessionOptions
                 | "--model"
                 | "--thinking"
                 | "--tools"
+                | "--computer-use"
                 | "--system-prompt"
                 | "--append-system-prompt"
                 | "--permission"
@@ -849,6 +855,7 @@ fn parse_session_options(args: &[String], out: &Output) -> Result<SessionOptions
                 match arg {
                     "--context-files" => result.context_files = Some(parsed),
                     "--auto-compact" => result.auto_compaction = Some(parsed),
+                    "--computer-use" => result.computer_use = Some(parsed),
                     _ => result.auto_retry = Some(parsed),
                 }
             }
@@ -1509,6 +1516,12 @@ async fn set_session_command(args: &[String], out: &Output) -> Result<(), String
             Err(err) => failures.push(("autoRetry", missing_session_error(err, &target_id))),
         }
     }
+    if let Some(enabled) = parsed.computer_use {
+        match client.set_session_computer_use(enabled, &target_id).await {
+            Ok(()) => applied.push(("computerUse", on_off(enabled))),
+            Err(err) => failures.push(("computerUse", missing_session_error(err, &target_id))),
+        }
+    }
 
     if parsed.json {
         // Same camelCase field names as `session info`.
@@ -1575,6 +1588,7 @@ fn option_label(key: &str) -> String {
         "contextFiles" => "CtxFiles",
         "autoCompaction" => "AutoCompact",
         "autoRetry" => "AutoRetry",
+        "computerUse" => "ComputerUse",
         _ => "Setting",
     };
     pad_end(&format!("{label}:"), 14)
@@ -3043,6 +3057,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn set_computer_use_maps_to_session_rpc() {
+        let _guard = crate::test_env::lock_env().await;
+        let mut agent = crate::test_server::MockAgent::default();
+        agent.responses.insert("get_state".into(), "{}".into());
+        let (agent, _env) = mock_env(agent).await;
+
+        let (out, cap) = Output::memory();
+        session(
+            Some("set"),
+            &["sess-1".into(), "--computer-use".into(), "on".into()],
+            &out,
+        )
+        .await
+        .expect("set");
+        let seen = agent.seen_of("set_session_computer_use");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].session_id, "sess-1");
+        assert!(seen[0].enabled);
+        let stdout = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        assert!(stdout.contains("ComputerUse:  on"), "{stdout}");
+
+        let (out, _cap) = Output::memory();
+        session(
+            Some("set"),
+            &["sess-1".into(), "--computer-use".into(), "off".into()],
+            &out,
+        )
+        .await
+        .expect("set");
+        let seen = agent.seen_of("set_session_computer_use");
+        assert_eq!(seen.len(), 2);
+        assert!(!seen[1].enabled);
+    }
+
+    #[tokio::test]
     async fn set_rejects_contradictory_or_malformed_live_options() {
         let cases: &[(&[&str], &str)] = &[
             (&["--tools", "read", "--no-tools"], "mutually exclusive"),
@@ -3052,6 +3101,7 @@ mod tests {
             (&["--sandbox", "on"], "Invalid sandbox tier"),
             (&["--auto-compact", "maybe"], "--auto-compact takes on|off"),
             (&["--context-files", "2"], "--context-files takes on|off"),
+            (&["--computer-use", "maybe"], "--computer-use takes on|off"),
         ];
         for (options, expected) in cases {
             let mut argv = vec!["sess-1".to_string()];

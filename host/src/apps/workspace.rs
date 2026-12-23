@@ -21,6 +21,16 @@ const SHARED_README: &str = include_str!("workspace_shared_readme.md");
 const SHARED_RENDER_BUDGET_JS: &str = include_str!("workspace_render_budget.js");
 const SHARED_CHUNKED_RESPONSE_TS: &str = include_str!("workspace_chunked_response.ts");
 const SHARED_CHUNKED_FETCH_JS: &str = include_str!("workspace_chunked_fetch.js");
+const SHARED_APP_LIFECYCLE_JS: &str = include_str!("workspace_app_lifecycle.js");
+const SHARED_APP_LIFECYCLE_V1_JS: &str = include_str!("workspace_app_lifecycle_v1.js");
+const SHARED_APP_QUERY_JS: &str = include_str!("workspace_app_query.js");
+const SHARED_APP_UI_JS: &str = include_str!("workspace_app_ui.js");
+const SHARED_APP_CHART_JS: &str = include_str!("workspace_app_chart.js");
+const SHARED_APP_TABLE_JS: &str = include_str!("workspace_app_table.js");
+const SHARED_APP_FORM_JS: &str = include_str!("workspace_app_form.js");
+const SHARED_APP_STORAGE_JS: &str = include_str!("workspace_app_storage.js");
+const SHARED_APP_TASKS_JS: &str = include_str!("workspace_app_tasks.js");
+const SHARED_APP_DIAGNOSTICS_JS: &str = include_str!("workspace_app_diagnostics.js");
 
 fn write_if_missing(path: &Path, contents: &str) -> Result<(), String> {
     if path.is_file() {
@@ -31,6 +41,30 @@ fn write_if_missing(path: &Path, contents: &str) -> Result<(), String> {
             .map_err(|error| format!("{}: {error}", parent.display()))?;
     }
     std::fs::write(path, contents).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Install a shared file, upgrading only copies that are byte-for-byte one of
+/// the versions FutureOS previously shipped. User edits stay untouched.
+fn write_if_missing_or_shipped(
+    path: &Path,
+    contents: &str,
+    previous: &[&str],
+) -> Result<(), String> {
+    if path.is_file() {
+        let Ok(existing) = std::fs::read_to_string(path) else {
+            return Ok(());
+        };
+        let existing = existing.replace("\r\n", "\n");
+        if previous
+            .iter()
+            .any(|old| old.replace("\r\n", "\n") == existing)
+        {
+            std::fs::write(path, contents)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        return Ok(());
+    }
+    write_if_missing(path, contents)
 }
 
 /// The single workspace directory for all apps under `root`.
@@ -55,6 +89,37 @@ pub fn prepare_root(root: &Path) -> Result<bool, String> {
     write_if_missing(
         &root.join("shared").join("chunked-fetch.js"),
         SHARED_CHUNKED_FETCH_JS,
+    )?;
+    write_if_missing_or_shipped(
+        &root.join("shared").join("app-lifecycle.js"),
+        SHARED_APP_LIFECYCLE_JS,
+        &[SHARED_APP_LIFECYCLE_V1_JS],
+    )?;
+    write_if_missing(
+        &root.join("shared").join("app-query.js"),
+        SHARED_APP_QUERY_JS,
+    )?;
+    write_if_missing(&root.join("shared").join("app-ui.js"), SHARED_APP_UI_JS)?;
+    write_if_missing(
+        &root.join("shared").join("app-chart.js"),
+        SHARED_APP_CHART_JS,
+    )?;
+    write_if_missing(
+        &root.join("shared").join("app-table.js"),
+        SHARED_APP_TABLE_JS,
+    )?;
+    write_if_missing(&root.join("shared").join("app-form.js"), SHARED_APP_FORM_JS)?;
+    write_if_missing(
+        &root.join("shared").join("app-storage.js"),
+        SHARED_APP_STORAGE_JS,
+    )?;
+    write_if_missing(
+        &root.join("shared").join("app-tasks.js"),
+        SHARED_APP_TASKS_JS,
+    )?;
+    write_if_missing(
+        &root.join("shared").join("app-diagnostics.js"),
+        SHARED_APP_DIAGNOSTICS_JS,
     )?;
     git::ensure_repo(root)
 }
@@ -181,6 +246,17 @@ mod tests {
         assert!(root.join("shared").join("render-budget.js").is_file());
         assert!(root.join("shared").join("chunked-response.ts").is_file());
         assert!(root.join("shared").join("chunked-fetch.js").is_file());
+        assert!(root.join("shared").join("app-lifecycle.js").is_file());
+        assert!(root.join("shared").join("app-query.js").is_file());
+        let readme = std::fs::read_to_string(root.join("shared").join("README.md")).unwrap();
+        assert!(
+            readme.contains("app-lifecycle.js"),
+            "shared README lists app-lifecycle.js"
+        );
+        assert!(
+            readme.contains("app-query.js"),
+            "shared README lists app-query.js"
+        );
         assert!(root.join(".git").exists(), "one root Git repository");
         assert!(!root.join("first-app").join(".git").exists());
         assert!(!root.join("second-app").join(".git").exists());
@@ -195,8 +271,81 @@ mod tests {
         assert!(tracked.contains("shared/render-budget.js"), "{tracked}");
         assert!(tracked.contains("shared/chunked-response.ts"), "{tracked}");
         assert!(tracked.contains("shared/chunked-fetch.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-lifecycle.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-query.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-ui.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-chart.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-table.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-form.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-storage.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-tasks.js"), "{tracked}");
+        assert!(tracked.contains("shared/app-diagnostics.js"), "{tracked}");
         assert!(tracked.contains("first-app/app.json"), "{tracked}");
         assert!(tracked.contains("second-app/app.json"), "{tracked}");
+    }
+
+    #[test]
+    fn shared_files_do_not_overwrite_user_edits() {
+        let _home = HomeGuard::new("apps-shared-preserve");
+        crate::store::initialize_app_store().expect("init store");
+        let root = manifest::root();
+        prepare_root(&root).expect("prepare");
+        let lifecycle = root.join("shared").join("app-lifecycle.js");
+        assert!(lifecycle.is_file());
+        let query = root.join("shared").join("app-query.js");
+        assert!(query.is_file());
+        let customized = "// user customized lifecycle\n";
+        std::fs::write(&lifecycle, customized).expect("edit shared file");
+        let customized_query = "// user customized query\n";
+        std::fs::write(&query, customized_query).expect("edit shared query file");
+        prepare_root(&root).expect("prepare again");
+        assert_eq!(std::fs::read_to_string(&lifecycle).unwrap(), customized);
+        assert_eq!(std::fs::read_to_string(&query).unwrap(), customized_query);
+    }
+
+    #[test]
+    fn shipped_lifecycle_sdk_upgrades_without_overwriting_custom_edits() {
+        let _home = HomeGuard::new("apps-shared-lifecycle-upgrade");
+        crate::store::initialize_app_store().expect("init store");
+        let root = manifest::root();
+        prepare_root(&root).expect("prepare");
+        let lifecycle = root.join("shared").join("app-lifecycle.js");
+
+        std::fs::write(&lifecycle, SHARED_APP_LIFECYCLE_V1_JS).expect("install shipped v1");
+        prepare_root(&root).expect("upgrade shipped copy");
+        assert_eq!(
+            std::fs::read_to_string(&lifecycle).unwrap(),
+            SHARED_APP_LIFECYCLE_JS,
+            "an unedited copy from the previous release receives state-flush support"
+        );
+
+        let customized = "// user changed the shared lifecycle helper\n";
+        std::fs::write(&lifecycle, customized).expect("customize lifecycle");
+        prepare_root(&root).expect("preserve custom copy");
+        assert_eq!(std::fs::read_to_string(&lifecycle).unwrap(), customized);
+    }
+
+    #[test]
+    fn shared_query_sdk_contract_tests_pass() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/apps");
+        let output = std::process::Command::new("node")
+            .arg("--test")
+            .arg(root.join("workspace_app_query.test.mjs"))
+            .arg(root.join("workspace_app_lifecycle_host.test.mjs"))
+            .stdin(std::process::Stdio::null())
+            .output();
+        let output = match output {
+            Ok(output) => output,
+            // Nodes are part of the app runtime, but skip cleanly on a bare dev box.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("run node query SDK tests: {error}"),
+        };
+        assert!(
+            output.status.success(),
+            "query SDK tests failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

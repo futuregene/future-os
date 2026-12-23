@@ -1254,6 +1254,7 @@ pub const MODELS_HELP: &str = r#"future models — list or refresh models from t
 
 Usage:
   future models [--json]           List what the agent can use right now
+  future models codex [status|enable|disable|recheck] [--json]   Manage the host Codex CLI adapter
   future models refresh [--json]   Pull the Future platform catalogue
   future models providers [--json]           Provider + model configuration
   future models provider set <id> ...        Add or edit a provider
@@ -1340,16 +1341,22 @@ Usage:
 
 Commands:
   list                 Every app, its state, and whether the service runs
+  status [<id>...]     Live runtime status: health, caches, idle/worker state, data size
   new <id>             Scaffold an app directory under ~/.future/apps/
   check [<id>...]      Validate manifest, static entry, backend import and API
   open <id>            Print a ready-to-open URL for an app (starts the service)
   api <id> [<path>]    Read the data an app's backend serves (its /api routes)
+  actions <id>         List the actions an app declares in app.json
+  action <id> <action> Invoke a declared app action through its local route
   pin <id>             Pin an app to the top of the desktop list
   unpin <id>           Unpin an app
   rm <id> --yes        Delete an app: directory + data, workspace, conversations, tasks
   serve                Run the app service in the foreground (debugging)
   doctor               Node/Bun discovery, runtime files, service state, log path
   logs                 Tail the app service log
+  history <id>         Commits touching an app's subdirectory in the shared repo
+  rollback <id> <commit> Restore an app to an earlier commit as a new forward commit
+  bench <id>           Measure list, open and API latency cold vs hot (isolated service)
   skill                Install the future-app agent skill (or --print it)
 
 An app is a directory under ~/.future/apps/<id>/ holding app.json,
@@ -1366,6 +1373,22 @@ Usage:
 Reads ~/.future/apps/ directly, so it works with no service running. State is
 ok, invalid (bad app.json or missing entry) or error (backend failed to load).
 --json prints the full snapshot the desktop list is built from."#;
+
+pub const APP_STATUS_HELP: &str = r#"future app status — live runtime status of the app service
+
+Usage:
+  future app status [<id>...] [--json]
+
+Shows the running app service (pid, port), per-app health and state, whether
+each app is loaded, isolated or has a live worker, and the size of its data/
+directory. With no ids every app is listed. Also reports cache entries and
+bytes against their budgets, idle reclamation counters and worker-isolation
+counters.
+
+The command only reads the service that is already running: it never starts
+one, and exits non-zero with "app service is not running" when none is live.
+An unknown id exits non-zero; invalid options are refused. --json prints one
+stable camelCase object: {server, caches, idle, isolation, apps}."#;
 
 pub const APP_NEW_HELP: &str = r#"future app new — scaffold an app directory
 
@@ -1386,13 +1409,18 @@ Usage:
 
 With no ids it checks every app. For each one: manifest validation, the
 static entry over HTTP, the backend module import, and the route table the
-backend exposes. Entry and backend lines carry the first-response latency in
-milliseconds — treat it as a budget to hold down, not just a number to print.
-An app created by `future app new` starts with "draft": true` in
-app.json and fails the check until that is set to false, which is the step
-that marks the app finished and replaces the desktop's "being made" state.
-Exits non-zero when any check fails, so it works as the acceptance step in an
-agent workflow."#;
+backend exposes. Declared `widget` and `actions` routes are part of the
+contract too: the widget path must be an advertised GET returning 2xx JSON
+(fetched read-only), and each action's method and path must exist in the
+advertised route table (matched without calling it, so check stays
+side-effect free). Each line is shown as `declared` in human output and as
+`declaredRoutes` in --json. Entry and backend lines carry the first-response
+latency in milliseconds — treat it as a budget to hold down, not just a
+number to print. An app created by `future app new` starts with
+`"draft": true` in app.json and fails the check until that is set to false,
+which is the step that marks the app finished and replaces the desktop's
+"being made" state. Exits non-zero when any check fails, so it works as the
+acceptance step in an agent workflow."#;
 
 pub const APP_OPEN_HELP: &str = r#"future app open — URL for an app
 
@@ -1430,6 +1458,36 @@ are plain files under ~/.future/apps/<id>/data/ that you can read directly.
 Inspect the data read-only: do not edit the app's files unless the user asked
 you to change the app."#;
 
+pub const APP_ACTIONS_HELP: &str = r#"future app actions — list an app's declared actions
+
+Usage:
+  future app actions <id> [--json]
+
+Reads the optional "actions" array from ~/.future/apps/<id>/app.json. Each
+action has a unique id (1–48 lowercase letters, digits and dashes), an optional
+title and description, a method (GET, POST, PUT, PATCH or DELETE; default GET)
+and an app-local path under /api/ (e.g. "/api/refresh?force=1"). Invalid or
+duplicate declarations fail the manifest, so `future app check` reports them
+too. --json prints the declaration array as JSON."#;
+
+pub const APP_ACTION_HELP: &str = r#"future app action — invoke a declared app action
+
+Usage:
+  future app action <id> <action> [--json-body <json>] [--raw]
+
+Runs the action's declared method and /api path through the app's local route
+(same as `future app api`, with its own short-lived session and a 15 s
+timeout). --json-body sends a JSON request body (the body must be valid JSON);
+with no body the request has no body. A JSON response is pretty-printed;
+--raw prints the body exactly as returned. A non-2xx response, a timeout or a
+network error exits non-zero and names the action and HTTP status, so a failed
+call is distinguishable from a successful one.
+
+Example:
+  future app actions demo
+  future app action demo status
+  future app action demo refresh --json-body '{"force":true}'"#;
+
 pub const APP_SERVE_HELP: &str = r#"future app serve — run the app service in the foreground
 
 Usage:
@@ -1457,6 +1515,68 @@ Usage:
 Prints the last N lines (default 100) of ~/.future/apps/logs/app-host.log.
 --follow keeps printing as the service writes. Each line carries the app id
 that produced it."#;
+
+pub const APP_HISTORY_HELP: &str = r#"future app history — review an app's commit history
+
+Usage:
+  future app history <id> [--lines N] [--json]
+
+Lists commits in the shared apps workspace repository (~/.future/apps) that
+touch the app's subdirectory <id>/, newest first. Default limit is 20 commits:
+SHA (short), author date, author and title are printed; a commit body is shown
+indented under its title. --lines N changes the count, and --json prints a
+JSON array of {sha, shortSha, time, author, subject, body} objects."#;
+
+pub const APP_ROLLBACK_HELP: &str = r#"future app rollback — restore an app to an earlier commit
+
+Usage:
+  future app rollback <id> <commit> [--yes]
+
+Restores the tracked files under the app's subdirectory <id>/ to their state
+at <commit> (a commit SHA, short SHA, or any revision Git accepts) and records
+the result as one new forward commit. History is never rewritten, no reset is
+run, and other apps' subdirectories are left alone. Ignored/untracked data
+under data/ is preserved and .gitignore rules still apply.
+
+Without --yes it is a dry run: it validates the commit and prints the files
+that would change (added, modified, deleted). The app must have no uncommitted
+changes, and the target commit must contain the app directory; any validation
+failure leaves the working tree untouched. --yes applies the rollback and
+prints the new commit."#;
+
+pub const APP_BENCH_HELP: &str = r#"future app bench — measure an app's latency baseline
+
+Usage:
+  future app bench <id> [--iterations N] [--json] [--timeout MS] [--baseline FILE]
+
+Measures real cold/hot latency for the paths the desktop pays: the app list
+snapshot (list), opening the app — session mint plus entry request (open) —
+and the backend's health endpoint plus every GET route it advertises (api).
+Cold values unload the app first (module import, HTML/route caches and session
+are dropped); hot values repeat the request --iterations times (default 5, max
+100) and report min/median/p50/p95/p99/max with every sample.
+
+--baseline FILE compares the current run with an earlier `future app bench
+--json` report, printing absolute and percentage deltas for list, open, api
+health and each GET route; added and removed routes are named explicitly.
+Positive deltas mean slower measurements. With --json the report
+gains a `baseline` object.
+
+Requests run against a private app-host process on its own ephemeral port, so
+a running desktop service, its port and open app sessions are never disturbed.
+Each request has a --timeout budget in milliseconds (default 10000, max
+120000). Non-GET routes are listed under skippedRoutes instead of being called,
+so measuring never mutates app data.
+
+--json prints a stable report: {id, iterations, timeoutMs, isolated, runtime,
+list, open, api, ok}. Timing fields are coldMs, hotMedianMs, hotP50Ms,
+hotP95Ms, hotP99Ms, hotMinMs, hotMaxMs and samplesMs; a failed or
+timed-out route carries ok: false, status
+and error. Unknown apps, invalid options, a missing runtime or a failing health
+check exit non-zero; a failing route still prints the report and exits 1.
+
+Use it as a baseline: compare cold vs hot and route medians before and after a
+change instead of guessing from one manual request."#;
 
 pub const APP_SKILL_HELP: &str = r#"future app skill — install the future-app agent skill
 

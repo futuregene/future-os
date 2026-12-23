@@ -1,6 +1,7 @@
 import type { AppsSnapshot } from "./appsClient";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listApps } from "./appsClient";
+import { APPS_CHANGED_EVENT } from "./appsEvents";
 
 /**
  * The app list, kept fresh by polling.
@@ -94,16 +95,19 @@ export function useApps(enabled: boolean, active = true): AppsState {
     setLoading(true);
     const timer = window.setInterval(() => void load(), POLL_MS);
     const onFocus = () => void load();
+    const onAppsChanged = () => void load(true);
     const onVisibility = () => {
       if (document.visibilityState === "visible")
         void load();
     };
     window.addEventListener("focus", onFocus);
+    window.addEventListener(APPS_CHANGED_EVENT, onAppsChanged);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       aliveRef.current = false;
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener(APPS_CHANGED_EVENT, onAppsChanged);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [enabled, active, load]);

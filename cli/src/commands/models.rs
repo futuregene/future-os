@@ -127,8 +127,35 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
     // `const nonFlags = args.filter(a => !a.startsWith("--"));`
     let non_flags: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
 
-    // `future models refresh [<addr>]` — the only subcommand. Every other
-    // positional is the explicit agent address the listing accepts.
+    if non_flags.first().is_some_and(|s| s.as_str() == "codex") {
+        let action = non_flags.get(1).map_or("status", |s| s.as_str());
+        if non_flags.len() > 2
+            || !matches!(action, "status" | "enable" | "disable" | "recheck")
+            || args.iter().any(|s| s.starts_with("--") && s != "--json")
+        {
+            return fail(
+                json_flag,
+                out,
+                "Usage: future models codex [status|enable|disable|recheck] [--json]",
+            );
+        }
+        let data = match RunClient::new(&grpc_addr()).codex_adapter(action).await {
+            Ok(data) => data,
+            Err(error) => return fail(json_flag, out, &error),
+        };
+        if json_flag {
+            out.log(&data.to_string());
+        } else {
+            let state = data["state"].as_str().unwrap_or("unknown");
+            let version = data["version"].as_str().unwrap_or("—");
+            out.log(&format!(
+                "Codex CLI: {state} · version {version} · {} models",
+                data["modelCount"]
+            ));
+        }
+        return Ok(());
+    }
+
     // `future models providers|provider|model|probe` — the provider/model
     // settings surface (see `commands/model_settings.rs`). Located by position
     // so a flag may come before the subcommand (`future models --json probe …`).
@@ -496,6 +523,34 @@ mod tests {
                 "{subcommand}: {error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn codex_defaults_to_status_and_rejects_unknown_actions() {
+        let _guard = crate::test_env::lock_env().await;
+        let agent = crate::test_server::MockAgent::respond(
+            "codex_adapter",
+            r#"{"enabled":true,"state":"ready","modelCount":9}"#,
+        );
+        let addr = crate::test_server::spawn_mock(agent.clone()).await;
+        let _env = crate::test_env::EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from(addr),
+        )]);
+        let (out, cap) = Output::memory();
+        models(&["codex".into(), "--json".into()], &out)
+            .await
+            .unwrap();
+        let data: Value = serde_json::from_slice(&cap.out.lock().unwrap()).unwrap();
+        assert_eq!(data["modelCount"], 9);
+        models(&["codex".into(), "recheck".into()], &out)
+            .await
+            .unwrap();
+        assert!(models(&["codex".into(), "bad".into()], &out).await.is_err());
+        let sent = agent.seen_of("codex_adapter");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].message, "status");
+        assert_eq!(sent[1].message, "recheck");
     }
 
     /// Mock agent serving two providers' worth of models.

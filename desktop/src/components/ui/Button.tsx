@@ -12,16 +12,19 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const variants: Record<ButtonVariant, string> = {
-  "danger": "border-danger-fill bg-danger-fill text-white hover:opacity-90",
-  "danger-soft": "border-danger-line bg-danger-soft text-danger hover:brightness-95",
-  "ghost": "border-transparent bg-transparent text-ink-soft hover:bg-surface-subtle hover:text-ink",
+  "danger": "border-danger-fill bg-danger-fill text-white hover:opacity-90 disabled:opacity-50",
+  "danger-soft": "border-danger-line bg-danger-soft text-danger hover:brightness-95 disabled:opacity-50",
+  "ghost": "border-transparent bg-transparent text-ink-soft hover:bg-surface-subtle hover:text-ink disabled:opacity-50",
   // A disabled primary keeps the pale fill but not the white label: white on
   // `accent-fill-disabled` is 1.42:1, which reads as an empty button rather
-  // than a disabled one. The accent ink on that fill clears 4.9:1.
-  "primary": "border-accent-fill bg-accent-fill text-white hover:bg-accent-fill-hover disabled:bg-accent-fill-disabled disabled:text-accent-fill-hover",
-  "secondary": "border-line bg-surface text-ink hover:bg-surface-subtle",
+  // than a disabled one. It uses full-strength `ink` and no whole-button
+  // opacity: on the dark disabled fill the old accent ink was 1.72:1, while
+  // `ink` clears AA on `accent-fill-disabled` in both renditions (9.60:1 dark,
+  // 11.45:1 light for the default palette).
+  "primary": "border-accent-fill bg-accent-fill text-white hover:bg-accent-fill-hover disabled:border-accent-fill-disabled disabled:bg-accent-fill-disabled disabled:text-ink",
+  "secondary": "border-line bg-surface text-ink hover:bg-surface-subtle disabled:opacity-50",
   // Muted outlined action button used in toolbars/embeds (icon + short label).
-  "toolbar": "border-line bg-surface text-ink-soft hover:bg-surface-subtle hover:text-ink",
+  "toolbar": "border-line bg-surface text-ink-soft hover:bg-surface-subtle hover:text-ink disabled:opacity-50",
 };
 
 const sizes: Record<ButtonSize, string> = {
@@ -46,7 +49,7 @@ export function Button({
         // lines (the host-settings "Save" button, 44px wide) — a button whose
         // text is unreadable is not a button anyone can use, and the layout
         // should make room instead.
-        "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md border font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+        "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md border font-medium transition-colors disabled:cursor-not-allowed",
         sizes[size],
         variants[variant],
         className,

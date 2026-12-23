@@ -43,6 +43,7 @@ struct ScheduledSettingsSnapshot {
 }
 
 pub(super) struct AcceptedRunSnapshot {
+    pub(super) automatic_persistent: bool,
     run_loop: crate::agent::Loop,
     settings: ScheduledSettingsSnapshot,
 }
@@ -97,6 +98,7 @@ impl RunInputBoundary {
 /// turn without a card carries none.
 #[derive(Clone, Copy)]
 pub(super) struct PromptText<'a> {
+    automatic_persistent: bool,
     message: &'a str,
     model_context: &'a str,
     choice: Option<&'a future_rpc::payloads::QueuedRunChoice>,
@@ -108,6 +110,7 @@ impl<'a> PromptText<'a> {
             message,
             model_context,
             choice: None,
+            automatic_persistent: false,
         }
     }
 
@@ -118,6 +121,13 @@ impl<'a> PromptText<'a> {
     ) -> Self {
         self.choice = choice;
         self
+    }
+
+    pub(super) fn continuation(message: &'a str) -> Self {
+        Self {
+            automatic_persistent: true,
+            ..Self::new(message, "")
+        }
     }
 
     fn user_only(message: &'a str) -> Self {
@@ -595,7 +605,11 @@ impl ServerSession {
         }
         self.scheduled_snapshots.insert(
             ack.run_id.clone(),
-            AcceptedRunSnapshot { run_loop, settings },
+            AcceptedRunSnapshot {
+                run_loop,
+                settings,
+                automatic_persistent: prompt.automatic_persistent,
+            },
         );
         // Only a supersede that actually replaced the queue asked for the
         // interruption this delivers: an append (the compaction case) leaves any
@@ -860,6 +874,11 @@ impl ServerSession {
             Ok(lease) => lease,
             Err(error) => {
                 if !self.ephemeral {
+                    if let Err(cleanup_error) =
+                        crate::persistent::activation_failed(self, &request.run_id)
+                    {
+                        tracing::error!(%cleanup_error,"could not release failed persistent activation");
+                    }
                     if let Err(storage_error) = self
                         .session_manager
                         .cancel_queued_receipts(&self.session_id, &affected)
@@ -946,6 +965,9 @@ impl ServerSession {
             self.session_manager
                 .ensure_execution_allowed(&self.session_id)?;
         }
+        let automatic_persistent = accepted_snapshot
+            .as_ref()
+            .is_some_and(|s| s.automatic_persistent);
         let accepted_settings = accepted_snapshot
             .as_ref()
             .map(|snapshot| &snapshot.settings);
@@ -985,13 +1007,14 @@ impl ServerSession {
             crate::approval_review::account_sandbox_policy(policy, signed_in)
         });
 
-        // Whether the active model accepts image input (catalog modalities).
-        // Computed before the tool snapshot so Computer Use is only offered to
-        // a vision-capable model.
-        let model_supports_images = self
+        // Whether the active model accepts image/audio/video input (catalog
+        // modalities). Computed before the tool snapshot so Computer Use is only
+        // offered to a vision-capable model; media gates drive prompt assembly.
+        let model_modalities = self
             .model_registry
             .read()
-            .request_model_accepts_images(&run_model);
+            .request_model_input_modalities(&run_model);
+        let model_supports_images = model_modalities.image;
         let effective_tools = self.effective_run_tools(model_supports_images);
 
         let cwd_path = std::path::Path::new(&run_cwd);
@@ -1091,7 +1114,7 @@ impl ServerSession {
             prompt.model_context,
             images,
             attachments,
-            model_supports_images,
+            model_modalities,
             &|path| {
                 let image = crate::utils::image_data_url_for_model(path);
                 if preserve_user_images {
@@ -1167,6 +1190,32 @@ impl ServerSession {
                 return Err(anyhow::anyhow!("injected post-start failure"));
             }
         }
+        let resolve_goal = if let Some(request) = scheduled.filter(|_| !self.ephemeral) {
+            match crate::persistent::activate(
+                self,
+                &run_lease.run_id,
+                prompt.message,
+                automatic_persistent.then_some(request.client_request_id.as_str()),
+            ) {
+                Ok(resolve) => resolve,
+                Err(error) => {
+                    let _ = self.runtime.begin_finalizing(&run_lease);
+                    let _ = self.runtime.finish(&run_lease);
+                    let _ = self.scheduler.finish_active(&run_lease.run_id);
+                    return Err(error);
+                }
+            }
+        } else {
+            false
+        };
+        let goal_source = resolve_goal.then(|| {
+            (
+                self.model_registry.clone(),
+                self.session_manager.clone(),
+                self.session_id.clone(),
+                run_lease.run_id.clone(),
+            )
+        });
         self.broadcaster.start_run_with_sequence(
             run_lease.run_id.clone(),
             run_lease.epoch as i64,
@@ -1319,6 +1368,7 @@ impl ServerSession {
             self.source_meta.clone()
         };
         let auto_compaction = self.auto_compaction;
+        let computer_use_enabled = self.computer_use_enabled;
         let append_system_prompt = if segmented_storage {
             String::new()
         } else {
@@ -1453,6 +1503,19 @@ impl ServerSession {
                 .push_str(future_fusion::DISCUSSION_POLICY);
             run_loop.system_prompt.push('\n');
             run_loop.config.system_prompt = run_loop.system_prompt.clone();
+        }
+
+        if !fusion_inner {
+            run_loop.tools.retain(|tool| {
+                !matches!(
+                    tool.def.function.name.as_str(),
+                    "persistent_finish"
+                        | "persistent_wait"
+                        | "persistent_pause"
+                        | "persistent_update"
+                )
+            });
+            run_loop.tools.extend(crate::persistent::tools());
         }
 
         // Auto is an approval reviewer, never a new OS sandbox tier. A failed
@@ -1597,6 +1660,54 @@ impl ServerSession {
                     drop(previous);
                 }
             });
+        let persistent_prompt_manager = self.session_manager.clone();
+        let persistent_prompt_session = self.session_id.clone();
+        let persistent_prompt_run = run_lease.run_id.clone();
+        let persistent_tools_manager = persistent_prompt_manager.clone();
+        let persistent_tools_session = persistent_prompt_session.clone();
+        let persistent_tools_run = persistent_prompt_run.clone();
+        let persistent_credit_manager = persistent_prompt_manager.clone();
+        let persistent_credit_session = persistent_prompt_session.clone();
+        let persistent_credit_run = persistent_prompt_run.clone();
+        let persistent_credits = self.cumulative_cost.clone();
+        let dynamic_system_prompt: Option<crate::agent::DynamicSystemPromptCallback> =
+            (!fusion_inner).then(|| {
+                Arc::new(move || {
+                    crate::persistent::active_context(
+                        &persistent_prompt_manager,
+                        &persistent_prompt_session,
+                        &persistent_prompt_run,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|(_, context)| context)
+                    .unwrap_or_default()
+                }) as crate::agent::DynamicSystemPromptCallback
+            });
+        let tool_filter: Option<crate::agent::ToolFilterCallback> = (!fusion_inner).then(|| {
+            Arc::new(move || {
+                crate::persistent::hidden_tools(
+                    &persistent_tools_manager,
+                    &persistent_tools_session,
+                    &persistent_tools_run,
+                )
+                .unwrap_or_default()
+            }) as crate::agent::ToolFilterCallback
+        });
+        let before_model_request: Option<crate::agent::ModelPreflightCallback> = (!fusion_inner)
+            .then(|| {
+                Arc::new(move |reserve_micros: u64| {
+                    let cost = (*persistent_credits.lock() * 1_000_000.0).round().max(0.0) as i64;
+                    crate::persistent::preflight(
+                        &persistent_credit_manager,
+                        &persistent_credit_session,
+                        &persistent_credit_run,
+                        cost,
+                        reserve_micros,
+                    )
+                }) as crate::agent::ModelPreflightCallback
+            });
+
         let stream_ctx = crate::agent::StreamContext {
             segmented_storage: broadcaster.uses_segmented_storage(),
             on_failure_messages:broadcaster.uses_segmented_storage().then_some(on_failure_messages),
@@ -1615,6 +1726,9 @@ impl ServerSession {
             cua_observation: Default::default(),
             view_image: Default::default(),
             cua_program: self.cua_program.clone(),
+            dynamic_system_prompt,
+            tool_filter,
+            before_model_request,
             compaction_journal: (!is_ephemeral).then(|| crate::compaction::CompactionJournal::new(
                 self.session_manager.clone(),self.persistence.clone(),self.session_id.clone(),
                 serde_json::json!({"model":run_model,"thinking":run_thinking_level,"cwd":session_cwd,
@@ -1641,6 +1755,9 @@ impl ServerSession {
         self.computer_use_full_access
             .store(full_access, std::sync::atomic::Ordering::Relaxed);
         let full_access_flag = self.computer_use_full_access.clone();
+        // Live session gate for old callers, replayed tool calls and a toggle
+        // made while this run is already in flight.
+        let computer_use_program = self.cua_program.clone();
         run_loop.config.before_tool_call = Some(Arc::new(move |tool_name, tool_id, arguments| {
             if fusion_inner {
                 return (!future_fusion::INNER_TOOL_NAMES.contains(&tool_name)).then(|| {
@@ -1657,6 +1774,12 @@ impl ServerSession {
                 if !crate::computer_use::settings_enabled() {
                     return Some(crate::types::ToolCallResult {
                         result: "Computer Use is unavailable in this build.".to_string(),
+                        is_error: true,
+                    });
+                }
+                if !computer_use_program.is_enabled() {
+                    return Some(crate::types::ToolCallResult {
+                        result: "Computer Use is turned off for this session.".to_string(),
                         is_error: true,
                     });
                 }
@@ -1856,6 +1979,10 @@ impl ServerSession {
         // the run cannot return to Idle before that durable boundary succeeds.
         let perm = run_permission_level;
         let scope_sandbox = sandbox.clone();
+        let persistent_manager = session_manager.clone();
+        let persistent_session_id = session_id.clone();
+        let persistent_run_id = run_lease.run_id.clone();
+        let persistent_broadcaster = broadcaster.clone();
         let run_task = async move {
             // Anchors for per-reply metadata written at the save site: wall-clock
             // start and the session-cumulative output-token count before this
@@ -1863,56 +1990,85 @@ impl ServerSession {
             // entry so the GUI can show "time · N tokens" when reloading history.
             let run_start = std::time::Instant::now();
             let out_start = tokens_out.load(std::sync::atomic::Ordering::Relaxed);
-            let result = crate::tools::with_tool_scope(
-                crate::tools::ScopeOptions {
-                    workspace: session_cwd.clone(),
-                    permission_level: perm,
-                    interrupt_flag: shared_interrupt_flag,
-                    sandbox: scope_sandbox,
-                    escalation: Some(escalation),
-                    on_sandboxed: Some(on_sandboxed),
-                },
-                async {
-                    // The accepted input's identity is frozen above, but its
-                    // owned model snapshot is prepared after releasing the
-                    // ServerSession command lock and off Tokio's worker threads.
-                    let source = messages_arc.clone();
-                    let interrupt = run_loop.interrupt_flag();
-                    let child_work = crate::service::work::process_child_work();
-                    let initial_messages = tokio::task::spawn_blocking(move || {
-                        let _child_work = child_work;
-                        let messages = input_boundary.snapshot(&source.read(), &interrupt)?;
-                        if let Some(gate) = review_initializer {
-                            gate.initialize_review_history(
-                                &messages[..messages.len().saturating_sub(1)],
-                            );
-                        }
-                        anyhow::Ok(messages)
-                    })
-                    .await
-                    .map_err(|error| anyhow::anyhow!("run input preparation failed: {error}"))??;
-                    let be = broadcaster.clone();
-                    let segmented = be.uses_segmented_storage();
-                    run_loop
-                        .run_streaming_with_messages(
-                            initial_messages,
-                            &stream_ctx,
-                            |_| {},
-                            move |event| {
-                                if let Some(event) = run_event_to_sse_for_storage(event, segmented)
-                                {
-                                    if segmented {
-                                        be.broadcast_deferred(event);
-                                    } else {
-                                        be.broadcast(event);
-                                    }
-                                }
-                            },
-                            Some(interrupt_rx),
-                        )
+            let result = crate::persistent::with_tool_context(
+                persistent_manager,
+                persistent_session_id,
+                persistent_run_id,
+                persistent_broadcaster,
+                session_cwd.clone().into(),
+                crate::tools::with_tool_scope(
+                    crate::tools::ScopeOptions {
+                        workspace: session_cwd.clone(),
+                        permission_level: perm,
+                        interrupt_flag: shared_interrupt_flag,
+                        sandbox: scope_sandbox,
+                        escalation: Some(escalation),
+                        on_sandboxed: Some(on_sandboxed),
+                    },
+                    async {
+                        // The accepted input's identity is frozen above, but its
+                        // owned model snapshot is prepared after releasing the
+                        // ServerSession command lock and off Tokio's worker threads.
+                        let source = messages_arc.clone();
+                        let interrupt = run_loop.interrupt_flag();
+                        let child_work = crate::service::work::process_child_work();
+                        let (initial_messages, proceed) = tokio::task::spawn_blocking(move || {
+                            let _child_work = child_work;
+                            let messages = input_boundary.snapshot(&source.read(), &interrupt)?;
+                            if let Some(gate) = review_initializer {
+                                gate.initialize_review_history(
+                                    &messages[..messages.len().saturating_sub(1)],
+                                );
+                            }
+                            let mut proceed = true;
+                            if let Some((registry, manager, sid, run_id)) = goal_source {
+                                use crate::rpc::commands::persistent_objective as goal;
+                                let context = goal::build_context(&messages, None, None, None)
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!("No text for persistent objective")
+                                    })?;
+                                let proposal = goal::propose(&run_model, &registry, &context)?;
+                                anyhow::ensure!(
+                                    !interrupt.load(std::sync::atomic::Ordering::Relaxed),
+                                    "run cancelled during objective generation"
+                                );
+                                proceed = crate::persistent::resolve_chat_goal(
+                                    &manager, &sid, &run_id, proposal,
+                                )?;
+                            }
+                            anyhow::Ok((messages, proceed))
+                        })
                         .await
-                        .map(|(_, final_messages)| final_messages)
-                },
+                        .map_err(|error| {
+                            anyhow::anyhow!("run input preparation failed: {error}")
+                        })??;
+                        if !proceed {
+                            return Ok(initial_messages);
+                        }
+                        let be = broadcaster.clone();
+                        let segmented = be.uses_segmented_storage();
+                        run_loop
+                            .run_streaming_with_messages(
+                                initial_messages,
+                                &stream_ctx,
+                                |_| {},
+                                move |event| {
+                                    if let Some(event) =
+                                        run_event_to_sse_for_storage(event, segmented)
+                                    {
+                                        if segmented {
+                                            be.broadcast_deferred(event);
+                                        } else {
+                                            be.broadcast(event);
+                                        }
+                                    }
+                                },
+                                Some(interrupt_rx),
+                            )
+                            .await
+                            .map(|(_, final_messages)| final_messages)
+                    },
+                ),
             )
             .await;
 
@@ -2086,6 +2242,14 @@ impl ServerSession {
                     session_name
                 };
                 let total_cost = *cumulative_cost.lock();
+                let persistent_write = crate::persistent::prepare_terminal(
+                    &session_manager,
+                    &session_id,
+                    &session_cwd,
+                    &commit_run_id,
+                    terminal_state,
+                    (total_cost * 1_000_000.0).round().max(0.0) as i64,
+                )?;
                 let mut info = serde_json::json!({
                     "tokens_in": tokens_in.load(Ordering::Relaxed),
                     "tokens_out": tokens_out.load(Ordering::Relaxed),
@@ -2105,6 +2269,10 @@ impl ServerSession {
                     "cost_split_complete": cost_split_complete
                         .load(std::sync::atomic::Ordering::Relaxed),
                     "session_name": resolved_name,
+                    // Persisted for the first run of a brand-new session; an
+                    // existing session writes mid-run changes via update_info,
+                    // and legacy commits merge the latest value by key.
+                    "computer_use_enabled": computer_use_enabled,
                 });
                 if segmented_storage && !automatic_name {
                     // A frozen explicit title is not a run-owned counter. A
@@ -2193,7 +2361,10 @@ impl ServerSession {
                 // Keep the terminal marker last. A crash before the fsync may
                 // leave a missing/partial tail, but cannot expose a terminal
                 // marker followed by an incomplete metadata record.
-                match session_persistence.commit_run(vec![info_entry.clone(), terminal.clone()]) {
+                match session_persistence.commit_run_with_persistent(
+                    vec![info_entry.clone(), terminal.clone()],
+                    persistent_write.clone(),
+                ) {
                     Ok(()) => anyhow::Ok(()),
                     Err(commit_error) => {
                         if session_manager.storage()?.storage_format(&session_id)?
@@ -2218,7 +2389,8 @@ impl ServerSession {
                             run_started,
                             terminal,
                         );
-                        session_persistence.rewrite_run_snapshot(session)?;
+                        session_persistence
+                            .rewrite_run_snapshot_with_persistent(session, persistent_write)?;
                         anyhow::Ok(())
                     }
                 }
@@ -2554,7 +2726,9 @@ impl ServerSession {
         &self,
         model_supports_images: bool,
     ) -> Vec<crate::types::AgentTool> {
-        let cua_enabled = crate::computer_use::settings_enabled() && model_supports_images;
+        let cua_enabled = crate::computer_use::settings_enabled()
+            && self.computer_use_enabled
+            && model_supports_images;
         if self.tools_customized {
             if let Some(names) = &self.custom_tool_names {
                 return crate::tools::all_tools_for(cua_enabled, model_supports_images)
@@ -2599,6 +2773,7 @@ impl ServerSession {
                 let name = &tool.def.function.name;
                 if crate::computer_use::is_tool_name(name) {
                     return crate::computer_use::settings_enabled()
+                        && self.computer_use_enabled
                         && current
                             .iter()
                             .any(|t| crate::computer_use::is_tool_name(&t.def.function.name))
@@ -2631,6 +2806,14 @@ impl ServerSession {
         thinking_level: &str,
         no_context_files: bool,
     ) -> (String, Vec<String>) {
+        // Prompt and wire schema must agree: with either the global or this
+        // session's switch off, no Computer Use section is injected even if a
+        // caller passed an unfiltered/stale tool list (e.g. the live-loop
+        // fallback in current_system_prompt).
+        let mut tools = tools;
+        if !(crate::computer_use::settings_enabled() && self.computer_use_enabled) {
+            tools.retain(|tool| !crate::computer_use::is_tool_name(&tool.def.function.name));
+        }
         PromptIdentity::of(self).build(cwd, tools, model, thinking_level, no_context_files)
     }
 
@@ -2745,6 +2928,7 @@ impl ServerSession {
                     .load(std::sync::atomic::Ordering::Relaxed),
                 "session_name": session_name,
                 "auto_compaction": self.auto_compaction,
+                "computer_use_enabled": self.computer_use_enabled,
                 "append_system_prompt": self.append_system_prompt.clone(),
                 "system_prompt": self.custom_system_prompt.clone(),
                 "parent_session_id": parent_session_id,

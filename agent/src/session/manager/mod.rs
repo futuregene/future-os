@@ -257,10 +257,11 @@ impl Manager {
 
     /// Explicit run commits publish canonical replay termination atomically.
     /// Ordinary append/import/reset operations must not synthesize new events.
-    pub(crate) fn commit_run_entries_synced(
+    pub(crate) fn commit_run_entries_synced_with_persistent(
         &self,
         id: &str,
         entries: &[SessionEntry],
+        persistent: Option<crate::persistent::TerminalWrite>,
     ) -> Result<()> {
         self.prepare_session(id)?;
         let store = self.storage()?;
@@ -287,7 +288,7 @@ impl Manager {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        store.commit_terminal_entries(id, values)?;
+        store.commit_terminal_entries_with_persistent(id, values, persistent)?;
         self.invalidate_display_projection(id);
         Ok(())
     }
@@ -569,6 +570,14 @@ impl Manager {
     }
 
     pub fn save(&self, session: &Session) -> Result<()> {
+        self.save_with_persistent(session, None)
+    }
+
+    pub(crate) fn save_with_persistent(
+        &self,
+        session: &Session,
+        persistent: Option<crate::persistent::TerminalWrite>,
+    ) -> Result<()> {
         #[cfg(test)]
         if self
             .fail_saves_remaining
@@ -584,8 +593,11 @@ impl Manager {
         } else {
             self.storage()?.bind_events(&session.id)?;
         }
-        self.storage()?
-            .replace(&session.id, Self::encoded(&session.entries)?)?;
+        self.storage()?.replace_with_persistent(
+            &session.id,
+            Self::encoded(&session.entries)?,
+            persistent,
+        )?;
         self.invalidate_display_projection(&session.id);
         Ok(())
     }

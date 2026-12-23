@@ -337,6 +337,10 @@ mod tests {
                 presence.get("catalogEpoch").is_some(),
                 "and the generation that revision belongs to: {presence}"
             );
+            assert!(
+                presence["catalogVersion"].get("epoch").is_none(),
+                "the handshake carries the epoch once, not also inside catalogVersion: {presence}"
+            );
         }
         assert_eq!(
             context.presence("pair_controller", "bridge_context")["control"],

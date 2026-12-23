@@ -97,6 +97,21 @@ impl ProtocolAdapter for OpenAiResponsesAdapter {
                     .collect(),
             );
         }
+        // Native video understanding requires the server-side `video_read` tool
+        // alongside the `input_video_reference` content part.
+        let has_video = request.messages.iter().any(|message| {
+            message
+                .content
+                .iter()
+                .any(|block| matches!(block, crate::types::ContentBlock::Video { .. }))
+        });
+        if has_video {
+            let tools = body["tools"].as_array_mut();
+            match tools {
+                Some(tools) => tools.push(json!({"type": "video_read", "execution": "server"})),
+                None => body["tools"] = json!([{"type": "video_read", "execution": "server"}]),
+            }
+        }
         if let Some(name) = crate::llm::schema::required_tool(target, request)? {
             body["tool_choice"] = json!({"type":"function", "name":name});
         }
@@ -467,7 +482,10 @@ impl ProtocolAdapter for OpenAiResponsesAdapter {
     }
 }
 
-fn lower_message(message: &crate::types::AgentMessage, input: &mut Vec<Value>) -> Result<()> {
+pub(in crate::llm) fn lower_message(
+    message: &crate::types::AgentMessage,
+    input: &mut Vec<Value>,
+) -> Result<()> {
     let mut pending_content = Vec::new();
     for block in super::reviewed_content(message) {
         match block {
@@ -479,6 +497,30 @@ fn lower_message(message: &crate::types::AgentMessage, input: &mut Vec<Value>) -
                 if let Some(url) = image_url.url {
                     pending_content
                         .push(json!({"type": "input_image", "image_url": url, "detail": "auto"}));
+                }
+            }
+            ContentBlock::Audio { audio_url } => {
+                if let Some(url) = audio_url.url {
+                    pending_content.push(json!({"type": "input_audio", "audio_url": url}));
+                } else if let Some(file_id) = audio_url.file_id {
+                    pending_content.push(json!({"type": "input_audio", "file_id": file_id}));
+                }
+            }
+            ContentBlock::Video { video_url } => {
+                if let Some(file_id) = video_url.file_id {
+                    pending_content.push(json!({
+                        "type": "input_video_reference",
+                        "execution": "server",
+                        "file_id": file_id,
+                    }));
+                } else if let Some(url) = video_url.url {
+                    // Native video understanding needs a Files API file_id; keep
+                    // the data URL on the reference for bridges that inline it.
+                    pending_content.push(json!({
+                        "type": "input_video_reference",
+                        "execution": "server",
+                        "video_url": url,
+                    }));
                 }
             }
             ContentBlock::Reasoning {
@@ -1119,6 +1161,36 @@ mod tests {
             event: Some(event_type.into()),
             data: body.to_string(),
         }
+    }
+
+    #[test]
+    fn lower_message_serializes_audio_and_video_blocks() {
+        use crate::types::{AgentMessage, ContentBlock, MediaUrlData};
+        let message = AgentMessage {
+            role: "user".into(),
+            content: vec![
+                ContentBlock::text("watch and listen"),
+                ContentBlock::audio("data:audio/mpeg;base64,SUQz"),
+                ContentBlock::Video {
+                    video_url: MediaUrlData {
+                        url: None,
+                        file_id: Some("file-video".into()),
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        let mut input = Vec::new();
+        lower_message(&message, &mut input).unwrap();
+        let content = &input[0]["content"];
+        assert_eq!(
+            content[1],
+            json!({"type": "input_audio", "audio_url": "data:audio/mpeg;base64,SUQz"})
+        );
+        assert_eq!(
+            content[2],
+            json!({"type": "input_video_reference", "execution": "server", "file_id": "file-video"})
+        );
     }
 
     #[test]

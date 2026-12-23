@@ -10,8 +10,9 @@
 
 mod database_maintenance;
 mod observability;
+pub(crate) mod persistent_objective;
 mod providers;
-mod run_control;
+pub(crate) mod run_control;
 mod session_lifecycle;
 mod session_reset;
 mod session_title;
@@ -122,6 +123,9 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         return providers::cmd_delete_provider(state, id, &cmd);
     }
 
+    if cmd_type == "codex_adapter" {
+        return providers::codex_adapter(state, id, &cmd.message);
+    }
     // One ad-hoc provider round trip for the custom-provider editor's
     // thinking-level detection. Sessionless: it touches no stored config and
     // no conversation, only the provider/model the caller is editing.
@@ -426,6 +430,7 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         "retry_persistence",
         "set_auto_compaction",
         "set_auto_retry",
+        "set_session_computer_use",
         "set_choice_cards",
         "set_context_files",
         "set_cwd",
@@ -508,11 +513,15 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
                 | "set_sandbox_policy"
                 | "set_auto_retry"
                 | "set_auto_compaction"
+                | "get_session_computer_use"
+                | "set_session_computer_use"
                 | "set_thinking_level"
                 | "cycle_thinking_level"
                 | "set_tools"
                 | "disable_tools"
                 | "disable_builtin_tools"
+                | "persistent_get"
+                | "persistent_control"
         )
     {
         if let Err(error) = ServerSession::ensure_history_loaded_unlocked(&session) {
@@ -525,6 +534,8 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
     }
     match cmd_type.as_str() {
         "prompt" => run_control::handle_prompt(state, &session, &cmd, id),
+        "persistent_get" => run_control::handle_persistent_get(&session, id),
+        "persistent_control" => run_control::handle_persistent_control(&session, &cmd, id),
         "cancel_queued_run" => run_control::handle_cancel_queued_run(&session, &cmd, id),
         "release_queued_run" => run_control::handle_release_queued_run(&session, &cmd, id),
         "edit_queued_run" => run_control::handle_edit_queued_run(&session, &cmd, id),
@@ -550,6 +561,8 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         "compact" => settings::handle_compact(&session, &cmd, id),
         "set_auto_compaction" => settings::handle_set_auto_compaction(&session, &cmd, id),
         "set_auto_retry" => settings::handle_set_auto_retry(&session, &cmd, id),
+        "get_session_computer_use" => settings::handle_get_session_computer_use(&session, id),
+        "set_session_computer_use" => settings::handle_set_session_computer_use(&session, &cmd, id),
         "set_context_files" => settings::handle_set_context_files(&session, &cmd, id),
         "set_choice_cards" => settings::handle_set_choice_cards(&session, &cmd, id),
         "set_system_prompt" => settings::handle_set_system_prompt(&session, &cmd, id),

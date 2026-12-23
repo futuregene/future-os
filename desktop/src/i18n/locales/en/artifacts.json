@@ -45,6 +45,10 @@
     "opening": "Opening",
     "export": "Export",
     "exporting": "Exporting",
+    "saveAsApp": "Save as app",
+    "savingAsApp": "Saving…",
+    "saveAsAppSuccess": "Saved as app {{id}}",
+    "openSavedApp": "Open app",
     "deleteAction": "Delete",
     "deleting": "Deleting"
   },

@@ -107,4 +107,83 @@ describe("computerUsePage", () => {
     await flush();
     expect(container.textContent).toContain("Not available on this platform yet");
   });
+
+  it("shows prerequisite checks and distinguishes missing required from optional checks", async () => {
+    invokeCommand.mockResolvedValueOnce(status({
+      prerequisites: [
+        { id: "helper", ok: false, required: true, detail: "helper not installed" },
+        { id: "future_cli", ok: false, required: false, detail: "not found on PATH" },
+      ],
+    }));
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    expect(container.textContent).toContain("Prerequisites");
+    expect(container.textContent).toContain("Helper installed");
+    expect(container.textContent).toContain("helper not installed");
+    expect(container.textContent).toContain("future CLI");
+    expect(container.textContent).toContain("Missing");
+    expect(container.textContent).toContain("Optional, not found");
+  });
+
+  it("shows backend, capabilities, degradation and last request timing from shared status", async () => {
+    invokeCommand.mockResolvedValueOnce(status({
+      enabled: true,
+      running: true,
+      backend: { name: "macos_scscreenshot", kind: "native" },
+      capabilities: {
+        windowTargeting: true,
+        imageHandle: true,
+        binaryAttachments: false,
+        routes: ["background", "system"],
+        maxElements: 2000,
+      },
+      degradation: { reason: "stream_unavailable", detail: "fallback to single capture" },
+      lastRequestMs: 42.5,
+    }));
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    expect(container.textContent).toContain("Backend & diagnostics");
+    expect(container.textContent).toContain("macos_scscreenshot");
+    expect(container.textContent).toContain("imageHandle");
+    expect(container.textContent).toContain("routes: background, system");
+    expect(container.textContent).toContain("maxElements: 2000");
+    expect(container.textContent).not.toContain("binaryAttachments");
+    expect(container.textContent).toContain("stream_unavailable");
+    expect(container.textContent).toContain("fallback to single capture");
+    expect(container.textContent).toContain("42.5 ms");
+  });
+
+  it("falls back gracefully when shared diagnostics are absent and refreshes only on demand", async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    invokeCommand.mockResolvedValueOnce(status({ enabled: true, running: true }));
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    expect(container.textContent).toContain("Backend & diagnostics");
+    expect(container.textContent).toContain("Default backend");
+    expect(container.textContent).toContain("Not reported");
+    expect(container.textContent).toContain("None");
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+
+    invokeCommand.mockResolvedValueOnce(status({
+      enabled: true,
+      running: true,
+      backend: "native-windows-dxgi",
+      features: ["dxgi", "uia_cache"],
+      degradation: ["uia_cache_disabled"],
+      lastRequestMs: 7,
+    }));
+    const refreshButton = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find(button => button.textContent === "Refresh")!;
+    act(() => refreshButton.click());
+    await flush();
+    expect(invokeCommand).toHaveBeenCalledTimes(2);
+    expect(invokeCommand).toHaveBeenLastCalledWith("get_computer_use_status");
+    expect(container.textContent).toContain("native-windows-dxgi");
+    expect(container.textContent).toContain("dxgi");
+    expect(container.textContent).toContain("uia_cache");
+    expect(container.textContent).toContain("uia_cache_disabled");
+    expect(container.textContent).toContain("7 ms");
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    setIntervalSpy.mockRestore();
+  });
 });

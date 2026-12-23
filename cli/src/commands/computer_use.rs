@@ -98,6 +98,18 @@ fn print_status(
         out.log(&format!("Frontmost app: {app}"));
     }
     out.log(&format!("Endpoint: {}", status.socket_path));
+    if !status.prerequisites.is_empty() {
+        out.log("Prerequisites:");
+        for check in &status.prerequisites {
+            let state = match (check.required, check.ok) {
+                (true, true) => "ok",
+                (true, false) => "missing",
+                (false, true) => "optional ok",
+                (false, false) => "optional",
+            };
+            out.log(&format!("  [{state}] {}: {}", check.id, check.detail));
+        }
+    }
     if let Some(error) = &status.error {
         out.log(&format!("Note: {error}"));
     }

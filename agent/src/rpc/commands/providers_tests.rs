@@ -7,6 +7,60 @@ use crate::rpc::handle_command_internal;
 use crate::test_support::TestHome;
 
 #[test]
+fn codex_is_opt_in_and_disable_invalidates_a_pending_check_without_losing_settings() {
+    let home = TestHome::new();
+    let state = make_app_state();
+    let action = |name: &str| {
+        let mut cmd = make_cmd("codex_adapter");
+        cmd.message = name.to_owned();
+        parse_response(&handle_command_internal(&state, cmd))
+    };
+    let path = home.settings_path();
+    assert_eq!(action("status")["data"]["enabled"], false);
+    assert_eq!(action("recheck")["data"]["state"], "disabled");
+    assert_eq!(action("toggle")["success"], false);
+    assert!(!path.exists());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"extra":42,"defaultModel":"codex-cli/test"}"#).unwrap();
+    crate::config::providers::set_codex_enabled(true).unwrap();
+    assert!(
+        crate::config::load_settings(&path)
+            .unwrap()
+            .codex_adapter_enabled
+    );
+    {
+        let mut status = state.control_plane.codex.lock();
+        status.enabled = true;
+        status.state = "checking";
+        status.generation = 7;
+    }
+    assert_eq!(action("recheck")["data"]["state"], "checking");
+    assert_eq!(action("disable")["data"]["state"], "disabled");
+    assert_ne!(state.control_plane.codex.lock().generation, 7);
+    assert_eq!(
+        read_json(&path),
+        serde_json::json!({"extra":42,"defaultModel":"codex-cli/test","codexAdapterEnabled":false})
+    );
+    std::fs::write(&path, "not valid JSON").unwrap();
+    assert_eq!(action("enable")["success"], false);
+    assert_eq!(action("status")["data"]["enabled"], false);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "not valid JSON");
+}
+
+#[test]
+fn codex_thinking_probe_cannot_start_a_disabled_adapter() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    let mut cmd = make_cmd("probe_thinking_level");
+    let mut spec = probe_spec(crate::llm::codex::ENDPOINT, "ultra");
+    spec.provider_id = crate::llm::codex::PROVIDER.into();
+    cmd.thinking_probe = Some(spec);
+    let reply = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(reply["success"], false);
+    assert!(reply["error"].as_str().unwrap().contains("not ready"));
+}
+
+#[test]
 fn set_auth_rejects_missing_payload_provider_and_noop() {
     let state = make_app_state();
 

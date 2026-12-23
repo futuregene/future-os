@@ -26,6 +26,10 @@ pub fn mark_thread_opened(thread_id: String) -> Result<(), crate::Error> {
     store::mark_thread_opened(&thread_id)
 }
 
+pub fn set_thread_app(thread_id: String, app_id: String) -> Result<(), crate::Error> {
+    store::set_thread_app(&thread_id, &app_id)
+}
+
 pub fn set_foreground_thread(thread_id: Option<String>) {
     super::auto_archive::set_foreground_thread(thread_id);
 }
@@ -517,7 +521,7 @@ pub async fn compact_thread_context(thread_id: String) -> Result<serde_json::Val
 
 /// Read Agent history, or preserved GUI history when upgrading an older DB.
 pub async fn get_session_entries(thread_id: String) -> Result<serde_json::Value, crate::Error> {
-    read_thread_history(&thread_id, None, None).await
+    read_thread_history(&thread_id, None, None, false).await
 }
 
 /// One UI history page. Full-history callers keep using get_session_entries.
@@ -531,14 +535,69 @@ pub async fn get_session_entries_page(
         &thread_id,
         Some((before, limit.clamp(1, 100))),
         history_source.as_deref(),
+        false,
     )
     .await
+}
+
+/// Lightweight first-paint page: each requested exchange carries its prompt and
+/// final answer plus process counts, not the whole run's tool history. Older
+/// agents (or non-canonical sessions) fall back to the ordinary full page, so
+/// the caller can keep the same cursor and expansion contract.
+pub async fn get_session_entries_folded_page(
+    thread_id: String,
+    before: Option<i64>,
+    limit: i64,
+    history_source: Option<String>,
+) -> Result<serde_json::Value, crate::Error> {
+    read_thread_history(
+        &thread_id,
+        Some((before, limit.clamp(1, 100))),
+        history_source.as_deref(),
+        true,
+    )
+    .await
+}
+
+/// Expand one folded exchange into its contiguous display rows (for the lazy
+/// process row). Oversized rows are reassembled from the Agent's fragments.
+pub async fn get_thread_exchange_entries(
+    thread_id: String,
+    start_ordinal: i64,
+    end_ordinal: i64,
+    limit: i64,
+) -> Result<serde_json::Value, crate::Error> {
+    let thread = store::get_thread(&thread_id)?.ok_or("Thread not found.")?;
+    let session_id = thread
+        .agent_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .or(store::legacy_session_id(&thread_id)?)
+        .ok_or("Conversation history is unavailable: restore its matching Agent database or legacy sessions backup.")?;
+    crate::remote_host::business::read_exchange_page(
+        session_id,
+        start_ordinal,
+        end_ordinal,
+        limit.clamp(1, 300),
+    )
+    .await
+    .map_err(Into::into)
+}
+
+fn folded_history_unsupported(error: &crate::Error) -> bool {
+    let message = error.to_string().to_ascii_lowercase();
+    message.contains("history_folding_unsupported")
+        || message.contains("unknown command")
+        || message.contains("unsupported")
 }
 
 async fn read_thread_history(
     thread_id: &str,
     page: Option<(Option<i64>, i64)>,
     expected_source: Option<&str>,
+    folded: bool,
 ) -> Result<serde_json::Value, crate::Error> {
     let thread = store::get_thread(thread_id)?.ok_or("Thread not found.")?;
     let canonical = thread
@@ -612,13 +671,37 @@ async fn read_thread_history(
                     } else {
                         match page {
                             Some((before, limit)) => {
-                                crate::agent_bridge::get_session_entries_before_with_client(
-                                    &client,
-                                    session_id.clone(),
-                                    before.unwrap_or(i64::MAX),
-                                    limit,
-                                )
-                                .await
+                                if folded {
+                                    let request = before.unwrap_or(i64::MAX);
+                                    match crate::agent_bridge::get_session_entries_folded_with_client(
+                                        &client,
+                                        session_id.clone(),
+                                        request,
+                                        limit,
+                                    )
+                                    .await
+                                    {
+                                        Ok(value) => Ok(value),
+                                        Err(error) if folded_history_unsupported(&error) => {
+                                            crate::agent_bridge::get_session_entries_before_with_client(
+                                                &client,
+                                                session_id.clone(),
+                                                request,
+                                                limit,
+                                            )
+                                            .await
+                                        }
+                                        Err(error) => Err(error),
+                                    }
+                                } else {
+                                    crate::agent_bridge::get_session_entries_before_with_client(
+                                        &client,
+                                        session_id.clone(),
+                                        before.unwrap_or(i64::MAX),
+                                        limit,
+                                    )
+                                    .await
+                                }
                             }
                             None => {
                                 crate::agent_bridge::get_session_entries_with_client(
@@ -1872,6 +1955,120 @@ mod tests {
         assert_eq!(page["entries"].as_array().unwrap().len(), 1);
         assert_eq!(page["hasMore"], true);
         assert_eq!(page["nextOffset"], 20);
+        script_mock_agent(MockScript::default());
+    }
+
+    #[tokio::test]
+    async fn get_session_entries_folded_page_returns_lightweight_history() {
+        let _lock = mock_agent_lock();
+        let home = init("cmd_entries_folded");
+        let thread = make_thread(&home, Some("sess_folded"));
+        script_mock_agent(MockScript::default());
+        let agent = crate::test_support::command_agent::ensure_mock_agent();
+        agent.script_for(
+            "get_session_entries_folded",
+            "sess_folded",
+            true,
+            serde_json::json!({
+                "entries": [
+                    {"id":"u1","kind":"user","role":"user","createdAtMs":1767225600000_i64,
+                     "blocks":[{"kind":"text","text":"question"}]},
+                    {"id":"a1","kind":"assistant","role":"assistant","createdAtMs":1767225601000_i64,
+                     "blocks":[{"kind":"text","text":"final answer"}],
+                     "metadata":{"historyFold":{"startOrdinal":0,"endOrdinal":4,
+                       "toolCalls":1,"thinking":1,"hasProcess":true}}}
+                ],
+                "hasMore": true,
+                "nextOffset": 0,
+                "endOffset": 4,
+                "total": 8,
+                "folded": true
+            }),
+            "",
+        );
+
+        let page = get_session_entries_folded_page(thread.id, None, 10, None)
+            .await
+            .expect("folded page");
+        assert_eq!(page["folded"], true);
+        assert_eq!(
+            page["entries"][1]["metadata"]["historyFold"]["hasProcess"],
+            true
+        );
+        assert_eq!(page["hasMore"], true);
+        assert_eq!(page["nextOffset"], 0);
+        assert_eq!(page["history"]["source"], "agent");
+        script_mock_agent(MockScript::default());
+    }
+
+    #[tokio::test]
+    async fn get_session_entries_folded_page_falls_back_for_older_agents() {
+        let _lock = mock_agent_lock();
+        let home = init("cmd_entries_folded_fallback");
+        let thread = make_thread(&home, Some("sess_fallback"));
+        script_mock_agent(MockScript::default());
+        let agent = crate::test_support::command_agent::ensure_mock_agent();
+        agent.script_for(
+            "get_session_entries_folded",
+            "sess_fallback",
+            false,
+            serde_json::Value::Null,
+            "Unable to load folded session history: history_folding_unsupported",
+        );
+        agent.script_typed_for(
+            "get_session_entries",
+            "sess_fallback",
+            serde_json::json!({
+                "entries": [{
+                    "id": "u-fallback",
+                    "kind": "user",
+                    "role": "user",
+                    "createdAtMs": 1767225600000_i64,
+                    "blocks": [{"kind": "text", "text": "full page"}]
+                }],
+                "hasMore": false,
+                "nextOffset": 0
+            }),
+        );
+
+        let page = get_session_entries_folded_page(thread.id, None, 10, None)
+            .await
+            .expect("fallback page");
+        assert_eq!(page["entries"][0]["id"], "u-fallback");
+        assert!(page.get("folded").is_none());
+        script_mock_agent(MockScript::default());
+    }
+
+    #[tokio::test]
+    async fn get_thread_exchange_entries_expands_the_ordinal_range() {
+        let _lock = mock_agent_lock();
+        let home = init("cmd_exchange_entries");
+        let thread = make_thread(&home, Some("sess_expand"));
+        script_mock_agent(MockScript::default());
+        let agent = crate::test_support::command_agent::ensure_mock_agent();
+        agent.script_for(
+            "get_session_exchange_entries",
+            "sess_expand",
+            true,
+            serde_json::json!({
+                "entries": [{
+                    "id": "tool-1",
+                    "kind": "tool",
+                    "role": "tool",
+                    "createdAtMs": 1767225601000_i64,
+                    "blocks": [{"kind": "tool_result", "toolCallId": "c1", "content": "output"}]
+                }],
+                "hasMore": false,
+                "nextOffset": 5
+            }),
+            "",
+        );
+
+        let page = get_thread_exchange_entries(thread.id, 0, 5, 300)
+            .await
+            .expect("expanded rows");
+        assert_eq!(page["entries"][0]["id"], "tool-1");
+        assert_eq!(page["nextOffset"], 5);
         script_mock_agent(MockScript::default());
     }
 

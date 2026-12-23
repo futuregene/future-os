@@ -40,12 +40,15 @@ import type {
   MobileAttachment,
   PairedDesktop,
   Presence,
+  PersistentSnapshot,
+  PersistentTask,
   RemoteCredentials,
   RemoteModel,
   RemoteSession,
   RemoteSessionUsage,
   RemoteSkill,
   RemoteWorkspace,
+  SessionComputerUseState,
   SessionFileListing,
   ThinkingLevel,
 } from "./types";
@@ -108,6 +111,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   draft: boolean;
   draftMode: "chat" | "workspace";
   draftWorkspaceId: string;
+  draftPersistent: boolean;
+  setDraftPersistent(enabled: boolean): void;
   timeline: TimelineState;
   timelinePending: boolean;
   timelineSyncStatus: import("@future-os/remote-client/syncEngine").TimelineSyncStatus;
@@ -220,8 +225,11 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
      * `busyPolicy` travels to the session with the prompt: `enqueue_coalescing`
      * means "hold it and run it at the turn boundary", which is how a send made
      * while a reply streams is queued by the session rather than by this phone.
+     *
+     * `appId` binds a draft conversation to the app it modifies in the shared
+     * apps workspace.
      */
-    options?: { busyPolicy?: string; commandId?: string },
+    options?: { busyPolicy?: string; commandId?: string; appId?: string },
   ): Promise<void>;
   /**
    * The conversation's waiting messages, as the session holds them, and the
@@ -274,6 +282,10 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   ): Promise<QueuedAttachmentUpload[]>;
   /** Request manual context compaction; resolves with the operation to correlate. */
   compactContext(): Promise<{ sessionId: string; operationId: string }>;
+  getPersistent(sessionId: string): Promise<PersistentSnapshot>;
+  controlPersistent(sessionId: string, input: Record<string, unknown>): Promise<PersistentSnapshot>;
+  getSessionComputerUse?(sessionId: string): Promise<SessionComputerUseState>;
+  setSessionComputerUse?(sessionId: string, enabled: boolean): Promise<SessionComputerUseState>;
   /** Await that operation's terminal outcome (never rejects; `timeout` on expiry). */
   awaitCompactionOutcome(
     sessionId: string,
@@ -389,6 +401,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   catalogs: {
     catalogs: CatalogEntry[];
     machines: MachineSummary[];
+    /** The More menu needs the capability, not the contents of each desktop's app list. */
+    appsAvailable: boolean;
     refresh(): Promise<void>;
     reconnect(): void;
     commandsFor(desktopId: string): DesktopCommands | null;
@@ -466,6 +480,7 @@ function samePublishedData(previous: RuntimeEntry | undefined, next: RuntimeEntr
     && previous.catalog.approvalTier === next.catalog.approvalTier
     && previous.catalog.sandboxAvailable === next.catalog.sandboxAvailable
     && previous.catalog.sandboxCode === next.catalog.sandboxCode
+    && previous.conversation.draftPersistent === next.conversation.draftPersistent
     && previous.conversation.modelId === next.conversation.modelId
     && previous.conversation.thinkingLevel === next.conversation.thinkingLevel
     && previous.conversation.sessionUsage === next.conversation.sessionUsage;
@@ -589,6 +604,11 @@ const NO_MANAGEMENT = {
   suggestSkill: noop as never,
   skillRecoToday: noop as never,
   recordSkillReco: noop as never,
+  codexAdapter: noop as never,
+  getComputerUseStatus: noop as never,
+  setComputerUseEnabled: noop as never,
+  requestComputerUsePermissions: noop as never,
+  openComputerUseSettings: noop as never,
   listProviders: noop as never,
   updateBuiltinProvider: noop as never,
   upsertCustomProvider: noop as never,
@@ -603,6 +623,9 @@ const NO_MANAGEMENT = {
   runTask: noop as never,
   listTaskRuns: noop as never,
   listApps: noop as never,
+  appManifest: noop as never,
+  appResource: noop as never,
+  appBridge: noop as never,
   openApp: noop as never,
   renewAppToken: noop as never,
   requestAppHttp: noop as never,
@@ -666,6 +689,8 @@ function machineSurface(
     draft: runtime?.draft ?? false,
     draftMode: runtime?.draftMode ?? "chat",
     draftWorkspaceId: runtime?.draftWorkspaceId ?? "",
+    draftPersistent: runtime?.draft === true && runtime.conversation.draftPersistent,
+    setDraftPersistent: runtime?.conversation.setDraftPersistent ?? noop,
     streaming: runtime?.streaming ?? false,
     compacting: runtime?.compacting ?? false,
     modelId: runtime?.conversation.modelId ?? "",
@@ -708,6 +733,43 @@ function machineSurface(
     compactContext: runtime?.conversation.compactContext ?? (async () => {
       throw new Error("not_connected");
     }),
+    getPersistent: async (sessionId: string): Promise<PersistentSnapshot> => {
+      const client = runtime?.connection.clientRef.current;
+      if (!client) throw new Error("not_connected");
+      const response = await client.request<PersistentSnapshot>({ type: "get_persistent", sessionId }, "list");
+      if (response.success === false) throw new Error(response.error ?? "persistent_read_failed");
+      return response.data ?? { enabled: false, task: null };
+    },
+    controlPersistent: async (sessionId: string, input: Record<string, unknown>): Promise<PersistentSnapshot> => {
+      const client = runtime?.connection.clientRef.current;
+      if (!client) throw new Error("not_connected");
+      const response = await client.request<{ enabled: boolean; task: PersistentTask }>(
+        { type: "persistent_control", sessionId, persistent: input },
+        "list",
+      );
+      if (response.success === false) throw new Error(response.error ?? "persistent_control_failed");
+      return { enabled: response.data?.enabled ?? false, task: response.data?.task ?? null };
+    },
+    getSessionComputerUse: async (sessionId: string): Promise<SessionComputerUseState> => {
+      const client = runtime?.connection.clientRef.current;
+      if (!client) throw new Error("not_connected");
+      const response = await client.request<SessionComputerUseState>(
+        { type: "get_session_computer_use", sessionId },
+        "list",
+      );
+      if (response.success === false) throw new Error(response.error ?? "session_computer_use_read_failed");
+      return response.data ?? { enabled: false, globalEnabled: false, effective: false };
+    },
+    setSessionComputerUse: async (sessionId: string, enabled: boolean): Promise<SessionComputerUseState> => {
+      const client = runtime?.connection.clientRef.current;
+      if (!client) throw new Error("not_connected");
+      const response = await client.request<SessionComputerUseState>(
+        { type: "set_session_computer_use", sessionId, enabled },
+        "list",
+      );
+      if (response.success === false) throw new Error(response.error ?? "session_computer_use_write_failed");
+      return response.data ?? { enabled, globalEnabled: false, effective: false };
+    },
     awaitCompactionOutcome: runtime?.timeline.awaitCompactionOutcome
       ?? (async (_sessionId: string, _operationId: string): Promise<import("./types").CompactionOutcome> => ({ status: "timeout" })),
     listSkills: runtime?.conversation.listSkills ?? (async () => []),
@@ -1095,6 +1157,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     return {
       catalogs: catalogEntries,
       machines,
+      appsAvailable: activeRuntime?.connection.capabilities.has("apps_v1")
+        || others.some(entry => entry.connection.capabilities.has("apps_v1")),
       refresh: async () => {
         await Promise.allSettled(
           [...registryRef.current.values()].map((entry) => entry.catalog.refreshSessions()),
@@ -1235,6 +1299,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     activeDesktopId,
     activeRuntime?.catalog.sessions,
     activeRuntime?.catalog.workspaces,
+    activeRuntime?.connection.capabilities,
     activeRuntime?.desktopId,
     activeRuntime?.label,
     pairedIds,
@@ -1331,6 +1396,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     activeRuntime?.conversation.probeGitRepo,
     activeRuntime?.conversation.getGitCommit,
     activeRuntime?.conversation.listSkills,
+    activeRuntime?.conversation.draftPersistent,
     activeRuntime?.conversation.modelId,
     activeRuntime?.conversation.newConversation,
     activeRuntime?.conversation.prepareAttachment,

@@ -297,7 +297,7 @@ impl Loop {
             .unwrap_or_default();
         on_event(RunEvent::AgentStart { started_at_ms });
 
-        let tool_defs: Vec<_> = self.tools.iter().map(|t| t.def.clone()).collect();
+        let mut tool_defs: Vec<_> = self.tools.iter().map(|t| t.def.clone()).collect();
         let mut retry_attempt = 0;
         let max_stream_retries = if self.config.max_retries > 0 {
             MAX_STREAM_RETRIES
@@ -386,6 +386,30 @@ impl Loop {
                 return Ok(String::new());
             }
 
+            // Re-evaluate live mode/context immediately before every model
+            // request. Opening or closing Persistent Mode during a run affects
+            // the next step without replaying earlier steps or the whole run.
+            let dynamic_prompt = ctx
+                .dynamic_system_prompt
+                .as_ref()
+                .map(|resolve| resolve())
+                .unwrap_or_default();
+            let request_system_prompt = if dynamic_prompt.is_empty() {
+                ctx.system_prompt.clone()
+            } else {
+                format!("{}{}", ctx.system_prompt, dynamic_prompt)
+            };
+            let hidden_tools = ctx
+                .tool_filter
+                .as_ref()
+                .map(|hidden| hidden())
+                .unwrap_or_default();
+            tool_defs = self
+                .tools
+                .iter()
+                .filter(|tool| !hidden_tools.contains(&tool.def.function.name))
+                .map(|tool| tool.def.clone())
+                .collect();
             // Emit turn_start
 
             // Model limits are provider authority, not run/session state. A
@@ -394,15 +418,15 @@ impl Loop {
             // shared Registry before every actual LLM turn. The dynamic LLM
             // client independently resolves protocol, route, headers,
             // modalities and max-output tokens for the request itself.
+            let model_ref = if self.model_ref.is_empty() {
+                ctx.model.as_str()
+            } else {
+                self.model_ref.as_str()
+            };
             let mut output_reserve = 0;
             if let (Some(registry), Some(manager)) =
                 (&self.model_registry, context_manager.as_mut())
             {
-                let model_ref = if self.model_ref.is_empty() {
-                    ctx.model.as_str()
-                } else {
-                    self.model_ref.as_str()
-                };
                 if let Some((_identity, model, _api_key)) =
                     registry.read().resolve_request_target(model_ref)
                 {
@@ -458,13 +482,33 @@ impl Loop {
             // post-checkpoint recall guidance, which the budget had to reserve in advance so
             // committing a checkpoint could not push the next request past admission; with
             // the guidance gone there is nothing to reserve and nothing to keep in step.
-            let budget_system = ctx.system_prompt.as_str();
+            let budget_system = request_system_prompt.as_str();
             crate::compaction::set_request_budget(
                 &mut projected,
                 budget_system,
                 &tool_defs,
                 output_reserve,
             );
+            if let Some(preflight) = ctx.before_model_request.as_ref() {
+                let input_tokens = projected
+                    .usage
+                    .estimated_input_tokens
+                    .max(projected.usage.input_tokens.unwrap_or(0));
+                let reserve_micros = self
+                    .model_registry
+                    .as_ref()
+                    .and_then(|registry| registry.read().resolve(model_ref))
+                    .map(|model| {
+                        model
+                            .cost
+                            .estimate(input_tokens as i64, output_reserve as i64, 0, 0)
+                            .max(0.0)
+                            * 1_000_000.0
+                    })
+                    .unwrap_or(0.0)
+                    .ceil() as u64;
+                preflight(reserve_micros)?;
+            }
             let automatic_phase = if turn == 0 {
                 crate::compaction::CompactionPhase::PreTurn
             } else {
@@ -492,7 +536,7 @@ impl Loop {
             };
             // The summary request carries the session's own system prompt, so its prefix
             // matches the turn that was just sent and the provider serves it from cache.
-            let compaction_system_prompt = ctx.system_prompt.as_str();
+            let compaction_system_prompt = request_system_prompt.as_str();
             // The summary request is billed to the session, but it is not the user's
             // turn: `last_prompt_tokens` and the prompt anchor must keep describing
             // the conversation the agent actually sent.
@@ -828,14 +872,14 @@ impl Loop {
                     ctx.model,
                     llm_messages.len(),
                     tool_defs.len(),
-                    ctx.system_prompt.len(),
+                    request_system_prompt.len(),
                     llm_messages.iter().map(|m| {
                         m.content.as_ref().map(|c| c.to_string().len()).unwrap_or(0)
                     }).sum::<usize>()
                 );
             }
 
-            let request_system_prompt = ctx.system_prompt.as_str();
+            let request_system_prompt = request_system_prompt.as_str();
 
             // Stream chat — interruptible so a stop during connect / TLS /
             // time-to-first-byte takes effect immediately instead of blocking
@@ -901,6 +945,10 @@ impl Loop {
                     stream.await
                 }
             };
+            // Scope only the actual inference: summaries and standalone requests
+            // must never take over a conversation's pending Codex tool calls.
+            let stage_request =
+                crate::llm::codex::SESSION.scope(self.session_id.clone(), stage_request);
             let stream_result = match self
                 .await_or_interrupt(stage_request, interrupt_rx.as_mut())
                 .await

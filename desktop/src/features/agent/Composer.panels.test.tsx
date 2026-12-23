@@ -234,7 +234,7 @@ it("closes the other panels when one is opened", async () => {
   // Opening approval closes the model and thinking panels, and vice versa: two
   // open panels would overlap.
   await click(trigger("Approval mode"));
-  await click(trigger("Model"));
+  await click(trigger("Model and thinking level"));
   expect(openPanels().length).toBeLessThanOrEqual(1);
 });
 
@@ -243,15 +243,17 @@ it("picks a model and a thinking level from their menus", async () => {
   const onThinkingLevelChange = vi.fn();
   render({ onModelChange, onThinkingLevelChange, thinkingLevel: "high" });
 
-  await click(trigger("Model"));
-  const modelItems = menuItems();
+  await click(trigger("Model and thinking level"));
+  const modelItems = [...container.querySelectorAll<HTMLButtonElement>("[data-model-options] button")];
   expect(modelItems.length).toBe(MODELS.length);
   await click(modelItems[1]);
   expect(onModelChange).toHaveBeenCalledWith("openai/m2");
 
-  await click(byLabel("Thinking level"));
-  await click(menuItems()[0]);
-  expect(onThinkingLevelChange).toHaveBeenCalled();
+  await click(container.querySelector<HTMLButtonElement>("[data-thinking-trigger]"));
+  const thinkingItems = [...container.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button")];
+  expect(thinkingItems).toHaveLength(MODELS[0]!.thinkingLevels!.length);
+  await click(thinkingItems[1]);
+  expect(onThinkingLevelChange).toHaveBeenCalledWith("off");
 });
 
 describe("models the platform reserves for subscribers", () => {
@@ -278,7 +280,7 @@ describe("models the platform reserves for subscribers", () => {
     const onModelChange = vi.fn();
     render({ modelOptions: GATED, onModelChange, subscriptionActive: false });
 
-    await click(trigger("Model"));
+    await click(trigger("Model and thinking level"));
     const locked = freeRow();
     // Not natively disabled: a disabled button swallows the tooltip, and the
     // tooltip is the sentence that says why the row is unavailable.
@@ -295,7 +297,7 @@ describe("models the platform reserves for subscribers", () => {
     const onModelChange = vi.fn();
     render({ modelOptions: GATED, onModelChange, subscriptionActive: true });
 
-    await click(trigger("Model"));
+    await click(trigger("Model and thinking level"));
     const row = freeRow();
     expect(row.getAttribute("aria-disabled")).toBeNull();
     expect(row.className).not.toContain("opacity-50");
@@ -310,7 +312,7 @@ describe("models the platform reserves for subscribers", () => {
     const onModelChange = vi.fn();
     render({ modelOptions: GATED, onModelChange, subscriptionActive: null });
 
-    await click(trigger("Model"));
+    await click(trigger("Model and thinking level"));
     expect(freeRow().getAttribute("aria-disabled")).toBeNull();
     await click(freeRow());
     expect(onModelChange).toHaveBeenCalledWith("future/future-free");
@@ -345,10 +347,10 @@ describe("models the platform reserves for subscribers", () => {
 
 it("labels the thinking control with the level in force", () => {
   render({ modelId: "m1", thinkingLevel: "high" });
-  const thinking = byLabel("Thinking level")!;
+  const thinking = trigger("Model and thinking level");
   expect(thinking.disabled).toBe(false);
   // The trigger shows the level, so the panel never has to be opened to read it.
-  expect(thinking.textContent?.trim().length).toBeGreaterThan(0);
+  expect(thinking.textContent).toContain("high");
 });
 
 it("attaches the paths returned by the file picker", async () => {
@@ -449,7 +451,7 @@ it("falls back to the last known text when the editor handle is gone", () => {
 it("closes an open panel when the pointer presses outside it", async () => {
   // Each panel dismisses on an outside press, so two panels can never stack up.
   render({ onChangeApprovalTier: vi.fn() });
-  for (const label of ["Approval mode", "Model", "Thinking level"]) {
+  for (const label of ["Approval mode", "Model and thinking level"]) {
     await click(trigger(label));
     expect(openPanels().length).toBe(1);
     await act(async () => {
@@ -774,13 +776,13 @@ it("explains an empty model list differently when the models are merely disabled
   // in separate tests, because a second render into the same root leaves the
   // popup open and the next trigger click would close it instead.
   render({ modelOptions: [], modelsEmptyReason: "all_disabled" });
-  await click(trigger("Model"));
+  await click(trigger("Model and thinking level"));
   expect(container.textContent).toContain("Models are loaded but all disabled");
 });
 
 it("points at the app when no models are loaded at all", async () => {
   render({ modelOptions: [], modelsEmptyReason: "no_models" });
-  await click(trigger("Model"));
+  await click(trigger("Model and thinking level"));
   expect(container.textContent).toContain("Reopen FutureOS to load models");
   expect(container.textContent).not.toContain("all disabled");
 });

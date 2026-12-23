@@ -285,3 +285,11 @@ test("an answer with nothing ticked is no answer: no tag, and nothing to send al
   for (const call of (withNote.send as jest.Mock).mock.calls)
     expect(String(call[0])).not.toContain("→");
 });
+
+test("D6: a send whose delivery is unknown waits for a status check instead of starting another request", async () => {
+  const options = optionsFor();
+  render({ ...options, delivery: { status: "unknown", commandId: "cmd-1" } } as Options);
+  await act(async () => { await api.sendFromComposer(); });
+  expect(options.send).not.toHaveBeenCalled();
+  expect(options.recommendation.evaluate).not.toHaveBeenCalled();
+});

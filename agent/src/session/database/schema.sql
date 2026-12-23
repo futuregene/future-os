@@ -285,3 +285,45 @@ CREATE TABLE IF NOT EXISTS queued_run_receipts (
     PRIMARY KEY(session_id,run_id),
     UNIQUE(session_id,client_request_id)
 );
+
+CREATE TABLE IF NOT EXISTS persistent_tasks (
+    session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL,
+    state_json TEXT NOT NULL CHECK(json_valid(state_json)),
+    owner_boot TEXT NOT NULL,
+    cost_baseline_micros INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS persistent_control_receipts (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    request_fingerprint TEXT NOT NULL,
+    response_json TEXT NOT NULL CHECK(json_valid(response_json)),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(session_id, request_id)
+);
+
+CREATE TABLE IF NOT EXISTS persistent_wake_tickets (
+    session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    ticket_id TEXT NOT NULL UNIQUE,
+    task_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    prompt TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS persistent_cost_entries (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL,
+    request_seq INTEGER NOT NULL CHECK(request_seq > 0),
+    task_id TEXT NOT NULL,
+    reserved_micros INTEGER NOT NULL DEFAULT 0,
+    charged_micros INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL CHECK(state IN ('reserved','settled')),
+    created_at_ms INTEGER NOT NULL,
+    settled_at_ms INTEGER,
+    PRIMARY KEY (session_id, run_id, request_seq)
+);
+CREATE INDEX IF NOT EXISTS persistent_cost_entries_session
+    ON persistent_cost_entries(session_id, created_at_ms);

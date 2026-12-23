@@ -3,6 +3,7 @@ import type { Root } from "react-dom/client";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { MachineBadge } from "../../components/layout/MachineBadge";
 import { WorkspaceBadge } from "../../components/layout/WorkspaceBadge";
 import { installShortcuts } from "../../test/installShortcuts";
 import { ThreadHeader } from "./ThreadHeader";
@@ -269,6 +270,37 @@ it("draws the shell's workspace badge after the machine, and nothing when it is 
   // two headers must agree on the order or the same conversation reads
   // differently on the machine it is on and on the one watching it.
   expect(machine.compareDocumentPosition(workspace) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("protects the title from the qualifier badges at narrow widths", async () => {
+  // Layout regression guard (I-02): at 390/430 px the badges used to keep
+  // their full width and squeeze the title to 0 px (and paint over the header
+  // buttons). The title holds a minimum width below `lg`, and both badges can
+  // shrink (truncate) on >= sm and hide below `sm`.
+  const container = render(
+    <ThreadHeader
+      leftPanelExpanded
+      machine={<MachineBadge glyph={<span />} label="This computer" />}
+      onToggleLeftPanel={() => {}}
+      thread={thread}
+      usage={usage}
+      workspace={<WorkspaceBadge name="Dopamine and Decisions" />}
+    />,
+  );
+  const title = [...container.querySelectorAll("div")].find(node => node.textContent === "Priced conversation")!;
+  expect(title.className).toContain("truncate");
+  expect(title.className).toContain("sm:min-w-24");
+  expect(title.className).toContain("lg:min-w-0");
+
+  const machine = container.querySelector("[data-testid=thread-machine]")!;
+  const workspace = container.querySelector("[data-testid=thread-workspace]")!;
+  for (const badge of [machine, workspace]) {
+    expect(badge.className).toContain("hidden");
+    expect(badge.className).toContain("sm:inline-flex");
+    expect(badge.className).toContain("shrink");
+    expect(badge.className).not.toContain("shrink-0");
+    expect(badge.lastElementChild!.className).toContain("truncate");
+  }
 });
 
 it("opens the same account book from the keyboard", async () => {

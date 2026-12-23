@@ -78,12 +78,13 @@ export function ChatScreen() {
   const remote = useRemote();
   const controls = useRemoteControls();
   const connection = controls.connectionPresentation;
+  const connectionLevel = connection?.level;
   const { closeConversation, decideApproval: submitApproval } = remote;
   const insets = useSafeAreaInsets();
 
   const composerOperation = useConversationOperation(remote);
   const { transferProgress, setTransferProgress } = useTransferProgress(composerOperation.scope);
-  const [selector, setSelector] = useState<"model" | "thinking" | null>(null);
+  const [selectorOpen, setSelectorOpen] = useState(false);
   const [filesSession, setFilesSession] = useState<string | null>(null);
   // The spend icon in the top bar opens the conversation's account book.
   const [usageOpen, setUsageOpen] = useState(false);
@@ -330,7 +331,7 @@ export function ChatScreen() {
   const openTimelineAttachment = chatFiles.openAttachment;
   const openTimelineFile = chatFiles.openFileLink;
   const compactContext = useCompactContext(remote, t);
-  const { send, retryMessage, continueMessage, forkMessage } = useSendMessage({
+  const { send, delivery, checkDelivery, retryMessage, continueMessage, forkMessage } = useSendMessage({
     remote, t, message, attachments, setMessage, setAttachments, setTransferProgress,
     sessionRefs, compactionPending: compactContext.pending, streaming: controls.streaming,
   });
@@ -861,6 +862,10 @@ export function ChatScreen() {
 
   const decideApproval = useCallback(
     async (id: string, decision: "approved" | "rejected") => {
+      // Offline, the card keeps the request readable but confirmation waits for
+      // reconnection: never submit (or auto-approve) against a link that is down.
+      if (!remote.desktopOnline || (connectionLevel !== undefined && connectionLevel !== "connected"))
+        return;
       setApprovalSubmitting(id);
       setApprovalError(null);
       try {
@@ -871,7 +876,7 @@ export function ChatScreen() {
         setApprovalSubmitting(null);
       }
     },
-    [submitApproval, t],
+    [connectionLevel, remote.desktopOnline, submitApproval, t],
   );
 
   const scroll = useChatScroll(
@@ -918,7 +923,7 @@ export function ChatScreen() {
   const { sendFromComposer, dismissSuggestedSkill, installSuggestedSkill, installingSkill }
     = useComposerSubmission({
       remote, t, message, attachments, choice, clearChoice, restoring, setMessage, send: sendAndReadQueue,
-      recommendation: skillRecommendation, scrollToLatest,
+      recommendation: skillRecommendation, scrollToLatest, delivery,
     });
 
   const paging = useTimelinePaging(
@@ -1221,8 +1226,8 @@ export function ChatScreen() {
                     approvalSubmitting={approvalSubmitting}
                     approvalError={approvalError}
                     decideApproval={decideApproval}
-                    selector={selector}
-                    setSelector={setSelector}
+                    selectorOpen={selectorOpen}
+                    setSelectorOpen={setSelectorOpen}
                     onCompactContext={compactContext.compact}
                     compactionPending={compactContext.pending}
                     archived={selectedSession?.archived === true}
@@ -1246,6 +1251,12 @@ export function ChatScreen() {
                     onQueuePreviewAttachment={previewQueuedAttachment}
                     onQueueRemoveAttachment={removeQueuedAttachment}
                     onQueueAddAttachments={openQueueAttachments}
+                    delivery={delivery}
+                    onCheckDelivery={checkDelivery}
+                    loadingHistory={loadingHistory}
+                    timelineItems={remote.timeline.items}
+                    timelineError={remote.timelineError}
+                    timelineSyncStatus={remote.timelineSyncStatus}
                   />
                 </PausedTimeline>
               </View>
@@ -1327,8 +1338,8 @@ export function ChatScreen() {
             />
 
             <ModelSelectorSheet
-              selector={selector}
-              setSelector={setSelector}
+              open={selectorOpen}
+              onOpenChange={setSelectorOpen}
               remote={remote}
               t={t}
               language={i18n.language}

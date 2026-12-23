@@ -22,11 +22,13 @@ import { useNewConversation } from "./useNewConversation";
 const mocks = vi.hoisted(() => ({
   createThread: vi.fn(async () => ({ id: "t_new", mode: "chat" })),
   pinThread: vi.fn(async () => ({})),
+  setThreadApp: vi.fn(async () => {}),
 }));
 
 vi.mock("../../../integrations/storage/threadStore", () => ({
   createThread: (...args: unknown[]) => mocks.createThread(...(args as [])),
   pinThread: (...args: unknown[]) => mocks.pinThread(...(args as [])),
+  setThreadApp: (...args: unknown[]) => mocks.setThreadApp(...(args as [])),
 }));
 
 const start: NewConversationStart = {
@@ -45,6 +47,8 @@ beforeEach(() => {
   mocks.createThread.mockResolvedValue({ id: "t_new", mode: "chat" } as never);
   mocks.pinThread.mockClear();
   mocks.pinThread.mockResolvedValue({} as never);
+  mocks.setThreadApp.mockClear();
+  mocks.setThreadApp.mockResolvedValue(undefined as never);
   // The draft store is session-wide (sessionStorage): a fixed thread id here
   // would otherwise inherit the previous test's restored draft.
   clearComposerDraft("t_first");
@@ -70,6 +74,24 @@ function mount(pinCreated?: () => boolean) {
 }
 
 describe("a conversation the panel asked for", () => {
+  it("binds a conversation started for an app to that app", async () => {
+    const hook = mount();
+    await act(async () => {
+      await hook.current.startNewConversation({ ...start, appId: "alpha" });
+    });
+    expect(mocks.setThreadApp).toHaveBeenCalledWith("t_new", "alpha");
+    hook.unmount();
+  });
+
+  it("leaves an ordinary conversation unbound", async () => {
+    const hook = mount();
+    await act(async () => {
+      await hook.current.startNewConversation(start);
+    });
+    expect(mocks.setThreadApp).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
   it("pins what it created, once, through the store", async () => {
     const pinCreated = vi.fn(() => true);
     const hook = mount(pinCreated);

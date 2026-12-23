@@ -90,6 +90,15 @@ impl SqliteStore {
     }
 
     pub fn replace(&self, session: &str, entries: Vec<Value>) -> Result<()> {
+        self.replace_with_persistent(session, entries, None)
+    }
+
+    pub(crate) fn replace_with_persistent(
+        &self,
+        session: &str,
+        entries: Vec<Value>,
+        persistent: Option<crate::persistent::TerminalWrite>,
+    ) -> Result<()> {
         let mut prepared = crate::session::content::entries::prepare(self, session, entries)?;
         let entries = prepared.take();
         let session = session.to_owned();
@@ -101,6 +110,10 @@ impl SqliteStore {
             // the skill registry wrote this same file.
             let tx = crate::session::database::begin_write_transaction(db)?;
             rewrite_transcript_rows(&tx, &session, entries)?;
+            if let Some(write) = persistent.as_ref() {
+                let key = crate::session::identity::BoundIdentity::session(&tx, &session)?;
+                crate::persistent::apply_terminal_write(&tx, &key, write)?;
+            }
             tx.commit()?;
             Ok(())
         });

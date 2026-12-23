@@ -1,6 +1,8 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ChoiceAnswer, ChoiceCardQuestion } from "../../features/agent/composer/choiceAnswer";
 import type { ApprovalChipTier } from "../../features/agent/composer/ComposerControls";
+import type { PendingAppAction } from "../../features/apps/AppActionConfirmDialog";
+import type { AppActionCallResult, AppActionSummary } from "../../features/apps/appsClient";
 import type { PaletteCommand, PaletteTarget } from "../../features/palette/paletteItems";
 import type { DeviceFilter, MergedConversation, RemoteWorkspaceTarget } from "../../features/remote-peer/mergeConversations";
 import type { RemoteComposerHandle } from "../../features/remote-peer/RemoteComposer";
@@ -19,11 +21,17 @@ import { useTranslation } from "react-i18next";
 import { AgentThread } from "../../features/agent/AgentThread";
 import { saveComposerDraft } from "../../features/agent/composerDraft";
 import { NewConversation } from "../../features/agent/NewConversation";
+import { activeRunThreadIds, stoppingThreadIds, streamingThreadIds } from "../../features/agent/rendererRecycle";
 import { sessionMentionOptions } from "../../features/agent/sessionMention";
+import { useRendererRecycle } from "../../features/agent/useRendererRecycle";
 import { useSkillRecommendation } from "../../features/agent/useSkillRecommendation";
-import { appThreadContext, ensureAppWorkspace, warmApps } from "../../features/apps/appsClient";
+import { actionNeedsConfirmation } from "../../features/apps/appActionConfirm";
+import { AppActionConfirmDialog } from "../../features/apps/AppActionConfirmDialog";
+import { AppActionResultDialog } from "../../features/apps/AppActionResultDialog";
+import { appThreadContext, callAppAction, ensureAppWorkspace, warmApps } from "../../features/apps/appsClient";
 import { useApps } from "../../features/apps/useApps";
 import { useAppsSetup } from "../../features/apps/useAppsSetup";
+import { useRemoteApps } from "../../features/apps/useRemoteApps";
 import { COMMANDS, isCommandId } from "../../features/keyboard/catalog";
 import { runCommand, useCommand } from "../../features/keyboard/commands";
 import { useShortcutDispatcher } from "../../features/keyboard/useDispatcher";
@@ -41,7 +49,7 @@ import { RemoteConversationSettings } from "../../features/remote-peer/RemoteCon
 import { RemoteConversationView } from "../../features/remote-peer/RemoteConversationView";
 import { RemoteDraftTargetChooser } from "../../features/remote-peer/RemoteDraftTargetChooser";
 import { RemoteFilesPanel } from "../../features/remote-peer/RemoteFilesPanel";
-import { compactRemoteConversation, deleteRemoteConversation, dismissRemoteChoice, forkRemoteConversation, installRemoteSkill, pinRemoteConversation, takeoverRemotePeer } from "../../features/remote-peer/remotePeerClient";
+import { callRemoteAppAction, compactRemoteConversation, deleteRemoteConversation, dismissRemoteChoice, forkRemoteConversation, installRemoteSkill, pinRemoteConversation, takeoverRemotePeer } from "../../features/remote-peer/remotePeerClient";
 import { sendRemoteContinuation } from "../../features/remote-peer/remotePromptOutbox";
 import { RemoteRenameDialog } from "../../features/remote-peer/RemoteRenameDialog";
 import { remoteSkillRecoSource } from "../../features/remote-peer/remoteSkillRecoSource";
@@ -85,6 +93,7 @@ import {
 import { invokeCommand } from "../../integrations/tauri/invoke";
 import { errorMessage } from "../../lib/errors";
 import { emitFutureEvent, onFutureEvent } from "../../lib/futureEvents";
+import { isMacOS } from "../../lib/platform";
 import { reportUpgradePromptClicked, reportUpgradeTarget } from "../../lib/telemetry";
 import { useTauriEvent } from "../../lib/useTauriEvent";
 import { ToastHost } from "../ui/ToastHost";
@@ -360,6 +369,16 @@ function ReadyAppShell({
    */
   const [modelSetupOpen, setModelSetupOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  /**
+   * The local app the command palette asked the apps view to open. A nonce
+   * makes choosing the same app again a new request; the object only changes
+   * when the palette chooses an app, so `memo(AppsView)` keeps its identity
+   * across the shell's streaming re-renders.
+   */
+  const [appOpenRequest, setAppOpenRequest] = useState<{ desktopId: string; id: string; nonce: number } | null>(null);
+  /** Result of an app action run from the palette, shown in a dialog. */
+  const [appActionResult, setAppActionResult] = useState<AppActionCallResult | null>(null);
+  const [pendingAppAction, setPendingAppAction] = useState<PendingAppAction | null>(null);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
 
@@ -376,11 +395,15 @@ function ReadyAppShell({
   } = useFutureAccount(initialAuth);
   const { appSettings, appSettingsReady, changeSettings } = useAppSettings(futureSessionStatus);
   const { t: tApps } = useTranslation("apps");
+  // The palette's source caption for a remote app row.
+  const { t: tPalette } = useTranslation("palette");
   // The rail's apps entry follows the settings switch, and while apps are
   // off the shell does not poll the directory at all. The poll also pauses
   // while the apps view is not on screen: nothing visible can change.
   const appsActive = section === "apps" && centerMode !== "new-chat";
-  const apps = useApps(appSettings.appsEnabled, appsActive);
+  // The palette lists apps too, so loading the list while it is open is what
+  // lets "open an app" work from any section, not only after a prior visit.
+  const apps = useApps(appSettings.appsEnabled, appsActive || paletteOpen);
 
   useEffect(() => {
     if (section === "apps")
@@ -448,6 +471,10 @@ function ReadyAppShell({
     sessionsRemaining: remoteSessionsRemaining,
     loadMoreSessions: loadMoreRemoteSessions,
   } = useRemotePeers(true);
+  // Remote apps follow the same gate as local ones and are only listed while
+  // the palette is open. The hook shares its short-lived list cache with the
+  // Apps view, so choosing a remote row does not ask the host a second time.
+  const remoteApps = useRemoteApps(remotePeers, appSettings.appsEnabled, paletteOpen);
   /**
    * Close the open remote conversation's card without answering it (§5.9.4).
    *
@@ -1153,6 +1180,40 @@ function ReadyAppShell({
     },
   );
 
+  /** Open an app (local or on a paired desktop) from the command palette. */
+  const handleOpenAppFromPalette = useCallback((appId: string, desktopId = "local") => {
+    setSection("apps");
+    setCenterMode("thread");
+    setNewChatWorkspaceId(null);
+    setAppOpenRequest(current => ({
+      desktopId,
+      id: appId,
+      nonce: (current?.nonce ?? 0) + 1,
+    }));
+  }, []);
+
+  /** Run a local app action from the palette and show its response. */
+  const handleRunAppAction = useCallback((appId: string, actionId: string) => {
+    void callAppAction(appId, actionId)
+      .then(result => setAppActionResult(result))
+      .catch(error => emitFutureEvent("toast", { message: errorMessage(error), tone: "error" }));
+  }, []);
+
+  /** Run a paired host's app action from the palette and show its response. */
+  const handleRunRemoteAppAction = useCallback((desktopId: string, appId: string, actionId: string) => {
+    void callRemoteAppAction(desktopId, appId, actionId)
+      .then(result => setAppActionResult(result))
+      .catch(error => emitFutureEvent("toast", { message: errorMessage(error), tone: "error" }));
+  }, []);
+
+  /** Confirm a write action before running it; read-only actions run directly. */
+  const requestAppAction = useCallback((appTitle: string, action: AppActionSummary, run: () => void) => {
+    if (actionNeedsConfirmation(action))
+      setPendingAppAction({ app: action.id, appTitle, action, run });
+    else
+      run();
+  }, []);
+
   function handleSectionChange(nextSection: ActivitySection) {
     if (nextSection === "settings") {
       setSettingsTab("appearance");
@@ -1295,6 +1356,7 @@ function ReadyAppShell({
       const candidates = (await listThreads())
         .filter(thread =>
           thread.workspaceId === workspace.id
+          && thread.appId === appId
           && thread.status === "active"
           && !thread.archivedAt,
         )
@@ -1326,6 +1388,7 @@ function ReadyAppShell({
       : modelThinkingLevel(modelId, visibleModelOptions);
     try {
       await startNewConversation({
+        appId,
         content,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
         mode: "workspace",
@@ -2191,22 +2254,96 @@ function ReadyAppShell({
         subtitle: workspace.path,
         title: workspace.name,
       }));
-    return [...local, ...remote, ...workspaceTargets];
+    const appTargets: PaletteTarget[] = appSettings.appsEnabled
+      ? [
+          ...(apps.snapshot?.apps ?? []).flatMap((app): PaletteTarget[] => {
+            const open: PaletteTarget = {
+              aliases: app.description ? [app.description] : undefined,
+              icon: app.icon ?? undefined,
+              key: `app:${app.id}`,
+              kind: "app",
+              run: () => handleOpenAppFromPalette(app.id),
+              subtitle: app.description ?? undefined,
+              title: app.title,
+            };
+            if (app.status !== "ok" || app.draft || !app.actions?.length)
+              return [open];
+            const actions = app.actions.map((action): PaletteTarget => ({
+              aliases: [action.description, action.id, app.title].filter((value): value is string => Boolean(value)),
+              icon: app.icon ?? undefined,
+              key: `app-action:${app.id}:${action.id}`,
+              kind: "app",
+              run: () => requestAppAction(app.title, action, () => handleRunAppAction(app.id, action.id)),
+              subtitle: [tPalette("sources.action", { app: app.title }), action.description]
+                .filter((value): value is string => Boolean(value))
+                .join(" · "),
+              title: action.title || action.id,
+            }));
+            return [open, ...actions];
+          }),
+          ...remotePeers.flatMap((peer): PaletteTarget[] => {
+            // A disconnected host or one without `apps_v1` has nothing the
+            // palette can open; an empty/error list simply contributes no rows.
+            if (!peer.connected || !peer.features.includes("apps_v1"))
+              return [];
+            const snapshot = remoteApps.snapshots[peer.desktopId];
+            if (!snapshot)
+              return [];
+            const desktop = peer.name || peer.desktopId;
+            const source = tPalette("sources.remote", { desktop });
+            return snapshot.apps.flatMap((app): PaletteTarget[] => {
+              const open: PaletteTarget = {
+                aliases: [app.description, desktop].filter((value): value is string => Boolean(value)),
+                icon: app.icon ?? undefined,
+                key: `remote-app:${peer.desktopId}:${app.id}`,
+                kind: "app",
+                run: () => handleOpenAppFromPalette(app.id, peer.desktopId),
+                subtitle: [source, app.description].filter(Boolean).join(" · ") || undefined,
+                title: app.title,
+              };
+              if (app.status !== "ok" || app.draft || !app.actions?.length)
+                return [open];
+              const actions = app.actions.map((action): PaletteTarget => ({
+                aliases: [action.description, action.id, app.title, desktop]
+                  .filter((value): value is string => Boolean(value)),
+                icon: app.icon ?? undefined,
+                key: `remote-app-action:${peer.desktopId}:${app.id}:${action.id}`,
+                kind: "app",
+                run: () => requestAppAction(`${app.title} · ${desktop}`, action, () => handleRunRemoteAppAction(peer.desktopId, app.id, action.id)),
+                subtitle: [source, action.description]
+                  .filter((value): value is string => Boolean(value))
+                  .join(" · "),
+                title: action.title || action.id,
+              }));
+              return [open, ...actions];
+            });
+          }),
+        ]
+      : [];
+    return [...local, ...remote, ...workspaceTargets, ...appTargets];
     // The handlers are stable in what they do (they read current state through
     // setters and refs), and listing them would rebuild this list — and with it
     // every row's identity — on every render of a shell that re-renders on every
     // poll tick and every streaming push.
     // eslint-disable-next-line react/exhaustive-deps
   }, [
+    appSettings.appsEnabled,
+    apps.snapshot,
+    handleOpenAppFromPalette,
+    handleRunAppAction,
+    handleRunRemoteAppAction,
+    requestAppAction,
+    remoteApps.snapshots,
     remoteCatalogs,
     remotePeers,
+    tPalette,
     threads,
     workspaces,
   ]);
 
   const activityRailProps = {
     active: section,
-    activeThreadId,
+    activeThreadId: centerMode === "new-chat" ? null : activeThreadId,
     appsEnabled: appSettings.appsEnabled,
     remotePeers,
     remoteCatalogs,
@@ -2403,6 +2540,28 @@ function ReadyAppShell({
 
   // The startup coordinator has already settled the first account/provider
   // snapshot, so this branch can choose its first visible page atomically.
+  // Renderer recycling is a hook, so it runs above the onboarding early return.
+  const recycleStreaming = useMemo(() => streamingThreadIds(threadStreamingStatuses), [threadStreamingStatuses]);
+  const recycleActiveRuns = useMemo(() => activeRunThreadIds(threadRunStatuses), [threadRunStatuses]);
+  const recycleStopping = stoppingThreadIds();
+  const recycleOverlayOpen = settingsOpen || modelSetupOpen || paletteOpen || cheatSheetOpen || vibeOpen
+    || renameDialog !== null || deleteDialog !== null || batchDeleteDialog !== null
+    || archiveDialog !== null || batchArchiveDialog !== null
+    || workspaceRenameDialog !== null || workspaceDeleteDialog !== null
+    || archiveWorkspaceDialog !== null || remoteRename !== null || remoteWorkspaceRename !== null
+    || appActionResult !== null || pendingAppAction !== null
+    || workspaceDeviceChoice || newChatDeviceChoice || remoteWorkspaceHost !== null;
+  useRendererRecycle({
+    activeThreadId: activeThread?.id ?? null,
+    isMacOS,
+    localThreadVisible: centerMode === "thread" && (section === "chat" || section === "workspace") && activeRemote === null,
+    overlayOpen: recycleOverlayOpen,
+    streamingThreadIds: recycleStreaming,
+    activeRunThreadIds: recycleActiveRuns,
+    stoppingThreadIds: recycleStopping,
+    hasActiveApproval: activeApproval !== null,
+    hasPendingPrompt: pendingPrompt !== null,
+  });
   if (showGate)
     return <OnboardingGate communityEdition={communityEdition} autoLogin={forceOnboarding} hasAnyProvider={hasAnyProvider} initPending={initPending} modelsReady={modelOptions.length > 0} onEnableBYOK={enableBYOK} onInitComplete={finishInit} onCancelLogin={cancelLogin} />;
 
@@ -2793,6 +2952,7 @@ function ReadyAppShell({
                                   onSendModify={handleSendAppModifyAction}
                                   onReload={apps.reload}
                                   onToggleLeftPanel={handleToggleLeftPanelAction}
+                                  openRequest={appOpenRequest}
                                   remotePeers={remotePeers}
                                   snapshot={apps.snapshot}
                                 />
@@ -2822,6 +2982,7 @@ function ReadyAppShell({
                             onResizeNudge={nudgeRightPanel}
                             onTabChange={setContextTab}
                             onToggleExpanded={handleToggleRightPanel}
+                            onOpenApp={handleOpenAppFromPalette}
                           />
                         )}
                     {activeRemote && activeRemote.sessionId !== "" && !hideRightPanel
@@ -3005,6 +3166,14 @@ function ReadyAppShell({
           onClose={() => setPaletteOpen(false)}
           open={paletteOpen}
           targets={paletteTargets}
+        />
+        <AppActionResultDialog
+          onClose={() => setAppActionResult(null)}
+          result={appActionResult}
+        />
+        <AppActionConfirmDialog
+          onClose={() => setPendingAppAction(null)}
+          pending={pendingAppAction}
         />
         <ShortcutCheatSheet
           onClose={() => setCheatSheetOpen(false)}

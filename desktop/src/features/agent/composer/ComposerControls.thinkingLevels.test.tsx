@@ -71,33 +71,41 @@ function mount(modelOptions: Parameters<typeof ComposerControls>[0]["modelOption
   ));
 }
 
-/** The thinking trigger (its aria-label never changes, unlike its tooltip). */
+/** The combined model-and-thinking trigger. */
 function thinkingTrigger(): HTMLButtonElement {
   const button = [...container.querySelectorAll<HTMLButtonElement>("button")]
-    .find(candidate => candidate.getAttribute("aria-label") === "Thinking level");
-  expect(button, "the thinking trigger").not.toBeNull();
+    .find(candidate => candidate.getAttribute("title") === "Model and thinking level");
+  expect(button, "the model-and-thinking trigger").not.toBeNull();
   return button!;
 }
 
 function menuRows(): string[] {
   // The rows are plain buttons inside the shared menu surface (they carry no
   // ARIA role of their own).
-  const panel = container.querySelector(".shadow-panel");
+  const panel = container.querySelector("[data-thinking-options]");
   if (!panel)
     return [];
   return [...panel.querySelectorAll("button")].map(row => row.textContent?.trim() ?? "");
 }
 
+/** Open the combined picker, then its pinned thinking row. */
+async function openThinkingMenu() {
+  await act(async () => thinkingTrigger().click());
+  const row = container.querySelector<HTMLButtonElement>("[data-thinking-trigger]");
+  expect(row, "the fixed thinking row").not.toBeNull();
+  await act(async () => row!.click());
+}
+
 it("lists only the levels the model declares", async () => {
   await mount([narrowModel], "low");
-  await act(async () => thinkingTrigger().click());
+  await openThinkingMenu();
   expect(menuRows()).toEqual(["default", "off", "low", "high"]);
 });
 
-it("offers arbitrary wire values verbatim, with a raw label fallback", async () => {
-  await mount([{ ...narrowModel, thinkingLevels: ["default", "max", "ultra"], defaultThinkingLevel: "default" }], "max");
-  await act(async () => thinkingTrigger().click());
-  expect(menuRows()).toEqual(["default", "max", "ultra"]);
+it("localizes known effort labels and preserves arbitrary wire values", async () => {
+  await mount([{ ...narrowModel, thinkingLevels: ["default", "max", "ultra", "persistent", "turbo"], defaultThinkingLevel: "default" }], "max");
+  await openThinkingMenu();
+  expect(menuRows()).toEqual(["default", "max", "Ultra", "Persistent", "turbo"]);
 });
 
 it("shows the stored level only while the model offers it", async () => {
@@ -109,19 +117,26 @@ it("shows the stored level only while the model offers it", async () => {
 
 it("keeps all six when the model declares nothing", async () => {
   await mount([{ id: "narrow", provider: "custom", label: "Narrow" }], "medium");
-  await act(async () => thinkingTrigger().click());
+  await openThinkingMenu();
   expect(menuRows()).toEqual(["off", "minimal", "low", "medium", "high", "xhigh"]);
 });
 
-it("disables the picker when the model offers only the implicit default", async () => {
+it("disables only the thinking rows when the model offers the implicit default", async () => {
   await mount([{ id: "narrow", provider: "custom", label: "Narrow", thinkingLevels: ["default"], defaultThinkingLevel: "default" }], "default");
-  expect(thinkingTrigger().disabled).toBe(true);
+  expect(thinkingTrigger().disabled).toBe(false);
   expect(thinkingTrigger().textContent).toContain("default");
+  await openThinkingMenu();
+  const rows = [...container.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button")];
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.disabled).toBe(true);
 });
 
-it("enables the picker as soon as there is a second option", async () => {
+it("enables the thinking rows as soon as there is a second option", async () => {
   await mount([{ ...narrowModel, thinkingLevels: ["default", "off"], defaultThinkingLevel: "default" }], "default");
-  expect(thinkingTrigger().disabled).toBe(false);
+  await openThinkingMenu();
+  const rows = [...container.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button")];
+  expect(rows).toHaveLength(2);
+  expect(rows.every(row => !row.disabled)).toBe(true);
 });
 
 it("enters the model ring at the end the move comes from when the stored model is gone", async () => {

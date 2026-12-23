@@ -14,7 +14,7 @@ import { IconButton } from "../../components/ui/IconButton";
 import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
 import { TextInput } from "../../components/ui/TextInput";
-import { knownThinkingLevels, thinkingLevelName } from "../../integrations/agent/agentClient";
+import { knownThinkingLevels, normalizeThinkingLevel } from "../../integrations/agent/agentClient";
 import { errorMessage } from "../../lib/errors";
 
 const API_OPTIONS = [
@@ -188,13 +188,12 @@ export function CustomProviderDialog({
    * A chip label: the level's **wire** value, untranslated.
    *
    * These chips configure the model's wire vocabulary — the exact strings the
-   * agent sends — so they read as `off`, `xhigh`, `max` (see
-   * {@link thinkingLevelName}); the point of this row is to match the
+   * agent sends — so they read as `off`, `xhigh`, `max`; the point of this row is to match the
    * endpoint's documentation and the saved config, and a translated name would
    * hide the string being configured.
    */
   function levelLabel(level: string) {
-    return thinkingLevelName(level);
+    return normalizeThinkingLevel(level);
   }
 
   /** A result describes one probe's inputs; editing them makes it stale. */
@@ -394,6 +393,8 @@ export function CustomProviderDialog({
         id: model.id.trim(),
         name: model.name.trim(),
         supportsImages: model.supportsImages,
+        supportsAudio: model.supportsAudio ?? false,
+        supportsVideo: model.supportsVideo ?? false,
         // No UI anymore: the flag is round-tripped exactly as it was stored (a
         // new row starts at `true`), the way an old client would have left it.
         reasoning: model.reasoning,
@@ -567,6 +568,8 @@ export function CustomProviderDialog({
                 key: crypto.randomUUID(),
                 name: "",
                 supportsImages: false,
+                supportsAudio: false,
+                supportsVideo: false,
                 reasoning: true,
                 thinkingLevels: [...DEFAULT_THINKING_LEVELS],
                 contextWindow: 128000,
@@ -692,6 +695,24 @@ export function CustomProviderDialog({
                               type="checkbox"
                             />
                             {t("customProvider.modalityImage")}
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink">
+                            <input
+                              checked={model.supportsAudio ?? false}
+                              className="size-3.5 accent-accent"
+                              onChange={event => updateModel(index, { supportsAudio: event.target.checked })}
+                              type="checkbox"
+                            />
+                            {t("customProvider.modalityAudio")}
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink">
+                            <input
+                              checked={model.supportsVideo ?? false}
+                              className="size-3.5 accent-accent"
+                              onChange={event => updateModel(index, { supportsVideo: event.target.checked })}
+                              type="checkbox"
+                            />
+                            {t("customProvider.modalityVideo")}
                           </label>
                         </div>
                         {/* Prices are uncontrolled on purpose: re-parsing every
