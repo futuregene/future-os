@@ -34,7 +34,8 @@
     "copyFilename": "Copy filename",
     "revealInFolder": "Show in folder",
     "open": "Open",
-    "notFound": "File not found: {{name}}"
+    "notFound": "File not found: {{name}}",
+    "remoteUnavailable": "Could not read the file from that computer: {{name}}"
   },
   "filePreview": {
     "back": "Back",
