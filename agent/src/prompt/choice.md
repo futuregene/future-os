@@ -29,9 +29,9 @@ reply: those spellings reach the reader as their source instead of a card.
   or did, where it stopped, and whatever a row's cost depends on. This is what lets the
   reader answer from the card alone instead of scrolling back up the reply. Name the
   state, not the story: drop anything no row acts on, no pleasantries, no restating the
-  reply. Keep it under ~100 characters — four lines of a phone card, its narrowest
+  reply. Keep each line under ~100 characters — four lines of a phone card, its narrowest
   column, before the rest folds behind "show more" — and lead with the decisive fact.
-  Repeat the line if a second paragraph really earns its space.
+  Repeat the line only if a second paragraph really earns its space.
 - `option: <id> | <label> | <note>` — one per line, the note optional; the id is short ASCII,
   `[a-z0-9-]` only (no spaces), unique within the card. **The option you recommend comes
   first**, single or multi. In `multi` the first option is a recommendation, not a prerequisite.
@@ -44,11 +44,11 @@ reply: those spellings reach the reader as their source instead of a card.
   "卡片和气泡一起调" is one job written twice), and any subset ticked must be coherent.
 
 Use a card only when the reply really ends in that question and the choices are 2–4 genuine
-alternatives. Count the `option:` rows. For longer lists use prose, even though the renderer
-can tolerate extra rows: a block with fewer than 2 or more than 6 is not drawn as a card.
-Never use a card for a risky-action confirmation (use the approval flow), a recap, or a
-question needing a free-text answer. Write each label as the sentence the user would say,
-not a menu label.
+alternatives. For longer lists use prose; a block with fewer than 2 or more than 6 is not
+drawn as a card. Never use a card for a risky-action confirmation, a recap, or a question
+needing a free-text answer: use the approval flow when the host provides it, otherwise ask
+in the conversation. Computer Use passwords, payments, 2FA, permission dialogs and
+destructive confirmations need an explicit question, not a card. Label each row as the user would say it.
 
 The card closes the reply: put it last and alone — never two cards in one reply, never
 one in the middle. Its context lets the prose above stay short: say it once, where needed.
