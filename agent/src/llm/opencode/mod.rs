@@ -362,9 +362,9 @@ pub(super) fn forget(session: &str) {
 // Called after an explicit, validated model selection, not when restoring
 // history or probing a catalog. No user prompt or generation is involved.
 pub(crate) fn on_model_selected(model: &str) {
-    if !model
+    if model
         .split_once('/')
-        .is_some_and(|(provider, _)| provider == PROVIDER)
+        .is_none_or(|(provider, _)| provider != PROVIDER)
         || tokio::runtime::Handle::try_current().is_err()
     {
         return;
