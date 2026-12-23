@@ -319,14 +319,14 @@ pub(crate) fn list_models_response(
             // Mirrors the runtime gate: only models that receive audio/video as
             // inline blocks advertise support; every other catalogue model keeps
             // the attachment path manifest.
-            let inline_av = crate::models::accepts_inline_audio_video(&model.provider, &model.id);
+            let media = model.input_modalities();
             serde_json::json!({
                 "id": id.clone(),
                 "label": label,
                 "provider": model.provider.clone(),
-                "supportsImages": model.input.iter().any(|input| input == "image"),
-                "supportsAudio": inline_av && model.input.iter().any(|input| input == "audio"),
-                "supportsVideo": inline_av && model.input.iter().any(|input| input == "video"),
+                "supportsImages": media.image,
+                "supportsAudio": media.audio,
+                "supportsVideo": media.video,
                 "thinkingLevel": default_thinking_level.clone(),
                 "thinkingLevels": thinking_levels,
                 "defaultThinkingLevel": default_thinking_level,

@@ -88,7 +88,9 @@ export function RemoteSessionModesControl({
     };
   }, [loadComputerUse, loadPersistent]);
 
-  if ((!persistentSupported && !computerUseSupported) || !sessionId)
+  const showComputerUse = computerUseSupported && computerUse?.globalEnabled === true && computerUse?.modelSupportsImages !== false;
+
+  if ((!persistentSupported && !showComputerUse) || !sessionId)
     return null;
 
   const task = snapshot?.task;
@@ -181,11 +183,13 @@ export function RemoteSessionModesControl({
     <SessionModesMenu
       disabled={disabled}
       label={t("sessionModes")}
-      triggerLabel={t("sessionModesTrigger", {
-        persistent: persistentStatus,
-        computerUse: computerUseSupported ? computerUseStatus : t("computerUseUnavailable"),
-      })}
-      computerUse={computerUseSupported
+      triggerLabel={showComputerUse
+        ? t("sessionModesTrigger", {
+            persistent: persistentStatus,
+            computerUse: computerUseStatus,
+          })
+        : t("sessionModesTriggerPersistent", { persistent: persistentStatus })}
+      computerUse={showComputerUse
         ? {
             title: t("computerUse"),
             status: computerUseStatus,
