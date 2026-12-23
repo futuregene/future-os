@@ -1590,7 +1590,7 @@ function AppsViewInner({
         const app = apps.find(item => item.id === id);
         if (!app || app.lite)
           return null;
-        const isActive = !remoteTarget && open?.id === id;
+        const isActive = active && !remoteTarget && open?.id === id;
         return (
           <div
             className={isActive ? "flex h-full min-h-0 flex-col" : "hidden"}
