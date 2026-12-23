@@ -2,9 +2,10 @@ import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { Pressable, SectionList, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { Button } from "../../components/Button";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import { modelReference, isModelPickerVisible, localizedModelDescription, type DesktopSettings, type RemoteModel } from "../../remote/types";
-import { spacing } from "../../theme/tokens";
+import { layout, radius, spacing } from "../../theme/tokens";
 import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
 import { ResourceStatus, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
 import { useCliAdapter, type CliAdapter } from "./useCliAdapter";
@@ -56,8 +57,9 @@ interface ModelGroup {
  * same bulk toggle the flat list used to offer, and stays outside the press
  * target so flipping it never folds the group.
  */
-function GroupHeader({ description, disabled, expanded, foldDisabled, title, value, onChange, onFold }: {
+function GroupHeader({ description, disabled, mixed, expanded, foldDisabled, title, value, onChange, onFold }: {
   description: string;
+  mixed: boolean;
   disabled: boolean;
   expanded: boolean;
   foldDisabled: boolean;
@@ -70,7 +72,7 @@ function GroupHeader({ description, disabled, expanded, foldDisabled, title, val
   const styles = useStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
-  return <View style={[settingsStyles.row, styles.group]}>
+  return <View style={[settingsStyles.row, styles.group, expanded && styles.openGroup]}>
     <Pressable accessibilityLabel={title} accessibilityRole="button"
       accessibilityState={{ disabled: foldDisabled, expanded }} disabled={foldDisabled} onPress={onFold}
       style={styles.groupLabel}>
@@ -80,8 +82,8 @@ function GroupHeader({ description, disabled, expanded, foldDisabled, title, val
         <Text style={settingsStyles.description}>{description}</Text>
       </View>
     </Pressable>
-    <Switch accessibilityLabel={t("desktopSettings.toggleProvider", { name: title })} disabled={disabled}
-      onValueChange={onChange} trackColor={{ false: colors.line, true: colors.accent }} value={value} />
+    <Switch accessibilityState={{ checked: mixed ? "mixed" : value, disabled }} accessibilityLabel={t("desktopSettings.toggleProvider", { name: title })} disabled={disabled}
+      onValueChange={onChange} trackColor={{ false: mixed ? colors.accentDisabled : colors.line, true: colors.accent }} value={value} />
   </View>;
 }
 
@@ -265,16 +267,22 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
   const rowsDisabled = (model: SettingsModel) => disabled || !settings || (model.adapter
     ? adapters[model.adapter].disabled
     : resource.failed && resource.data === null);
+  const allFolded = groups.length > 0 && groups.every(group => !group.expanded);
   return <SectionList<SettingsModel, ModelGroup>
     sections={groups}
     keyExtractor={modelReference}
-    contentContainerStyle={settingsStyles.content}
+    contentContainerStyle={[settingsStyles.content, styles.list]}
     keyboardShouldPersistTaps="handled"
     stickySectionHeadersEnabled={false}
     ListHeaderComponent={<View style={settingsStyles.section}>
       <Text style={settingsStyles.description}>{t("desktopSettings.modelsHint")}</Text>
-      <TextInput accessibilityLabel={t("desktopSettings.searchModels")} placeholder={t("desktopSettings.searchModels")}
-        placeholderTextColor={colors.inkMuted} value={query} onChangeText={setQuery} style={settingsStyles.search} />
+      <View style={styles.tools}>
+        <TextInput accessibilityLabel={t("desktopSettings.searchModels")} placeholder={t("desktopSettings.searchModels")}
+          autoCapitalize="none" autoCorrect={false} placeholderTextColor={colors.inkMuted} value={query} onChangeText={setQuery} style={[settingsStyles.search, styles.search]} />
+        <Button compact variant="ghost" disabled={searching || !groups.length}
+          label={t(allFolded ? "desktopSettings.expandAll" : "desktopSettings.collapseAll")}
+          onPress={() => setFolded(new Set(allFolded ? [] : groups.map(group => group.id)))} />
+      </View>
       <ResourceStatus loading={loading} failed={resources.some(item => item.failed)}
         onReload={() => resources.forEach(item => { if (item.failed) void item.reload(); })} />
       {(["codex", "opencode"] as const).map(adapter => adapters[adapter].saveFailed
@@ -292,13 +300,14 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
         ? `${count} · ${t(automatic ? "desktopSettings.adapterModels.auto" : "desktopSettings.adapterModels.manual")}`
         : count;
       return <GroupHeader description={description} disabled={rowsDisabled(first)} expanded={section.expanded}
+        mixed={hiddenCount > 0 && hiddenCount < section.models.length}
         foldDisabled={searching} onFold={() => toggleFolded(section.id)}
         onChange={visible => setVisibility(section.models, visible, !searching)}
         title={section.title || t("desktopSettings.models")}
         value={section.models.every(model => isVisible(model))} />;
     }}
-    renderItem={({ item }) => <View style={styles.model}>
-      <SettingsSwitch
+    renderItem={({ item, index, section }) => <View style={[styles.model, index === section.data.length - 1 && styles.lastModel]}>
+      <SettingsSwitch compact
         label={item.label || item.id}
         description={item.free
           ? `${item.id} · ${t("desktopSettings.adapterModels.free")}`
@@ -314,9 +323,14 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
 }
 
 const useStyles = createThemedStyles(theme => StyleSheet.create({
-  group: { backgroundColor: theme.colors.surfaceSubtle },
-  groupLabel: { alignItems: "center", flex: 1, flexDirection: "row", gap: spacing.sm, minWidth: 0 },
+  list: { gap: 0 },
+  tools: { flexDirection: "row", alignItems: "center", gap: spacing.xs },
+  search: { flex: 1, minWidth: 0 },
+  group: { marginTop: spacing.md, paddingVertical: spacing.sm, borderWidth: StyleSheet.hairlineWidth, backgroundColor: theme.colors.surfaceSubtle },
+  openGroup: { borderBottomLeftRadius: 0, borderBottomRightRadius: 0 },
+  groupLabel: { minHeight: layout.touchTarget, alignItems: "center", flex: 1, flexDirection: "row", gap: spacing.sm, minWidth: 0 },
   groupText: { flex: 1, minWidth: 0, gap: spacing.xs },
   groupTitle: { color: theme.colors.ink, flexShrink: 1, fontSize: theme.font(15), fontWeight: "600" },
-  model: { marginStart: spacing.lg },
+  model: { backgroundColor: theme.colors.surface, borderColor: theme.colors.line, borderWidth: StyleSheet.hairlineWidth, borderTopWidth: 0, paddingStart: spacing.lg, overflow: "hidden" },
+  lastModel: { borderBottomLeftRadius: radius.lg, borderBottomRightRadius: radius.lg },
 }));

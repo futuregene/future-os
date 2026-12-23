@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { FlatList, Text, TextInput, View } from "react-native";
+import { FlatList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/Button";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import type { AvailableSkill, DesktopSettings, InstalledSkill } from "../../remote/types";
+import { spacing } from "../../theme/tokens";
 import { useTheme } from "../../theme/ThemeContext";
-import { ResourceStatus, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
+import { ResourceStatus, SettingsGroup, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
 import { isSkillUpgrade } from "./skillVersion";
 import { useDesktopResource } from "./useDesktopResource";
 
@@ -84,53 +85,68 @@ export function SkillsSettingsPage({
     data={rows} keyExtractor={skill => skill.id} contentContainerStyle={settingsStyles.content}
     keyboardShouldPersistTaps="handled"
     ListHeaderComponent={<View style={settingsStyles.section}>
-      {/* A skill's own lifecycle: upgrading it without being asked, and having
-          one recommended. The desktop keeps these two on its skills page, so
-          they are named here the same way rather than sitting under automation. */}
-      <SettingsSwitch label={t("desktopSettings.autoUpgradeSkills")} description={t("desktopSettings.autoUpgradeSkillsHint")}
-        value={settings?.autoUpgradeSkills ?? false} disabled={settingsDisabled}
-        onChange={autoUpgradeSkills => onChange?.({ autoUpgradeSkills })} />
-      <SettingsSwitch label={t("desktopSettings.skillRecommend")} description={t("desktopSettings.skillRecommendHint")}
-        value={settings?.skillRecommend ?? false} disabled={settingsDisabled}
-        onChange={skillRecommend => onChange?.({ skillRecommend })} />
-      <Text style={settingsStyles.description}>{t("desktopSettings.skillsHint")}</Text>
-      <View style={settingsStyles.actions}>
-        <Button compact label={t("desktopSettings.installed")} onPress={() => setTab("installed")} variant={tab === "installed" ? "primary" : "secondary"} />
-        <Button compact label={t("desktopSettings.available")} onPress={() => setTab("available")} variant={tab === "available" ? "primary" : "secondary"} />
+      <SettingsGroup>
+        <SettingsSwitch label={t("desktopSettings.autoUpgradeSkills")} description={t("desktopSettings.autoUpgradeSkillsHint")}
+          value={settings?.autoUpgradeSkills ?? false} disabled={settingsDisabled}
+          onChange={autoUpgradeSkills => onChange?.({ autoUpgradeSkills })} />
+        <SettingsSwitch label={t("desktopSettings.skillRecommend")} description={t("desktopSettings.skillRecommendHint")}
+          value={settings?.skillRecommend ?? false} disabled={settingsDisabled}
+          onChange={skillRecommend => onChange?.({ skillRecommend })} />
+      </SettingsGroup>
+      <View style={styles.tabs}>
+        {(["installed", "available"] as const).map(key => <View key={key} style={styles.tab}>
+          <Button compact label={t(`desktopSettings.${key}`)} onPress={() => {
+            setTab(key);
+            setConfirmRemove(null);
+          }} variant={tab === key ? "primary" : "ghost"} />
+        </View>)}
       </View>
       <TextInput accessibilityLabel={t("desktopSettings.searchSkills")} placeholder={t("desktopSettings.searchSkills")}
         placeholderTextColor={colors.inkMuted} value={query} onChangeText={setQuery} style={settingsStyles.search} />
       <ResourceStatus loading={installed.loading || available.loading} failed={installed.failed || available.failed}
         onReload={() => { void installed.reload(); void available.reload(); }} />
       {failed ? <Text accessibilityRole="alert" style={settingsStyles.error}>{t("desktopSettings.skillFailed")}</Text> : null}
-      <Button compact label={t("desktopSettings.upgradeAll", { count: upgrades.length })} loading={busy}
-        disabled={disabled || available.failed || available.loading || !upgrades.length} onPress={() => void upgradeAll()} variant="secondary" />
+      {upgrades.length ? <Button compact label={t("desktopSettings.upgradeAll", { count: upgrades.length })} loading={busy}
+        disabled={disabled || available.failed || available.loading} onPress={() => void upgradeAll()} variant="secondary" /> : null}
     </View>}
     renderItem={({ item }) => {
       const current = installedById.get(item.id);
       const catalog = availableById.get(item.id);
       const upgrade = isSkillUpgrade(current?.version, catalog?.latestVersion);
       return <View style={[settingsStyles.section, settingsStyles.card]}>
-        <Text style={settingsStyles.label}>{label(item)}</Text>
-        <Text numberOfLines={3} style={settingsStyles.description}>{description(item)}</Text>
-        <Text style={settingsStyles.description}>{item.id}{current ? ` · ${current.version || t("desktopSettings.unversioned")}` : ""}
-          {catalog?.latestVersion ? ` · ${t("desktopSettings.latest", { version: catalog.latestVersion })}` : ""}</Text>
-        <View style={settingsStyles.actions}>
+        <View style={styles.titleLine}>
+          <View style={[settingsStyles.labelContainer, styles.skillName]}>
+            <Text style={settingsStyles.label}>{label(item)}</Text>
+            <Text style={settingsStyles.description} numberOfLines={2}>
+              {[item.id, current && (current.version || t("desktopSettings.unversioned")), catalog?.latestVersion && (!current || upgrade) && t("desktopSettings.latest", { version: catalog.latestVersion })].filter(Boolean).join(" · ")}
+            </Text>
+          </View>
           {(!current || upgrade) && catalog?.latestVersion ? <Button compact
             label={t(current ? "desktopSettings.upgrade" : "desktopSettings.install")} disabled={disabled || available.failed || available.loading}
             onPress={() => void mutate(() => remote.installSkill(item.id, catalog.latestVersion!))} /> : null}
-          {current ? confirmRemove === item.id ? <>
-            <Text style={settingsStyles.description}>{t("desktopSettings.confirmRemove", { name: label(item) })}</Text>
+          {current && confirmRemove !== item.id ? <Button compact label={t("desktopSettings.uninstall")} variant="ghost" disabled={disabled} onPress={() => setConfirmRemove(item.id)} /> : null}
+        </View>
+        <Text numberOfLines={3} style={settingsStyles.description}>{description(item)}</Text>
+        {current && confirmRemove === item.id ? <>
+          <Text style={settingsStyles.description}>{t("desktopSettings.confirmRemove", { name: label(item) })}</Text>
+          <View style={settingsStyles.actions}>
+            <Button compact label={t("chat.cancel")} variant="secondary" disabled={busy} onPress={() => setConfirmRemove(null)} />
             <Button compact label={t("desktopSettings.remove")} variant="danger" disabled={disabled}
               onPress={() => void mutate(async () => {
                 const removed = await remote.uninstallSkill(item.id);
                 if (!removed) throw new Error("skill_not_removed");
               })} />
-            <Button compact label={t("chat.cancel")} variant="secondary" disabled={busy} onPress={() => setConfirmRemove(null)} />
-          </> : <Button compact label={t("desktopSettings.uninstall")} variant="secondary" disabled={disabled} onPress={() => setConfirmRemove(item.id)} /> : null}
-        </View>
+          </View>
+        </> : null}
       </View>;
     }}
     ListEmptyComponent={!(installed.loading || available.loading) ? <Text style={settingsStyles.description}>{t("desktopSettings.noSkills")}</Text> : undefined}
   />;
 }
+
+const styles = StyleSheet.create({
+  tabs: { flexDirection: "row", gap: spacing.xs },
+  tab: { flex: 1 },
+  skillName: { minWidth: 116 },
+  titleLine: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: spacing.xs },
+});
