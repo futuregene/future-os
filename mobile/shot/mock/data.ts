@@ -314,6 +314,60 @@ export const demoEntries = [
 ];
 
 /**
+ * `?autoRound=1`: a Persistent Mode conversation with one automatic
+ * continuation round, mirroring desktop's `autoRoundEntries`.
+ */
+export const autoRoundEntries = [
+  {
+    id: "ar1",
+    kind: "message",
+    role: "user",
+    createdAtMs: now - 12 * minute,
+    runId: "run_auto_1",
+    blocks: [{
+      kind: "text",
+      text: "持续执行：把这个模板引擎的边界测试补齐，直到全部通过。",
+    }],
+  },
+  {
+    id: "ar2",
+    kind: "message",
+    role: "assistant",
+    createdAtMs: now - 11 * minute,
+    runId: "run_auto_1",
+    usage: { inputTokens: 12_400, outputTokens: 860 },
+    run: { status: "completed", durationMs: 48_000 },
+    blocks: [
+      { kind: "text", text: "第一轮跑完了：可见测试通过，但隐藏验收里还有 2 项边界失败。下一轮我会针对这两项修。" },
+    ],
+  },
+  {
+    id: "ar4",
+    kind: "message",
+    role: "user",
+    createdAtMs: now - 10 * minute,
+    runId: "run_auto_2",
+    blocks: [{
+      kind: "text",
+      text: "<persistent_round>\nPersistent Mode is active for this session. Objective: …\nRound 2/8; progress:\n…\n</persistent_round>",
+    }],
+    metadata: { persistentAutoRound: 2 },
+  },
+  {
+    id: "ar5",
+    kind: "message",
+    role: "assistant",
+    createdAtMs: now - 9 * minute,
+    runId: "run_auto_2",
+    usage: { inputTokens: 13_100, outputTokens: 720 },
+    run: { status: "completed", durationMs: 39_000 },
+    blocks: [
+      { kind: "text", text: "第二轮修好了这两项边界：字面量索引改走属性解析分支，未闭合块的错误归因到最外层 `if`。隐藏验收 91 项全部通过。" },
+    ],
+  },
+];
+
+/**
  * The reply that follows an in-turn checkpoint.
  *
  * `?compactHistory=1` renders this history instead of `demoEntries`: one run

@@ -110,6 +110,13 @@ export type TimelineItem =
        * context view), and the row then draws no timestamp at all.
        */
       createdAt?: string;
+      /**
+       * Persistent Mode round this prompt opened automatically. The row is a
+       * user-role entry (the model sees a real prompt) but the reader never
+       * wrote it: renderers draw an "Auto-continued · round N" divider instead
+       * of a user bubble.
+       */
+      persistentAutoRound?: number;
       // Live "in-flight" flag for assistant replies, mirroring the desktop app's
       // per-message `status === "streaming"`. While true the footer shows the
       // generating indicator instead of the copy button. Driven by agent_start /

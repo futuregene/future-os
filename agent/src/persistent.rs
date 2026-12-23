@@ -960,6 +960,23 @@ pub(crate) fn continue_message(task: &Task, verifier: Option<&str>) -> String {
     )
 }
 
+/// Metadata marker on the user entry that opens an automatic continuation
+/// round. The entry stays a real user-role prompt for the model; display
+/// projections use the marker to draw it as an "Auto-continued · round N"
+/// divider instead of a bubble the reader wrote.
+pub(crate) const AUTO_ROUND_META_KEY: &str = "persistentAutoRound";
+
+/// Round number of an automatic continuation, if the markdown text is one.
+/// Kept beside `continue_message` so the entry marker and the prompt text are
+/// written from the same construction.
+pub(crate) fn auto_round_number(prompt: &str) -> Option<u32> {
+    if !prompt.starts_with("<persistent_round>") {
+        return None;
+    }
+    let rest = prompt.split("Round ").nth(1)?;
+    rest.split('/').next()?.trim().parse::<u32>().ok()
+}
+
 /// With a host-owned verification command, a fresh task starts as a normal
 /// user turn with no Persistent prompt or extra tools. That keeps first-run
 /// tokens and prefix cache identical to an ordinary run; only a failed check
@@ -3120,6 +3137,23 @@ mod tests {
         assert_eq!(verification_exit_detail(Some(1), "  "), "exit 1");
         assert_eq!(verification_exit_detail(Some(2), "boom\n"), "exit 2: boom");
         assert_eq!(verification_exit_detail(None, ""), "terminated by signal");
+    }
+
+    #[test]
+    fn automatic_continuation_round_is_read_from_the_prompt() {
+        let mut task = Task::new(
+            "rounds".into(),
+            "fix tests".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.rounds = 2;
+        let prompt = next_prompt(&task, None);
+        assert_eq!(auto_round_number(&prompt), Some(3));
+        // A human prompt that merely resembles the tag is not an auto round.
+        assert_eq!(auto_round_number("fix the <persistent_round> parser"), None);
+        assert_eq!(auto_round_number("continue"), None);
     }
 
     #[test]

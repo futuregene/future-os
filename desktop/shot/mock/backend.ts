@@ -16,6 +16,7 @@ import fusionFixture from "../../../scripts/screenshots/fixtures/fusion.json";
 import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot, appsStatus } from "./apps";
 import {
   appSettings,
+  autoRoundEntries,
   availableSkills,
   buildInfo,
   compactResumeEntries,
@@ -680,6 +681,13 @@ export function entriesForThread(threadId: string): MockEntry[] {
     && new URLSearchParams(window.location.search).get("compactHistory") === "1"
   ) {
     return compactResumeEntries;
+  }
+  // `?autoRound=1`: a Persistent Mode conversation with an automatic round.
+  if (
+    typeof window !== "undefined"
+    && new URLSearchParams(window.location.search).get("autoRound") === "1"
+  ) {
+    return autoRoundEntries;
   }
   return entriesByThread[threadId] ?? [];
 }
