@@ -695,6 +695,9 @@ message ModelEntry {
   // Agent effective generation capacity, using the same policy as requests.
   // Absent on older agents; clients must not invent a capacity when missing.
   optional int32 max_tokens = 14;
+  // Native attachment inputs, not tool-based fallbacks. Absent on older agents.
+  optional bool supports_audio = 15;
+  optional bool supports_video = 16;
 }
 
 message BuiltinProvider {
