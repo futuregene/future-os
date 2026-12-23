@@ -154,7 +154,10 @@ describe("agentStateCache fetch/cache", () => {
         reasoningTokens: 0,
         cacheReadTokens: 5,
         cacheWriteTokens: 1,
-        costCny: 0.01,
+        providerCredits: 0,
+        estimatedCostCny: 0.01,
+        creditsPartial: true,
+        estimatePartial: false,
         costInputCny: 0.002,
         costOutputCny: 0.004,
         costCacheReadCny: 0.003,
@@ -167,23 +170,27 @@ describe("agentStateCache fetch/cache", () => {
       reasoningTokens: 0,
       cacheReadTokens: 5,
       cacheWriteTokens: 1,
-      costCny: 0.01,
+      providerCredits: 0,
+      estimatedCostCny: 0.01,
+      creditsPartial: true,
+      estimatePartial: false,
       costInputCny: 0.002,
       costOutputCny: 0.004,
       costCacheReadCny: 0.003,
       costCacheWriteCny: 0.001,
     });
 
-    // A field the agent does not report (per-category costs from an older
-    // build) reads as 0; a non-numeric one cannot poison the amount with NaN.
+    // Never infer either amount from the legacy mixed counter or malformed values.
     invokeMock.mockResolvedValue(statePayload({
-      usage: { inputTokens: "many", costCny: 0.5 },
+      usage: { inputTokens: "many", costCny: 0.5, providerCredits: "0", estimatedCostCny: Number.NaN, creditsPartial: 1, estimatePartial: "true" },
     }));
-    expect((await getAgentState("t-usage-partial")).usage).toMatchObject({
-      inputTokens: 0,
-      costCny: 0.5,
-      costOutputCny: 0,
-    });
+    const partial = (await getAgentState("t-usage-partial")).usage!;
+    expect(partial.inputTokens).toBe(0);
+    expect(partial.costOutputCny).toBeUndefined();
+    expect(partial.providerCredits).toBeUndefined();
+    expect(partial.estimatedCostCny).toBeUndefined();
+    expect(partial.creditsPartial).toBeUndefined();
+    expect(partial.estimatePartial).toBeUndefined();
 
     // No usage object at all: undefined, so the header shows no figure rather
     // than a fabricated ¥0 session.
@@ -402,7 +409,10 @@ describe("agentStateCache event listener", () => {
         outputTokens: 20,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
-        costCny: 0.01,
+        providerCredits: 0,
+        estimatedCostCny: 0.01,
+        creditsPartial: true,
+        estimatePartial: false,
         costInputCny: 0.01,
         costOutputCny: 0,
         costCacheReadCny: 0,
@@ -417,7 +427,7 @@ describe("agentStateCache event listener", () => {
         outputTokens: 220,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
-        costCny: 0.42,
+        estimatedCostCny: 0.42,
         costInputCny: 0.3,
         costOutputCny: 0.12,
         costCacheReadCny: 0,
@@ -429,7 +439,7 @@ describe("agentStateCache event listener", () => {
     await flushAsync();
     expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "get_thread_agent_state").length)
       .toBeGreaterThan(readsBefore);
-    expect(getCachedAgentState("t-run-end")?.usage?.costCny).toBe(0.42);
+    expect(getCachedAgentState("t-run-end")?.usage?.estimatedCostCny).toBe(0.42);
   });
 
   it("forwards the per-session Computer Use switch event to open surfaces", () => {
