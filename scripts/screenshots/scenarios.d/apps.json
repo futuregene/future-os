@@ -681,58 +681,6 @@
         }
       ]
     },
-    "apps-widget-list": {
-      "note": "真实组件 · 桌面 · 深色。应用列表的原生 Widget 卡片：声明了 widget 的「系统资源」卡片直接画出 CPU/内存/GPU/磁盘 摘要与更新时间，不发 iframe、不占应用会话；未声明 widget 的卡片保持普通样式；Lite 应用「快捷参考」带「轻量」徽标。",
-      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1",
-      "width": 1440,
-      "height": 900,
-      "steps": [
-        {
-          "wait": 3500
-        },
-        {
-          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
-        },
-        {
-          "wait": 1000
-        },
-        {
-          "eval": "(() => { const cards=[...document.querySelectorAll('[data-testid=\"app-card\"]')]; if(cards.length < 5) throw new Error('expected at least 5 app cards, got '+cards.length); const widgets=[...document.querySelectorAll('[data-testid=\"app-widget\"]')]; if(widgets.length !== 1) throw new Error('expected exactly one native widget card, got '+widgets.length); if(document.querySelector('[data-testid=\"app-widget-loading\"]')) throw new Error('a widget is still loading'); const card=cards.find(c=>c.getAttribute('data-app-card-id')==='system-monitor'); if(!card) throw new Error('the system-monitor card is missing'); const widget=card.querySelector('[data-testid=\"app-widget\"]'); if(!widget) throw new Error('system-monitor card has no native widget summary'); const text=widget.innerText; for(const needle of ['CPU','12%','内存','48%','GPU','23%','磁盘','61%','更新于']) if(!text.includes(needle)) throw new Error('the widget summary is missing '+needle+': '+text); const cr=card.getBoundingClientRect(), wr=widget.getBoundingClientRect(); if(wr.left < cr.left - 1 || wr.right > cr.right + 1 || wr.bottom > cr.bottom + 1) throw new Error('widget overflows its card: widget '+JSON.stringify({l:Math.round(wr.left),r:Math.round(wr.right),b:Math.round(wr.bottom)})+' card '+JSON.stringify({l:Math.round(cr.left),r:Math.round(cr.right),b:Math.round(cr.bottom)})); const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the quick-reference lite card is missing'); if(lite.querySelector('[data-testid=\"app-widget\"]')) throw new Error('an undeclared widget rendered on quick-reference'); if(!lite.querySelector('[data-testid=\"lite-badge\"]')) throw new Error('the lite badge is missing on quick-reference'); if(document.documentElement.scrollWidth > window.innerWidth + 1) throw new Error('the list overflows horizontally'); return JSON.stringify({cards:cards.length, widgets:widgets.length, widgetHeight:Math.round(wr.height), systemWidgetText:text.replace(/\\s+/g,' ').trim()}); })()"
-        },
-        {
-          "wait": 250
-        },
-        {
-          "shot": "apps-widget-list.png"
-        }
-      ]
-    },
-    "apps-widget-list-light": {
-      "note": "真实组件 · 桌面 · 浅色。应用列表的原生 Widget 卡片：声明了 widget 的「系统资源」卡片直接画出 CPU/内存/GPU/磁盘 摘要与更新时间，不发 iframe、不占应用会话；未声明 widget 的卡片保持普通样式；Lite 应用「快捷参考」带「轻量」徽标。",
-      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&apps=1",
-      "width": 1440,
-      "height": 900,
-      "steps": [
-        {
-          "wait": 3500
-        },
-        {
-          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
-        },
-        {
-          "wait": 1000
-        },
-        {
-          "eval": "(() => { const cards=[...document.querySelectorAll('[data-testid=\"app-card\"]')]; if(cards.length < 5) throw new Error('expected at least 5 app cards, got '+cards.length); const widgets=[...document.querySelectorAll('[data-testid=\"app-widget\"]')]; if(widgets.length !== 1) throw new Error('expected exactly one native widget card, got '+widgets.length); if(document.querySelector('[data-testid=\"app-widget-loading\"]')) throw new Error('a widget is still loading'); const card=cards.find(c=>c.getAttribute('data-app-card-id')==='system-monitor'); if(!card) throw new Error('the system-monitor card is missing'); const widget=card.querySelector('[data-testid=\"app-widget\"]'); if(!widget) throw new Error('system-monitor card has no native widget summary'); const text=widget.innerText; for(const needle of ['CPU','12%','内存','48%','GPU','23%','磁盘','61%','更新于']) if(!text.includes(needle)) throw new Error('the widget summary is missing '+needle+': '+text); const cr=card.getBoundingClientRect(), wr=widget.getBoundingClientRect(); if(wr.left < cr.left - 1 || wr.right > cr.right + 1 || wr.bottom > cr.bottom + 1) throw new Error('widget overflows its card: widget '+JSON.stringify({l:Math.round(wr.left),r:Math.round(wr.right),b:Math.round(wr.bottom)})+' card '+JSON.stringify({l:Math.round(cr.left),r:Math.round(cr.right),b:Math.round(cr.bottom)})); const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the quick-reference lite card is missing'); if(lite.querySelector('[data-testid=\"app-widget\"]')) throw new Error('an undeclared widget rendered on quick-reference'); if(!lite.querySelector('[data-testid=\"lite-badge\"]')) throw new Error('the lite badge is missing on quick-reference'); if(document.documentElement.scrollWidth > window.innerWidth + 1) throw new Error('the list overflows horizontally'); return JSON.stringify({cards:cards.length, widgets:widgets.length, widgetHeight:Math.round(wr.height), systemWidgetText:text.replace(/\\s+/g,' ').trim()}); })()"
-        },
-        {
-          "wait": 250
-        },
-        {
-          "shot": "apps-widget-list-light.png"
-        }
-      ]
-    },
     "apps-lite": {
       "note": "真实组件 · 桌面 · 深色。Lite 应用「快捷参考」：列表卡片带「轻量」徽标；打开后由 FutureOS 原生组件直接渲染 text/metric/list/table/bar/line 全部声明组件，不创建 iframe，也不占用应用会话；浅色/深色语义 token 跟随主题。",
       "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1",
@@ -988,70 +936,6 @@
         },
         {
           "shot": "apps-lite-modify-light.png"
-        }
-      ]
-    },
-    "apps-remote-widget": {
-      "note": "真实组件 · 桌面 · 浅色。远程桌面（工作室 iMac）的应用列表：切到远程后卡片仍带原生 Widget 摘要（经 app_widget_summaries 远程 lane），Lite 应用「快捷参考」仍带「轻量」徽标；置顶分组和「创建应用」卡片与本地列表同一套样式，点击创建会在该远程桌面新建。",
-      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&apps=1&remoteApps=1",
-      "width": 1440,
-      "height": 900,
-      "steps": [
-        {
-          "wait": 3500
-        },
-        {
-          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
-        },
-        {
-          "wait": 1000
-        },
-        {
-          "eval": "(() => { const sel=document.querySelector(\"[data-testid='apps-desktop-switcher']\"); if(!sel) throw new Error('desktop switcher missing'); const opts=[...sel.options].map(o=>o.value+':'+o.textContent.trim()); if(!opts.some(o=>o.startsWith('desktop_studio:'))) throw new Error('remote option missing: '+opts.join('|')); const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set; setter.call(sel,'desktop_studio'); sel.dispatchEvent(new Event('change',{bubbles:true})); return opts.join('|'); })()"
-        },
-        {
-          "wait": 1600
-        },
-        {
-          "eval": "(() => { const list=document.querySelector('[data-testid=\"remote-app-list\"]'); if(!list) throw new Error('remote app list did not render'); const cards=[...list.querySelectorAll('[data-testid=\"app-card\"]')]; if(cards.length!==5) throw new Error('expected 5 remote app cards, got '+cards.length); const widgets=[...list.querySelectorAll('[data-testid=\"app-widget\"]')]; if(widgets.length!==1) throw new Error('expected one remote widget card, got '+widgets.length); const card=cards.find(c=>c.getAttribute('data-app-card-id')==='system-monitor'); if(!card) throw new Error('the remote system-monitor card is missing'); const widget=card.querySelector('[data-testid=\"app-widget\"]'); if(!widget) throw new Error('remote system-monitor card has no native widget summary'); const text=widget.innerText; for(const needle of ['CPU','12%','内存','48%','GPU','23%','磁盘','61%','更新于']) if(!text.includes(needle)) throw new Error('the remote widget summary is missing '+needle+': '+text); const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the remote quick-reference card is missing'); if(!lite.querySelector('[data-testid=\"lite-badge\"]')) throw new Error('the lite badge is missing on the remote quick-reference card'); if(!list.querySelector('[data-testid=\"app-create\"]')) throw new Error('the remote list lost its create-app card'); const cr=card.getBoundingClientRect(), wr=widget.getBoundingClientRect(); if(wr.left < cr.left - 1 || wr.right > cr.right + 1 || wr.bottom > cr.bottom + 1) throw new Error('remote widget overflows its card'); return JSON.stringify({cards:cards.length, widgets:widgets.length, desktop:document.querySelector(\"[data-testid='apps-desktop-switcher']\").value, widgetHeight:Math.round(wr.height)}); })()"
-        },
-        {
-          "wait": 250
-        },
-        {
-          "shot": "apps-remote-widget.png"
-        }
-      ]
-    },
-    "apps-remote-widget-light": {
-      "note": "真实组件 · 桌面 · 深色。远程桌面（工作室 iMac）的应用列表：切到远程后卡片仍带原生 Widget 摘要（经 app_widget_summaries 远程 lane），Lite 应用「快捷参考」仍带「轻量」徽标；置顶分组和「创建应用」卡片与本地列表同一套样式，点击创建会在该远程桌面新建。",
-      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&apps=1&remoteApps=1",
-      "width": 1440,
-      "height": 900,
-      "steps": [
-        {
-          "wait": 3500
-        },
-        {
-          "eval": "(() => { try{localStorage.removeItem('future.apps.openId'); localStorage.removeItem('future.apps.desktop'); localStorage.setItem('future.apps.guide.list','1'); localStorage.setItem('future.apps.guide.app','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the apps page'; })()"
-        },
-        {
-          "wait": 1000
-        },
-        {
-          "eval": "(() => { const sel=document.querySelector(\"[data-testid='apps-desktop-switcher']\"); if(!sel) throw new Error('desktop switcher missing'); const opts=[...sel.options].map(o=>o.value+':'+o.textContent.trim()); if(!opts.some(o=>o.startsWith('desktop_studio:'))) throw new Error('remote option missing: '+opts.join('|')); const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set; setter.call(sel,'desktop_studio'); sel.dispatchEvent(new Event('change',{bubbles:true})); return opts.join('|'); })()"
-        },
-        {
-          "wait": 1600
-        },
-        {
-          "eval": "(() => { const list=document.querySelector('[data-testid=\"remote-app-list\"]'); if(!list) throw new Error('remote app list did not render'); const cards=[...list.querySelectorAll('[data-testid=\"app-card\"]')]; if(cards.length!==5) throw new Error('expected 5 remote app cards, got '+cards.length); const widgets=[...list.querySelectorAll('[data-testid=\"app-widget\"]')]; if(widgets.length!==1) throw new Error('expected one remote widget card, got '+widgets.length); const card=cards.find(c=>c.getAttribute('data-app-card-id')==='system-monitor'); if(!card) throw new Error('the remote system-monitor card is missing'); const widget=card.querySelector('[data-testid=\"app-widget\"]'); if(!widget) throw new Error('remote system-monitor card has no native widget summary'); const text=widget.innerText; for(const needle of ['CPU','12%','内存','48%','GPU','23%','磁盘','61%','更新于']) if(!text.includes(needle)) throw new Error('the remote widget summary is missing '+needle+': '+text); const lite=cards.find(c=>c.getAttribute('data-app-card-id')==='quick-reference'); if(!lite) throw new Error('the remote quick-reference card is missing'); if(!lite.querySelector('[data-testid=\"lite-badge\"]')) throw new Error('the lite badge is missing on the remote quick-reference card'); if(!list.querySelector('[data-testid=\"app-create\"]')) throw new Error('the remote list lost its create-app card'); const cr=card.getBoundingClientRect(), wr=widget.getBoundingClientRect(); if(wr.left < cr.left - 1 || wr.right > cr.right + 1 || wr.bottom > cr.bottom + 1) throw new Error('remote widget overflows its card'); return JSON.stringify({cards:cards.length, widgets:widgets.length, desktop:document.querySelector(\"[data-testid='apps-desktop-switcher']\").value, widgetHeight:Math.round(wr.height)}); })()"
-        },
-        {
-          "wait": 250
-        },
-        {
-          "shot": "apps-remote-widget-light.png"
         }
       ]
     },

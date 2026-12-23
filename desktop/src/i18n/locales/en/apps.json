@@ -53,12 +53,6 @@
     "invalid": "Invalid manifest",
     "backendError": "Backend error"
   },
-  "widget": {
-    "resize": "Resize widget",
-    "loading": "Loading summary…",
-    "updated": "Updated {{time}}",
-    "unavailable": "Summary unavailable"
-  },
   "back": "Back to the list",
   "reload": "Reload",
   "openInBrowser": "Open in browser",

@@ -118,8 +118,6 @@ export interface AppSummary {
   lastOpened?: number | null;
   /** Still being built by an agent; the page shows a "being made" state. */
   draft?: boolean;
-  /** The manifest declares a `widget` summary for the card. */
-  hasWidget?: boolean;
   /** Manifest-declared operations the palette can run directly. */
   actions?: AppActionSummary[];
   /** Present for a lite app: render natively instead of in an iframe. */
@@ -164,31 +162,6 @@ export function parseLiteApp(value: unknown): LiteApp | null {
   if (typeof raw.refreshSeconds === "number" && Number.isFinite(raw.refreshSeconds))
     lite.refreshSeconds = raw.refreshSeconds;
   return lite;
-}
-
-export interface AppWidgetMetric {
-  label: string;
-  value: string;
-}
-
-/** One app's read-only card summary, fetched by the host without an iframe. */
-export interface AppWidgetSummary {
-  appId: string;
-  metrics: AppWidgetMetric[];
-  text?: string | null;
-  /** Recent numeric points for a compact trend sparkline, when declared. */
-  series?: number[];
-  /** Epoch ms reported by the backend, when the widget declares it. */
-  updatedAt?: number | null;
-  /** Epoch ms when the host fetched (or cached) the summary. */
-  fetchedAt: number;
-}
-
-/** One app's summary or the reason it could not be read. */
-export interface AppWidgetEntry {
-  appId: string;
-  summary?: AppWidgetSummary | null;
-  error?: string | null;
 }
 
 export interface AppsSnapshot {
@@ -381,11 +354,6 @@ export function updateAppMeta(id: string, title: string, description: string | n
  */
 export function saveArtifactAsApp(title: string, html: string): Promise<string> {
   return invokeCommand<string>("apps_save_as_app", { title, html });
-}
-
-/** Batch-fetch read-only card summaries for apps that declare a widget. */
-export function appWidgetSummaries(ids: string[]): Promise<AppWidgetEntry[]> {
-  return invokeCommand<AppWidgetEntry[]>("apps_widget_summaries", { ids });
 }
 
 /** Invoke one action declared in an app manifest through its local route. */
