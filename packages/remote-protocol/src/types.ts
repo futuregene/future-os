@@ -617,6 +617,11 @@ export interface RemoteSessionUsage {
   /** API cost estimated from model rates, in CNY. */
   estimatedCostCny?: number;
   estimatePartial?: boolean;
+  /** Same API estimate as estimatedCostCny, expressed in USD by the host. */
+  estimatedCostUsd?: number;
+  /** Independent OpenCode session amount, not necessarily an actual charge. */
+  openCodeCostUsd?: number;
+  openCodePartial?: boolean;
   costInputCny: number;
   costOutputCny: number;
   costCacheReadCny: number;

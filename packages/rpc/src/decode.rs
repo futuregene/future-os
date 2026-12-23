@@ -354,6 +354,9 @@ pub(crate) fn session_state_from_proto(state: &proto::SessionState) -> GetStateP
                 credits_partial: usage.credits_partial,
                 estimated_cost_cny: usage.estimated_cost_cny,
                 estimate_partial: usage.estimate_partial,
+                estimated_cost_usd: usage.estimated_cost_usd,
+                open_code_cost_usd: usage.open_code_cost_usd,
+                open_code_partial: usage.open_code_partial,
                 cost_input_cny: usage.cost_input_cny,
                 cost_output_cny: usage.cost_output_cny,
                 cost_cache_read_cny: usage.cost_cache_read_cny,
@@ -857,6 +860,9 @@ fn session_stats_from_proto(
         credits_partial: response.credits_partial,
         estimated_cost_cny: response.estimated_cost_cny,
         estimate_partial: response.estimate_partial,
+        estimated_cost_usd: response.estimated_cost_usd,
+        open_code_cost_usd: response.open_code_cost_usd,
+        open_code_partial: response.open_code_partial,
     }
 }
 

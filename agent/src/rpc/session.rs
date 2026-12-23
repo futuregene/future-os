@@ -1835,6 +1835,15 @@ impl ServerSession {
         if let Some(estimate) = amounts.estimated_cost_cny {
             stats["estimatedCostCny"] = estimate.into();
         }
+        if let Some(usd) = amounts.estimated_cost_usd {
+            stats["estimatedCostUsd"] = usd.into();
+        }
+        if let Some(usd) = amounts.open_code_cost_usd {
+            stats["openCodeCostUsd"] = usd.into();
+        }
+        if let Some(partial) = amounts.open_code_partial {
+            stats["openCodePartial"] = partial.into();
+        }
         if let Some(credits) = amounts.provider_credits {
             stats["providerCredits"] = credits.into();
         }
@@ -2231,9 +2240,19 @@ impl ServerSession {
                     // Accumulated from the session's first request, so it covers
                     // the whole history: authoritative.
                     (Some(parts), Some(true)) => {
-                        if let Ok(split) =
+                        if let Ok(mut split) =
                             serde_json::from_value::<crate::models::CostSplit>(parts.clone())
                         {
+                            if parts["amounts"].get("openCodePartial").is_none() {
+                                if let Ok((usd, Some(partial))) =
+                                    self.session_manager.open_code_history(id)
+                                {
+                                    let mut amounts = split.reported();
+                                    amounts.open_code_cost_usd = usd;
+                                    amounts.open_code_partial = Some(partial);
+                                    split.amounts = Some(amounts);
+                                }
+                            }
                             *self.cumulative_cost_split.lock() = split;
                             self.cost_split_complete
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -3024,12 +3043,23 @@ mod tests {
         split.record_request([1., 0., 0., 0.], true, Some(0.));
         assert_eq!(split.reported().provider_credits, Some(0.));
         assert!(!split.reported().credits_partial);
+        let oc = crate::agent::Pricing::new("opencode-cli/opencode/free", None);
+        let mut usage = crate::types::Usage::default();
+        oc.record_session(&mut split, &usage, [0.; 4]);
+        usage.provider_metadata = Some(serde_json::Map::from_iter([(
+            "opencode".into(),
+            serde_json::json!({"providerCostUsd": 0.00732}),
+        )]));
+        oc.record_session(&mut split, &usage, [0.; 4]);
         split.record_request([0., 2., 0., 0.], true, None);
         split.record_request([0.; 4], false, Some(0.25));
         let info = serde_json::json!({"tokens_in":100, "total_cost":2.25, "cost_split":split, "cost_split_complete":true});
         let meta = future_rpc::message::session_metadata(&info);
         assert_eq!(meta["usage"]["providerCredits"], 0.25);
         assert_eq!(meta["usage"]["estimatedCostCny"], 3.);
+        assert_eq!(meta["usage"]["estimatedCostUsd"], 3. / 7.);
+        assert_eq!(meta["usage"]["openCodeCostUsd"], 0.00732);
+        assert_eq!(meta["usage"]["openCodePartial"], true);
         assert_eq!(meta["usage"]["costCny"], 3.);
         for (id, fields) in [
             ("mixed-amounts", info),
@@ -3058,6 +3088,9 @@ mod tests {
             if id == "mixed-amounts" {
                 assert_eq!(stats["providerCredits"], 0.25);
                 assert_eq!(stats["estimatedCostCny"], 3.);
+                assert_eq!(stats["estimatedCostUsd"], 3. / 7.);
+                assert_eq!(stats["openCodeCostUsd"], 0.00732);
+                assert_eq!(stats["openCodePartial"], true);
                 assert_eq!(stats["creditsPartial"], true);
                 assert_eq!(stats["estimatePartial"], true);
             } else {

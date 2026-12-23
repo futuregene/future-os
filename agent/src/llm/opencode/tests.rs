@@ -226,6 +226,15 @@ fn free_usage_reconciles_disjoint_buckets_without_inventing_credits() {
     let p = Pricing::new("", Some(&m));
     let record = p.record(u, p.parts(u));
     assert_eq!(record["providerCostUsd"], 0.0);
+    let mut split = crate::models::CostSplit::default();
+    p.record_session(&mut split, u, p.parts(u));
+    assert_eq!(split.reported().open_code_cost_usd, Some(0.));
+    assert_eq!(split.reported().open_code_partial, Some(false));
+    let other = Pricing::new("codex-cli/test", None);
+    other.record_session(&mut split, &Usage::default(), [0.; 4]);
+    assert_eq!(split.reported().open_code_partial, Some(false));
+    p.record_session(&mut split, &Usage::default(), [0.; 4]);
+    assert_eq!(split.reported().open_code_partial, Some(true));
     assert_eq!(record["estimatedCostCny"], 0.0);
     assert!(record.get("creditCost").is_none());
     let mut invalid = response("hello");

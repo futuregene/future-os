@@ -96,7 +96,7 @@ fn parse_cost(v: &Value) -> Option<Cost> {
     let rate = |n: &Value| {
         n.as_f64()
             .filter(|n| n.is_finite() && *n >= 0.)
-            .map(|n| n * 7.)
+            .map(|n| n * crate::models::gpt::CNY_PER_USD)
     };
     Some(Cost {
         input: rate(&v["input"])?,
