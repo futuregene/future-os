@@ -242,4 +242,68 @@ describe("remoteTerminalPanel", () => {
 
     await act(async () => root.unmount());
   });
+
+  it("offers to take a standby host back instead of asking it", async () => {
+    request.mockResolvedValue({ terminals: [] });
+    const onTakeControl = vi.fn();
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(createElement(RemoteTerminalPanel, {
+        desktopId: "desk-b",
+        sessionId: "sess-1",
+        hostLabel: "Mini",
+        panel: controller(),
+        held: true,
+        holderName: "Hui's phone",
+        onTakeControl,
+      }));
+    });
+    await act(flush);
+
+    // A standby host answers every business command with `superseded`, so the
+    // panel neither lists nor auto-creates a shell while the notice is up.
+    expect(request).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-testid=\"terminal-view\"]")).toBeNull();
+    expect(host.textContent).toContain("Taken over by Hui's phone");
+    const take = host.querySelector<HTMLButtonElement>("button[aria-label=\"Take over\"]");
+    expect(take).not.toBeNull();
+    await act(async () => take!.click());
+    expect(onTakeControl).toHaveBeenCalledTimes(1);
+
+    await act(async () => root.unmount());
+  });
+
+  it("reads and attaches once the host is taken back", async () => {
+    request.mockImplementation(async (_desktopId: string, command: { type: string }) => {
+      if (command.type === "terminal_list")
+        return { terminals: [running("term-b1", "Build")] };
+      return {};
+    });
+
+    const root = createRoot(host);
+    const render = (held: boolean) => createElement(RemoteTerminalPanel, {
+      desktopId: "desk-b",
+      sessionId: "sess-1",
+      hostLabel: "Mini",
+      panel: controller(),
+      held,
+      holderName: "Hui's phone",
+      onTakeControl: vi.fn(),
+    });
+    await act(async () => {
+      root.render(render(true));
+    });
+    await act(flush);
+    expect(request).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.render(render(false));
+    });
+    await act(flush);
+    expect(request.mock.calls.some(call => call[1].type === "terminal_list")).toBe(true);
+    expect(host.querySelector("[data-testid=\"terminal-view\"]")?.textContent).toBe("term-b1");
+
+    await act(async () => root.unmount());
+  });
 });
