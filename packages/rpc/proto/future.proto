@@ -833,6 +833,11 @@ message SessionStatsResponse {
   uint64 total_messages = 7;
   StatsTokens tokens = 8;
   double cost = 9;
+  // Independent units. Missing amounts are unknown; zero is a real report.
+  optional double provider_credits = 10;
+  optional bool credits_partial = 11;
+  optional double estimated_cost_cny = 12;
+  optional bool estimate_partial = 13;
 }
 
 message StatsTokens {
@@ -1189,21 +1194,21 @@ message SessionUsage {
   int64 output_tokens = 2;
   int64 cache_read_tokens = 3;
   int64 cache_write_tokens = 4;
-  // Amount this session has spent (¥). Authoritative when the provider bills
-  // itself (the Future platform reports `credit_cost`); otherwise the sum of
-  // the per-category estimates below.
+  // Compatibility field: CNY estimate only on new servers, ambiguous on old ones.
   double cost_cny = 5;
   // Per-category estimates from the model's per-1M-token prices, so a client
-  // can show where the amount came from. All zero when the model has no
-  // prices on file — the client then shows tokens only. A provider that bills
-  // itself need not report these, in which case the client must not assume
-  // they sum to `cost_cny`.
+  // can show where the estimate came from. Never a breakdown of platform credits.
   double cost_input_cny = 6;
   double cost_output_cny = 7;
   double cost_cache_read_cny = 8;
   double cost_cache_write_cny = 9;
   // Reported subset of output_tokens; absent if never reported.
   optional int64 reasoning_tokens = 10;
+  // Independent units. Missing amounts are unknown; zero is a real report.
+  optional double provider_credits = 11;
+  optional bool credits_partial = 12;
+  optional double estimated_cost_cny = 13;
+  optional bool estimate_partial = 14;
 }
 
 // ── get_state sub-objects ───────────────────────────────────────────────────

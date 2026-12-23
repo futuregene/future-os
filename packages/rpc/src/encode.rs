@@ -84,6 +84,10 @@ pub(crate) fn get_state_to_proto(p: &GetStatePayload) -> proto::SessionState {
             cache_write_tokens: p.usage.cache_write_tokens,
             reasoning_tokens: p.usage.reasoning_tokens,
             cost_cny: p.usage.cost_cny,
+            provider_credits: p.usage.provider_credits,
+            credits_partial: p.usage.credits_partial,
+            estimated_cost_cny: p.usage.estimated_cost_cny,
+            estimate_partial: p.usage.estimate_partial,
             cost_input_cny: p.usage.cost_input_cny,
             cost_output_cny: p.usage.cost_output_cny,
             cost_cache_read_cny: p.usage.cost_cache_read_cny,
@@ -823,6 +827,10 @@ fn get_session_stats(data: &Value) -> Option<proto::SessionStatsResponse> {
         // proto carries the number as double; the JSON-path struct keeps the
         // raw Value so the fallback round-trip loses nothing.
         cost: payload.cost.as_f64()?,
+        provider_credits: payload.provider_credits,
+        credits_partial: payload.credits_partial,
+        estimated_cost_cny: payload.estimated_cost_cny,
+        estimate_partial: payload.estimate_partial,
     })
 }
 

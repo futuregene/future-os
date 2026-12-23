@@ -350,6 +350,10 @@ pub(crate) fn session_state_from_proto(state: &proto::SessionState) -> GetStateP
                 cache_write_tokens: usage.cache_write_tokens,
                 reasoning_tokens: usage.reasoning_tokens,
                 cost_cny: usage.cost_cny,
+                provider_credits: usage.provider_credits,
+                credits_partial: usage.credits_partial,
+                estimated_cost_cny: usage.estimated_cost_cny,
+                estimate_partial: usage.estimate_partial,
                 cost_input_cny: usage.cost_input_cny,
                 cost_output_cny: usage.cost_output_cny,
                 cost_cache_read_cny: usage.cost_cache_read_cny,
@@ -849,6 +853,10 @@ fn session_stats_from_proto(
             total: tokens.total,
         },
         cost: serde_json::Value::from(response.cost),
+        provider_credits: response.provider_credits,
+        credits_partial: response.credits_partial,
+        estimated_cost_cny: response.estimated_cost_cny,
+        estimate_partial: response.estimate_partial,
     }
 }
 

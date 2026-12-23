@@ -75,10 +75,16 @@ pub struct SessionUsage {
     /// Reported subset of output tokens. Omitted if never reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<i64>,
-    /// Amount this session has spent (¥): the provider's own billing when it
-    /// reports one (the Future platform's `credit_cost`), else the sum of the
-    /// per-category estimates below.
+    /// Compatibility field: API estimate on new servers. Never infer credits from it.
     pub cost_cny: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_credits: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits_partial: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_cny: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate_partial: Option<bool>,
     /// Per-category estimates from the resolved model's per-1M-token prices, so
     /// a client can show where the amount came from. All zero for a model with
     /// no prices on file — a client must then show tokens only, never a
@@ -192,6 +198,17 @@ pub fn session_metadata(value: &Value) -> Value {
     let Some(object) = value.as_object_mut() else {
         return value;
     };
+    // New journals store a coverage-aware snapshot alongside the category split.
+    // Never interpret the legacy budget counter as credits or use it for a new split.
+    let split = object.remove("cost_split").unwrap_or_default();
+    let amounts = &split["amounts"];
+    let old_total = object.remove("total_cost").and_then(|v| v.as_f64());
+    let part = |key: &str| split[key].as_f64().unwrap_or_default();
+    let sum = part("input") + part("output") + part("cache_read") + part("cache_write");
+    let legacy_estimate = amounts.is_null() && sum > 0.;
+    let estimate = amounts["estimatedCostCny"]
+        .as_f64()
+        .or(legacy_estimate.then_some(sum));
     let usage = SessionUsage {
         input_tokens: object
             .remove("tokens_in")
@@ -210,17 +227,17 @@ pub fn session_metadata(value: &Value) -> Value {
             .and_then(|v| v.as_i64())
             .unwrap_or(0),
         reasoning_tokens: object.remove("tokens_reasoning").and_then(|v| v.as_i64()),
-        cost_cny: object
-            .remove("total_cost")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0),
-        // The per-category split is derived live from the resolved model's
-        // prices (get_state), not journalled: a replay prices tokens at today's
-        // rates rather than freezing the rate a run was billed at.
-        cost_input_cny: 0.0,
-        cost_output_cny: 0.0,
-        cost_cache_read_cny: 0.0,
-        cost_cache_write_cny: 0.0,
+        cost_cny: if split.is_null() { old_total } else { estimate }.unwrap_or_default(),
+        estimated_cost_cny: estimate,
+        provider_credits: amounts["providerCredits"].as_f64(),
+        credits_partial: amounts["creditsPartial"].as_bool(),
+        estimate_partial: amounts["estimatePartial"]
+            .as_bool()
+            .or(legacy_estimate.then_some(true)),
+        cost_input_cny: part("input"),
+        cost_output_cny: part("output"),
+        cost_cache_read_cny: part("cache_read"),
+        cost_cache_write_cny: part("cache_write"),
     };
     for (old, new) in [
         ("session_name", "sessionName"),

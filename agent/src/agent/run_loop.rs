@@ -2372,9 +2372,9 @@ impl Loop {
         if cost > 0.0 {
             *self.cumulative_cost.lock() += cost;
         }
-        if parts.iter().any(|amount| *amount > 0.0) {
-            self.cumulative_cost_split.lock().add(parts);
-        }
+        self.cumulative_cost_split
+            .lock()
+            .record_request(parts, pricing.priced(), u.credit_cost);
     }
 }
 
@@ -2424,34 +2424,6 @@ pub(crate) fn add_request_usage(
             "cache_read + cache_write exceeds prompt_tokens for one request: {usage:?}"
         );
     }
-}
-
-/// Estimate a request's cost from the model's per-1M-token prices, for providers
-/// that do not report an authoritative `credit_cost`. Shared so auxiliary requests
-/// (a compaction summary, for example) are priced exactly like a model call.
-pub(crate) fn estimate_usage_cost_with(
-    registry: Option<&std::sync::Arc<parking_lot::RwLock<crate::models::Registry>>>,
-    model_ref: &str,
-    usage: &crate::types::Usage,
-) -> f64 {
-    usage_cost_split_with(registry, model_ref, usage)
-        .iter()
-        .sum()
-}
-
-/// The per-category amounts (in yuan) of one request, priced with `model_ref`'s
-/// rates; all-zero when the model is unknown or unpriced. The counterpart of
-/// [`estimate_usage_cost_with`], used to accumulate a session's split request by
-/// request rather than re-pricing its totals at whatever model it runs today.
-pub(crate) fn usage_cost_split_with(
-    registry: Option<&std::sync::Arc<parking_lot::RwLock<crate::models::Registry>>>,
-    model_ref: &str,
-    usage: &crate::types::Usage,
-) -> [f64; 4] {
-    let Some(model) = registry.and_then(|registry| registry.read().resolve(model_ref)) else {
-        return [0.0; 4];
-    };
-    super::request_usage::Pricing::new(model_ref, Some(&model)).parts(usage)
 }
 
 /// Merge a repeated tool-input start (same tool id at the same stream index)
@@ -3584,6 +3556,9 @@ mod tests {
         // 1M at 1.0 + 1M at 100.0.
         assert!((split.input - 101.0).abs() < 1e-9, "{split:?}");
         assert!((*first.cumulative_cost.lock() - 101.0).abs() < 1e-9);
+        assert_eq!(split.reported().estimated_cost_cny, Some(101.));
+        assert_eq!(split.reported().provider_credits, None);
+        assert!(!split.reported().estimate_partial);
         // What the old derived-from-totals split would have produced.
         assert!(
             (split.input - 200.0).abs() > 1.0,

@@ -279,6 +279,10 @@ impl StandaloneCompaction {
         // session's cumulative counters as it is incurred rather than reported per event.
         let summary_usage: Arc<parking_lot::Mutex<Option<crate::types::Usage>>> =
             Arc::new(parking_lot::Mutex::new(None));
+        let pricing = crate::agent::Pricing::new(
+            &self.model,
+            self.model_registry.read().resolve(&self.model).as_ref(),
+        );
         let record_summary_usage = {
             let usage = summary_usage.clone();
             let tokens_in = self.tokens_in.clone();
@@ -288,8 +292,7 @@ impl StandaloneCompaction {
             let cache_w = self.tokens_cache_w.clone();
             let cumulative_cost = self.cumulative_cost.clone();
             let cumulative_cost_split = self.cumulative_cost_split.clone();
-            let registry = self.model_registry.clone();
-            let model = self.model.clone();
+            let pricing = &pricing;
             move |reported: &crate::types::Usage| {
                 // One billed request per attempt, so one record per attempt: the
                 // same rule the run loop applies to a model call.
@@ -303,17 +306,16 @@ impl StandaloneCompaction {
                 );
                 // The observer receives the final usage of EACH attempt, including
                 // charged retries and cancelled/failed summary streams.
-                let cost = reported.credit_cost.unwrap_or_else(|| {
-                    crate::agent::estimate_usage_cost_with(Some(&registry), &model, reported)
-                });
+                let parts = pricing.parts(reported);
+                let cost = reported.credit_cost.unwrap_or_else(|| parts.iter().sum());
                 if cost > 0.0 {
                     *cumulative_cost.lock() += cost;
                 }
-                // Priced with this request's model, like the run loop does.
-                let parts = crate::agent::usage_cost_split_with(Some(&registry), &model, reported);
-                if parts.iter().any(|amount| *amount > 0.0) {
-                    cumulative_cost_split.lock().add(parts);
-                }
+                cumulative_cost_split.lock().record_request(
+                    parts,
+                    pricing.priced(),
+                    reported.credit_cost,
+                );
                 *usage.lock() = Some(reported.clone());
             }
         };
@@ -370,13 +372,9 @@ impl StandaloneCompaction {
                     usage.clone(),
                 )),
             );
-            let cost = usage.credit_cost.unwrap_or_else(|| {
-                crate::agent::estimate_usage_cost_with(
-                    Some(&self.model_registry),
-                    &self.model,
-                    &usage,
-                )
-            });
+            let cost = usage
+                .credit_cost
+                .unwrap_or_else(|| pricing.parts(&usage).iter().sum());
             tracing::info!(
                 cost,
                 input = usage.prompt_tokens,
