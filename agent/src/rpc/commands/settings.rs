@@ -213,6 +213,7 @@ pub(crate) fn handle_set_model(
     };
     match result {
         Ok(()) => {
+            crate::llm::opencode::on_model_selected(&model_id);
             let thinking_level = {
                 let sess = session.read();
                 sess.broadcaster.broadcast(SseEvent::new(
@@ -301,6 +302,7 @@ pub(crate) fn handle_cycle_model(
     if let Err(e) = session.write().set_model(next_model) {
         return RpcResponse::build_fail(id, "cycle_model", &e.to_string());
     }
+    crate::llm::opencode::on_model_selected(next_model);
     let sess = session.read();
     sess.broadcaster.broadcast(SseEvent::new(
         "model_changed",

@@ -13,6 +13,10 @@ use tokio::{
 
 struct Server {
     _child: Child,
+    // Never launch in a conversation directory. Locations are selected
+    // explicitly, and each receives a separate plugin and private spool.
+    base: tempfile::TempDir,
+    locations: usize,
     http: Client,
     url: String,
     password: String,
@@ -30,12 +34,14 @@ fn address(line: &str) -> Result<String> {
 }
 
 impl Server {
-    async fn start(path: &Path, cwd: &Path, requests: &Path) -> Result<Self> {
+    async fn start(path: &Path) -> Result<Self> {
+        let base = private_dir()?;
         let password = crate::utils::generate_id();
         let mut child = command(path)
-            .current_dir(cwd)
+            .current_dir(base.path())
             .args(["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"])
-            .env("FUTUREOS_REQUEST_DIR", requests)
+            .env_remove("FUTUREOS_REQUEST_DIR")
+            .env_remove("OPENCODE_PASSWORD")
             .env("OPENCODE_SERVER_USERNAME", "opencode")
             .env("OPENCODE_SERVER_PASSWORD", &password)
             .stdin(Stdio::piped())
@@ -64,6 +70,8 @@ impl Server {
         );
         Ok(Self {
             _child: child,
+            base,
+            locations: 0,
             http,
             url,
             password,
@@ -90,13 +98,13 @@ impl Server {
         Ok(response)
     }
 
-    async fn identity(&self) -> Option<String> {
-        identity(
-            &self
-                .call(Method::GET, "integration", &Value::Null)
-                .await
-                .ok()?,
-        )
+    async fn identity(&self, workspace: &Path) -> Option<String> {
+        identity(&self.at("integration", workspace).await.ok()?)
+    }
+
+    async fn at(&self, path: &str, workspace: &Path) -> Result<Value> {
+        self.call_at(Method::GET, path, &Value::Null, Some(workspace))
+            .await
     }
 
     async fn call(&self, method: Method, path: &str, body: &Value) -> Result<Value> {
@@ -167,7 +175,7 @@ impl Server {
                 value["location"]["directory"]
                     .as_str()
                     .is_some_and(|p| same_directory(p, dir)),
-                "unexpected warmup location"
+                "unexpected OpenCode location"
             );
         }
         // The interrupt acknowledgement is a bare object, unlike other v2 responses.
@@ -198,6 +206,16 @@ fn model_ref(target: &ResolvedModelTarget) -> Result<Value> {
 }
 
 const PLUGIN_PATH: &str = ".opencode/plugins/futureos-provider";
+
+fn plugin_source(root: &Path) -> Result<String> {
+    // A process-wide environment variable cannot distinguish Locations.
+    // Quote the host path as JSON, including quotes and Windows separators.
+    Ok(include_str!("provider.js").replacen(
+        "__FUTUREOS_REQUEST_DIR__",
+        &serde_json::to_string(root)?,
+        1,
+    ))
+}
 
 // Public integration metadata only. Do not read credentials. Ambiguous
 // identity (multiple accounts or environment overrides) rules out reuse.
@@ -254,6 +272,7 @@ struct Transport {
     id: String,
     nonce: String,
     last_reply: Option<String>,
+    prior_replies: Vec<String>,
 }
 
 impl Transport {
@@ -262,6 +281,7 @@ impl Transport {
             id: retired_id.unwrap_or_else(|| format!("ses_{}", uuid::Uuid::new_v4().simple())),
             nonce: crate::utils::generate_id(),
             last_reply: None,
+            prior_replies: Vec::new(),
         }
     }
 
@@ -317,12 +337,10 @@ fn private_dir() -> Result<tempfile::TempDir> {
     Ok(builder.prefix("futureos-provider-").tempdir()?)
 }
 
-// A spare cannot generate. Only warm the CLI's location services in a
-// sibling of the still-empty workspace. The first real request installs
-// its own plugin, tools and session-bound cache hint before opening it.
+// Only the process may be reused between conversations. No old directory,
+// plugin path, cache hint, tool schema, transport ID or message is handed out.
 pub(super) struct Spare {
     server: Server,
-    dir: tempfile::TempDir,
     binary: std::path::PathBuf,
     modified: std::time::SystemTime,
     account: String,
@@ -332,16 +350,9 @@ impl Spare {
     pub(super) async fn warm() -> Result<Self> {
         let binary = super::executable().context("missing OpenCode CLI")?;
         let modified = binary.metadata()?.modified()?;
-        let dir = private_dir()?;
-        let cwd = dir.path().join("workspace");
-        let warm = dir.path().join("warm");
-        tokio::fs::create_dir(&cwd).await?;
-        tokio::fs::create_dir(&warm).await?;
-        let server = Server::start(&binary, &cwd, dir.path()).await?;
+        let server = Server::start(&binary).await?;
         let account = loop {
-            let rows = server
-                .call_at(Method::GET, "integration", &Value::Null, Some(&warm))
-                .await?;
+            let rows = server.at("integration", server.base.path()).await?;
             if let Some(account) = identity(&rows) {
                 break account;
             }
@@ -349,7 +360,6 @@ impl Spare {
         };
         Ok(Self {
             server,
-            dir,
             binary,
             modified,
             account,
@@ -386,6 +396,26 @@ impl Worker {
                 .is_some_and(|t| t.last_reply.is_some())
     }
 
+    pub(super) fn recycle(self) -> Option<Spare> {
+        // Bound the number of Location services/watchers retained by a child.
+        // Only release() sets retired_id, after DELETE and a confirmed 404.
+        if !self.reusable() || self.retired_id.is_none() || self.server.locations >= 8 {
+            return None;
+        }
+        Some(Spare {
+            server: self.server,
+            binary: self.binary,
+            modified: self.modified?,
+            account: self.account?,
+        })
+    }
+
+    async fn identity(&self) -> Option<String> {
+        self.server
+            .identity(&self.dir.path().join("workspace"))
+            .await
+    }
+
     pub(super) async fn matches(&mut self, target: &ResolvedModelTarget, tools: &Value) -> bool {
         if self.tools != *tools
             || !model_ref(target).is_ok_and(|m| m == self.model)
@@ -399,7 +429,7 @@ impl Worker {
         let Some(account) = &self.account else {
             return false;
         };
-        let (current, child) = tokio::join!(current_account(&self.binary), self.server.identity());
+        let (current, child) = tokio::join!(current_account(&self.binary), self.identity());
         current.as_ref() == Some(account) && child.as_ref() == Some(account)
     }
     pub(super) async fn new(
@@ -426,7 +456,7 @@ impl Worker {
                 .flatten()
         };
         let modified = path.metadata().and_then(|m| m.modified()).ok();
-        let (dir, server) = match spare
+        let server = spare
             .filter(|child| {
                 child.binary == path
                     && modified == Some(child.modified)
@@ -434,34 +464,35 @@ impl Worker {
             })
             .and_then(|mut child| {
                 matches!(child.server._child.try_wait(), Ok(None)).then_some(child)
-            }) {
-            Some(child) => (child.dir, Some(child.server)),
-            _ => (private_dir()?, None),
-        };
+            })
+            .map(|child| child.server);
+        let dir = private_dir()?;
         let cwd = dir.path().join("workspace");
         let plugin = cwd.join(PLUGIN_PATH);
         tokio::fs::create_dir_all(&plugin).await?;
-        tokio::fs::write(plugin.join("index.js"), include_str!("provider.js")).await?;
+        tokio::fs::write(plugin.join("index.js"), plugin_source(dir.path())?).await?;
         tokio::fs::write(dir.path().join("tools.json"), serde_json::to_vec(&tools)?).await?;
         let hint = cache_hint(session, account.as_deref(), &model);
         tokio::fs::write(dir.path().join("cache.json"), serde_json::to_vec(&hint)?).await?;
         let warm = server.is_some();
-        let server = match server {
+        let mut server = match server {
             Some(server) => server,
-            None => timeout(
-                Duration::from_secs(15),
-                Server::start(&path, &cwd, dir.path()),
-            )
-            .await
-            .context("private server startup timed out")??,
+            None => timeout(Duration::from_secs(15), Server::start(&path))
+                .await
+                .context("private server startup timed out")??,
         };
-        tracing::debug!(warm, "OpenCode private server acquired");
+        server.locations += 1;
+        tracing::debug!(
+            warm,
+            location_number = server.locations,
+            "OpenCode private server acquired"
+        );
 
         // OpenCode publishes the unauthenticated model list before the Go
         // catalogue. Wait for the exact route *before* issuing any inference.
         let ready = async {
             loop {
-                let catalog = server.call(Method::GET, "model", &Value::Null).await?;
+                let catalog = server.at("model", &cwd).await?;
                 let rows = catalog
                     .as_array()
                     .context("invalid OpenCode model catalogue")?;
@@ -531,7 +562,7 @@ impl Worker {
         let transport = self
             .transport
             .insert(Transport::new(self.retired_id.take()));
-        let create = json!({"id":transport.id,"metadata":transport.metadata(),"title":"FutureOS","model":model,"permissions":permissions});
+        let create = json!({"location":{"directory":self.dir.path().join("workspace")},"id":transport.id,"metadata":transport.metadata(),"title":"FutureOS","model":model,"permissions":permissions});
         let info = self.server.call(Method::POST, "session", &create).await?;
         let id = &transport.id;
         ensure!(
@@ -634,10 +665,7 @@ impl Worker {
         // registration. Never submit anything until setup and registration agree.
         let ready = async {
             loop {
-                let plugins = self
-                    .server
-                    .call(Method::GET, "plugin", &Value::Null)
-                    .await?;
+                let plugins = self.server.at("plugin", &root.join("workspace")).await?;
                 if root.join("ready").is_file() && active_plugin(&plugins, &dir) {
                     return Ok::<_, anyhow::Error>(());
                 }
@@ -653,7 +681,7 @@ impl Worker {
     pub(super) async fn generate(&mut self, mut body: Value, output: &mut Output) -> Result<Value> {
         let started = std::time::Instant::now();
         if self.steps == 0 {
-            let (verified, child) = tokio::join!(self.verify_plugin(), self.server.identity());
+            let (verified, child) = tokio::join!(self.verify_plugin(), self.identity());
             verified?;
             ensure!(
                 self.account.is_none() || self.account == child,
@@ -672,6 +700,13 @@ impl Worker {
         body["kind"] = json!("context");
         body["model"] = self.model.clone();
         body["session"] = json!(session);
+        // Only IDs from this transport, never from persisted host history.
+        if let Some(transport) = &mut self.transport {
+            if let Some(id) = &transport.last_reply {
+                transport.prior_replies.push(id.clone());
+                body["checkpoints"] = json!(transport.prior_replies);
+            }
+        }
         let files = body["files"].take();
         let input = self.dir.path().join(&id);
         let receipt = self.dir.path().join(format!("{id}.used"));
@@ -754,7 +789,7 @@ impl Worker {
                     // refusal. Never issue another inference or change selection.
                     if let Ok(Ok(rows)) = timeout(
                         Duration::from_secs(2),
-                        self.server.call(Method::GET, "model", &Value::Null),
+                        self.server.at("model", &self.dir.path().join("workspace")),
                     )
                     .await
                     {
@@ -964,6 +999,18 @@ fn native_reply(model: &Value, messages: &[Value]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plugin_paths_are_per_location_json_literals() {
+        let root = Path::new(r#"space ' " C:\folder\子目录 ${variable}"#);
+        let source = plugin_source(root).unwrap();
+        assert!(source.contains(&format!(
+            "const root = {}",
+            serde_json::to_string(root).unwrap()
+        )));
+        assert!(!source.contains("__FUTUREOS_REQUEST_DIR__"));
+        assert_ne!(source, plugin_source(Path::new("different")).unwrap());
+    }
+
     #[test]
     fn transport_cleanup_never_targets_a_foreign_session_or_a_parent() {
         let work = tempfile::tempdir().unwrap();
