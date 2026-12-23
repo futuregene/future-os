@@ -16,11 +16,12 @@ import {
   View,
 } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, Plus, RefreshCw, TriangleAlert, X } from "lucide-react-native";
+import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, TriangleAlert, X } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionMenu } from "../components/ActionMenu";
 import { Button } from "../components/Button";
 import { DialogSurface } from "../components/DialogSurface";
+import { useAppDialog } from "../components/useAppDialog";
 import { useAttachmentPicker } from "../features/chat/useAttachmentPicker";
 import { QUEUED_SEND_POLICY } from "../features/chat/useSendMessage";
 import { deleteTemporaryAttachment } from "../remote/files";
@@ -198,11 +199,13 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     refreshWorkspaces,
     setAppPinned,
     moveApp: moveRemoteApp,
+    deleteApp: deleteRemoteApp,
     openSessionOnDesktop,
     newConversationOn,
   } = remote;
   const canEdit = remote.capabilities.has("apps_edit_v1");
   const canManage = remote.capabilities.has("apps_manage_v1");
+  const { alert: showAlert, dialog: alertDialog } = useAppDialog();
   const [openApp, setOpenApp] = useState<RemoteAppSummary | null>(null);
   const [bundle, setBundle] = useState<RemoteAppBundle | null>(null);
   const [opening, setOpening] = useState(false);
@@ -562,6 +565,40 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
       setManagingId(null);
     }
   }, [managingId, onReloadApps, setAppPinned, t]);
+
+  const confirmDeleteApp = useCallback((target: RemoteAppSummary) => {
+    if (managingId) return;
+    const title = target.title || target.id;
+    showAlert(
+      t("apps.deleteTitle", { title }),
+      t("apps.deleteConfirm"),
+      [
+        { text: t("apps.editCancel"), style: "cancel" },
+        {
+          text: t("apps.deleteConfirmAction"),
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              setManagingId(target.id);
+              setManageError(null);
+              try {
+                await deleteRemoteApp(target.id);
+                onReloadApps();
+              }
+              catch (caught) {
+                setManageError(t("apps.deleteFailed", {
+                  error: caught instanceof Error ? caught.message : String(caught),
+                }));
+              }
+              finally {
+                setManagingId(null);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  }, [deleteRemoteApp, managingId, onReloadApps, showAlert, t]);
 
   const finishDrag = useCallback(async () => {
     const current = dragRef.current;
@@ -991,6 +1028,20 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
           {canManage
             ? <View style={styles.cardActions}>
                 <Pressable
+                  accessibilityLabel={t("apps.deleteAction", { title })}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: managingId === app.id }}
+                  disabled={managingId === app.id}
+                  hitSlop={6}
+                  onPress={(event) => {
+                    event?.stopPropagation();
+                    confirmDeleteApp(app);
+                  }}
+                  style={({ pressed }) => [styles.cardAction, pressed && styles.pressed]}
+                >
+                  <Trash2 size={15} color={colors.danger} />
+                </Pressable>
+                <Pressable
                   accessibilityLabel={t(app.pinned ? "apps.unpinAction" : "apps.pinAction", { title })}
                   accessibilityRole="button"
                   accessibilityState={{ disabled: managingId === app.id, selected: app.pinned }}
@@ -1039,6 +1090,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
         </Pressable>;
       })}
     </ScrollView>
+    {alertDialog}
     {editing
       ? <AppMetaDialog
           app={editing}

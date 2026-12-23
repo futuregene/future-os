@@ -1,5 +1,6 @@
-import type { AgentSessionUsage } from "../../integrations/agent/agentStateCache";
+import type { AgentSessionUsage } from "../../integrations/agent/sessionUsage";
 import { useEffect, useRef, useState } from "react";
+import { parseSessionUsage } from "../../integrations/agent/sessionUsage";
 import { requestRemotePeer } from "./remotePeerClient";
 
 /**
@@ -56,7 +57,7 @@ export function useRemoteUsage(
       // Absent on an older host, and on a session with nothing recorded yet: the
       // dialog then says so rather than showing a fabricated zero.
       if (!cancelled)
-        setUsage(parseRemoteUsage(state?.usage));
+        setUsage(parseSessionUsage(state?.usage));
     }).catch((err: unknown) => {
       if (!cancelled)
         setError(err instanceof Error ? err.message : String(err));
@@ -70,32 +71,4 @@ export function useRemoteUsage(
   }, [desktopId, sessionId, enabled]);
 
   return { error, loading, usage };
-}
-
-/**
- * The usage record from a host's state payload.
- *
- * Field-by-field and total, like this app's own parser: a missing or malformed
- * field reads as zero rather than as `NaN`, and `undefined` (no `usage` at all)
- * stays `undefined` so the dialog can say "not reported".
- */
-function parseRemoteUsage(value: unknown): AgentSessionUsage | undefined {
-  if (!value || typeof value !== "object")
-    return undefined;
-  const record = value as Record<string, unknown>;
-  const count = (key: string) => {
-    const field = record[key];
-    return typeof field === "number" && Number.isFinite(field) ? field : 0;
-  };
-  return {
-    inputTokens: count("inputTokens"),
-    outputTokens: count("outputTokens"),
-    cacheReadTokens: count("cacheReadTokens"),
-    cacheWriteTokens: count("cacheWriteTokens"),
-    costCny: count("costCny"),
-    costInputCny: count("costInputCny"),
-    costOutputCny: count("costOutputCny"),
-    costCacheReadCny: count("costCacheReadCny"),
-    costCacheWriteCny: count("costCacheWriteCny"),
-  };
 }

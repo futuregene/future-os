@@ -158,26 +158,13 @@ export function RemoteSessionModesControl({
       : task?.phase === "done"
         ? t("persistentCompleteStatus")
         : t("persistentOffStatus");
-  const switchesOn = computerUse?.effective === true;
-  const modelBlocked = switchesOn && computerUse?.modelSupportsImages === false;
-  const computerUseOn = switchesOn && !modelBlocked;
-  const pendingGlobal = computerUse?.enabled === true && computerUse.globalEnabled === false;
+  const computerUseOn = computerUse?.effective === true;
   const computerUseStatus = !computerUse
     ? t("computerUseUnavailable")
     : computerUseOn
       ? t("computerUseOn")
-      : modelBlocked
-        ? t("computerUseModelNeedsImages")
-        : pendingGlobal
-          ? t("computerUseGlobalOff")
-          : t("computerUseOff");
-  const computerUseHint = computerUseOn
-    ? t("computerUseHintOn")
-    : modelBlocked
-      ? t("computerUseHintModel")
-      : pendingGlobal
-        ? t("computerUseHintPending")
-        : t("computerUseHintOff");
+      : t("computerUseOff");
+  const computerUseHint = t("computerUseHint");
 
   return (
     <SessionModesMenu
@@ -198,11 +185,7 @@ export function RemoteSessionModesControl({
             effective: computerUseOn,
             busy: computerUseBusy,
             disabled: disabled || !computerUse,
-            toggleLabel: computerUseOn
-              ? t("computerUseToggleOn")
-              : pendingGlobal
-                ? t("computerUsePendingTitle")
-                : t("computerUseToggleOff"),
+            toggleLabel: computerUseOn ? t("computerUseToggleOn") : t("computerUseToggleOff"),
             onToggle: () => void toggleComputerUse(),
           }
         : undefined}

@@ -178,6 +178,8 @@ export interface AgentMessage {
   durationMs?: number | null;
   /** Tokens this reply generated (summed completion tokens across the run). */
   outputTokens?: number | null;
+  /** Reported subset of outputTokens; not an additional billable count. */
+  reasoningTokens?: number | null;
   /**
    * Prompt (input) tokens of the run (provider-billed side). Present once the
    * run settles and the session journal carries usage; absent on legacy
@@ -186,6 +188,7 @@ export interface AgentMessage {
   inputTokens?: number | null;
   /** Cache-read tokens of the run (discounted subset of inputTokens). */
   cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
   /** Folded first-paint reply: process is lazy-loaded from this ordinal range. */
   historyFold?: HistoryFold;
   /** The reply was interrupted by the user (its run was cancelled mid-stream). */

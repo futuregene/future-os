@@ -60,6 +60,18 @@ test("offline writes fail immediately and are never queued", async () => {
   act(() => h.tree.unmount());
 });
 
+test("app management commands use the desktop's settings lane", async () => {
+  const h = mount();
+  try {
+    await h.api.deleteApp("watchlist");
+    expect(h.request).toHaveBeenCalledWith(
+      { type: "delete_app", appId: "watchlist" },
+      "settings",
+      60_000,
+    );
+  } finally { act(() => h.tree.unmount()); }
+});
+
 test("the read surfaces unwrap their own field from the desktop's reply", async () => {
   const h = mount();
   h.requestRetry.mockImplementation(async (command: { type: string }) => {

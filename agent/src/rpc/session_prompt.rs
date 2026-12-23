@@ -42,7 +42,11 @@ struct ScheduledSettingsSnapshot {
     sandbox_tier: Option<String>,
 }
 
+mod image_snapshots;
+use image_snapshots::FrozenImages;
+
 pub(super) struct AcceptedRunSnapshot {
+    frozen_images: FrozenImages,
     pub(super) automatic_persistent: bool,
     run_loop: crate::agent::Loop,
     settings: ScheduledSettingsSnapshot,
@@ -478,14 +482,18 @@ impl ServerSession {
             .try_read()
             .map_err(|_| anyhow::anyhow!("session run configuration is busy"))?
             .independent_copy();
+        // A transport retry returns the original acceptance even after the
+        // source file has disappeared. Never re-snapshot it on replay.
+        let frozen_images = if self.scheduler.knows_request(client_request_id) {
+            FrozenImages::default()
+        } else {
+            self.freeze_images(attachments, &settings.model)?
+        };
         let payload = serde_json::to_value(ScheduledPromptPayload {
             message: prompt.message.to_string(),
             model_context: prompt.model_context.to_string(),
             images: images.to_vec(),
-            // Attachments are live filesystem references. Configuration is
-            // frozen at admission, but file contents are deliberately resolved
-            // only when the run starts (images) or when a tool reads them
-            // (ordinary files), so queued work observes the latest contents.
+            // Display paths stay intact. Only images have a separately owned snapshot.
             attachments: attachments.to_vec(),
             // The card's answer travels with the acceptance. Whatever the
             // message says is still what a run sends (the sentence is built on
@@ -557,15 +565,8 @@ impl ServerSession {
             .load(std::sync::atomic::Ordering::Acquire);
         let queue_only = queue_only || compacting;
         if queue_only && !self.ephemeral {
-            // Store the accepted input without resolving live attachment paths.
-            let mut message = build_user_message_with_model_context(
-                prompt.message,
-                prompt.model_context,
-                images,
-                attachments,
-                false,
-                &|_| None,
-            );
+            let mut message =
+                frozen_images.message(prompt, images, attachments, Default::default());
             let metadata = message.metadata.get_or_insert_with(serde_json::Map::new);
             metadata.insert("run_id".into(), ack.run_id.clone().into());
             metadata.insert("client_request_id".into(), client_request_id.into());
@@ -606,6 +607,7 @@ impl ServerSession {
         self.scheduled_snapshots.insert(
             ack.run_id.clone(),
             AcceptedRunSnapshot {
+                frozen_images,
                 run_loop,
                 settings,
                 automatic_persistent: prompt.automatic_persistent,
@@ -710,6 +712,11 @@ impl ServerSession {
         choice: Option<future_rpc::payloads::QueuedRunChoice>,
         attachments: Vec<crate::types::Attachment>,
     ) -> Result<()> {
+        let snapshot = self
+            .scheduled_snapshots
+            .get(run_id)
+            .ok_or_else(|| crate::runtime::RunQueueError::RunNotQueued(run_id.to_owned()))?;
+        let added = self.freeze_images(&attachments, &snapshot.settings.model)?;
         let appended: Vec<serde_json::Value> = attachments
             .iter()
             .map(|attachment| serde_json::to_value(attachment).unwrap_or(serde_json::Value::Null))
@@ -717,17 +724,20 @@ impl ServerSession {
         let edited = self
             .scheduler
             .edit_queued_with_choice(run_id, message, choice, appended)?;
+        let snapshot = self
+            .scheduled_snapshots
+            .get_mut(run_id)
+            .expect("checked before editing");
+        snapshot.frozen_images.append(added);
         if self.ephemeral {
             return Ok(());
         }
         let payload: ScheduledPromptPayload = serde_json::from_value(edited.payload)?;
-        let mut user = build_user_message_with_model_context(
-            &payload.message,
-            &payload.model_context,
+        let mut user = snapshot.frozen_images.message(
+            PromptText::new(&payload.message, &payload.model_context),
             &payload.images,
             &payload.attachments,
-            false,
-            &|_| None,
+            Default::default(),
         );
         let metadata = user.metadata.get_or_insert_with(serde_json::Map::new);
         metadata.insert("run_id".into(), edited.run_id.clone().into());
@@ -837,18 +847,23 @@ impl ServerSession {
                 .iter()
                 .map(|trailing| trailing.run_id.clone())
                 .collect();
-            let mut snapshot = self.scheduled_snapshots.remove(&request.run_id);
+            let missing = || anyhow::anyhow!("accepted run snapshot is unavailable");
+            let mut snapshot = self
+                .scheduled_snapshots
+                .remove(&request.run_id)
+                .ok_or_else(missing)?;
             for trailing in &folded {
-                if let Some(folded_snapshot) = self.scheduled_snapshots.remove(&trailing.run_id) {
-                    snapshot = Some(folded_snapshot);
-                }
+                let mut next = self
+                    .scheduled_snapshots
+                    .remove(&trailing.run_id)
+                    .ok_or_else(missing)?;
+                snapshot.frozen_images.append(next.frozen_images);
+                next.frozen_images = snapshot.frozen_images;
+                snapshot = next;
             }
-            let snapshot =
-                snapshot.ok_or_else(|| anyhow::anyhow!("accepted run snapshot is unavailable"))?;
             // Keep the payload's own copy of the effective settings consistent, so a
             // later reader sees the configuration this run actually uses.
             let fusion_enabled = payload.settings.fusion_enabled;
-            let mut snapshot = snapshot;
             snapshot.settings.fusion_enabled = fusion_enabled;
             payload.settings = snapshot.settings.clone();
             debug_assert_eq!(snapshot.settings.model, payload.settings.model);
@@ -1032,7 +1047,9 @@ impl ServerSession {
         // A cold handle may have loaded neither history nor its checkpoint.
         // Both are no-ops on the normal hot path.
         self.ensure_checkpoint_loaded()?;
+        let frozen_images;
         let (verbose, mut run_loop) = if let Some(snapshot) = accepted_snapshot {
+            frozen_images = snapshot.frozen_images;
             let mut run_loop = snapshot.run_loop;
             run_loop.tools = self.apply_model_tool_gate(effective_tools.clone(), &run_loop.tools);
             self.swap_token_counters_into_loop(&mut run_loop);
@@ -1048,6 +1065,7 @@ impl ServerSession {
             run_loop.config.system_prompt = system_prompt.clone();
             (run_loop.verbose, run_loop)
         } else {
+            frozen_images = self.freeze_images(attachments, &run_model)?;
             let mut shared = self
                 .agent_loop
                 .try_write()
@@ -1086,8 +1104,14 @@ impl ServerSession {
         // so reconnect it here rather than trusting its independent copy.
         run_loop.active_checkpoint = self.active_checkpoint.clone();
         run_loop.session_id = self.session_id.clone();
+        let request_usage = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        if !self.ephemeral {
+            run_loop.request_usage = Some(request_usage.clone());
+        }
+        let billing_model = run_model.clone();
         run_loop.cumulative_input_tokens = self.tokens_in.clone();
         run_loop.cumulative_output_tokens = self.tokens_out.clone();
+        run_loop.cumulative_reasoning_tokens = self.tokens_reasoning.clone();
         run_loop.cumulative_cache_read_tokens = self.tokens_cache_r.clone();
         run_loop.cumulative_cache_write_tokens = self.tokens_cache_w.clone();
         run_loop.cumulative_cost = self.cumulative_cost.clone();
@@ -1097,7 +1121,7 @@ impl ServerSession {
         run_loop.session_context_ceiling = self.session_context_ceiling.clone();
 
         let preserve_user_images = fusion_enabled && !fusion_inner;
-        let user_images = std::cell::RefCell::new(if preserve_user_images {
+        let mut user_images = if preserve_user_images {
             future_fusion::UserImages::from_candidates(images, |image| {
                 image
                     .data
@@ -1106,37 +1130,13 @@ impl ServerSession {
             })
         } else {
             future_fusion::UserImages::default()
-        });
-        // Images are read + (down)encoded to base64 here, on the agent, from the
-        // local path the GUI sent — the base64 never crosses the wire.
-        let mut user_message = Some(build_user_message_with_model_context(
-            prompt.message,
-            prompt.model_context,
-            images,
-            attachments,
-            model_modalities,
-            &|path| {
-                let image =
-                    crate::utils::attachment_image_url(path, model_modalities.original_image);
-                if preserve_user_images {
-                    // Freeze the encoding used by the parent, even if the
-                    // original file is replaced before Fusion is invoked.
-                    user_images.borrow_mut().add_candidate(|| image.as_deref());
-                }
-                image
-            },
-        ));
-        let mut user_images = user_images.into_inner();
-        if preserve_user_images && !model_supports_images {
-            // The panel may include vision models even if the parent is text-only.
-            for attachment in attachments
-                .iter()
-                .filter(|attachment| attachment.kind == "image")
-            {
-                user_images
-                    .add_candidate(|| crate::utils::image_data_url_for_model(&attachment.path));
-            }
+        };
+        if preserve_user_images {
+            frozen_images.add_candidates(&mut user_images);
         }
+        let mut user_message =
+            Some(frozen_images.message(prompt, images, attachments, model_modalities));
+        drop(frozen_images);
 
         // NOTE: No content-based dedup here. Idempotency for transport-level
         // retries is enforced atomically by SessionRuntime::begin.
@@ -1350,6 +1350,8 @@ impl ServerSession {
         let session_thinking = self.thinking_level.clone();
         let tokens_in = self.tokens_in.clone();
         let tokens_out = self.tokens_out.clone();
+        let tokens_reasoning = self.tokens_reasoning.clone();
+        let reasoning_start = *tokens_reasoning.lock();
         let tokens_cache_r = self.tokens_cache_r.clone();
         let tokens_cache_w = self.tokens_cache_w.clone();
         let run_input_baseline = tokens_in.load(std::sync::atomic::Ordering::Relaxed);
@@ -2086,6 +2088,14 @@ impl ServerSession {
             let abandoned_tokens =
                 (tokens_out.load(std::sync::atomic::Ordering::Relaxed) - out_start).max(0);
             let abandoned_ms = run_start.elapsed().as_millis() as i64;
+            let run_reasoning_tokens = tokens_reasoning.lock().since(reasoning_start);
+            let end_usage = |output_tokens: i64| {
+                let mut usage = serde_json::json!({"output_tokens": output_tokens});
+                if let Some(tokens) = run_reasoning_tokens {
+                    usage["reasoning_tokens"] = tokens.into();
+                }
+                usage
+            };
             if !is_ephemeral && broadcaster.uses_segmented_storage() {
                 if let Err(error) = broadcaster.flush_journal_async().await {
                     abandon_run_for_persistence(
@@ -2093,7 +2103,7 @@ impl ServerSession {
                         &runtime,
                         &task_lease,
                         &format!("{error:#}"),
-                        abandoned_tokens,
+                        end_usage(abandoned_tokens),
                         abandoned_ms,
                     );
                     return;
@@ -2105,7 +2115,7 @@ impl ServerSession {
                     &runtime,
                     &task_lease,
                     &error,
-                    abandoned_tokens,
+                    end_usage(abandoned_tokens),
                     abandoned_ms,
                 );
                 return;
@@ -2254,6 +2264,7 @@ impl ServerSession {
                 let mut info = serde_json::json!({
                     "tokens_in": tokens_in.load(Ordering::Relaxed),
                     "tokens_out": tokens_out.load(Ordering::Relaxed),
+                    "tokens_reasoning": tokens_reasoning.lock().total,
                     "tokens_cache_r": tokens_cache_r.load(Ordering::Relaxed),
                     "tokens_cache_w": tokens_cache_w.load(Ordering::Relaxed),
                     "last_prompt_tokens": last_prompt.load(Ordering::Relaxed),
@@ -2326,11 +2337,19 @@ impl ServerSession {
                     .as_mut()
                     .and_then(serde_json::Value::as_object_mut)
                 {
+                    content.insert("model".into(), billing_model.into());
+                    let records = std::mem::take(&mut *request_usage.lock());
+                    if !records.is_empty() {
+                        content.insert("request_usage".into(), serde_json::Value::Array(records));
+                    }
                     if system_interrupted {
                         content.insert("interruption_cause".into(), "system_shutdown".into());
                     }
                     if reply_offers_choice {
                         content.insert("offers_choice".into(), serde_json::Value::Bool(true));
+                    }
+                    if let Some(tokens) = run_reasoning_tokens {
+                        content.insert("reasoning_tokens".into(), tokens.into());
                     }
                     content.insert(
                         "input_tokens".into(),
@@ -2433,7 +2452,7 @@ impl ServerSession {
                             "state": terminal_state,
                             "error": "Agent shut down before the run's terminal record was written; \
                                       the next start settles the run as interrupted.",
-                            "usage": { "output_tokens": run_output_tokens },
+                            "usage": end_usage(run_output_tokens),
                             "duration_ms": run_duration_ms
                         })
                         .to_string(),
@@ -2458,7 +2477,7 @@ impl ServerSession {
                     &runtime,
                     &task_lease,
                     &error,
-                    run_output_tokens,
+                    end_usage(run_output_tokens),
                     run_duration_ms,
                 );
                 return;
@@ -2493,7 +2512,7 @@ impl ServerSession {
                     let mut data = serde_json::json!({
                         "type": "agent_end",
                         "state": terminal_state,
-                        "usage": { "output_tokens": run_output_tokens },
+                        "usage": end_usage(run_output_tokens),
                         "duration_ms": run_duration_ms
                     });
                     if stream_incomplete {
@@ -2529,7 +2548,7 @@ impl ServerSession {
                             "type": "agent_end",
                             "state": terminal_state,
                             "error": &full_error,
-                            "usage": { "output_tokens": run_output_tokens },
+                            "usage": end_usage(run_output_tokens),
                             "duration_ms": run_duration_ms
                         })
                         .to_string(),
@@ -2585,6 +2604,7 @@ impl ServerSession {
     pub(super) fn swap_token_counters_into_loop(&self, r#loop: &mut crate::agent::Loop) {
         r#loop.cumulative_input_tokens = self.tokens_in.clone();
         r#loop.cumulative_output_tokens = self.tokens_out.clone();
+        r#loop.cumulative_reasoning_tokens = self.tokens_reasoning.clone();
         r#loop.cumulative_cache_read_tokens = self.tokens_cache_r.clone();
         r#loop.cumulative_cache_write_tokens = self.tokens_cache_w.clone();
         r#loop.cumulative_cost = self.cumulative_cost.clone();
@@ -2914,6 +2934,7 @@ impl ServerSession {
                 "cwd": self.cwd,
                 "tokens_in": self.tokens_in.load(Ordering::Relaxed),
                 "tokens_out": self.tokens_out.load(Ordering::Relaxed),
+                "tokens_reasoning": self.tokens_reasoning.lock().total,
                 "tokens_cache_r": self.tokens_cache_r.load(Ordering::Relaxed),
                 "tokens_cache_w": self.tokens_cache_w.load(Ordering::Relaxed),
                 "last_prompt_tokens": self.last_prompt_tokens.load(Ordering::Relaxed),
@@ -3167,7 +3188,7 @@ fn abandon_run_for_persistence(
     runtime: &crate::runtime::SessionRuntime,
     lease: &crate::runtime::RunLease,
     error: &str,
-    output_tokens: i64,
+    usage: serde_json::Value,
     duration_ms: i64,
 ) {
     let _ = runtime.mark_persistence_degraded(lease, error);
@@ -3182,7 +3203,7 @@ fn abandon_run_for_persistence(
             "type": "agent_end",
             "state": crate::session::RUN_STATE_ERROR,
             "error": format!("Session persistence failed: {error}"),
-            "usage": { "output_tokens": output_tokens },
+            "usage": usage,
             "duration_ms": duration_ms
         })
         .to_string(),

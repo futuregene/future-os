@@ -43,8 +43,8 @@ pub(crate) fn standard(id: &str) -> Option<Cost> {
         "6-sol" => (2., 0.20, 10., 2.50),
         "6-luna" => (0.10, 0.01, 0.50, 0.125),
         "5.6-sol" => (5., 0.50, 30., 6.25),
-        "5.6-terra" => (2.50, 0.25, 15., 3.125),
-        "5.6-luna" => (1., 0.10, 6., 1.25),
+        "5.6-terra" => (2., 0.20, 12., 2.50),
+        "5.6-luna" => (0.20, 0.02, 1.20, 0.25),
         "5.5" | "5.5-instant" => (5., 0.50, 30., 5.),
         "5.4-pro" | "5.5-pro" => (30., 30., 180., 30.),
         "5.4" => (2.50, 0.25, 15., 2.50),
@@ -83,6 +83,43 @@ pub(crate) fn standard(id: &str) -> Option<Cost> {
     })
 }
 
+/// Standard API equivalent, per request (cached input counts toward 272k).
+/// Only explicit service tiers change the rate; reasoning effort is unrelated.
+pub(crate) fn multipliers(model: &str, input: i64, tier: Option<&str>) -> [f64; 4] {
+    let id = model.strip_prefix("codex-cli/").unwrap_or(model);
+    if !matches!(
+        id,
+        "gpt-6.3-astra"
+            | "gpt-6.2-astra"
+            | "gpt-6.2-sol"
+            | "gpt-6.1-terra"
+            | "gpt-6.1-sol"
+            | "gpt-6-astra"
+            | "gpt-6-sol"
+            | "gpt-6-luna"
+            | "gpt-5.6-luna"
+            | "gpt-5.6-sol"
+            | "gpt-5.6-terra"
+    ) {
+        return [1.; 4];
+    }
+    let speed = match tier {
+        Some("fast" | "priority") => 2.,
+        Some("ultrafast" | "ultra_fast") => match id {
+            "gpt-6.2-astra" | "gpt-6.2-sol" => 3.,
+            "gpt-6-astra" | "gpt-6.1-sol" => 6.,
+            _ => 1.,
+        },
+        Some("batch" | "flex") => 0.5,
+        _ => 1.,
+    };
+    if input > 272_000 {
+        [2., 1.5, 2., 2.].map(|rate| rate * speed)
+    } else {
+        [speed; 4]
+    }
+}
+
 /// Generated third-party catalogues often mirror the USD list prices verbatim.
 /// Respect independent tariffs and free routes rather than converting them as OpenAI.
 pub(super) fn catalogue(id: &str, supplied: Cost) -> Cost {
@@ -101,6 +138,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn speed_is_independent_of_context_and_model() {
+        assert_eq!(multipliers("gpt-6-luna", 272000, Some("priority")), [2.; 4]);
+        assert_eq!(
+            multipliers("gpt-6.2-sol", 272001, Some("ultrafast")),
+            [6., 4.5, 6., 6.]
+        );
+        assert_eq!(
+            multipliers("gpt-6-astra", 272000, Some("ultrafast")),
+            [6.; 4]
+        );
+        assert_eq!(multipliers("gpt-6-astra", 272000, Some("high")), [1.; 4]);
+    }
+
+    #[test]
     fn standard_rates_cover_codex_and_bill_cached_subsets_once() {
         for (id, input, read, output) in [
             ("6.3-astra", 56., 2.8, 280.),
@@ -111,7 +162,7 @@ mod tests {
             ("6-sol", 14., 1.4, 70.),
             ("6-luna", 0.7, 0.07, 3.5),
             ("6-astra", 70., 7., 350.),
-            ("5.6-luna", 7., 0.7, 42.),
+            ("5.6-luna", 1.4, 0.14, 8.4),
         ] {
             let rate = standard(&format!("gpt-{id}")).unwrap();
             let parts = rate.parts(3_000_000, 1_000_000, 1_000_000, 1_000_000);

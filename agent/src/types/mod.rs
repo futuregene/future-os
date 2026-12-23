@@ -708,6 +708,8 @@ impl AgentMessage {
     pub const STREAM_BLOCKS_KEY: &'static str = "_future_stream_blocks";
     pub const STREAM_EPOCH_KEY: &'static str = "_future_stream_epoch";
     pub(crate) const FUSION_REPORT_PREFIX_KEY: &'static str = "fusion_report_prefix_entry_id";
+    /// Image blocks are the accepted copies, not a cache of mutable paths.
+    pub(crate) const FROZEN_IMAGES_KEY: &'static str = "_future_frozen_images";
     pub const JOURNAL_ENTRY_ID_KEY: &'static str = "_future_journal_entry_id";
     /// Recovery synthesises messages for tool calls whose result never reached
     /// the journal (see `session::repair`). Their own ID is invented and is
@@ -929,9 +931,8 @@ pub struct TextContent {
 }
 
 /// A local file attached to a prompt (GUI). The Agent preserves the absolute
-/// path supplied by the caller and reads it on demand instead of copying it.
-/// Images are read from this path when a run starts and converted to an
-/// image_url block only for the model request; their bytes are not queued.
+/// path supplied by the caller. Image bytes are frozen separately at admission;
+/// ordinary files remain live references.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Attachment {
     #[serde(default)]

@@ -172,10 +172,19 @@ pub(crate) fn attachment_image_url(path: &str, original: bool) -> Option<String>
 }
 
 fn load_model_image(path: &str, original: bool) -> Option<ModelImage> {
-    if std::fs::metadata(path).ok()?.len() > MAX_IMAGE_SOURCE_BYTES as u64 {
+    use std::io::Read as _;
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_IMAGE_SOURCE_BYTES as u64 {
         return None;
     }
-    encode_model_image(&std::fs::read(path).ok()?, original)
+    // A source may grow or be replaced between metadata and admission.
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_IMAGE_SOURCE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    encode_model_image(&bytes, original)
 }
 
 // ── Audio / video attachments ────────────────────────────────────────────

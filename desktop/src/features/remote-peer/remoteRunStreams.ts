@@ -460,6 +460,7 @@ function streamingBubble(
     thinkingActive: projection.thinkingActive,
     reconnecting: projection.reconnecting,
     outputTokens: projection.outputTokens,
+    reasoningTokens: projection.reasoningTokens,
     runStartedAt: startedAt,
     runId,
   };
@@ -497,6 +498,7 @@ function settledBubble(
     activityItems: projection.activityItems,
     segments: projection.segments,
     outputTokens: projection.outputTokens,
+    reasoningTokens: projection.reasoningTokens,
     ...(duration === undefined ? {} : { durationMs: duration }),
     runId,
   };

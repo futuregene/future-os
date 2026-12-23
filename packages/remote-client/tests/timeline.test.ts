@@ -620,7 +620,7 @@ describe("entry reducer", () => {
         createdAtMs: 0,
         blocks: [{ kind: "text", text: "done" }],
         runId: "run-9",
-        usage: { inputTokens: 34, outputTokens: 12, cacheReadTokens: 21 },
+        usage: { inputTokens: 34, outputTokens: 12, cacheReadTokens: 21, cacheWriteTokens: 1, reasoningTokens: 0 },
         run: { durationMs: 3400 },
       },
       {
@@ -642,6 +642,8 @@ describe("entry reducer", () => {
       outputTokens: 12,
       inputTokens: 34,
       cacheReadTokens: 21,
+      cacheWriteTokens: 1,
+      reasoningTokens: 0,
     });
     expect(reply.segments).toEqual([
       { id: expect.any(String), kind: "thinking", text: "reasoning…" },

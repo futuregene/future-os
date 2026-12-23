@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import type { MentionEditorHandle } from "./MentionEditor";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -79,7 +81,7 @@ describe("mention editor idle native-caret suppression", () => {
       Reflect.deleteProperty(Range.prototype, "getClientRects");
   });
 
-  it("marks the editor read-only after the idle delay and shows the overlay while focused", async () => {
+  it("keeps the focused editor writable across an idle pause and shows the overlay", async () => {
     installWebkit();
     await mount();
     editor.focus();
@@ -91,11 +93,17 @@ describe("mention editor idle native-caret suppression", () => {
     expect(wrapper.classList.contains(IDLE_CLASS)).toBe(false);
     advanceIdle();
     expect(wrapper.classList.contains(IDLE_CLASS)).toBe(true);
+    const css = readFileSync(join(import.meta.dirname, "../../styles/globals.css"), "utf8");
+    const selector = css.match(/([^{}]+)\{[^{}]*-webkit-user-modify:\s*read-only/)![1]!.replace(/\/\*[\s\S]*?\*\//g, "").trim();
+    expect(document.activeElement).toBe(editor);
+    expect(editor.matches(selector)).toBe(false);
     const overlay = container.querySelector<HTMLDivElement>(".composer-idle-caret");
     expect(overlay).not.toBeNull();
     expect(overlay!.style.left).toBe("50px");
     expect(overlay!.style.top).toBe("20px");
     expect(overlay!.style.height).toBe("20px");
+    act(() => editor.blur());
+    expect(editor.matches(selector)).toBe(true);
   });
 
   it("still marks the wrapper read-only when focus drifted to the body, without an overlay", async () => {

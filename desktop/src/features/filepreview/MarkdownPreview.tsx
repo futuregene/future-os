@@ -8,8 +8,7 @@ import { usePreviewLoadingGate } from "./usePreviewLoadingGate";
 
 /**
  * Renders a local `.md` file with the same renderer the chat uses
- * (`MarkdownContent`), constrained to the conversation-flow width (`max-w-3xl`)
- * with generous vertical padding. Content comes through the text-preview backend
+ * (`MarkdownContent`), using the available document width. Content comes through the text-preview backend
  * command (default 200KB, 1MB cap); a read failure routes to `onError`.
  *
  * `onOpenPreview` is forwarded to the renderer so a link to another previewable
@@ -51,10 +50,8 @@ export function MarkdownPreview({
   if (!gate.showContent || content == null)
     return null;
 
-  // The surface/rounded frame lives on the scroll container (in FilePreviewOverlay)
-  // so its rounded corners stay visible at top and bottom while the text scrolls.
   return (
-    <div className="px-8 py-10">
+    <div className="h-full overflow-auto px-6 py-5">
       <MarkdownContent basePath={path} content={content} onOpenPreview={onOpenPreview} />
     </div>
   );

@@ -14,7 +14,9 @@ const usage = {
   outputTokens: 100_000,
   cacheReadTokens: 200_000,
   cacheWriteTokens: 50_000,
-  costCny: 1.2345,
+  costCny: 98.76,
+  providerCredits: 12.3456,
+  estimatedCostCny: 1.2345,
   costInputCny: 0.75,
   costOutputCny: 0.4,
   costCacheReadCny: 0.08,
@@ -51,7 +53,7 @@ test("splits the tokens by category and names the conversation it accounts for",
   expect(rendered).toContain("¥0.08");
   expect(rendered).toContain("¥0.0045");
   expect(rendered).toContain("¥1.2345");
-  expect(rendered).toContain("chat.usageHintPriced");
+  expect(rendered).toContain("chat.usageHint");
   expect(rendered).toContain("Priced conversation");
 
   // Only the two accounting actions: closing the sheet, and nothing that
@@ -62,30 +64,38 @@ test("splits the tokens by category and names the conversation it accounts for",
   expect(props.onClose).toHaveBeenCalledTimes(1);
 });
 
-test("labels the estimated rows and the billed total as two different kinds of number", () => {
-  // The rows are priced from the model's rates and the total is what the
-  // provider billed; they need not agree, so the table has to say which is
-  // which. One word over both columns (「金额」 / 「合计」) read as an arithmetic
-  // error whenever the rows did not add up. The footnote is unchanged and still
-  // says it in a sentence.
-  const rendered = texts();
-  expect(rendered).toContain("chat.usageCostEstimate");
-  expect(rendered).toContain("chat.usageTotalBilled");
-  expect(rendered).not.toContain("chat.usageCost");
-  expect(rendered).toContain("chat.usageHintPriced");
+function updateUsage(next: ComponentProps<typeof SessionUsageSheet>["usage"]) {
+  act(() => { tree.update(createElement(SessionUsageSheet, { ...props, usage: next })); });
+}
 
-  // No estimate is shown for a model with no prices, so the column makes no
-  // estimate claim — and the total is still what was billed.
-  act(() => {
-    tree.update(createElement(SessionUsageSheet, {
-      ...props,
-      usage: { ...usage, costInputCny: 0, costOutputCny: 0, costCacheReadCny: 0, costCacheWriteCny: 0 },
-    }));
+const totals = () => {
+  const rendered = texts();
+  return rendered.slice(rendered.indexOf("chat.usageCredits"), rendered.indexOf("chat.usageHint"));
+};
+
+test("separates Future credits from the CNY estimate without using the legacy mixed total", () => {
+  expect(texts()).toContain("chat.usageCostEstimate");
+  expect(totals()).toEqual(["chat.usageCredits", "12.3456", "chat.usageApiEstimate", "¥1.2345"]);
+  expect(texts().join(" ")).not.toContain("98.76");
+});
+
+test("marks only the partial figure, including reported zero", () => {
+  updateUsage({ ...usage, providerCredits: 0, creditsPartial: true });
+  expect(totals()).toEqual(["chat.usageCredits", "chat.usagePartial", "0", "chat.usageApiEstimate", "¥1.2345"]);
+  updateUsage({
+    ...usage, providerCredits: undefined, estimatedCostCny: 0, estimatePartial: true,
+    costInputCny: 0, costOutputCny: 0, costCacheReadCny: 0, costCacheWriteCny: 0,
   });
-  const unpriced = texts();
-  expect(unpriced).toContain("chat.usageCost");
-  expect(unpriced).not.toContain("chat.usageCostEstimate");
-  expect(unpriced).toContain("chat.usageTotalBilled");
+  expect(totals()).toEqual(["chat.usageCredits", "chat.usageUnknown", "chat.usageApiEstimate", "chat.usagePartial", "¥0"]);
+  expect(texts().filter(value => value === "¥0")).toHaveLength(5);
+});
+
+test("does not invent either total for legacy state", () => {
+  updateUsage({ ...usage, providerCredits: undefined, estimatedCostCny: undefined });
+  expect(totals()).toEqual(["chat.usageCredits", "chat.usageUnknown", "chat.usageApiEstimate", "chat.usageUnknown"]);
+  expect(texts().join(" ")).not.toContain("98.76");
+  expect(texts()).toContain("¥0.75");
+  expect(texts()).toContain(count(750_000));
 });
 
 test("the sheet pads its bottom edge by the inset the provider reports", () => {
@@ -103,26 +113,21 @@ test("the sheet pads its bottom edge by the inset the provider reports", () => {
   });
 });
 
-test("shows tokens only for a model with no prices, and still shows what was billed", () => {
-  act(() => {
-    tree.update(createElement(SessionUsageSheet, {
-      ...props,
-      usage: { ...usage, costInputCny: 0, costOutputCny: 0, costCacheReadCny: 0, costCacheWriteCny: 0 },
-    }));
+test("reports credits without inventing CNY amounts when the API estimate is unknown", () => {
+  updateUsage({
+    ...usage, estimatedCostCny: undefined,
+    costInputCny: 0, costOutputCny: 0, costCacheReadCny: 0, costCacheWriteCny: 0,
   });
-  const rendered = texts();
-  // One dash per priced column, never a fabricated ¥0 row.
-  expect(rendered.filter(value => value === "—")).toHaveLength(4);
-  expect(rendered).not.toContain("¥0.75");
-  expect(rendered).toContain("¥1.2345");
-  expect(rendered).toContain("chat.usageHintUnpriced");
+  expect(texts().filter(value => value === "—")).toHaveLength(4);
+  expect(texts().join(" ")).not.toContain("¥");
+  expect(totals()).toEqual(["chat.usageCredits", "12.3456", "chat.usageApiEstimate", "chat.usageUnknown"]);
 });
 
 test("reports missing usage instead of an empty table", () => {
-  act(() => { tree.update(createElement(SessionUsageSheet, { ...props, usage: null })); });
+  updateUsage(null);
   const rendered = texts();
   expect(rendered).toContain("chat.usageUnavailable");
-  expect(rendered).not.toContain("chat.usageTotalBilled");
+  expect(rendered).not.toContain("chat.usageCredits");
   expect(rendered).not.toContain("chat.usageCostEstimate");
 });
 

@@ -47,6 +47,7 @@ export interface SessionEntry {
   usage?: {
     inputTokens?: number | null;
     outputTokens?: number | null;
+    reasoningTokens?: number | null;
     cacheReadTokens?: number | null;
     cacheWriteTokens?: number | null;
   } | null;

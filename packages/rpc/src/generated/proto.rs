@@ -884,6 +884,15 @@ pub struct SessionStatsResponse {
     pub tokens: ::core::option::Option<StatsTokens>,
     #[prost(double, tag = "9")]
     pub cost: f64,
+    /// Independent units. Missing amounts are unknown; zero is a real report.
+    #[prost(double, optional, tag = "10")]
+    pub provider_credits: ::core::option::Option<f64>,
+    #[prost(bool, optional, tag = "11")]
+    pub credits_partial: ::core::option::Option<bool>,
+    #[prost(double, optional, tag = "12")]
+    pub estimated_cost_cny: ::core::option::Option<f64>,
+    #[prost(bool, optional, tag = "13")]
+    pub estimate_partial: ::core::option::Option<bool>,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct StatsTokens {
@@ -895,6 +904,14 @@ pub struct StatsTokens {
     pub cache_read: i64,
     #[prost(int64, tag = "4")]
     pub total: i64,
+    #[prost(int64, tag = "5")]
+    pub cache_write: i64,
+    /// cache_read / input, absent when input is zero.
+    #[prost(double, optional, tag = "6")]
+    pub cache_hit_rate: ::core::option::Option<f64>,
+    /// Reported subset of output; not added again to total.
+    #[prost(int64, optional, tag = "7")]
+    pub reasoning_tokens: ::core::option::Option<i64>,
 }
 /// get_runtime_metrics response.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1023,6 +1040,9 @@ pub struct AgentEnd {
     /// Original structured truncation diagnostics, encoded as JSON.
     #[prost(string, optional, tag = "6")]
     pub truncation_json: ::core::option::Option<::prost::alloc::string::String>,
+    /// Reported subset of usage.output_tokens, if available.
+    #[prost(int64, optional, tag = "7")]
+    pub reasoning_tokens: ::core::option::Option<i64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ToolStart {
@@ -1286,16 +1306,11 @@ pub struct SessionUsage {
     pub cache_read_tokens: i64,
     #[prost(int64, tag = "4")]
     pub cache_write_tokens: i64,
-    /// Amount this session has spent (¥). Authoritative when the provider bills
-    /// itself (the Future platform reports `credit_cost`); otherwise the sum of
-    /// the per-category estimates below.
+    /// Compatibility field: CNY estimate only on new servers, ambiguous on old ones.
     #[prost(double, tag = "5")]
     pub cost_cny: f64,
     /// Per-category estimates from the model's per-1M-token prices, so a client
-    /// can show where the amount came from. All zero when the model has no
-    /// prices on file — the client then shows tokens only. A provider that bills
-    /// itself need not report these, in which case the client must not assume
-    /// they sum to `cost_cny`.
+    /// can show where the estimate came from. Never a breakdown of platform credits.
     #[prost(double, tag = "6")]
     pub cost_input_cny: f64,
     #[prost(double, tag = "7")]
@@ -1304,6 +1319,18 @@ pub struct SessionUsage {
     pub cost_cache_read_cny: f64,
     #[prost(double, tag = "9")]
     pub cost_cache_write_cny: f64,
+    /// Reported subset of output_tokens; absent if never reported.
+    #[prost(int64, optional, tag = "10")]
+    pub reasoning_tokens: ::core::option::Option<i64>,
+    /// Independent units. Missing amounts are unknown; zero is a real report.
+    #[prost(double, optional, tag = "11")]
+    pub provider_credits: ::core::option::Option<f64>,
+    #[prost(bool, optional, tag = "12")]
+    pub credits_partial: ::core::option::Option<bool>,
+    #[prost(double, optional, tag = "13")]
+    pub estimated_cost_cny: ::core::option::Option<f64>,
+    #[prost(bool, optional, tag = "14")]
+    pub estimate_partial: ::core::option::Option<bool>,
 }
 /// ── get_state sub-objects ───────────────────────────────────────────────────
 /// These typed sub-messages map to the canonical camelCase JSON contract.
@@ -1573,6 +1600,9 @@ pub struct MessageUsage {
     pub cache_read_tokens: ::core::option::Option<i64>,
     #[prost(int64, optional, tag = "4")]
     pub cache_write_tokens: ::core::option::Option<i64>,
+    /// Reported subset of output_tokens; absent if never reported.
+    #[prost(int64, optional, tag = "5")]
+    pub reasoning_tokens: ::core::option::Option<i64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct MessageRun {

@@ -544,6 +544,7 @@ impl Counts {
             for (key, field) in [
                 ("input", "inputTokens"),
                 ("output", "outputTokens"),
+                ("reasoningTokens", "reasoningTokens"),
                 ("cacheRead", "cacheReadTokens"),
                 ("cacheWrite", "cacheWriteTokens"),
             ] {
@@ -1972,12 +1973,13 @@ mod tests {
             "assistant",
             "r2",
             "failed",
-            Some(json!({"inputTokens": 100, "outputTokens": 7, "cacheReadTokens": 3})),
+            Some(json!({"inputTokens": 100, "outputTokens": 7, "cacheReadTokens": 3, "reasoningTokens": 2})),
         ));
         assert_eq!(counts.runs["completed"], 1);
         assert_eq!(counts.runs["failed"], 1);
         assert_eq!(counts.tokens["input"], 100);
         assert_eq!(counts.tokens["output"], 7);
+        assert_eq!(counts.tokens["reasoningTokens"], 2);
         assert_eq!(counts.tokens["cacheRead"], 3);
         assert_eq!(counts.tokens.get("cacheWrite"), None, "unset stays absent");
     }

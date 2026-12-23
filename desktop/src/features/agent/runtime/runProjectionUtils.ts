@@ -33,14 +33,15 @@ export function deriveRenderFields(
    * return below). Optional: a caller reading a run it never watched has
    * nothing to preserve.
    */
-  previous?: Pick<AgentMessage, "segments" | "outputTokens">,
-): { content: string; segments?: MessageSegment[]; outputTokens: number } {
+  previous?: Pick<AgentMessage, "segments" | "outputTokens" | "reasoningTokens">,
+): { content: string; segments?: MessageSegment[]; outputTokens: number; reasoningTokens?: number } {
   const projection = buildAssistantRunProjection(events);
   if (projection.content.trim()) {
     return {
       content: projection.content,
       segments: projection.segments,
       outputTokens: projection.outputTokens,
+      reasoningTokens: projection.reasoningTokens,
     };
   }
   if (projection.segments.length > 0) {
@@ -50,6 +51,7 @@ export function deriveRenderFields(
         ? [...projection.segments, { id: "rpc_fallback_text", kind: "text", text: fallbackContent }]
         : projection.segments,
       outputTokens: projection.outputTokens,
+      reasoningTokens: projection.reasoningTokens,
     };
   }
   // An empty projection is an absence of evidence, not evidence of an empty
@@ -66,6 +68,7 @@ export function deriveRenderFields(
     // A usage-only projection still carries the run's real count; only fall
     // back to what the bubble had when the log itself was empty.
     outputTokens: projection.outputTokens || previous?.outputTokens || 0,
+    reasoningTokens: projection.reasoningTokens ?? previous?.reasoningTokens ?? undefined,
   };
 }
 

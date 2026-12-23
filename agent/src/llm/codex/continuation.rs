@@ -8,6 +8,46 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
 
+/// Codex supports native image results on both thread/injectItems and live
+/// dynamic tool replies. Fold only our tagged observations into the immediately
+/// preceding batch; real user messages must still invalidate pending replies.
+pub(super) fn lower_view_images(
+    message: &AgentMessage,
+    history: &mut [Value],
+    detail: &str,
+) -> Result<bool> {
+    let Some(ids) = message
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("viewImage"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(false);
+    };
+    ensure!(
+        message.role == "user" && !ids.is_empty() && message.content.len() == ids.len() * 2,
+        "invalid viewed image batch"
+    );
+    for (id, pair) in ids.iter().zip(message.content.as_chunks::<2>().0) {
+        let [ContentBlock::Text { .. }, ContentBlock::Image { image_url }] = pair else {
+            anyhow::bail!("invalid viewed image");
+        };
+        let url = image_url
+            .url
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("missing viewed image"))?;
+        let output = history
+            .iter_mut()
+            .rev()
+            .take_while(|i| i["type"] == "function_call_output")
+            .find(|i| i["call_id"] == *id && i["output"].is_string())
+            .ok_or_else(|| anyhow::anyhow!("missing viewed image result"))?;
+        let text = output["output"].take();
+        output["output"] = json!([{"type":"input_text","text":text}, {"type":"input_image","image_url":url,"detail":detail}]);
+    }
+    Ok(true)
+}
+
 pub(super) struct Prefix {
     hash: Sha256,
     len: usize,
@@ -177,20 +217,33 @@ impl Continuation {
             }
             let id = item["call_id"].as_str()?;
             let rpc = pending.remove(id)?;
-            let success = request
-                .messages
-                .iter()
-                .rev()
-                .flat_map(|m| m.content.iter())
-                .find_map(|block| match block {
+            let (success, is_view) = request.messages.iter().rev().find_map(|message| {
+                message.content.iter().find_map(|block| match block {
                     ContentBlock::ToolResult {
                         tool_call_id,
                         is_error,
                         ..
-                    } if tool_call_id == id => Some(!is_error),
+                    } if tool_call_id == id => Some((
+                        !is_error,
+                        crate::tools::view_image::is_tool_name(&message.name),
+                    )),
                     _ => None,
-                })?;
-            answers.push(json!({"id":rpc,"result":{"success":success,"contentItems":[{"type":"inputText","text":item["output"].as_str()?}]}}));
+                })
+            })?;
+            let content = match &item["output"] {
+                Value::String(text) => json!([{"type":"inputText","text":text}]),
+                Value::Array(parts) if success && is_view => {
+                    let [text, image] = parts.as_slice() else {
+                        return None;
+                    };
+                    if text["type"] != "input_text" || image["type"] != "input_image" {
+                        return None;
+                    }
+                    json!([{"type":"inputText","text":text["text"].as_str()?}, {"type":"inputImage","imageUrl":image["image_url"].as_str()?}])
+                }
+                _ => return None,
+            };
+            answers.push(json!({"id":rpc,"result":{"success":success,"contentItems":content}}));
         }
         Some((Resume::Answer(answers), prefix))
     }
@@ -199,6 +252,82 @@ impl Continuation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_view_images_resume_and_rebuild_as_native_tool_results() {
+        let params = json!({"model":"test"});
+        let mut history = Vec::new();
+        let mut prefix = Prefix::new(&params, "", &history);
+        let mut request = ModelRequest {
+            model: "test".into(),
+            system_prompt: String::new(),
+            messages: vec![],
+            tools: vec![],
+        };
+        for id in ["a", "b", "c"] {
+            let mut reply = Reply::default();
+            reply
+                .request(&json!({"method":"item/tool/call","id":id,"params":{"callId":id}}))
+                .unwrap();
+            reply.content.push(ContentBlock::tool_call(
+                id,
+                "view_image",
+                json!({}),
+                Default::default(),
+            ));
+            let state = reply.finish(prefix, "thread", "turn").unwrap();
+            history.push(
+                json!({"type":"function_call","name":"view_image","call_id":id,"arguments":"{}"}),
+            );
+            history.push(
+                json!({"type":"function_call_output","call_id":id,"output":"reviewed result"}),
+            );
+            request.messages.push(AgentMessage {
+                role: "tool".into(),
+                name: "view_image".into(),
+                content: vec![ContentBlock::tool_result(id, "result", false)],
+                ..Default::default()
+            });
+            let url = format!("data:image/png;base64,{id}");
+            let observation = AgentMessage {
+                role: "user".into(),
+                content: vec![ContentBlock::text("caption"), ContentBlock::image(&url)],
+                metadata: Some(serde_json::Map::from_iter([(
+                    "viewImage".into(),
+                    json!([id]),
+                )])),
+                ..Default::default()
+            };
+            assert!(lower_view_images(&observation, &mut history, "original").unwrap());
+            let (Resume::Answer(answers), next) =
+                state.resume(&params, "", &history, &request).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(
+                answers[0]["result"]["contentItems"],
+                json!([{"type":"inputText","text":"reviewed result"},{"type":"inputImage","imageUrl":url}])
+            );
+            let mut steered = history.clone();
+            steered.push(json!({"type":"message","role":"user","content":"wait"}));
+            assert!(state.resume(&params, "", &steered, &request).is_none());
+            prefix = next;
+        }
+        let images: Vec<_> = history
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|item| item["output"][1]["image_url"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            images,
+            [
+                "data:image/png;base64,a",
+                "data:image/png;base64,b",
+                "data:image/png;base64,c"
+            ]
+        );
+    }
 
     #[test]
     fn only_exact_history_and_a_complete_batch_can_resume() {

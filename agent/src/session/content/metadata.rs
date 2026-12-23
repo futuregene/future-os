@@ -95,6 +95,7 @@ pub(crate) fn run_fields(value: &Value) -> Result<Map<String, Value>> {
                 key.as_str(),
                 "tokens_in"
                     | "tokens_out"
+                    | "tokens_reasoning"
                     | "tokens_cache_r"
                     | "tokens_cache_w"
                     | "last_prompt_tokens"
@@ -167,6 +168,19 @@ impl SqliteStore {
                 &prefix,
             )?;
             let mut entry = prepared.pop().context("metadata stage has no entry")?;
+            // Large extensions become [] in the thin header. Preserve their
+            // analytics projection in the same transaction for SQLite readers
+            // without Agent's content-resolution functions. Serialize off-writer.
+            let overflow: Vec<_> = following
+                .iter()
+                .filter_map(|entry| {
+                    let content = &entry["content"];
+                    let items = content.get("request_usage")?.as_array()?;
+                    let body = serde_json::to_string(items).ok()?;
+                    (body.len() > super::extensions::INLINE_EXTENSION_BYTES)
+                        .then_some((content["run_id"].as_str()?.to_owned(), body))
+                })
+                .collect();
             let following = super::entries::prepare_staged(self, session, following, &prefix)?;
             ensure!(
                 serde_json::to_vec(&following)?.len() <= HEADER_BYTES,
@@ -247,6 +261,10 @@ impl SqliteStore {
                 let terminals=headers.iter().filter(|entry|entry["type"]=="run_terminal").cloned().collect::<Vec<_>>();
                 crate::session::sqlite_store::insert_transcript_entries(&tx,&s,headers)?;
                 for terminal in terminals {super::terminal::publish(&tx,&s,&terminal)?;}
+                for (run,body) in overflow {
+                    let key=crate::session::identity::BoundIdentity::run(&tx,&s,&run)?;
+                    tx.execute("UPDATE runs SET request_usage_json=?3 WHERE session_id=?1 AND run_id=?2",params![s,key,body])?;
+                }
                 tx.execute("UPDATE sessions SET revision=revision+1 WHERE id=?1",[&s])?;
                 if let Some(write) = persistent_for_commit.as_ref() {
                     crate::persistent::apply_terminal_write(&tx,&s,write)?;

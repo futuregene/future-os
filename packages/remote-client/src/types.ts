@@ -128,6 +128,8 @@ export type TimelineItem =
       inputTokens?: number;
       /** Cache-read tokens of the run (informational subset of input). */
       cacheReadTokens?: number;
+      cacheWriteTokens?: number;
+      reasoningTokens?: number;
       attachments?: HistoryAttachment[];
       /**
        * Ordered inline slices of an assistant reply — thinking/tool rows and

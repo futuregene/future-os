@@ -400,10 +400,12 @@ fn entry_payload_omits_unset_optionals_but_still_decodes_explicit_nulls() {
         output_tokens: Some(2),
         cache_read_tokens: None,
         cache_write_tokens: None,
+        reasoning_tokens: Some(0),
     };
     let encoded = serde_json::to_value(&usage).unwrap();
     assert_eq!(encoded["inputTokens"], 1);
     assert_eq!(encoded["outputTokens"], 2);
+    assert_eq!(encoded["reasoningTokens"], 0);
 }
 
 /// `MessageBlock` and the projection structs are `deny_unknown_fields`: a peer

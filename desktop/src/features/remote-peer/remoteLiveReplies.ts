@@ -125,6 +125,7 @@ function foldReply(head: AgentMessage, live: AgentMessage): AgentMessage {
     ...(live.reconnecting ? { reconnecting: live.reconnecting } : {}),
     ...(live.runStartedAt != null ? { runStartedAt: live.runStartedAt } : {}),
     ...(live.outputTokens != null ? { outputTokens: live.outputTokens } : {}),
+    ...(live.reasoningTokens != null ? { reasoningTokens: live.reasoningTokens } : {}),
   };
 }
 

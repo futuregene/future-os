@@ -67,7 +67,7 @@ export function TextPreview({ path, onError }: { path: string; onError: () => vo
     return null;
 
   return (
-    <div className="max-h-[calc(100vh-6rem)] overflow-auto">
+    <div className="h-full overflow-auto">
       {result.truncated
         ? (
             <div className="sticky top-0 border-b border-line-soft bg-warning-soft px-4 py-2 text-xs text-warning">

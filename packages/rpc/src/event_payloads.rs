@@ -108,6 +108,8 @@ pub struct AgentEndData {
 pub struct AgentEndUsage {
     #[serde(default)]
     pub output_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<i64>,
 }
 
 /// usage: token accounting emitted at provider stop.

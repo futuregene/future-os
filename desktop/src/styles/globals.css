@@ -1716,15 +1716,16 @@ body {
   contain: paint;
 }
 
-/* Idle native caret suppression for WKWebView: a blinking native caret in a
-   focused editable keeps ~500 MiB of WebKit GPU graphics memory resident on
-   macOS even when nothing else changes. MentionEditor marks the wrapper while
-   the focused box is idle, stopping the native caret; the overlay draws the
-   same blinking caret as a tiny composited element. */
+/* Never make a focused contenteditable read-only: WKWebView can drop
+   focus before the next keydown reaches the editor. Keep the idle overlay,
+   but suppress WebKit's retained editing surface only after focus leaves. */
 .composer-caret-idle > [role="textbox"] {
-  /* stylelint-disable-next-line property-no-deprecated -- native caret blink is the GPU cost we suppress. */
-  -webkit-user-modify: read-only;
   caret-color: transparent;
+}
+
+.composer-caret-idle > [role="textbox"]:not(:focus) {
+  /* stylelint-disable-next-line property-no-deprecated -- release the retained WebKit caret. */
+  -webkit-user-modify: read-only;
 }
 
 .composer-idle-caret {

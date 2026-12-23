@@ -66,6 +66,9 @@ pub struct Model {
     pub max_tokens: i32,
     #[serde(rename = "Cost", default)]
     pub cost: Cost,
+    /// Explicit overrides (including zero) are final rates, not OpenAI list prices.
+    #[serde(skip)]
+    pub custom_rates: [bool; 4],
     #[serde(rename = "Compat", default)]
     pub compat: HashMap<String, serde_json::Value>,
     /// The thinking levels this model accepts, in display order. Each entry is
@@ -284,6 +287,17 @@ impl Model {
     }
 }
 
+/// Coverage is independent per unit: a reported zero is a measurement, not
+/// permission to substitute a price. Stored atomically with the category split.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionAmounts {
+    pub provider_credits: Option<f64>,
+    pub estimated_cost_cny: Option<f64>,
+    pub credits_partial: bool,
+    pub estimate_partial: bool,
+}
+
 /// A session's spend, split by token category and accumulated one request at a
 /// time — each request priced with the rates of the model that served it.
 ///
@@ -302,9 +316,42 @@ pub struct CostSplit {
     pub cache_read: f64,
     #[serde(default)]
     pub cache_write: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amounts: Option<SessionAmounts>,
 }
 
 impl CostSplit {
+    /// Pre-coverage snapshots can prove an estimate, never a credit charge.
+    pub fn reported(&self) -> SessionAmounts {
+        self.amounts.unwrap_or_else(|| {
+            let known = !self.is_unset();
+            SessionAmounts {
+                estimated_cost_cny: known
+                    .then_some(self.input + self.output + self.cache_read + self.cache_write),
+                provider_credits: None,
+                credits_partial: known,
+                estimate_partial: known,
+            }
+        })
+    }
+
+    pub(crate) fn record_request(&mut self, parts: [f64; 4], priced: bool, credits: Option<f64>) {
+        let mut amounts = self.reported();
+        if let Some(credits) = credits {
+            *amounts.provider_credits.get_or_insert(0.) += credits;
+        } else {
+            amounts.credits_partial = true;
+        }
+        if priced {
+            self.add(parts);
+            amounts.estimated_cost_cny =
+                Some(self.input + self.output + self.cache_read + self.cache_write);
+        } else {
+            amounts.estimate_partial = true;
+        }
+        self.amounts = Some(amounts);
+    }
+
     pub fn add(&mut self, parts: [f64; 4]) {
         self.input += parts[0];
         self.output += parts[1];
@@ -431,6 +478,7 @@ fn model_from_builtin(m: builtin::Model) -> Model {
         supports_image_detail_original: false,
         max_tokens: m.max_tokens,
         cost,
+        custom_rates: [false; 4],
         compat: serde_json::from_str(&m.compat_json).unwrap_or_default(),
         // The generated catalog declares the wire values the access path
         // accepts; an empty list means the model offers only `default`.
@@ -754,6 +802,18 @@ fn load_user_models_with_overrides(
                     .max_tokens
                     .or_else(|| model.limit.as_ref().and_then(|l| l.output))
                     .unwrap_or(0),
+                custom_rates: model
+                    .cost
+                    .as_ref()
+                    .map(|c| {
+                        [
+                            c.input.is_some(),
+                            c.output.is_some(),
+                            c.cache_read.is_some(),
+                            c.cache_write.is_some(),
+                        ]
+                    })
+                    .unwrap_or_default(),
                 cost: model.cost.unwrap_or_default().resolve(&model.id),
                 hide: model.hide,
                 ..Default::default()
@@ -1206,16 +1266,16 @@ fn merge_codex_config(configured: &mut Model, discovered: &Model) {
             .clone()
             .filter(|level| configured.thinking_levels.contains(level));
     }
-    if configured.cost.input == 0.0 {
+    if !configured.custom_rates[0] && configured.cost.input == 0.0 {
         configured.cost.input = discovered.cost.input;
     }
-    if configured.cost.output == 0.0 {
+    if !configured.custom_rates[1] && configured.cost.output == 0.0 {
         configured.cost.output = discovered.cost.output;
     }
-    if configured.cost.cache_read == 0.0 {
+    if !configured.custom_rates[2] && configured.cost.cache_read == 0.0 {
         configured.cost.cache_read = discovered.cost.cache_read;
     }
-    if configured.cost.cache_write == 0.0 {
+    if !configured.custom_rates[3] && configured.cost.cache_write == 0.0 {
         configured.cost.cache_write = discovered.cost.cache_write;
     }
     for (key, value) in &discovered.compat {

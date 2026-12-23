@@ -408,21 +408,16 @@ const choiceRuns = [
   },
 ];
 
-/**
- * Session-level token usage + amount for the conversation the screenshots open
- * on. The per-category figures are the agent's estimate from the model's
- * per-1M-token rates (input 4 / output 16 / cache read 0.4 / cache write 5 CNY),
- * billing only the non-cached input remainder; the total is what the provider
- * actually charged. So the rows are an estimate and sum to it here because this
- * demo model reports no billing of its own — the token counts are chosen so
- * every row is exact at the four decimals the dialog shows, and they add up to
- * the total rather than looking like an off-by-rounding bug.
- */
+/** Category estimates add up to the API estimate, not the provider credits. */
 export const sessionUsage = {
   inputTokens: 600_050,
   outputTokens: 9_825,
   cacheReadTokens: 412_750,
   cacheWriteTokens: 18_900,
+  providerCredits: 8.25,
+  creditsPartial: false,
+  estimatedCostCny: 1.0904,
+  estimatePartial: false,
   costCny: 1.0904,
   costInputCny: 0.6736,
   costOutputCny: 0.1572,
@@ -439,8 +434,13 @@ export const sessionUsage = {
 export const refreshedSessionUsage = {
   inputTokens: 677_050,
   outputTokens: 14_825,
+  reasoningTokens: 3240,
   cacheReadTokens: 437_750,
   cacheWriteTokens: 20_900,
+  providerCredits: 8.25,
+  creditsPartial: true,
+  estimatedCostCny: 1.3904,
+  estimatePartial: false,
   costCny: 1.3904,
   costInputCny: 0.8736,
   costOutputCny: 0.2372,
@@ -451,14 +451,16 @@ export const refreshedSessionUsage = {
 /**
  * The honest degraded case: a model with no prices on file. The agent reports
  * zeros per category, so the client shows tokens only and must not invent a
- * ¥0 breakdown — the billed total is still a real figure.
+ * ¥0 breakdown — only the provider credits are known.
  */
 export const unpricedSessionUsage = {
   inputTokens: 84_600,
   outputTokens: 2_140,
   cacheReadTokens: 51_300,
   cacheWriteTokens: 0,
-  costCny: 0.32,
+  providerCredits: 0.32,
+  creditsPartial: false,
+  costCny: 0,
   costInputCny: 0,
   costOutputCny: 0,
   costCacheReadCny: 0,

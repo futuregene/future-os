@@ -126,6 +126,8 @@ CREATE TABLE IF NOT EXISTS runs (
     cache_read_tokens INTEGER,
     output_tokens INTEGER,
     duration_ms INTEGER,
+    reasoning_tokens INTEGER,
+    request_usage_json TEXT,
     PRIMARY KEY(session_id,run_id)
 );
 CREATE INDEX IF NOT EXISTS runs_status ON runs(session_id,status,run_sequence);

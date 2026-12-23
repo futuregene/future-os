@@ -1,17 +1,9 @@
 import type { AgentSessionUsage } from "../../integrations/agent/agentStateCache";
 import { useTranslation } from "react-i18next";
 import { Dialog } from "../../components/ui/Dialog";
-import { formatCostCny, formatNumber } from "../../lib/format";
+import { formatCostCny, formatNumber, formatUsageAmount } from "../../lib/format";
 
-/**
- * Where the money went, for the conversation the header button belongs to.
- *
- * The rows are priced per category by the agent from the resolved model's
- * per-1M-token rates; the total is the agent's authoritative figure when the
- * provider bills itself (the Future platform), so the rows are an estimate and
- * need not add up to it exactly. An unpriced model reports zeros — then the
- * rows show tokens only, without a fabricated ¥0.
- */
+/** Credits and API-equivalent estimates are independent, never additive. */
 export function SessionUsageDialog({
   onClose,
   open,
@@ -20,17 +12,11 @@ export function SessionUsageDialog({
 }: {
   onClose: () => void;
   open: boolean;
-  /** Session title, so the dialog names the conversation it accounts for. */
   title: string;
   usage: AgentSessionUsage | undefined;
 }) {
   const { t, i18n } = useTranslation("agent");
-  const priced = usage
-    ? usage.costInputCny + usage.costOutputCny + usage.costCacheReadCny + usage.costCacheWriteCny > 0
-    : false;
-  // `inputTokens` includes the cached subset; bill the remainder as plain
-  // input so the categories add up against the same token accounting the agent
-  // used (see `Cost::estimate`).
+  // Input includes the cached subset. Reasoning is likewise part of output.
   const uncachedInput = usage
     ? Math.max(0, usage.inputTokens - usage.cacheReadTokens - usage.cacheWriteTokens)
     : 0;
@@ -42,10 +28,13 @@ export function SessionUsageDialog({
         { label: t("usage.cacheWrite"), tokens: usage.cacheWriteTokens, cost: usage.costCacheWriteCny },
       ]
     : [];
+  // Unpriced models also send an all-zero split. Only an explicit zero
+  // estimate distinguishes that case from a genuinely free request.
+  const hasSplit = usage?.estimatedCostCny === 0 || rows.some(row => (row.cost ?? 0) > 0);
 
   return (
     <Dialog
-      className="max-w-sm"
+      bodyClassName="max-h-[65vh] overflow-y-auto"
       description={title}
       onClose={onClose}
       open={open}
@@ -54,38 +43,52 @@ export function SessionUsageDialog({
       {usage
         ? (
             <div className="space-y-3">
-              <div className="overflow-hidden rounded-lg border border-line-soft">
-                <div className="flex items-center gap-2 border-b border-line-soft bg-surface-subtle px-3 py-1.5 text-xs font-medium text-ink-muted">
-                  <span className="flex-1">{t("usage.category")}</span>
-                  <span className="w-24 text-right">{t("usage.tokens")}</span>
-                  <span className="w-20 text-right">{t("usage.cost")}</span>
+              <dl className="space-y-2 text-sm text-ink">
+                <div className="flex items-baseline justify-between gap-2">
+                  <dt>{t("usage.credits")}</dt>
+                  <dd className="text-right font-medium tabular-nums" data-testid="usage-credits">
+                    {usage.providerCredits != null && usage.creditsPartial && <span className="mr-2 text-xs text-ink-muted">{t("usage.partial")}</span>}
+                    {usage.providerCredits == null ? "—" : formatUsageAmount(usage.providerCredits)}
+                  </dd>
                 </div>
-                {rows.map(row => (
-                  <div
-                    className="flex items-center gap-2 px-3 py-2 text-sm text-ink"
-                    data-testid={`usage-row-${row.label}`}
-                    key={row.label}
-                  >
-                    <span className="flex-1 text-ink-soft">{row.label}</span>
-                    <span className="w-24 text-right tabular-nums">
-                      {formatNumber(row.tokens, i18n.language)}
-                    </span>
-                    <span className="w-20 text-right tabular-nums text-ink-soft">
-                      {priced ? formatCostCny(row.cost) : "—"}
-                    </span>
-                  </div>
-                ))}
-                <div className="flex items-center gap-2 border-t border-line-soft bg-surface-subtle px-3 py-2 text-sm font-medium text-ink">
-                  <span className="flex-1">{t("usage.total")}</span>
-                  <span className="w-24" />
-                  <span className="w-20 text-right tabular-nums" data-testid="usage-total">
-                    {formatCostCny(usage.costCny)}
-                  </span>
+                <div className="flex items-baseline justify-between gap-2">
+                  <dt>{t("usage.estimate")}</dt>
+                  <dd className="text-right font-medium tabular-nums" data-testid="usage-total">
+                    {usage.estimatedCostCny != null && usage.estimatePartial && <span className="mr-2 text-xs text-ink-muted">{t("usage.partial")}</span>}
+                    {usage.estimatedCostCny == null ? "—" : formatCostCny(usage.estimatedCostCny)}
+                  </dd>
                 </div>
+              </dl>
+              <div className="overflow-x-auto rounded-lg border border-line-soft">
+                <table className="w-full text-right text-sm tabular-nums text-ink">
+                  <thead className="border-b border-line-soft bg-surface-subtle text-xs text-ink-muted">
+                    <tr>
+                      <th className="px-3 py-1.5 text-left font-medium" scope="col">{t("usage.category")}</th>
+                      <th className="px-3 py-1.5 font-medium" scope="col">{t("usage.tokens")}</th>
+                      <th className="px-3 py-1.5 font-medium" scope="col">
+                        {t("usage.cost")}
+                        {hasSplit && usage.estimatePartial && <span className="block">{t("usage.partial")}</span>}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map(row => (
+                      <tr data-testid={`usage-row-${row.label}`} key={row.label}>
+                        <th className="px-3 py-2 text-left font-normal text-ink-soft" scope="row">{row.label}</th>
+                        <td className="px-3 py-2">{formatNumber(row.tokens, i18n.language)}</td>
+                        <td className="px-3 py-2 text-ink-soft">
+                          {hasSplit && row.cost != null ? formatCostCny(row.cost) : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <p className="text-xs text-ink-muted">
-                {priced ? t("usage.hintPriced") : t("usage.hintUnpriced")}
-              </p>
+              <div className="flex flex-wrap justify-between gap-2 text-xs text-ink-muted">
+                <span>{t("usage.cacheHit", { rate: usage.inputTokens > 0 ? `${(100 * Math.min(1, usage.cacheReadTokens / usage.inputTokens)).toFixed(1)}%` : "—" })}</span>
+                {usage.reasoningTokens != null && <span>{t("usage.reasoningSubset", { value: formatNumber(usage.reasoningTokens, i18n.language) })}</span>}
+              </div>
+              <p className="text-xs text-ink-muted">{t("usage.hint")}</p>
             </div>
           )
         : <p className="text-sm text-ink-muted">{t("usage.unavailable")}</p>}
