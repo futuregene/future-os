@@ -313,7 +313,7 @@
   "computerUseOn": "已开启",
   "computerUseOff": "已关闭",
   "computerUseUnavailable": "不可用",
-  "computerUseHint": "仅对当前会话生效。",
+  "computerUseHint": "开启后，助手可以查看屏幕并操作鼠标和键盘来完成任务；仅对当前会话生效。",
   "computerUseToggleOn": "此会话已启用 Computer Use；点击关闭",
   "computerUseToggleOff": "为此会话开启 Computer Use"
 }
