@@ -59,6 +59,21 @@ pub fn random_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Round number of an automatic Persistent Mode round recorded before entries
+/// carried `metadata.persistentAutoRound`: its prompt is the
+/// `<persistent_round>` envelope with `Round N/M;` in the rendered context.
+fn auto_round_from_text(text: &str) -> Option<u64> {
+    let rest = text.strip_prefix("<persistent_round>")?;
+    let after = rest.split("Round ").nth(1)?;
+    after
+        .split('/')
+        .next()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|round| *round > 0)
+}
+
 /// The divider text a compaction entry renders as.
 ///
 /// The counts come from the committed checkpoint: `tokensBefore` is what the
@@ -119,6 +134,32 @@ pub fn rows_to_messages(rows: &[Value]) -> Vec<ChatMessage> {
     let mut messages = Vec::new();
     for msg in rows {
         let Some(obj) = msg.as_object() else { continue };
+        // An automatic Persistent Mode continuation is a user-role prompt for
+        // the model, not something the reader typed: show the round as a
+        // divider instead of a prompt carrying the harness's own marker text.
+        let text = obj
+            .get("blocks")
+            .and_then(Value::as_array)
+            .and_then(|blocks| blocks.first())
+            .and_then(|block| block["text"].as_str())
+            .unwrap_or("");
+        if let Some(round) = obj
+            .get("metadata")
+            .and_then(|meta| meta.get("persistentAutoRound"))
+            .and_then(Value::as_u64)
+            .filter(|round| *round > 0)
+            .or_else(|| auto_round_from_text(text))
+        {
+            messages.push(ChatMessage::new(
+                obj.get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("persistent_auto_round")
+                    .to_string(),
+                ChatRole::System,
+                &format!("Auto-continued · round {round}"),
+            ));
+            continue;
+        }
         if obj.get("kind").and_then(Value::as_str) == Some("compaction") {
             let checkpoint = &obj["checkpoint"];
             messages.push(ChatMessage::new(
@@ -319,6 +360,23 @@ mod tests {
             compaction_text(None, None),
             "the JSON wrapper agrees with the pair form"
         );
+    }
+
+    /// An automatic Persistent Mode round is a user-role prompt for the model,
+    /// not something the reader typed: it draws as a divider naming the round.
+    #[test]
+    fn an_automatic_persistent_round_is_a_divider() {
+        let rows = vec![json!({
+            "id": "auto-2",
+            "role": "user",
+            "blocks": [{"kind": "text", "text": "<persistent_round>..."}],
+            "metadata": {"persistentAutoRound": 2},
+        })];
+        let messages = rows_to_messages(&rows);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, ChatRole::System);
+        assert_eq!(messages[0].content, "Auto-continued · round 2");
+        assert!(!messages[0].content.contains("<persistent_round>"));
     }
 
     /// Rows the transcript cannot read are skipped rather than rendered empty:

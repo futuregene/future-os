@@ -1,6 +1,6 @@
 import type { AgentMessage } from "./model";
 import { collapseReplyDuplicates } from "./replyDuplicates";
-import { entriesToMessages } from "./projection";
+import { autoRoundFromText, entriesToMessages } from "./projection";
 
 /** User events refer to the same persisted entry and run as history pages. */
 export function userMessageFromEvent(payload: Record<string, unknown>): AgentMessage | null {
@@ -11,14 +11,23 @@ export function userMessageFromEvent(payload: Record<string, unknown>): AgentMes
     !payload.run_id
   )
     return null;
+  const text = typeof payload.text === "string" ? payload.text : "";
+  // An older agent does not stamp `persistent_auto_round` on the event; the
+  // prompt text still identifies the automatic round.
+  const autoRound = typeof payload.persistent_auto_round === "number" && payload.persistent_auto_round > 0
+    ? payload.persistent_auto_round
+    : autoRoundFromText(text);
   const entry: import("./events").SessionEntry = {
     id: payload.entry_id,
     kind: "user",
     role: "user",
     runId: payload.run_id,
     createdAtMs: typeof payload.created_at_ms === "number" ? payload.created_at_ms : Date.now(),
-    blocks: [{ kind: "text", text: typeof payload.text === "string" ? payload.text : "" }],
-    metadata: { attachments: Array.isArray(payload.attachments) ? payload.attachments : [] },
+    blocks: [{ kind: "text", text }],
+    metadata: {
+      attachments: Array.isArray(payload.attachments) ? payload.attachments : [],
+      ...(autoRound !== undefined ? { persistentAutoRound: autoRound } : {}),
+    },
   };
   const message = entriesToMessages([entry])[0];
   return message

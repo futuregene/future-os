@@ -18,7 +18,7 @@ import type { TimelineItem } from "../../remote/types";
 export function questionIndices(items: readonly TimelineItem[]): number[] {
   const indices: number[] = [];
   items.forEach((item, index) => {
-    if (item.kind === "message" && item.role === "user") indices.push(index);
+    if (item.kind === "message" && item.role === "user" && !item.persistentAutoRound) indices.push(index);
   });
   return indices;
 }
