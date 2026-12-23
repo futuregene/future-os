@@ -301,8 +301,19 @@ export function usePromptOutbox({
        *
        * `appId` binds a draft conversation to the app it modifies in the shared
        * apps workspace, so later modifications reuse only that app's conversation.
+       *
+       * `mode` and `workspaceId` name the conversation a caller has just opened
+       * programmatically: the draft state only reaches this closure on the next
+       * render, so an explicit caller states the target it prepared instead of
+       * relying on that render having landed.
        */
-      options?: { busyPolicy?: string; commandId?: string; appId?: string },
+      options?: {
+        busyPolicy?: string;
+        commandId?: string;
+        appId?: string;
+        mode?: "chat" | "workspace";
+        workspaceId?: string;
+      },
     ) => {
       const requestedCommandId = options?.commandId || null;
       const client = clientRef.current;
@@ -343,8 +354,8 @@ export function usePromptOutbox({
         ...(targetDraft && !targetSessionId && draftPersistent ? { startPersistent: true } : {}),
         modelId,
         thinkingLevel,
-        mode: targetDraft ? targetDraftMode : ("chat" as const),
-        workspaceId: targetDraft ? targetDraftWorkspaceId : "",
+        mode: options?.mode ?? (targetDraft ? targetDraftMode : ("chat" as const)),
+        workspaceId: options?.workspaceId ?? (targetDraft ? targetDraftWorkspaceId : ""),
       };
       // A compaction does not block a prompt: the Agent accepts it and holds it
       // in the session's queue until the summary settles.

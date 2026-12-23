@@ -617,8 +617,10 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     setModifyError(null);
     try {
       const target = await prepareAppModify(openApp.id);
+      const workspaceId = target.workspace?.id?.trim() ?? "";
       if (target.sessionId) await openSessionOnDesktop(desktopId, target.sessionId);
-      else await newConversationOn(desktopId, "workspace", target.workspace.id);
+      else if (workspaceId) await newConversationOn(desktopId, "workspace", workspaceId);
+      else await newConversationOn(desktopId, "chat", "");
       // Opening/creating the conversation updates the machine's model and
       // selection; let that render land so the send uses the conversation's
       // own model rather than this pane's previous closure.
@@ -627,12 +629,22 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
       // Hand the prompt to the session's queue (as the chat composer does)
       // rather than letting the host refuse it as `session_busy`: the edit
       // belongs in the conversation that holds the app's context, and it must
-      // not race another run in the same app workspace.
+      // not race another run in the same app workspace. The target mode and
+      // workspace travel with the send itself: the chat draft state set above
+      // only reaches this callback's closure on a later render.
       await remoteRef.current.sendMessage(
         prompt,
         files.length > 0 ? files : undefined,
         undefined,
-        { busyPolicy: QUEUED_SEND_POLICY, appId: openApp.id },
+        {
+          busyPolicy: QUEUED_SEND_POLICY,
+          appId: openApp.id,
+          ...(target.sessionId
+            ? {}
+            : workspaceId
+              ? { mode: "workspace" as const, workspaceId }
+              : { mode: "chat" as const }),
+        },
       );
       setModifyOpen(false);
       resetModifyDrag();

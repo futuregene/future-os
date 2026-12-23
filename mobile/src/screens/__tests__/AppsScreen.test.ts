@@ -688,7 +688,38 @@ test("starts a new workspace conversation when the app has no reusable one", asy
     expect.stringContaining("Use a blue accent"),
     undefined,
     undefined,
-    { busyPolicy: "enqueue_coalescing", appId: "watchlist" },
+    { busyPolicy: "enqueue_coalescing", appId: "watchlist", mode: "workspace", workspaceId: "ws-watchlist" },
+  );
+});
+
+test("falls back to a plain new conversation when no apps workspace is available", async () => {
+  mockScoped.get("d1")!.prepareAppModify.mockResolvedValueOnce({
+    workspace: { id: "", name: "", path: "" },
+    sessionId: null,
+    threadId: null,
+  } as never);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Watchlist")).props.onPress());
+  await flush();
+  const view = tree.root.findAll(node => node.props.source?.html === "<!doctype html><p>watchlist</p>")[0]!;
+  act(() => view.props.onLoadEnd());
+  await act(async () => button("apps.modify").props.onPress());
+  await flush();
+
+  const input = tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.annotatePlaceholderGeneral" && typeof node.props.onChangeText === "function",
+  )[0]!;
+  act(() => input.props.onChangeText("Use a blue accent"));
+  await act(async () => button("apps.annotateSend").props.onPress());
+  await flush();
+
+  expect(mockScoped.get("d1")!.newConversationOn).toHaveBeenCalledWith("d1", "chat", "");
+  expect(mockScoped.get("d1")!.sendMessage).toHaveBeenCalledWith(
+    expect.stringContaining("Use a blue accent"),
+    undefined,
+    undefined,
+    { busyPolicy: "enqueue_coalescing", appId: "watchlist", mode: "chat" },
   );
 });
 
