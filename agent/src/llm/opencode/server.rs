@@ -188,6 +188,36 @@ fn identity(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+// prompt_cache_key is a routing hint, not a transport handle. Scope it to
+// the host conversation, selected account and route, never to a step or to
+// the text of the request. Neither account nor session ID goes on the wire.
+fn cache_hint(session: &str, account: Option<&str>, model: &Value) -> Option<Value> {
+    use sha2::{Digest, Sha256};
+    let account = account.filter(|a| !a.is_empty())?;
+    if session.is_empty() {
+        return None;
+    }
+    let scope = serde_json::to_vec(&(
+        "futureos/opencode/v1",
+        session,
+        account,
+        model["providerID"].as_str()?,
+        model["id"].as_str()?,
+        model["variant"].as_str(),
+    ))
+    .ok()?;
+    let hash = format!("{:x}", Sha256::digest(scope));
+    Some(json!({"key":format!("fos_{hash:.48}"),"id":model["id"],"providerID":model["providerID"]}))
+}
+
+async fn current_account(binary: &Path) -> Option<String> {
+    let bytes = super::output(binary, &["api", "GET", "/api/integration"], 4 * 1024 * 1024)
+        .await
+        .ok()?;
+    let snapshot: Value = serde_json::from_slice(&bytes).ok()?;
+    identity(&snapshot["data"])
+}
+
 // A transport is never recovered from a session list or a FutureOS history
 // entry. Only a live owner can retire the random ID it just allocated.
 struct Transport {
@@ -196,9 +226,9 @@ struct Transport {
 }
 
 impl Transport {
-    fn new() -> Self {
+    fn new(retired_id: Option<String>) -> Self {
         Self {
-            id: format!("ses_{}", uuid::Uuid::new_v4().simple()),
+            id: retired_id.unwrap_or_else(|| format!("ses_{}", uuid::Uuid::new_v4().simple())),
             nonce: crate::utils::generate_id(),
         }
     }
@@ -233,6 +263,10 @@ fn same_directory(path: &str, expected: &Path) -> bool {
 pub(super) struct Worker {
     server: Server,
     transport: Option<Transport>,
+    // Some upstream routers also use the CLI transport ID for cache affinity.
+    // Recycle its random name only within this exclusive worker, after DELETE
+    // and a confirmed 404. Never reuse an object, its nonce, or its history.
+    retired_id: Option<String>,
     dir: tempfile::TempDir,
     model: Value,
     tools: Value,
@@ -259,22 +293,14 @@ impl Worker {
         let Some(account) = &self.account else {
             return false;
         };
-        let Ok(bytes) = super::output(
-            &self.binary,
-            &["api", "GET", "/api/integration"],
-            4 * 1024 * 1024,
-        )
-        .await
-        else {
-            return false;
-        };
-        let Ok(snapshot) = serde_json::from_slice::<Value>(&bytes) else {
-            return false;
-        };
-        identity(&snapshot["data"]).as_ref() == Some(account)
-            && self.server.identity().await.as_ref() == Some(account)
+        let (current, child) = tokio::join!(current_account(&self.binary), self.server.identity());
+        current.as_ref() == Some(account) && child.as_ref() == Some(account)
     }
-    pub(super) async fn new(target: &ResolvedModelTarget, tools: Value) -> Result<Self> {
+    pub(super) async fn new(
+        target: &ResolvedModelTarget,
+        tools: Value,
+        session: &str,
+    ) -> Result<Self> {
         let path = super::executable().context("install OpenCode CLI v2 on the host")?;
         let model = model_ref(target)?;
         // No global plugin installation or project config. Only the child can
@@ -291,6 +317,16 @@ impl Worker {
         tokio::fs::create_dir_all(&plugin).await?;
         tokio::fs::write(plugin.join("index.js"), include_str!("provider.js")).await?;
         tokio::fs::write(dir.path().join("tools.json"), serde_json::to_vec(&tools)?).await?;
+        let account = if session.is_empty() {
+            None
+        } else {
+            timeout(Duration::from_secs(2), current_account(&path))
+                .await
+                .ok()
+                .flatten()
+        };
+        let hint = cache_hint(session, account.as_deref(), &model);
+        tokio::fs::write(dir.path().join("cache.json"), serde_json::to_vec(&hint)?).await?;
         let server = timeout(
             Duration::from_secs(15),
             Server::start(&path, &cwd, dir.path()),
@@ -323,12 +359,13 @@ impl Worker {
         Ok(Self {
             server,
             transport: None,
+            retired_id: None,
             dir,
             model,
             tools,
             binary: path,
             modified,
-            account: None,
+            account,
             steps: 0,
         })
     }
@@ -336,7 +373,9 @@ impl Worker {
     async fn create_session(&mut self) -> Result<String> {
         ensure!(self.transport.is_none(), "previous transport still open");
         // Register ownership before sending. A cancelled POST can still commit.
-        let transport = self.transport.insert(Transport::new());
+        let transport = self
+            .transport
+            .insert(Transport::new(self.retired_id.take()));
         let model = &self.model;
         let mut permissions = vec![json!({"action":"*","resource":"*","effect":"deny"})];
         // Only inert namespaced declarations are visible. No native permission
@@ -412,11 +451,22 @@ impl Worker {
             self.server
                 .call(Method::DELETE, &route, &Value::Null)
                 .await?;
+            let check = self
+                .server
+                .http
+                .get(format!("{}/{}", self.server.url, route))
+                .basic_auth("opencode", Some(&self.server.password))
+                .send()
+                .await?;
+            ensure!(
+                check.status() == StatusCode::NOT_FOUND,
+                "transport removal unconfirmed"
+            );
             Ok::<_, anyhow::Error>(())
         };
         match timeout(Duration::from_secs(3), cleanup).await {
             Ok(Ok(())) => {
-                self.transport = None;
+                self.retired_id = self.transport.take().map(|t| t.id);
                 tracing::debug!(interrupted, "OpenCode temporary session released");
             }
             Ok(Err(error)) => {
@@ -454,7 +504,12 @@ impl Worker {
     pub(super) async fn generate(&mut self, mut body: Value, output: &mut Output) -> Result<Value> {
         self.verify_plugin().await?;
         if self.steps == 0 {
-            self.account = self.server.identity().await;
+            let child = self.server.identity().await;
+            ensure!(
+                self.account.is_none() || self.account == child,
+                "OpenCode account changed during startup; retry"
+            );
+            self.account = child;
         }
         self.steps += 1;
         // /generate does not publish deltas. Each step has a fresh archived
@@ -620,11 +675,17 @@ mod tests {
     fn transport_cleanup_never_targets_a_foreign_session_or_a_parent() {
         let work = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
-        let owned = Transport::new();
+        let owned = Transport::new(None);
         let info = json!({"id":owned.id,"title":"FutureOS","metadata":owned.metadata(),
             "location":{"directory":work.path()},"time":{"archived":123}});
         let empty = json!([]);
         assert!(owned.removable(&info, work.path(), &empty));
+        let next = Transport::new(Some(owned.id.clone()));
+        assert_eq!(owned.id, next.id);
+        assert_ne!(owned.nonce, next.nonce);
+        assert!(!next.owns(&info, work.path()));
+        assert!(!next.removable(&info, work.path(), &empty));
+        assert_ne!(owned.id, Transport::new(None).id);
         assert!(!owned.removable(&info, other.path(), &empty));
         for children in [Value::Null, json!({}), json!([{"id":"child"}])] {
             assert!(!owned.removable(&info, work.path(), &children));
@@ -632,7 +693,7 @@ mod tests {
         for (field, value) in [
             ("id", json!("ses_other")),
             ("title", json!("resumed")),
-            ("metadata", Transport::new().metadata()),
+            ("metadata", Transport::new(None).metadata()),
             ("time", json!({})),
             ("location", Value::Null),
             ("fork", json!({})),
@@ -642,6 +703,33 @@ mod tests {
             foreign[field] = value;
             assert!(!owned.removable(&foreign, work.path(), &empty), "{field}");
         }
+    }
+
+    #[test]
+    fn cache_key_follows_the_host_session_not_the_temporary_transport() {
+        let model = json!({"providerID":"opencode-go","id":"demo","variant":"low"});
+        let key = |s: &str, a: &str, m: &Value| {
+            cache_hint(s, Some(a), m).unwrap()["key"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let first = key("host-id", "account-a", &model);
+        assert!(!first.contains("host-id") && !first.contains("account-a") && first.len() <= 64);
+        assert_eq!(first, key("host-id", "account-a", &model));
+        assert_ne!(first, key("host-id", "account-b", &model));
+        assert_ne!(first, key("other-id", "account-a", &model));
+        for (field, value) in [
+            ("providerID", "opencode"),
+            ("id", "other"),
+            ("variant", "high"),
+        ] {
+            let mut changed = model.clone();
+            changed[field] = json!(value);
+            assert_ne!(first, key("host-id", "account-a", &changed));
+        }
+        assert!(cache_hint("", Some("account-a"), &model).is_none());
+        assert!(cache_hint("host-id", None, &model).is_none());
     }
 
     #[test]

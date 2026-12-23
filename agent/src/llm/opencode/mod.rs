@@ -368,7 +368,7 @@ async fn dispatch(
     .flatten();
     let worker = active.insert(match reused {
         Some(w) => w,
-        None => server::Worker::new(&target, prompt.tools).await?,
+        None => server::Worker::new(&target, prompt.tools, session).await?,
     });
     ensure!(POOL.lock().epoch == epoch, "adapter disabled");
     tracing::debug!(step = worker.steps + 1, "OpenCode provider generation");

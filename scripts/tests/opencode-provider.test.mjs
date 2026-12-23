@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 
-async function install(t, tools = {}) {
+async function install(t, tools = {}, hint = null, rows = []) {
   const root = mkdtempSync(join(tmpdir(), 'futureos-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const sdk = join(root, 'node_modules', '@opencode', 'plugin')
@@ -22,10 +22,15 @@ async function install(t, tools = {}) {
   const hooks = new Map()
   const aliases = new Map()
   writeFileSync(join(root, 'tools.json'), JSON.stringify(tools))
+  writeFileSync(join(root, 'cache.json'), JSON.stringify(hint))
   const previous = process.env.FUTUREOS_REQUEST_DIR
   try {
     process.env.FUTUREOS_REQUEST_DIR = root
     await plugin.setup({
+      model: { transform: callback => callback({
+        list: provider => rows.filter(m => m.providerID === provider),
+        update: (provider, id, update) => update(rows.find(m => m.id === id && m.providerID === provider)),
+      }) },
       tool: { transform: callback => callback({ add: spec => aliases.set(spec.name, spec) }) },
       session: { hook: (kind, handler) => hooks.set(kind, handler) },
     })
@@ -88,4 +93,35 @@ test('tool names are scoped to host stubs; a follow-up cannot reuse a handle', a
 
 test('native tool identifiers cannot be registered', async t => {
   await assert.rejects(install(t, { shell: {} }), /Invalid host alias/)
+})
+
+
+test('cache overlay is scoped to the exact compatible model without touching its peers', async t => {
+  const hint = { providerID: 'opencode-go', id: 'demo', key: 'opaque-test-key' }
+  const selected = { providerID: 'opencode-go', id: 'demo', package: '@opencode/ai/providers/openai-compatible/responses', body: { store: false } }
+  const standard = { ...selected, providerID: 'opencode' }
+  const other = { ...selected, id: 'another' }
+  await install(t, {}, hint, [selected, standard, other])
+  assert.deepEqual(selected.body, { store: false, prompt_cache_key: hint.key })
+  assert.deepEqual(standard.body, { store: false })
+  assert.deepEqual(other.body, { store: false })
+})
+
+test('explicit user keys, opt-outs and unknown protocols are preserved', async t => {
+  const hint = { providerID: 'opencode', id: 'demo', key: 'opaque-test-key' }
+  const base = { providerID: 'opencode', id: 'demo', package: '@opencode/ai/providers/openai/responses' }
+  for (const row of [
+    { ...base, body: { prompt_cache_key: 'user' } }, { ...base, body: { prompt_cache_key: null } },
+    { ...base, compatibility: { supportsPromptCacheKey: false } },
+    { ...base, package: '@opencode/ai/providers/anthropic' }, { ...base, package: 'unknown' },
+  ]) {
+    const original = structuredClone(row)
+    await install(t, {}, hint, [row])
+    assert.deepEqual(row, original)
+  }
+  const capable = { ...base, package: 'compatible', compatibility: { supportsPromptCacheKey: true } }
+  await install(t, {}, hint, [capable])
+  assert.equal(capable.body.prompt_cache_key, hint.key)
+  await install(t, {}, null, [base])
+  assert.equal(base.body, undefined)
 })

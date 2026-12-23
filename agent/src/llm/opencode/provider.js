@@ -10,6 +10,23 @@ export default Plugin.define({
   async setup(ctx) {
     const root = process.env.FUTUREOS_REQUEST_DIR
     if (!root) throw new Error('Missing private request directory')
+    // Native sessions are disposable. A private worker serves exactly one
+    // host conversation and model. Override only known cache-capable routes,
+    // never the user's route, storage policy, headers or explicit cache key.
+    const hint = JSON.parse(readFileSync(join(root, 'cache.json'), 'utf8'))
+    if (hint && ctx.model?.transform) {
+      await ctx.model.transform(editor => {
+        const row = editor.list(hint.providerID).find(m => m.id === hint.id)
+        if (!row || row.compatibility?.supportsPromptCacheKey === false) return
+        const responses = ['@opencode/ai/providers/openai/responses',
+          '@opencode/ai/providers/openai-compatible/responses'].includes(row.package)
+        if (!responses && row.compatibility?.supportsPromptCacheKey !== true) return
+        if (row.body && Object.hasOwn(row.body, 'prompt_cache_key')) return
+        editor.update(hint.providerID, hint.id, draft => {
+          draft.body = { prompt_cache_key: hint.key, ...draft.body }
+        })
+      })
+    }
     // Register inert aliases, never OpenCode executors. The one-shot context
     // guard also refuses the CLI's automatic follow-up before model dispatch.
     const tools = JSON.parse(readFileSync(join(root, 'tools.json'), 'utf8'))

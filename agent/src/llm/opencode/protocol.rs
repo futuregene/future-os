@@ -38,6 +38,9 @@ impl Prompt {
             ensure!(tools.get(&key).is_none(), "duplicate tool alias");
             tools[key] = json!({"description":f.description,"input":f.parameters});
         }
+        // Canonicalize maps, not arrays or messages: registry iteration and
+        // schema insertion order must not invalidate the entire model prefix.
+        tools.sort_all_objects();
         let mut calls = HashMap::new();
         let mut messages = Vec::new();
         let mut files = Vec::new();

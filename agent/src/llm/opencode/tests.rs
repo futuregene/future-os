@@ -360,3 +360,26 @@ fi
         ["opencode-go/sub", "opencode/public"]
     );
 }
+
+#[test]
+fn tool_maps_have_a_stable_wire_prefix_without_reordering_arrays() {
+    let (target, mut request) = fixture();
+    let mut second = request.tools[0].clone();
+    second.function.name = "edit".to_string();
+    request.tools.push(second);
+    request.tools[0].function.parameters =
+        json!({"type":"object","properties":{"z":{},"a":{}},"required":["z","a"]});
+    let first = protocol::Prompt::new(&target, &request).unwrap();
+    request.tools[0].function.parameters =
+        json!({"required":["z","a"],"properties":{"a":{},"z":{}},"type":"object"});
+    request.tools.reverse();
+    let second = protocol::Prompt::new(&target, &request).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&first.tools).unwrap(),
+        serde_json::to_vec(&second.tools).unwrap()
+    );
+    assert_eq!(
+        second.tools["fos_read"]["input"]["required"],
+        json!(["z", "a"])
+    );
+}
