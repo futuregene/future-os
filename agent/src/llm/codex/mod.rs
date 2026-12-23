@@ -296,6 +296,15 @@ fn model_with_cache(row: &Value, cache: &discovery::Windows) -> Option<Model> {
 
 mod runtime;
 
+// Both RPC control tests and transport tests touch the process-wide lease pool.
+#[cfg(test)]
+pub(crate) static TEST_POOL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) fn runtime_generation() -> u64 {
+    runtime::generation()
+}
+
 pub(crate) fn reset_runtime() {
     runtime::reset();
 }
@@ -421,12 +430,22 @@ async fn run(
     lease.inject(thread, history, effort, request, tx).await
 }
 
+fn is_view_observation(message: &crate::types::AgentMessage) -> bool {
+    message.role == "user"
+        && message
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| meta.contains_key("viewImage"))
+}
+
 fn has_video_attachment(request: &ModelRequest) -> bool {
     request
         .messages
         .iter()
         .rev()
-        .find(|m| m.role == "user")
+        // A sampled frame is a tool observation, not a new user turn. Dropping
+        // the video instructions here would invalidate the pending tool reply.
+        .find(|m| m.role == "user" && !is_view_observation(m))
         .and_then(|m| m.metadata.as_ref()?.get("attachments")?.as_array())
         .is_some_and(|items| {
             items.iter().any(|item| {

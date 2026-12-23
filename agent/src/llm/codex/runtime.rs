@@ -315,7 +315,13 @@ impl Lease {
             if let Some(Event::Finish { reason, .. }) = output.last() {
                 // Without raw response accounting the only available number
                 // may be cumulative. Keep such servers on fresh threads.
-                if matches!(reason, FinishReason::Stop | FinishReason::ToolCalls)
+                // Viewed images disappear from the host projection at the next
+                // user turn. Retire that thread on completion, but keep the
+                // checked child warm. Pending tools still need the same thread.
+                let temporary_views = *reason == FinishReason::Stop
+                    && request.messages.iter().any(super::is_view_observation);
+                if !temporary_views
+                    && matches!(reason, FinishReason::Stop | FinishReason::ToolCalls)
                     && self.reusable()
                     && state.can_resume()
                 {
@@ -332,6 +338,9 @@ impl Lease {
                     timeout(CLEANUP, self.close_thread(thread, turn, &mut output)).await,
                     Ok(Ok(()))
                 ) {
+                    // The next checkout will start a new thread; its fallback
+                    // token counts are no longer cumulative over an old one.
+                    self.resumed = false;
                     self.park();
                 } else {
                     drop(self);
@@ -420,9 +429,9 @@ async fn publish(tx: &mpsc::Sender<Event>, events: Vec<Event>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::super::TEST_POOL;
     use super::*;
-    // The idle pool and its generation are process-wide.
-    static TEST_POOL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn change_detection_requires_file_backed_auth_and_tracks_config_and_binary() {
@@ -475,6 +484,14 @@ cat <<'JSON'
 {"method":"item/completed","params":{"threadId":"t","turnId":"u","item":{"type":"agentMessage","id":"m2","text":"done"}}}
 {"method":"turn/completed","params":{"threadId":"t","turnId":"u","turn":{"id":"u","status":"completed"}}}
 JSON
+read_msg
+cat <<'JSON'
+{"id":3,"result":{"turn":{"id":"v"}}}
+{"method":"rawResponse/completed","params":{"threadId":"t","turnId":"v","responseId":"r3","usage":{"inputTokens":300,"outputTokens":10,"totalTokens":310}}}
+{"method":"turn/completed","params":{"threadId":"t","turnId":"v","turn":{"id":"v","status":"completed"}}}
+JSON
+read_msg
+echo '{"id":4,"result":{"status":"unsubscribed"}}'
 read_msg
 "#).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -581,18 +598,48 @@ read_msg
         let mut history = history;
         history.push(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}));
         parked.park();
-        let reused = take_idle("s").await.unwrap();
+        let mut reused = take_idle("s").await.unwrap();
         assert_eq!(reused.server._child.id(), Some(pid));
-        drop(reused);
         history.push(
             json!({"type":"message","role":"user","content":[{"type":"input_text","text":"next"}]}),
         );
-        let next_request = request2;
+        let mut next_request = request2;
         let resumed = next.resume(&json!({}), "", &history, &next_request);
         assert!(matches!(
             resumed,
             Some((super::super::continuation::Resume::Inject(4), _))
         ));
+        // A final reply after a temporary view must keep only a clean
+        // process, not a continuation containing pixels from a previous run.
+        reused.prefix = Some(resumed.unwrap().1);
+        next_request.messages.push(AgentMessage {
+            role: "user".into(),
+            metadata: Some(serde_json::Map::from_iter([(
+                "viewImage".into(),
+                json!(["image-call"]),
+            )])),
+            ..Default::default()
+        });
+        reused
+            .infer("t", Start::New(json!({})), &next_request, &tx)
+            .await
+            .unwrap();
+        assert!(
+            matches!(rx.try_recv(), Ok(Event::Finish{usage: Some(u), ..}) if u.total_tokens == 310)
+        );
+        let mut clean = take_idle("s").await.unwrap();
+        assert_eq!(clean.server._child.id(), Some(pid));
+        assert!(!clean.resumed && clean.continuation.is_none() && clean.prefix.is_none());
+        assert!(clean.reusable());
+        assert_eq!(clean.threads, ["t"]);
+        assert!(clean.check_thread("t").is_err());
+        // This fixture uses a synthetic home, not the caller's CODEX_HOME.
+        // Recycling the process must not drop the identity check on a new thread.
+        assert!(clean
+            .check_thread("fresh")
+            .unwrap_err()
+            .to_string()
+            .contains("installation or login changed"));
         let log = std::fs::read_to_string(binary.with_extension("log")).unwrap();
         let methods: Vec<_> = log
             .lines()
@@ -601,7 +648,16 @@ read_msg
                 frame["method"].as_str().map(str::to_owned)
             })
             .collect();
-        assert_eq!(methods, ["initialize", "initialized", "turn/start"]);
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "initialized",
+                "turn/start",
+                "turn/start",
+                "thread/unsubscribe"
+            ]
+        );
         reset();
     }
 

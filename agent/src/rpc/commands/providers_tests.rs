@@ -8,6 +8,7 @@ use crate::test_support::TestHome;
 
 #[test]
 fn codex_is_opt_in_and_disable_invalidates_a_pending_check_without_losing_settings() {
+    let _serial = crate::llm::codex::TEST_POOL.blocking_lock();
     let home = TestHome::new();
     let state = make_app_state();
     let action = |name: &str| {
@@ -45,6 +46,59 @@ fn codex_is_opt_in_and_disable_invalidates_a_pending_check_without_losing_settin
     assert_eq!(action("enable")["success"], false);
     assert_eq!(action("status")["data"]["enabled"], false);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not valid JSON");
+}
+
+#[test]
+fn codex_recheck_keeps_the_live_catalog_until_publication_and_disable_wins() {
+    use super::providers::codex_adapter_with;
+    use crate::llm::codex;
+    let _serial = codex::TEST_POOL.blocking_lock();
+    let epoch = codex::runtime_generation();
+    let _home = TestHome::new();
+    let state = make_app_state();
+    let model = |id: &str| crate::models::Model {
+        id: id.into(),
+        provider: codex::PROVIDER.into(),
+        base_url: codex::ENDPOINT.into(),
+        context_window: 828_400,
+        ..Default::default()
+    };
+    let ready = || {
+        let mut status = codex::Status::default();
+        status.enabled = true;
+        status.state = "ready";
+        status
+    };
+    let lookup = |id: &str| {
+        state
+            .model_registry
+            .read()
+            .resolve(&format!("codex-cli/{id}"))
+    };
+    *state.control_plane.codex.lock() = ready();
+    state
+        .model_registry
+        .write()
+        .replace_codex_models(vec![model("before")]);
+    let result = codex_adapter_with(&state, "1", "recheck", || {
+        assert_eq!(lookup("before").unwrap().context_window, 828_400);
+        assert!(lookup("after").is_none());
+        let concurrent = codex_adapter_with(&state, "2", "recheck", || panic!("duplicate probe"));
+        assert_eq!(parse_response(&concurrent)["data"]["state"], "checking");
+        Ok((ready(), vec![model("after")]))
+    });
+    assert_eq!(parse_response(&result)["data"]["modelCount"], 1);
+    assert!(lookup("before").is_none());
+    assert!(lookup("after").is_some());
+    assert_eq!(codex::runtime_generation(), epoch);
+    let result = codex_adapter_with(&state, "3", "recheck", || {
+        super::providers::codex_adapter(&state, "4", "disable");
+        assert!(lookup("after").is_none());
+        Ok((ready(), vec![model("late")]))
+    });
+    assert_eq!(parse_response(&result)["data"]["state"], "disabled");
+    assert!(lookup("late").is_none());
+    assert_ne!(codex::runtime_generation(), epoch);
 }
 
 #[test]

@@ -6,6 +6,22 @@ use future_rpc::payloads_ext::{SkillCandidatePayload, SuggestSkillPayload};
 /// Keep status reads and disable responsive while a CLI is slow. Only the
 /// generation which started a check may publish its models.
 pub(crate) fn codex_adapter(state: &AppState, id: &str, action: &str) -> String {
+    codex_adapter_with(state, id, action, || {
+        // This handler runs on a blocking RPC worker. No registry or provider
+        // lock spans the compatibility probe.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map(|runtime| runtime.block_on(crate::llm::codex::discover()))
+    })
+}
+
+pub(super) fn codex_adapter_with(
+    state: &AppState,
+    id: &str,
+    action: &str,
+    discover: impl FnOnce() -> std::io::Result<(crate::llm::codex::Status, Vec<crate::models::Model>)>,
+) -> String {
     use crate::llm::codex;
     const COMMAND: &str = "codex_adapter";
     let control = &state.control_plane;
@@ -24,23 +40,22 @@ pub(crate) fn codex_adapter(state: &AppState, id: &str, action: &str) -> String 
         _ => return RpcResponse::build_fail(id, COMMAND, "invalid Codex adapter action"),
     }
     let generation = status.generation.wrapping_add(1);
-    *status = codex::Status::default();
-    status.generation = generation;
-    state.model_registry.write().replace_codex_models(vec![]);
-    codex::reset_runtime();
     if action == "disable" {
+        *status = codex::Status::default();
+        status.generation = generation;
+        state.model_registry.write().replace_codex_models(vec![]);
+        codex::reset_runtime();
         control.publish_provider_config_changed(codex::PROVIDER, COMMAND, false, true);
         return reply(&status);
     }
+    // A catalogue refresh is not a runtime reset. Keep the previous snapshot
+    // selectable until install swaps it under the registry write lock. Leases
+    // still validate the CLI, configuration and account on every checkout.
+    status.generation = generation;
     status.enabled = true;
     status.state = "checking";
     drop(status);
-    // This synchronous handler runs on a blocking RPC worker, like the
-    // provider thinking probe. No registry or provider lock spans I/O.
-    let result = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map(|runtime| runtime.block_on(codex::discover()));
+    let result = discover();
     let mut status = control.codex.lock();
     if status.generation == generation {
         if let Ok((mut checked, models)) = result {
@@ -48,7 +63,11 @@ pub(crate) fn codex_adapter(state: &AppState, id: &str, action: &str) -> String 
             checked.install(&mut state.model_registry.write(), models);
             *status = checked;
         } else {
+            *status = codex::Status::default();
+            status.enabled = true;
+            status.generation = generation;
             status.state = "failed";
+            state.model_registry.write().replace_codex_models(vec![]);
         }
         control.publish_provider_config_changed(codex::PROVIDER, COMMAND, false, true);
     }

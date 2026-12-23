@@ -427,7 +427,20 @@ fn codex_budget_is_advisory_and_video_uses_only_available_tools() {
     let start = thread_params(&target, &r).unwrap();
     let instructions = start["developerInstructions"].as_str().unwrap();
     assert!(instructions.contains("FFmpeg") && !instructions.contains("abc.mp4"));
-    r.messages.clear();
+    r.messages.push(crate::types::AgentMessage {
+        role: "user".into(),
+        metadata: Some(serde_json::Map::from_iter([(
+            "viewImage".into(),
+            json!(["frame"]),
+        )])),
+        ..Default::default()
+    });
+    assert_eq!(thread_params(&target, &r).unwrap(), start);
+    r.messages.push(crate::types::AgentMessage {
+        role: "user".into(),
+        content: vec![crate::types::ContentBlock::text("next question")],
+        ..Default::default()
+    });
     assert!(
         !thread_params(&target, &r).unwrap()["developerInstructions"]
             .as_str()
