@@ -10,6 +10,13 @@ use super::{Loop, RunEvent, C_GREEN, C_MAGENTA, C_RESET, DEFAULT_MAX_TURNS};
 // Separate from HTTP request retries: five additional attempts per model step.
 const MAX_STREAM_RETRIES: usize = 5;
 
+/// How many times one model step is automatically re-sent after the provider
+/// went silent mid-stream (no reasoning, text or tool-call progress for the
+/// content-idle budget). One attempt, not the whole connection budget: each
+/// idle wait is minutes long, and a provider that stalled twice in the same
+/// step should surface the failure instead of holding the run hostage.
+const MAX_IDLE_RETRIES: usize = 1;
+
 /// How many times one run keeps writing after the model's output budget ran
 /// out (`finish_reason=length`) before the truncation becomes the run's end.
 ///
@@ -305,6 +312,12 @@ impl Loop {
             0
         };
         let mut stream_retry_attempt = 0;
+        let max_idle_retries = if self.config.max_retries > 0 {
+            MAX_IDLE_RETRIES
+        } else {
+            0
+        };
+        let mut idle_retry_attempt = 0;
         // A repetition cut is a third budget, not a connection retry: the link
         // was fine, the provider stopped a looping model.
         let max_repetition_retries = if self.config.max_retries > 0 {
@@ -1715,7 +1728,7 @@ impl Loop {
                     );
                     messages.push(AgentMessage {
                         role: "tool".to_string(),
-                        content: vec![ContentBlock::tool_result(tc.id.clone(), &cancelled, false)],
+                        content: vec![ContentBlock::tool_result(tc.id.clone(), &cancelled, true)],
                         name: tc.name.clone(),
                         ..Default::default()
                     });
@@ -1746,24 +1759,37 @@ impl Loop {
                 truncation_detected_by,
                 Some("upstream_disconnected" | "eof_no_terminal")
             );
-            if disconnected
+            // An idle timeout is the same kind of resumable interruption as a
+            // dropped connection: the stream stopped without a terminal event
+            // and the partial response is already preserved. Re-send the step
+            // once (bounded separately from the connection budget) so a slow
+            // provider that stalls does not require a manual "retry".
+            let idle_timed_out = truncation_detected_by == Some("idle_timeout");
+            let retryable_stream_interruption =
+                disconnected || (idle_timed_out && idle_retry_attempt < max_idle_retries);
+            if retryable_stream_interruption
                 && !interrupted_after_stream
                 && stream_retry_attempt < max_stream_retries
             {
                 // Resume from durable history, never from the beginning of the
                 // run. This step's tools have not executed: pair even partial
                 // calls with skipped results before sending history upstream.
+                let retry_reason = if idle_timed_out {
+                    "stream idle timeout (retrying)"
+                } else {
+                    "connection interruption (retrying)"
+                };
                 build_partial_assistant(
                     messages,
                     &assistant_block_order,
                     &reasoning_blocks,
                     &text_blocks,
                     &agent_tool_calls,
-                    "connection interruption (retrying)",
+                    retry_reason,
                 );
                 for tc in &agent_tool_calls {
                     let output = format!(
-                        "[Tool execution cancelled — {} was not executed due to connection interruption (retrying)]",
+                        "[Tool execution cancelled — {} was not executed due to {retry_reason}]",
                         tc.name
                     );
                     on_event(RunEvent::ToolExecutionFinished {
@@ -1778,6 +1804,9 @@ impl Loop {
                     });
                 }
                 retry_text = assistant_text;
+                if idle_timed_out {
+                    idle_retry_attempt += 1;
+                }
                 stream_retry_attempt += 1;
                 let delay_ms = 2000_u64 << (stream_retry_attempt - 1);
                 reconnecting = true;
@@ -2046,6 +2075,7 @@ impl Loop {
                         messages,
                         &agent_tool_calls,
                         "output limit reached (continuing)",
+                        false,
                         ctx.save_callback.as_ref(),
                     );
                     for tc in &agent_tool_calls {
@@ -2117,12 +2147,14 @@ impl Loop {
                     messages,
                     &agent_tool_calls,
                     "the stream was truncated",
+                    true,
                     ctx.save_callback.as_ref(),
                 );
                 return Ok(assistant_text);
             }
 
             stream_retry_attempt = 0;
+            idle_retry_attempt = 0;
             retry_text.clear();
             // A complete model step ends the output-budget episode: the next
             // cut of either kind starts from a fresh allowance.
@@ -2148,6 +2180,7 @@ impl Loop {
                     messages,
                     &agent_tool_calls,
                     "a closed answer discussion cannot be automatically restarted",
+                    false,
                     ctx.save_callback.as_ref(),
                 );
                 return Err(anyhow!(
@@ -2170,6 +2203,7 @@ impl Loop {
                     messages,
                     &agent_tool_calls,
                     "the stop condition fired",
+                    false,
                     ctx.save_callback.as_ref(),
                 );
                 return Ok(assistant_text);
@@ -2627,6 +2661,7 @@ fn append_skipped_tool_placeholders(
     messages: &mut Vec<AgentMessage>,
     tool_calls: &[AgentToolCall],
     reason: &str,
+    is_error: bool,
     save: Option<&crate::agent::PersistCallback>,
 ) {
     for tc in tool_calls {
@@ -2636,7 +2671,7 @@ fn append_skipped_tool_placeholders(
         );
         let mut placeholder = AgentMessage {
             role: "tool".to_string(),
-            content: vec![ContentBlock::tool_result(tc.id.clone(), &note, false)],
+            content: vec![ContentBlock::tool_result(tc.id.clone(), &note, is_error)],
             name: tc.name.clone(),
             ..Default::default()
         };
@@ -4441,6 +4476,9 @@ mod tests {
         assert!(history[4]
             .text()
             .contains("not executed due to connection interruption"));
+        // The cancelled call's placeholder is marked as an error, so history
+        // projections do not render it as a completed write/read.
+        assert_eq!(tool_result_flags(history), vec![false, true]);
         let events = events.lock();
         let executed: Vec<_> = events
             .iter()
@@ -4586,10 +4624,11 @@ mod tests {
 
     /// The idle timeout is its own category, not the generic request timeout:
     /// a run that stalled with no bytes for the idle budget is what the client
-    /// continues, while a whole-request timeout means the upstream never
-    /// answered at all. The two arrive through the same `[RESPONSE_TIMEOUT]`
-    /// prefix, so the narrower one has to be matched first — the sibling test
-    /// above is its control (`request_timeout` for the bare prefix).
+    /// continues once the automatic idle retry (or its budget) is spent, while
+    /// a whole-request timeout means the upstream never answered at all. The
+    /// two arrive through the same `[RESPONSE_TIMEOUT]` prefix, so the narrower
+    /// one has to be matched first — the sibling test above is its control
+    /// (`request_timeout` for the bare prefix).
     #[tokio::test(flavor = "current_thread")]
     async fn an_idle_timeout_is_categorised_separately_from_a_request_timeout() {
         let provider = ScriptedProvider::new(vec![Script::Events(vec![
@@ -4599,6 +4638,7 @@ mod tests {
             },
         ])]);
         let mut loop_ = Loop::new(provider, "mock");
+        loop_.config.max_retries = 0;
         loop_.verbose = true;
         let (text, messages) = loop_
             .run_streaming_with_messages(
@@ -4624,6 +4664,94 @@ mod tests {
         assert!(loop_
             .stream_incomplete
             .load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn idle_timeout_retries_once_with_partial_output() {
+        let idle_error = "[RESPONSE_TIMEOUT] idle_timeout: no reasoning or text for 300 seconds; \
+            kind=content_idle, chunks=176, bytes=77206, frames=174, elapsed_ms=316088";
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![
+                ev_text("prefix"),
+                ModelStreamEvent::Error {
+                    message: idle_error.to_string(),
+                },
+            ]),
+            Script::Events(vec![ev_text(" done"), ev_stop()]),
+        ]);
+        let loop_ = Loop::new(provider.clone(), "mock");
+        let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (text, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| events.lock().push(event)
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(provider.requests.lock().len(), 2, "one automatic retry");
+        assert_eq!(text, "prefix done");
+        // The partial reply from the stalled attempt is preserved in history;
+        // the retry appends its own output instead of dropping it.
+        assert!(messages
+            .iter()
+            .any(|message| message.role == "assistant" && message.text().contains("prefix")));
+        assert!(messages.last().unwrap().text().contains("done"));
+        assert!(!loop_
+            .stream_incomplete
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(loop_.stream_truncation.lock().is_none());
+        assert!(events
+            .lock()
+            .iter()
+            .any(|event| matches!(event, RunEvent::StreamRetry { attempt: 1, .. })));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn idle_timeout_is_retried_at_most_once_per_step() {
+        let idle = || {
+            Script::Events(vec![
+                ev_text("piece"),
+                ModelStreamEvent::Error {
+                    message:
+                        "[RESPONSE_TIMEOUT] idle_timeout: no reasoning or text for 300 seconds"
+                            .to_string(),
+                },
+            ])
+        };
+        let provider = ScriptedProvider::new(vec![idle(), idle()]);
+        let loop_ = Loop::new(provider.clone(), "mock");
+        let _ = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            provider.requests.lock().len(),
+            2,
+            "one automatic idle retry, then stop"
+        );
+        assert!(loop_
+            .stream_incomplete
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            loop_
+                .stream_truncation
+                .lock()
+                .clone()
+                .map(|truncation| truncation.detected_by),
+            Some("idle_timeout".to_string())
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -5645,6 +5773,9 @@ mod tests {
         assert_eq!(messages[2].role, "tool");
         assert_eq!(messages[2].tool_call_id(), "call_1");
         assert!(messages[2].text().contains("stream was truncated"));
+        // Skipped calls never ran: their placeholders must project as failed,
+        // not as completed work.
+        assert_eq!(tool_result_flags(&messages), vec![true]);
         // The placeholder is persisted so a reload cannot resurrect the
         // dangling assistant tool_calls.
         assert!(saved.lock().contains(&"tool".to_string()));
@@ -7156,8 +7287,9 @@ mod tests {
         assert!(messages[2]
             .text()
             .contains("was not executed due to interrupt"));
-        // The synthesized cancellation stays out of the error verdict.
-        assert_eq!(tool_result_flags(&messages), vec![false]);
+        // The cancelled call never ran: its placeholder must project as failed,
+        // not as a completed write/read.
+        assert_eq!(tool_result_flags(&messages), vec![true]);
         assert_eq!(saved.lock().len(), 2, "assistant + placeholder persisted");
     }
 
