@@ -27,7 +27,6 @@ mod host_environment;
 mod instance;
 pub mod launch;
 #[cfg(feature = "gui")]
-mod license;
 pub mod process_watchdog;
 #[cfg(all(test, windows, feature = "gui"))]
 mod test_process;
@@ -1671,7 +1670,6 @@ mod gui {
             // macOS and can leave the detached start task without a live
             // connection. `Ready` is emitted once the process runtime is live.
             tauri::RunEvent::Ready => {
-                crate::runtime::spawn(crate::license::refresh());
                 future_host::telemetry::sync_identity_and_setting();
                 future_host::telemetry::record_launch();
                 crate::runtime::spawn(future_host::telemetry::run_periodic());

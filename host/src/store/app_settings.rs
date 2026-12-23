@@ -54,6 +54,11 @@ pub(super) fn restore_device_id(
     Ok(())
 }
 
+pub(super) fn migrate_community_edition(conn: &Connection) -> Result<(), crate::Error> {
+    future_app_settings::migrate_community_edition(conn, now_millis())?;
+    Ok(())
+}
+
 pub fn get_app_settings() -> Result<AppSettings, crate::Error> {
     let conn = connect()?;
     Ok(future_app_settings::read(&conn)?)
@@ -103,9 +108,9 @@ mod tests {
     use super::*;
     use crate::store::db::test_support::{guarded_conn, memory_conn};
     use future_app_settings::{
-        read as read_settings, write_value, KEY_APPROVAL_TIER, KEY_AUTO_CONNECT_REMOTE,
+        read as read_settings, read_value, write_value, KEY_APPROVAL_TIER, KEY_AUTO_CONNECT_REMOTE,
         KEY_AUTO_TITLE_FIRST_TURN, KEY_AUTO_UPGRADE_SKILLS, KEY_BELL_ON_COMPLETE,
-        KEY_COMMUNITY_EDITION, KEY_HIDDEN_MODELS,
+        KEY_COMMUNITY_EDITION, KEY_COMMUNITY_EDITION_EXPLICIT, KEY_HIDDEN_MODELS,
     };
 
     fn full_input() -> UpdateAppSettingsInput {
@@ -148,7 +153,7 @@ mod tests {
         assert!(settings.auto_connect_remote);
         assert!(!settings.skill_guide_dismissed);
         assert!(!settings.skill_intro_dismissed);
-        assert!(settings.community_edition);
+        assert!(!settings.community_edition);
         // PRD v1.6 §3 / integration-plan rule 1: recommendation is off unless
         // the user opts in.
         assert!(!settings.skill_recommend);
@@ -230,6 +235,28 @@ mod tests {
 
         // Persisted across connections.
         assert_eq!(get_app_settings().expect("get").approval_tier, "sandbox");
+    }
+
+    #[test]
+    fn startup_migration_clears_a_legacy_community_choice() {
+        let (_home, conn) = guarded_conn("settings_legacy_community");
+        write_value(&conn, KEY_COMMUNITY_EDITION, "true", 1).expect("legacy community");
+        drop(conn);
+        crate::store::initialize_app_store().expect("initialize");
+        assert!(!get_app_settings().expect("read").community_edition);
+        let conn = connect().expect("connect");
+        assert_eq!(
+            read_value(&conn, KEY_COMMUNITY_EDITION)
+                .expect("read edition")
+                .as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            read_value(&conn, KEY_COMMUNITY_EDITION_EXPLICIT)
+                .expect("read marker")
+                .as_deref(),
+            Some("true")
+        );
     }
 
     #[test]
@@ -331,7 +358,7 @@ mod tests {
         assert!(!settings.auto_upgrade_skills);
         assert!(settings.auto_connect_remote);
         assert!(!settings.bell_on_complete);
-        assert!(settings.community_edition);
+        assert!(!settings.community_edition);
     }
 
     #[test]

@@ -143,6 +143,10 @@
     "title": "完成提示音",
     "description": "智能体任务完成时播放提示音并吸引窗口注意力"
   },
+  "tray": {
+    "show": "显示 FutureOS",
+    "quit": "退出 FutureOS"
+  },
   "quit": {
     "title": "现在退出 FutureOS？",
     "confirm": "强制退出",
