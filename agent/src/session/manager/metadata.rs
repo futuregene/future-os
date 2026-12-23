@@ -55,8 +55,8 @@ impl Manager {
             let mut partial = None;
             while let Some(row) = rows.next()? {
                 let ledger: Option<String> = row.get(0)?;
-                let input: Option<u64> = row.get(1)?;
-                let output: Option<u64> = row.get(2)?;
+                let input = row.get::<_, Option<i64>>(1)?.and_then(|n| u64::try_from(n).ok());
+                let output = row.get::<_, Option<i64>>(2)?.and_then(|n| u64::try_from(n).ok());
                 let entries = ledger
                     .as_deref()
                     .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(s).ok());
