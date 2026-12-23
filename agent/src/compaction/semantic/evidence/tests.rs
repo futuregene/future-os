@@ -493,7 +493,7 @@ fn fit_messages_truncates_at_the_compaction_trigger() {
         .iter()
         .map(super::super::projected_token_cost_message)
         .sum();
-    let fitted = fit_messages(messages.clone(), &manager, 2_048, 0);
+    let fitted = fit_messages(messages.clone(), manager.input_room(2_048, None));
     eprintln!(
         "trigger={trigger} conversation={cost} messages={} fitted={}",
         messages.len(),
@@ -524,7 +524,7 @@ fn fit_messages_keeps_the_newest_history_when_it_must_drop() {
     let messages: Vec<AgentMessage> = (0..count)
         .map(|_i| AgentMessage::new_user("user", serde_json::json!("x".repeat(per_message * 4))))
         .collect();
-    let fitted = fit_messages(messages.clone(), &manager, 2_048, 0);
+    let fitted = fit_messages(messages.clone(), manager.input_room(2_048, None));
     eprintln!("messages={} fitted={}", messages.len(), fitted.len());
     assert!(
         fitted.len() > 8,
@@ -568,7 +568,10 @@ fn fit_messages_subtracts_the_rest_of_the_request_from_the_window() {
         })
         .collect();
     let reserved = 40_000; // system prompt + tools + instruction
-    let fitted = fit_messages(messages.clone(), &manager, 8_192, reserved);
+    let fitted = fit_messages(
+        messages.clone(),
+        manager.input_room(8_192, None).saturating_sub(reserved),
+    );
     let kept_tokens: u64 = fitted.iter().map(projected_token_cost_message).sum();
     let window = 262_144_u64;
     let margin = 2_048_u64;
@@ -586,7 +589,7 @@ fn fit_messages_subtracts_the_rest_of_the_request_from_the_window() {
     assert!(fitted.len() < messages.len());
     // The same history without the fixed context is what used to be "fitted": the request
     // the provider then rejected.
-    let without_reserved = fit_messages(messages, &manager, 8_192, 0);
+    let without_reserved = fit_messages(messages, manager.input_room(8_192, None));
     let unfitted_tokens: u64 = without_reserved
         .iter()
         .map(projected_token_cost_message)
@@ -622,7 +625,10 @@ fn fit_messages_clips_a_message_larger_than_the_input_room() {
             vec![ContentBlock::text("x".repeat(1_600_000))],
         ),
     ];
-    let fitted = fit_messages(history, &manager, 8_192, 40_000);
+    let fitted = fit_messages(
+        history,
+        manager.input_room(8_192, None).saturating_sub(40_000),
+    );
     let newest = fitted.last().expect("the newest message is kept");
     assert_eq!(
         newest.journal_entry_id(),
@@ -1462,7 +1468,7 @@ fn fit_messages_sends_the_head_once_when_the_window_cannot_hold_the_history() {
         message("u0", "user", vec![ContentBlock::text("中".repeat(60))]),
         message("a0", "assistant", vec![ContentBlock::text("中".repeat(60))]),
     ];
-    let fitted = fit_messages(history, &manager, 2, 0);
+    let fitted = fit_messages(history, manager.input_room(2, None));
     assert_eq!(
         fitted
             .iter()
@@ -1637,5 +1643,30 @@ fn a_boundary_message_without_a_journal_id_refuses_instead_of_writing_an_unresol
         checkpoint.cutoff_entry_id.as_deref(),
         Some("mid"),
         "the boundary names the last removed raw entry"
+    );
+}
+
+#[test]
+fn summary_fits_independent_input_cap_even_with_a_smaller_output_budget() {
+    let manager = ContextManager {
+        enabled: true,
+        reserve_tokens: 80000,
+        keep_recent_tokens: 8000,
+        context_window: 400000,
+        model: "luna".into(),
+    };
+    let room = manager.input_room(8192, Some(272000)).saturating_sub(10000);
+    assert_eq!(room, 259952);
+    let messages = (0..30)
+        .map(|_| AgentMessage::new_user("user", serde_json::json!("x".repeat(40000))))
+        .collect();
+    let fitted = fit_messages(messages, room);
+    assert!(!fitted.is_empty() && fitted.len() < 30);
+    assert!(
+        fitted
+            .iter()
+            .map(super::super::projected_token_cost_message)
+            .sum::<u64>()
+            <= room
     );
 }

@@ -86,8 +86,6 @@ impl ContextManager {
     }
 
     pub(crate) fn input_limit_for_usage(&self, usage: &super::ContextUsage) -> u64 {
-        let window = self.context_window.max(1) as u64;
-        let margin = 2_048.min(window / 16);
         // The same bound the request path applies (`models::capped_output_tokens`):
         // a reserve cannot be allowed to consume the window it is reserving
         // space in. `set_request_budget` already receives a capped value, so this
@@ -98,11 +96,17 @@ impl ContextManager {
             i32::try_from(usage.output_reserve_tokens).unwrap_or(i32::MAX),
             self.context_window,
         ) as u64;
+        self.input_room(reserve, usage.provider_input_limit)
+    }
+
+    pub(super) fn input_room(&self, reserve: u64, provider_input_limit: Option<u64>) -> u64 {
+        let window = self.context_window.max(1) as u64;
+        let margin = 2_048.min(window / 16);
         // An independent prompt limit excludes output already: reserve the
         // completion only against the combined window, then apply one margin.
         window
             .saturating_sub(reserve)
-            .min(usage.provider_input_limit.unwrap_or(u64::MAX))
+            .min(provider_input_limit.unwrap_or(u64::MAX))
             .saturating_sub(margin)
     }
 
