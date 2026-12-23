@@ -330,7 +330,10 @@ impl Pool {
     }
 
     fn reserve(&mut self, epoch: u64) -> Option<oneshot::Receiver<oneshot::Sender<server::Spare>>> {
-        if self.epoch != epoch || self.spare.as_ref().is_some_and(|(_, tx)| !tx.is_closed()) {
+        if self.epoch != epoch
+            || self.clean_slot().is_some()
+            || self.spare.as_ref().is_some_and(|(_, tx)| !tx.is_closed())
+        {
             return None;
         }
         let (tx, rx) = oneshot::channel();
@@ -356,17 +359,37 @@ pub(super) fn forget(session: &str) {
     POOL.lock().idle.retain(|entry| entry.session != session);
 }
 
-// At most one speculative child. It has never received a prompt, tools,
-// session or cache key. Only the owning runtime may hand it out, once.
-fn prewarm(epoch: u64) {
-    let Some(rx) = POOL.lock().reserve(epoch) else {
+// Called after an explicit, validated model selection, not when restoring
+// history or probing a catalog. No user prompt or generation is involved.
+pub(crate) fn on_model_selected(model: &str) {
+    if !model
+        .split_once('/')
+        .is_some_and(|(provider, _)| provider == PROVIDER)
+        || tokio::runtime::Handle::try_current().is_err()
+    {
+        return;
+    }
+    let pending = {
+        let mut pool = POOL.lock();
+        let epoch = pool.epoch;
+        pool.reserve(epoch)
+    };
+    let Some(mut rx) = pending else {
         return;
     };
     tokio::spawn(async move {
+        // A one-shot CLI often selects a model immediately before sending.
+        // Let it take the ordinary cold path rather than race two launches.
+        tokio::select! {
+            _ = &mut rx => return,
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
         // Dropping the rendezvous on reset cancels even an in-flight startup.
         let warm = async {
             let _work = crate::service::work::process_child_work();
-            timeout(Duration::from_secs(15), server::Spare::warm()).await?
+            let spare = timeout(Duration::from_secs(15), server::Spare::warm()).await??;
+            tracing::debug!("OpenCode private server prewarmed");
+            Ok::<_, anyhow::Error>(spare)
         };
         let checkout =
             async { Ok::<_, anyhow::Error>(timeout(Duration::from_secs(120), rx).await??) };
@@ -377,6 +400,23 @@ fn prewarm(epoch: u64) {
 }
 
 async fn take_spare(epoch: u64) -> Option<server::Spare> {
+    // A live run can never be borrowed. For a cleaned idle worker, consume
+    // only its process; Worker::new verifies the binary and account again.
+    let recycled = {
+        let mut pool = POOL.lock();
+        if pool.epoch != epoch {
+            return None;
+        }
+        pool.clean_slot().and_then(|pos| pool.idle.remove(pos))
+    };
+    if let Some(entry) = recycled {
+        if let Some(spare) = receive(entry.checkout)
+            .await
+            .and_then(server::Worker::recycle)
+        {
+            return Some(spare);
+        }
+    }
     let send = POOL.lock().claim(epoch)?;
     let (tx, rx) = oneshot::channel();
     send.send(tx).ok()?;
@@ -385,6 +425,14 @@ async fn take_spare(epoch: u64) -> Option<server::Spare> {
 }
 
 impl Pool {
+    fn clean_slot(&self) -> Option<usize> {
+        self.idle.iter().rposition(|entry| {
+            entry.run.is_none()
+                && !entry.checkout.is_closed()
+                && entry.runtime == tokio::runtime::Handle::current().id()
+        })
+    }
+
     fn checkout(&mut self, run: &Run) -> Option<Checkout<server::Worker>> {
         let pos = self.idle.iter().position(|e| {
             e.session == run.session
@@ -423,6 +471,10 @@ impl Pool {
 
 async fn take(run: &Run) -> Option<server::Worker> {
     let send = POOL.lock().checkout(run)?;
+    receive(send).await
+}
+
+async fn receive(send: Checkout<server::Worker>) -> Option<server::Worker> {
     let (tx, rx) = oneshot::channel();
     send.send(tx).ok()?;
     rx.await.ok()
@@ -512,9 +564,6 @@ async fn dispatch(
         None => active.insert(server::Worker::new(&target, prompt.tools, session, epoch).await?),
     };
     ensure!(POOL.lock().epoch == epoch, "adapter disabled");
-    if worker.steps == 0 && worker.reusable() {
-        prewarm(epoch);
-    }
     tracing::debug!(
         step = worker.steps + 1,
         setup_ms = started.elapsed().as_millis(),

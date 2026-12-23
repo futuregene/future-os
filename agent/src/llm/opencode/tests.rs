@@ -53,6 +53,7 @@ async fn only_the_same_run_can_claim_a_live_transport() {
     let next = Run::new("chat");
     let other = Run::new("other");
     let mut waiting = pool.reserve_worker(&first, 7, true).unwrap();
+    assert!(pool.clean_slot().is_none());
     assert!(pool.checkout(&next).is_none());
     assert!(pool.checkout(&other).is_none());
     let sender = pool.checkout(&first).unwrap();
@@ -65,6 +66,11 @@ async fn only_the_same_run_can_claim_a_live_transport() {
     // cleaned process can stay parked across runs of the same conversation.
     let mut waiting = pool.reserve_worker(&first, 7, true).unwrap();
     let mut idle = pool.reserve_worker(&other, 7, false).unwrap();
+    assert_eq!(pool.clean_slot(), Some(1));
+    assert!(
+        pool.reserve(7).is_none(),
+        "a clean child makes prewarming redundant"
+    );
     pool.retire(first.id);
     assert!(matches!(
         waiting.try_recv(),

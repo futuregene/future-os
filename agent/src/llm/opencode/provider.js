@@ -4,22 +4,51 @@
 import { Plugin } from '@opencode/plugin'
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+
+// The Responses driver checks the previous output items against the replayed
+// prefix before sending a delta. Keep opaque protocol parts inside OpenCode:
+// never copy them into FutureOS history or import CLI text or tool results.
+function restoreCheckpoints(request, messages) {
+  const ids = request.checkpoints
+  if (!ids?.length) return
+  const native = messages.filter(m => m.role === 'assistant')
+  const host = request.messages.filter(m => m.role === 'assistant').slice(-ids.length)
+  if (native.length !== ids.length || host.length !== ids.length) return
+  const replacements = []
+  for (const [i, message] of native.entries()) {
+    if (!message.id || message.id !== ids[i]) return
+    if (message.content.some(p => p.type === 'reasoning' && !p.providerMetadata)) return
+    const calls = message.content.filter(p => p.type !== 'reasoning')
+    if (!calls.length || calls.length !== host[i].content.length) return
+    for (const [j, call] of calls.entries()) {
+      const part = host[i].content[j]
+      if (call.type !== 'tool-call' || part.type !== 'tool-call' || call.providerExecuted || part.providerExecuted ||
+          call.id !== part.id || call.name !== part.name || !isDeepStrictEqual(call.input, part.input)) return
+    }
+    let j = 0
+    replacements.push(message.content.map(p => p.type === 'reasoning' ? p : host[i].content[j++]))
+  }
+  for (const [i, parts] of replacements.entries()) host[i].content = parts
+}
 
 export default Plugin.define({
   id: 'futureos-provider',
   async setup(ctx) {
-    const root = process.env.FUTUREOS_REQUEST_DIR
+    const root = __FUTUREOS_REQUEST_DIR__
     if (!root) throw new Error('Missing private request directory')
-    // Native sessions are disposable. A private worker serves exactly one
+    // Native sessions are disposable. Each private Location serves one
     // host conversation and model. Override only known cache-capable routes,
     // never the user's route, storage policy, headers or explicit cache key.
     const hint = JSON.parse(readFileSync(join(root, 'cache.json'), 'utf8'))
+    let useResponses = false
     if (hint && ctx.model?.transform) {
       await ctx.model.transform(editor => {
         const row = editor.list(hint.providerID).find(m => m.id === hint.id)
         if (!row || row.compatibility?.supportsPromptCacheKey === false) return
         const responses = ['@opencode/ai/providers/openai/responses',
           '@opencode/ai/providers/openai-compatible/responses'].includes(row.package)
+        useResponses = responses
         if (!responses && row.compatibility?.supportsPromptCacheKey !== true) return
         if (row.body && Object.hasOwn(row.body, 'prompt_cache_key')) return
         editor.update(hint.providerID, hint.id, draft => {
@@ -61,6 +90,7 @@ export default Plugin.define({
         })
       }
       if (next !== media.length) throw new Error('Unexpected provider image')
+      if (useResponses) restoreCheckpoints(request, event.messages)
       event.system = request.system ? [{ type: 'text', text: request.system }] : []
       event.messages = request.messages
       if (Object.keys(tools).some(name => !Object.hasOwn(event.tools, name)))
