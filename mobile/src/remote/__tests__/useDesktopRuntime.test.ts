@@ -470,6 +470,23 @@ test("a catalogue commit restates the open conversation's liveness", () => {
   expect(mockApplySessionStreaming).toHaveBeenLastCalledWith("s1", false);
 });
 
+test("activity elsewhere does not repeat a running hint for a settled conversation", () => {
+  const row = { sessionId: "s1", streaming: true } as RemoteSession;
+  mockCatalog.sessions = [row];
+  mount();
+  act(() => conversationOptions.setSelectedSessionId!("s1"));
+  expect(mockApplySessionStreaming).toHaveBeenLastCalledWith("s1", true);
+  mockApplySessionStreaming.mockClear();
+  mockCatalog.sessions = [{ ...row }, { sessionId: "s2", streaming: true } as RemoteSession];
+  rerender();
+  expect(mockApplySessionStreaming).not.toHaveBeenCalled();
+  mockCatalog.sessions = [{ ...row, streaming: false }];
+  rerender();
+  mockCatalog.sessions = [row];
+  rerender();
+  expect(mockApplySessionStreaming).toHaveBeenLastCalledWith("s1", true);
+});
+
 test("a catalogue commit says nothing for a conversation that is not open", () => {
   mockCatalog.sessions = [{ sessionId: "s1", streaming: true } as RemoteSession];
   mount();
