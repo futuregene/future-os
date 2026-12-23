@@ -98,7 +98,12 @@ impl ContextManager {
             i32::try_from(usage.output_reserve_tokens).unwrap_or(i32::MAX),
             self.context_window,
         ) as u64;
-        window.saturating_sub(reserve).saturating_sub(margin)
+        // An independent prompt limit excludes output already: reserve the
+        // completion only against the combined window, then apply one margin.
+        window
+            .saturating_sub(reserve)
+            .min(usage.provider_input_limit.unwrap_or(u64::MAX))
+            .saturating_sub(margin)
     }
 
     pub(crate) fn effective_trigger(&self, prompt: &PromptContext) -> u64 {
@@ -123,6 +128,32 @@ impl ContextManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_input_ceiling_applies_before_admission_and_compaction() {
+        for (window, input, output, bound, trigger) in [
+            (400_000, 272_000, 65_536, 269_952, 269_952),
+            (200_000, 160_000, 32_000, 157_952, 157_952),
+            (1_048_576, 917_504, 65_536, 915_456, 838_860),
+            (400_000, 400_000, 65_536, 332_416, 320_000),
+        ] {
+            let (reserve_tokens, keep_recent_tokens) = super::super::context_token_budgets(window);
+            let manager = ContextManager {
+                enabled: true,
+                reserve_tokens,
+                keep_recent_tokens,
+                context_window: window,
+                model: "test".into(),
+            };
+            let mut prompt = super::super::project_prompt_context(&[], None, None, window as u64);
+            prompt.usage.provider_input_limit = Some(input);
+            set_request_budget(&mut prompt, "system", &[], output);
+            assert_eq!(manager.input_limit(&prompt), bound);
+            assert_eq!(manager.effective_trigger(&prompt), trigger);
+            assert!(manager.admits(&prompt.usage, bound));
+            assert!(!manager.admits(&prompt.usage, bound + 1));
+        }
+    }
+
     #[test]
     fn trigger_follows_the_window_without_an_absolute_cap() {
         assert_eq!(trigger_tokens(1_000_000), 800_000);

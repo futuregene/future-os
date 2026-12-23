@@ -67,6 +67,36 @@ fn only_cli_routes_with_explicit_metadata_are_imported() {
 }
 
 #[test]
+fn status_keeps_raw_capabilities_distinct_from_output_reserve() {
+    let mut r = row();
+    r["limit"] = json!({"context":400000,"input":272000,"output":128000});
+    let mut m = model(&r).unwrap();
+    let mut registry = crate::models::Registry::from_models_and_auth(vec![], "{}");
+    let mut status = Status::checked("ready", None);
+    status.install(
+        crate::models::CliAdapter::OpenCode,
+        &mut registry,
+        vec![m.clone()],
+    );
+    let meta = &status.payload(&registry)["models"][0];
+    assert_eq!(meta["inputLimit"], 272000);
+    assert_eq!(meta["outputLimit"], 128000);
+    assert_eq!(meta["outputReserve"], 65536);
+    m.max_tokens = 1024;
+    let t = ResolvedModelTarget::from_model(
+        &m,
+        String::new(),
+        None,
+        Some(crate::models::effective_max_tokens(&m)),
+    )
+    .unwrap();
+    assert_eq!(t.capabilities.max_output_tokens, 128000);
+    assert_eq!(t.generation.max_output_tokens, Some(1024));
+    m.declared_output_limit = Some(512);
+    assert_eq!(crate::models::effective_max_tokens(&m), 512);
+}
+
+#[test]
 fn transient_prompt_projects_ordered_images_not_reasoning_or_private_metadata() {
     let (target, mut request) = fixture();
     for id in ["YQ==", "Yg=="] {

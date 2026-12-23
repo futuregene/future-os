@@ -866,6 +866,8 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
         output,
         context_window,
         codex_window: Default::default(),
+        declared_input_limit: None,
+        declared_output_limit: None,
         supports_image_detail_original: false,
         max_tokens,
         custom_rates: [false; 4],

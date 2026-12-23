@@ -105,6 +105,12 @@ pub struct Model {
     pub context_window: i32,
     #[serde(skip)]
     pub codex_window: CodexWindow,
+    /// Independent limits from a CLI catalogue, not the user's generation
+    /// preference or the output space reserved during compaction.
+    #[serde(skip)]
+    pub declared_input_limit: Option<u64>,
+    #[serde(skip)]
+    pub declared_output_limit: Option<i32>,
     #[serde(skip)]
     pub supports_image_detail_original: bool,
     #[serde(rename = "MaxTokens", default)]
@@ -529,6 +535,8 @@ fn model_from_builtin(m: builtin::Model) -> Model {
         output: m.output,
         context_window: m.context_window,
         codex_window: Default::default(),
+        declared_input_limit: None,
+        declared_output_limit: None,
         supports_image_detail_original: false,
         max_tokens: m.max_tokens,
         cost,
@@ -612,7 +620,10 @@ pub fn effective_max_tokens(model: &Model) -> i32 {
     } else {
         16384
     };
-    capped_output_tokens(declared, model.context_window)
+    let bounded = model
+        .declared_output_limit
+        .map_or(declared, |cap| cap.min(declared));
+    capped_output_tokens(bounded, model.context_window)
 }
 
 /// UserModelsPath returns ~/.future/agent/models.json.
@@ -1282,12 +1293,16 @@ fn merge_cli_config(configured: &mut Model, discovered: &Model) {
     if configured.output.is_empty() {
         configured.output = discovered.output.clone();
     }
+    configured.declared_input_limit = discovered.declared_input_limit;
+    configured.declared_output_limit = discovered.declared_output_limit;
     configured.codex_window = CodexWindow {
         explicit: configured.codex_window.explicit,
         ..discovered.codex_window
     };
     if !configured.codex_window.explicit {
         configured.context_window = discovered.context_window;
+    } else if discovered.provider == opencode::PROVIDER {
+        configured.context_window = configured.context_window.min(discovered.context_window);
     }
     if configured.max_tokens <= 0 {
         configured.max_tokens = discovered.max_tokens;

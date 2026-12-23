@@ -136,12 +136,15 @@ fn admit(
             .persistence
             .barrier()
             .map_err(|e| ContextError::PersistenceFailed(e.to_string()))?;
-        let policy = json!({"version":"c-idempotency-v1","evidence":semantic::evidence::policy_identity(),
+        let mut policy = json!({"version":"c-idempotency-v1","evidence":semantic::evidence::policy_identity(),
             "summaryStrategy":strategy,
             "sessionPolicy":journal.policy,"model":manager.model,"window":manager.context_window,
             "reserve":manager.reserve_tokens,"recent":manager.keep_recent_tokens,
             "fixedInput":prompt.usage.fixed_input_tokens,"outputReserve":prompt.usage.output_reserve_tokens,
             "trigger":trigger,"phase":phase,"instructions":instructions.unwrap_or("").trim()});
+        if let Some(limit) = prompt.usage.provider_input_limit {
+            policy["inputLimit"] = json!(limit);
+        }
         let claim = journal
             .manager
             .claim_compaction(&journal.session, policy, operation_id)
