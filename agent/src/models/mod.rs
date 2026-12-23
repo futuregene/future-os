@@ -3,7 +3,7 @@
 //! Handles model catalog (built-in + user-provided) and model resolution.
 //! The Future platform catalog (fetch/cache/convert) lives in `future.rs`.
 
-use crate::llm::codex;
+use crate::llm::{codex, opencode};
 use serde::{Deserialize, Serialize};
 
 pub mod builtin;
@@ -22,6 +22,51 @@ use future::{
     sync_future_models_cache as sync_future_models_cache_inner,
 };
 use std::collections::HashMap;
+
+pub(crate) use future_rpc::cli_adapter::CliAdapter;
+
+/// Agent-side transport details for the shared adapter command contract.
+pub(crate) trait CliAdapterExt: Sized {
+    const ALL: [Self; 2];
+    fn provider(self) -> &'static str;
+    fn endpoint(self) -> &'static str;
+    fn for_provider(provider: &str) -> Option<Self>;
+    fn for_reference(id: &str) -> Option<Self>;
+    async fn discover(self) -> (codex::Status, Vec<Model>);
+}
+
+impl CliAdapterExt for CliAdapter {
+    const ALL: [Self; 2] = [Self::Codex, Self::OpenCode];
+
+    fn provider(self) -> &'static str {
+        match self {
+            Self::Codex => codex::PROVIDER,
+            Self::OpenCode => opencode::PROVIDER,
+        }
+    }
+
+    fn endpoint(self) -> &'static str {
+        match self {
+            Self::Codex => codex::ENDPOINT,
+            Self::OpenCode => opencode::ENDPOINT,
+        }
+    }
+
+    fn for_provider(provider: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.provider() == provider)
+    }
+
+    fn for_reference(id: &str) -> Option<Self> {
+        Self::for_provider(id.split_once('/')?.0)
+    }
+
+    async fn discover(self) -> (codex::Status, Vec<Model>) {
+        match self {
+            Self::Codex => codex::discover().await,
+            Self::OpenCode => opencode::discover().await,
+        }
+    }
+}
 
 /// Local Codex thread settings, retained separately from the usable token budget.
 #[derive(Debug, Clone, Copy, Default)]
@@ -60,6 +105,12 @@ pub struct Model {
     pub context_window: i32,
     #[serde(skip)]
     pub codex_window: CodexWindow,
+    /// Independent limits from a CLI catalogue, not the user's generation
+    /// preference or the output space reserved during compaction.
+    #[serde(skip)]
+    pub declared_input_limit: Option<u64>,
+    #[serde(skip)]
+    pub declared_output_limit: Option<i32>,
     #[serde(skip)]
     pub supports_image_detail_original: bool,
     #[serde(rename = "MaxTokens", default)]
@@ -213,6 +264,15 @@ impl Model {
         self.provider == codex::PROVIDER && self.base_url == codex::ENDPOINT
     }
 
+    fn is_cli(&self) -> bool {
+        CliAdapter::for_provider(&self.provider).is_some_and(|a| self.base_url == a.endpoint())
+    }
+
+    pub(crate) fn matches_reference(&self, id: &str) -> bool {
+        matches_qualified_id(&self.provider, &self.id, id)
+            || (self.id == id && CliAdapter::for_reference(id).is_none())
+    }
+
     /// Apply transport gates once for the catalog, history, and request builder.
     pub(crate) fn input_modalities(&self) -> crate::types::InputModalities {
         let mut media = crate::types::InputModalities::from_inputs(&self.input);
@@ -294,6 +354,11 @@ impl Model {
 pub struct SessionAmounts {
     pub provider_credits: Option<f64>,
     pub estimated_cost_cny: Option<f64>,
+    /// Two denominations of the same estimate, never added together.
+    pub estimated_cost_usd: Option<f64>,
+    /// Only OpenCode requests participate. None in both fields means not used.
+    pub open_code_cost_usd: Option<f64>,
+    pub open_code_partial: Option<bool>,
     pub credits_partial: bool,
     pub estimate_partial: bool,
 }
@@ -323,16 +388,20 @@ pub struct CostSplit {
 impl CostSplit {
     /// Pre-coverage snapshots can prove an estimate, never a credit charge.
     pub fn reported(&self) -> SessionAmounts {
-        self.amounts.unwrap_or_else(|| {
+        let mut amounts = self.amounts.unwrap_or_else(|| {
             let known = !self.is_unset();
             SessionAmounts {
                 estimated_cost_cny: known
                     .then_some(self.input + self.output + self.cache_read + self.cache_write),
-                provider_credits: None,
                 credits_partial: known,
                 estimate_partial: known,
+                ..Default::default()
             }
-        })
+        });
+        // Pre-USD snapshots used the same fixed conversion. Only convert the
+        // explicit API estimate, never the old mixed total or provider credits.
+        amounts.estimated_cost_usd = amounts.estimated_cost_cny.map(|n| n / gpt::CNY_PER_USD);
+        amounts
     }
 
     pub(crate) fn record_request(&mut self, parts: [f64; 4], priced: bool, credits: Option<f64>) {
@@ -344,8 +413,9 @@ impl CostSplit {
         }
         if priced {
             self.add(parts);
-            amounts.estimated_cost_cny =
-                Some(self.input + self.output + self.cache_read + self.cache_write);
+            let estimate = self.input + self.output + self.cache_read + self.cache_write;
+            amounts.estimated_cost_cny = Some(estimate);
+            amounts.estimated_cost_usd = Some(estimate / gpt::CNY_PER_USD);
         } else {
             amounts.estimate_partial = true;
         }
@@ -475,6 +545,8 @@ fn model_from_builtin(m: builtin::Model) -> Model {
         output: m.output,
         context_window: m.context_window,
         codex_window: Default::default(),
+        declared_input_limit: None,
+        declared_output_limit: None,
         supports_image_detail_original: false,
         max_tokens: m.max_tokens,
         cost,
@@ -558,7 +630,10 @@ pub fn effective_max_tokens(model: &Model) -> i32 {
     } else {
         16384
     };
-    capped_output_tokens(declared, model.context_window)
+    let bounded = model
+        .declared_output_limit
+        .map_or(declared, |cap| cap.min(declared));
+    capped_output_tokens(bounded, model.context_window)
 }
 
 /// UserModelsPath returns ~/.future/agent/models.json.
@@ -641,10 +716,7 @@ fn resolve_default_model(
 
     let chosen = saved_default.trim();
     if !chosen.is_empty() {
-        let matches = |m: &Model| {
-            (credentialed(m) || m.is_codex())
-                && (format!("{}/{}", m.provider, m.id) == chosen || m.id == chosen)
-        };
+        let matches = |m: &Model| (credentialed(m) || m.is_cli()) && m.matches_reference(chosen);
         if let Some(m) = all.iter().find(|m| matches(m) && !m.hide) {
             return Some(format!("{}/{}", m.provider, m.id));
         }
@@ -661,7 +733,7 @@ fn resolve_default_model(
 
     all.iter()
         .find(|m| !m.hide && credentialed(m))
-        .or_else(|| all.iter().find(|m| m.is_codex() && !m.hide))
+        .or_else(|| all.iter().find(|m| m.is_cli() && !m.hide))
         .map(|m| format!("{}/{}", m.provider, m.id))
 }
 
@@ -765,21 +837,19 @@ fn load_user_models_with_overrides(
 
         // Use provider-level api_key if present, otherwise models will rely on auth.json
         let api_key = provider.api_key.clone().unwrap_or_default();
-        let is_codex_provider = provider_name == codex::PROVIDER;
+        let adapter = CliAdapter::for_provider(&provider_name);
+        // An omitted CLI protocol inherits the discovery result. CLI overrides
+        // cannot substitute an HTTP endpoint for the checked stdio route.
         let provider_api = provider.api.unwrap_or_else(|| {
-            if is_codex_provider {
-                "openai-responses".to_string()
+            if adapter.is_some() {
+                String::new()
             } else {
                 "openai".to_string()
             }
         });
-        let provider_base_url = provider.base_url.clone().unwrap_or_else(|| {
-            if is_codex_provider {
-                codex::ENDPOINT.to_string()
-            } else {
-                String::new()
-            }
-        });
+        let provider_base_url = adapter
+            .map(|a| a.endpoint().to_owned())
+            .unwrap_or_else(|| provider.base_url.unwrap_or_default());
 
         // Load explicit models
         for model in provider.models.unwrap_or_default() {
@@ -845,16 +915,8 @@ fn load_user_models_with_overrides(
                     m.compat.insert(k.clone(), v.clone());
                 }
             }
-            if is_codex_provider {
-                // A codex-cli override entry only needs to name the model and
-                // the fields it wants to change. Keep the stdio transport when
-                // the entry omits or blanks the provider address/protocol.
-                if m.base_url.is_empty() {
-                    m.base_url = codex::ENDPOINT.to_string();
-                }
-                if m.api.is_empty() {
-                    m.api = "openai-responses".to_string();
-                }
+            if m.is_codex() {
+                gpt::configure(&mut m, model.pricing_usd);
             }
             // A generation whose endpoint fixes the effort vocabulary does not
             // need the entry to spell it out (see `implied_reasoning_effort`);
@@ -920,6 +982,8 @@ struct ModelConfig {
     limit: Option<ModelLimit>,
     #[serde(rename = "cost", default)]
     cost: Option<ModelCost>,
+    #[serde(rename = "pricingUsd", default)]
+    pricing_usd: Option<serde_json::Value>,
     /// If true, the model is hidden from model lists but still callable.
     #[serde(default)]
     hide: bool,
@@ -1069,20 +1133,17 @@ fn find_best_builtin_match<'a>(user_model: &Model, builtins: &'a [Model]) -> Opt
 /// - `headers` — merge from builtin
 fn enrich_user_models(user_models: &mut [Model], builtins: &[Model]) {
     for user_model in user_models.iter_mut() {
-        if user_model.provider == codex::PROVIDER {
-            // Codex CLI models are discovered dynamically; a matching
-            // models.json entry is an override, not a separate catalog entry.
-            // Do not backfill it from an unrelated builtin model that happens
-            // to share its id (for example the Future platform's same-named
-            // GPT); the Codex discovery merge supplies these when available.
-            let (context_window, max_tokens) = codex::default_limits(&user_model.id);
-            // An explicit value equal to the fallback must survive rediscovery too.
+        if user_model.is_cli() {
+            // CLI entries overlay discovery, never an unrelated builtin sharing the ID.
             user_model.codex_window.explicit = user_model.context_window > 0;
-            if !user_model.codex_window.explicit {
-                user_model.context_window = context_window;
-            }
-            if user_model.max_tokens == 0 {
-                user_model.max_tokens = max_tokens;
+            if user_model.is_codex() {
+                let (context_window, max_tokens) = codex::default_limits(&user_model.id);
+                if !user_model.codex_window.explicit {
+                    user_model.context_window = context_window;
+                }
+                if user_model.max_tokens == 0 {
+                    user_model.max_tokens = max_tokens;
+                }
             }
             continue;
         }
@@ -1222,10 +1283,10 @@ pub struct Registry {
     auth_store: crate::AuthStore,
 }
 
-/// Apply a `models.json` codex-cli entry on top of the model discovered from
-/// Codex. Explicit configured values win; omitted fields keep the discovered
+/// Apply a `models.json` CLI entry on top of its discovery result.
+/// Explicit configured values win; omitted fields keep the discovered
 /// model's transport, thinking vocabulary, input modalities and limits.
-fn merge_codex_config(configured: &mut Model, discovered: &Model) {
+fn merge_cli_config(configured: &mut Model, discovered: &Model) {
     if configured.name == configured.id && !discovered.name.is_empty() {
         configured.name = discovered.name.clone();
     }
@@ -1247,6 +1308,8 @@ fn merge_codex_config(configured: &mut Model, discovered: &Model) {
     if configured.output.is_empty() {
         configured.output = discovered.output.clone();
     }
+    configured.declared_input_limit = discovered.declared_input_limit;
+    configured.declared_output_limit = discovered.declared_output_limit;
     configured.codex_window = CodexWindow {
         explicit: configured.codex_window.explicit,
         ..discovered.codex_window
@@ -1266,17 +1329,21 @@ fn merge_codex_config(configured: &mut Model, discovered: &Model) {
             .clone()
             .filter(|level| configured.thinking_levels.contains(level));
     }
-    if !configured.custom_rates[0] && configured.cost.input == 0.0 {
-        configured.cost.input = discovered.cost.input;
-    }
-    if !configured.custom_rates[1] && configured.cost.output == 0.0 {
-        configured.cost.output = discovered.cost.output;
-    }
-    if !configured.custom_rates[2] && configured.cost.cache_read == 0.0 {
-        configured.cost.cache_read = discovered.cost.cache_read;
-    }
-    if !configured.custom_rates[3] && configured.cost.cache_write == 0.0 {
-        configured.cost.cache_write = discovered.cost.cache_write;
+    // Explicit USD tariffs may legitimately contain zero. Only inherit the
+    // CLI catalogue where neither a tariff nor a final CNY override was set.
+    if !configured.is_codex() || gpt::configured(configured).is_none() {
+        if !configured.custom_rates[0] && configured.cost.input == 0.0 {
+            configured.cost.input = discovered.cost.input;
+        }
+        if !configured.custom_rates[1] && configured.cost.output == 0.0 {
+            configured.cost.output = discovered.cost.output;
+        }
+        if !configured.custom_rates[2] && configured.cost.cache_read == 0.0 {
+            configured.cost.cache_read = discovered.cost.cache_read;
+        }
+        if !configured.custom_rates[3] && configured.cost.cache_write == 0.0 {
+            configured.cost.cache_write = discovered.cost.cache_write;
+        }
     }
     for (key, value) in &discovered.compat {
         configured
@@ -1293,44 +1360,44 @@ fn merge_codex_config(configured: &mut Model, discovered: &Model) {
 }
 
 impl Registry {
-    /// Register Codex CLI's discovered models. A codex-cli auth entry still
-    /// owns that provider (and conflicts with discovery), but a codex-cli entry
-    /// in models.json no longer suppresses discovery: it overlays the matching
-    /// discovered model (notably its contextWindow/maxTokens). `reload()`
-    /// replays the base Codex snapshot onto freshly loaded user config, so a
-    /// changed or removed override takes effect without re-running discovery.
+    #[cfg(test)]
     pub(crate) fn replace_codex_models(&mut self, models: Vec<Model>) -> bool {
-        if self.builtin.iter().any(Model::is_codex) {
-            std::sync::Arc::make_mut(&mut self.builtin).retain(|m| !m.is_codex());
+        self.replace_cli_models(CliAdapter::Codex, models)
+    }
+
+    /// Only selected discoveries belong in this snapshot. The control plane
+    /// keeps the full catalogue so changing selection needs no CLI invocation.
+    pub(crate) fn replace_cli_models(&mut self, adapter: CliAdapter, models: Vec<Model>) -> bool {
+        let provider = adapter.provider();
+        if self.builtin.iter().any(|m| m.provider == provider) {
+            std::sync::Arc::make_mut(&mut self.builtin).retain(|m| m.provider != provider);
         }
         if !models.is_empty() {
-            if self.auth_store.has_entry(codex::PROVIDER) {
+            if self.auth_store.has_entry(provider) {
                 return false;
             }
-            for discovered in models {
-                let builtin = std::sync::Arc::make_mut(&mut self.builtin);
-                if let Some(existing) = builtin.iter_mut().find(|model| {
-                    model.provider == discovered.provider && model.id == discovered.id
-                }) {
-                    *existing = discovered;
-                } else {
-                    builtin.push(discovered);
-                }
-            }
+            std::sync::Arc::make_mut(&mut self.builtin).extend(
+                models
+                    .into_iter()
+                    .filter(|m| m.provider == provider && m.is_cli()),
+            );
         }
         true
     }
 
-    // Auth and Future catalogue rebuilds must preserve the host CLI snapshot.
+    // Replay only the live, filtered snapshots against fresh models.json overrides.
     pub(crate) fn reload(&mut self) {
         let mut fresh = Self::new();
-        fresh.replace_codex_models(
-            self.builtin
-                .iter()
-                .filter(|m| m.is_codex())
-                .cloned()
-                .collect(),
-        );
+        for adapter in CliAdapter::ALL {
+            fresh.replace_cli_models(
+                adapter,
+                self.builtin
+                    .iter()
+                    .filter(|m| m.provider == adapter.provider() && m.is_cli())
+                    .cloned()
+                    .collect(),
+            );
+        }
         *self = fresh;
     }
 
@@ -1406,12 +1473,9 @@ impl Registry {
     /// exact by provider; no model-id or account-wide fallback is permitted.
     pub fn resolve_for_request(&self, id: &str) -> Option<(Model, String)> {
         let mut model = self.resolve(id)?;
-        if model.is_codex() {
+        if CliAdapter::for_provider(&model.provider).is_some() {
             // A user-defined models.json route is not a successful CLI check.
-            return self
-                .builtin
-                .iter()
-                .any(|m| m.is_codex() && m.id == model.id)
+            return (model.is_cli() && self.live_cli_model(&model).is_some())
                 .then_some((model, String::new()));
         }
         // Future auth stores the platform API root (`{platform}/api`), not an
@@ -1451,10 +1515,7 @@ impl Registry {
         if let Some((model, api_key)) = self.resolve_for_request(id) {
             return Some((format!("{}/{}", model.provider, model.id), model, api_key));
         }
-        if id
-            .split_once('/')
-            .is_some_and(|(provider, _)| provider == codex::PROVIDER)
-        {
+        if CliAdapter::for_reference(id).is_some() {
             return None;
         }
         // No recorded identity (a direct/ephemeral run with an empty reference)
@@ -1491,10 +1552,7 @@ impl Registry {
     /// back in never restored the model the user had chosen.
     pub fn reference_is_stale(&self, id: &str) -> bool {
         // A CLI logout or temporary discovery failure must never reroute a session.
-        if id
-            .split_once('/')
-            .is_some_and(|(provider, _)| provider == codex::PROVIDER)
-        {
+        if CliAdapter::for_reference(id).is_some() {
             return false;
         }
         if id.trim().is_empty() {
@@ -1568,6 +1626,9 @@ impl Registry {
     /// longer usable. The user-selected global default wins within the same
     /// provider, followed by provider-recommended models and stable id order.
     pub fn replacement_model(&self, current: &str) -> Option<String> {
+        if CliAdapter::for_reference(current).is_some() {
+            return None;
+        }
         let current_provider = current.split_once('/').map(|(provider, _)| provider);
         let global_default = get_default_model_with(self);
         if let (Some(provider), Some(default)) = (current_provider, global_default.as_deref()) {
@@ -1607,7 +1668,7 @@ impl Registry {
     /// catalog still cold) cannot hand the conversation to another vendor.
     pub fn same_provider_replacement(&self, current: &str) -> Option<String> {
         let provider = current.split_once('/')?.0;
-        if provider.is_empty() {
+        if provider.is_empty() || CliAdapter::for_provider(provider).is_some() {
             return None;
         }
         let global_default = get_default_model_with(self);
@@ -1636,17 +1697,34 @@ impl Registry {
             .map(|model| format!("{}/{}", model.provider, model.id))
     }
 
+    /// Settings shows the same name and price overrides as the picker, even
+    /// for discoveries currently excluded from the request registry.
+    pub(crate) fn cli_override(&self, discovered: &Model) -> Option<Model> {
+        let mut configured = self
+            .user
+            .iter()
+            .find(|m| m.provider == discovered.provider && m.id == discovered.id)?
+            .clone();
+        merge_cli_config(&mut configured, discovered);
+        Some(configured)
+    }
+
+    pub(crate) fn live_cli_model(&self, model: &Model) -> Option<&Model> {
+        self.builtin
+            .iter()
+            .find(|b| b.provider == model.provider && b.id == model.id && b.is_cli())
+    }
+
     fn apply_override(&self, model: &mut Model) {
         // Merge on the resolved copy, not the configured template. Otherwise a
         // recheck cannot tell an inherited modality from a user restriction.
-        if model.is_codex() && self.is_user_defined(model) {
-            if let Some(discovered) = self
-                .builtin
-                .iter()
-                .find(|b| b.is_codex() && b.id == model.id)
-            {
-                merge_codex_config(model, discovered);
+        if model.is_cli() {
+            if self.is_user_defined(model) {
+                if let Some(discovered) = self.live_cli_model(model) {
+                    merge_cli_config(model, discovered);
+                }
             }
+            return;
         }
         if let Some(ov) = self.provider_overrides.get(&model.provider) {
             if let Some(ref url) = ov.base_url {
@@ -1712,7 +1790,7 @@ impl Registry {
             if model.hide
                 || model.provider.is_empty()
                 || model.provider == "future"
-                || model.is_codex()
+                || model.is_cli()
             {
                 continue;
             }
@@ -1748,12 +1826,12 @@ impl Registry {
         ids
     }
 
-    // Keep inactive Codex overrides for the next discovery, but never treat
+    // Keep inactive CLI overrides for the next discovery, but never treat
     // them as standalone models (including bare IDs and saved defaults).
     fn active_user_models(&self) -> impl Iterator<Item = &Model> {
         self.user
             .iter()
-            .filter(|m| !m.is_codex() || self.builtin.iter().any(|b| b.is_codex() && b.id == m.id))
+            .filter(|m| !m.is_cli() || self.live_cli_model(m).is_some())
     }
 
     /// Resolve a model ID to a Model (checks user first, then builtin)
@@ -1768,6 +1846,10 @@ impl Registry {
         {
             self.apply_override(&mut model);
             return Some(model);
+        }
+        // A failed CLI identity must not resolve as another provider's bare ID.
+        if CliAdapter::for_reference(id).is_some() {
+            return None;
         }
         // Check user models first by exact ID
         if let Some(mut m) = self.active_user_models().find(|m| m.id == id).cloned() {

@@ -285,6 +285,11 @@ fn model_with_cache(row: &Value, cache: &discovery::Windows) -> Option<Model> {
         output: vec!["text".into()],
         context_window: codex_window.map_or(fallback, CodexWindow::effective),
         codex_window: codex_window.unwrap_or_default(),
+        declared_input_limit: row["maxInputTokens"].as_u64().filter(|n| *n > 0),
+        declared_output_limit: row["maxOutputTokens"]
+            .as_u64()
+            .and_then(|n| i32::try_from(n).ok())
+            .filter(|n| *n > 0),
         supports_image_detail_original: row["supportsImageDetailOriginal"]
             .as_bool()
             .or(cached.original_image)
@@ -295,6 +300,19 @@ fn model_with_cache(row: &Value, cache: &discovery::Windows) -> Option<Model> {
 }
 
 mod runtime;
+
+// Both RPC control tests and transport tests touch the process-wide lease pool.
+#[cfg(test)]
+pub(crate) static TEST_POOL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) fn runtime_generation() -> u64 {
+    runtime::generation()
+}
+
+pub(super) fn forget(session: &str) {
+    runtime::forget(session);
+}
 
 pub(crate) fn reset_runtime() {
     runtime::reset();
@@ -421,12 +439,22 @@ async fn run(
     lease.inject(thread, history, effort, request, tx).await
 }
 
+fn is_view_observation(message: &crate::types::AgentMessage) -> bool {
+    message.role == "user"
+        && message
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| meta.contains_key("viewImage"))
+}
+
 fn has_video_attachment(request: &ModelRequest) -> bool {
     request
         .messages
         .iter()
         .rev()
-        .find(|m| m.role == "user")
+        // A sampled frame is a tool observation, not a new user turn. Dropping
+        // the video instructions here would invalidate the pending tool reply.
+        .find(|m| m.role == "user" && !is_view_observation(m))
         .and_then(|m| m.metadata.as_ref()?.get("attachments")?.as_array())
         .is_some_and(|items| {
             items.iter().any(|item| {
@@ -448,7 +476,9 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
             })
         })
         .collect();
-    let mut developer = "Use only the tools provided by FutureOS.".to_string();
+    // In isolated mode Codex lowers nonempty base instructions twice. Supply
+    // exactly one developer message and explicitly suppress both CLI defaults.
+    let mut developer = request.system_prompt.clone();
     // app-server has no hard max_output_tokens field. Guide the model rather
     // than truncating streamed tool arguments or misreporting billed usage.
     if let Some(budget) = target
@@ -467,16 +497,11 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
     if let Some(name) = super::schema::required_tool(target, request)? {
         developer.push_str(&format!(" You must call the {name} tool."));
     }
-    let instructions = if request.system_prompt.is_empty() {
-        "You are a helpful assistant."
-    } else {
-        &request.system_prompt
-    };
     let mut params = json!({
         "ephemeral": true, "isolatedDynamicTools": true, "environments": [],
         "experimentalRawEvents": true,
         "model": target.model_id, "dynamicTools": tools,
-        "baseInstructions": instructions, "developerInstructions": developer
+        "baseInstructions": "", "developerInstructions": developer, "allowProviderModelFallback": false
     });
     if target.model_id.starts_with("gpt-") {
         // Scope the override to this ephemeral thread, not the user's Codex config.

@@ -991,6 +991,15 @@ test("edits the name, the model and the thinking level", async () => {
   }));
 });
 
+test("the host CLI selection takes precedence over stale task model visibility", async () => {
+  mockRemote.capabilities.add("opencode_adapter_v1");
+  models.push({ provider: "opencode-cli", id: "opencode-go/demo", label: "Demo" });
+  settings = { ...settings, hiddenModels: ["opencode-cli/opencode-go/demo"] };
+  await remount();
+  await openTask();
+  expect(chip("Demo · opencode-cli")).toBeTruthy();
+});
+
 test("offers only the enabled models, and keeps a disabled one selectable", async () => {
   settings = { ...settings, hiddenModels: ["openai/gpt-5"] };
   detail = taskDetail({ modelId: "openai/gpt-5" });

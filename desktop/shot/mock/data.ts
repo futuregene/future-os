@@ -440,6 +440,9 @@ export const refreshedSessionUsage = {
   providerCredits: 8.25,
   creditsPartial: true,
   estimatedCostCny: 1.3904,
+  estimatedCostUsd: 1.3904 / 7,
+  openCodeCostUsd: 0.00732,
+  openCodePartial: false,
   estimatePartial: false,
   costCny: 1.3904,
   costInputCny: 0.8736,
@@ -2015,6 +2018,8 @@ export const remotePeers: MockPeer[] = [
       "approval_tier_v1",
       "auto_approval_v1",
       "provider_management_v1",
+      "codex_adapter_v1",
+      "opencode_adapter_v1",
       "workspace_create_v1",
       "workspace_pinning_v1",
       // The host's skills go in the client's `/` menu, which is the capability

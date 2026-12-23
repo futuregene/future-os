@@ -191,6 +191,22 @@ pub(crate) fn retryable_for_features(payload: &Value, features: &[String]) -> bo
     true
 }
 
+/// Check the actual connection, not the last peer summary: a reconnect may
+/// have reached an older host. These are host flags, never client declarations.
+fn check_adapter_feature(payload: &Value, features: &[String]) -> Result<(), crate::Error> {
+    let required = match payload.get("type").and_then(Value::as_str) {
+        Some("codex_adapter") => "codex_adapter_v1",
+        Some("opencode_adapter") => "opencode_adapter_v1",
+        _ => return Ok(()),
+    };
+    if !features.iter().any(|flag| flag == required) {
+        return Err(crate::Error::Message(format!(
+            "Host does not support {required}."
+        )));
+    }
+    Ok(())
+}
+
 /// One immutable command body for the initial attempt and every retry.
 pub(crate) fn command_plaintext(mut payload: Value, bridge: &str) -> Result<Vec<u8>, crate::Error> {
     if let Some(object) = payload.as_object_mut() {
@@ -821,6 +837,7 @@ impl PeerSession {
     ) -> Result<Reply, crate::Error> {
         // Read before the envelope fields are added: the whitelist is a property
         // of the command, not of the lane it is sent on.
+        check_adapter_feature(&payload, &self.features)?;
         let retryable = retryable_for_features(&payload, &self.features);
         let plaintext = command_plaintext(payload, &self.bridge_instance_id)?;
         if retryable {
@@ -1669,6 +1686,18 @@ async fn exchange(
 #[cfg(all(test, not(miri)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapters_are_independent_host_capabilities() {
+        let old = ["provider_management_v1".into(), "codex_adapter_v1".into()];
+        let codex = json!({"type":"codex_adapter", "action":"status"});
+        let opencode = json!({"type":"opencode_adapter", "action":"enable"});
+        assert!(check_adapter_feature(&codex, &[]).is_err());
+        check_adapter_feature(&codex, &old).unwrap();
+        assert!(check_adapter_feature(&opencode, &old).is_err());
+        check_adapter_feature(&opencode, &["opencode_adapter_v1".into()]).unwrap();
+        assert!(!retryable_for_features(&opencode, &old));
+    }
 
     #[test]
     fn command_subjects_use_the_hosts_two_lane_names() {

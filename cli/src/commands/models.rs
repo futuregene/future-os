@@ -4,6 +4,7 @@
 
 use crate::output::Output;
 use crate::rpc::{grpc_addr, RunClient};
+use future_rpc::cli_adapter::CliAdapter;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -133,19 +134,25 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
     // `const nonFlags = args.filter(a => !a.startsWith("--"));`
     let non_flags: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
 
-    if non_flags.first().is_some_and(|s| s.as_str() == "codex") {
-        let action = non_flags.get(1).map_or("status", |s| s.as_str());
-        if non_flags.len() > 2
-            || !matches!(action, "status" | "enable" | "disable" | "recheck")
-            || args.iter().any(|s| s.starts_with("--") && s != "--json")
-        {
-            return fail(
+    let adapter = match non_flags.first().map(|arg| arg.as_str()) {
+        Some("codex") => Some(CliAdapter::Codex),
+        Some("opencode") => Some(CliAdapter::OpenCode),
+        _ => None,
+    };
+    if let Some(adapter) = adapter {
+        let parsed = adapter.parse_args(non_flags.iter().skip(1).map(|arg| arg.as_str()));
+        let (action, ids) = match parsed {
+            Ok(parsed) if !args.iter().any(|s| s.starts_with("--") && s != "--json") => parsed,
+            _ => return fail(
                 json_flag,
                 out,
-                "Usage: future models codex [status|enable|disable|recheck] [--json]",
-            );
-        }
-        let data = match RunClient::new(&grpc_addr()).codex_adapter(action).await {
+                &format!("Usage: future models {} [status|enable|disable|recheck|set_models [ID ...]|all_models] [--json]", non_flags[0]),
+            ),
+        };
+        let data = match RunClient::new(&grpc_addr())
+            .cli_adapter(adapter, action, ids)
+            .await
+        {
             Ok(data) => data,
             Err(error) => return fail(json_flag, out, &error),
         };
@@ -155,9 +162,24 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
             let state = data["state"].as_str().unwrap_or("unknown");
             let version = data["version"].as_str().unwrap_or("—");
             out.log(&format!(
-                "Codex CLI: {state} · version {version} · {} models",
+                "{} CLI: {state} · version {version} · {} models",
+                adapter.name(),
                 data["modelCount"]
             ));
+            if let Some(models) = data["models"].as_array() {
+                out.log(if data["allModels"] == true {
+                    "All models, including future discoveries"
+                } else {
+                    "Selected models only"
+                });
+                for model in models {
+                    let mark = if model["enabled"] == true { "x" } else { " " };
+                    let id = model["id"].as_str().unwrap_or_default();
+                    let label = model["label"].as_str().unwrap_or_default();
+                    let free = if model["free"] == true { " (free)" } else { "" };
+                    out.log(&format!("  [{mark}] {id}  {label}{free}"));
+                }
+            }
         }
         return Ok(());
     }
@@ -563,6 +585,50 @@ mod tests {
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[0].message, "status");
         assert_eq!(sent[1].message, "recheck");
+    }
+
+    #[tokio::test]
+    async fn opencode_selection_sends_local_ids_and_distinguishes_none_from_all() {
+        let _guard = crate::test_env::lock_env().await;
+        let agent = crate::test_server::MockAgent::respond(
+            "opencode_adapter",
+            r#"{"enabled":true,"state":"ready","modelCount":1,"allModels":false,"models":[{"id":"opencode/foo-free","label":"Foo","enabled":true,"free":true},{"id":"opencode-go/foo","label":"Go","enabled":false,"free":false}]}"#,
+        );
+        let addr = crate::test_server::spawn_mock(agent.clone()).await;
+        let _env = crate::test_env::EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from(addr),
+        )]);
+        let (out, cap) = Output::memory();
+        for line in [
+            "opencode",
+            "opencode set_models opencode/foo-free",
+            "opencode set_models",
+            "opencode all_models",
+        ] {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            models(&args, &out).await.unwrap();
+        }
+        let text = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("[x] opencode/foo-free  Foo (free)"));
+        assert!(text.contains("[ ] opencode-go/foo"));
+        for line in [
+            "opencode enable extra",
+            "opencode set_models --bad",
+            "opencode set_models opencode-cli/opencode/foo",
+        ] {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            assert!(models(&args, &out).await.is_err());
+        }
+        let sent = agent.seen_of("opencode_adapter");
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[0].message, "status");
+        assert_eq!(sent[1].message, "set_models");
+        assert_eq!(sent[1].enabled_models, ["opencode/foo-free"]);
+        assert_eq!(sent[2].message, "set_models");
+        assert!(sent[2].enabled_models.is_empty());
+        assert_eq!(sent[3].message, "all_models");
+        assert!(sent[3].enabled_models.is_empty());
     }
 
     /// Mock agent serving two providers' worth of models.

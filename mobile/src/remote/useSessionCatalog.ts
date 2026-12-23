@@ -104,7 +104,7 @@ export function useSessionCatalog(
       ),
     [],
   );
-  const [sessions, setSessions] = useState<RemoteSession[]>([]);
+  const [sessions, setSessionsState] = useState<RemoteSession[]>([]);
   const [sessionWindow, setSessionWindowState] = useState<SessionWindowState>({
     pageCursor: null,
     totalRoots: null,
@@ -205,9 +205,14 @@ export function useSessionCatalog(
     modelsRef.current = models;
   }, [models]);
 
-  useEffect(() => {
-    sessionsRef.current = sessions;
-  }, [sessions]);
+  // A second packet can arrive before React commits the first. Advance the
+  // merge base with the version gate, not one render later: otherwise an
+  // unrelated delta can restore a running row whose terminal we just applied.
+  const setSessions = useCallback((update: SetStateAction<RemoteSession[]>) => {
+    const next = typeof update === "function" ? update(sessionsRef.current) : update;
+    sessionsRef.current = next;
+    setSessionsState(next);
+  }, []);
 
   useEffect(
     () => () => {
@@ -262,7 +267,7 @@ export function useSessionCatalog(
         });
       }
     },
-    [selectedRef, markSync, onFinished, rememberRun],
+    [selectedRef, markSync, onFinished, rememberRun, setSessions],
   );
 
   /** An optimistic title wins over the host's copy until the host confirms it. */
@@ -278,7 +283,8 @@ export function useSessionCatalog(
     (
       list: RemoteSession[],
       version?: SnapshotVersion,
-      overridesAtRead?: Record<string, string>,
+      // undefined = push, null = self-heal read that preserves optimistic titles.
+      overridesAtRead?: Record<string, string> | null,
       window?: SessionsWindow,
     ) => {
       // A fresh read may repeat the current version yet still confirm that an
@@ -322,6 +328,15 @@ export function useSessionCatalog(
     [commitSessions, decorateSessions, setTitleOverrides, updateSessionWindow],
   );
 
+  // A partial update cannot account for skipped revisions. Leave the gate
+  // behind so the heartbeat pulls a fresh window even if other conversations
+  // keep producing activity after a completion packet was lost.
+  const acceptPartial = useCallback((version?: SnapshotVersion) => {
+    const gate = versionGate.current;
+    if (version && version.revision !== gate.revision("sessions") + 1) return false;
+    return gate.accept("sessions", version);
+  }, []);
+
   /**
    * Apply a row-level catalogue packet, for a connection that declared
    * `catalog_delta_v1`.
@@ -335,7 +350,10 @@ export function useSessionCatalog(
    */
   const applySessionDelta = useCallback(
     (packet: CatalogDeltaPacket): boolean => {
-      if (!versionGate.current.accept("sessions", packet.version)) return false;
+      const accepted = packet.full
+        ? versionGate.current.accept("sessions", packet.version)
+        : acceptPartial(packet.version);
+      if (!accepted) return false;
       const windowed = packet.nextCursor !== undefined || packet.totalRoots !== undefined;
       let merged = applyCatalogDelta(sessionsRef.current, packet);
       if (packet.full) {
@@ -374,7 +392,7 @@ export function useSessionCatalog(
       commitSessions(decorateSessions(merged));
       return true;
     },
-    [commitSessions, decorateSessions, updateSessionWindow],
+    [acceptPartial, commitSessions, decorateSessions, updateSessionWindow],
   );
 
   /**
@@ -394,7 +412,7 @@ export function useSessionCatalog(
    */
   const applySessionActivity = useCallback(
     (activity: SessionActivity[], version?: SnapshotVersion): boolean => {
-      if (!versionGate.current.accept("sessions", version)) return false;
+      if (!acceptPartial(version)) return false;
       if (activity.length === 0) return true;
       const moved = new Map<string, number>();
       for (const row of activity) {
@@ -414,7 +432,7 @@ export function useSessionCatalog(
       });
       return true;
     },
-    [],
+    [acceptPartial, setSessions],
   );
 
   /**
@@ -434,7 +452,7 @@ export function useSessionCatalog(
     if (!client) return;
     const epoch = catalogEpoch.current;
     const revision = ++revisions.current.sessions;
-    const overridesAtRead = keepOptimistic ? undefined : titleOverridesRef.current;
+    const overridesAtRead = keepOptimistic ? null : titleOverridesRef.current;
     markSync("sessions", "syncing");
     try {
       const response = await client.requestRetry<SessionsData>(
@@ -744,7 +762,6 @@ export function useSessionCatalog(
     markSync("sessions", "idle");
     markSync("workspaces", "idle");
     setSessions([]);
-    sessionsRef.current = [];
     pagedIdsRef.current = [];
     workspacesFlightRef.current = null;
     updateSessionWindow({ pageCursor: null, totalRoots: null, loadingMore: false });
@@ -756,7 +773,7 @@ export function useSessionCatalog(
     // whatever this machine says about that session when control comes back.
     lastStatusRef.current = {};
     liveRuns.current.clear();
-  }, [markSync, setTitleOverrides, updateSessionWindow]);
+  }, [markSync, setSessions, setTitleOverrides, updateSessionWindow]);
 
   /** Drop catalogue state (unpair / credentials cleared). */
   const applyWorkspaces = useCallback(
@@ -782,7 +799,6 @@ export function useSessionCatalog(
     if (modelRecoveryRef.current.timer) clearTimeout(modelRecoveryRef.current.timer);
     modelRecoveryRef.current.timer = null;
     setSessions([]);
-    sessionsRef.current = [];
     pagedIdsRef.current = [];
     workspacesFlightRef.current = null;
     updateSessionWindow({ pageCursor: null, totalRoots: null, loadingMore: false });
@@ -795,7 +811,7 @@ export function useSessionCatalog(
     lastStatusRef.current = {};
     liveRuns.current.clear();
     notifiedRuns.current.clear();
-  }, [setTitleOverrides, updateSessionWindow]);
+  }, [setSessions, setTitleOverrides, updateSessionWindow]);
 
   const generateTitle = useCallback(async (sessionId: string, language: string): Promise<string> => {
     const client = clientRef.current;

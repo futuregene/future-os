@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ScrollView, Text, View } from "react-native";
+import { ChevronDown, ChevronRight } from "lucide-react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { Button } from "../../components/Button";
+import { useTheme } from "../../theme/ThemeContext";
 import { useRemoteControls } from "../../remote/RemoteContext";
+import { useCliAdapter, type CliAdapter } from "./useCliAdapter";
 import type { RemoteBuiltinProvider, RemoteCustomProvider } from "../../remote/types";
-import { ResourceStatus, SettingsLink, SettingsSection, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
+import { ResourceStatus, SettingsGroup, SettingsLink, SettingsSection, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
 import { useDesktopResource } from "./useDesktopResource";
 
 /** The account provider is signed in from the desktop; never editable here. */
@@ -39,6 +42,7 @@ export function ProvidersSettingsPage({ onOpenBuiltin, onOpenCustom }: {
   const [showAllBuiltin, setShowAllBuiltin] = useState(false);
   const supported = remote.capabilities?.has("provider_management_v1") ?? false;
   const enabled = remote.desktopOnline && supported;
+  const adapters = (["codex", "opencode"] as const).filter(adapter => remote.capabilities?.has(`${adapter}_adapter_v1`));
   const resource = useDesktopResource(remote.listProviders, remote.desktopSettingsRevision, enabled && remote.desktopReadable);
   const builtin = orderBuiltin(resource.data?.builtin ?? []);
   const custom = resource.data?.custom ?? [];
@@ -49,42 +53,45 @@ export function ProvidersSettingsPage({ onOpenBuiltin, onOpenCustom }: {
 
   return <ScrollView contentContainerStyle={settingsStyles.content} keyboardShouldPersistTaps="handled">
     <Text style={settingsStyles.description}>{t("desktopSettings.providersHint")}</Text>
-    {!remote.desktopOnline || !supported
-      ? <Text style={settingsStyles.description}>{t("desktopSettings.updateDesktop")}</Text>
-      : null}
-    {enabled && remote.desktopReadable && remote.capabilities.has("codex_adapter_v1")
-      ? <CodexAdapterSettings key={remote.activeDesktopId} />
-      : null}
-    {/* Custom providers first, so the user's own entries stay above the built-in catalog. */}
-    <SettingsSection title={t("desktopSettings.customProviders")}>
-      {custom.length === 0
-        ? <Text style={settingsStyles.description}>{t("desktopSettings.noCustomProviders")}</Text>
-        : custom.map(provider => <SettingsLink
+    {!supported && remote.desktopOnline ? <Text style={settingsStyles.description}>{t("desktopSettings.updateDesktop")}</Text> : null}
+    <ResourceStatus loading={resource.loading} failed={resource.failed} onReload={() => void resource.reload()} />
+    <SettingsSection title={t("desktopSettings.customProviders")} action={
+      <Button compact disabled={!enabled} label={t("desktopSettings.addProvider")} onPress={() => onOpenCustom(null)} variant="ghost" />
+    }>
+      {!custom.length && resource.data ? <Text style={settingsStyles.description}>{t("desktopSettings.noCustomProviders")}</Text> : null}
+      <SettingsGroup>
+        {custom.map(provider => <SettingsLink
           key={provider.id}
           label={provider.name}
           description={`${modelCount(provider.models.length)} · ${keyState(provider.hasApiKey)}`}
           disabled={!enabled}
           onPress={() => onOpenCustom(provider)}
         />)}
-      <Button compact disabled={!enabled} label={t("desktopSettings.addProvider")} onPress={() => onOpenCustom(null)} variant="secondary" />
+      </SettingsGroup>
     </SettingsSection>
+    {enabled && remote.desktopReadable && adapters.length > 0 ? <SettingsSection title={t("desktopSettings.cliTitle")}>
+      <SettingsGroup>
+        {adapters.map(adapter => <CliAdapterSettings key={`${remote.activeDesktopId}:${adapter}`} adapter={adapter} />)}
+      </SettingsGroup>
+      <Text style={settingsStyles.description}>{t("desktopSettings.cliProvidersHint")}</Text>
+    </SettingsSection> : null}
     <SettingsSection title={t("desktopSettings.builtinProviders")}>
-      {visibleBuiltin.map(provider => provider.id === FUTURE_PROVIDER_ID
-        ? <View key={provider.id} style={settingsStyles.row}>
-          <View style={settingsStyles.labelContainer}>
+      <SettingsGroup>
+        {visibleBuiltin.map(provider => provider.id === FUTURE_PROVIDER_ID
+          ? <View key={provider.id} style={[settingsStyles.row, settingsStyles.groupRow]}>
             <Text style={settingsStyles.label}>{provider.name}</Text>
             <Text style={settingsStyles.description}>{t("desktopSettings.providerManaged")}</Text>
           </View>
-        </View>
-        : <SettingsLink
-          key={provider.id}
-          label={provider.name}
-          description={provider.requiresBaseUrl
-            ? `${modelCount(provider.modelCount)} · ${t("desktopSettings.providerBaseUrlNeeded")}`
-            : `${modelCount(provider.modelCount)} · ${keyState(provider.hasApiKey)}`}
-          disabled={!enabled}
-          onPress={() => onOpenBuiltin(provider)}
-        />)}
+          : <SettingsLink
+            key={provider.id}
+            label={provider.name}
+            description={provider.requiresBaseUrl
+              ? `${modelCount(provider.modelCount)} · ${t("desktopSettings.providerBaseUrlNeeded")}`
+              : `${modelCount(provider.modelCount)} · ${keyState(provider.hasApiKey)}`}
+            disabled={!enabled}
+            onPress={() => onOpenBuiltin(provider)}
+          />)}
+      </SettingsGroup>
       {foldedBuiltinCount > 0
         ? <Button compact variant="secondary"
           label={showAllBuiltin
@@ -92,62 +99,49 @@ export function ProvidersSettingsPage({ onOpenBuiltin, onOpenCustom }: {
             : t("desktopSettings.showMoreBuiltin", { count: foldedBuiltinCount })}
           onPress={() => setShowAllBuiltin(value => !value)} />
         : null}
-      <ResourceStatus loading={resource.loading} failed={resource.failed} onReload={() => void resource.reload()} />
     </SettingsSection>
   </ScrollView>;
 }
 
 /** Always use the settings page's desktop scope, not the phone's current chat. */
-function CodexAdapterSettings() {
+function CliAdapterSettings({ adapter }: { adapter: CliAdapter }) {
   const { t, i18n } = useTranslation();
   const styles = useSettingsStyles();
-  const { codexAdapter, desktopSettingsRevision, refreshModels } = useRemoteControls();
-  const load = useCallback(() => codexAdapter("status"), [codexAdapter]);
-  const { data, failed, loading, reload } = useDesktopResource(load, desktopSettingsRevision, true);
-  const [pending, setPending] = useState(false);
-  const [saveFailed, setSaveFailed] = useState(false);
-  useEffect(() => {
-    if (failed || pending || data?.state !== "checking") return;
-    const timer = setTimeout(() => void reload(), 1500);
-    return () => clearTimeout(timer);
-  }, [data, failed, pending, reload]);
-
-  async function change(action: "enable" | "disable" | "recheck") {
-    setPending(true);
-    setSaveFailed(false);
-    try {
-      await codexAdapter(action);
-      void refreshModels();
-    } catch {
-      setSaveFailed(true);
-    } finally {
-      // A lost reply need not mean the setting was left unchanged.
-      await reload();
-      setPending(false);
-    }
-  }
-
+  const { data, failed, loading, reload, pending, saveFailed, change } = useCliAdapter(adapter);
   const state = pending || !data ? "checking" : data.state;
-  const message = t(`desktopSettings.codex.state.${state}`, { defaultValue: t("desktopSettings.codex.state.failed") });
+  const message = t(`desktopSettings.${adapter}.state.${state}`, { defaultValue: t(`desktopSettings.${adapter}.state.failed`) });
   const details = data?.enabled && state !== "checking" && !failed
     ? [
       data.version,
-      t("desktopSettings.providerModelCount", { count: data.modelCount }),
-      data.checkedAtMs != null && t("desktopSettings.codex.checked", { time: new Date(data.checkedAtMs).toLocaleString(i18n.language) }),
+      data.checkedAtMs != null && t(`desktopSettings.${adapter}.checked`, { time: new Date(data.checkedAtMs).toLocaleString(i18n.language) }),
     ].filter(Boolean).join(" · ")
     : null;
-  return <SettingsSection>
-    <SettingsSwitch
-      label={t("desktopSettings.codex.title")}
-      description={t("desktopSettings.codex.hint")}
-      value={data?.enabled ?? false}
-      disabled={!data || failed || pending}
-      onChange={value => void change(value ? "enable" : "disable")}
-    />
-    {!failed && !loading ? <Text accessibilityLiveRegion="polite" style={styles.description}>{[message, details].filter(Boolean).join(" · ")}</Text> : null}
-    {saveFailed ? <Text accessibilityRole="alert" style={styles.error}>{t("desktopSettings.codex.saveFailed")}</Text> : null}
-    {data?.enabled && !failed ? <Button compact variant="secondary" disabled={state === "checking"}
-      label={t("desktopSettings.codex.recheck")} onPress={() => void change("recheck")} /> : null}
-    <ResourceStatus loading={loading} failed={failed} onReload={() => void reload()} />
-  </SettingsSection>;
+  const { colors } = useTheme();
+  const [expanded, setExpanded] = useState(false);
+  const title = t(`desktopSettings.${adapter}.title`);
+  const diagnostic = !["disabled", "checking", "ready"].includes(state);
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+  return <View>
+    <View style={styles.cliLine}>
+      <Pressable accessibilityRole="button" accessibilityLabel={t("desktopSettings.showDetails", { name: title })}
+        accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)} style={styles.cliDetails}>
+        <Chevron size={16} color={colors.inkMuted} />
+        <View style={styles.labelContainer}>
+          <Text style={styles.label}>{title}</Text>
+          {!failed && !diagnostic ? <Text style={styles.description} accessibilityLiveRegion="polite">{message}</Text> : null}
+        </View>
+      </Pressable>
+      {data?.enabled && !failed ? <Button compact variant="ghost" disabled={state === "checking"}
+        label={t(`desktopSettings.${adapter}.recheck`)} onPress={() => void change("recheck")} /> : null}
+      <SettingsSwitch label={title} controlOnly value={data?.enabled ?? false} disabled={!data || failed || !!pending}
+        onChange={value => void change(value ? "enable" : "disable")} />
+    </View>
+    {expanded || diagnostic || failed || loading || saveFailed ? <View style={styles.cliInfo}>
+      {expanded ? <Text style={styles.description}>{t(`desktopSettings.${adapter}.hint`)}</Text> : null}
+      {expanded && details ? <Text style={styles.description}>{details}</Text> : null}
+      {diagnostic && !failed ? <Text accessibilityRole="alert" style={styles.error}>{message}</Text> : null}
+      {saveFailed ? <Text accessibilityRole="alert" style={styles.error}>{t(`desktopSettings.${adapter}.saveFailed`)}</Text> : null}
+      <ResourceStatus loading={loading} failed={failed} onReload={() => void reload()} />
+    </View> : null}
+  </View>;
 }

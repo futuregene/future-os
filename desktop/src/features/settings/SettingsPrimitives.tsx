@@ -16,6 +16,7 @@ export { Switch } from "../../components/ui/Switch";
 export function SettingsLinkRow({
   ariaLabel,
   description,
+  icon,
   disabled,
   onClick,
   title,
@@ -28,6 +29,7 @@ export function SettingsLinkRow({
    */
   ariaLabel?: string;
   description?: ReactNode;
+  icon?: ReactNode;
   disabled?: boolean;
   onClick: () => void;
   title: ReactNode;
@@ -45,11 +47,12 @@ export function SettingsLinkRow({
       // the length of the longest line of text. The card's `overflow-hidden`
       // keeps the fill off its rounded corners, which is also why the focus ring
       // is drawn `inset` (an outset ring would be clipped at the row's edges).
-      className="flex w-full items-center gap-4 px-4 py-3.5 text-left transition-colors hover:bg-surface-subtle focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset focus-visible:outline-none disabled:cursor-default disabled:text-ink-muted disabled:hover:bg-transparent"
+      className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-surface-subtle focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset focus-visible:outline-none disabled:cursor-default disabled:text-ink-muted disabled:hover:bg-transparent"
       disabled={disabled}
       onClick={onClick}
       type="button"
     >
+      {icon}
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium text-ink">{title}</div>
         {description ? <div className="mt-0.5 text-xs leading-5 text-ink-muted">{description}</div> : null}
@@ -119,11 +122,13 @@ export function SettingsList({ children }: { children: ReactNode }) {
 
 export function SettingsRow({
   children,
+  compact,
   description,
   stacked,
   title,
 }: {
   children?: ReactNode;
+  compact?: boolean;
   description?: ReactNode;
   /**
    * Put the control **below** the label instead of beside it.
@@ -139,7 +144,7 @@ export function SettingsRow({
   title: ReactNode;
 }) {
   return (
-    <div className={cn("flex gap-4 px-4 py-3.5", stacked ? "flex-col" : "items-center")}>
+    <div className={cn("flex gap-4 px-4", compact ? "py-2" : "py-3.5", stacked ? "flex-col" : "items-center")}>
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium text-ink">{title}</div>
         {description ? <div className="mt-0.5 text-xs leading-5 text-ink-muted">{description}</div> : null}

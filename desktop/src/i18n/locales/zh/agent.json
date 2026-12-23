@@ -114,7 +114,9 @@
     "reasoningSubset": "输出含 {{value}} 个推理 Token",
     "unavailable": "本会话尚无用量记录。",
     "credits": "平台上报的积分消耗",
-    "estimate": "API 等价估算（人民币）",
+    "estimate": "API 等价估算",
+    "openCode": "OpenCode 记录（美元）",
+    "openCodeHint": "OpenCode 记录可能包含估价，不与 API 估价相加。",
     "partial": "仅部分请求",
     "hint": "API 估价不代表实际扣款或剩余额度。「—」表示暂无数据，不是零。"
   },

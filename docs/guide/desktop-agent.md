@@ -61,6 +61,38 @@ lock. Its continued existence is normal: ownership is determined by the OS lock.
 Do not delete it. Live or unclassifiable endpoints are preserved; only verified
 stale sockets can be reclaimed. Listener cleanup removes only its own endpoint.
 
+## Choosing host CLI models
+
+Enable Codex CLI or OpenCode CLI in Settings → Providers. In Settings → Models, search and toggle individual models. Manual selections exclude new IDs. Turn the entire unfiltered group on to follow the catalogue again. With a search filter, bulk changes affect matching rows only. Rechecking, toggling the provider and restarting the Agent preserve the selection. Clients of the same host share it.
+
+Both CLIs supply inference only. FutureOS supplies instructions, history and the tool contract, handles approvals and executes tools. Codex must confirm the ephemeral thread is isolated from its own instructions and tools. OpenCode requires the temporary plugin below. Neither adapter falls back to its CLI's default agent when isolation is unavailable.
+
+Alternatively, use `future models opencode enable` and `future models opencode status`, then `future models opencode set_models opencode-go/subq-savant-1.4-free` to select one model (substitute a listed ID). `set_models` without IDs selects none; `all_models` follows the catalogue. Use `future models codex` for Codex. The corresponding TUI commands are `/opencode` and `/codex`.
+
+FutureOS owns conversation history. Neither adapter resumes your existing CLI chats or relies on CLI history to restore a conversation. Codex reuses an isolated ephemeral thread only for a matching prefix and configuration; otherwise it rebuilds from FutureOS. OpenCode can keep a private transport session across tool calls within one run, never across user requests. A model change, applied history reset, session deletion or orderly Agent shutdown releases the affected idle CLI workers without resetting other conversations.
+
+`future models opencode status --json` and `future models codex status --json` separate `contextWindow` (combined window), `inputLimit` / `outputLimit` (independent provider caps, `null` when not advertised) and `outputReserve` (Agent budget). Admission and automatic compaction use the lower of the independent input cap and the window minus the reserve, less a safety margin. The reserve is not subtracted twice.
+
+### OpenCode CLI
+
+Compare the full model ID and workspace when diagnosing a free model. `provider.free-limit` concerns this route, not necessarily the entire account. `provider.go-active` asks you to select a Go model explicitly; `provider.auth` indicates access was refused. Rate and Go limits can include a retry delay in seconds. OpenCode deliberately jitters Free retry hints, so they are not reset times and do not lock a model. When possible, Free and Go refusals suggest a zero-priced model from the other group. Enable it in Settings → Models and select it explicitly. No automatic replay, model switch, raw error bodies or headers.
+
+The host needs OpenCode CLI v2, such as the CLI bundled with the macOS desktop app. FutureOS uses the CLI's login and imports only `opencode/` and `opencode-go/` chat models. Full model references include both prefixes, e.g. `opencode-cli/opencode-go/subq-savant-1.4-free`. Free requires explicit zero input, output, cache read and cache write rates for the base price and every tier. It does not guarantee access or remaining allowance.
+
+The Token Usage app keeps the OpenCode session amount in USD separate from FutureOS's API estimate in CNY and platform credits. OpenCode uses the endpoint's reported amount (including zero) when available and may otherwise estimate from its catalogue. Missing amounts are not zeros. None of these numbers is a subscription invoice.
+
+FutureOS loads an OpenCode v2 plugin in a private child workspace without changing global settings. Both standard and Go use `/prompt` and subscribe to `/event` for text and any public reasoning deltas. Reasoning token counts alone do not yield a reasoning transcript. If the event feed closes early, the final message supplies missing text without resubmission. Usage is counted once from that message. Catalogue estimates are not subscription charges; output budgets are not server-enforced caps.
+
+The plugin consumes a one-shot request file and replaces the CLI context with FutureOS instructions and structured history. Built-in tools are disabled. The `fos_` tool aliases are inert: FutureOS validates, approves and executes calls. The same FutureOS conversation can reuse a private process with matching account, model, variant and tools (up to four idle workers, ten-minute timeout). Process reuse does not guarantee a provider cache hit.
+
+Selecting an available `opencode-cli` model can prewarm one private server if no clean process is idle. Prewarming queries integration metadata in an empty directory, without creating a session or requesting a generation. An unused spare expires after two minutes. Another conversation can borrow a process only after confirmed session removal and CLI and account checks. It gets a fresh private directory, plugin, tools, cache hint and transport ID, never the previous conversation's messages or connection. Each process serves only one conversation at a time and up to eight private workspaces.
+
+On Responses routes, the plugin can preserve OpenCode's own protocol items for incremental requests within the same live transport. This requires matching message IDs and tool calls, including their arguments. If the history does not match, the plugin leaves the FutureOS replay intact. OpenCode decides whether a delta is possible. No additional provider or API key is needed.
+
+For routes supporting `prompt_cache_key`, FutureOS scopes the cache hint to the host conversation, account, standard or Go route, model and reasoning variant instead of the disposable session ID. It orders tool names and schema object keys consistently without reordering messages or arrays. An ambiguous account, unsupported model or explicit model cache key leaves the default intact. The hint contains no conversation text. It neither extends retention nor issues warm-up requests. Cache hit rate is cached input tokens divided by total input tokens; first turns, compaction and upstream routing affect the result.
+
+The private OpenCode process uses the CLI's existing login. Each temporary session is archived first. After a validated tool batch, the same run can reuse its connection for up to 60 seconds while tools execute. The adapter rechecks the account, CLI, model, tools, permissions, ownership and last completed message before continuing. Each request still replaces the entire model context and has a fresh one-shot marker. The connection is retired on timeout, eviction or after 32 steps at most. On completion, failure or cancellation, FutureOS attempts to remove just its own transport session using the CLI API. It checks the random ID, independent ownership marker, temporary directory, archive state and absence of children. It never sweeps old archives. Only after a post-deletion lookup returns 404 may the same exclusive worker for that conversation recycle the random transport ID. The new session must echo a fresh ownership marker. No prior session or marker is resumed. A crash, timeout or failed ownership check may leave records behind. Session removal is not secure erasure and does not affect upstream retention.
+
 ## Codex CLI models and attachments
 
 Enable Codex CLI in Settings → Providers to discover models for the host's signed-in account. Disabling it keeps `providers.codex-cli.models` overrides in `models.json` but removes them from the model list. Re-enabling applies overrides only to models available to the current account.
@@ -68,6 +100,16 @@ Enable Codex CLI in Settings → Providers to discover models for the host's sig
 - `contextWindow` is the usable context. The Agent converts it using the model's reported percentage for this Codex thread only, without editing global settings. `maxTokens` reserves context space. Smaller budgets also guide the model's reply length. Codex CLI does not enforce a hard output cap; actual usage can exceed this budget.
 - `supportsAudio` and `supportsVideo` in `future models --json` describe direct inputs. Only Codex models that advertise audio receive inline audio. Models supporting original image detail can receive images up to 6,000 pixels on the long edge and 10 megapixels, subject to file and encoded size limits.
 - Videos are passed by path. For visual questions, a vision model can sample frames using local FFmpeg when the session permits `shell` and `view_image`. Samples may miss brief actions and do not establish what was audible.
+
+### Updating Codex estimates
+
+The [bundled GPT price list](../../agent/src/models/builtin/gpt-usd.json) supplies defaults. To update a model without rebuilding, merge a `pricingUsd` row into its entry under `providers.codex-cli.models` in `~/.future/agent/models.json`, then reload models or restart the Agent. Do not replace the whole file. Example entry:
+
+```json
+{"id":"gpt-6-luna","pricingUsd":{"input":0.1,"output":0.5,"cacheRead":0.01,"cacheWrite":0.125,"cacheWrite12h":0.25,"longContext":{"after":272000,"input":2,"output":1.5},"fast":2,"flex":0.5}}
+```
+
+The row replaces the whole tariff. The first four fields are required USD prices per million tokens; `cacheWrite12h` defaults to the short write rate `cacheWrite`. Above `longContext.after` total input tokens per request (including cache), multiply input and cache prices by `input` and output by `output`. Optional `fast`, `ultrafast`, `flex` multipliers default to 1. Invalid rows fall back to bundled rates. Existing `cost` fields are final CNY overrides, including zero. Updates do not reprice in-flight or historical requests or change subscription charges.
 
 ## Exit, restart and updates
 

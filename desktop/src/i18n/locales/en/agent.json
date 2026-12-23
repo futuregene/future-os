@@ -118,7 +118,9 @@
     "reasoningSubset": "Output includes {{value}} reasoning tokens",
     "unavailable": "No usage recorded for this conversation yet.",
     "credits": "Provider credits used",
-    "estimate": "API-equivalent estimate (CNY)",
+    "estimate": "API-equivalent estimate",
+    "openCode": "OpenCode record (USD)",
+    "openCodeHint": "OpenCode may estimate its own amount. Do not add it to the API estimate.",
     "partial": "Some requests only",
     "hint": "API estimates are not charges or remaining quota. A dash (—) means no data, not zero."
   },

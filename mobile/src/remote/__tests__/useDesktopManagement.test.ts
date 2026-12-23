@@ -406,3 +406,18 @@ test("Codex actions go to the desktop on the settings lane, with the raw status 
     }
   } finally { act(() => h.tree.unmount()); }
 });
+
+test("adapter settings preserve raw slash IDs, empty selections, and automatic all", async () => {
+  const h = mount();
+  try {
+    h.request.mockResolvedValue({ data: {} });
+    await h.api.opencodeAdapter("set_models", ["opencode/foo-free", "opencode-go/foo"]);
+    await h.api.codexAdapter("set_models", []);
+    await h.api.opencodeAdapter("all_models");
+    expect(h.request.mock.calls).toStrictEqual([
+      [{ type: "opencode_adapter", action: "set_models", modelIds: ["opencode/foo-free", "opencode-go/foo"] }, "settings", 60_000],
+      [{ type: "codex_adapter", action: "set_models", modelIds: [] }, "settings", 60_000],
+      [{ type: "opencode_adapter", action: "all_models" }, "settings", 60_000],
+    ]);
+  } finally { act(() => h.tree.unmount()); }
+});

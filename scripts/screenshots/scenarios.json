@@ -647,7 +647,7 @@
             "shot": "d-thread-usage-dialog.png"
           },
           {
-            "eval": "(() => { const total = document.querySelector('[data-testid=usage-total]'); if (!total) throw new Error('the dialog did not open'); if (total.textContent !== '¥1.3904') throw new Error('the dialog shows a stale amount: ' + total.textContent); return 'refreshed'; })()"
+            "eval": "(() => { const total = document.querySelector('[data-testid=usage-total]'); if (!total) throw new Error('the dialog did not open'); if (total.textContent !== '¥1.3904' || !['$0.198629', '$0.00732'].every(v => document.body.innerText.includes(v))) throw new Error('the dialog shows a stale amount: ' + total.textContent); return 'refreshed'; })()"
           }
         ]
       },
@@ -4560,7 +4560,13 @@
             "shot": "m-usage-entry.png"
           },
           {
-            "eval": "document.querySelector('[role=button][aria-label=\"Token 用量与金额\"]').click()"
+            "tap": "会话操作"
+          },
+          {
+            "wait": 450
+          },
+          {
+            "tap": "Token 用量与金额"
           },
           {
             "wait": 1200
@@ -4572,7 +4578,7 @@
             "shot": "m-usage-sheet.png"
           },
           {
-            "eval": "(() => { if (!document.body.innerText.includes('¥1.3904')) throw new Error('the refreshed amount did not reach the sheet'); return 'refreshed'; })()"
+            "eval": "(() => { if (!['¥1.3904', '$0.198629', '$0.00732'].every(v => document.body.innerText.includes(v))) throw new Error('the refreshed amount did not reach the sheet'); return 'refreshed'; })()"
           },
           {
             "eval": "(() => { const close = document.querySelector('[aria-label=\"关闭\"]'); if (!close) throw new Error('no close button in the sheet'); close.click(); return 'closed'; })()"
@@ -4581,7 +4587,7 @@
             "wait": 800
           },
           {
-            "eval": "(() => { const bar = document.querySelector('[role=button][aria-label=\"Token 用量与金额\"]'); return bar ? 'bar present' : 'bar missing'; })()"
+            "eval": "(() => { if (!document.querySelector('[role=button][aria-label=\"会话操作\"]')) throw new Error('conversation menu missing');return 'bar present'; })()"
           },
           {
             "shot": "m-usage-entry-refreshed.png"
@@ -4606,13 +4612,19 @@
             "wait": 2500
           },
           {
-            "eval": "document.querySelector('[role=button][aria-label=\"Token 用量与金额\"]').click()"
+            "tap": "会话操作"
+          },
+          {
+            "wait": 450
+          },
+          {
+            "tap": "Token 用量与金额"
           },
           {
             "wait": 1200
           },
           {
-            "eval": "{ if (!document.body.innerText.includes('该模型未配置价格')) throw new Error('unpriced hint missing'); }"
+            "eval": "{ if (!document.body.innerText.includes('API 等价估算') || !document.body.innerText.includes('未知') || document.body.innerText.includes('OpenCode 记录')) throw new Error('unexpected unpriced usage'); }"
           },
           {
             "shot": "m-usage-sheet-unpriced.png"

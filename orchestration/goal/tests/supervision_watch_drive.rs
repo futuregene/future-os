@@ -381,6 +381,81 @@ fn a_second_watcher_returns_immediately_while_the_lock_is_held() {
     outcome.expect("watch returns Ok for a cancelled goal");
 }
 
+/// A briefly contended watch lock must not make a starting watcher stand down:
+/// `ensure_watchdog` probes `watch.lock` in a loop while the watchdog it spawned
+/// starts, and taking such a probe for a live watcher made the child exit 0
+/// before it ever watched. The holder here lets go after a short moment; the
+/// watcher must retry and acquire the lock instead of returning on the first
+/// contended attempt.
+#[test]
+fn a_briefly_contended_watch_lock_does_not_stand_down_the_watcher() {
+    use fs2::FileExt;
+    use sha2::{Digest, Sha256};
+
+    let cr = cli_root();
+    let rt = rt();
+    let gid = init_goal(&cr, "transient watch lock contention");
+    let root = cr.root.clone();
+
+    // Hold the watcher lock the way `ensure_watchdog`'s readiness probe does.
+    let lock_path = std::path::PathBuf::from(&root)
+        .join("supervision")
+        .join(format!("{:x}.watch.lock", Sha256::digest(gid.as_bytes())));
+    std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    held.try_lock_exclusive()
+        .expect("the test takes the watch lock first");
+
+    let gid_for_task = gid.clone();
+    let watch = rt.spawn(async move {
+        let mut store = future_goal::store::Store::open(&root).unwrap();
+        // Non-`once`: an acquired watcher keeps polling until cancelled.
+        supervision::watch(&mut store, &gid_for_task, false).await
+    });
+    // Let the spawned watcher make its first attempt against the held lock.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(
+        !watch.is_finished(),
+        "a contended watcher must keep retrying instead of standing down"
+    );
+
+    // The probe releases the lock: the watcher must still take it.
+    FileExt::unlock(&held).unwrap();
+    drop(held);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let store = open_store(&cr);
+    while std::time::Instant::now() < deadline && !supervision::running(&store, &gid) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        supervision::running(&store, &gid),
+        "the watcher must acquire the lock once the transient holder lets go"
+    );
+
+    // Stop it the documented way and reap the task.
+    let mut writer = future_goal::store::Store::open(&cr.root).unwrap();
+    writer
+        .append(Event::GoalCancelled {
+            goal_id: gid.clone(),
+            reason: "test stop".into(),
+            ts: future_goal::state::now_epoch(),
+        })
+        .unwrap();
+    let outcome = rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), watch)
+            .await
+            .expect("the watcher must exit after the cancel")
+            .expect("the watcher must not panic")
+    });
+    outcome.expect("watch returns Ok for a cancelled goal");
+}
+
 /// The outbox lock is what keeps the outbox SINGULAR: a background watchdog and
 /// a foreground embedder (a `future goal run` that notices a dead holder) can
 /// both decide to flush the same pending notes, and whoever loses the race must

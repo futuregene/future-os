@@ -50,6 +50,13 @@ describe("mobile execution presentation", () => {
     expect(syncing.caughtUp).toBe(false);
     expect(syncing.statusTitleKey).toBe("chat.executionSyncing");
     expect(syncing.statusDetailKey).toBeNull();
+    // The floating timeline notice already reports this wait. A second banner
+    // above the composer would resize the transcript on every refresh.
+    expect(syncing.showStatus).toBe(false);
+    expect(base({ timelineSyncStatus: "retrying" }).showStatus).toBe(false);
+    const partialSync = base({ timelineSyncStatus: "syncing", timelineItems: [assistant({ failed: true })] });
+    expect(partialSync.showStatus).toBe(true);
+    expect(partialSync.statusTitleKey).toBe("chat.executionPartial");
 
     const connecting = base({ connectionLevel: "connecting" });
     expect(connecting.connection).toBe("connecting");

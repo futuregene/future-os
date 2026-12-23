@@ -29,8 +29,8 @@ export function RemoteStandbyNotice({
 }: {
   /** Who holds the machine, when it said who it is. */
   holderName: string | null;
-  /** Ask the host to let this computer drive it. */
-  onTakeControl: () => Promise<unknown> | void;
+  /** Ask the host to let this computer drive it; absent when nothing can. */
+  onTakeControl?: () => Promise<unknown> | void;
 }) {
   const { t } = useTranslation("remotePeer");
   const [taking, setTaking] = useState(false);
@@ -46,7 +46,7 @@ export function RemoteStandbyNotice({
    * about the same fact.
    */
   async function take() {
-    if (taking)
+    if (taking || !onTakeControl)
       return;
     setTaking(true);
     try {
@@ -69,15 +69,19 @@ export function RemoteStandbyNotice({
         <span className="font-medium">
           {holderName ? t("heldTitle", { name: holderName }) : t("heldTitleUnknown")}
         </span>
-        <button
-          aria-label={t("takeOver")}
-          className="h-7 rounded-md bg-surface px-2 text-xs font-medium text-warning ring-1 ring-warning-line transition-colors hover:bg-warning-line disabled:opacity-60"
-          disabled={taking}
-          onClick={() => void take()}
-          type="button"
-        >
-          {taking ? t("takingOver") : t("takeOver")}
-        </button>
+        {onTakeControl
+          ? (
+              <button
+                aria-label={t("takeOver")}
+                className="h-7 rounded-md bg-surface px-2 text-xs font-medium text-warning ring-1 ring-warning-line transition-colors hover:bg-warning-line disabled:opacity-60"
+                disabled={taking}
+                onClick={() => void take()}
+                type="button"
+              >
+                {taking ? t("takingOver") : t("takeOver")}
+              </button>
+            )
+          : null}
       </div>
       <div className="mt-1 text-warning">{t("heldCannotSend")}</div>
     </div>

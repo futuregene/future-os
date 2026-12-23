@@ -580,6 +580,12 @@ describe("the long sections are their own pages", () => {
       peer: peer({ features: ["provider_management_v1", "workspace_create_v1"] }),
     });
 
+    expect([...view.container.querySelectorAll("h3")].map(heading => heading.textContent)).toEqual([
+      "Models and tools",
+      "Work management",
+      "Access and control",
+      "Automation",
+    ]);
     // The rows name what is behind them.
     for (const title of ["Models", "Skills", "Providers and keys", "Workspaces", "Scheduled tasks"])
       expect(view.link(title), title).toBeTruthy();
@@ -625,6 +631,8 @@ describe("the long sections are their own pages", () => {
     expect(view.link("Workspaces")).toBeTruthy();
     // Providers need the feature flag; without it the command would be refused.
     // Absent, not disabled: there is no page to open at all.
+    expect(view.link("Providers and keys")).toBeUndefined();
+    await act(async () => view.link("Models")!.click());
     expect(view.link("Providers and keys")).toBeUndefined();
     await view.unmount();
   });
@@ -680,7 +688,12 @@ it("opens the providers page", async () => {
 
   await act(async () => view.link("Providers and keys")!.click());
 
-  expect(view.text()).toContain("Providers and keys");
+  expect(view.link("Providers and keys")!.getAttribute("aria-pressed")).toBe("true");
+  await act(async () => view.link("Models")!.click());
+  expect(view.container.querySelector("[data-testid='models-panel']")).not.toBeNull();
+  expect(view.link("Models")!.getAttribute("aria-pressed")).toBe("true");
+  await act(async () => view.link("Providers and keys")!.click());
+  expect(view.container.querySelector("[data-testid='models-panel']")).toBeNull();
   // The settings it came from are not rendered behind it.
   expect(view.switchFor("Auto-upgrade skills")).toBeNull();
   await view.unmount();

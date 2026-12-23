@@ -2,20 +2,53 @@ import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { Pressable, SectionList, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { Button } from "../../components/Button";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import { modelReference, isModelPickerVisible, localizedModelDescription, type DesktopSettings, type RemoteModel } from "../../remote/types";
-import { spacing } from "../../theme/tokens";
+import { layout, radius, spacing } from "../../theme/tokens";
 import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
 import { ResourceStatus, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
+import { useCliAdapter, type CliAdapter } from "./useCliAdapter";
 import { useDesktopResource } from "./useDesktopResource";
+
+type SettingsModel = RemoteModel & { adapter?: CliAdapter; enabled?: boolean; free?: boolean };
+
+function useAdapterModels(adapter: CliAdapter) {
+  const status = useCliAdapter(adapter);
+  const { supported, data, pending, change } = status;
+  const disabled = !!pending || status.failed || data?.state === "checking";
+  const rows = useMemo<SettingsModel[] | undefined>(() => {
+    // Hosts without a model-selection API still own ordinary catalogue rows.
+    // A conflicting provider ID likewise belongs to the user's custom provider.
+    if (!supported || data?.state === "conflict") return undefined;
+    if (!data?.enabled) return [];
+    const selected = pending?.[0] === "set_models" ? new Set(pending[1]) : null;
+    return data.models?.map(model => ({
+      ...model, adapter, provider: `${adapter}-cli`,
+      enabled: pending?.[0] === "all_models" || (selected?.has(model.id) ?? model.enabled),
+    }));
+  }, [adapter, supported, data, pending]);
+
+  function setVisibility(models: SettingsModel[], visible: boolean, all: boolean) {
+    if (disabled || !rows?.length) return;
+    // Only the full group switch opts in to future discoveries. A search or
+    // individual switch changes just those IDs, preserving off-screen choices.
+    if (visible && all) return void change("all_models");
+    const targets = new Set(models.map(model => model.id));
+    const ids = rows.filter(row => targets.has(row.id) ? visible : row.enabled).map(row => row.id);
+    void change("set_models", ids);
+  }
+  const automatic = pending ? pending[0] === "all_models" : data?.allModels;
+  return { ...status, rows, disabled, automatic, setVisibility };
+}
 
 /** One provider and the models it contributes to the visibility list. */
 interface ModelGroup {
   id: string;
   title: string;
-  models: RemoteModel[];
+  models: SettingsModel[];
   /** The models actually rendered: a folded group renders none. */
-  data: RemoteModel[];
+  data: SettingsModel[];
   expanded: boolean;
 }
 
@@ -24,8 +57,9 @@ interface ModelGroup {
  * same bulk toggle the flat list used to offer, and stays outside the press
  * target so flipping it never folds the group.
  */
-function GroupHeader({ description, disabled, expanded, foldDisabled, title, value, onChange, onFold }: {
+function GroupHeader({ description, disabled, mixed, expanded, foldDisabled, title, value, onChange, onFold }: {
   description: string;
+  mixed: boolean;
   disabled: boolean;
   expanded: boolean;
   foldDisabled: boolean;
@@ -38,7 +72,7 @@ function GroupHeader({ description, disabled, expanded, foldDisabled, title, val
   const styles = useStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
-  return <View style={[settingsStyles.row, styles.group]}>
+  return <View style={[settingsStyles.row, styles.group, expanded && styles.openGroup]}>
     <Pressable accessibilityLabel={title} accessibilityRole="button"
       accessibilityState={{ disabled: foldDisabled, expanded }} disabled={foldDisabled} onPress={onFold}
       style={styles.groupLabel}>
@@ -48,8 +82,8 @@ function GroupHeader({ description, disabled, expanded, foldDisabled, title, val
         <Text style={settingsStyles.description}>{description}</Text>
       </View>
     </Pressable>
-    <Switch accessibilityLabel={t("desktopSettings.toggleProvider", { name: title })} disabled={disabled}
-      onValueChange={onChange} trackColor={{ false: colors.line, true: colors.accent }} value={value} />
+    <Switch accessibilityState={{ checked: mixed ? "mixed" : value, disabled }} accessibilityLabel={t("desktopSettings.toggleProvider", { name: title })} disabled={disabled}
+      onValueChange={onChange} trackColor={{ false: mixed ? colors.accentDisabled : colors.line, true: colors.accent }} value={value} />
   </View>;
 }
 
@@ -64,6 +98,11 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
   const { t, i18n } = useTranslation();
   const remote = useRemoteControls();
   const resource = useDesktopResource(remote.listSettingsModels, remote.desktopSettingsRevision, remote.desktopReadable);
+  const codex = useAdapterModels("codex");
+  const opencode = useAdapterModels("opencode");
+  const adapters = { codex, opencode };
+  const resources = [resource, codex, opencode];
+  const loading = resources.some(item => item.loading);
   // The desktop's own view, read for provider display names only. Whether a
   // provider can be called is already decided before the list ever reaches the
   // phone: the agent reports user-defined models as-is (a local endpoint may be
@@ -121,9 +160,9 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
    * that desktop's rule: hidden wins, everything else is listed.
    */
   const hostKnowsEnabledModels = settings?.enabledModels !== undefined;
-  const isVisible = (model: RemoteModel) => hostKnowsEnabledModels
-    ? isModelPickerVisible(model, visibility)
-    : !hidden.has(modelReference(model));
+  const isVisible = (model: SettingsModel) => model.adapter
+    ? !!model.enabled
+    : hostKnowsEnabledModels ? isModelPickerVisible(model, visibility) : !hidden.has(modelReference(model));
   // Adjust during render rather than in an effect: the overlay exists only
   // until a snapshot that already carries the write arrives, and re-syncing it
   // in an effect would paint one frame of the old value first.
@@ -136,14 +175,30 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
 
   const needle = query.trim().toLowerCase();
   const searching = needle.length > 0;
-  const providerNames = useMemo(() => new Map(
-    [...providers.data?.builtin ?? [], ...providers.data?.custom ?? []].map(provider => [provider.id, provider.name]),
-  ), [providers.data]);
+  const catalog = useMemo(() => {
+    // The normal list contains only enabled CLI models. Replace, don't append
+    // to, that subset when the adapter supplies its complete catalogue.
+    const models: SettingsModel[] = [];
+    const existing = new Map<string, RemoteModel>();
+    for (const model of resource.data ?? []) {
+      if ((model.provider === "codex-cli" && codex.rows) || (model.provider === "opencode-cli" && opencode.rows))
+        existing.set(modelReference(model), model);
+      else models.push(model);
+    }
+    for (const rows of [codex.rows, opencode.rows]) {
+      for (const row of rows ?? []) models.push({ ...existing.get(modelReference(row)), ...row });
+    }
+    return models;
+  }, [resource.data, codex.rows, opencode.rows]);
 
   const groups = useMemo<ModelGroup[]>(() => {
-    const byProvider = new Map<string, RemoteModel[]>();
-    for (const model of resource.data ?? []) {
+    const providerNames = new Map(
+      [...providers.data?.builtin ?? [], ...providers.data?.custom ?? []].map(provider => [provider.id, provider.name]),
+    );
+    const byProvider = new Map<string, SettingsModel[]>();
+    for (const model of catalog) {
       const provider = model.provider ?? "";
+      if (model.adapter) providerNames.set(provider, t(`desktopSettings.${model.adapter}.title`));
       const name = providerNames.get(provider) ?? provider;
       if (needle && !`${provider} ${name} ${model.label ?? ""} ${model.id}`.toLowerCase().includes(needle)) continue;
       const models = byProvider.get(provider) ?? [];
@@ -155,10 +210,10 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
       // A folded group keeps its heading (and bulk switch) but no model rows.
       return { id, title: providerNames.get(id) ?? id, models, data: expanded ? models : [], expanded };
     }).sort((left, right) => left.title.localeCompare(right.title));
-  }, [folded, needle, providerNames, resource.data, searching]);
+  }, [catalog, folded, needle, providers.data, searching, t]);
 
   /**
-   * Turn one model on or off.
+   * Turn ordinary catalogue models on or off. CLI rows use the host allowlist.
    *
    * Off is always recorded in `hiddenModels` (an explicit off beats a
    * recommendation) and drops any `enabledModels` entry it had. On removes it
@@ -166,9 +221,6 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
    * recommend — records it in `enabledModels`, which is what makes it appear in
    * the picker. A model the reader connected themselves needs no entry: it is
    * visible unless turned off.
-   */
-  /**
-   * The patch for one visibility change.
    *
    * `enabledModels` is sent only to a desktop that answered with the key: an
    * older one rejects the whole patch rather than ignoring half of it, and the
@@ -179,8 +231,10 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
     hostKnowsEnabledModels
       ? { hiddenModels: [...hiddenModels], enabledModels: [...enabledModels] }
       : { hiddenModels: [...hiddenModels] };
-  const setVisibility = (models: RemoteModel[], visible: boolean) => {
+  const setVisibility = (models: SettingsModel[], visible: boolean, all = false) => {
     if (!settings || disabled) return;
+    const adapter = models[0]?.adapter;
+    if (adapter) return adapters[adapter].setVisibility(models, visible, all);
     const keys = models.map(modelReference);
     const keySet = new Set(keys);
     if (!visible) {
@@ -210,48 +264,73 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
 
   // A background refresh is not a reason to disable the rows: the reader is
   // mid-gesture, and the page already draws a complete list.
-  const rowsDisabled = disabled || !settings || (resource.failed && resource.data === null);
-  return <SectionList<RemoteModel, ModelGroup>
+  const rowsDisabled = (model: SettingsModel) => disabled || !settings || (model.adapter
+    ? adapters[model.adapter].disabled
+    : resource.failed && resource.data === null);
+  const allFolded = groups.length > 0 && groups.every(group => !group.expanded);
+  return <SectionList<SettingsModel, ModelGroup>
     sections={groups}
     keyExtractor={modelReference}
-    contentContainerStyle={settingsStyles.content}
+    contentContainerStyle={[settingsStyles.content, styles.list]}
     keyboardShouldPersistTaps="handled"
     stickySectionHeadersEnabled={false}
     ListHeaderComponent={<View style={settingsStyles.section}>
       <Text style={settingsStyles.description}>{t("desktopSettings.modelsHint")}</Text>
-      <TextInput accessibilityLabel={t("desktopSettings.searchModels")} placeholder={t("desktopSettings.searchModels")}
-        placeholderTextColor={colors.inkMuted} value={query} onChangeText={setQuery} style={settingsStyles.search} />
-      <ResourceStatus loading={resource.loading} failed={resource.failed} onReload={() => void resource.reload()} />
+      <View style={styles.tools}>
+        <TextInput accessibilityLabel={t("desktopSettings.searchModels")} placeholder={t("desktopSettings.searchModels")}
+          autoCapitalize="none" autoCorrect={false} placeholderTextColor={colors.inkMuted} value={query} onChangeText={setQuery} style={[settingsStyles.search, styles.search]} />
+        <Button compact variant="ghost" disabled={searching || !groups.length}
+          label={t(allFolded ? "desktopSettings.expandAll" : "desktopSettings.collapseAll")}
+          onPress={() => setFolded(new Set(allFolded ? [] : groups.map(group => group.id)))} />
+      </View>
+      <ResourceStatus loading={loading} failed={resources.some(item => item.failed)}
+        onReload={() => resources.forEach(item => { if (item.failed) void item.reload(); })} />
+      {(["codex", "opencode"] as const).map(adapter => adapters[adapter].saveFailed
+        ? <Text key={adapter} accessibilityRole="alert" style={settingsStyles.error}>{t(`desktopSettings.${adapter}.saveFailed`)}</Text>
+        : null)}
     </View>}
     renderSectionHeader={({ section }) => {
       const hiddenCount = section.models.filter(model => !isVisible(model)).length;
-      const description = hiddenCount > 0
+      const first = section.models[0]!;
+      const count = hiddenCount > 0
         ? `${t("desktopSettings.providerModelCount", { count: section.models.length })} · ${t("desktopSettings.hiddenModelCount", { count: hiddenCount })}`
         : t("desktopSettings.providerModelCount", { count: section.models.length });
-      return <GroupHeader description={description} disabled={rowsDisabled} expanded={section.expanded}
+      const automatic = first.adapter && adapters[first.adapter].automatic;
+      const description = !searching && automatic != null
+        ? `${count} · ${t(automatic ? "desktopSettings.adapterModels.auto" : "desktopSettings.adapterModels.manual")}`
+        : count;
+      return <GroupHeader description={description} disabled={rowsDisabled(first)} expanded={section.expanded}
+        mixed={hiddenCount > 0 && hiddenCount < section.models.length}
         foldDisabled={searching} onFold={() => toggleFolded(section.id)}
-        onChange={visible => setVisibility(section.models, visible)}
+        onChange={visible => setVisibility(section.models, visible, !searching)}
         title={section.title || t("desktopSettings.models")}
         value={section.models.every(model => isVisible(model))} />;
     }}
-    renderItem={({ item }) => <View style={styles.model}>
-      <SettingsSwitch
+    renderItem={({ item, index, section }) => <View style={[styles.model, index === section.data.length - 1 && styles.lastModel]}>
+      <SettingsSwitch compact
         label={item.label || item.id}
-        description={localizedModelDescription(item, i18n.language) ?? item.id}
+        description={item.free
+          ? `${item.id} · ${t("desktopSettings.adapterModels.free")}`
+          : localizedModelDescription(item, i18n.language) ?? item.id}
         value={isVisible(item)}
-        disabled={rowsDisabled}
+        disabled={rowsDisabled(item)}
         onChange={visible => setVisibility([item], visible)} />
     </View>}
-    ListEmptyComponent={!resource.loading
+    ListEmptyComponent={!loading
       ? <Text style={settingsStyles.description}>{t("desktopSettings.noModels")}</Text>
       : undefined}
   />;
 }
 
 const useStyles = createThemedStyles(theme => StyleSheet.create({
-  group: { backgroundColor: theme.colors.surfaceSubtle },
-  groupLabel: { alignItems: "center", flex: 1, flexDirection: "row", gap: spacing.sm, minWidth: 0 },
+  list: { gap: 0 },
+  tools: { flexDirection: "row", alignItems: "center", gap: spacing.xs },
+  search: { flex: 1, minWidth: 0 },
+  group: { marginTop: spacing.md, paddingVertical: spacing.sm, borderWidth: StyleSheet.hairlineWidth, backgroundColor: theme.colors.surfaceSubtle },
+  openGroup: { borderBottomLeftRadius: 0, borderBottomRightRadius: 0 },
+  groupLabel: { minHeight: layout.touchTarget, alignItems: "center", flex: 1, flexDirection: "row", gap: spacing.sm, minWidth: 0 },
   groupText: { flex: 1, minWidth: 0, gap: spacing.xs },
   groupTitle: { color: theme.colors.ink, flexShrink: 1, fontSize: theme.font(15), fontWeight: "600" },
-  model: { marginStart: spacing.lg },
+  model: { backgroundColor: theme.colors.surface, borderColor: theme.colors.line, borderWidth: StyleSheet.hairlineWidth, borderTopWidth: 0, paddingStart: spacing.lg, overflow: "hidden" },
+  lastModel: { borderBottomLeftRadius: radius.lg, borderBottomRightRadius: radius.lg },
 }));

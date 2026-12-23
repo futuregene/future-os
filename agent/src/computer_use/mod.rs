@@ -6,6 +6,9 @@
 //! ships it enabled; keep this gate in sync with the settings/CLI/RPC entries.
 
 use anyhow::{anyhow, Context, Result};
+use future_computer_use_helper::backend::android_service::{
+    ANDROID_SERVICE_DEFAULT_PORT, ANDROID_SERVICE_ENV,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -790,16 +793,38 @@ fn request_with_launch_via(
     ))
 }
 
+fn configure_helper_launch_env(
+    command: &mut std::process::Command,
+    android: bool,
+    configured_service: Option<&str>,
+) {
+    if android {
+        let endpoint = configured_service
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("127.0.0.1:{ANDROID_SERVICE_DEFAULT_PORT}"));
+        command.env(ANDROID_SERVICE_ENV, endpoint);
+    }
+}
+
 fn launch_helper(helper: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         if helper.is_file() {
             // A direct executable path (tests / development) can be spawned
             // with the current environment, including FUTURE_HOME overrides.
-            std::process::Command::new(helper)
+            let mut command = std::process::Command::new(helper);
+            command
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            configure_helper_launch_env(
+                &mut command,
+                cfg!(target_os = "android"),
+                std::env::var(ANDROID_SERVICE_ENV).ok().as_deref(),
+            );
+            command
                 .spawn()
                 .with_context(|| format!("start Computer Use helper {}", helper.display()))?;
             return Ok(());
@@ -841,6 +866,11 @@ fn launch_helper(helper: &Path) -> Result<()> {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        configure_helper_launch_env(
+            &mut command,
+            cfg!(target_os = "android"),
+            std::env::var(ANDROID_SERVICE_ENV).ok().as_deref(),
+        );
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1496,6 +1526,49 @@ mod tests {
     use serde_json::json;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn helper_launch_injects_android_companion_service_env() {
+        let env_of = |command: &std::process::Command| -> HashMap<
+            std::ffi::OsString,
+            Option<std::ffi::OsString>,
+        > {
+            command
+                .get_envs()
+                .map(|(key, value)| (key.to_os_string(), value.map(|v| v.to_os_string())))
+                .collect()
+        };
+        let service_env = |command: &std::process::Command| -> Option<std::ffi::OsString> {
+            env_of(command)
+                .get(std::ffi::OsStr::new(ANDROID_SERVICE_ENV))
+                .cloned()
+                .flatten()
+        };
+
+        let mut android_default = std::process::Command::new("helper");
+        configure_helper_launch_env(&mut android_default, true, None);
+        assert_eq!(
+            service_env(&android_default),
+            Some("127.0.0.1:17331".into()),
+            "Android helper launch must point at the loopback companion service"
+        );
+
+        let mut android_explicit = std::process::Command::new("helper");
+        configure_helper_launch_env(&mut android_explicit, true, Some("10.0.0.2:9999"));
+        assert_eq!(
+            service_env(&android_explicit),
+            Some("10.0.0.2:9999".into()),
+            "an explicit endpoint must be preserved"
+        );
+
+        let mut other_platform = std::process::Command::new("helper");
+        configure_helper_launch_env(&mut other_platform, false, None);
+        assert_eq!(
+            service_env(&other_platform),
+            None,
+            "non-Android launches must not gain the Android env var"
+        );
+    }
 
     #[test]
     fn computer_use_is_available_in_this_build() {

@@ -286,8 +286,9 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   const [workspacePins, setWorkspacePins] = useState<Record<string, boolean>>({});
   const [usageOverride, setUsageOverride] = useState<RemoteSessionUsage | null>(null);
   const [fusionSettings, setFusionSettings] = useState(initialFusionSettings);
+  const codexAdapter = useMemo(() => demoAdapter(false), []);
+  const opencodeAdapter = useMemo(() => demoAdapter(true), []);
   const [providers, setProviders] = useState(demoProviders);
-  const codexEnabled = useRef(new URLSearchParams(window.location.search).has("codex"));
   /**
    * The paired desktop's tasks.
    *
@@ -659,7 +660,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     setModel: async (value: string) => setModelId(value),
     setThinkingLevel: async (value: string) => setThinkingLevel(value),
     // The amount in the top bar, refreshed by every state read in the app.
-    sessionUsage: usageOverride ?? (selectedSessionId === "sess_chat_pvalue" ? demoUnpricedSessionUsage : demoSessionUsage),
+    sessionUsage: selectedSessionId === "sess_chat_pvalue" ? demoUnpricedSessionUsage : (usageOverride ?? demoSessionUsage),
     approvalTier: "off",
     sandboxAvailable: true,
     busy: false,
@@ -675,6 +676,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       "skill_management_v1",
       "provider_management_v1",
       "codex_adapter_v1",
+      "opencode_adapter_v1",
       "workspace_pinning_v1",
       "compaction_v1",
       "fusion_v1",
@@ -719,7 +721,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     // would — the top bar and the sheet share this state, so a capture shows
     // both moving to the refreshed amount.
     refreshSessionUsage: async () => {
-      setUsageOverride(demoRefreshedSessionUsage);
+      if (selectedSessionId !== "sess_chat_pvalue") setUsageOverride(demoRefreshedSessionUsage);
     },
     newConversation,
     // Creating on a machine that was named outright. The harness holds one
@@ -770,15 +772,25 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       setDesktopSettings(current => ({ ...current, ...patch }));
       return { ...desktopSettings, ...patch };
     },
-    listSettingsModels: async (): Promise<RemoteModel[]> => new URLSearchParams(window.location.search).has("fusionSettings") ? [...demoModels, ...fusionSettingsModels] : demoModels,
+    listSettingsModels: async (): Promise<RemoteModel[]> => {
+      // Like the host, the ordinary catalogue contains only allowed CLI rows.
+      const rows: RemoteModel[] = [...demoModels];
+      if (new URLSearchParams(window.location.search).has("fusionSettings")) rows.push(...fusionSettingsModels);
+      for (const [provider, adapter] of [["codex-cli", codexAdapter], ["opencode-cli", opencodeAdapter]] as const) {
+        const status = await adapter("status");
+        if (status.enabled) {
+          for (const { id, label, enabled } of status.models)
+            if (enabled) rows.push({ provider, id, label });
+        }
+      }
+      return rows;
+    },
     // Providers and models, as the desktop reports them. Mutations are applied
     // locally so the harness shows the same list a real write would produce.
-    codexAdapter: async (action: string) => {
-      if (action === "enable" || action === "disable") codexEnabled.current = action === "enable";
-      return codexEnabled.current
-        ? { enabled: true, state: "ready", version: "0.179.0", modelCount: 6, checkedAtMs: BOOT_TIME }
-        : { enabled: false, state: "disabled", version: null, modelCount: 0, checkedAtMs: null };
-    },
+    activeDesktopId: desktopId,
+    refreshModels: async () => {},
+    codexAdapter,
+    opencodeAdapter,
     listProviders: async () => providers,
     updateBuiltinProvider: async (provider: any) => {
       setProviders(current => ({
@@ -971,3 +983,33 @@ export function useRemote(): any {
 }
 
 export type { MobileAttachment };
+
+function demoAdapter(openCode: boolean) {
+  const catalog = openCode
+    ? [
+        ["opencode-go/subq-savant-1.4-free", "OpenCode Go · SubQ Savant 1.4"],
+        ["opencode-go/glm-5.4", "OpenCode Go · GLM-5.4"],
+        ["opencode/deepseek-v4.1-flash-free", "OpenCode · DeepSeek V4.1 Flash"],
+        ["opencode/big-pickle", "OpenCode · Big Pickle"],
+      ] as const
+    : [["gpt-5.4", "GPT-5.4"], ["gpt-5.3-codex", "GPT-5.3 Codex"]] as const;
+  const initial = new URLSearchParams(window.location.search).get(openCode ? "opencode" : "codex");
+  let enabled = initial !== null;
+  let selection: string[] | undefined = initial === "first" ? [catalog[0][0]] : undefined;
+  return async (action: string, modelIds?: string[]) => {
+    if (action === "enable" || action === "disable")
+      enabled = action === "enable";
+    if (action === "set_models" || action === "all_models")
+      selection = action === "all_models" ? undefined : modelIds;
+    const models = catalog.map(([id, label]) => ({ id, label, enabled: selection?.includes(id) ?? true, free: id.endsWith("-free") || id === "opencode/big-pickle" }));
+    return {
+      enabled,
+      state: enabled ? "ready" : "disabled",
+      version: openCode ? "2.6.7" : "0.179.0",
+      checkedAtMs: null,
+      modelCount: enabled ? models.filter(model => model.enabled).length : 0,
+      allModels: selection === undefined,
+      models,
+    };
+  };
+}
