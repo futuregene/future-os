@@ -95,6 +95,7 @@ impl Serialize for ImageUrlData {
 /// Which input media modalities a model accepts (catalog `input` list).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputModalities {
+    pub original_image: bool,
     pub image: bool,
     pub audio: bool,
     pub video: bool,
@@ -104,6 +105,7 @@ impl InputModalities {
     pub fn from_inputs(input: &[String]) -> Self {
         let has = |kind: &str| input.iter().any(|value| value == kind);
         Self {
+            original_image: false,
             image: has("image"),
             audio: has("audio"),
             video: has("video"),
@@ -115,6 +117,7 @@ impl InputModalities {
 impl From<bool> for InputModalities {
     fn from(images: bool) -> Self {
         Self {
+            original_image: false,
             image: images,
             audio: false,
             video: false,

@@ -60,6 +60,8 @@ pub struct Model {
     pub context_window: i32,
     #[serde(skip)]
     pub codex_window: CodexWindow,
+    #[serde(skip)]
+    pub supports_image_detail_original: bool,
     #[serde(rename = "MaxTokens", default)]
     pub max_tokens: i32,
     #[serde(rename = "Cost", default)]
@@ -206,6 +208,18 @@ const OFF_THINKING_LEVEL: &str = "off";
 impl Model {
     fn is_codex(&self) -> bool {
         self.provider == codex::PROVIDER && self.base_url == codex::ENDPOINT
+    }
+
+    /// Apply transport gates once for the catalog, history, and request builder.
+    pub(crate) fn input_modalities(&self) -> crate::types::InputModalities {
+        let mut media = crate::types::InputModalities::from_inputs(&self.input);
+        if !accepts_inline_audio_video(&self.provider, &self.id) {
+            media.audio &= self.is_codex();
+            media.video = false;
+        }
+        media.original_image =
+            media.image && self.is_codex() && self.supports_image_detail_original;
+        media
     }
 
     /// Whether this model always reasons (see [`ALWAYS_THINKING_COMPAT_KEY`]).
@@ -414,6 +428,7 @@ fn model_from_builtin(m: builtin::Model) -> Model {
         output: m.output,
         context_window: m.context_window,
         codex_window: Default::default(),
+        supports_image_detail_original: false,
         max_tokens: m.max_tokens,
         cost,
         compat: serde_json::from_str(&m.compat_json).unwrap_or_default(),
@@ -485,8 +500,8 @@ pub fn capped_output_tokens(declared: i32, context_window: i32) -> i32 {
 /// Resolve the output token budget for a model: the catalog limit (bounded by
 /// [`capped_output_tokens`]), or the thinking/non-thinking fallback when the
 /// model declares none. This is the single source of truth for both the
-/// `max_tokens` this agent sends and the output space its compaction budget
-/// reserves, so the two cannot drift apart.
+/// generation request and the output space its compaction budget reserves.
+/// Codex app-server only supports a soft budget, not a generation cap.
 pub fn effective_max_tokens(model: &Model) -> i32 {
     let declared = if model.max_tokens > 0 {
         model.max_tokens
@@ -1160,9 +1175,15 @@ fn merge_codex_config(configured: &mut Model, discovered: &Model) {
     if configured.api.is_empty() {
         configured.api = discovered.api.clone();
     }
+    // An explicit allowlist can narrow, but never expand, CLI capabilities.
     if configured.input.is_empty() {
-        configured.input = discovered.input.clone();
+        configured.input.clone_from(&discovered.input);
+    } else {
+        configured
+            .input
+            .retain(|kind| discovered.input.contains(kind));
     }
+    configured.supports_image_detail_original = discovered.supports_image_detail_original;
     if configured.output.is_empty() {
         configured.output = discovered.output.clone();
     }
@@ -1227,11 +1248,6 @@ impl Registry {
                 return false;
             }
             for discovered in models {
-                if let Some(configured) = self.user.iter_mut().find(|model| {
-                    model.provider == discovered.provider && model.id == discovered.id
-                }) {
-                    merge_codex_config(configured, &discovered);
-                }
                 let builtin = std::sync::Arc::make_mut(&mut self.builtin);
                 if let Some(existing) = builtin.iter_mut().find(|model| {
                     model.provider == discovered.provider && model.id == discovered.id
@@ -1479,22 +1495,10 @@ impl Registry {
             .is_some_and(|(_, model, _)| model.input.iter().any(|value| value == kind))
     }
 
-    /// The complete input-modality set for a model resolved at request time.
-    ///
-    /// Image follows the catalogue's `input` list. Audio and video are further
-    /// narrowed to the models [`accepts_inline_audio_video`] names: a model that
-    /// only declares them in its catalogue entry still takes them through the
-    /// path manifest, not as inline media blocks.
+    /// Only advertise attachments this route will actually transmit.
     pub fn request_model_input_modalities(&self, id: &str) -> crate::types::InputModalities {
         self.resolve_request_target(id)
-            .map(|(_, model, _)| {
-                let mut modalities = crate::types::InputModalities::from_inputs(&model.input);
-                if !accepts_inline_audio_video(&model.provider, &model.id) {
-                    modalities.audio = false;
-                    modalities.video = false;
-                }
-                modalities
-            })
+            .map(|(_, model, _)| model.input_modalities())
             .unwrap_or_default()
     }
 
@@ -1573,6 +1577,17 @@ impl Registry {
     }
 
     fn apply_override(&self, model: &mut Model) {
+        // Merge on the resolved copy, not the configured template. Otherwise a
+        // recheck cannot tell an inherited modality from a user restriction.
+        if model.is_codex() && self.is_user_defined(model) {
+            if let Some(discovered) = self
+                .builtin
+                .iter()
+                .find(|b| b.is_codex() && b.id == model.id)
+            {
+                merge_codex_config(model, discovered);
+            }
+        }
         if let Some(ov) = self.provider_overrides.get(&model.provider) {
             if let Some(ref url) = ov.base_url {
                 if !url.is_empty() {
@@ -1607,7 +1622,7 @@ impl Registry {
     /// Models with `hide: true` are excluded from the listing but remain callable via `resolve()`.
     pub fn all_models(&self) -> Vec<Model> {
         let mut models = self.builtin.as_ref().clone();
-        for user_model in &self.user {
+        for user_model in self.active_user_models() {
             if let Some(idx) = models.iter().position(|model| {
                 model.provider == user_model.provider && model.id == user_model.id
             }) {
@@ -1673,13 +1688,20 @@ impl Registry {
         ids
     }
 
+    // Keep inactive Codex overrides for the next discovery, but never treat
+    // them as standalone models (including bare IDs and saved defaults).
+    fn active_user_models(&self) -> impl Iterator<Item = &Model> {
+        self.user
+            .iter()
+            .filter(|m| !m.is_codex() || self.builtin.iter().any(|b| b.is_codex() && b.id == m.id))
+    }
+
     /// Resolve a model ID to a Model (checks user first, then builtin)
     pub fn resolve(&self, id: &str) -> Option<Model> {
         // Prefer an exact qualified identity. Model IDs may themselves contain
         // slashes, so a failed qualified lookup must still try the bare ID.
         if let Some(mut model) = self
-            .user
-            .iter()
+            .active_user_models()
             .chain(self.builtin.iter())
             .find(|m| matches_qualified_id(&m.provider, &m.id, id))
             .cloned()
@@ -1688,7 +1710,7 @@ impl Registry {
             return Some(model);
         }
         // Check user models first by exact ID
-        if let Some(mut m) = self.user.iter().find(|m| m.id == id).cloned() {
+        if let Some(mut m) = self.active_user_models().find(|m| m.id == id).cloned() {
             self.apply_override(&mut m);
             return Some(m);
         }
@@ -1705,8 +1727,7 @@ impl Registry {
 
     /// Get default model for a provider
     pub fn default_for_provider(&self, provider: &str) -> Option<Model> {
-        self.user
-            .iter()
+        self.active_user_models()
             .chain(self.builtin.iter())
             .find(|m| m.provider == provider)
             .cloned()

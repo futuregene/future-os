@@ -433,6 +433,8 @@ fn list_models_wire_parity() {
                     "label": "Model One",
                     "provider": "future",
                     "supportsImages": true,
+                    "supportsAudio": true,
+                    "supportsVideo": false,
                     "thinkingLevel": "high",
                     "contextWindow": 200000,
                     "isDefault": true,

@@ -486,6 +486,14 @@ pub(in crate::llm) fn lower_message(
     message: &crate::types::AgentMessage,
     input: &mut Vec<Value>,
 ) -> Result<()> {
+    lower_message_with_detail(message, input, "auto")
+}
+
+pub(in crate::llm) fn lower_message_with_detail(
+    message: &crate::types::AgentMessage,
+    input: &mut Vec<Value>,
+    detail: &str,
+) -> Result<()> {
     let mut pending_content = Vec::new();
     for block in super::reviewed_content(message) {
         match block {
@@ -496,7 +504,7 @@ pub(in crate::llm) fn lower_message(
             ContentBlock::Image { image_url } => {
                 if let Some(url) = image_url.url {
                     pending_content
-                        .push(json!({"type": "input_image", "image_url": url, "detail": "auto"}));
+                        .push(json!({"type": "input_image", "image_url": url, "detail": detail}));
                 }
             }
             ContentBlock::Audio { audio_url } => {
@@ -2317,6 +2325,9 @@ mod tests {
         lower_message(&message, &mut input).unwrap();
         assert_eq!(input[0]["type"], "message");
         assert_eq!(input[0]["content"][0]["type"], "input_image");
+        assert_eq!(input[0]["content"][0]["detail"], "auto");
+        lower_message_with_detail(&message, &mut input, "original").unwrap();
+        assert_eq!(input[1]["content"][0]["detail"], "original");
     }
 
     #[test]
