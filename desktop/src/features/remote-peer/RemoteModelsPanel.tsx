@@ -2,10 +2,12 @@ import type { RemoteModelInfo, RemotePeer } from "./remotePeerClient";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Switch } from "../../components/ui/Switch";
 import { TextInput } from "../../components/ui/TextInput";
 import { errorMessage } from "../../lib/errors";
+import { useCliModels } from "../settings/useCliModels";
 import { listRemoteSettingsModels, remoteModelReference } from "./remotePeerClient";
 
 /**
@@ -15,7 +17,7 @@ import { listRemoteSettingsModels, remoteModelReference } from "./remotePeerClie
  * configured offers dozens of models, and as a section in the settings column
  * every other setting sat below that list.
  *
- * "Visibility" is the host's own `hiddenModels` list, not a local filter — the
+ * Ordinary models use the host's own `hiddenModels` list, not a local filter — the
  * same setting the phone edits. Hiding a model there is what decides which models
  * that machine offers, so a model this page hides really is gone from the
  * machine's pickers (including, later, its own).
@@ -60,18 +62,16 @@ export function RemoteModelsPanel({
     void load();
   }, [load]);
 
+  const { adapters, models: catalogue, notices } = useCliModels(models, peer);
   const hiddenSet = useMemo(() => new Set(hidden), [hidden]);
   const needle = query.trim().toLowerCase();
   const searching = needle.length > 0;
 
   const groups = useMemo(() => {
     const byProvider = new Map<string, RemoteModelInfo[]>();
-    for (const model of models) {
-      // The provider id, not a display name: it is what the reference is built
-      // from, so a group heading is the same string the host resolves. Reading
-      // display names would mean a second request for a heading's sake.
+    for (const model of catalogue) {
       const provider = model.provider ?? "";
-      if (needle && !`${provider} ${model.label ?? ""} ${model.id}`.toLowerCase().includes(needle))
+      if (needle && !`${adapters.get(provider)?.title ?? ""} ${provider} ${model.label ?? ""} ${model.id}`.toLowerCase().includes(needle))
         continue;
       byProvider.set(provider, [...(byProvider.get(provider) ?? []), model]);
     }
@@ -84,7 +84,7 @@ export function RemoteModelsPanel({
         visible: searching || !folded.has(id),
       }))
       .sort((left, right) => left.id.localeCompare(right.id));
-  }, [folded, models, needle, searching]);
+  }, [adapters, catalogue, folded, needle, searching]);
 
   function setVisibility(rows: RemoteModelInfo[], visible: boolean) {
     const next = new Set(hiddenSet);
@@ -121,6 +121,7 @@ export function RemoteModelsPanel({
         value={query}
       />
 
+      {notices}
       {error
         ? (
             <div className="rounded-md border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger">
@@ -140,7 +141,11 @@ export function RemoteModelsPanel({
 
       <div className="space-y-3">
         {groups.map((group) => {
-          const hiddenInGroup = group.models.filter(model => hiddenSet.has(remoteModelReference(model)));
+          const adapter = adapters.get(group.id);
+          const title = adapter?.title ?? group.id;
+          const disabled = rowsDisabled || adapter?.disabled;
+          const isVisible = (model: RemoteModelInfo) => adapter?.byId.get(model.id)?.enabled ?? !hiddenSet.has(remoteModelReference(model));
+          const hiddenInGroup = group.models.filter(model => !isVisible(model));
           return (
             <div className="rounded-lg border border-line-soft bg-surface" key={group.id}>
               <div className="flex items-center gap-3 px-4 py-3">
@@ -155,12 +160,13 @@ export function RemoteModelsPanel({
                     : <ChevronRight aria-hidden className="size-3.5 shrink-0 text-ink-muted" />}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-ink">
-                      {group.id || t("models")}
+                      {title || t("models")}
                     </span>
                     <span className="block text-xs text-ink-muted">
                       {hiddenInGroup.length > 0
                         ? t("modelsCountHidden", { count: group.models.length, hidden: hiddenInGroup.length })
                         : t("modelsCount", { count: group.models.length })}
+                      {adapter && ` · ${adapter.hint}`}
                     </span>
                   </span>
                 </button>
@@ -168,9 +174,10 @@ export function RemoteModelsPanel({
                     never folds the group (the local models page learned this). */}
                 <Switch
                   checked={hiddenInGroup.length === 0}
-                  disabled={rowsDisabled}
-                  label={t("modelsToggleProvider", { name: group.id })}
-                  onChange={visible => setVisibility(group.models, visible)}
+                  disabled={disabled}
+                  mixed={!!adapter && hiddenInGroup.length > 0 && hiddenInGroup.length < group.models.length}
+                  label={t("modelsToggleProvider", { name: title })}
+                  onChange={visible => adapter ? adapter.setVisible(group.models, visible, !searching) : setVisibility(group.models, visible)}
                 />
               </div>
               {group.visible
@@ -186,11 +193,12 @@ export function RemoteModelsPanel({
                                   holding an id, only the reference names which. */}
                               <div className="truncate text-xs text-ink-muted">{reference}</div>
                             </div>
+                            {adapter?.byId.get(model.id)?.free && <Badge tone="success">{t("settings:models.free")}</Badge>}
                             <Switch
-                              checked={!hiddenSet.has(reference)}
-                              disabled={rowsDisabled}
+                              checked={isVisible(model)}
+                              disabled={disabled}
                               label={model.label || model.id}
-                              onChange={visible => setVisibility([model], visible)}
+                              onChange={visible => adapter ? adapter.setVisible([model], visible, false) : setVisibility([model], visible)}
                             />
                           </div>
                         );

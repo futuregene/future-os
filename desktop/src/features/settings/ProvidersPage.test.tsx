@@ -619,7 +619,7 @@ it("keeps an enabled but signed-out adapter switchable, rechecks and refreshes t
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(container.textContent).toContain("codex login");
   await act(async () => button(container, "Recheck")!.click());
-  expect(container.textContent).toContain("0.179.0 · 2 models");
+  expect(container.textContent).toContain("0.179.0");
   expect(button(container, "Choose models")).toBeUndefined();
   await act(async () => toggle.click());
   expect(toggle.getAttribute("aria-checked")).toBe("false");
@@ -635,30 +635,15 @@ it("reports a rejected adapter read without leaking the host error or enabling a
   expect(container.querySelector<HTMLButtonElement>("[role=\"switch\"]")!.disabled).toBe(false);
 });
 
-it("edits discovered models in one write, preserving slash IDs and resetting to future models only on All", async () => {
+it("keeps model controls off Providers even when OpenCode has discovered models", async () => {
   const models = [
     { id: "opencode/foo-free", label: "Foo", enabled: false, free: true },
     { id: "opencode-go/bar", label: "Bar", enabled: true, free: false },
   ];
   mocks.opencodeAdapter.mockResolvedValue({ state: "ready", enabled: true, modelCount: 1, models, allModels: false });
   const container = await renderPage();
-  const click = (label: string) => act(async () => button(container, label)!.click());
-  await click("Choose models");
-  expect(container.textContent).toContain("OpenCode Go");
-  expect(container.textContent).toContain("FooFree");
-  const inputs = container.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
-  expect([...inputs].map(input => input.checked)).toEqual([true, false]);
-  await click("None");
-  await act(async () => inputs[1]!.click());
-  await click("Save");
-  expect(mocks.opencodeAdapter).toHaveBeenCalledWith("set_models", ["opencode/foo-free"]);
-  await click("Choose models");
-  await click("None");
-  await click("Save");
-  expect(mocks.opencodeAdapter).toHaveBeenCalledWith("set_models", []);
-  await click("Choose models");
-  await click("All (including future models)");
-  await click("Save");
-  expect(mocks.opencodeAdapter).toHaveBeenCalledWith("all_models");
-  expect(mocks.codexAdapter.mock.calls).toEqual([["status"]]);
+  expect(button(container, "Choose models")).toBeUndefined();
+  expect(container.textContent).not.toContain("Foo");
+  expect(container.querySelector("input[type=checkbox]")).toBeNull();
+  expect(button(container, "Recheck")).toBeDefined();
 });

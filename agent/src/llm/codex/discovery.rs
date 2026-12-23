@@ -98,11 +98,13 @@ impl Status {
                             && cost.cache_write == 0.));
                 let configured = registry.cli_override(m);
                 let m = configured.as_ref().unwrap_or(m);
+                let media = m.input_modalities();
                 json!({
                     "id": m.id,
                     "label": if m.name.is_empty() { &m.id } else { &m.name },
                     "enabled": enabled,
                     "free": free,
+                    "supportsImages": media.image, "supportsAudio": media.audio, "supportsVideo": media.video,
                 })
             })
             .collect();

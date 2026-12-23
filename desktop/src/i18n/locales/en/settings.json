@@ -292,6 +292,9 @@
   },
   "models": {
     "searchPlaceholder": "Search models…",
+    "free": "Free",
+    "cliAuto": "New models are enabled automatically",
+    "cliManual": "New models are off by default",
     "pickerHint": "Turn a model on and it appears in the picker.",
     "defaultModel": {
       "title": "Default model",
@@ -327,17 +330,6 @@
         "failed": "Could not start OpenCode. Check the CLI on the host and retry.",
         "conflict": "Another provider uses the ID opencode-cli. Resolve the conflict on the host."
       }
-    },
-    "adapterModels": {
-      "choose": "Choose models",
-      "all": "All (including future models)",
-      "none": "None",
-      "free": "Free",
-      "go": "OpenCode Go",
-      "standard": "OpenCode",
-      "selected": "{{selected}} of {{total}} selected",
-      "auto": "New models are enabled automatically",
-      "manual": "Only checked models are enabled"
     },
     "codex": {
       "title": "Codex CLI",

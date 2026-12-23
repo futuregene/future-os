@@ -63,7 +63,9 @@ stale sockets can be reclaimed. Listener cleanup removes only its own endpoint.
 
 ## Choosing host CLI models
 
-Enable Codex CLI and OpenCode CLI independently in Settings → Providers. Open the model selector, clear the list, check the models you want and save. A manual selection excludes newly discovered IDs. Select all (including new models) to follow the catalogue again. Rechecking, toggling the provider and restarting the Agent preserve the selection. Clients of the same host share it.
+Enable Codex CLI or OpenCode CLI in Settings → Providers. In Settings → Models, search and toggle individual models. Manual selections exclude new IDs. Turn the entire unfiltered group on to follow the catalogue again. With a search filter, bulk changes affect matching rows only. Rechecking, toggling the provider and restarting the Agent preserve the selection. Clients of the same host share it.
+
+Both CLIs supply inference only. FutureOS supplies instructions, history and the tool contract, handles approvals and executes tools. Codex must confirm the ephemeral thread is isolated from its own instructions and tools. OpenCode requires the temporary plugin below. Neither adapter falls back to its CLI's default agent when isolation is unavailable.
 
 Alternatively, use `future models opencode enable` and `future models opencode status`, then `future models opencode set_models opencode-go/subq-savant-1.4-free` to select one model (substitute a listed ID). `set_models` without IDs selects none; `all_models` follows the catalogue. Use `future models codex` for Codex. The corresponding TUI commands are `/opencode` and `/codex`.
 
@@ -71,7 +73,7 @@ Alternatively, use `future models opencode enable` and `future models opencode s
 
 The host needs OpenCode CLI v2, such as the CLI bundled with the macOS desktop app. FutureOS uses the CLI's login and imports only `opencode/` and `opencode-go/` chat models. Full model references include both prefixes, e.g. `opencode-cli/opencode-go/subq-savant-1.4-free`. A free label reflects the CLI name or catalogue rate, not account access or remaining quota. A failed request does not switch models.
 
-FutureOS sends the conversation and supported images, receives a complete reply per step, and handles tool validation, approval and execution. Standard OpenCode and contributor models use native prompts: OpenCode keeps archived sessions and inputs locally. Archiving is not deletion. Other Go models use transient generation. Catalogue estimates are not subscription charges, and output budgets are not server-enforced caps.
+FutureOS loads an OpenCode v2 server plugin in a private child workspace without changing global settings. The plugin uses a one-shot handle to read and remove a private temporary file. On both `context` and `generate` it replaces OpenCode's system prompt, project instructions, environment and history with the FutureOS request. Native tools are disabled. For standard OpenCode and contributor models, archived sessions can retain handles, attachments and model replies locally. Archiving is not deletion. Other Go models use transient generation. Catalogue estimates are not subscription charges, and output budgets are not server-enforced caps.
 
 ## Codex CLI models and attachments
 

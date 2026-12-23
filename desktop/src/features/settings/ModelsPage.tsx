@@ -1,6 +1,7 @@
 import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Badge } from "../../components/ui/Badge";
 import { Select } from "../../components/ui/Select";
 import { TextInput } from "../../components/ui/TextInput";
 import { defaultModelOption, isModelVisible, localizedModelDescription, modelKey } from "../../integrations/agent/agentClient";
@@ -8,6 +9,7 @@ import { requestModelCatalogRefresh } from "../../integrations/agent/modelCatalo
 import { useProviderNames } from "../../integrations/agent/useProviderNames";
 import { invokeCommand } from "../../integrations/tauri/invoke";
 import { SettingsList, SettingsRow, SettingsSection, Switch } from "./SettingsPrimitives";
+import { useCliModels } from "./useCliModels";
 
 /** The two lists that decide which models the picker offers. */
 export interface ModelVisibilityPatch {
@@ -37,7 +39,7 @@ export function ModelsPage({
   entitledModels?: string[];
   modelOptions: AgentModelOption[];
   onChangeVisibility: (next: ModelVisibilityPatch) => void;
-  /** Re-read the agent's model list after a change the agent owns (the default model). */
+  /** Re-read the agent's model list after a change the agent owns (the default or a CLI allowlist). */
   onModelsChanged?: () => void;
 }) {
   const { t, i18n } = useTranslation("settings");
@@ -60,10 +62,11 @@ export function ModelsPage({
     [hiddenModels, enabledModels, entitledModels],
   );
   const hidden = useMemo(() => new Set(hiddenModels), [hiddenModels]);
-  const isVisible = (model: AgentModelOption) => isModelVisible(model, visibility);
+  const { adapters, models: catalogue, notices } = useCliModels(modelOptions, undefined, onModelsChanged);
+  const isVisible = (model: AgentModelOption) => adapters.get(model.provider)?.byId.get(model.id)?.enabled ?? isModelVisible(model, visibility);
 
   // Built-in catalog providers (deepseek, openai, …) have no name → fall back to id.
-  const providerLabel = (providerId: string) => providerNames[providerId] ?? providerId;
+  const providerLabel = (providerId: string) => adapters.get(providerId)?.title ?? providerNames[providerId] ?? providerId;
 
   // The model new conversations start on: the agent's own effective default
   // (`isDefault`), which is what the composer, the onboarding picker and panel
@@ -107,11 +110,11 @@ export function ModelsPage({
     }
   }
 
+  const needle = query.trim().toLowerCase();
   const groups = useMemo(() => {
-    const label = (providerId: string) => providerNames[providerId] ?? providerId;
-    const needle = query.trim().toLowerCase();
+    const label = (id: string) => adapters.get(id)?.title ?? providerNames[id] ?? id;
     const byProvider = new Map<string, AgentModelOption[]>();
-    for (const model of modelOptions) {
+    for (const model of catalogue) {
       if (needle
         && !model.label.toLowerCase().includes(needle)
         && !model.id.toLowerCase().includes(needle)
@@ -124,7 +127,7 @@ export function ModelsPage({
       byProvider.set(model.provider, list);
     }
     return [...byProvider.entries()].sort(([a], [b]) => label(a).localeCompare(label(b)));
-  }, [modelOptions, query, providerNames]);
+  }, [adapters, catalogue, needle, providerNames]);
 
   // Subtitle = optional model id + input modality ("Text" / "Text Image").
   function modelSubtitle(model: AgentModelOption) {
@@ -139,7 +142,7 @@ export function ModelsPage({
   }
 
   /**
-   * Turn one model on or off.
+   * Turn ordinary catalogue models on or off. CLI selections go to their adapter.
    *
    * Off is always recorded in `hiddenModels` (an explicit off beats a
    * recommendation). On removes it from `hiddenModels` and — for a platform model
@@ -211,11 +214,13 @@ export function ModelsPage({
         value={query}
       />
 
-      {modelOptions.length === 0
+      {notices}
+      {catalogue.length === 0
         ? <p className="text-sm text-ink-muted">{t("models.noModels")}</p>
         : null}
 
       {groups.map(([provider, models]) => {
+        const adapter = adapters.get(provider);
         const visibleCount = models.filter(isVisible).length;
         // While nothing in a group is on, the switch reads as off; a partly
         // enabled group is neither on nor off. Rendering that as "off" hides the
@@ -226,13 +231,15 @@ export function ModelsPage({
           <SettingsSection
             key={provider}
             title={providerLabel(provider)}
+            description={adapter?.hint}
             action={(
               <div className="pr-4" data-testid="provider-visibility-switch">
                 <Switch
                   checked={visibleCount === models.length}
+                  disabled={adapter?.disabled}
                   label={providerLabel(provider)}
                   mixed={mixed}
-                  onChange={visible => changeModels(models, visible)}
+                  onChange={visible => adapter ? adapter.setVisible(models, visible, !needle) : changeModels(models, visible)}
                 />
               </div>
             )}
@@ -245,7 +252,14 @@ export function ModelsPage({
                 return (
                   <SettingsRow
                     key={modelKey(model)}
-                    title={model.label}
+                    title={adapter?.byId.get(model.id)?.free
+                      ? (
+                          <span className="flex items-center gap-2">
+                            {model.label}
+                            <Badge tone="success">{t("models.free")}</Badge>
+                          </span>
+                        )
+                      : model.label}
                     // Muted sub-text: the curated platform description (clamped to
                     // three lines, omitted entirely when empty) stacked above the
                     // input modality, e.g. "Text" or "Text Image". A one-line
@@ -262,8 +276,9 @@ export function ModelsPage({
                   >
                     <Switch
                       checked={isVisible(model)}
+                      disabled={adapter?.disabled}
                       label={model.label}
-                      onChange={visible => changeModels([model], visible)}
+                      onChange={visible => adapter ? adapter.setVisible([model], visible, false) : changeModels([model], visible)}
                     />
                   </SettingsRow>
                 );
@@ -273,7 +288,7 @@ export function ModelsPage({
         );
       })}
 
-      {modelOptions.length > 0 && groups.length === 0
+      {catalogue.length > 0 && groups.length === 0
         ? <p className="text-sm text-ink-muted">{t("models.noMatch")}</p>
         : null}
     </div>

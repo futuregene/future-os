@@ -22,7 +22,9 @@ Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据�
 
 ## 选择主机上的 CLI 模型
 
-在「设置 → 提供商」分别开启 Codex CLI 和 OpenCode CLI。点击「选择模型」，先全不选，再勾选需要的模型并保存。手动名单不会自动加入新模型；「全选（含新增模型）」恢复自动发现。关闭提供商、重新检查或重启 Agent 后仍保留选择。连接同一主机的客户端共享这份设置。
+在「设置 → 提供商」分别开启 Codex CLI 和 OpenCode CLI，然后在「设置 → 模型」搜索并开关具体模型。手动选择后，新增模型默认关闭。不筛选时打开整组开关可恢复自动启用新模型；搜索时批量切换只影响匹配行。关闭提供商、重新检查或重启 Agent 后仍保留选择。连接同一主机的客户端共享这份设置。
+
+两种 CLI 只负责模型调用。FutureOS 提供系统指令、历史和工具协议，负责审批、执行工具。Codex 必须确认临时线程已隔离，不继承 Codex 内置指令或工具。OpenCode 必须加载下述临时插件；隔离不可用时不会回退到默认 Agent。
 
 也可以先用 `future models opencode enable` 和 `future models opencode status` 查看主机目录，再执行 `future models opencode set_models opencode-go/subq-savant-1.4-free` 只选一个模型（请用实际列出的 ID）。`set_models` 不带 ID 表示全不选；`all_models` 恢复全选。Codex 对应 `future models codex`。TUI 中对应 `/opencode`、`/codex`。
 
@@ -30,7 +32,7 @@ Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据�
 
 需要主机上的 OpenCode CLI v2（包括 macOS 桌面版内置的 CLI）。沿用 CLI 的登录状态，仅导入 `opencode/` 和 `opencode-go/` 两组聊天模型。完整模型名包含两层前缀，例如 `opencode-cli/opencode-go/subq-savant-1.4-free`。免费标记来自 CLI 名称或目录价格，不保证账号有权限或剩余额度。请求失败不会自动换模型。
 
-FutureOS 传递对话和模型支持的图片，按完整回复处理每一步，工具由 FutureOS 校验、审批和执行。普通 OpenCode 和贡献者模型走原生提示接口，OpenCode 会在本机保留已归档的会话及输入；归档不等于删除。其他 Go 模型走临时生成接口。用量中的目录估价不是订阅扣款，输出预算不是服务端硬限制。
+FutureOS 在专用子进程的临时工作目录里加载 OpenCode v2 服务端插件，不改全局配置。插件用一次性编号读取私有临时文件，随即删除文件；在 `context` 和 `generate` 两条路径中，用 FutureOS 的请求替换 OpenCode 的系统提示、项目指令、环境信息和历史。CLI 的原生工具被禁用。普通 OpenCode 和贡献者模型使用原生会话，OpenCode 本地归档可能保留编号、附件和模型回复；归档不等于删除。其他 Go 模型使用临时生成。目录估价不是订阅扣款，输出预算不是服务端硬限制。
 
 ## Codex CLI 模型与附件
 

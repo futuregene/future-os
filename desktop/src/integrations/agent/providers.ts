@@ -8,13 +8,23 @@ export type CliAdapterArgs
   = [action: "status" | "enable" | "disable" | "recheck" | "all_models"]
     | [action: "set_models", modelIds: string[]];
 
+export interface CliAdapterModel {
+  id: string;
+  label: string;
+  enabled: boolean;
+  free: boolean;
+  supportsImages?: boolean;
+  supportsAudio?: boolean;
+  supportsVideo?: boolean;
+}
+
 export interface CliAdapterStatus {
   enabled: boolean;
   state: string;
   version: string | null;
   modelCount: number;
   checkedAtMs: number | null;
-  models?: Array<{ id: string; label: string; enabled: boolean; free: boolean }>;
+  models?: CliAdapterModel[];
   allModels?: boolean;
 }
 

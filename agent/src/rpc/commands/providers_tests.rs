@@ -127,6 +127,7 @@ fn fake_discovery(
             api: "openai-responses".into(),
             id: id.into(),
             name: format!("Label: {id}"),
+            input: vec!["text".into(), "image".into()],
             cost: crate::models::Cost {
                 input: if id == "zero" { 0.0 } else { 1.0 },
                 ..Default::default()
@@ -192,8 +193,8 @@ fn cli_selection_filters_requests_and_lists_without_losing_discovery_or_override
     assert_eq!(
         selected["data"]["models"],
         json!([
-            {"id":"opencode/foo-free","label":"Label: opencode/foo-free","enabled":true,"free":true},
-            {"id":"opencode-go/foo","label":"Configured Go","enabled":false,"free":false}
+            {"id":"opencode/foo-free","label":"Label: opencode/foo-free","enabled":true,"free":true,"supportsImages":true,"supportsAudio":false,"supportsVideo":false},
+            {"id":"opencode-go/foo","label":"Configured Go","enabled":false,"free":false,"supportsImages":true,"supportsAudio":false,"supportsVideo":false}
         ])
     );
     assert_eq!(action(oc, "set_models", &[paid])["success"], false);

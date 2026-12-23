@@ -292,6 +292,9 @@
   },
   "models": {
     "searchPlaceholder": "搜索模型…",
+    "free": "免费",
+    "cliAuto": "自动启用新增模型",
+    "cliManual": "新增模型默认关闭",
     "pickerHint": "开启后该模型出现在选择器中。",
     "defaultModel": {
       "title": "默认模型",
@@ -327,17 +330,6 @@
         "failed": "无法启动 OpenCode，请检查主机上的 CLI 后重试。",
         "conflict": "其他提供商已使用 opencode-cli 标识，请在主机上解决冲突。"
       }
-    },
-    "adapterModels": {
-      "choose": "选择模型",
-      "all": "全选（含新增模型）",
-      "none": "全不选",
-      "free": "免费",
-      "go": "OpenCode Go",
-      "standard": "OpenCode",
-      "selected": "已选 {{selected}} / {{total}}",
-      "auto": "自动启用新增模型",
-      "manual": "仅启用勾选的模型"
     },
     "codex": {
       "title": "Codex CLI",

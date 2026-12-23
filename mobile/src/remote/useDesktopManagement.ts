@@ -48,7 +48,15 @@ export interface CliAdapterStatus {
   version: string | null;
   modelCount: number;
   checkedAtMs: number | null;
-  models?: { id: string; label: string; enabled: boolean; free: boolean }[];
+  models?: {
+    id: string;
+    label: string;
+    enabled: boolean;
+    free: boolean;
+    supportsImages?: boolean;
+    supportsAudio?: boolean;
+    supportsVideo?: boolean;
+  }[];
   allModels?: boolean;
 }
 

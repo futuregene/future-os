@@ -213,6 +213,7 @@ export function RemotePeerSettings({
       title: t("models"),
       content: (
         <RemoteModelsPanel
+          key={peer.desktopId}
           available={available}
           hidden={hiddenModels}
           onChangeHidden={next => void update({ hiddenModels: next })}

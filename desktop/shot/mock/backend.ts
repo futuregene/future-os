@@ -79,10 +79,17 @@ const PAGED_CURSOR = "1|demo-page-2|";
 const log = (...args: unknown[]) => console.log("[mock]", ...args);
 
 let fusionSettings = initialFusionSettings();
-function settingsModels() {
+const localAdapters = { "codex-cli": demoAdapter(false), "opencode-cli": demoAdapter(true) };
+const remoteAdapters = { "codex-cli": demoAdapter(false), "opencode-cli": demoAdapter(true) };
+
+function settingsModels(remote = false) {
   const params = new URLSearchParams(window.location.search);
   const base = params.has("fusionSettings") ? [...models, ...fusionSettingsModels.filter(model => !models.some(entry => entry.id === model.id && entry.provider === model.provider))] : models;
-  return params.has("manyModels") ? [...base, ...manyModels] : base;
+  const cli = Object.entries(remote ? remoteAdapters : localAdapters).flatMap(([provider, adapter]) => {
+    const status = adapter({ action: "status" });
+    return status.enabled ? status.models.filter(model => model.enabled).map(model => ({ ...model, provider, reasoning: true })) : [];
+  });
+  return [...base, ...cli, ...(params.has("manyModels") ? manyModels : [])];
 }
 function saveFusionSettings(patch: FusionSettingsPatch) {
   fusionSettings = applyFusionSettings(fusionSettings, patch);
@@ -960,14 +967,14 @@ function demoAdapter(openCode: boolean) {
         ["opencode/big-pickle", "OpenCode · Big Pickle"],
       ] as const
     : [["gpt-5.4", "GPT-5.4"], ["gpt-5.3-codex", "GPT-5.3 Codex"]] as const;
-  let enabled = false;
-  let selection: string[] | undefined;
+  let enabled = new URLSearchParams(window.location.search).has("cliModels");
+  let selection: string[] | undefined = enabled ? [catalog[0][0]] : undefined;
   return ({ action, modelIds }: { action: string; modelIds?: string[] }) => {
     if (action === "enable" || action === "disable")
       enabled = action === "enable";
     if (action === "set_models" || action === "all_models")
       selection = action === "all_models" ? undefined : modelIds;
-    const models = catalog.map(([id, label]) => ({ id, label, enabled: selection?.includes(id) ?? true, free: id.endsWith("-free") || id === "opencode/big-pickle" }));
+    const models = catalog.map(([id, label]) => ({ id, label, supportsImages: !openCode, enabled: selection?.includes(id) ?? true, free: id.endsWith("-free") || id === "opencode/big-pickle" }));
     return {
       enabled,
       state: enabled ? "ready" : "disabled",
@@ -1622,10 +1629,10 @@ const handlers: Record<string, (args: any) => unknown> = {
     return null;
   },
   sync_future_models: () => ({ synced: true, modelCount: models.length, revision: 42 }),
-  codex_adapter: demoAdapter(false),
-  opencode_adapter: demoAdapter(true),
-  remote_peer_codex_adapter: demoAdapter(false),
-  remote_peer_opencode_adapter: demoAdapter(true),
+  codex_adapter: localAdapters["codex-cli"],
+  opencode_adapter: localAdapters["opencode-cli"],
+  remote_peer_codex_adapter: remoteAdapters["codex-cli"],
+  remote_peer_opencode_adapter: remoteAdapters["opencode-cli"],
   list_agent_providers: () => providersView,
   upsert_custom_provider: () => providersView,
   update_builtin_provider: () => providersView,
@@ -1944,12 +1951,12 @@ const handlers: Record<string, (args: any) => unknown> = {
           // mapped rather than reused: a client that seeded a draft from this
           // field would look right here and run at high effort against a real
           // machine (see `useRemoteConversationSettings`).
-          models: settingsModels()
+          models: settingsModels(true)
             .filter(model => !hiddenModelKeys().includes(`${model.provider}/${model.id}`))
             .map(model => ({ ...model, thinkingLevel: model.reasoning === false ? "off" : "high" })),
         });
       case "list_settings_models":
-        return { models: settingsModels() };
+        return { models: settingsModels(true) };
       case "get_desktop_settings":
         return { ...settings };
       case "update_desktop_settings": {

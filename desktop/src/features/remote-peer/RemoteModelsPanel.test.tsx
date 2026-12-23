@@ -14,6 +14,8 @@ import { RemoteModelsPanel } from "./RemoteModelsPanel";
  * (turning a provider off must not save only the rows currently rendered).
  */
 
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("../../integrations/tauri/invoke", () => ({ invokeCommand: invoke }));
 const listRemoteSettingsModels = vi.fn<(desktopId: string) => Promise<unknown[]>>();
 vi.mock("./remotePeerClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./remotePeerClient")>();
@@ -38,7 +40,7 @@ const peer: RemotePeer = {
   pairId: "pair_1",
 };
 
-async function mount(props: { hidden?: string[]; online?: boolean } = {}) {
+async function mount(props: { hidden?: string[]; online?: boolean; features?: string[] } = {}) {
   const onChangeHidden = vi.fn();
   const container = document.createElement("div");
   document.body.append(container);
@@ -49,7 +51,7 @@ async function mount(props: { hidden?: string[]; online?: boolean } = {}) {
         available={props.online ?? true}
         hidden={props.hidden ?? []}
         onChangeHidden={onChangeHidden}
-        peer={peer}
+        peer={{ ...peer, features: props.features ?? [], connected: props.online ?? true }}
       />,
     );
   });
@@ -84,6 +86,7 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   document.body.innerHTML = "";
+  invoke.mockReset();
   listRemoteSettingsModels.mockReset().mockResolvedValue([
     { id: "gpt-5", label: "GPT-5", provider: "openai" },
     { id: "o3", provider: "openai" },
@@ -91,6 +94,44 @@ beforeEach(() => {
     // A model with no provider: its reference is the bare id.
     { id: "local-llama" },
   ]);
+});
+
+it("edits only the paired adapter and refreshes that host's picker, even when no CLI rows were enabled", async () => {
+  let enabled = false;
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "remote_peer_opencode_adapter") {
+      if (args.action === "set_models")
+        enabled = true;
+      return { enabled: true, state: "ready", models: [{ id: "opencode-go/foo", label: "Foo", enabled, free: true }] };
+    }
+    return { models: [] };
+  });
+  const view = await mount({ features: ["opencode_adapter_v1"] });
+  expect(invoke.mock.calls).toEqual([["remote_peer_opencode_adapter", { desktopId: "desktop_a", action: "status" }]]);
+  await view.search("OpenCode CLI");
+  expect(view.text()).toContain("opencode-cli/opencode-go/foo");
+  expect(view.switchFor("Foo")!.getAttribute("aria-checked")).toBe("false");
+  await act(async () => view.switchFor("Foo")!.click());
+  expect(invoke).toHaveBeenCalledWith("remote_peer_opencode_adapter", { desktopId: "desktop_a", action: "set_models", modelIds: ["opencode-go/foo"] });
+  expect(invoke.mock.calls.some(([, args]) => args.desktopId === "desktop_a" && args.command?.type === "list_models")).toBe(true);
+  expect(view.onChangeHidden).not.toHaveBeenCalled();
+  expect(view.switchFor("Foo")!.getAttribute("aria-checked")).toBe("true");
+  await view.unmount();
+});
+
+it("retains ordinary switches on hosts without a model-selection capability", async () => {
+  listRemoteSettingsModels.mockResolvedValue([{ provider: "codex-cli", id: "gpt", label: "GPT" }]);
+  const legacy = await mount();
+  expect(invoke).not.toHaveBeenCalled();
+  await act(async () => legacy.switchFor("GPT")!.click());
+  expect(legacy.onChangeHidden).toHaveBeenCalledWith(["codex-cli/gpt"]);
+  await legacy.unmount();
+
+  invoke.mockResolvedValue({ enabled: true, state: "ready", modelCount: 1 });
+  const countOnly = await mount({ features: ["codex_adapter_v1"] });
+  await act(async () => countOnly.switchFor("GPT")!.click());
+  expect(countOnly.onChangeHidden).toHaveBeenCalledWith(["codex-cli/gpt"]);
+  await countOnly.unmount();
 });
 
 it("groups the host's models by provider, and counts them", async () => {

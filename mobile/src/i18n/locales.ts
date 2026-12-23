@@ -1315,15 +1315,9 @@ export const resources = {
           }
         },
         adapterModels: {
-          choose: "Choose models",
-          all: "All (including future models)",
-          none: "None",
           free: "Free",
-          go: "OpenCode Go",
-          standard: "OpenCode",
-          selected: "{{selected}} of {{total}} selected",
-          auto: "New models are enabled automatically",
-          manual: "Only checked models are enabled"
+          auto: "New models enabled automatically",
+          manual: "Only selected models enabled"
         },
         codex: {
           title: "Codex CLI",
@@ -1345,6 +1339,7 @@ export const resources = {
           }
         },
         providersHint: "Set up the providers and models this desktop uses. The phone keeps no copy: every change is written to the desktop.",
+        cliProvidersHint: "After enabling a CLI provider, choose its models in Settings → Models. Changes are saved on this desktop.",
         builtinProviders: "Built-in providers",
         customProviders: "Custom providers",
         showMoreBuiltin: "More providers ({{count}})",
@@ -2781,15 +2776,9 @@ export const resources = {
           }
         },
         adapterModels: {
-          choose: "选择模型",
-          all: "全选（含新增模型）",
-          none: "全不选",
           free: "免费",
-          go: "OpenCode Go",
-          standard: "OpenCode",
-          selected: "已选 {{selected}} / {{total}}",
           auto: "自动启用新增模型",
-          manual: "仅启用勾选的模型"
+          manual: "仅启用已选模型"
         },
         codex: {
           title: "Codex CLI",
@@ -2811,6 +2800,7 @@ export const resources = {
           }
         },
         providersHint: "配置该桌面端使用的提供商与模型。手机不保留副本，每次修改都写入桌面端。",
+        cliProvidersHint: "启用 CLI 提供商后，可在「设置 → 模型」中选择模型。更改会保存到该桌面端。",
         builtinProviders: "内置提供商",
         customProviders: "自定义提供商",
         showMoreBuiltin: "更多提供商（{{count}}）",
