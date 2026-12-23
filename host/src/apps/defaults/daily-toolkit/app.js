@@ -948,14 +948,20 @@ timerModesEl.addEventListener("click", (e) => {
   if (!btn) return;
   const modeKey = btn.dataset.mode;
   if (!TIMER_MODES[modeKey] || modeKey === timer.mode) return;
-  timer.running = false;
-  stopTicker();
+  // Switching the duration while counting keeps the timer running on the new
+  // duration instead of silently stopping it.
+  const wasRunning = timer.running;
   timer.mode = modeKey;
   const mode = TIMER_MODES[modeKey];
   timer.total = mode.minutes * 60;
   timer.remaining = timer.total;
   timer.finished = false;
   timer.paused = false;
+  if (wasRunning) {
+    timer.deadline = Date.now() + timer.remaining * 1000;
+  } else {
+    stopTicker();
+  }
   renderTimer();
 });
 

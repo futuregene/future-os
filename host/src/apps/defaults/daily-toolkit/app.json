@@ -6,7 +6,7 @@
   "entry": "index.html",
   "backend": "server.ts",
   "draft": false,
-  "version": 3,
+  "version": 4,
   "actions": [
     {
       "id": "stats",
