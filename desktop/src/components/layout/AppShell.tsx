@@ -1330,10 +1330,24 @@ function ReadyAppShell({
 
   // Apps page 「创建应用」: open the new-chat composer with the request
   // prefilled so the agent (with the app skill) can take it from there —
-  // same hand-off the Skills page uses.
+  // same hand-off the Skills page uses. New apps live in the shared apps
+  // workspace (`~/.future/apps`); without one, leave the composer unbound so
+  // the user chooses a workspace instead of inheriting the last one they used.
   function handleCreateApp() {
     saveComposerDraft("new", { text: tApps("createPrompt") });
-    handleOpenNewChat();
+    const appsWorkspace = userWorkspaces.find(workspace =>
+      !workspace.archivedAt
+      && (workspace.description === "FutureOS 应用" || workspace.name === "应用"),
+    );
+    if (appsWorkspace) {
+      handleOpenNewChat(appsWorkspace.id);
+      return;
+    }
+    setSection("chat");
+    setNewChatWorkspaceId(null);
+    setNewConversationMode("chat");
+    setNewWorkspaceForm(null);
+    setCenterMode("new-chat");
   }
 
   // Remote apps page 「创建应用」: open a new draft conversation on that

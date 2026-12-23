@@ -422,6 +422,7 @@ async fn publish(tx: &mpsc::Sender<Event>, events: Vec<Event>) -> Result<()> {
 mod tests {
     use super::*;
     // The idle pool and its generation are process-wide.
+    #[cfg(unix)]
     static TEST_POOL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]

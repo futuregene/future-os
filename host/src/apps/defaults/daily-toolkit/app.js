@@ -847,10 +847,8 @@ function stopTicker() {
 
 function timerTick() {
   if (!timer.running) return;
-  if (lifecycle && !lifecycle.isActive()) {
-    pauseTimer();
-    return;
-  }
+  // Keep counting while another page or section hides the app: the deadline
+  // decides the remaining time, so throttled timers do not pause the session.
   const left = Math.max(0, Math.ceil((timer.deadline - Date.now()) / 1000));
   if (left !== timer.remaining) {
     timer.remaining = left;
@@ -948,14 +946,20 @@ timerModesEl.addEventListener("click", (e) => {
   if (!btn) return;
   const modeKey = btn.dataset.mode;
   if (!TIMER_MODES[modeKey] || modeKey === timer.mode) return;
-  timer.running = false;
-  stopTicker();
+  // Switching the duration while counting keeps the timer running on the new
+  // duration instead of silently stopping it.
+  const wasRunning = timer.running;
   timer.mode = modeKey;
   const mode = TIMER_MODES[modeKey];
   timer.total = mode.minutes * 60;
   timer.remaining = timer.total;
   timer.finished = false;
   timer.paused = false;
+  if (wasRunning) {
+    timer.deadline = Date.now() + timer.remaining * 1000;
+  } else {
+    stopTicker();
+  }
   renderTimer();
 });
 
@@ -967,7 +971,6 @@ function setActive(active) {
     refreshStats();
   } else {
     stopClock();
-    if (timer.running) pauseTimer();
   }
   if (lifecycle) lifecycle.save();
 }
@@ -993,6 +996,7 @@ function snapshotState() {
       running: timer.running,
       paused: timer.paused,
       finished: timer.finished,
+      deadline: timer.running ? timer.deadline : 0,
     },
   };
 }
@@ -1024,17 +1028,29 @@ function applyState(state) {
     const mode = TIMER_MODES[saved.mode];
     timer.mode = saved.mode;
     timer.total = Number.isFinite(saved.total) && saved.total > 0 ? saved.total : mode.minutes * 60;
-    timer.remaining = Number.isFinite(saved.remaining)
+    const savedDeadline = Number.isFinite(saved.deadline) && saved.deadline > 0 ? saved.deadline : 0;
+    const wasRunning = Boolean(saved.running) && !saved.finished && !saved.paused;
+    let remaining = Number.isFinite(saved.remaining)
       ? Math.max(0, Math.min(timer.total, saved.remaining))
       : timer.total;
+    // A suspended page was saved while the timer was running: its absolute
+    // deadline tells how much time passed even if the iframe was unloaded.
+    if (wasRunning && savedDeadline) {
+      remaining = Math.max(0, Math.min(timer.total, Math.ceil((savedDeadline - Date.now()) / 1000)));
+    }
+    timer.remaining = remaining;
     timer.finished = Boolean(saved.finished);
     timer.paused = Boolean(saved.paused);
     timer.running = false;
     stopTicker();
-    if (Boolean(saved.running) && !timer.finished && !timer.paused && timer.remaining > 0) {
-      timer.running = true;
-      timer.deadline = Date.now() + timer.remaining * 1000;
-      timer.tickId = setInterval(timerTick, 250);
+    if (wasRunning) {
+      if (timer.remaining > 0) {
+        timer.running = true;
+        timer.deadline = savedDeadline || Date.now() + timer.remaining * 1000;
+        timer.tickId = setInterval(timerTick, 250);
+      } else {
+        finishTimer();
+      }
     } else if (timer.remaining < timer.total && !timer.finished) {
       timer.paused = true;
     }

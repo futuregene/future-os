@@ -1703,16 +1703,21 @@ const RUNTIME_JS = String.raw`(function () {
       annotatePopSubmit.disabled = !annotatePopInput.value.trim();
     });
     annotatePopInput.addEventListener("keydown", function (event) {
+      // The box lives in a shadow root on the page, so the app sees its keys
+      // retargeted to the overlay host; its document-level shortcuts (such as
+      // a calculator's Backspace) would otherwise cancel the edit. Keep the
+      // typing keys inside the comment box.
+      event.stopPropagation();
       // Only the Add button submits a comment: Enter stays a newline in the
       // textarea, so a half-written note is never sent by accident.
       if (event.key === "Escape" || event.key === "Esc") {
         event.preventDefault();
-        event.stopPropagation();
         if (event.stopImmediatePropagation) event.stopImmediatePropagation();
         annotateClosePopover();
         return;
       }
     });
+    annotatePopInput.addEventListener("keyup", function (event) { event.stopPropagation(); });
     annotatePopSubmit.addEventListener("click", annotateSubmit);
     annotatePopCancel.addEventListener("click", annotateClosePopover);
     document.documentElement.appendChild(annotateShadowHost);
@@ -2577,12 +2582,15 @@ function remoteBridgeScript(appId: string, token: string, theme: string): string
       annotatePopSubmit.disabled = !annotatePopInput.value.trim();
     });
     annotatePopInput.addEventListener("keydown", function (event) {
+      // Keep typing keys in the shadow-root comment box away from the app's
+      // own document-level shortcuts.
+      event.stopPropagation();
       if (event.key === "Escape" || event.key === "Esc") {
         event.preventDefault();
-        event.stopPropagation();
         annotateClosePopover();
       }
     });
+    annotatePopInput.addEventListener("keyup", function (event) { event.stopPropagation(); });
     annotatePopSubmit.addEventListener("click", annotateSubmit);
     annotatePopCancel.addEventListener("click", annotateClosePopover);
     document.documentElement.appendChild(annotateShadowHost);
@@ -2788,6 +2796,7 @@ function remoteBridgeScript(appId: string, token: string, theme: string): string
   window.futurePanel = appApi;
 
   window.addEventListener("keydown", function (event) {
+    if (annotatePopoverOpen) return;
     try {
       postToHost({
         type: "future-app:key",
