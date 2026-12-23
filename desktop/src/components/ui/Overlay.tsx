@@ -20,7 +20,7 @@ export function Overlay({
   backdropBlur?: "default" | "strong";
   children: ReactNode;
   onClose: () => void;
-  /** Image previews can dismiss themselves for the new conversation command. */
+  /** File previews can dismiss themselves for the new conversation command. */
   onNewChat?: () => void;
   open: boolean;
 }) {

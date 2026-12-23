@@ -24,7 +24,7 @@ interface PreviewEntry {
 /**
  * Fullscreen preview for a local image / markdown / JSON / code-or-text file: a dimmed backdrop
  * (click or Esc dismisses, via `Overlay`) with a close button pinned top-right,
- * and the auto-sized content centered. When a preview can't load (missing,
+ * and a window-sized document surface. When a preview can't load (missing,
  * too large, unreadable) it toasts and closes; if `onOpenExternal` is given it
  * also falls back to opening the file with the OS default handler.
  * `unavailableMessage` overrides the default toast (e.g. an attachment whose
@@ -138,7 +138,7 @@ function PreviewStack({
   }, [goBack, nested, onClose]);
 
   return (
-    <Overlay backdropBlur={entry.kind === "image" ? "strong" : "default"} onClose={dismiss} onNewChat={entry.kind === "image" ? onClose : undefined} open>
+    <Overlay backdropBlur={entry.kind === "image" ? "strong" : "default"} onClose={dismiss} onNewChat={onClose} open>
       {nested
         ? (
             <IconButton
@@ -167,28 +167,18 @@ function PreviewStack({
               />
             </div>
           )
-        : null}
-      {entry.kind === "markdown"
-        ? (
-            <div className="relative z-10 max-h-full w-full max-w-3xl overflow-y-auto rounded-lg bg-surface shadow-panel">
-              <MarkdownPreview key={entry.path} onError={handleError} onOpenPreview={openFile} path={entry.path} />
+        : (
+            <div className="fixed inset-3 z-10 flex flex-col overflow-hidden rounded-lg bg-surface shadow-panel">
+              <div className="flex h-11 shrink-0 items-center justify-center border-b border-line-soft px-14">
+                <span className="truncate text-sm font-medium text-ink" title={entry.path}>{entry.name}</span>
+              </div>
+              <div key={entry.path} className="min-h-0 flex-1 overflow-hidden">
+                {entry.kind === "markdown" ? <MarkdownPreview onError={handleError} onOpenPreview={openFile} path={entry.path} /> : null}
+                {entry.kind === "json" ? <JsonPreview onError={handleError} path={entry.path} /> : null}
+                {entry.kind === "text" ? <TextPreview onError={handleError} path={entry.path} /> : null}
+              </div>
             </div>
-          )
-        : null}
-      {entry.kind === "json"
-        ? (
-            <div className="relative z-10 w-full max-w-5xl overflow-hidden rounded-lg bg-surface shadow-panel">
-              <JsonPreview key={entry.path} onError={handleError} path={entry.path} />
-            </div>
-          )
-        : null}
-      {entry.kind === "text"
-        ? (
-            <div className="relative z-10 w-full max-w-5xl overflow-hidden rounded-lg bg-surface shadow-panel">
-              <TextPreview key={entry.path} onError={handleError} path={entry.path} />
-            </div>
-          )
-        : null}
+          )}
     </Overlay>
   );
 }

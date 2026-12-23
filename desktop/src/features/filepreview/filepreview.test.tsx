@@ -608,6 +608,22 @@ describe("jsonPreview", () => {
     cleanup();
   });
 
+  it("fills tall JSON previews before the first scroll", async () => {
+    const content = JSON.stringify(Array.from({ length: 160 }, (_, i) => `row-${i}`));
+    invokeMock.mockResolvedValue({ content, size: content.length, truncated: false, validUtf8: true });
+    const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(2200);
+    const { container, cleanup } = mount(createElement(JsonPreview, { path: "/w/data.json", onError: vi.fn() }));
+    try {
+      await flushAsync();
+      expect(container.textContent).toContain("row-95");
+      expect(container.textContent).not.toContain("row-159");
+    }
+    finally {
+      height.mockRestore();
+      cleanup();
+    }
+  });
+
   it("recomputes the visible window when the JSON scrolls", async () => {
     invokeMock.mockResolvedValue({
       content: JSON.stringify({ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }),
@@ -663,6 +679,23 @@ describe("filePreviewOverlay", () => {
       closeButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(onClose).toHaveBeenCalled();
+    cleanup();
+  });
+
+  it.each(["markdown", "json", "text"] as const)("gives %s the window-sized frame with a fixed title", async (kind) => {
+    invokeMock.mockResolvedValue({ content: "{}", size: 2, truncated: false, validUtf8: true });
+    const { cleanup } = mount(createElement(FilePreviewOverlay, {
+      path: "/w/example",
+      name: "example",
+      kind,
+      open: true,
+      onClose: vi.fn(),
+    }));
+    await flushAsync();
+    const title = document.body.querySelector("[title=\"/w/example\"]");
+    expect(title?.textContent).toBe("example");
+    expect(title?.closest(".fixed.inset-3")).not.toBeNull();
+    expect(title?.closest(".overflow-auto")).toBeNull();
     cleanup();
   });
 

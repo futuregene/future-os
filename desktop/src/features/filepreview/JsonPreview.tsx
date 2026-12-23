@@ -63,7 +63,7 @@ export function JsonPreview({
     return null;
 
   return (
-    <div className="flex h-[min(80vh,48rem)] min-h-0 flex-col bg-surface text-sm text-ink">
+    <div className="flex h-full min-h-0 flex-col bg-surface text-sm text-ink">
       {prepared.sourceLimited || !prepared.validUtf8 || prepared.validationError || prepared.formatted.limited
         ? (
             <div className="space-y-1 border-b border-line-soft bg-surface-subtle px-4 py-3 text-sm">
@@ -89,6 +89,20 @@ export function JsonPreview({
 
 function VirtualJsonLines({ lines }: { lines: string[] }) {
   const [viewport, setViewport] = useState({ height: 640, scrollTop: 0 });
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  // A tall window can show more rows than the initial estimate and overscan.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el)
+      return;
+    const measure = () => setViewport({ height: el.clientHeight, scrollTop: el.scrollTop });
+    measure();
+    if (typeof ResizeObserver === "undefined")
+      return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const start = Math.max(0, Math.floor(viewport.scrollTop / ROW_HEIGHT) - OVERSCAN_ROWS);
   const visibleRows = Math.ceil(viewport.height / ROW_HEIGHT) + OVERSCAN_ROWS * 2;
   const end = Math.min(lines.length, start + visibleRows);
@@ -99,7 +113,7 @@ function VirtualJsonLines({ lines }: { lines: string[] }) {
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto" onScroll={handleScroll}>
+    <div ref={scrollerRef} className="min-h-0 flex-1 overflow-auto" onScroll={handleScroll}>
       <div className="relative min-w-max" style={{ height: lines.length * ROW_HEIGHT }}>
         {lines.slice(start, end).map((line, offset) => {
           const index = start + offset;
