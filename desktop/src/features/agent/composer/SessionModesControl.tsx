@@ -190,12 +190,12 @@ export function SessionModesControl({
           ? (zh ? "此会话已开启，但全局 Computer Use 开关未开启，当前不会生效" : "Enabled for this session, but the global Computer Use switch is off, so it is not active yet")
           : (zh ? "为此会话开启 Computer Use（还需全局开关也开启）" : "Turn on Computer Use for this session (the global switch must also be on)");
   const computerUseHint = computerUseOn
-    ? (zh ? "仅对当前会话生效，全局开关已开启。" : "Applies to this conversation only; the global switch is on.")
+    ? (zh ? "仅对当前会话生效。" : "Applies to this conversation only.")
     : computerUseModelBlocked
       ? (zh ? "当前模型不支持图像输入，请切换到支持图像输入的模型。" : "Switch to a model that accepts image input to activate it.")
       : computerUsePendingGlobal
         ? (zh ? "请在设置中开启全局 Computer Use 开关后生效。" : "Turn on the global Computer Use switch in Settings to activate it.")
-        : (zh ? "仅对当前会话生效，还需要全局 Computer Use 开关开启。" : "Applies to this conversation only and also needs the global Computer Use switch on.");
+        : (zh ? "仅对当前会话生效。" : "Applies to this conversation only.");
 
   const triggerLabel = showComputerUse
     ? zh
