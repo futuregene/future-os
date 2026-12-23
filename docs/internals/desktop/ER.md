@@ -1119,7 +1119,7 @@ Desktop edition is stored in GUI SQLite `app_settings.community_edition`.
 Current releases are commercial by default: a fresh store and legacy rows
 written before the commercial-by-default edition model (which lack the internal
 `community_edition_explicit` marker) read as false; true only when the current
-model explicitly recorded community (for example a test build's switch).
+model explicitly recorded community (for example through the settings CLI).
 Startup (`initialize_app_store`) runs a one-time idempotent migration that
 rewrites a legacy store to false and writes the marker, so an old explicit true
 becomes commercial; the license endpoint is no longer requested. Community

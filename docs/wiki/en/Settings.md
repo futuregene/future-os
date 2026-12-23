@@ -158,7 +158,7 @@ Organizing the database is not here: it does not wipe anything, and it has moved
 
 ### Environment (test builds only)
 
-Switches sign-in and API addresses between the **production** and **test** environment; switching signs you out and restarts the app, so you sign in again in the new environment. The same page carries the **community edition** switch, which hides commercial features (account balance, the Future provider and so on).
+Switches sign-in and API addresses between the **production** and **test** environment; switching signs you out and restarts the app, so you sign in again in the new environment.
 
 ### Fusion
 
