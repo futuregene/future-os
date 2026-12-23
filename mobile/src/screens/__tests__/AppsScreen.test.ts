@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { BackHandler, Modal, StyleSheet, Text } from "react-native";
+import { BackHandler, Keyboard, KeyboardAvoidingView, Modal, Platform, StyleSheet, Text } from "react-native";
 import { AppsScreen } from "../AppsScreen";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Button } from "../../components/Button";
@@ -452,6 +452,52 @@ test("opens an app as a bridge-backed WebView and back returns to the list", asy
   expect(tree.root.findAll(node => node.props.accessibilityLabel === appHint("Watchlist")).length)
     .toBeGreaterThan(0);
   expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain("apps.title");
+});
+
+test("Android edge-to-edge lifts the open app and its modify panel above the measured keyboard", async () => {
+  const originalOS = Platform.OS;
+  Platform.OS = "android";
+  type Handler = (event: { endCoordinates: { height: number } }) => void;
+  const handlers = new Map<string, Handler[]>();
+  const addListener = jest.spyOn(Keyboard, "addListener").mockImplementation(((
+    name: string,
+    callback: Handler,
+  ) => {
+    handlers.set(name, [...(handlers.get(name) ?? []), callback]);
+    return { remove: jest.fn() };
+  }) as never);
+  try {
+    await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+    await flush();
+    await act(async () => button(appHint("Watchlist")).props.onPress());
+    await flush();
+    act(() => button("apps.modify").props.onPress());
+    await flush();
+
+    const lift = () => StyleSheet.flatten(
+      tree.root.findByType(KeyboardAvoidingView).props.style,
+    ).paddingBottom;
+    expect(lift()).toBeUndefined();
+    expect(tree.root.findAll(node => node.props.testID === "apps-modify-panel").length)
+      .toBeGreaterThan(0);
+
+    // Android edge-to-edge never shrinks the window for the IME, so the app
+    // frame (and the bottom-anchored modify panel / annotation popover inside
+    // it) has to reserve the keyboard's height itself.
+    expect(handlers.get("keyboardDidShow")?.length).toBeGreaterThanOrEqual(1);
+    for (const handler of handlers.get("keyboardDidShow")!) {
+      act(() => handler({ endCoordinates: { height: 300 } }));
+    }
+    expect(lift()).toBe(300);
+
+    for (const handler of handlers.get("keyboardDidHide")!) {
+      act(() => handler({ endCoordinates: { height: 0 } }));
+    }
+    expect(lift()).toBeUndefined();
+  } finally {
+    addListener.mockRestore();
+    Platform.OS = originalOS;
+  }
 });
 
 test("a 401 from the app WebView renews the token without reopening the bundle", async () => {
