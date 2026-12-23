@@ -502,7 +502,8 @@ fn project_media_inputs(request: &mut schema::ModelRequest, caps: &schema::Model
                     if kind != "image" {
                         continue;
                     }
-                    if let Some(url) = crate::utils::image_data_url_for_model(path) {
+                    if let Some(url) = crate::utils::attachment_image_url(path, caps.original_image)
+                    {
                         message.content.push(ContentBlock::image(url));
                     }
                 }

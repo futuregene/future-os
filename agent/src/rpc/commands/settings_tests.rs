@@ -2188,3 +2188,24 @@ fn a_compaction_boundary_during_shutdown_starts_nothing() {
     assert!(session.read().scheduler.active().is_none());
     assert_eq!(session.read().scheduler.queued().len(), 1);
 }
+
+#[test]
+fn inactive_codex_overrides_are_neither_listed_nor_selectable() {
+    let (_home, state) = state_from_models(serde_json::json!({
+        "codex-cli":{"models":[{"id":"gpt-test","contextWindow":600000}]}
+    }));
+    let response = parse_response(&handle_command_internal(&state, make_cmd("list_models")));
+    assert!(!response["data"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["provider"] == "codex-cli"));
+    for command in ["set_model", "set_default_model"] {
+        let mut cmd = make_cmd(command);
+        cmd.model_id = "codex-cli/gpt-test".into();
+        assert_eq!(
+            parse_response(&handle_command_internal(&state, cmd))["success"],
+            false
+        );
+    }
+}

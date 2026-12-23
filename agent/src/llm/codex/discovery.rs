@@ -63,6 +63,7 @@ pub(super) struct WindowFields {
     default: Option<i32>,
     max: Option<i32>,
     percent: Option<i32>,
+    pub(super) original_image: Option<bool>,
 }
 
 impl WindowFields {
@@ -83,6 +84,10 @@ impl WindowFields {
             return Self::default();
         }
         Self {
+            original_image: row
+                .get("supportsImageDetailOriginal")
+                .or_else(|| row.get("supports_image_detail_original"))
+                .and_then(Value::as_bool),
             default: positive("contextWindow", "context_window"),
             max: positive("maxContextWindow", "max_context_window"),
             percent: valid_percent.map(|n| n as i32),
@@ -118,7 +123,7 @@ pub(super) fn window(row: &Value, id: &str, cached: WindowFields) -> Option<supe
     (window.effective() > 0).then_some(window)
 }
 
-fn windows(cache: &Value, version: &str) -> Windows {
+pub(super) fn windows(cache: &Value, version: &str) -> Windows {
     if cache["client_version"] != version {
         return HashMap::new();
     }

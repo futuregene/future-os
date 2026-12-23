@@ -78,7 +78,9 @@ pub fn entries_to_agent_messages(
                     let kind = crate::utils::attachment_media_kind(raw_kind, path);
                     match kind {
                         "image" if supports.image => {
-                            if let Some(url) = crate::utils::image_data_url_for_model(path) {
+                            if let Some(url) =
+                                crate::utils::attachment_image_url(path, supports.original_image)
+                            {
                                 content.push(ContentBlock::image(url));
                             }
                         }
@@ -799,6 +801,7 @@ mod tests {
                 || block.get("type").and_then(|value| value.as_str()) == Some("video_url")
         }));
         let supports = crate::types::InputModalities {
+            original_image: false,
             image: false,
             audio: true,
             video: true,
@@ -813,6 +816,7 @@ mod tests {
             .any(|b| matches!(b, crate::types::ContentBlock::Video { .. })));
 
         let audio_only = crate::types::InputModalities {
+            original_image: false,
             image: false,
             audio: true,
             video: false,

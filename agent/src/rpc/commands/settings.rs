@@ -210,6 +210,19 @@ pub(crate) fn handle_set_model(
     let (result, model_id, level_before) = {
         let mut sess = session.write();
         let model_id = cmd.model_id.clone();
+        // Reject explicit switches, but still let a restored session retain its
+        // recorded identity while the adapter is disabled or checking.
+        if model_id
+            .split_once('/')
+            .is_some_and(|(p, _)| p == crate::llm::codex::PROVIDER)
+            && !sess.model_registry.read().is_model_available(&model_id)
+        {
+            return RpcResponse::build_fail(
+                id,
+                "set_model",
+                "Codex adapter is not ready for this model",
+            );
+        }
         let level_before = sess.thinking_level.clone();
         (sess.set_model(&model_id), model_id, level_before)
     };
