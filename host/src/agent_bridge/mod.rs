@@ -59,6 +59,7 @@ pub use self::observer::{
     drop_observer, ensure_observer_for_session, ensure_observer_for_thread,
     reconcile_streaming_observers, spawn_session_discovery, spawn_streaming_observer_monitor,
 };
+pub(crate) use self::presence::verify_thread_sources;
 pub use self::presence::{
     require_present_with_client, session_presence, session_presence_with_client,
     verify_session_database, verify_thread_source, verify_thread_source_with_client,

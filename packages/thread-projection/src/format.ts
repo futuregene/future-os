@@ -13,7 +13,7 @@ export function matchesSettledRun(status: RunStatus) {
 export function previousUserMessageBefore(messages: AgentMessage[], atOrBeforeIndex: number): AgentMessage | null {
   for (let index = atOrBeforeIndex; index >= 0; index -= 1) {
     const message = messages[index];
-    if (message?.role === "user")
+    if (message?.role === "user" && !message.persistentAutoRound)
       return message;
   }
   return null;

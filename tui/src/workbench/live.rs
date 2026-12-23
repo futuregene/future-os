@@ -1163,7 +1163,7 @@ impl Live {
     }
 
     fn apply_page(&mut self, page: SessionEntriesPage, prepend: bool) {
-        let messages = crate::session_rows::rows_to_messages(&page.entries);
+        let messages = crate::session_rows::rows_to_messages(&page.entries, self.lang);
         if prepend {
             self.chat.prepend_messages(messages);
         } else {

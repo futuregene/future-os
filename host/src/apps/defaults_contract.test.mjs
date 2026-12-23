@@ -94,19 +94,14 @@ test("starter manifests carry bumped versions, safe actions and matching routes"
   );
 });
 
-test("quick-reference is a lite starter without entry, backend or frontend JS", () => {
-  const data = manifest("quick-reference");
-  assert.equal(data.id, "quick-reference");
-  assert.ok(Number.isInteger(data.version) && data.version >= 1, `quick-reference: ${data.version}`);
-  assert.equal(data.backend, undefined, "lite app needs no backend");
-  assert.equal(data.entry, undefined, "lite app needs no entry page");
-  assert.ok(data.lite && Array.isArray(data.lite.components), "lite components are declared");
-  const types = new Set(data.lite.components.map((component) => component.type));
-  for (const type of ["metric", "text", "list", "table", "bar", "line"]) {
-    assert.ok(types.has(type), `quick-reference shows a ${type} component`);
-  }
-  // Only app.json ships: the desktop renders the components natively.
-  assert.deepEqual(readdirSync(join(defaultsDir, "quick-reference")), ["app.json"]);
+test("only the four full starter apps ship; quick-reference is not a starter", () => {
+  assert.deepEqual(
+    readdirSync(defaultsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort(),
+    ["daily-toolkit", "minesweeper", "system-monitor", "token-usage"],
+  );
 });
 
 test("daily-toolkit and minesweeper adopt shared lifecycle and render-budget contracts", () => {

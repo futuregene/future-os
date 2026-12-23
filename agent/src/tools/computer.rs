@@ -248,12 +248,7 @@ pub fn computer_run_code_tool() -> AgentTool {
         "Run JavaScript in a persistent per-session context to control desktop apps through the `cua` facade. Use it for loops, conditionals, polling, form fills or multi-observation workflows; use `computer` for one action or a deterministic batch. Top-level await/return and bindings persist across calls (idle context recycled after 30 min). `cua.getActionSchema()` lists the full facade API; core helpers include tree/screenshot/zoom/image, element/pointer/keyboard actions, batch, waitUntil/expect/verify/fillForm, app/window handles, call and lastReceipt. Use `inspect(...)` (max 4 images/call) to attach screenshots and `codeFile` for scripts with backslashes or newline escapes. Actions report dispatch, not verified completion.",
         computer_run_code_schema(),
         computer_run_code_handler,
-        vec![
-            "Use `computer_run_code` for loops, conditionals, polling, form fills or workflows with multiple observations; use `computer` for one action or a deterministic batch.",
-            "Prefer accessibility text and handles: `cua.tree`/`getApp().getAccessibilityTree()` with filtered inspect; call `cua.getActionSchema()` before using less-common facade methods. Use screenshot/zoom only when pixels matter and `inspect(await cua.screenshot())` to attach; at most 4 images per call.",
-            "Wait declaratively with `cua.waitUntil`/`cua.expect` (conditions: treeContains, treeNotContains, valueEquals, frontmost, windowTitle); use `cua.verify` to evaluate once and `cua.fillForm` for local readback. Only tree/frontmost are polled; no action runs during polling.",
-            "Persistent bindings survive calls but helper element ids belong to the latest tree: re-observe after UI changes. The facade attaches expectedFrameId/expectedTreeRevision so stale actions fail with stale_target. Timers, console.*, process info and require(fs|path|os) are available; no DOM or browser APIs.",
-        ],
+        vec![],
     )
 }
 
@@ -848,14 +843,7 @@ pub fn computer_tool() -> AgentTool {
         "See the screen and control desktop apps. Use `tree`/`invoke`/`select`/`set_value`/`perform_action`/`select_text` for accessibility controls, `click`/`drag`/`type`/`key`/`scroll` with coordinates from the latest screenshot (or relative 0..999), `screenshot`/`zoom`/`image` for visuals, and `batch` for deterministic chains in one call. Actions report dispatch, not verified completion: inspect the returned tree/screenshot or structured `verification`, re-observe after errors and never replay uncertain input. Backends: macOS AX, Windows UIA, Linux AT-SPI, Android uiautomator; see the Computer Use prompt for paths and caveats.",
         computer_schema(),
         computer_handler,
-        vec![
-            "Use the least disruptive path: background accessibility actions first (invoke/select/set_value/perform_action on latest-tree ids), then app/window-directed input, then input=system or foreground activation only when needed.",
-            "When AX exposes controls prefer tree + element actions and verify in the refreshed tree; use `showDiff: true` after mutating a large tree. Fall back to screenshot/zoom when AX is missing, custom-drawn or visual layout/geometry matters.",
-            "Coordinates are integer pixels in the latest screenshot; never convert to screen points. Pass app/windowId for targeted input and screenshots; use relative=true for 0..999 normalized coordinates. `stream: true` opts into macOS SCStream on full-screen screenshots.",
-            "For deterministic chains use one `batch` call; split when a later action depends on an earlier result. A pixel batch returns one fresh screenshot; an AX-only batch returns a refreshed tree.",
-            "Finder/outline rows may need `select` then `key` return/cmd+o/ctrl+o. On Android AX invoke/select/set_value use foreground input taps (route=system); an app selector brings the package to the front.",
-            "Verify dispatch evidence before claiming success; after any error re-observe instead of retrying blindly. Stop and ask for passwords, payments, 2FA, system permission dialogs or destructive confirmations.",
-        ],
+        vec![],
     )
 }
 

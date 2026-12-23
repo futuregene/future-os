@@ -960,6 +960,23 @@ pub(crate) fn continue_message(task: &Task, verifier: Option<&str>) -> String {
     )
 }
 
+/// Metadata marker on the user entry that opens an automatic continuation
+/// round. The entry stays a real user-role prompt for the model; display
+/// projections use the marker to draw it as an "Auto-continued · round N"
+/// divider instead of a bubble the reader wrote.
+pub(crate) const AUTO_ROUND_META_KEY: &str = "persistentAutoRound";
+
+/// Round number of an automatic continuation, if the markdown text is one.
+/// Kept beside `continue_message` so the entry marker and the prompt text are
+/// written from the same construction.
+pub(crate) fn auto_round_number(prompt: &str) -> Option<u32> {
+    if !prompt.starts_with("<persistent_round>") {
+        return None;
+    }
+    let rest = prompt.split("Round ").nth(1)?;
+    rest.split('/').next()?.trim().parse::<u32>().ok()
+}
+
 /// With a host-owned verification command, a fresh task starts as a normal
 /// user turn with no Persistent prompt or extra tools. That keeps first-run
 /// tokens and prefix cache identical to an ordinary run; only a failed check
@@ -2451,7 +2468,7 @@ pub(crate) fn active_context(
     Ok(Some((
         task.generation,
         format!(
-            "\n<persistent_mode>\nA persistent task is active for this conversation. Work toward the objective below across rounds. Prefer concrete commands, tests or checks over describing intentions. Keep changes inside the objective and existing user instructions. End a round by calling persistent_finish with a summary and evidence when the whole objective is verified, persistent_pause if blocked on a human decision, persistent_wait for a long external condition, or normal text when another round should continue. Do not stop merely because this round's step is complete. Do not call persistent_finish just to end the round. The host owns scheduling; the switch is controlled by the user and may change between rounds.\nObjective: {}{}\n</persistent_mode>\n",
+            "\n<persistent_mode>\nA persistent task is active for this conversation. Work toward the objective below across rounds. Prefer concrete commands, tests or checks over describing intentions. Keep changes inside the objective and existing user instructions. A normal reply ends this round; while the task remains Active the host schedules the next round. Call persistent_finish with a summary and evidence when the whole objective is verified, persistent_pause when blocked on a human decision, or persistent_wait for a long external condition; to stop or wait, use the corresponding tool rather than relying on a normal reply. Do not call persistent_finish just to end the round. The host owns scheduling; the switch is controlled by the user and may change between rounds.\nObjective: {}{}\n</persistent_mode>\n",
             task.objective.trim().chars().take(1200).collect::<String>(),
             task.verification.as_deref().filter(|v| !v.trim().is_empty()).map(|v| format!("\nOperator verification (host-enforced): {v}")).unwrap_or_default(),
         ),
@@ -2909,6 +2926,19 @@ mod tests {
         .unwrap();
         let first = active_context(&manager, "s", "r").unwrap().unwrap();
         assert!(first.1.contains("keep going"));
+        assert!(first.1.contains("A normal reply ends this round"));
+        assert!(first
+            .1
+            .contains("while the task remains Active the host schedules the next round"));
+        assert!(first
+            .1
+            .contains("to stop or wait, use the corresponding tool"));
+        assert!(!first
+            .1
+            .contains("normal text when another round should continue"));
+        assert!(!first
+            .1
+            .contains("Do not stop merely because this round's step is complete"));
         assert!(active_context(&manager, "s", "other").unwrap().is_none());
         apply_record(&manager, "s", Control::Off).unwrap();
         assert!(active_context(&manager, "s", "r").unwrap().is_none());
@@ -3120,6 +3150,23 @@ mod tests {
         assert_eq!(verification_exit_detail(Some(1), "  "), "exit 1");
         assert_eq!(verification_exit_detail(Some(2), "boom\n"), "exit 2: boom");
         assert_eq!(verification_exit_detail(None, ""), "terminated by signal");
+    }
+
+    #[test]
+    fn automatic_continuation_round_is_read_from_the_prompt() {
+        let mut task = Task::new(
+            "rounds".into(),
+            "fix tests".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.rounds = 2;
+        let prompt = next_prompt(&task, None);
+        assert_eq!(auto_round_number(&prompt), Some(3));
+        // A human prompt that merely resembles the tag is not an auto round.
+        assert_eq!(auto_round_number("fix the <persistent_round> parser"), None);
+        assert_eq!(auto_round_number("continue"), None);
     }
 
     #[test]

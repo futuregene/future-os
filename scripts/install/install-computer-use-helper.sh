@@ -26,6 +26,11 @@ if [[ "$OS_NAME" == "Darwin" ]]; then
   # bundle id + team/designated requirement, not the inode.
   cp -R "$SRC" "$DEST"
   codesign --verify --deep --strict "$DEST"
+  if codesign -dv "$DEST" 2>&1 | grep -q '^Signature=adhoc'; then
+    echo "  warning: $APP_NAME is ad-hoc signed; rebuilding it reset the macOS" >&2
+    echo "           Screen Recording / Accessibility grants. Sign with a stable" >&2
+    echo "           identity (FUTURE_CODESIGN_IDENTITY=...) to keep them." >&2
+  fi
   echo "  installed $DEST"
   exit 0
 fi

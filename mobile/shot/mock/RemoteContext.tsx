@@ -41,6 +41,7 @@ import type { RemoteTaskDetail, RemoteTaskRow, RemoteTaskRun } from "../../src/r
 import { applyStreamEvents, timelineFromEntries } from "@future-os/remote-client/projection";
 import { leanRenderMode, leanRenderTimeline, leanTargetForToolCall } from "./leanRender";
 import {
+  autoRoundEntries,
   choiceAnsweredEntries,
   choiceCardEntries,
   compactResumeEntries,
@@ -413,6 +414,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       ? parserEntries
       : search.get("compactHistory") === "1"
         ? compactResumeEntries
+        : search.get("autoRound") === "1"
+          ? autoRoundEntries
         : search.get("multiTurn") === "1"
           ? olderLoaded
             ? [...multiTurnOlderEntries, ...multiTurnEntries]

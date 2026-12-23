@@ -644,6 +644,7 @@
     "prerequisiteMissing": "Missing",
     "prerequisiteOptionalMissing": "Optional, not found",
     "error": "The Computer Use setting did not take effect: {{message}}",
+    "permissionRequestFailed": "The Computer Use switch was saved, but the system permission prompt did not run: {{message}}",
     "platformUnsupported": {
       "title": "Not available on this platform yet",
       "description": "No Computer Use helper backend is available on this platform."
