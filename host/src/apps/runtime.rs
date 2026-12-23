@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Error;
 
-const RUNTIME_VERSION: &str = "23";
+const RUNTIME_VERSION: &str = "24";
 
 const MAIN_TS: &str = include_str!("runtime/main.ts");
 const WORKER_TS: &str = include_str!("runtime/worker.ts");
