@@ -53,13 +53,15 @@ pub fn set_window_caption_colors(
 
 /// Register the language the window is showing.
 ///
-/// Native dialogs raised from Rust outside a command — today the quit
-/// confirmation — have no invoke of their own to carry a language tag, so the
+/// Native UI raised from Rust outside a command — the quit confirmation and the
+/// Windows tray menu — has no invoke of its own to carry a language tag, so the
 /// frontend pushes the language it resolved here on start and on every change;
 /// see [`crate::native_dialog`].
 #[tauri::command]
 pub fn set_ui_language(language: String) -> Result<(), String> {
     crate::native_dialog::set_language(&language);
+    #[cfg(target_os = "windows")]
+    crate::tray::sync_language(crate::native_dialog::locale());
     Ok(())
 }
 
