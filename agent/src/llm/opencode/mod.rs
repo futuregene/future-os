@@ -106,6 +106,19 @@ fn parse_cost(v: &Value) -> Option<Cost> {
     })
 }
 
+// A zero base price is insufficient: a long-context tier may be paid.
+// Never derive free eligibility from a user price override or a name alone.
+fn zero_priced(prices: &[Value]) -> bool {
+    prices.iter().any(|p| p["tier"].is_null())
+        && prices.iter().all(|p| {
+            parse_cost(p).is_some_and(|cost| {
+                [cost.input, cost.output, cost.cache_read, cost.cache_write]
+                    .iter()
+                    .all(|v| *v == 0.)
+            })
+        })
+}
+
 fn model(row: &Value) -> Option<Model> {
     let provider = row["providerID"].as_str()?;
     if row["type"] != "chat"
@@ -157,6 +170,7 @@ fn model(row: &Value) -> Option<Model> {
         .and_then(parse_cost);
     let mut compat = std::collections::HashMap::new();
     if let Some(prices) = prices {
+        compat.insert("openCodeFree".into(), Value::Bool(zero_priced(prices)));
         let tiers: Vec<_> = prices
             .iter()
             .filter(|p| p["tier"]["type"] == "context")

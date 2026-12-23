@@ -88,14 +88,8 @@ impl Status {
                 let enabled = registry.live_cli_model(m).is_some();
                 count += usize::from(enabled);
                 // Never advertise unknown tariffs or a user's zero price override as free.
-                let cost = &m.cost;
                 let free = m.provider == super::super::opencode::PROVIDER
-                    && (m.id.ends_with("-free")
-                        || (m.compat.get("openCodePriced") == Some(&Value::Bool(true))
-                            && cost.input == 0.
-                            && cost.output == 0.
-                            && cost.cache_read == 0.
-                            && cost.cache_write == 0.));
+                    && m.compat.get("openCodeFree")==Some(&Value::Bool(true));
                 let configured = registry.cli_override(m);
                 let m = configured.as_ref().unwrap_or(m);
                 let media = m.input_modalities();
