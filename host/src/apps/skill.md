@@ -145,8 +145,8 @@ goes through `future app check` and Git like any app.
 
 ```json
 {
-  "id": "quick-reference",
-  "title": "快捷参考",
+  "id": "reading-board",
+  "title": "阅读看板",
   "icon": "book",
   "version": 1,
   "lite": {
@@ -485,14 +485,12 @@ The bar is "a small tool I would leave on a second monitor", not "a demo":
 - No emoji, no gradients for their own sake, no fake data presented as real. If
   a value is unavailable, say so.
 
-Five starter apps are installed when the user enables apps, and are worth
+Four starter apps are installed when the user enables apps, and are worth
 copying from: `system-monitor` (polling backend, per-core bars, CPU/memory/GPU
 disk/network cards), `token-usage` (reads a local SQLite file through
 `node:sqlite`, cached for 45 s, daily stacked bars and leaderboards),
 `minesweeper` (a game whose backend persists scores under `data/`),
-`daily-toolkit` (calculator, notes and a pomodoro timer in one app) and
-`quick-reference` (a static lite app showing every declarative component type
-from `app.json` alone).
+`daily-toolkit` (calculator, notes and a pomodoro timer in one app).
 
 ## Shared components
 
