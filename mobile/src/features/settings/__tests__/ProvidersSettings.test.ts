@@ -57,6 +57,7 @@ jest.mock("../../../i18n/LanguageSettings", () => ({ LanguageSettings: () => nul
 jest.mock("lucide-react-native", () => ({
   Check: "Check",
   Square: "Square",
+  Archive: "Archive", Blocks: "Blocks", Boxes: "Boxes", CalendarClock: "CalendarClock", KeyRound: "KeyRound", MessageSquare: "MessageSquare", MessagesSquare: "MessagesSquare", ShieldCheck: "ShieldCheck",
   ArrowLeft: "ArrowLeft",
   Monitor: "Monitor",
   ChevronRight: "ChevronRight",
@@ -692,12 +693,12 @@ test("an older desktop hides the provider pages and an offline one disables them
   expect(mockRemote.listProviders).not.toHaveBeenCalled();
 });
 
-test("provider pages keep the settings back stack and the desktop scope banner", async () => {
+test("provider editors keep the desktop name in their header and pop one level", async () => {
   await openProviders();
   expect(rendered()).toContain("desktopSettings.boundDesktop: Work computer");
   await act(async () => link("Acme Gateway").props.onPress());
-  // The editor is a deeper level: no scope banner, and back pops one level.
-  expect(rendered()).not.toContain("desktopSettings.boundDesktop: Work computer");
+  expect(rendered()).toContain("desktopSettings.providerForm");
+  expect(rendered()).toContain("desktopSettings.boundDesktop: Work computer");
   await act(async () => { back().props.onPress(); await Promise.resolve(); });
   expect(link("Acme Gateway")).toBeDefined();
   expect(props.onClose).not.toHaveBeenCalled();

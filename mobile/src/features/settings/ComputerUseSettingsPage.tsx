@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
 import { Button } from "../../components/Button";
 import { useRemoteControls } from "../../remote/RemoteContext";
-import { ResourceStatus, SettingsSection, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
+import { ResourceStatus, SettingsGroup, SettingsSection, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
 import { useDesktopResource } from "./useDesktopResource";
 
 const PREREQUISITE_LABEL_KEYS: Record<string, string> = {
@@ -35,6 +35,7 @@ export function ComputerUseSettingsPage() {
   } = remote;
   const load = useCallback(() => getComputerUseStatus(), [getComputerUseStatus]);
   const resource = useDesktopResource(load, desktopSettingsRevision, desktopReadable);
+  const [expanded, setExpanded] = useState(false);
   const [pending, setPending] = useState(false);
   const [actionFailed, setActionFailed] = useState(false);
 
@@ -77,6 +78,9 @@ export function ComputerUseSettingsPage() {
   const permissionsRequired = status?.permissionsRequired ?? true;
   const prerequisites = status?.prerequisites ?? [];
 
+  const missing = prerequisites.filter(check => check.required && !check.ok);
+  const visibleChecks = expanded ? prerequisites : missing;
+
   return <ScrollView contentContainerStyle={settingsStyles.content} keyboardShouldPersistTaps="handled">
     <SettingsSection>
       <SettingsSwitch
@@ -87,7 +91,7 @@ export function ComputerUseSettingsPage() {
         onChange={next => change(next)}
       />
       {actionFailed ? <Text accessibilityRole="alert" style={settingsStyles.error}>{t("desktopSettings.saveFailed")}</Text> : null}
-      {status?.enabled ? <Text style={settingsStyles.description}>{t("desktopSettings.computerUseEnabledHint")}</Text> : null}
+      {status?.enabled && permissionsRequired && (!permissions.screenRecording || !permissions.accessibility) ? <Text style={settingsStyles.description}>{t("desktopSettings.computerUseEnabledHint")}</Text> : null}
       <ResourceStatus loading={resource.loading} failed={resource.failed} onReload={() => void resource.reload()} />
     </SettingsSection>
 
@@ -97,50 +101,18 @@ export function ComputerUseSettingsPage() {
       </SettingsSection>
       : null}
 
-    {status && prerequisites.length > 0
-      ? <SettingsSection title={t("desktopSettings.computerUsePrerequisitesTitle")}>
-        <Text style={settingsStyles.description}>{t("desktopSettings.computerUsePrerequisitesDescription")}</Text>
-        {prerequisites.map((check) => {
-          const labelKey = PREREQUISITE_LABEL_KEYS[check.id];
-          const stateKey = check.ok
-            ? (check.required ? "desktopSettings.computerUsePrerequisiteReady" : "desktopSettings.computerUsePrerequisiteOptionalReady")
-            : (check.required ? "desktopSettings.computerUsePrerequisiteMissing" : "desktopSettings.computerUsePrerequisiteOptionalMissing");
-          return (
-            <View key={check.id} style={settingsStyles.row}>
-              <View style={settingsStyles.labelContainer}>
-                <Text style={settingsStyles.label}>{labelKey ? t(labelKey) : check.id}</Text>
-                <Text style={settingsStyles.description}>{check.detail}</Text>
-              </View>
-              <Text style={settingsStyles.description}>{t(stateKey)}</Text>
-            </View>
-          );
-        })}
-      </SettingsSection>
-      : null}
-
+    {status?.platformSupported && status.error ? <Text accessibilityRole="alert" style={settingsStyles.error}>{status.error}</Text> : null}
     {status && status.platformSupported && status.enabled && permissionsRequired
       ? <SettingsSection title={t("desktopSettings.computerUsePermissionsTitle")}>
         <Text style={settingsStyles.description}>{t("desktopSettings.computerUsePermissionsDescription")}</Text>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.labelContainer}>
-            <Text style={settingsStyles.label}>{t("desktopSettings.computerUseScreenRecording")}</Text>
-            <Text style={settingsStyles.description}>
-              {t(permissions.screenRecording
-                ? "desktopSettings.computerUseGranted"
-                : "desktopSettings.computerUseNotGranted")}
+        <SettingsGroup>
+          {(["screenRecording", "accessibility"] as const).map(key => <View key={key} style={[settingsStyles.row, settingsStyles.groupRow]}>
+            <Text style={settingsStyles.label}>{t(key === "screenRecording" ? "desktopSettings.computerUseScreenRecording" : "desktopSettings.computerUseAccessibility")}</Text>
+            <Text style={permissions[key] ? settingsStyles.description : settingsStyles.error}>
+              {t(permissions[key] ? "desktopSettings.computerUseGranted" : "desktopSettings.computerUseNotGranted")}
             </Text>
-          </View>
-        </View>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.labelContainer}>
-            <Text style={settingsStyles.label}>{t("desktopSettings.computerUseAccessibility")}</Text>
-            <Text style={settingsStyles.description}>
-              {t(permissions.accessibility
-                ? "desktopSettings.computerUseGranted"
-                : "desktopSettings.computerUseNotGranted")}
-            </Text>
-          </View>
-        </View>
+          </View>)}
+        </SettingsGroup>
         <Button
           compact
           disabled={pending || !desktopReadable}
@@ -154,22 +126,20 @@ export function ComputerUseSettingsPage() {
       : null}
 
     {status && status.platformSupported && status.enabled
-      ? <SettingsSection title={t("desktopSettings.computerUseStatusTitle")}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.labelContainer}>
-            <Text style={settingsStyles.label}>{t("desktopSettings.computerUseHelper")}</Text>
-            <Text style={settingsStyles.description}>
-              {status.helperInstalled ? status.helperPath : t("desktopSettings.computerUseHelperMissing")}
-            </Text>
+      ? <SettingsSection title={t("desktopSettings.computerUseStatusTitle")} action={
+        <Button compact disabled={controlsDisabled} label={t("desktopSettings.computerUseRecheck")} onPress={() => void resource.reload()} variant="ghost" />
+      }>
+        <SettingsGroup>
+          <View style={[settingsStyles.row, settingsStyles.groupRow]}>
+            <View style={settingsStyles.labelContainer}>
+              <Text style={settingsStyles.label}>{t("desktopSettings.computerUseHelper")}</Text>
+              {!status.helperInstalled || expanded ? <Text style={settingsStyles.description}>
+                {status.helperInstalled ? status.helperPath : t("desktopSettings.computerUseHelperMissing")}
+              </Text> : null}
+            </View>
+            <Text style={settingsStyles.description}>{t(status.helperInstalled ? "desktopSettings.computerUseInstalled" : "desktopSettings.computerUseNotInstalled")}</Text>
           </View>
-          <Text style={settingsStyles.description}>
-            {t(status.helperInstalled
-              ? "desktopSettings.computerUseInstalled"
-              : "desktopSettings.computerUseNotInstalled")}
-          </Text>
-        </View>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.labelContainer}>
+          <View style={[settingsStyles.row, settingsStyles.groupRow]}>
             <Text style={settingsStyles.label}>{t("desktopSettings.computerUseRunning")}</Text>
             <Text style={settingsStyles.description}>
               {status.running
@@ -177,23 +147,41 @@ export function ComputerUseSettingsPage() {
                 : t("desktopSettings.computerUseNotRunning")}
             </Text>
           </View>
-        </View>
-        {status.frontmost?.app
-          ? <View style={settingsStyles.row}>
+          {expanded && status.frontmost?.app ? <View style={[settingsStyles.row, settingsStyles.groupRow]}>
             <View style={settingsStyles.labelContainer}>
               <Text style={settingsStyles.label}>{t("desktopSettings.computerUseFrontmost")}</Text>
               <Text style={settingsStyles.description}>{status.frontmost.title || status.frontmost.app}</Text>
             </View>
-          </View>
-          : null}
-        <Button
-          compact
-          disabled={pending || !desktopReadable}
-          label={t("desktopSettings.computerUseRecheck")}
-          onPress={() => void resource.reload()}
-          variant="secondary"
-        />
+          </View> : null}
+        </SettingsGroup>
       </SettingsSection>
       : null}
+    {status && (expanded || missing.length > 0 || prerequisites.some(check => check.required)) && prerequisites.length > 0
+      ? <SettingsSection title={t("desktopSettings.computerUsePrerequisitesTitle")}>
+        {prerequisites.some(check => check.required) ? <Text style={missing.length ? settingsStyles.error : settingsStyles.description}>
+          {t(missing.length ? "desktopSettings.checksMissing" : "desktopSettings.checksOk")}
+        </Text> : null}
+        {expanded ? <Text style={settingsStyles.description}>{t("desktopSettings.computerUsePrerequisitesDescription")}</Text> : null}
+        <SettingsGroup>{visibleChecks.map((check) => {
+          const labelKey = PREREQUISITE_LABEL_KEYS[check.id];
+          const stateKey = check.ok
+            ? (check.required ? "desktopSettings.computerUsePrerequisiteReady" : "desktopSettings.computerUsePrerequisiteOptionalReady")
+            : (check.required ? "desktopSettings.computerUsePrerequisiteMissing" : "desktopSettings.computerUsePrerequisiteOptionalMissing");
+          return (
+            <View key={check.id} style={[settingsStyles.row, settingsStyles.groupRow]}>
+              <View style={settingsStyles.labelContainer}>
+                <Text style={settingsStyles.label}>{labelKey ? t(labelKey) : check.id}</Text>
+                <Text style={settingsStyles.description}>{check.detail}</Text>
+              </View>
+              <Text style={settingsStyles.description}>{t(stateKey)}</Text>
+            </View>
+          );
+        })}</SettingsGroup>
+      </SettingsSection>
+      : null}
+
+    {prerequisites.length > 0 || (status?.enabled && status.platformSupported) ? <Button compact variant="secondary"
+      label={t(expanded ? "desktopSettings.hideDiagnostics" : "desktopSettings.advancedChecks")}
+      onPress={() => setExpanded(current => !current)} /> : null}
   </ScrollView>;
 }

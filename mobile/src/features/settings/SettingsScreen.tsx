@@ -2,7 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncE
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft } from "lucide-react-native";
+import { Archive, ArrowLeft, Blocks, Boxes, CalendarClock, Check, KeyRound, MessageSquare, MessagesSquare, Monitor, ShieldCheck, type LucideIcon } from "lucide-react-native";
 import { Button } from "../../components/Button";
 import { LanguageSettings } from "../../i18n/LanguageSettings";
 import { getTaskFinishedReminders, initializeTaskFinishedReminders, setTaskFinishedReminders, subscribeTaskFinishedReminders } from "../../notifications/preferences";
@@ -27,7 +27,7 @@ import { DEVICE_SETTINGS_ENTRIES, PHONE_SETTINGS_ENTRIES, searchMobileSettings }
 import { SkillsSettingsPage } from "./SkillsSettingsPage";
 import { TasksSettingsPage } from "./TasksSettingsPage";
 import type { SettingsPageBack } from "./pageBack";
-import { ResourceStatus, SettingsField, SettingsLink, SettingsSection, SettingsSwitch, createSettingsStyles, useSettingsStyles } from "./SettingsPrimitives";
+import { ResourceStatus, SettingsField, SettingsGroup, SettingsLink, SettingsSection, SettingsSwitch, createSettingsStyles, useSettingsStyles } from "./SettingsPrimitives";
 import { TITLED_SETTINGS_PAGES, type TitledSettingsPage } from "./settingsPages";
 import { ThisDeviceIdRow } from "./ThisDeviceIdRow";
 import { useDesktopResource } from "./useDesktopResource";
@@ -48,15 +48,6 @@ type SettingsRoute =
   | { name: "home" | TitledSettingsPage }
   | { name: "providerKey"; provider: RemoteBuiltinProvider }
   | { name: "providerForm"; provider: RemoteCustomProvider | null };
-
-/**
- * Levels that write to the paired desktop.
- *
- * They carry a banner naming the machine, because the header at that point says
- * what is being configured and no longer which device: the levels below the
- * device home are the only place the two are separated.
- */
-const DEVICE_LEVELS = new Set(["permission", "reply", "storage", "computerUse", "models", "fusion", "skills", "tasks", "providers"]);
 
 /** A refused write, as the key of what failed. Held rather than a boolean
  * because the two surfaces fail differently and say so on screen. */
@@ -344,13 +335,18 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
       case "permission":
         return <ScrollView contentContainerStyle={settingsStyles.content} keyboardShouldPersistTaps="handled">
           <SettingsSection title={t("approvalTier.title")}>
-            <View accessibilityRole="radiogroup" style={settingsStyles.actions}>
+            <View accessibilityRole="radiogroup" style={settingsStyles.section}>
               {(["manual", "sandbox", "auto", "off"] as const).filter(tier => (tier !== "sandbox" && tier !== "auto" || remote.sandboxAvailable) && (tier !== "auto" || remote.capabilities?.has("auto_approval_v1"))).map(tier =>
                 <Pressable key={tier} accessibilityRole="radio" accessibilityLabel={t(`approvalTier.${tier}`)}
+                  accessibilityHint={t(`desktopSettings.approvalInfo.${tier}`)}
                   accessibilityState={{ checked: remote.approvalTier === tier, disabled: !remote.desktopOnline || saving }}
                   disabled={!remote.desktopOnline || saving} onPress={() => void selectApproval(tier)}
                   style={[styles.approval, remote.approvalTier === tier && styles.approvalSelected]}>
-                  <Text style={settingsStyles.label}>{t(`approvalTier.${tier}`)}</Text>
+                  <View style={settingsStyles.labelContainer}>
+                    <Text style={settingsStyles.label}>{t(`approvalTier.${tier}`)}</Text>
+                    <Text style={settingsStyles.description}>{t(`desktopSettings.approvalInfo.${tier}`)}</Text>
+                  </View>
+                  {remote.approvalTier === tier ? <Check size={20} color={colors.accent} /> : null}
                 </Pressable>)}
             </View>
             {remote.sandboxAvailable && remote.sandboxCode === "available_write_only"
@@ -362,14 +358,14 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
         </ScrollView>;
       case "reply":
         return <ScrollView contentContainerStyle={settingsStyles.content} keyboardShouldPersistTaps="handled">
-          <SettingsSection>
+          <SettingsGroup>
             {/* Same value the desktop's own reply page writes: off draws no card
                 on either surface, and the desktop's agent is not taught the fence. */}
             <SettingsSwitch label={t("desktopSettings.choiceCards")} description={t("desktopSettings.choiceCardsHint")}
               value={resource.data?.choiceCards ?? false} disabled={disabled} onChange={choiceCards => void changeSettings({ choiceCards })} />
             <SettingsSwitch label={t("desktopSettings.autoTitleFirstTurn")} description={t("desktopSettings.autoTitleFirstTurnHint")}
               value={resource.data?.autoTitleFirstTurn ?? false} disabled={disabled} onChange={autoTitleFirstTurn => void changeSettings({ autoTitleFirstTurn })} />
-          </SettingsSection>
+          </SettingsGroup>
           {oldDesktopNotice}
           {devicePageStatus}
         </ScrollView>;
@@ -380,12 +376,14 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
                 behaviour: what is cleared, and when a conversation is shelved at
                 all. The cleanup toggle is on by default on the desktop, so its
                 value is read from the snapshot rather than defaulted here. */}
-            <SettingsSwitch label={t("desktopSettings.archiveRunLogCleanup")} description={t("desktopSettings.archiveRunLogCleanupHint")}
-              value={resource.data?.archiveRunLogCleanup ?? true} disabled={disabled}
-              onChange={archiveRunLogCleanup => void changeSettings({ archiveRunLogCleanup })} />
-            <SettingsSwitch label={t("desktopSettings.autoArchive")} description={t("desktopSettings.autoArchiveHint")}
-              value={resource.data?.autoArchiveEnabled ?? false} disabled={disabled}
-              onChange={autoArchiveEnabled => void changeSettings({ autoArchiveEnabled })} />
+            <SettingsGroup>
+              <SettingsSwitch label={t("desktopSettings.archiveRunLogCleanup")} description={t("desktopSettings.archiveRunLogCleanupHint")}
+                value={resource.data?.archiveRunLogCleanup ?? true} disabled={disabled}
+                onChange={archiveRunLogCleanup => void changeSettings({ archiveRunLogCleanup })} />
+              <SettingsSwitch label={t("desktopSettings.autoArchive")} description={t("desktopSettings.autoArchiveHint")}
+                value={resource.data?.autoArchiveEnabled ?? false} disabled={disabled}
+                onChange={autoArchiveEnabled => void changeSettings({ autoArchiveEnabled })} />
+            </SettingsGroup>
             {/* An older desktop does not report the period; 30 is its own
                 default, so the row still describes what that machine does. */}
             <SettingsField label={t("desktopSettings.autoArchiveIdleDays")} hint={t("desktopSettings.autoArchiveIdleDaysHint")}>
@@ -480,7 +478,21 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
    * a label editable while the machine is switched off.
    */
   function renderDeviceHome() {
-    const capable = supported && skillsSupported && providersSupported && tasksSupported;
+    function entry(name: TitledSettingsPage, Icon: LucideIcon, detail?: string) {
+      const supportedPage = searchableDevicePage(name);
+      const needsUpdate = !supportedPage && (name === "computerUse" || name === "fusion");
+      return <SettingsLink
+        label={t(`desktopSettings.${name}`)}
+        disabled={!remote.desktopOnline || !supportedPage}
+        icon={<View style={styles.entryIcon}><Icon color={colors.accent} size={18} /></View>}
+        detail={remote.desktopOnline ? detail : undefined}
+        description={needsUpdate ? t("desktopSettings.updateDesktop") : undefined}
+        onPress={() => openPage(name)}
+      />;
+    }
+    const archive = resource.data?.autoArchiveEnabled;
+    const approval = ["manual", "sandbox", "auto", "off"].includes(remote.approvalTier)
+      ? t(`approvalTier.${remote.approvalTier}`) : undefined;
     // Nothing on this level is openable while the machine is offline or driven
     // by another device, so the box is not offered: an empty result list would
     // say the settings do not exist.
@@ -499,24 +511,31 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
       {standby || searching
         ? null
         : (
-            <SettingsSection title={t("desktops.deviceSettings")}>
-              {/* The machine's own rows, on every paired machine. Each one keeps a
-                  runtime of its own (see `DesktopScope`), so a machine's settings are
-                  read and written over its own connection — there is no connection
-                  step to perform first, and nothing here edits another machine. A
-                  machine that is not answering says so below, in the notice, and the
-                  rows that need it are disabled. */}
-              <SettingsLink disabled={!remote.desktopOnline} label={t("desktopSettings.permission")} onPress={() => push({ name: "permission" })} />
-              <SettingsLink disabled={!remote.desktopOnline} label={t("desktopSettings.reply")} onPress={() => push({ name: "reply" })} />
-              <SettingsLink disabled={!remote.desktopOnline} label={t("desktopSettings.storage")} onPress={() => push({ name: "storage" })} />
-              <SettingsLink disabled={!remote.desktopOnline || !remote.capabilities.has("computer_use_settings_v1")} label={t("desktopSettings.computerUse")} description={!remote.capabilities.has("computer_use_settings_v1") ? t("desktopSettings.updateDesktop") : undefined} onPress={() => push({ name: "computerUse" })} />
-              <SettingsLink disabled={!enabled} label={t("desktopSettings.models")} onPress={() => push({ name: "models" })} />
-              <SettingsLink disabled={!remote.desktopOnline || !remote.capabilities.has("fusion_settings_v1")} label={t("desktopSettings.fusion")} description={!remote.capabilities.has("fusion_settings_v1") ? t("desktopSettings.updateDesktop") : undefined} onPress={() => push({ name: "fusion" })} />
-              <SettingsLink disabled={!remote.desktopOnline || !providersSupported} label={t("desktopSettings.providers")} onPress={() => push({ name: "providers" })} />
-              <SettingsLink disabled={!remote.desktopOnline || !skillsSupported} label={t("desktopSettings.skills")} onPress={() => push({ name: "skills" })} />
-              <SettingsLink disabled={!remote.desktopOnline || !tasksSupported} label={t("desktopSettings.tasks")} onPress={() => push({ name: "tasks" })} />
-              {remote.desktopOnline && !capable ? <Text style={settingsStyles.description}>{t("desktopSettings.updateDesktop")}</Text> : null}
-            </SettingsSection>
+            <>
+              <SettingsSection title={t("desktopSettings.modelsAndSkills")}>
+                <SettingsGroup>
+                  {entry("providers", KeyRound)}
+                  {entry("models", Boxes)}
+                  {entry("fusion", MessagesSquare)}
+                  {entry("skills", Blocks)}
+                </SettingsGroup>
+              </SettingsSection>
+              <SettingsSection title={t("desktopSettings.conversationsAndTasks")}>
+                <SettingsGroup>
+                  {entry("reply", MessageSquare)}
+                  {entry("storage", Archive, archive ? t("desktopSettings.archiveAfter", { days: resource.data?.autoArchiveIdleDays ?? 30 }) : undefined)}
+                  {entry("tasks", CalendarClock)}
+                </SettingsGroup>
+              </SettingsSection>
+              <SettingsSection title={t("desktopSettings.accessAndControl")}>
+                <SettingsGroup>
+                  {entry("permission", ShieldCheck, approval)}
+                  {entry("computerUse", Monitor)}
+                </SettingsGroup>
+              </SettingsSection>
+              {remote.desktopOnline && !(supported && skillsSupported && providersSupported && tasksSupported)
+                ? <Text style={settingsStyles.description}>{t("desktopSettings.updateDesktop")}</Text> : null}
+            </>
           )}
     </ScrollView>;
   }
@@ -539,26 +558,24 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
     style={[settingsStyles.page, { paddingTop: insets.top, paddingBottom: bottomInset }]}
   >
     <View style={styles.column}>
-    <View style={styles.header}>
+    <View style={[styles.header, deviceMode && styles.deviceHeader]}>
       <Pressable accessibilityLabel={t("common.back")} accessibilityRole="button"
         onPress={goBack}
         style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}>
         <ArrowLeft size={22} color={colors.ink} />
       </Pressable>
-      <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{page.name === "home"
-        ? deviceMode ? deviceName : t("sessions.settings")
-        : t(`desktopSettings.${page.name}`)}</Text>
-    </View>
-    {deviceMode && DEVICE_LEVELS.has(page.name) ? <View style={styles.deviceScope}>
-      {/* The machine's own mark, as the device list and the session list draw
-          it: these pages write to it, and it is the one place the user's icon
-          for it should be recognisable. */}
-      <PeerIconChip id={device?.icon} size={36} />
+      {deviceMode ? <PeerIconChip id={device?.icon} size={36} /> : null}
       <View style={styles.heading}>
-        <Text style={styles.deviceName}>{t("desktopSettings.boundDesktop", { name: deviceName })}</Text>
-        <Text style={settingsStyles.description}>{t("desktopSettings.sharedHint")}</Text>
+        <Text accessibilityRole="header" numberOfLines={1} style={deviceMode ? styles.deviceTitle : styles.title}>{page.name === "home"
+          ? deviceMode ? deviceName : t("sessions.settings")
+          : t(`desktopSettings.${page.name}`)}</Text>
+        {deviceMode ? <Text numberOfLines={1} style={styles.deviceName}>
+          {page.name === "home" ? t("desktops.deviceSettings") : t("desktopSettings.boundDesktop", { name: deviceName })}
+        </Text> : null}
       </View>
-    </View> : null}
+      {deviceMode && page.name === "home" && remote.desktopOnline && !standby
+        ? <View style={styles.connected}><Text style={styles.connectedText}>{t("connection.connected")}</Text></View> : null}
+    </View>
     {/* A machine another device drives refuses every read this page makes, so
         the page used to answer "无法读取桌面端数据，请重试" over a desktop that was
         answering fine — just not to this phone. Say what is happening and offer
@@ -601,11 +618,15 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
   column: { flex: 1, width: "100%", maxWidth: layout.formMaxWidth, alignSelf: "center", paddingTop: spacing.sm },
   header: { flexDirection: "row", alignItems: "center", gap: spacing.sm, minHeight: 56, paddingHorizontal: layout.gutter, marginBottom: spacing.md },
   heading: { flex: 1, minWidth: 0 },
-  title: { flex: 1, color: theme.colors.inkStrong, fontSize: theme.font(22), fontWeight: "700" },
+  title: { color: theme.colors.inkStrong, fontSize: theme.font(22), fontWeight: "700" },
   headerButton: { width: layout.touchTarget, height: layout.touchTarget, borderRadius: radius.md, alignItems: "center", justifyContent: "center" },
   pressed: { backgroundColor: theme.colors.surfaceSubtle },
-  deviceScope: { flexDirection: "row", alignItems: "flex-start", gap: spacing.md, marginHorizontal: layout.gutter, padding: spacing.md, borderRadius: radius.lg, backgroundColor: theme.colors.accentSoft },
-  deviceName: { color: theme.colors.inkStrong, fontSize: theme.font(14), fontWeight: "600", marginBottom: spacing.xs },
+  deviceHeader: { marginBottom: 0, paddingLeft: spacing.sm, paddingBottom: spacing.sm, borderBottomColor: theme.colors.lineSoft, borderBottomWidth: StyleSheet.hairlineWidth },
+  deviceTitle: { fontSize: theme.font(17), fontWeight: "700", color: theme.colors.inkStrong },
+  deviceName: { color: theme.colors.inkMuted, fontSize: theme.font(12), marginTop: 2 },
+  connected: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, backgroundColor: theme.colors.successSoft, borderRadius: radius.pill },
+  connectedText: { color: theme.colors.success, fontSize: theme.font(12), fontWeight: "600" },
+  entryIcon: { alignItems: "center", justifyContent: "center", marginRight: spacing.xs, width: 28, height: 28, borderRadius: radius.sm, backgroundColor: theme.colors.accentSoft },
   version: { ...createSettingsStyles(theme).description, textAlign: "center", paddingBottom: 0 },
   versionRow: {
     flexDirection: "row",
@@ -632,6 +653,6 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     backgroundColor: theme.colors.warningSoft,
   },
   standbyTitle: { color: theme.colors.inkStrong, fontSize: theme.font(14), fontWeight: "600" },
-  approval: { minHeight: layout.touchTarget, justifyContent: "center", padding: spacing.sm, borderWidth: 1, borderColor: theme.colors.line, borderRadius: radius.md, backgroundColor: theme.colors.surface },
+  approval: { minHeight: layout.touchTarget, flexDirection: "row", alignItems: "center", gap: spacing.sm, padding: spacing.md, borderWidth: 1, borderColor: theme.colors.line, borderRadius: radius.md, backgroundColor: theme.colors.surface },
   approvalSelected: { borderColor: theme.colors.accent, backgroundColor: theme.colors.accentSoft },
 }));

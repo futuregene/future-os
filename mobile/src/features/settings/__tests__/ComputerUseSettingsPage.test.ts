@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import type { ComputerUseStatus } from "../../../remote/types";
+import { Button } from "../../../components/Button";
 import { ComputerUseSettingsPage } from "../ComputerUseSettingsPage";
 
 jest.mock("lucide-react-native", () => ({ ChevronRight: () => null }));
@@ -141,6 +142,9 @@ describe("ComputerUseSettingsPage", () => {
     expect(strings()).toContain("desktopSettings.computerUsePrerequisiteHelper");
     expect(strings()).toContain("helper not installed");
     expect(strings()).toContain("desktopSettings.computerUsePrerequisiteMissing");
+    expect(strings()).not.toContain("desktopSettings.computerUsePrerequisiteFutureCli");
+    const expand = tree!.root.findAllByType(Button).find(button => button.props.label === "desktopSettings.advancedChecks")!;
+    act(() => expand.props.onPress());
     expect(strings()).toContain("desktopSettings.computerUsePrerequisiteFutureCli");
     expect(strings()).toContain("desktopSettings.computerUsePrerequisiteOptionalMissing");
   });
