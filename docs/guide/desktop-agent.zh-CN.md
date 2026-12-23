@@ -28,13 +28,17 @@ Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据�
 
 也可以先用 `future models opencode enable` 和 `future models opencode status` 查看主机目录，再执行 `future models opencode set_models opencode-go/subq-savant-1.4-free` 只选一个模型（请用实际列出的 ID）。`set_models` 不带 ID 表示全不选；`all_models` 恢复全选。Codex 对应 `future models codex`。TUI 中对应 `/opencode`、`/codex`。
 
+会话历史以 FutureOS 为准。两个适配器都不接管你在 CLI 中已有的会话，也不依赖 CLI 历史恢复聊天。Codex 使用隔离的临时线程；历史前缀和配置一致时增量续接，否则从 FutureOS 上下文重建。OpenCode 的每一步推理使用独立的临时会话。切换模型、实际重置历史、删除会话或正常关闭 Agent 时，会释放对应的空闲 CLI 进程，不会重置其他会话的连接。
+
 ### OpenCode CLI
 
 需要主机上的 OpenCode CLI v2（包括 macOS 桌面版内置的 CLI）。沿用 CLI 的登录状态，仅导入 `opencode/` 和 `opencode-go/` 两组聊天模型。完整模型名包含两层前缀，例如 `opencode-cli/opencode-go/subq-savant-1.4-free`。免费标记来自 CLI 名称或目录价格，不保证账号有权限或剩余额度。请求失败不会自动换模型。
 
 FutureOS 在专用子进程的临时工作目录里加载 OpenCode v2 服务端插件，不改全局配置。普通版和 Go 都使用 `/prompt`，订阅 `/event` 接收正文和模型公开的推理文字。只报告推理 token 的模型不会显示推理过程。事件流意外关闭时，用最终消息补齐文本，不重复提交请求。用量只按最终消息记一次，目录估价不是订阅扣款，输出预算不是服务端硬限制。
 
-插件用一次性编号读取并移除请求文件，用 FutureOS 的指令和结构化历史替换 CLI 上下文。OpenCode 自带工具禁用；模型看见的 `fos_` 工具只是声明，实际调用由 FutureOS 校验、审批和执行。同一 FutureOS 会话在账号、模型、推理档位和工具一致时可复用后台进程（最多 4 个空闲进程，10 分钟超时）。每次推理仍使用新的已归档 CLI 会话，OpenCode 本地可能保留编号、附件、工具参数和模型回复。复用进程并不保证上游缓存命中。
+插件用一次性编号读取并移除请求文件，用 FutureOS 的指令和结构化历史替换 CLI 上下文。OpenCode 自带工具禁用；模型看见的 `fos_` 工具只是声明，实际调用由 FutureOS 校验、审批和执行。同一 FutureOS 会话在账号、模型、推理档位和工具一致时可复用后台进程（最多 4 个空闲进程，10 分钟超时）。复用进程并不保证上游缓存命中。
+
+OpenCode 子进程使用 CLI 原有的登录状态。新建的临时会话先归档，推理成功、失败或取消后，适配器会尝试通过 API 移除本次创建的会话。只处理当前请求持有的随机 ID，核对独立标记、临时目录、归档及子会话状态，不扫描或清理旧归档。若进程崩溃、清理超时或无法确认归属，OpenCode 仍可能保留记录。移除会话不等于安全擦除，也不影响服务端留存。
 
 ## Codex CLI 模型与附件
 

@@ -305,6 +305,10 @@ pub(crate) fn runtime_generation() -> u64 {
     runtime::generation()
 }
 
+pub(super) fn forget(session: &str) {
+    runtime::forget(session);
+}
+
 pub(crate) fn reset_runtime() {
     runtime::reset();
 }

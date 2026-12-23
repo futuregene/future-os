@@ -69,13 +69,17 @@ Both CLIs supply inference only. FutureOS supplies instructions, history and the
 
 Alternatively, use `future models opencode enable` and `future models opencode status`, then `future models opencode set_models opencode-go/subq-savant-1.4-free` to select one model (substitute a listed ID). `set_models` without IDs selects none; `all_models` follows the catalogue. Use `future models codex` for Codex. The corresponding TUI commands are `/opencode` and `/codex`.
 
+FutureOS owns conversation history. Neither adapter resumes your existing CLI chats or relies on CLI history to restore a conversation. Codex reuses an isolated ephemeral thread only for a matching prefix and configuration; otherwise it rebuilds from FutureOS. OpenCode uses a separate transport session per inference step. A model change, applied history reset, session deletion or orderly Agent shutdown releases the affected idle CLI workers without resetting other conversations.
+
 ### OpenCode CLI
 
 The host needs OpenCode CLI v2, such as the CLI bundled with the macOS desktop app. FutureOS uses the CLI's login and imports only `opencode/` and `opencode-go/` chat models. Full model references include both prefixes, e.g. `opencode-cli/opencode-go/subq-savant-1.4-free`. A free label reflects the CLI name or catalogue rate, not account access or remaining quota. A failed request does not switch models.
 
 FutureOS loads an OpenCode v2 plugin in a private child workspace without changing global settings. Both standard and Go use `/prompt` and subscribe to `/event` for text and any public reasoning deltas. Reasoning token counts alone do not yield a reasoning transcript. If the event feed closes early, the final message supplies missing text without resubmission. Usage is counted once from that message. Catalogue estimates are not subscription charges; output budgets are not server-enforced caps.
 
-The plugin consumes a one-shot request file and replaces the CLI context with FutureOS instructions and structured history. Built-in tools are disabled. The `fos_` tool aliases are inert: FutureOS validates, approves and executes calls. The same FutureOS conversation can reuse a private process with matching account, model, variant and tools (up to four idle workers, ten-minute timeout). Each generation still uses a fresh archived CLI session. OpenCode can retain handles, attachments, tool arguments and replies locally. Process reuse does not guarantee a provider cache hit.
+The plugin consumes a one-shot request file and replaces the CLI context with FutureOS instructions and structured history. Built-in tools are disabled. The `fos_` tool aliases are inert: FutureOS validates, approves and executes calls. The same FutureOS conversation can reuse a private process with matching account, model, variant and tools (up to four idle workers, ten-minute timeout). Process reuse does not guarantee a provider cache hit.
+
+The private OpenCode process uses the CLI's existing login. Each temporary session is archived first. On completion, failure or cancellation, FutureOS attempts to remove just the session allocated for that step using its API. It checks the random ID, independent ownership marker, temporary directory, archive state and absence of children. It never sweeps old archives. A crash, timeout or failed ownership check may leave records behind. Session removal is not secure erasure and does not affect upstream retention.
 
 ## Codex CLI models and attachments
 

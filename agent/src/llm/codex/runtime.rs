@@ -34,6 +34,10 @@ static POOL: Mutex<Pool> = Mutex::new(Pool {
     idle: VecDeque::new(),
 });
 
+pub(super) fn forget(session: &str) {
+    POOL.lock().idle.retain(|(id, _)| id != session);
+}
+
 pub(super) fn generation() -> u64 {
     POOL.lock().generation
 }
@@ -432,6 +436,32 @@ mod tests {
     #[cfg(unix)]
     use super::super::TEST_POOL;
     use super::*;
+
+    #[tokio::test]
+    async fn forgetting_a_session_releases_only_its_own_parked_thread() {
+        let _serial = super::super::TEST_POOL.lock().await;
+        let (first, mut rx1) = oneshot::channel();
+        let (second, mut rx2) = oneshot::channel();
+        let id1 = crate::utils::generate_id();
+        let id2 = crate::utils::generate_id();
+        POOL.lock()
+            .idle
+            .extend([(id1.clone(), first), (id2.clone(), second)]);
+        crate::llm::forget_cli_session(&id1);
+        assert!(matches!(
+            rx1.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(matches!(
+            rx2.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        crate::llm::forget_cli_session(&id2);
+        assert!(matches!(
+            rx2.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+    }
 
     #[tokio::test]
     async fn change_detection_requires_file_backed_auth_and_tracks_config_and_binary() {

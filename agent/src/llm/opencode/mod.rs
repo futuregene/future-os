@@ -283,6 +283,10 @@ pub(crate) fn reset_runtime() {
     pool.idle.clear();
 }
 
+pub(super) fn forget(session: &str) {
+    POOL.lock().idle.retain(|(id, _, _)| id != session);
+}
+
 async fn take(session: &str) -> Option<server::Worker> {
     let send = {
         let mut pool = POOL.lock();
@@ -346,13 +350,14 @@ impl Output {
 async fn dispatch(
     target: ResolvedModelTarget,
     request: ModelRequest,
-    session: String,
+    session: &str,
     epoch: u64,
     output: &mut Output,
-) -> Result<()> {
+    active: &mut Option<server::Worker>,
+) -> Result<Vec<Event>> {
     let prompt = protocol::Prompt::new(&target, &request)?;
     let reused = timeout(Duration::from_secs(3), async {
-        let mut worker = take(&session).await?;
+        let mut worker = take(session).await?;
         worker
             .matches(&target, &prompt.tools)
             .await
@@ -361,24 +366,14 @@ async fn dispatch(
     .await
     .ok()
     .flatten();
-    let mut worker = match reused {
+    let worker = active.insert(match reused {
         Some(w) => w,
         None => server::Worker::new(&target, prompt.tools).await?,
-    };
+    });
     ensure!(POOL.lock().epoch == epoch, "adapter disabled");
     tracing::debug!(step = worker.steps + 1, "OpenCode provider generation");
     let data = worker.generate(prompt.value, output).await?;
-    let events = protocol::finish(&target, &request, &data)?;
-    if events
-        .last()
-        .is_some_and(|e| matches!(e, Event::Finish { .. }))
-    {
-        park(session, epoch, worker);
-    }
-    for event in events {
-        output.send(event).await?;
-    }
-    Ok(())
+    protocol::finish(&target, &request, &data)
 }
 
 pub(super) async fn stream(
@@ -410,22 +405,43 @@ pub(super) async fn stream(
                 }
             }
         };
+        // Keep the child alive across cancellation until this call's private
+        // session has been retired. Dropping a request must not strand history.
+        let mut active = None;
         let result = tokio::select! {
             biased;
-            _=tx.closed()=>return,
-            result=dispatch(target,request,session,epoch,&mut output)=>result,
-            _=idle=>Err(anyhow::anyhow!("generation idle timeout")),
+            _=tx.closed()=>None,
+            result=dispatch(target,request,&session,epoch,&mut output,&mut active)=>Some(result),
+            _=idle=>Some(Err(anyhow::anyhow!("generation idle timeout"))),
         };
-        if let Err(e) = result {
-            let error = RequestError(e.to_string());
-            if let Some(start) = output.start.take() {
-                let _ = start.send(Err(error));
-            } else {
-                let _ = tx
-                    .send(Event::Error {
-                        message: error.to_string(),
-                    })
-                    .await;
+        if let Some(mut worker) = active {
+            worker.release(!matches!(result, Some(Ok(_)))).await;
+            if !tx.is_closed()
+                && matches!(&result,Some(Ok(events)) if matches!(events.last(),Some(Event::Finish{..})))
+            {
+                park(session, epoch, worker);
+            }
+        }
+        let Some(result) = result else { return };
+        match result {
+            Ok(events) => {
+                for event in events {
+                    if output.send(event).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                let error = RequestError(e.to_string());
+                if let Some(start) = output.start.take() {
+                    let _ = start.send(Err(error));
+                } else {
+                    let _ = tx
+                        .send(Event::Error {
+                            message: error.to_string(),
+                        })
+                        .await;
+                }
             }
         }
     });

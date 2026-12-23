@@ -100,6 +100,7 @@ impl Server {
     }
 
     async fn call(&self, method: Method, path: &str, body: &Value) -> Result<Value> {
+        let interrupt = method == Method::POST && path.ends_with("/interrupt");
         let req = self
             .http
             .request(method, format!("{}/{}", self.url, path))
@@ -142,6 +143,10 @@ impl Server {
             }
             bail!("generation failed ({status}); check OpenCode model access and quota")
         }
+        // The interrupt acknowledgement is a bare object, unlike other v2 responses.
+        if interrupt && value["interrupted"].is_boolean() {
+            return Ok(value);
+        }
         value.get("data").cloned().context("missing response data")
     }
 }
@@ -183,8 +188,51 @@ fn identity(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+// A transport is never recovered from a session list or a FutureOS history
+// entry. Only a live owner can retire the random ID it just allocated.
+struct Transport {
+    id: String,
+    nonce: String,
+}
+
+impl Transport {
+    fn new() -> Self {
+        Self {
+            id: format!("ses_{}", uuid::Uuid::new_v4().simple()),
+            nonce: crate::utils::generate_id(),
+        }
+    }
+
+    fn metadata(&self) -> Value {
+        json!({"futureosTransport":self.nonce})
+    }
+
+    fn owns(&self, info: &Value, workspace: &Path) -> bool {
+        info["id"] == self.id
+            && info["metadata"] == self.metadata()
+            && info["title"] == "FutureOS"
+            && info["parentID"].is_null()
+            && info["fork"].is_null()
+            && info["location"]["directory"]
+                .as_str()
+                .is_some_and(|path| same_directory(path, workspace))
+    }
+
+    fn removable(&self, info: &Value, workspace: &Path, children: &Value) -> bool {
+        self.owns(info, workspace)
+            && info["time"]["archived"].is_number()
+            && children.as_array().is_some_and(Vec::is_empty)
+    }
+}
+
+fn same_directory(path: &str, expected: &Path) -> bool {
+    Path::new(path).is_absolute()
+        && std::fs::canonicalize(path).is_ok_and(|p| expected.canonicalize().is_ok_and(|d| d == p))
+}
+
 pub(super) struct Worker {
     server: Server,
+    transport: Option<Transport>,
     dir: tempfile::TempDir,
     model: Value,
     tools: Value,
@@ -195,7 +243,7 @@ pub(super) struct Worker {
 }
 impl Worker {
     pub(super) fn reusable(&self) -> bool {
-        self.steps < 32 && self.account.is_some()
+        self.transport.is_none() && self.steps < 32 && self.account.is_some()
     }
 
     pub(super) async fn matches(&mut self, target: &ResolvedModelTarget, tools: &Value) -> bool {
@@ -274,6 +322,7 @@ impl Worker {
         let modified = path.metadata().and_then(|m| m.modified()).ok();
         Ok(Self {
             server,
+            transport: None,
             dir,
             model,
             tools,
@@ -284,7 +333,10 @@ impl Worker {
         })
     }
 
-    async fn create_session(&self) -> Result<String> {
+    async fn create_session(&mut self) -> Result<String> {
+        ensure!(self.transport.is_none(), "previous transport still open");
+        // Register ownership before sending. A cancelled POST can still commit.
+        let transport = self.transport.insert(Transport::new());
         let model = &self.model;
         let mut permissions = vec![json!({"action":"*","resource":"*","effect":"deny"})];
         // Only inert namespaced declarations are visible. No native permission
@@ -293,17 +345,13 @@ impl Worker {
             permissions.push(json!({"action":alias,"resource":"*","effect":"ask"}));
         }
         let permissions = Value::Array(permissions);
-        let create = json!({"title":"FutureOS","model":model,"permissions":permissions});
+        let create = json!({"id":transport.id,"metadata":transport.metadata(),"title":"FutureOS","model":model,"permissions":permissions});
         let info = self.server.call(Method::POST, "session", &create).await?;
-        let id = info["id"]
-            .as_str()
-            .filter(|id| {
-                id.starts_with("ses")
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            })
-            .context("invalid session ID")?;
+        let id = &transport.id;
+        ensure!(
+            transport.owns(&info, &self.dir.path().join("workspace")),
+            "unverified OpenCode transport"
+        );
         ensure!(
             info["model"]["providerID"] == model["providerID"]
                 && info["model"]["id"] == model["id"]
@@ -321,6 +369,63 @@ impl Worker {
                 .await?;
         }
         Ok(id.to_owned())
+    }
+
+    // Cleanup runs outside the inference select, including receiver drop and
+    // timeout. A failure never causes a billed request to be retried or a
+    // successful answer to be lost. Never search for stale sessions by title.
+    pub(super) async fn release(&mut self, interrupted: bool) {
+        let Some(transport) = self.transport.as_ref() else {
+            return;
+        };
+        let cleanup = async {
+            let route = format!("session/{}", transport.id);
+            let workspace = self.dir.path().join("workspace");
+            if interrupted {
+                let info = self.server.call(Method::GET, &route, &Value::Null).await?;
+                ensure!(
+                    transport.owns(&info, &workspace) && info["time"]["archived"].is_number(),
+                    "unexpected transport owner"
+                );
+                self.server
+                    .call(Method::POST, &format!("{route}/interrupt"), &Value::Null)
+                    .await?;
+                self.server
+                    .call(
+                        Method::POST,
+                        &format!("experimental/{route}/wait"),
+                        &Value::Null,
+                    )
+                    .await?;
+            }
+            // OpenCode deletes children recursively. A transport must be a leaf
+            // in the same private workspace and still carry its exact marker.
+            let child_query = format!("session?parentID={}&limit=1", transport.id);
+            let (info, children) = tokio::try_join!(
+                self.server.call(Method::GET, &route, &Value::Null),
+                self.server.call(Method::GET, &child_query, &Value::Null)
+            )?;
+            ensure!(
+                transport.removable(&info, &workspace, &children),
+                "transport no longer private"
+            );
+            self.server
+                .call(Method::DELETE, &route, &Value::Null)
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        match timeout(Duration::from_secs(3), cleanup).await {
+            Ok(Ok(())) => {
+                self.transport = None;
+                tracing::debug!(interrupted, "OpenCode temporary session released");
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "OpenCode temporary session cleanup unconfirmed; dropping worker")
+            }
+            Err(_) => {
+                tracing::warn!("OpenCode temporary session cleanup timed out; dropping worker")
+            }
+        }
     }
 
     async fn verify_plugin(&self) -> Result<()> {
@@ -446,11 +551,9 @@ fn active_plugin(plugins: &Value, dir: &Path) -> bool {
         && plugin["features"]["server"] == true
         && plugin["state"]["status"] == "active"
         && plugin["source"]["type"] == "local"
-        && plugin["source"]["path"].as_str().is_some_and(|p| {
-            Path::new(p).is_absolute()
-                && std::fs::canonicalize(p)
-                    .is_ok_and(|path| dir.canonicalize().is_ok_and(|d| d == path))
-        })
+        && plugin["source"]["path"]
+            .as_str()
+            .is_some_and(|p| same_directory(p, dir))
 }
 
 fn native_reply(model: &Value, messages: &Value) -> Result<Value> {
@@ -513,6 +616,34 @@ fn native_reply(model: &Value, messages: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transport_cleanup_never_targets_a_foreign_session_or_a_parent() {
+        let work = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let owned = Transport::new();
+        let info = json!({"id":owned.id,"title":"FutureOS","metadata":owned.metadata(),
+            "location":{"directory":work.path()},"time":{"archived":123}});
+        let empty = json!([]);
+        assert!(owned.removable(&info, work.path(), &empty));
+        assert!(!owned.removable(&info, other.path(), &empty));
+        for children in [Value::Null, json!({}), json!([{"id":"child"}])] {
+            assert!(!owned.removable(&info, work.path(), &children));
+        }
+        for (field, value) in [
+            ("id", json!("ses_other")),
+            ("title", json!("resumed")),
+            ("metadata", Transport::new().metadata()),
+            ("time", json!({})),
+            ("location", Value::Null),
+            ("fork", json!({})),
+            ("parentID", json!("ses_parent")),
+        ] {
+            let mut foreign = info.clone();
+            foreign[field] = value;
+            assert!(!owned.removable(&foreign, work.path(), &empty), "{field}");
+        }
+    }
+
     #[test]
     fn reusable_workers_require_one_unambiguous_account() {
         let item = json!({"type":"credential","id":"connection"});

@@ -1372,6 +1372,7 @@ impl ServerSession {
         // replace that identity from the Registry at request time.
         loop_.provider = new_provider;
         if self.model != previous_model {
+            crate::llm::forget_cli_session(&self.session_id);
             self.session_context_ceiling
                 .store(0, std::sync::atomic::Ordering::Relaxed);
         }

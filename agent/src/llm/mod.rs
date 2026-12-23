@@ -29,6 +29,13 @@ use tokio_stream::wrappers::ReceiverStream;
 #[error("CLI model `{0}` is no longer available. Check the provider and model selection in Settings or choose another model.")]
 pub(crate) struct InactiveCliModel(String);
 
+/// Release only this conversation's idle transports. Active requests own
+/// their leases exclusively; another session must never be interrupted.
+pub(crate) fn forget_cli_session(session: &str) {
+    codex::forget(session);
+    opencode::forget(session);
+}
+
 const DEFAULT_CONTENT_IDLE_SECS: u64 = 300;
 pub(crate) const UPSTREAM_DISCONNECTED: &str = "[UPSTREAM_DISCONNECTED]";
 const MODEL_RESPONSE_ERROR: &str = "[MODEL_RESPONSE_ERROR]";
