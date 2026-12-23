@@ -4,6 +4,7 @@ pub(in crate::tools) fn guidelines() -> Vec<&'static str> {
     let mut rules = vec![
         "Choose commands to suit the task. Each call starts a fresh shell in the project workspace with the inherited environment; cd, variables and functions do not carry across calls. Keep scripts needing shared shell context in one command.",
         "The tool reports the whole process status, not each operation inside a script. Interpret it with the output and intended effect: exit 0 may hide an earlier failure, and a later query's nonzero exit does not prove an earlier action failed. Printed status text does not replace the tool's process status.",
+        "Group independent checks into one test run when practical. After they pass, don't repeat them unless something changed or the result is uncertain.",
         "Preserve errors needed to assess required operations. Expected no-match or false-condition results may be normal; tolerating an error does not make that operation successful.",
         "Sandbox failures return directly; the host never automatically replays a command or asks to replay it. Inspect existing files and other partial effects before recovery. Submit only the remaining necessary work as a new call. If completion is unknown, verify it first; approval does not establish safe replay.",
         "Follow a user-requested script or command-line method using shell. Scripted writes and redirection use the same sandbox and approval checks.",

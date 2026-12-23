@@ -14,6 +14,28 @@ async fn captured(args: serde_json::Value) -> ShellResult {
     facts
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_preserves_script_boundaries_and_merges_diagnostics() {
+    for command in [
+        "cat <<'EOF'\n$literal\nEOF",
+        "echo '$literal' # trailing comment",
+    ] {
+        let facts = captured(json!({"command": command})).await;
+        assert_eq!(facts.exit_code, Some(0), "{facts:?}");
+        assert_eq!(facts.attempts[0].output.trim(), "$literal");
+    }
+    let facts =
+        captured(json!({"command": "printf a; printf b >&2; printf c; printf d 2>/dev/null >&2"}))
+            .await;
+    assert_eq!(facts.attempts[0].output, "abc");
+    let facts = captured(json!({"command": "echo 'unterminated"})).await;
+    assert!(
+        facts.is_error && !facts.attempts[0].output.trim().is_empty(),
+        "{facts:?}"
+    );
+}
+
 #[tokio::test]
 async fn shell_input_is_closed_instead_of_inherited() {
     const CHILD: &str = "FUTURE_TEST_SHELL_STDIN_CHILD";
