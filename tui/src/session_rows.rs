@@ -8,13 +8,15 @@
 //! structural rules below (a `tool_call` step with no text renders nothing and
 //! must not break a folded run; a compaction entry becomes a divider).
 //!
-//! So the mapping lives here and both call it.
+//! So the mapping lives here and both call it. Its dividers are chrome, so
+//! the caller passes the reader's [`Language`] and they come from the table.
 
 use std::collections::HashMap;
 
 use serde_json::Value;
 
 use crate::components::chat_area::{ChatMessage, ChatPicture, ChatRole, ToolStatus};
+use crate::workbench::i18n::{self, Key, Language};
 
 /// The pictures attached to a row: the file's path, and the name its caption
 /// shows.
@@ -98,7 +100,7 @@ pub fn compaction_text(before: Option<&Value>, after: Option<&Value>) -> String 
     )
 }
 
-pub fn rows_to_messages(rows: &[Value]) -> Vec<ChatMessage> {
+pub fn rows_to_messages(rows: &[Value], lang: Language) -> Vec<ChatMessage> {
     // A `tool_result` block carries only the call id — the display name and
     // arguments live on the matching `tool_call` block. Index those first so
     // replayed tool messages render like live ones instead of falling back
@@ -156,7 +158,7 @@ pub fn rows_to_messages(rows: &[Value]) -> Vec<ChatMessage> {
                     .unwrap_or("persistent_auto_round")
                     .to_string(),
                 ChatRole::System,
-                &format!("Auto-continued · round {round}"),
+                &i18n::render(lang, Key::PersistentAutoRound, &[&round]),
             ));
             continue;
         }
@@ -196,8 +198,8 @@ pub fn rows_to_messages(rows: &[Value]) -> Vec<ChatMessage> {
         // metadata (the JSONL keeps no bytes). It is carried as a field rather
         // than glued into the markdown: the transcript draws a thumbnail with a
         // caption row underneath, which is a layout decision the renderer owns.
-        // A sentence here would have to guess at it, and this mapping is shared
-        // by both TUIs and has no language.
+        // A sentence here would have to guess at it; the caption is a file
+        // name, not chrome.
         let pictures = image_attachments(obj);
         let thinking = blocks
             .iter()
@@ -287,7 +289,7 @@ mod tests {
                 {"kind": "file", "path": "/tmp/notes.txt", "name": "notes.txt"},
             ]},
         })];
-        let messages = rows_to_messages(&rows);
+        let messages = rows_to_messages(&rows, Language::En);
         assert_eq!(messages.len(), 1);
         let message = &messages[0];
         assert_eq!(message.content, "look at this");
@@ -310,7 +312,7 @@ mod tests {
                 {"kind": "image", "path": "/tmp/shot(1).png"},
             ]},
         })];
-        let pictures = rows_to_messages(&rows)[0].pictures.clone();
+        let pictures = rows_to_messages(&rows, Language::En)[0].pictures.clone();
         assert_eq!(pictures.len(), 1);
         assert_eq!(pictures[0].name, "shot(1).png");
         // The raw path is kept; escaping is the hyperlink's business.
@@ -333,7 +335,7 @@ mod tests {
                 "checkpoint": {"tokensBefore": 5},
             }),
         ];
-        let messages = rows_to_messages(&rows);
+        let messages = rows_to_messages(&rows, Language::En);
         assert_eq!(messages.len(), 2, "both entries render a row");
         assert_eq!(messages[0].id, "c1", "the entry's own id is kept");
         assert_eq!(
@@ -372,11 +374,14 @@ mod tests {
             "blocks": [{"kind": "text", "text": "<persistent_round>..."}],
             "metadata": {"persistentAutoRound": 2},
         })];
-        let messages = rows_to_messages(&rows);
+        let messages = rows_to_messages(&rows, Language::En);
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].role, ChatRole::System);
         assert_eq!(messages[0].content, "Auto-continued · round 2");
         assert!(!messages[0].content.contains("<persistent_round>"));
+        let zh = rows_to_messages(&rows, Language::Zh);
+        assert_eq!(zh[0].content, "自动继续 · 第 2 轮");
+        assert!(!zh[0].content.contains("<persistent_round>"));
     }
 
     /// Rows the transcript cannot read are skipped rather than rendered empty:
@@ -388,7 +393,7 @@ mod tests {
             json!({"role": "user", "blocks": [{"kind": "tool_call", "text": ""}]}),
             json!({"role": "system", "blocks": [{"kind": "text", "text": "a system line"}]}),
         ];
-        let messages = rows_to_messages(&rows);
+        let messages = rows_to_messages(&rows, Language::En);
         let rendered: Vec<String> = messages.iter().map(|m| m.content.clone()).collect();
         assert!(
             messages.is_empty(),
@@ -404,7 +409,7 @@ mod tests {
             "role": "user",
             "blocks": [{"kind": "text", "text": "no id"}],
         })];
-        let messages = rows_to_messages(&rows);
+        let messages = rows_to_messages(&rows, Language::En);
         assert_eq!(messages.len(), 1);
         let id = &messages[0].id;
         assert_eq!(id.len(), 36, "a UUID, not an empty id: {id:?}");
@@ -447,7 +452,7 @@ mod tests {
                 "blocks": [{"kind": "tool_result", "toolCallId": "c1", "text": "ok"}],
             }),
         ];
-        let messages = rows_to_messages(&rows);
+        let messages = rows_to_messages(&rows, Language::En);
         assert_eq!(messages.len(), 3, "three rows render");
         let object = messages[0].tool_args.clone();
         assert!(
@@ -482,6 +487,6 @@ mod tests {
                 {"kind": "image", "path": "/tmp/a.png", "name": "a.png"},
             ]},
         })];
-        assert_eq!(rows_to_messages(&rows).len(), 1);
+        assert_eq!(rows_to_messages(&rows, Language::En).len(), 1);
     }
 }

@@ -575,6 +575,9 @@ pub enum Key {
     PersistentUsage,
     PersistentClarify,
     PersistentAwaiting,
+    /// The divider an automatic Persistent Mode continuation draws, naming
+    /// the round it starts.
+    PersistentAutoRound,
     FusionDisabled,
     FusionMainRole,
     FusionParticipantRole,
@@ -1165,6 +1168,7 @@ fn pair(key: Key) -> (&'static str, &'static str) {
             "已开启持续执行，等待下一条消息作为目标",
             "Persistent Mode is on; send the next message to set the goal",
         ),
+        PersistentAutoRound => ("自动继续 · 第 {} 轮", "Auto-continued · round {}"),
         FusionLogTitle => ("Fusion 讨论记录（只读）", "Fusion discussion record (read-only)"),
         FusionChecking => ("检查主持人", "Checking moderator"),
         FusionPreparing => ("准备讨论", "Preparing discussion"),
@@ -1639,7 +1643,7 @@ mod tests {
     /// Every key, in the order [`pair`] lists them. Kept beside the match so a
     /// new key is an obvious addition in two places rather than a silent gap in
     /// the tests above.
-    const ALL_KEYS: [Key; 406] = {
+    const ALL_KEYS: [Key; 407] = {
         use Key::*;
         [
             TabTodo,
@@ -1912,6 +1916,7 @@ mod tests {
             PersistentUsage,
             PersistentClarify,
             PersistentAwaiting,
+            PersistentAutoRound,
             FusionDisabled,
             FusionMainRole,
             FusionParticipantRole,
