@@ -145,26 +145,13 @@ export function SessionModesComposerControl({
               ? t("chat.persistentActive")
               : t("chat.persistentOffStatus");
   const persistentStatus = persistentSupported ? label : t("chat.persistentUnavailable");
-  const switchesOn = computerUse?.effective === true;
-  const modelBlocked = switchesOn && computerUse?.modelSupportsImages === false;
-  const computerUseOn = switchesOn && !modelBlocked;
-  const pendingGlobal = computerUse?.enabled === true && computerUse.globalEnabled === false;
+  const computerUseOn = computerUse?.effective === true;
   const computerUseStatus = !computerUse
     ? t("chat.computerUseUnavailable")
     : computerUseOn
       ? t("chat.computerUseOn")
-      : modelBlocked
-        ? t("chat.computerUseModelNeedsImages")
-        : pendingGlobal
-          ? t("chat.computerUseGlobalOff")
-          : t("chat.computerUseOff");
-  const computerUseHint = computerUseOn
-    ? t("chat.computerUseHintOn")
-    : modelBlocked
-      ? t("chat.computerUseHintModel")
-      : pendingGlobal
-        ? t("chat.computerUseHintPending")
-        : t("chat.computerUseHintOff");
+      : t("chat.computerUseOff");
+  const computerUseHint = t("chat.computerUseHint");
   const lit = enabled || (showComputerUse && computerUseOn);
 
   return (
@@ -280,11 +267,7 @@ export function SessionModesComposerControl({
             {showComputerUse && (
               <View style={{ gap: 4 }}>
                 <Pressable
-                  accessibilityLabel={computerUseOn
-                    ? t("chat.computerUseToggleOn")
-                    : pendingGlobal
-                      ? t("chat.computerUsePendingTitle")
-                      : t("chat.computerUseToggleOff")}
+                  accessibilityLabel={computerUseOn ? t("chat.computerUseToggleOn") : t("chat.computerUseToggleOff")}
                   accessibilityRole="switch"
                   aria-checked={computerUse?.enabled === true}
                   accessibilityState={{ disabled: disabled || !computerUse }}
