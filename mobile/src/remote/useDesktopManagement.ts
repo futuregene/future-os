@@ -1,6 +1,7 @@
 import type { FusionSettings, FusionSettingsPatch } from "@future-os/thread-projection";
 import { useCallback, useMemo, type RefObject } from "react";
 import type { RemoteClient } from "./client";
+import { decodeBase64Url } from "./codec";
 import { requestReadPage } from "@future-os/remote-client/readPages";
 import type {
   RemoteTaskDetail,
@@ -11,13 +12,22 @@ import type {
   RemoteAppBundle,
   RemoteAppHttpRequest,
   RemoteAppHttpResponse,
+  RemoteAppManifest,
   RemoteAppMetaInput,
   RemoteAppModifyTarget,
+  RemoteAppResource,
   RemoteAppSnapshot,
 } from "./appTypes";
+import { parseRemoteLiteApp } from "./liteApp";
+import {
+  clearRemoteAppResourceCache,
+  openRemoteAppWithResources,
+  pruneRemoteAppResourceCache,
+} from "./remoteAppResources";
 import type {
   AvailableSkill,
   BuiltinProviderUpdate,
+  ComputerUseStatus,
   CustomProviderUpsert,
   DesktopSettings,
   InstalledSkill,
@@ -27,6 +37,14 @@ import type {
   ThinkingLevelProbeInput,
   ThinkingLevelProbeOutcome,
 } from "./types";
+
+export interface CodexAdapterStatus {
+  enabled: boolean;
+  state: string;
+  version: string | null;
+  modelCount: number;
+  checkedAtMs: number | null;
+}
 
 /** Skill catalogues change only on install/uninstall; every draft send used to
  * re-read both lists from the desktop. Cache them per connection and drop the
@@ -38,9 +56,45 @@ type SkillCache = {
 };
 const skillCaches = new WeakMap<RemoteClient, SkillCache>();
 
+function parseRemoteAppManifest(raw: unknown, appId: string, theme: "dark" | "light"): RemoteAppManifest {
+  if (!raw || typeof raw !== "object") throw new Error("remote app manifest was empty");
+  const row = raw as Record<string, unknown>;
+  if (typeof row.revision !== "string" || !row.revision) throw new Error("remote app manifest had no revision");
+  if (typeof row.entry !== "string" || !row.entry) throw new Error("remote app manifest had no entry");
+  if (!Array.isArray(row.resources)) throw new Error("remote app manifest had no resources");
+  const resources = row.resources.flatMap((entry): RemoteAppResource[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const item = entry as Record<string, unknown>;
+    if (typeof item.path !== "string" || typeof item.hash !== "string") return [];
+    return [{
+      path: item.path,
+      hash: item.hash,
+      size: typeof item.size === "number" ? item.size : 0,
+      mime: typeof item.mime === "string" && item.mime ? item.mime : "application/octet-stream",
+      url: typeof item.url === "string" ? item.url : "",
+    }];
+  });
+  const missing = Array.isArray(row.missing)
+    ? row.missing.filter((value): value is string => typeof value === "string")
+    : [];
+  return {
+    appId: typeof row.appId === "string" && row.appId ? row.appId : appId,
+    title: typeof row.title === "string" && row.title ? row.title : appId,
+    theme: typeof row.theme === "string" ? row.theme : theme,
+    revision: row.revision,
+    entry: row.entry,
+    resources,
+    missing,
+    unchanged: typeof row.unchanged === "number" ? row.unchanged : 0,
+  };
+}
+
 /** Commands act on one connected desktop. No local preference storage or offline
  * write queue; a result from a replaced connection is never applied to the UI. */
-export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) {
+export function useDesktopManagement(
+  clientRef: RefObject<RemoteClient | null>,
+  desktopId = "default",
+) {
   const request = useCallback(async <T,>(command: RemoteCommand, mutation = false): Promise<T> => {
     const client = clientRef.current;
     if (!client) throw new Error("not_connected");
@@ -71,6 +125,42 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
       delete cache.installed;
     }
   }, []);
+
+  const appManifest = useCallback(
+    async (appId: string, theme: "dark" | "light", have: readonly string[]) => {
+      const raw = await request<unknown>({
+        type: "app_manifest",
+        appId,
+        appTheme: theme,
+        appRequest: { have: [...have] },
+      });
+      return parseRemoteAppManifest(raw, appId, theme);
+    },
+    [request],
+  );
+  const appResource = useCallback(async (appId: string, hash: string) => {
+    const raw = await request<{ body?: unknown } | null>({
+      type: "app_resource",
+      appId,
+      appRequest: { hash },
+    });
+    if (!raw || typeof raw.body !== "string") throw new Error("remote app resource was empty");
+    const bytes = decodeBase64Url(raw.body);
+    if (!bytes) throw new Error("remote app resource was not base64url");
+    return bytes;
+  }, [request]);
+  const appBridge = useCallback(async (appId: string, appToken: string, theme: "dark" | "light") => {
+    const raw = await request<{ script?: unknown } | null>({
+      type: "app_bridge",
+      appId,
+      appToken,
+      appTheme: theme,
+    });
+    if (!raw || typeof raw.script !== "string" || !raw.script) {
+      throw new Error("remote app bridge was empty");
+    }
+    return raw.script;
+  }, [request]);
 
   return useMemo(() => ({
     getFusionSettings: () => request<FusionSettings>({ type: "get_fusion_settings" }),
@@ -135,6 +225,17 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
     /** Record one recommendation the phone has shown; only shown ones count. */
     recordSkillReco: (skillId: string, messageHash: string) =>
       request<void>({ type: "record_skill_reco", skillId, messageHash }, true),
+    codexAdapter: (action: NonNullable<RemoteCommand["action"]>) =>
+      request<CodexAdapterStatus>({ type: "codex_adapter", action }, true),
+    getComputerUseStatus: () => request<ComputerUseStatus>({ type: "get_computer_use_status" }),
+    setComputerUseEnabled: (enabled: boolean) =>
+      request<ComputerUseStatus>({ type: "set_computer_use_enabled", enabled }, true),
+    requestComputerUsePermissions: () =>
+      request<ComputerUseStatus>({ type: "request_computer_use_permissions" }, true),
+    openComputerUseSettings: async (pane: "screen_recording" | "accessibility") => {
+      await request<void>({ type: "open_computer_use_settings", mode: pane }, true);
+      return request<ComputerUseStatus>({ type: "get_computer_use_status" });
+    },
     listProviders: () => request<ProvidersView>({ type: "list_providers" }),
     // One atomic built-in write: the key (set or cleared) and the Base URL
     // override are applied together, exactly like the desktop dialog.
@@ -191,16 +292,53 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
           error: typeof row.error === "string" ? row.error : null,
           lastOpened: typeof row.lastOpened === "number" ? row.lastOpened : null,
           draft: row.draft === true,
+          lite: parseRemoteLiteApp(row.lite),
         }];
       });
+      // A storage scan for removed apps must not delay displaying the catalogue.
+      void pruneRemoteAppResourceCache(desktopId, apps.map(app => app.id));
       return {
         apps,
+        workspaceId: raw.workspaceId === undefined ? undefined
+          : typeof raw.workspaceId === "string" && raw.workspaceId.trim() ? raw.workspaceId : null,
         serverRunning: raw.serverRunning === true,
         error: typeof raw.error === "string" ? raw.error : null,
       };
     },
-    openApp: (appId: string, theme: "dark" | "light") =>
-      request<RemoteAppBundle>({ type: "open_app", appId, appTheme: theme }),
+    appManifest,
+    appResource,
+    appBridge,
+    // Prefer the incremental resource protocol; an older host answers the new
+    // commands with an unsupported-command error, so every failure falls back to
+    // the full `open_app` bundle and the app still opens.
+    openApp: async (appId: string, theme: "dark" | "light"): Promise<RemoteAppBundle> => {
+      let manifestLoaded = false;
+      try {
+        return await openRemoteAppWithResources({
+          scope: desktopId,
+          appId,
+          theme,
+          loader: {
+            manifest: async (id, nextTheme, have) => {
+              const manifest = await appManifest(id, nextTheme, have);
+              manifestLoaded = true;
+              return manifest;
+            },
+            resource: appResource,
+            bridge: appBridge,
+            renewToken: async (id) => {
+              const raw = await request<{ token?: string } | null>({ type: "renew_app_token", appId: id });
+              const token = typeof raw?.token === "string" ? raw.token : "";
+              if (!token) throw new Error("remote app token renewal was empty");
+              return token;
+            },
+          },
+        });
+      } catch {
+        if (!manifestLoaded) await clearRemoteAppResourceCache(desktopId, appId);
+        return request<RemoteAppBundle>({ type: "open_app", appId, appTheme: theme });
+      }
+    },
     renewAppToken: async (appId: string) => {
       const raw = await request<{ token?: string } | null>({ type: "renew_app_token", appId });
       const token = typeof raw?.token === "string" ? raw.token : "";
@@ -243,5 +381,5 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
         threadId: typeof raw?.threadId === "string" && raw.threadId ? raw.threadId : null,
       };
     },
-  }), [clientRef, invalidateSkills, request, skillCache]);
+  }), [appBridge, appManifest, appResource, clientRef, desktopId, invalidateSkills, request, skillCache]);
 }

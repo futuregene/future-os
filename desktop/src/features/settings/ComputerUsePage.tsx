@@ -12,7 +12,32 @@ interface ComputerUsePermissions {
   secureInput?: boolean;
 }
 
-interface ComputerUseStatus {
+type ComputerUseBackend
+  = | string
+    | { name?: string; id?: string; kind?: string; platform?: string; route?: string }
+    | null;
+
+type ComputerUseCapabilityValue = boolean | string | number | string[] | null | undefined;
+
+type ComputerUseCapabilities
+  = | Record<string, ComputerUseCapabilityValue>
+    | string[]
+    | null;
+
+type ComputerUseDegradation
+  = | string
+    | string[]
+    | { active?: boolean; degraded?: boolean; reason?: string; reasons?: string[]; detail?: string }
+    | null;
+
+export interface ComputerUsePrerequisite {
+  id: string;
+  ok: boolean;
+  required: boolean;
+  detail: string;
+}
+
+export interface ComputerUseStatus {
   enabled: boolean;
   platformSupported: boolean;
   permissionsRequired?: boolean;
@@ -24,6 +49,106 @@ interface ComputerUseStatus {
   helperVersion: string;
   frontmost?: { app?: string; title?: string } | null;
   error?: string | null;
+  // Optional shared-core diagnostics; older agents omit them entirely.
+  backend?: ComputerUseBackend;
+  capabilities?: ComputerUseCapabilities;
+  features?: ComputerUseCapabilities;
+  degradation?: ComputerUseDegradation;
+  lastRequestMs?: number | null;
+  prerequisites?: ComputerUsePrerequisite[];
+}
+
+/** How a Computer Use settings surface talks to the Agent that owns the state. */
+export interface ComputerUseRequest {
+  getStatus: () => Promise<ComputerUseStatus>;
+  setEnabled: (enabled: boolean) => Promise<ComputerUseStatus>;
+  requestPermissions: () => Promise<ComputerUseStatus>;
+  openSettings: (pane: "screen_recording" | "accessibility") => Promise<ComputerUseStatus>;
+}
+
+function formatBackend(backend: ComputerUseBackend | undefined): string | null {
+  if (typeof backend === "string") {
+    return backend.trim() || null;
+  }
+  if (backend && typeof backend === "object") {
+    const label = [backend.name, backend.id, backend.kind, backend.platform, backend.route]
+      .find(value => typeof value === "string" && value.trim().length > 0);
+    return typeof label === "string" ? label.trim() : null;
+  }
+  return null;
+}
+
+function formatCapabilities(capabilities: ComputerUseCapabilities | undefined): string[] {
+  if (!capabilities) {
+    return [];
+  }
+  if (Array.isArray(capabilities)) {
+    return capabilities.map(String).filter(value => value.trim().length > 0);
+  }
+  const entries: string[] = [];
+  for (const key of Object.keys(capabilities).sort()) {
+    const value = capabilities[key];
+    if (value === false || value === null || value === undefined || value === "") {
+      continue;
+    }
+    if (value === true) {
+      entries.push(key);
+    }
+    else if (Array.isArray(value)) {
+      entries.push(`${key}: ${value.join(", ")}`);
+    }
+    else {
+      entries.push(`${key}: ${String(value)}`);
+    }
+  }
+  return entries;
+}
+
+function formatDegradation(degradation: ComputerUseDegradation | undefined): string[] {
+  if (!degradation) {
+    return [];
+  }
+  if (typeof degradation === "string") {
+    return degradation.trim() ? [degradation.trim()] : [];
+  }
+  if (Array.isArray(degradation)) {
+    return degradation.map(String).filter(value => value.trim().length > 0);
+  }
+  const reasons: string[] = [];
+  if (Array.isArray(degradation.reasons)) {
+    reasons.push(...degradation.reasons.filter(value => typeof value === "string" && value.trim().length > 0));
+  }
+  if (typeof degradation.reason === "string" && degradation.reason.trim().length > 0) {
+    reasons.push(degradation.reason.trim());
+  }
+  if (typeof degradation.detail === "string" && degradation.detail.trim().length > 0) {
+    reasons.push(degradation.detail.trim());
+  }
+  if (reasons.length > 0) {
+    return [...new Set(reasons)];
+  }
+  if (degradation.degraded === true || degradation.active === true) {
+    return ["degraded"];
+  }
+  return [];
+}
+
+const PREREQUISITE_LABEL_KEYS: Record<string, string> = {
+  platform: "computerUse.prerequisitePlatform",
+  helper: "computerUse.prerequisiteHelper",
+  helper_running: "computerUse.prerequisiteHelperRunning",
+  helper_version: "computerUse.prerequisiteHelperVersion",
+  permissions: "computerUse.prerequisitePermissions",
+  environment: "computerUse.prerequisiteEnvironment",
+  future_cli: "computerUse.prerequisiteFutureCli",
+};
+
+function formatLastRequestMs(value: number | null | undefined): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  const rounded = Number.isInteger(value) ? value : Number(value.toFixed(2));
+  return `${rounded} ms`;
 }
 
 /**
@@ -33,7 +158,15 @@ interface ComputerUseStatus {
  * this page only drives the sessionless RPCs so every client and the CLI read
  * the same switch.
  */
-export function ComputerUsePage() {
+export function ComputerUseSettings({
+  disabled = false,
+  onEnabledChanged,
+  request,
+}: {
+  disabled?: boolean;
+  onEnabledChanged?: (enabled: boolean) => void;
+  request: ComputerUseRequest;
+}) {
   const { t } = useTranslation("settings");
   const [status, setStatus] = useState<ComputerUseStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -42,16 +175,17 @@ export function ComputerUsePage() {
   const load = useCallback(async () => {
     setError(null);
     try {
-      setStatus(await invokeCommand<ComputerUseStatus>("get_computer_use_status"));
+      setStatus(await request.getStatus());
     }
     catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
-  }, []);
+  }, [request]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!disabled)
+      void load();
+  }, [disabled, load]);
 
   const run = useCallback(async (work: () => Promise<ComputerUseStatus>) => {
     setBusy(true);
@@ -68,12 +202,21 @@ export function ComputerUsePage() {
   }, []);
 
   const enabled = status?.enabled ?? false;
+  const controlsDisabled = disabled || busy;
   const permissions = status?.permissions ?? { screenRecording: false, accessibility: false };
   const unsupported = status !== null && !status.platformSupported;
   // Older agents did not send this field; keep the macOS-style permission
   // section as the fallback, and hide it only when the agent says this
   // platform needs no per-process grants.
   const permissionsRequired = status?.permissionsRequired ?? true;
+  const backendLabel = formatBackend(status?.backend);
+  const capabilityLabels = formatCapabilities(status?.capabilities ?? status?.features);
+  const degradationReasons = formatDegradation(status?.degradation);
+  const lastRequestLabel = formatLastRequestMs(status?.lastRequestMs);
+  const prerequisites = status?.prerequisites ?? [];
+  const hasDiagnostics = Boolean(
+    status && (status.backend || status.capabilities || status.features || status.degradation || status.lastRequestMs !== undefined),
+  );
 
   return (
     <div className="space-y-6">
@@ -85,11 +228,15 @@ export function ComputerUsePage() {
           >
             <Switch
               checked={enabled}
-              disabled={busy}
+              disabled={controlsDisabled}
               label={t("computerUse.title")}
               onChange={(next) => {
                 void run(async () => {
-                  const updated = await invokeCommand<ComputerUseStatus>("set_computer_use_enabled", { enabled: next });
+                  const updated = await request.setEnabled(next);
+                  // Other open surfaces (notably the composer's per-session
+                  // control) must reflect whether the master switch still
+                  // makes their opt-in effective.
+                  onEnabledChanged?.(next);
                   // Turning the switch on is the user's authorization to start
                   // the capability: trigger the OS permission prompts right
                   // away when the helper is installed and a permission is still
@@ -102,7 +249,7 @@ export function ComputerUsePage() {
                     && updated.helperInstalled
                     && (!updated.permissions.screenRecording || !updated.permissions.accessibility)
                   ) {
-                    return invokeCommand<ComputerUseStatus>("request_computer_use_permissions");
+                    return request.requestPermissions();
                   }
                   return updated;
                 });
@@ -139,6 +286,37 @@ export function ComputerUsePage() {
           )
         : null}
 
+      {status !== null && prerequisites.length > 0
+        ? (
+            <SettingsSection
+              title={t("computerUse.prerequisitesTitle")}
+              description={t("computerUse.prerequisitesDescription")}
+            >
+              <SettingsList>
+                {prerequisites.map((check) => {
+                  const labelKey = PREREQUISITE_LABEL_KEYS[check.id];
+                  const label = labelKey ? t(labelKey) : check.id;
+                  const stateKey = check.ok
+                    ? (check.required ? "computerUse.prerequisiteReady" : "computerUse.prerequisiteOptionalReady")
+                    : (check.required ? "computerUse.prerequisiteMissing" : "computerUse.prerequisiteOptionalMissing");
+                  const tone = !check.ok && check.required
+                    ? "text-danger"
+                    : check.ok ? "text-success" : "text-ink-muted";
+                  return (
+                    <SettingsRow
+                      key={check.id}
+                      title={label}
+                      description={check.detail}
+                    >
+                      <span className={`text-xs ${tone}`}>{t(stateKey)}</span>
+                    </SettingsRow>
+                  );
+                })}
+              </SettingsList>
+            </SettingsSection>
+          )
+        : null}
+
       {status !== null && status.platformSupported && enabled
         ? (
             <>
@@ -154,9 +332,9 @@ export function ComputerUsePage() {
                           description={permissions.screenRecording ? t("computerUse.granted") : t("computerUse.notGranted")}
                         >
                           <Button
-                            disabled={busy}
+                            disabled={controlsDisabled}
                             onClick={() => {
-                              void run(() => invokeCommand<ComputerUseStatus>("open_computer_use_settings", { pane: "screen_recording" }).then(() => invokeCommand<ComputerUseStatus>("get_computer_use_status")));
+                              void run(() => request.openSettings("screen_recording"));
                             }}
                             size="xs"
                             variant="secondary"
@@ -169,9 +347,9 @@ export function ComputerUsePage() {
                           description={permissions.accessibility ? t("computerUse.granted") : t("computerUse.notGranted")}
                         >
                           <Button
-                            disabled={busy}
+                            disabled={controlsDisabled}
                             onClick={() => {
-                              void run(() => invokeCommand<ComputerUseStatus>("open_computer_use_settings", { pane: "accessibility" }).then(() => invokeCommand<ComputerUseStatus>("get_computer_use_status")));
+                              void run(() => request.openSettings("accessibility"));
                             }}
                             size="xs"
                             variant="secondary"
@@ -184,9 +362,9 @@ export function ComputerUsePage() {
                           description={t("computerUse.requestPermissionsDescription")}
                         >
                           <Button
-                            disabled={busy}
+                            disabled={controlsDisabled}
                             onClick={() => {
-                              void run(() => invokeCommand<ComputerUseStatus>("request_computer_use_permissions"));
+                              void run(() => request.requestPermissions());
                             }}
                             size="xs"
                             variant="secondary"
@@ -202,7 +380,7 @@ export function ComputerUsePage() {
               <SettingsSection
                 title={t("computerUse.statusTitle")}
                 action={(
-                  <Button disabled={busy} onClick={() => void load()} size="xs" variant="secondary">
+                  <Button disabled={controlsDisabled} onClick={() => void load()} size="xs" variant="secondary">
                     {t("computerUse.recheck")}
                   </Button>
                 )}
@@ -248,6 +426,62 @@ export function ComputerUsePage() {
             </>
           )
         : null}
+
+      {status !== null && status.platformSupported && (enabled || hasDiagnostics)
+        ? (
+            <SettingsSection
+              title={t("computerUse.diagnosticsTitle")}
+              action={(
+                <Button disabled={controlsDisabled} onClick={() => void load()} size="xs" variant="secondary">
+                  {t("computerUse.refresh")}
+                </Button>
+              )}
+            >
+              <SettingsList>
+                <SettingsRow
+                  title={t("computerUse.backend")}
+                  description={backendLabel ?? t("computerUse.backendFallback")}
+                />
+                <SettingsRow
+                  stacked
+                  title={t("computerUse.capabilities")}
+                  description={capabilityLabels.length > 0 ? capabilityLabels.join(" · ") : t("computerUse.notReported")}
+                />
+                <SettingsRow
+                  stacked
+                  title={t("computerUse.degradation")}
+                  description={degradationReasons.length > 0 ? degradationReasons.join(" · ") : t("computerUse.degradationNone")}
+                />
+                <SettingsRow
+                  title={t("computerUse.lastRequest")}
+                  description={lastRequestLabel ?? t("computerUse.notReported")}
+                />
+              </SettingsList>
+            </SettingsSection>
+          )
+        : null}
     </div>
+  );
+}
+
+const LOCAL_COMPUTER_USE_REQUEST: ComputerUseRequest = {
+  getStatus: () => invokeCommand<ComputerUseStatus>("get_computer_use_status"),
+  setEnabled: enabled => invokeCommand<ComputerUseStatus>("set_computer_use_enabled", { enabled }),
+  requestPermissions: () => invokeCommand<ComputerUseStatus>("request_computer_use_permissions"),
+  openSettings: async (pane) => {
+    await invokeCommand<ComputerUseStatus>("open_computer_use_settings", { pane });
+    return invokeCommand<ComputerUseStatus>("get_computer_use_status");
+  },
+};
+
+/** This computer's Computer Use page; a paired desktop passes its own request. */
+export function ComputerUsePage() {
+  return (
+    <ComputerUseSettings
+      onEnabledChanged={(enabled) => {
+        window.dispatchEvent(new CustomEvent("future:computer-use-changed", { detail: { enabled } }));
+      }}
+      request={LOCAL_COMPUTER_USE_REQUEST}
+    />
   );
 }

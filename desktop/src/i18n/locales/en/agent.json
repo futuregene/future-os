@@ -76,7 +76,34 @@
     "responseInterrupted": "The response was interrupted before it finished.",
     "responseIncomplete": "Response not completed",
     "responseStopped": "You stopped this response",
-    "workspaceAccessError": "The workspace directory is not accessible ({{message}}). Please check its path and permissions, then try again."
+    "workspaceAccessError": "The workspace directory is not accessible ({{message}}). Please check its path and permissions, then try again.",
+    "execution": {
+      "ready": "Ready",
+      "offline": "Offline",
+      "offlineDetail": "Connect to the Agent to send messages.",
+      "offlineCached": "Offline — showing cached content",
+      "offlineCachedDetail": "Cached content is readable; sending waits for the connection.",
+      "connecting": "Connecting…",
+      "connectingCached": "Connecting — cached content may be out of date",
+      "connectingDetail": "Showing what was loaded before the connection returned.",
+      "preview": "Receiving a reply preview — not yet caught up",
+      "previewDetail": "New output is still arriving; the preview is not the final state.",
+      "loading": "Loading conversation…",
+      "error": "Could not load the conversation",
+      "stopping": "Stopping…",
+      "stoppingDetail": "Waiting for the Agent to confirm the run stopped.",
+      "stopFailed": "Could not confirm the stop request",
+      "stopFailedDetail": "The run may still be continuing. Try stopping again.",
+      "partial_one": "Partial result · {{count}} failed step",
+      "partial_other": "Partial result · {{count}} failed steps",
+      "partialDetail": "Failed steps are kept for review; retry only what is confirmed not to have finished.",
+      "failed": "Run failed",
+      "failedDetail": "The failure is kept visible; review it before retrying.",
+      "stopped": "Run stopped",
+      "stoppedDetail": "The partial reply is kept.",
+      "disabledLoading": "Wait for the conversation to finish loading.",
+      "disabledOffline": "Sending is unavailable until the connection returns."
+    }
   },
   "usage": {
     "title": "Token usage and amount",
@@ -171,6 +198,10 @@
     }
   },
   "composer": {
+    "thinkingLevelLabels": {
+      "ultra": "Ultra",
+      "persistent": "Persistent"
+    },
     "placeholder": "Describe the task, @ to add files, / for tools and skills",
     "placeholderPlain": "Say it — press Return to send",
     "skillRecommend": {
@@ -192,7 +223,11 @@
     "attachCopiedCountLimit": "up to {{count}} copied files per paste",
     "attachCopiedFileLimit": "copied file exceeds {{max}}",
     "attachCopiedTotalLimit": "copied files total exceeds {{max}}",
+    "modelAndThinking": "Model and thinking level",
     "model": "Model",
+    "currentModel": "Current model",
+    "searchModels": "Search models",
+    "noMatchingModels": "No matching models",
     "subscriptionRequired": "Requires a subscription plan",
     "startAgentForModels": "Reopen FutureOS to load models.",
     "allModelsDisabled": "Models are loaded but all disabled. Enable one in Settings.",
@@ -240,8 +275,8 @@
       "remove": "Remove from the queue",
       "retry": "Try again",
       "release": "Send this one now",
-    "choiceChange": "Change this message's answer: {{title}} · {{label}}",
-    "choiceClear": "No answer (keep the message text)",
+      "choiceChange": "Change this message's answer: {{title}} · {{label}}",
+      "choiceClear": "No answer (keep the message text)",
       "actionFailed": "That waiting message could not be changed: {{message}}",
       "full": "The send queue is full. Send or remove something first.",
       "notice": {
@@ -291,6 +326,8 @@
       "autoChecking": "Checking sign-in…"
     },
     "attachImageUnsupportedHint": "The current model doesn't support images and may not read this image correctly",
+    "attachAudioUnsupportedHint": "The current model doesn't support audio input and may not hear this audio correctly",
+    "attachVideoUnsupportedHint": "The current model doesn't support video input and may not watch this video correctly",
     "attachDialogFilterNoImage": "Supported (PDF, text)",
     "dropReject": "Unsupported file type"
   },
@@ -326,8 +363,11 @@
   "newConversation": {
     "headerTitle": "New conversation",
     "chatSubtitle": "Chat",
-    "welcome": "Welcome",
-    "placeholder": "Describe the task, @ to add files, / to use skills, # to reference a conversation",
+    "welcome": "What would you like to work on?",
+    "placeholder": "Describe your task or ask a question",
+    "files": "Add a file",
+    "skills": "Tools and skills",
+    "sessions": "Reference a conversation",
     "workspace": "Workspace",
     "noWorkspaces": "No workspaces yet.",
     "openExisting": "Open workspace",
@@ -392,7 +432,8 @@
     "ruleSaveWorkspace": "Auto-allow operations matching this path in this workspace (written to .future/approval_rule.json, editable)",
     "ruleConfirm": "Save & allow",
     "ruleCancel": "Cancel",
-    "rulePatternRequired": "Rule path cannot be empty."
+    "rulePatternRequired": "Rule path cannot be empty.",
+    "offlineHint": "Offline — reconnect to confirm this approval. It will be checked again after reconnecting."
   },
   "message": {
     "retry": "Retry",

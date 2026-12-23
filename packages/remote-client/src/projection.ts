@@ -1378,7 +1378,7 @@ function activityToToolRow(activity: AgentActivityItem): TimelineToolRow {
 function toHistoryAttachment(attachment: {
   path: string;
   name: string;
-  kind?: "image" | "file" | null;
+  kind?: HistoryAttachment["kind"];
 }): HistoryAttachment {
   return { path: attachment.path, name: attachment.name, kind: attachment.kind ?? undefined };
 }

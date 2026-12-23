@@ -47,7 +47,7 @@ pub struct IncomingCmd {
     pub task: serde_json::Value,
     pub task_id: String,
     pub revision_id: String,
-    /// set_task_enabled
+    /// set_task_enabled / set_computer_use_enabled
     pub enabled: bool,
     /// set_task_dep: the upstream a task waits for, and the condition it fires on. `remove_task_dep` needs only the id pair.
     pub upstream_task_id: String,
@@ -59,6 +59,8 @@ pub struct IncomingCmd {
     pub message_hash: String,
     /// Provider configuration: one whole provider write (see `list_providers` in `remote_host::business`).
     pub provider: serde_json::Value,
+    /// codex_adapter: read or change the host Agent's Codex CLI adapter (codex_adapter_v1).
+    pub action: String,
     /// probe_thinking_level: one thinking-level probe of the provider the client is editing (`ThinkingLevelProbeInput`). The host asks its Agent, which builds the same request a real call would; nothing is saved.
     pub probe: serde_json::Value,
     /// set_approval_tier
@@ -110,6 +112,8 @@ pub struct IncomingCmd {
     pub content_request: Option<serde_json::Value>,
     /// Host-owned Fusion settings patch with expected_revision.
     pub fusion_settings: serde_json::Value,
+    /// Persistent Mode control payload. On a new-session `prompt`, `{ action: "start" }` arms the first turn (persistent_prompt_v1).
+    pub persistent: serde_json::Value,
     /// Embedded terminal: the session's id on the host that owns it (`terminal_list` / `terminal_read` / `terminal_write` / `terminal_update` / `terminal_delete`).
     pub terminal_id: String,
     /// Embedded terminal: the absolute output byte offset the client already applied; -1 tails from the current end.
@@ -124,7 +128,7 @@ pub struct IncomingCmd {
     pub rows: u32,
     /// The commit a `get_git_commit` read is about: a sha (abbreviated or full), never a path.
     pub git_ref: String,
-    /// Remote apps: the app a command addresses (`open_app` / `app_http`).
+    /// Remote apps: the app a command addresses (`open_app` / `app_http`); on prompt, the app this conversation modifies in the shared apps workspace, binding the thread to that app.
     pub app_id: String,
     /// Remote apps: the app session token minted by `open_app`, forwarded as a bearer token by `app_http`.
     pub app_token: String,
@@ -132,6 +136,10 @@ pub struct IncomingCmd {
     pub app_theme: String,
     /// Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url).
     pub app_request: serde_json::Value,
+    /// Remote apps: the manifest-declared action an `app_action` command invokes.
+    pub app_action_id: String,
+    /// Remote apps: optional request body for `app_action` (raw UTF-8 JSON or text).
+    pub app_action_body: String,
     /// Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`).
     pub app_meta: serde_json::Value,
     /// Remote apps: the target pinned group for `set_app_pinned` and `move_app`.
@@ -180,6 +188,7 @@ impl Default for IncomingCmd {
             candidates: serde_json::Value::Null,
             message_hash: String::new(),
             provider: serde_json::Value::Null,
+            action: String::new(),
             probe: serde_json::Value::Null,
             tier: String::new(),
             name: String::new(),
@@ -214,6 +223,7 @@ impl Default for IncomingCmd {
             reason: String::new(),
             content_request: None,
             fusion_settings: serde_json::Value::Null,
+            persistent: serde_json::Value::Null,
             terminal_id: String::new(),
             terminal_cursor: -1,
             terminal_data: String::new(),
@@ -225,6 +235,8 @@ impl Default for IncomingCmd {
             app_token: String::new(),
             app_theme: String::new(),
             app_request: serde_json::Value::Null,
+            app_action_id: String::new(),
+            app_action_body: String::new(),
             app_meta: serde_json::Value::Null,
             app_pinned: false,
             app_index: 0,

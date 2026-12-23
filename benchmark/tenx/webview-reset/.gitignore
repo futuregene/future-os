@@ -1,0 +1,4 @@
+# Measurement scratch and raw outputs (kept out of git; the report carries the numbers).
+tmp/
+results/
+*.log

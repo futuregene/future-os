@@ -95,6 +95,9 @@ pub async fn dispatch(args: &[String], out: &Output) -> i32 {
         }
     }
 
+    if group == Some("persistent") {
+        return catch(out, commands::persistent::persistent(command, rest, out)).await;
+    }
     if group == Some("fusion") {
         return catch(out, commands::fusion::fusion(command, rest, out)).await;
     }
@@ -518,6 +521,7 @@ fn help_page(group: &str, command: Option<&str>) -> Option<&'static str> {
         ("computer-use", _) => Some(commands::computer_use::HELP),
         ("data", _) => Some(commands::data::HELP),
         ("fusion", _) => Some(commands::fusion::HELP),
+        ("persistent", _) => Some(commands::persistent::HELP),
         ("logs", _) => Some(commands::logs::HELP),
         ("version", _) => Some(help::VERSION_HELP),
         _ => None,

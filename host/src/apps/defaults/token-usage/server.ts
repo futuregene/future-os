@@ -11,12 +11,12 @@
 // `bun:sqlite`, or the `sqlite3` CLI as a last resort.
 
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-type Request = { dataDir: string; query: URLSearchParams };
+type Request = { dataDir: string; query: URLSearchParams; json?: () => unknown };
 type Row = Record<string, unknown>;
 type Param = number | string;
 
@@ -225,6 +225,8 @@ interface Overview {
 }
 
 interface UsageRow {
+  /** UTC epoch ms of the run start; used to keep incremental scans ordered. */
+  started: number;
   day: string;
   id: string;
   rid: string;
@@ -238,16 +240,156 @@ interface UsageRow {
   lastAt: string;
 }
 
+interface RunFingerprint {
+  count: number;
+  maxStarted: number;
+  startedMod: number;
+  prompt: number;
+  cacheRead: number;
+  completion: number;
+  cacheWrite: number;
+}
+
 interface UsageBundle {
   at: number;
   dbPath: string;
+  tz: number;
   /** The UTC start of the 30-day window the rows were filtered to (epoch ms). */
   from: number;
   /** SQLite `PRAGMA data_version` of the connection that scanned, plus its identity. */
   dataVersion: number;
   dbGeneration: number;
+  /** Incremental-scan watermark: newest run start covered by `rows`. */
+  cursor: number;
+  /** Number of qualifying runs at the cursor, used to detect deletions. */
+  runCount: number;
+  /** Content summary of every qualifying run at the cursor. */
+  anchor: RunFingerprint;
+  /** When the bundle was last persisted, so an old cache gets a full refresh. */
+  savedAt: number;
   rows: UsageRow[];
 }
+
+interface PersistedUsageBundle {
+  version: 2;
+  key: string;
+  dbPath: string;
+  tz: number;
+  from: number;
+  cursor: number;
+  runCount: number;
+  anchor: RunFingerprint;
+  savedAt: number;
+  rows: UsageRow[];
+}
+
+const USAGE_CACHE_FILE = "usage-bundle-cache.json";
+const USAGE_CACHE_VERSION = 2;
+/** A persisted cache older than this is rebuilt, catching edits to old rows. */
+const PERSISTED_MAX_AGE_MS = 10 * 60_000;
+let persistedBundle: PersistedUsageBundle | null | undefined;
+
+function isRunFingerprint(value: unknown): value is RunFingerprint {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return ["count", "maxStarted", "startedMod", "prompt", "cacheRead", "completion", "cacheWrite"]
+    .every(key => typeof candidate[key] === "number" && Number.isFinite(candidate[key]));
+}
+
+function sameFingerprint(left: RunFingerprint, right: RunFingerprint): boolean {
+  return left.count === right.count
+    && left.maxStarted === right.maxStarted
+    && left.startedMod === right.startedMod
+    && left.prompt === right.prompt
+    && left.cacheRead === right.cacheRead
+    && left.completion === right.completion
+    && left.cacheWrite === right.cacheWrite;
+}
+
+async function readPersistedBundle(): Promise<PersistedUsageBundle | null> {
+  if (persistedBundle !== undefined) return persistedBundle;
+  try {
+    const raw = JSON.parse(await readFile(join(selfDataDir, USAGE_CACHE_FILE), "utf8")) as Partial<PersistedUsageBundle>;
+    if (
+      raw.version === USAGE_CACHE_VERSION
+      && typeof raw.key === "string"
+      && typeof raw.dbPath === "string"
+      && typeof raw.tz === "number"
+      && typeof raw.from === "number"
+      && typeof raw.cursor === "number"
+      && typeof raw.runCount === "number"
+      && isRunFingerprint(raw.anchor)
+      && typeof raw.savedAt === "number"
+      && Array.isArray(raw.rows)
+    ) {
+      persistedBundle = raw as PersistedUsageBundle;
+    } else {
+      persistedBundle = null;
+    }
+  } catch {
+    persistedBundle = null;
+  }
+  return persistedBundle;
+}
+
+async function persistBundle(key: string, bundle: UsageBundle): Promise<void> {
+  const persisted: PersistedUsageBundle = {
+    version: USAGE_CACHE_VERSION,
+    key,
+    dbPath: bundle.dbPath,
+    tz: bundle.tz,
+    from: bundle.from,
+    cursor: bundle.cursor,
+    runCount: bundle.runCount,
+    anchor: bundle.anchor,
+    savedAt: bundle.savedAt,
+    rows: bundle.rows,
+  };
+  persistedBundle = persisted;
+  try {
+    await mkdir(selfDataDir, { recursive: true });
+    await writeFile(join(selfDataDir, USAGE_CACHE_FILE), JSON.stringify(persisted), "utf8");
+  } catch {
+    // A read-only data directory only loses cross-reload reuse.
+  }
+}
+
+async function runFingerprint(
+  db: SqliteDb,
+  from: number,
+  through?: number,
+): Promise<RunFingerprint> {
+  // Count + max alone miss a long run that finishes after the cursor moved
+  // past its start, an edited old run, or a deletion paired with a new row.
+  // Summarising the metrics (and a bounded start-time checksum) makes any
+  // change to the already-covered history force a full rebuild. The SQL
+  // aggregate still avoids loading those rows or their entries into JS.
+  const rows = await db.all(
+    `SELECT COUNT(*) AS n,
+            COALESCE(MAX(r.started_at_ms), 0) AS max_started,
+            COALESCE(SUM(r.started_at_ms % 1000003), 0) AS started_mod,
+            COALESCE(SUM(CAST(r.input_tokens AS INTEGER)), 0) AS prompt,
+            COALESCE(SUM(COALESCE(CAST(r.cache_read_tokens AS INTEGER), 0)), 0) AS cache_read,
+            COALESCE(SUM(COALESCE(CAST(r.output_tokens AS INTEGER), 0)), 0) AS completion,
+            COALESCE(SUM(COALESCE(CAST(r.cache_write_tokens AS INTEGER), 0)), 0) AS cache_write
+     FROM runs r
+     WHERE r.input_tokens IS NOT NULL
+       AND r.started_at_ms >= ?
+       AND (COALESCE(r.input_tokens, 0) + COALESCE(r.output_tokens, 0)) > 0
+       ${through === undefined ? "" : "AND r.started_at_ms <= ?"}`,
+    through === undefined ? [from] : [from, through],
+  );
+  return {
+    count: num(rows[0]?.n),
+    maxStarted: num(rows[0]?.max_started),
+    startedMod: num(rows[0]?.started_mod),
+    prompt: num(rows[0]?.prompt),
+    cacheRead: num(rows[0]?.cache_read),
+    completion: num(rows[0]?.completion),
+    cacheWrite: num(rows[0]?.cache_write),
+  };
+}
+
 const overviewCache = new Map<string, { at: number; value: Overview }>();
 const bundleCache = new Map<string, UsageBundle>();
 let bundleFlight: { key: string; promise: Promise<UsageBundle> } | null = null;
@@ -289,9 +431,72 @@ async function ensureBundle(
       bundleCache.set(key, next);
       return next;
     }
+    // A forced refresh skips the early TTL return but may still append to the
+    // previous bundle; it must not turn every refresh into a 30-day rebuild.
+    const persisted = await readPersistedBundle();
+    const previous = (cached && cached.dbPath === dbPath && cached.from === from && cached.tz === tz ? cached : null)
+      ?? (persisted && persisted.key === key && persisted.dbPath === dbPath
+        && persisted.from === from && persisted.tz === tz
+        && now - persisted.savedAt < PERSISTED_MAX_AGE_MS
+        ? { ...persisted, at: persisted.savedAt, dataVersion, dbGeneration }
+        : null);
+    const fingerprint = await runFingerprint(db, from);
+    // Increment only when the already-covered history is byte-for-byte the
+    // same and new rows strictly extend it. A late-settling run with an old
+    // start, edits/deletions, a moved window or an old cache fall back to one
+    // full 30-day pass.
+    const covered = previous && previous.cursor > 0
+      ? await runFingerprint(db, from, previous.cursor)
+      : null;
+    const appendedOnly = previous && covered
+      && sameFingerprint(previous.anchor, covered)
+      && fingerprint.count > previous.runCount
+      && fingerprint.maxStarted > previous.cursor;
+    if (appendedOnly && previous) {
+      const fresh = await loadUsageRows(db, tz, previous.cursor);
+      const merged = new Map<string, UsageRow>();
+      for (const row of previous.rows) {
+        if (row.started >= from && typeof row.started === "number") merged.set(`${row.id}/${row.rid}`, row);
+      }
+      for (const row of fresh) {
+        if (row.started >= from) merged.set(`${row.id}/${row.rid}`, row);
+      }
+      const rows = [...merged.values()].sort((left, right) => left.started - right.started);
+      const cursor = rows.reduce((max, row) => Math.max(max, row.started), fingerprint.maxStarted);
+      const next: UsageBundle = {
+        at: now,
+        dbPath,
+        tz,
+        from,
+        dataVersion,
+        dbGeneration,
+        cursor,
+        runCount: fingerprint.count,
+        anchor: fingerprint,
+        savedAt: now,
+        rows,
+      };
+      bundleCache.set(key, next);
+      void persistBundle(key, next);
+      return next;
+    }
     const rows = await loadUsageRows(db, tz, from);
-    const next: UsageBundle = { at: now, dbPath, from, dataVersion, dbGeneration, rows };
+    const cursor = rows.reduce((max, row) => Math.max(max, row.started), fingerprint.maxStarted);
+    const next: UsageBundle = {
+      at: now,
+      dbPath,
+      tz,
+      from,
+      dataVersion,
+      dbGeneration,
+      cursor,
+      runCount: fingerprint.count,
+      anchor: fingerprint,
+      savedAt: now,
+      rows,
+    };
     bundleCache.set(key, next);
+    void persistBundle(key, next);
     return next;
   })().finally(() => {
     if (bundleFlight?.key === key) bundleFlight = null;
@@ -481,6 +686,7 @@ async function loadUsageRows(db: SqliteDb, tz: number, fromMs: number): Promise<
         + cacheWrite * rates.cacheWrite;
     }
     return {
+      started,
       day: localDay(started, tz),
       id,
       rid,
@@ -686,11 +892,33 @@ export const routes = {
     staleMs: 600_000,
   },
   "GET /summary": async (request: Request) => {
-    const result = (await overview({ ...request, query: new URLSearchParams("range=today") })) as
-      | Overview
-      | { available: false };
+    const [result, week] = await Promise.all([
+      overview({ ...request, query: new URLSearchParams("range=today") }),
+      overview({ ...request, query: new URLSearchParams("range=7d") }),
+    ]) as [Overview | { available: false }, Overview | { available: false }];
     if (!result.available) return result;
-    return { at: new Date().toISOString(), ...result.totals };
+    return {
+      at: new Date().toISOString(),
+      ...result.totals,
+      dailyCredits: week.available ? week.daily.slice(-7).map(day => day.credits) : [],
+    };
+  },
+  "POST /refresh": async (request: Request) => {
+    let range = "today";
+    try {
+      const body = typeof request.json === "function" ? (request.json() as { range?: unknown } | null) : null;
+      if (body && typeof body === "object" && typeof body.range === "string" && Object.hasOwn(RANGES, body.range)) {
+        range = body.range;
+      }
+    } catch {
+      // Empty or malformed optional body: refresh the default range.
+    }
+    const tz = -new Date().getTimezoneOffset();
+    const result = await overview({
+      ...request,
+      query: new URLSearchParams(`range=${range}&refresh=1&tz=${tz}`),
+    });
+    return { refreshed: true, range, ...(result as object) };
   },
 };
 

@@ -256,6 +256,18 @@ describe("newConversation mode and workspace selection", () => {
 });
 
 describe("newConversation workspace menu", () => {
+  it("keeps chat drafts in chat when the workspace picker is dismissed", async () => {
+    render({ initialMode: "chat" });
+    await click("button[title]");
+    expect(headerSubtitle()).toBe("Chat");
+    expect(composer().getAttribute("data-workspace-id")).toBe("");
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    });
+    expect(headerSubtitle()).toBe("Chat");
+    expect(container.querySelector("button[title]")?.getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("opens on the workspace chip, lists the options and selects one", async () => {
     render();
     expect(container.querySelector("div.absolute")).toBeNull();
@@ -612,14 +624,14 @@ describe("newConversation skill guide", () => {
 describe("newConversation drag verdict and skill install", () => {
   it("wraps the card in an accept or reject ring for a drag", async () => {
     render();
-    const card = container.querySelector("div.max-w-3xl.rounded-lg")!;
+    const card = composer().parentElement!;
     expect(card.className).not.toContain("ring-2");
 
     await click("[data-accept]");
-    expect(container.querySelector("div.max-w-3xl.rounded-lg")!.className).toContain("ring-focus");
+    expect(composer().parentElement!.className).toContain("ring-focus");
 
     await click("[data-reject]");
-    expect(container.querySelector("div.max-w-3xl.rounded-lg")!.className).toContain("ring-danger-line");
+    expect(composer().parentElement!.className).toContain("ring-danger-line");
   });
 
   it("installs the recommended skill at its latest version", async () => {

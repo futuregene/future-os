@@ -3,9 +3,14 @@
   "placeholder": "输入命令或对话名",
   "noMatches": "没有匹配「{{query}}」的内容",
   "sections": {
+    "apps": "应用",
     "commands": "命令",
     "conversations": "对话",
     "workspaces": "工作区"
+  },
+  "sources": {
+    "remote": "来自 {{desktop}}",
+    "action": "动作 · {{app}}"
   },
   "footer": {
     "move": "↑↓ 移动",

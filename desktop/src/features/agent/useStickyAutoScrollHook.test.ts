@@ -229,4 +229,74 @@ describe("useStickyAutoScroll", () => {
 
     dispose();
   });
+
+  it("counts new tail content while scrolled up and clears it on return to latest", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    Object.defineProperty(container, "clientHeight", { configurable: true, value: 200 });
+    Object.defineProperty(container, "scrollHeight", { configurable: true, value: 1_000 });
+    const scrollRef = { current: container as HTMLElement | null };
+    const message = (id: string, content = id, status = "complete") => ({ id, content, status });
+    let messages = [message("m1"), message("m2")];
+    const hook = renderHook(() => useStickyAutoScroll({ scrollRef, contentKey: messages }));
+    expect(hook.current.newContentCount).toBe(0);
+
+    // Leaving the bottom snapshots the current tail.
+    container.scrollTop = 100;
+    act(() => hook.current.handleScroll());
+    expect(hook.current.newContentCount).toBe(0);
+
+    messages = [...messages, message("m3")];
+    hook.rerender();
+    expect(hook.current.newContentCount).toBe(1);
+    expect(container.scrollTop).toBe(100);
+
+    messages = [...messages, message("m4"), message("m5", "streaming", "streaming")];
+    hook.rerender();
+    expect(hook.current.newContentCount).toBe(3);
+
+    // Streaming growth of the same tail message still counts as new content.
+    messages = [messages[0]!, messages[1]!, messages[2]!, messages[3]!, message("m5", "streaming more", "streaming")];
+    hook.rerender();
+    expect(hook.current.newContentCount).toBe(3);
+
+    act(() => hook.current.scrollToLatest());
+    expect(hook.current.newContentCount).toBe(0);
+
+    // Scrolling back to the bottom also clears it.
+    container.scrollTop = 100;
+    act(() => hook.current.handleScroll());
+    messages = [...messages, message("m6")];
+    hook.rerender();
+    expect(hook.current.newContentCount).toBe(1);
+    container.scrollTop = 800;
+    act(() => hook.current.handleScroll());
+    expect(hook.current.newContentCount).toBe(0);
+    hook.unmount();
+    container.remove();
+  });
+
+  it("accounts for the virtual bottom spacer when deciding to offer jump to latest", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const row = document.createElement("div");
+    row.dataset.messageId = "m1";
+    const spacer = document.createElement("div");
+    spacer.dataset.virtualSpacer = "bottom";
+    spacer.dataset.tailDistance = "700";
+    container.append(row, spacer);
+    Object.defineProperty(container, "clientHeight", { configurable: true, value: 200 });
+    Object.defineProperty(container, "scrollHeight", { configurable: true, value: 2_000 });
+    vi.spyOn(container, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 200 } as DOMRect);
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 100 } as DOMRect);
+    const scrollRef = { current: container as HTMLElement | null };
+    const hook = renderHook(() => useStickyAutoScroll({ scrollRef, contentKey: 1 }));
+    container.scrollTop = 0;
+    act(() => hook.current.handleScroll());
+    // The last mounted row is on screen, but the virtual placeholder says the
+    // newest message is still 700px below the viewport.
+    expect(hook.current.showJumpToLatest).toBe(true);
+    hook.unmount();
+    container.remove();
+  });
 });

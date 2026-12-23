@@ -86,3 +86,21 @@ describe("canonical content pages", () => {
     expect(reads).toBe(2);
   });
 });
+
+test("a cancelled large decode cannot reset the recovered lane or drop its terminal event", async () => {
+  const delivered: string[] = [];
+  const errors: string[] = [];
+  const lane = createContentEventLane({
+    maxQueuedBytes: 90_000,
+    read: async () => { throw new Error("unexpected read"); },
+    deliver: event => delivered.push(event.type),
+    recover: error => errors.push((error as Error).message),
+  });
+  lane.enqueue({ type: "text_chunk", data: JSON.stringify({ text: "x".repeat(40_000) }) });
+  lane.enqueue({ type: "text_chunk", data: "x".repeat(50_000) });
+  lane.enqueue({ type: "agent_end", data: "{}" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(errors).toEqual(["content_event_lane_overflow"]);
+  expect(delivered).toEqual(["agent_end"]);
+  lane.dispose();
+});

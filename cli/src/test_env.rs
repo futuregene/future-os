@@ -290,19 +290,36 @@ pub const RESERVED_LISTENER_BAND: (u16, u16) = (20_000, 29_000);
 /// port later, so listeners must not scan this band in between.
 pub const RESERVED_PORT_ONLY_BAND: (u16, u16) = (29_000, 32_000);
 
+/// Whether `n` consecutive ports starting at `base` fit inside the u16 port
+/// space.
+///
+/// A `:0` bind picks from the OS ephemeral range, whose top is 65535 on macOS
+/// and Windows. A run starting in its last `n - 1` ports would run past 65535:
+/// `(p as u16)` wraps to 0.., the OS assigns an unrelated port for
+/// `bind("127.0.0.1", 0)`, and the candidate at 65536 has no holder while
+/// `port_in_use` truncates it to port 0 and calls it free. That is how the
+/// Windows CI port-exhaustion test saw `resolve_port` return Ok.
+fn fits_consecutive_ports(base: i64, n: i64) -> bool {
+    base >= 1 && n >= 1 && base + n - 1 <= i64::from(u16::MAX)
+}
+
 /// Reserve `n` consecutive TCP ports (for port-scan exhaustion tests).
 /// The first candidate range always contains one deliberately squatted port,
 /// so the collision-retry arm runs deterministically; a genuine transient
 /// collision simply retries with a fresh base.
 pub fn reserve_consecutive_ports(n: i64) -> (i64, Vec<std::net::TcpListener>) {
-    fn free_port() -> i64 {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind :0");
-        let port = listener.local_addr().expect("local_addr").port() as i64;
-        drop(listener);
-        port
+    fn free_port(n: i64) -> i64 {
+        loop {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind :0");
+            let port = listener.local_addr().expect("local_addr").port() as i64;
+            drop(listener);
+            if fits_consecutive_ports(port, n) {
+                return port;
+            }
+        }
     }
 
-    let mut base = free_port();
+    let mut base = free_port(n);
     let squat = std::net::TcpListener::bind(("127.0.0.1", (base + 10) as u16));
     let mut holders = Vec::new();
     let result = loop {
@@ -320,7 +337,7 @@ pub fn reserve_consecutive_ports(n: i64) -> (i64, Vec<std::net::TcpListener>) {
         if complete {
             break base;
         }
-        base = free_port();
+        base = free_port(n);
     };
     drop(squat);
     (result, holders)
@@ -374,6 +391,22 @@ mod tests {
             "{second} is outside the port-only band {port_low}..{port_high}"
         );
         assert_ne!(first, second, "a reserved port must not repeat");
+    }
+
+    /// A consecutive run never wraps past 65535 into the start of the port
+    /// space, where the truncated candidate would have no holder behind it.
+    #[test]
+    fn consecutive_port_runs_stay_inside_u16() {
+        assert!(super::fits_consecutive_ports(65_486, 50));
+        assert!(!super::fits_consecutive_ports(65_487, 50));
+        assert!(!super::fits_consecutive_ports(0, 50));
+        let (first, holders) = super::reserve_consecutive_ports(50);
+        assert!(
+            super::fits_consecutive_ports(first, 50),
+            "reserved run {first}..{} wraps past 65535",
+            first + 50
+        );
+        assert_eq!(holders.len(), 50);
     }
 
     /// A band with nothing free is reported rather than handed out, and the

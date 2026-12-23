@@ -20,8 +20,6 @@ pub(super) async fn initialize(
     crate::models::sweep_stale_cache_temps();
     let cwd = crate::utils::home_dir().to_string_lossy().to_string();
 
-    let all_models = model_registry.read().all_models();
-
     // Load settings
     let settings_path = std::path::PathBuf::from(crate::models::settings_path());
     let settings = match crate::config::load_settings(&settings_path) {
@@ -35,6 +33,15 @@ pub(super) async fn initialize(
             crate::Settings::default()
         }
     };
+
+    let control_plane = Arc::new(crate::rpc::ControlPlane::default());
+    if settings.codex_adapter_enabled {
+        let (mut status, models) = crate::llm::codex::discover().await;
+        cancellation.check()?;
+        status.install(&mut model_registry.write(), models);
+        *control_plane.codex.lock() = status;
+    }
+    let all_models = model_registry.read().all_models();
 
     // Load auth store
     let auth_store = crate::AuthStore::load();
@@ -63,7 +70,7 @@ pub(super) async fn initialize(
             None
         };
         preferred
-            .or_else(crate::models::get_default_model)
+            .or_else(|| crate::models::get_default_model_with(&model_registry.read()))
             .or_else(|| {
                 all_models
                     .iter()
@@ -256,7 +263,7 @@ pub(super) async fn initialize(
     // default session are applied per-session in cmd_new_session.
     let state = crate::rpc::AppState {
         agent_instance_id: format!("agent_{}", uuid::Uuid::new_v4().simple()),
-        control_plane: std::sync::Arc::new(crate::rpc::ControlPlane::default()),
+        control_plane,
         data_root_id: future_rpc::connection::data_root_id(config.future_home())?,
         sessions: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
         queue_budget: Arc::new(crate::runtime::GlobalQueueBudget::defaults()),
@@ -289,7 +296,7 @@ pub(super) async fn initialize(
             .provider_command_lock
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        *state.model_registry.write() = crate::models::Registry::new();
+        state.model_registry.write().reload();
         state.reconcile_provider_references();
     }
 

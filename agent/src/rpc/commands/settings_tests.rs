@@ -234,6 +234,122 @@ fn set_auto_compaction_works() {
     assert_eq!(resp["success"], true);
 }
 
+fn write_computer_use_setting(home: &TestHome, enabled: bool) {
+    let path = home.settings_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        serde_json::json!({"computerUse": {"enabled": enabled}}).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn session_computer_use_requires_both_global_and_session_switches() {
+    let home = TestHome::new();
+    write_computer_use_setting(&home, false);
+    let state = make_app_state();
+
+    let mut set = make_cmd("set_session_computer_use");
+    set.enabled = true;
+    let resp = parse_response(&handle_command_internal(&state, set));
+    assert_eq!(resp["success"], true, "{resp}");
+    assert_eq!(resp["data"]["enabled"], true);
+    assert_eq!(resp["data"]["globalEnabled"], false);
+    assert_eq!(resp["data"]["effective"], false);
+    let get = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_session_computer_use"),
+    ));
+    assert_eq!(get["data"], resp["data"]);
+
+    write_computer_use_setting(&home, true);
+    let get = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_session_computer_use"),
+    ));
+    assert_eq!(get["data"]["globalEnabled"], true);
+    assert_eq!(get["data"]["effective"], true);
+    assert!(get["data"]["modelSupportsImages"].is_boolean());
+
+    let mut set = make_cmd("set_session_computer_use");
+    set.enabled = false;
+    let resp = parse_response(&handle_command_internal(&state, set));
+    assert_eq!(resp["data"]["enabled"], false);
+    assert_eq!(resp["data"]["effective"], false);
+    assert!(!state
+        .get_session("default")
+        .unwrap()
+        .read()
+        .cua_program
+        .is_enabled());
+}
+
+#[test]
+fn session_computer_use_persists_and_restores_with_the_conversation() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    save_via(
+        &state,
+        "default",
+        "mock",
+        vec![crate::session::SessionEntry::session_info(
+            serde_json::json!({"cwd": state.welcome_cwd, "model": "mock"}),
+            "mock".to_string(),
+            "low".to_string(),
+        )],
+    );
+    let session = state.get_session("default").unwrap();
+    assert!(!session.read().computer_use_enabled, "default is opt-out");
+
+    let mut set = make_cmd("set_session_computer_use");
+    set.enabled = true;
+    let resp = parse_response(&handle_command_internal(&state, set));
+    assert_eq!(resp["success"], true, "{resp}");
+    assert!(session.read().cua_program.is_enabled());
+    let loaded = state.session_manager.load("default").unwrap();
+    assert_eq!(
+        loaded.get_session_info().unwrap()["computer_use_enabled"],
+        serde_json::json!(true)
+    );
+
+    // Simulate a fresh handle hydrating the same session: the opt-in is
+    // restored, while a bare in-memory clear must not leak across restore.
+    session.write().computer_use_enabled = false;
+    session.write().cua_program.set_enabled(false);
+    session.write().switch_session("default").unwrap();
+    assert!(session.read().computer_use_enabled);
+    assert!(session.read().cua_program.is_enabled());
+}
+
+#[test]
+fn session_computer_use_reports_model_image_support() {
+    let (_home, state) = state_from_models(serde_json::json!({
+        "vision": {
+            "api": "openai-completions",
+            "baseUrl": "https://example.test/v1",
+            "apiKey": "k",
+            "models": [
+                {"id": "eyes", "modalities": ["text", "image"]},
+                {"id": "plain", "modalities": ["text"]}
+            ]
+        }
+    }));
+    select_model(&state, "vision/eyes");
+    let get = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_session_computer_use"),
+    ));
+    assert_eq!(get["data"]["modelSupportsImages"], true, "{get}");
+
+    select_model(&state, "vision/plain");
+    let get = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_session_computer_use"),
+    ));
+    assert_eq!(get["data"]["modelSupportsImages"], false, "{get}");
+}
+
 #[test]
 fn set_auto_retry_works() {
     let state = make_app_state();

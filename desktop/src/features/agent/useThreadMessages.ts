@@ -19,8 +19,10 @@ import { errorMessage } from "../../lib/errors";
 import { useCommittedRef } from "../../lib/useCommittedRef";
 import { loadThreadHistory } from "./history/loadThreadHistory";
 import { reconcileThreadHistory } from "./reconcileThreadHistory";
+import { recordOlderHistoryPage } from "./rendererRecycle";
 import { useSessionMessageEvents } from "./runtime/useSessionMessageEvents";
 import {
+  deleteThreadMessageSnapshot,
   getThreadHistoryCursor,
   getThreadMessageSnapshot,
   setThreadMessageSnapshot,
@@ -154,12 +156,14 @@ export function useThreadMessages({
     setHistoryTruncated(false);
     setHistoryError(null);
     if (replacing) {
+      if (threadId)
+        deleteThreadMessageSnapshot(threadId);
       setSessionChanged(true);
       setBlockingLoad(true);
       setRecentRunState(null);
       activeRunRef.current = { runId: null, startedAt: null };
     }
-  }, [source]);
+  }, [source, threadId]);
   useLayoutEffect(
     () => {
       aliveRef.current = true;
@@ -326,6 +330,9 @@ export function useThreadMessages({
           throw new Error(result.error);
         if (result.nextOffset >= before)
           throw new Error("History cursor did not advance.");
+        // A successful older page is what grows the WebKit high-water; the
+        // renderer-recycle trigger counts these loads per conversation.
+        recordOlderHistoryPage(threadId);
         beforeCommit?.(result.messages);
         historyCursorRef.current = result.nextOffset;
         hasOlderHistoryRef.current = result.hasMore;

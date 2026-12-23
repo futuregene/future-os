@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { loadAppsCatalogCache, saveAppsCatalogCache } from "./appsCatalogCache";
 import { DesktopScope, useRemoteControls } from "./RemoteContext";
 import type { RemoteAppSnapshot, RemoteAppSummary } from "./appTypes";
 import type { PairedDesktop } from "./types";
@@ -7,8 +8,11 @@ export interface DeviceAppsState {
   ready: boolean;
   /** Whether that desktop advertises remote apps (`apps_v1`). */
   supported: boolean;
+  workspaceId?: string | null;
   apps: RemoteAppSummary[];
   error: string | null;
+  /** True when these rows came from the last known offline catalogue. */
+  offline?: boolean;
 }
 
 /**
@@ -16,9 +20,8 @@ export interface DeviceAppsState {
  *
  * One probe is mounted per paired desktop; callers keep every machine that
  * advertises `apps_v1` (even when its catalogue is empty), which is what the
- * device dropdown offers and what decides whether the Apps entry is reachable. The probe sits inside
- * `DesktopScope` so the read goes down that machine's connection rather than the
- * active one.
+ * device dropdown offers. `DesktopScope` routes the read through that machine
+ * rather than the active one.
  */
 export function AppsProbe({ desktopId, reload, onResult }: {
   desktopId: string;
@@ -29,28 +32,45 @@ export function AppsProbe({ desktopId, reload, onResult }: {
   const supported = capabilities?.has("apps_v1") ?? false;
   useEffect(() => {
     let alive = true;
-    if (!supported || !desktopOnline) {
+    const fallback = (error: string | null) => loadAppsCatalogCache(desktopId).then((cached) => {
+      if (!alive) return;
+      if (cached) {
+        onResult(desktopId, {
+          ready: true,
+          supported,
+          apps: cached.snapshot.apps,
+          workspaceId: cached.snapshot.workspaceId,
+          error: null,
+          offline: true,
+        });
+      } else {
+        onResult(desktopId, { ready: true, supported, apps: [], error });
+      }
+    });
+    if (!supported) {
       onResult(desktopId, { ready: true, supported, apps: [], error: null });
+      return () => { alive = false; };
+    }
+    if (!desktopOnline) {
+      void fallback(null);
       return () => { alive = false; };
     }
     listApps()
       .then((snapshot: RemoteAppSnapshot) => {
         if (!alive) return;
+        void saveAppsCatalogCache(desktopId, snapshot);
         onResult(desktopId, {
           ready: true,
           supported: true,
           apps: snapshot.apps,
+          workspaceId: snapshot.workspaceId,
           error: snapshot.error ?? null,
+          offline: false,
         });
       })
       .catch((caught: unknown) => {
         if (!alive) return;
-        onResult(desktopId, {
-          ready: true,
-          supported,
-          apps: [],
-          error: caught instanceof Error ? caught.message : String(caught),
-        });
+        void fallback(caught instanceof Error ? caught.message : String(caught));
       });
     return () => { alive = false; };
   }, [desktopId, supported, desktopOnline, listApps, reload, onResult]);
@@ -76,12 +96,7 @@ export function DesktopAppsProbes({ desktops, refreshVersions, onResult }: {
   </>;
 }
 
-/**
- * Probe every paired desktop's app catalogue and keep the results by machine.
- *
- * Shared by the Apps screen and the conversation list's More menu, so both read
- * the same probe and both agree on which machines actually have apps.
- */
+/** Read the paired desktops' catalogues only while the Apps screen is mounted. */
 export function useDesktopAppsCatalog() {
   const remote = useRemoteControls();
   const [appsByDesktop, setAppsByDesktop] = useState<Record<string, DeviceAppsState>>({});
@@ -95,6 +110,8 @@ export function useDesktopAppsCatalog() {
         && previous.ready === state.ready
         && previous.supported === state.supported
         && previous.error === state.error
+        && previous.offline === state.offline
+        && previous.workspaceId === state.workspaceId
         && previous.apps === state.apps
       ) return current;
       return { ...current, [desktopId]: state };

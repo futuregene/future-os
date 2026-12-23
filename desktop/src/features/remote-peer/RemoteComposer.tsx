@@ -43,6 +43,7 @@ import {
   useRemoteQueue,
 } from "./remoteQueue";
 import { RemoteSessionMenu } from "./RemoteSessionMenu";
+import { RemoteSessionModesControl } from "./RemoteSessionModesControl";
 import {
   completeRemoteReference,
   expandRemoteReferences,
@@ -1663,6 +1664,12 @@ export function RemoteComposer({
           >
             <Paperclip className="size-3.5" />
           </button>
+          <RemoteSessionModesControl
+            desktopId={desktopId}
+            disabled={locked || archived}
+            peer={peer}
+            sessionId={sessionId}
+          />
           <RemoteApprovalMenu desktopId={desktopId} peer={peer} />
         </div>
         <div className="ms-auto flex min-w-0 items-center gap-2">

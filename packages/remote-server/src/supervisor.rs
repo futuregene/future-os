@@ -1312,8 +1312,21 @@ impl Supervisor {
     /// `list_sessions` (on connect) and keeps it current from `state.sessions`;
     /// what they cannot derive on their own is the revision to sync towards, and
     /// that is `catalogVersion`.
+    ///
+    /// The confirmation is sealed into one record and pinned under a kilobyte
+    /// (`the_handshake_confirmation_does_not_grow_with_the_catalogue`), so the
+    /// epoch travels once: top-level `catalogEpoch`, which every handshake
+    /// client reads, rather than also repeating inside `catalogVersion` as the
+    /// heartbeat does. The duplicate cost 67 bytes of the margin a newly
+    /// advertised capability needs.
     pub fn handshake_presence(&self, pair_id: &str, bridge_instance_id: &str) -> serde_json::Value {
         let mut payload = self.presence_heartbeat_payload(pair_id, bridge_instance_id);
+        if let Some(version) = payload
+            .get_mut("catalogVersion")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            version.remove("epoch");
+        }
         payload["catalogEpoch"] = json!(self.host.catalog_epoch());
         payload
     }

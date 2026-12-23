@@ -1,6 +1,8 @@
 //! Which conversation a app modification continues.
 //!
-//! A app has one workspace conversation. When its history grows past
+//! An app has one workspace conversation, bound to it by `threads.app_id`.
+//! Every app shares the same workspace, so the app id — not the workspace
+//! alone — picks the conversation. When its history grows past
 //! [`MAX_CONTEXT_ENTRIES`] display rows, the caller opens a fresh conversation
 //! in the same workspace instead of extending a context that is already long.
 

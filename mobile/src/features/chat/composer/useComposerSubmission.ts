@@ -6,7 +6,7 @@ import type { useRemote } from "../../../remote/RemoteContext";
 import type { MobileAttachment } from "../../../remote/types";
 import { useCommittedRef } from "../../../lib/useCommittedRef";
 import { useConversationOperation } from "../useConversationOperation";
-import type { SendMessageApi, SendMessageIntent } from "../useSendMessage";
+import type { SendDeliveryState, SendMessageApi, SendMessageIntent } from "../useSendMessage";
 import { answerOrNull, choiceAnswerText, type ChoiceAnswer } from "../choiceAnswer";
 import type { SkillRecommendationApi } from "../useSkillRecommendation";
 import { showToast } from "../utils";
@@ -31,6 +31,8 @@ interface Options {
   send: SendMessageApi["send"];
   recommendation: SkillRecommendationApi;
   scrollToLatest: () => void;
+  /** Last send's receipt: an unknown delivery must be checked, not re-sent. */
+  delivery?: SendDeliveryState;
 }
 
 /** Own a submit from evaluation through delivery, tied to one navigation intent. */
@@ -56,6 +58,7 @@ export function useComposerSubmission(options: Options) {
     // flight is refused there with a reason — and `attemptRef` still stops one
     // tap from submitting twice.
     if (attemptRef.current || initial.restoring || initial.remote.busy) return false;
+    if (initial.delivery?.status === "unknown") return false;
     if (!initial.message.trim() && !initial.attachments.length && !answerOrNull(initial.choice)) return false;
     if (fusionTask(initial.message) !== null && !initial.remote.capabilities.has("fusion_v1")) {showToast(initial.t("chat.fusionUnavailable"));return false;}
     if (fusionTask(initial.message) !== null && !fusionAllowed.current) { showToast(initial.t("chat.fusionDisabled")); return false; }

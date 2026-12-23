@@ -114,6 +114,19 @@ function answerHost(overrides: Partial<Record<string, unknown>> = {}): void {
       return { providers: ["one"] };
     if (type === "list_tasks")
       return { tasks: ["t1", "t2", "t3"] };
+    if (type === "get_computer_use_status") {
+      return {
+        enabled: false,
+        platformSupported: true,
+        permissionsRequired: true,
+        helperInstalled: true,
+        helperPath: "/helper",
+        socketPath: "/socket",
+        running: false,
+        permissions: { screenRecording: true, accessibility: true },
+        helperVersion: "1.0.0",
+      };
+    }
     return undefined;
   });
 }
@@ -176,6 +189,56 @@ it.each([true, false])("enables the remote Fusion settings entry when the host s
   try {
     const button = view.container.querySelector<HTMLButtonElement>("[aria-label=\"Fusion · Studio iMac\"]");
     expect(button?.disabled).toBe(!supported);
+  }
+  finally {
+    await view.unmount();
+  }
+});
+
+it.each([true, false])("enables the remote Computer Use entry when the host supports it (%s)", async (supported) => {
+  const view = await mount({ peer: peer({ features: supported ? ["computer_use_settings_v1"] : [] }) });
+  try {
+    const button = view.container.querySelector<HTMLButtonElement>("[aria-label=\"Computer Use · Studio iMac\"]");
+    expect(button?.disabled).toBe(!supported);
+  }
+  finally {
+    await view.unmount();
+  }
+});
+
+it("opens the host's global Computer Use page and writes its switch", async () => {
+  answerHost({
+    set_computer_use_enabled: {
+      enabled: true,
+      platformSupported: true,
+      permissionsRequired: true,
+      helperInstalled: true,
+      helperPath: "/helper",
+      socketPath: "/socket",
+      running: false,
+      permissions: { screenRecording: true, accessibility: true },
+      helperVersion: "1.0.0",
+    },
+  });
+  const view = await mount({ peer: peer({ features: ["computer_use_settings_v1"] }) });
+  try {
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>("[aria-label=\"Computer Use · Studio iMac\"]")!.click();
+    });
+    await settle();
+    expect(request).toHaveBeenCalledWith("desktop_a", { type: "get_computer_use_status" }, "list");
+
+    const toggle = view.container.querySelector<HTMLButtonElement>("button[role=\"switch\"][aria-label=\"Computer Use\"]")!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle.click());
+    await settle();
+
+    expect(request).toHaveBeenCalledWith(
+      "desktop_a",
+      expect.objectContaining({ type: "set_computer_use_enabled", enabled: true }),
+      "list",
+    );
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
   }
   finally {
     await view.unmount();

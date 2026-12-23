@@ -57,6 +57,7 @@ describe("getSessionEntriesPage", () => {
       threadId: "t1",
       before: null,
       limit: 10,
+      folded: true,
     }, TAIL_WAIT_MS);
   });
 
@@ -71,6 +72,7 @@ describe("getSessionEntriesPage", () => {
       threadId: "t1",
       before: 42,
       limit: 25,
+      folded: true,
     }, undefined);
   });
 
@@ -81,6 +83,7 @@ describe("getSessionEntriesPage", () => {
       threadId: "t1",
       before: 0,
       limit: 1,
+      folded: true,
     }, undefined);
   });
 

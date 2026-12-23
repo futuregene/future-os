@@ -159,7 +159,7 @@ fn trim_replay_head(page: &mut Value, budget: usize) -> Option<i64> {
 /// ordinary history reader does this inside `future_rpc::history::read_page`;
 /// expansion returns a different page shape, so it needs the same contract
 /// locally or a >2 MB row would look like an empty page.
-async fn read_exchange_page(
+pub(crate) async fn read_exchange_page(
     session_id: String,
     start: i64,
     end: i64,

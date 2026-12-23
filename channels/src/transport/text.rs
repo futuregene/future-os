@@ -40,6 +40,9 @@ impl LengthUnit {
 
     /// Largest prefix of `text` that fits in `budget`, never inside a character.
     fn take_prefix(self, text: &str, budget: usize) -> usize {
+        if self == Self::Bytes {
+            return text.floor_char_boundary(budget);
+        }
         let mut used = 0usize;
         for (offset, ch) in text.char_indices() {
             let width = match self {
@@ -63,9 +66,6 @@ pub fn is_blank(text: &str) -> bool {
 
 /// The prefix of `text` that fits in `limit` units (no ellipsis added).
 pub fn truncate(text: &str, limit: usize, unit: LengthUnit) -> String {
-    if unit.len(text) <= limit {
-        return text.to_string();
-    }
     let end = unit.take_prefix(text, limit);
     text[..end].to_string()
 }
@@ -73,10 +73,8 @@ pub fn truncate(text: &str, limit: usize, unit: LengthUnit) -> String {
 /// Split `text` into chunks that each fit in `limit` units.
 ///
 /// Returns an empty vector for blank input, so a reply sink can skip sending
-/// rather than post an empty message. Splitting prefers, in order: a blank
-/// line, a line break, sentence-ending punctuation, a space, and finally a bare
-/// character boundary — whichever the current chunk can accommodate without
-/// exceeding the limit.
+/// rather than post an empty message. Prefer whole lines and split oversized
+/// lines at character boundaries.
 pub fn chunk(text: &str, limit: usize, unit: LengthUnit) -> Vec<String> {
     if is_blank(text) {
         return Vec::new();
@@ -86,133 +84,103 @@ pub fn chunk(text: &str, limit: usize, unit: LengthUnit) -> Vec<String> {
         return vec![text.to_string()];
     }
 
-    let mut chunks: Vec<String> = Vec::new();
+    let mut chunks = Vec::new();
     let mut current = String::new();
-    // The fence marker (``"```"``) open at the end of `current`: a chunk that
-    // ends inside a block gets closed with it, and the next chunk reopened.
-    let mut open_fence: Option<String> = None;
+    let mut used = 0;
+    let mut fence: Option<String> = None;
+    let mut has_code = false;
 
-    for line in split_lines(text) {
-        // A chunk that ends inside a block has to pay for its closing fence, and
-        // the chunk after it starts with the marker that reopens the block. Both
-        // come out of the limit: reserving only the closing fence let
-        // `close_chunk` reopen the block and then have a full-width piece
-        // appended on top of that marker, so the chunk came out `limit + 4`
-        // units long and the platform rejected it (telegram 4096 → 4100).
-        let overhead = open_fence
-            .as_deref()
-            .map(|marker| unit.len(marker) + 1)
-            .unwrap_or(0);
-        let budget = limit.saturating_sub(overhead * 2).max(1);
-
-        // A line wider than the usable budget is pre-cut (at a character
-        // boundary); every piece but the last then fills a chunk exactly, and
-        // the reopened marker plus that piece still fit in the limit.
-        let pieces = cut_line(line, budget, unit);
-        let last = pieces.len().saturating_sub(1);
-        for (index, piece) in pieces.iter().enumerate() {
-            if !current.is_empty() && unit.len(&current) + unit.len(piece) > budget {
-                close_chunk(&mut current, &open_fence, &mut chunks, unit, limit);
+    for line in text.split_inclusive('\n') {
+        let width = unit.len(line);
+        if let Some(marker) = fence.as_deref() {
+            // A shorter run of backticks or a language tag inside a block
+            // is code, not a closing delimiter.
+            if line.starts_with(marker) && line.trim_start_matches('`').trim().is_empty() {
+                if used + width <= limit {
+                    current.push_str(line);
+                    used += width;
+                } else {
+                    // A longer closer, CRLF or trailing spaces can exceed
+                    // the reserved width. Emit the matching minimal closer.
+                    current.push_str(marker);
+                    current.push('\n');
+                    used += marker.len() + 1;
+                }
+                fence = None;
+                continue;
             }
-            current.push_str(piece);
-            if index != last {
-                close_chunk(&mut current, &open_fence, &mut chunks, unit, limit);
+        } else if let Some(open) = fence_marker(line) {
+            let marker = normalize_fence(open);
+            // Reserve a full scalar and a closing line before committing the
+            // opener. Tiny budgets degrade to plain text instead of looping.
+            let minimum = width + 4 + marker.len() + 2;
+            if minimum <= limit {
+                if used + minimum > limit {
+                    flush(&mut current, &mut chunks);
+                    used = 0;
+                }
+                current.push_str(line);
+                used += width;
+                fence = Some(marker);
+                has_code = false;
+                continue;
             }
         }
-        if let Some(marker) = fence_marker(line) {
-            open_fence = if open_fence.is_some() {
-                None
-            } else {
-                Some(normalize_fence(marker))
-            };
+
+        // Measure each input line once. Never recount the accumulated chunk
+        // for every short line (especially expensive on UTF-16 platforms).
+        let mut rest = line;
+        let mut remaining = width;
+        while !rest.is_empty() {
+            let reserve = fence.as_ref().map_or(0, |marker| marker.len() + 1);
+            let room = limit.saturating_sub(used + reserve);
+            if remaining <= room {
+                current.push_str(rest);
+                used += remaining;
+                has_code |= !rest.trim().is_empty();
+                break;
+            }
+            // Prefer whole lines. Only cut a line on a fresh chunk or right
+            // after the opening marker, so no empty fenced chunk is emitted.
+            if current.is_empty() || (fence.is_some() && !has_code) {
+                // A cut in the middle of a line needs an additional
+                // newline before the closing marker.
+                let budget = room.saturating_sub(usize::from(fence.is_some()));
+                let end = unit.take_prefix(rest, budget);
+                if end > 0 || current.is_empty() {
+                    // Keep even a scalar wider than the entire limit intact.
+                    let end = end.max(rest.chars().next().unwrap().len_utf8());
+                    let (head, tail) = rest.split_at(end);
+                    current.push_str(head);
+                    remaining -= unit.len(head);
+                    rest = tail;
+                }
+            }
+            if let Some(marker) = fence.as_deref() {
+                if !current.ends_with('\n') {
+                    current.push('\n');
+                }
+                current.push_str(marker);
+                current.push('\n');
+            }
+            flush(&mut current, &mut chunks);
+            if let Some(marker) = fence.as_deref() {
+                current.push_str(marker);
+                current.push('\n');
+            }
+            used = current.len(); // Only ASCII backticks and a newline.
+            has_code = false;
         }
     }
-
-    if !is_blank(&current) {
-        chunks.push(current);
-    }
-    // A chunk whose only content is a carried-over fence line is noise.
-    chunks.retain(|chunk| !is_blank(chunk));
+    flush(&mut current, &mut chunks);
     chunks
 }
 
-/// Cut one line into pieces that each fit in `limit` units.
-fn cut_line(line: &str, limit: usize, unit: LengthUnit) -> Vec<&str> {
-    if unit.len(line) <= limit {
-        return vec![line];
-    }
-    let mut pieces = Vec::new();
-    let mut rest = line;
-    while !rest.is_empty() {
-        let mut end = unit.take_prefix(rest, limit);
-        if end == 0 {
-            // A single character wider than the limit (a 4-byte emoji under a
-            // byte limit): keep it whole rather than loop forever.
-            end = rest
-                .char_indices()
-                .nth(1)
-                .map(|(offset, _)| offset)
-                .unwrap_or(rest.len());
-        }
-        let (head, tail) = rest.split_at(end);
-        pieces.push(head);
-        rest = tail;
-    }
-    pieces
-}
-
-/// End the current chunk: close an open fence when it fits, push the chunk, and
-/// reopen the fence in the next one so the block continues.
-///
-/// With a tiny limit there may be no room for a fence marker plus content; the
-/// fence guarantee degrades rather than producing chunks that are nothing but
-/// backticks.
-fn close_chunk(
-    current: &mut String,
-    open_fence: &Option<String>,
-    chunks: &mut Vec<String>,
-    unit: LengthUnit,
-    limit: usize,
-) {
-    let mut body = std::mem::take(current);
-    let mut reopened = false;
-    if let Some(marker) = open_fence {
-        let overhead = unit.len(marker) + 1;
-        if unit.len(&body) + overhead <= limit {
-            body.push_str(marker);
-            body.push('\n');
-            reopened = limit >= overhead + 8;
-        }
-    }
+fn flush(current: &mut String, chunks: &mut Vec<String>) {
+    let body = std::mem::take(current);
     if !is_blank(&body) {
         chunks.push(body);
     }
-    if reopened {
-        if let Some(marker) = open_fence {
-            current.push_str(marker);
-            current.push('\n');
-        }
-    }
-}
-
-/// Lines with their trailing newline kept, so joining the pieces reproduces
-/// the input's line structure.
-fn split_lines(text: &str) -> Vec<&str> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let mut lines: Vec<&str> = Vec::new();
-    let mut start = 0usize;
-    for (offset, ch) in text.char_indices() {
-        if ch == '\n' {
-            lines.push(&text[start..=offset]);
-            start = offset + 1;
-        }
-    }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
-    lines
 }
 
 /// The fence marker on this line (`"`"`"` marker), if the line opens or closes a
@@ -424,8 +392,8 @@ mod tests {
     #[test]
     fn split_lines_reproduces_the_input_when_joined() {
         let text = "a\nb\n\nc";
-        assert_eq!(split_lines(text).concat(), text);
-        assert_eq!(split_lines(""), Vec::<&str>::new());
+        assert_eq!(chunk(text, 3, LengthUnit::Chars).concat(), text);
+        assert_eq!(chunk("", 3, LengthUnit::Chars), Vec::<String>::new());
     }
 
     #[test]
@@ -435,5 +403,42 @@ mod tests {
         assert_eq!(fence_marker("`inline`"), None);
         assert_eq!(fence_marker("  ```\n"), None);
         assert_eq!(normalize_fence("```rust"), "```");
+    }
+
+    #[test]
+    fn closing_fence_at_the_limit_does_not_start_a_new_block() {
+        let code = "x".repeat(31);
+        for closer in ["```\n", "```\r\n", "````   \n"] {
+            let text = format!("```\n{code}\n{closer}tail");
+            let parts = chunk(&text, 40, LengthUnit::Chars);
+            assert_eq!(parts, [format!("```\n{code}\n```\n"), "tail".to_owned()]);
+        }
+    }
+
+    #[test]
+    fn long_code_lines_close_on_their_own_line_without_empty_fences() {
+        for unit in [LengthUnit::Bytes, LengthUnit::Chars, LengthUnit::Utf16] {
+            let text = format!("{}\n```rs\n{}\n```\n", "p".repeat(31), "中🙂".repeat(60));
+            let pieces = chunk(&text, 40, unit);
+            let mut code = String::new();
+            for part in pieces {
+                assert!(unit.len(&part) <= 40, "{part:?}");
+                let mut inside = false;
+                let mut has_code = false;
+                for line in part.lines() {
+                    if line.starts_with("```") {
+                        if inside {
+                            assert!(has_code, "empty code block: {part:?}");
+                        }
+                        inside = !inside;
+                    } else if inside {
+                        code.push_str(line);
+                        has_code |= !line.is_empty();
+                    }
+                }
+                assert!(!inside, "unclosed: {part:?}");
+            }
+            assert_eq!(code, "中🙂".repeat(60));
+        }
     }
 }

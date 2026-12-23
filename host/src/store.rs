@@ -104,9 +104,9 @@ pub use threads::{
     get_recent_thread, get_thread, inherit_thread_asset_root, list_active_threads, list_threads,
     mark_thread_opened, pin_thread, purge_soft_deleted_threads, record_thread_message_activity,
     rename_thread, reseed_thread_auto_title, restore_thread, restore_thread_tree,
-    seed_thread_auto_title, sync_thread_parent_session, sync_thread_title, thread_archive_closure,
-    thread_asset_root_id, thread_delete_closure, update_thread_model, update_thread_thinking_level,
-    ArchiveConflict, BatchArchiveResult, ThreadRecord,
+    seed_thread_auto_title, set_thread_app, sync_thread_parent_session, sync_thread_title,
+    thread_archive_closure, thread_asset_root_id, thread_delete_closure, update_thread_model,
+    update_thread_thinking_level, ArchiveConflict, BatchArchiveResult, ThreadRecord,
 };
 pub use util::strip_verbatim_prefix;
 pub use util::{catalog_dirty_peek, create_id, create_run_id, now_millis, take_catalog_dirty};

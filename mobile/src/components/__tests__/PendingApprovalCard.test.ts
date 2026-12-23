@@ -343,3 +343,17 @@ test.each(["windows_write_capability", "sandbox_escalation"])("%s shows the mode
   expect(hasText("Save the report requested by the user")).toBe(true);
   press("Allow once");
 });
+
+test("offline keeps the object and consequence visible, disables both decisions and asks to reconnect", () => {
+  const { onDecision } = render(fileWrite(["/workspace/src/app.ts"]), { offline: true });
+  expect(hasText("Approve file write")).toBe(true);
+  expect(hasText("Write file")).toBe(true);
+  expect(hasText("/workspace/src/app.ts")).toBe(true);
+  expect(buttons()).toEqual([
+    { label: "Deny", disabled: true, loading: false },
+    { label: "Allow once", disabled: true, loading: false },
+  ]);
+  expect(hasText("Offline — reconnect to confirm this approval")).toBe(true);
+  press("Allow once");
+  expect(onDecision).not.toHaveBeenCalled();
+});

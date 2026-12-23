@@ -1,8 +1,11 @@
+import type { ReactNode } from "react";
+import type { ModelThinkingPanelOption } from "../../../components/ui/ModelThinkingPanel";
 import type { AgentModelOption } from "../../../integrations/agent/agentClient";
 import type { ApprovalTier } from "../../../integrations/storage/appSettings";
 import { ArrowUp, ChevronDown, Loader2, Paperclip, Settings2, ShieldCheck, ShieldKeyhole, ShieldOff, ShieldQuestion, Square } from "lucide-react";
 import { useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
+import { ModelThinkingPanel } from "../../../components/ui/ModelThinkingPanel";
 import { SelectMenu, SelectMenuItem } from "../../../components/ui/SelectMenu";
 import { callableModelOptions, isModelLockedBySubscription, localizedModelDescription, modelKey, modelLabel, modelOption, modelThinkingLevels, resolveThinkingLevel, thinkingLevelName } from "../../../integrations/agent/agentClient";
 import { automaticApprovalAvailable, effectiveApprovalTier } from "../../../integrations/agent/automaticApproval";
@@ -92,6 +95,8 @@ interface Props {
    */
   subscriptionActive?: boolean | null;
   onChangeApprovalTier?: (tier: ApprovalTier) => void;
+  /** Session-level modes (Persistent Mode + Computer Use), on the controls row. */
+  sessionModes?: ReactNode;
   sending?: boolean;
   onAbort?: () => void;
   handleAttachFiles: () => Promise<void>;
@@ -125,7 +130,7 @@ interface Props {
   };
 }
 
-export function ComposerControls({ disabled, preparing, sendBlocked, modelId, modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
+export function ComposerControls({ disabled, preparing, sendBlocked, modelId, modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sessionModes, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
   const { t, i18n } = useTranslation("agent");
   const sandboxAvailability = useSandboxAvailability();
   const writeOnlySandbox = isWriteOnlySandbox(sandboxAvailability);
@@ -137,8 +142,7 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
       // all (the new-conversation screen); an unknown *session* tier does not
       // fall through to it.
       : effectiveApprovalTier(approvalTier ?? "off", futureSessionStatus);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
+  const [modelThinkingMenuOpen, setModelThinkingMenuOpen] = useState(false);
   const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
   const providerNames = useProviderNames();
   const activeModelId = modelId || (modelOptions[0] ? modelKey(modelOptions[0]) : "");
@@ -174,40 +178,52 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
   const platformModels = modelOptions.filter(model => model.provider === FUTURE_PROVIDER_ID);
   const customModels = modelOptions.filter(model => model.provider !== FUTURE_PROVIDER_ID);
   const showGroupTitles = platformModels.length > 0 && customModels.length > 0;
+  // The model's own label, with the same empty-catalogue answer the picker used
+  // to show: an account that cannot call the raw last-used id needs to be told
+  // what the state actually is, not handed a model from another install.
+  const modelText = modelOptions.length === 0
+    ? t("composer.modelNotConfigured")
+    : modelLabel(activeModelId, modelOptions) ?? t("common:modelFallback");
 
-  const renderModelRow = (model: AgentModelOption) => {
-    // A model the platform reserves for subscribers stays in the list — hiding
-    // it would just leave the reader wondering where it went — but cannot be
-    // picked while the account has no plan. `null` (unknown) locks nothing.
-    const locked = isModelLockedBySubscription(model, subscriptionActive);
-    return (
-      <SelectMenuItem
-        className="py-1"
-        key={`${model.provider}/${model.id}`}
-        selected={model === activeModel}
-        unavailable={locked}
-        onSelect={() => {
-          onModelChange?.(modelKey(model));
-          setModelMenuOpen(false);
-        }}
-        title={locked
-          ? t("composer.subscriptionRequired")
-          : localizedModelDescription(model, i18n.language) ?? undefined}
-      >
-        <span className="min-w-0 flex-1 space-y-0.5">
-          <span className="block truncate font-medium leading-tight text-ink">{model.label}</span>
-          {/* Second line: the platform's own blurb (which is what tells a reader
-              which model suits what), falling back to the provider name when
-              the catalogue has none. */}
-          <span className="block line-clamp-2 text-xs leading-tight text-ink-muted">
-            {localizedModelDescription(model, i18n.language)
-              ?? providerNames[model.provider]
-              ?? model.provider}
-          </span>
-        </span>
-      </SelectMenuItem>
-    );
-  };
+  const modelRows: ModelThinkingPanelOption[] = [
+    ...platformModels.map((model): ModelThinkingPanelOption => {
+      // A model the platform reserves for subscribers stays in the list — hiding
+      // it would just leave the reader wondering where it went — but cannot be
+      // picked while the account has no plan. `null` (unknown) locks nothing.
+      const locked = isModelLockedBySubscription(model, subscriptionActive);
+      const description = localizedModelDescription(model, i18n.language)
+        ?? providerNames[model.provider]
+        ?? model.provider;
+      return {
+        key: `${model.provider}/${model.id}`,
+        label: model.label,
+        description,
+        descriptionText: `${model.id} ${model.provider} ${description}`,
+        group: showGroupTitles ? t("composer.platformModels") : undefined,
+        title: locked ? t("composer.subscriptionRequired") : localizedModelDescription(model, i18n.language) ?? undefined,
+        selected: model === activeModel,
+        unavailable: locked,
+        onSelect: () => onModelChange?.(modelKey(model)),
+      };
+    }),
+    ...customModels.map((model): ModelThinkingPanelOption => {
+      const locked = isModelLockedBySubscription(model, subscriptionActive);
+      const description = localizedModelDescription(model, i18n.language)
+        ?? providerNames[model.provider]
+        ?? model.provider;
+      return {
+        key: `${model.provider}/${model.id}`,
+        label: model.label,
+        description,
+        descriptionText: `${model.id} ${model.provider} ${description}`,
+        group: showGroupTitles ? t("composer.myModels") : undefined,
+        title: locked ? t("composer.subscriptionRequired") : localizedModelDescription(model, i18n.language) ?? undefined,
+        selected: model === activeModel,
+        unavailable: locked,
+        onSelect: () => onModelChange?.(modelKey(model)),
+      };
+    }),
+  ];
   const canStepModel = !disabled && callableModels.length > 1 && Boolean(onModelChange);
   useCommand("composer.model.previous", () => {
     const next = stepRing(callableModels, activeModel, -1);
@@ -273,8 +289,7 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
                     <button
                       className="inline-flex h-7 max-w-40 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink"
                       onClick={() => {
-                        setModelMenuOpen(false);
-                        setThinkingMenuOpen(false);
+                        setModelThinkingMenuOpen(false);
                         setApprovalMenuOpen(open => !open);
                       }}
                       type="button"
@@ -323,135 +338,88 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
                 </SelectMenu>
               )
             : null}
+          {sessionModes}
         </div>
         <div className="ms-auto flex min-w-0 items-center gap-2">
-          {/* Widened for the platform's blurb (and for two lines of an English
-              one): a truncated "适合复杂推理…" tells nobody which model to
-              pick, which is the whole reason the blurb is here. */}
+          {/* One picker for the two things that decide how a turn runs: the
+              model and, for that model, how hard it thinks. The thinking row
+              stays pinned under the current model while the searchable model
+              list scrolls on its own, so a long catalogue cannot bury it. */}
           <SelectMenu
             className="hidden md:block"
-            open={modelMenuOpen}
-            onDismiss={() => setModelMenuOpen(false)}
-            panelClassName="max-h-[40vh] w-72 overflow-y-auto"
+            open={modelThinkingMenuOpen}
+            onDismiss={() => setModelThinkingMenuOpen(false)}
+            panelClassName="flex max-h-[60vh] w-80 flex-col overflow-hidden"
             trigger={(
               <button
-                className="inline-flex h-7 max-w-48 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink"
+                aria-label={`${t("composer.modelAndThinking")}: ${modelText}, ${thinkingLevelName(activeThinkingLevel)}`}
+                className="inline-flex h-7 max-w-64 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink"
                 onClick={() => {
-                  setThinkingMenuOpen(false);
                   setApprovalMenuOpen(false);
                   // Opening the picker is the moment a newly published model
                   // should appear: ask for a background catalogue refresh so the
                   // list updates in place while it is open, instead of waiting
                   // for the daily maintenance pass. The request is TTL-gated and
                   // never awaited, so the menu still opens immediately.
-                  if (!modelMenuOpen)
+                  if (!modelThinkingMenuOpen)
                     requestModelCatalogRefresh();
-                  setModelMenuOpen(open => !open);
+                  setModelThinkingMenuOpen(open => !open);
                 }}
                 type="button"
                 title={activeModel && isModelLockedBySubscription(activeModel, subscriptionActive)
                   ? t("composer.subscriptionRequired")
-                  : t("composer.model")}
+                  : t("composer.modelAndThinking")}
               >
-                <span className="truncate">
-                  {/* An empty catalogue has no label to resolve, and the raw
-                      model id it would fall back to (`westlake/Qwen`) is the
-                      last-used pick from another install — a model this
-                      account cannot call. Say what the state actually is. */}
-                  {modelOptions.length === 0
-                    ? t("composer.modelNotConfigured")
-                    : modelLabel(activeModelId, modelOptions) ?? t("common:modelFallback")}
+                <span className="truncate">{modelText}</span>
+                <span className="shrink-0 rounded bg-surface-subtle px-1.5 py-0.5 text-[11px] leading-none text-ink-muted">
+                  {thinkingLevelName(activeThinkingLevel)}
                 </span>
                 <ChevronDown className="size-3 shrink-0" />
               </button>
             )}
           >
-            {modelOptions.length === 0
-              ? (
-                  <div className="px-3 py-2 text-sm text-ink-muted">
-                    {modelsEmptyReason === "all_disabled"
-                      ? t("composer.allModelsDisabled")
-                      : modelsEmptyReason === "needs_login"
-                        ? t("composer.needsLoginForModels")
-                        : t("composer.startAgentForModels")}
-                  </div>
-                )
-              : null}
-            {showGroupTitles
-              ? (
-                  <div className="px-3 pt-2 pb-1 text-[11px] font-medium text-ink-muted">
-                    {t("composer.platformModels")}
-                  </div>
-                )
-              : null}
-            {platformModels.map(renderModelRow)}
-            {showGroupTitles
-              ? (
-                  <div className="mt-1 border-t border-line-soft px-3 pt-2 pb-1 text-[11px] font-medium text-ink-muted">
-                    {t("composer.myModels")}
-                  </div>
-                )
-              : null}
-            {customModels.map(renderModelRow)}
-            {onOpenModels
-              ? (
-                  // No `border-t` here: the panel's own `divide-y` already draws
-                  // the line between the last model row and this one, and the two
-                  // together read as a double rule.
-                  <div className="mt-1 pt-1 pb-1.5">
+            <ModelThinkingPanel
+              activeThinkingLevel={activeThinkingLevel}
+              currentModelLabel={modelText}
+              currentModelLabelText={t("composer.currentModel")}
+              doneLabel={t("common:done")}
+              onDone={() => setModelThinkingMenuOpen(false)}
+              footer={onOpenModels
+                ? (
                     <SelectMenuItem
-                      className="py-1"
+                      className="min-w-0 py-1"
                       selected={false}
+                      title={t("composer.openModelSettings")}
                       onSelect={() => {
-                        setModelMenuOpen(false);
+                        setModelThinkingMenuOpen(false);
                         onOpenModels();
                       }}
-                      title={t("composer.openModelSettings")}
                     >
                       <span className="flex items-center gap-2 text-xs text-ink-muted">
                         <Settings2 className="size-3.5 shrink-0" />
                         {t("composer.openModelSettings")}
                       </span>
                     </SelectMenuItem>
-                  </div>
-                )
-              : null}
-          </SelectMenu>
-          <SelectMenu
-            className="hidden md:block"
-            open={thinkingMenuOpen && supportsThinking}
-            onDismiss={() => setThinkingMenuOpen(false)}
-            panelClassName="w-40 overflow-hidden"
-            trigger={(
-              <button
-                className="inline-flex h-7 max-w-40 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-                onClick={() => {
-                  setModelMenuOpen(false);
-                  setApprovalMenuOpen(false);
-                  setThinkingMenuOpen(open => !open);
-                }}
-                type="button"
-                aria-label={t("composer.thinkingLevel")}
-                disabled={!supportsThinking}
-                title={supportsThinking ? t("composer.thinkingLevel") : t("composer.thinkingUnsupported")}
-              >
-                <span className="truncate">{thinkingLevelName(activeThinkingLevel)}</span>
-                <ChevronDown className="size-3 shrink-0" />
-              </button>
-            )}
-          >
-            {thinkingRing.map(level => (
-              <SelectMenuItem
-                key={level}
-                selected={activeThinkingLevel === level}
-                onSelect={() => {
-                  onThinkingLevelChange?.(level);
-                  setThinkingMenuOpen(false);
-                }}
-              >
-                <span className="min-w-0 flex-1 truncate font-medium text-ink">{thinkingLevelName(level)}</span>
-              </SelectMenuItem>
-            ))}
+                  )
+                : undefined}
+              models={modelRows}
+              modelsEmptyState={(
+                <div className="px-3 py-2 text-sm text-ink-muted">
+                  {modelsEmptyReason === "all_disabled"
+                    ? t("composer.allModelsDisabled")
+                    : modelsEmptyReason === "needs_login"
+                      ? t("composer.needsLoginForModels")
+                      : t("composer.startAgentForModels")}
+                </div>
+              )}
+              noMatchesLabel={t("composer.noMatchingModels")}
+              onThinkingLevelSelect={level => onThinkingLevelChange?.(level)}
+              searchPlaceholder={t("composer.searchModels")}
+              thinkingLabel={t("composer.thinkingLevel")}
+              thinkingLevelName={thinkingLevelName}
+              thinkingLevels={thinkingRing}
+              thinkingUnsupportedHint={t("composer.thinkingUnsupported")}
+            />
           </SelectMenu>
           {sending
             ? (queue && (!inputEmpty || attachmentCount > 0)

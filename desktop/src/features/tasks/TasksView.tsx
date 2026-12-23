@@ -13,6 +13,7 @@ import { modelThinkingLevels, resolveThinkingLevel, thinkingLevelName } from "..
 import { useProviderNames } from "../../integrations/agent/useProviderNames";
 import { formatDateTime } from "../../lib/date";
 import { noteModule } from "../../lib/telemetry";
+import { useAsyncResource } from "../../lib/useAsyncResource";
 import { useTauriEvent } from "../../lib/useTauriEvent";
 import { MarkdownContent } from "../markdown/MarkdownContent";
 import { timezoneLabel, timezoneName } from "./timezoneChoice";
@@ -194,8 +195,7 @@ function triggerPayload(draft: DraftTrigger): { kind: string; trigger: Record<st
     return { kind: "manual", trigger: {} };
   switch (draft.mode) {
     case "once":
-      // Both fields are required: an unset one is reported by the caller
-      // (`missingTriggerField`), never sent as an empty string.
+      // The form validates both fields before sending the trigger.
       return { kind: "schedule", trigger: { mode: "once", date: draft.date, time: draft.time } };
     case "interval":
       return { kind: "schedule", trigger: intervalTrigger(draft.everyValue, draft.everyUnit) };
@@ -211,20 +211,6 @@ function triggerPayload(draft: DraftTrigger): { kind: string; trigger: Record<st
     default:
       return { kind: "schedule", trigger: { mode: "daily", time: draft.time } };
   }
-}
-
-/**
- * The one-off trigger's first missing field, or null when both are set.
- * The kernel needs a real local date-time to schedule from, so an empty
- * date or time is a save refusal with its own message, not a silent
- * fallback to a moment the user never chose.
- */
-function missingTriggerField(draft: DraftTrigger): "date" | "time" | null {
-  if (!draft.date.trim())
-    return "date";
-  if (!draft.time.trim())
-    return "time";
-  return null;
 }
 
 /**
@@ -321,6 +307,7 @@ export function TasksView({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Draft>({ ...emptyDraft });
+  const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   /** The delete confirmation lives in a dialog, not a browser `confirm()`. */
   const [deleting, setDeleting] = useState(false);
@@ -371,6 +358,8 @@ export function TasksView({
   }, [modelOptions]);
 
   const save = useCallback(async () => {
+    if (saving)
+      return;
     const isCommand = draft.action === "command";
     const timeoutSeconds = Number(draft.commandTimeout);
     const input: TaskInput = {
@@ -404,7 +393,7 @@ export function TasksView({
     if (!input.name) {
       problem = t("form.required");
     }
-    else if (isCommand ? !input.command : !input.prompt) {
+    else if (isCommand ? !input.command : !input.prompt.trim()) {
       problem = t(isCommand ? "form.commandRequired" : "form.promptRequired");
     }
     // A command has no conversation to carry a workspace, so its directory is
@@ -423,9 +412,14 @@ export function TasksView({
       if (!payload) {
         problem = t("form.triggerRequired");
       }
-      else if (payload.kind === "schedule" && payload.trigger.mode === "once"
-        && missingTriggerField(draft.trigger)) {
-        problem = t(missingTriggerField(draft.trigger) === "date" ? "form.dateRequired" : "form.timeRequired");
+      else if (draft.trigger.mode === "once" && !draft.trigger.date.trim()) {
+        problem = t("form.dateRequired");
+      }
+      else if (draft.trigger.mode === "weekly" && !draft.trigger.days.length) {
+        problem = t("form.weekdayRequired");
+      }
+      else if (triggerReadsClock(draft.trigger.mode) && !draft.trigger.time.trim()) {
+        problem = t("form.timeRequired");
       }
       else {
         input.triggerKind = payload.kind;
@@ -436,17 +430,25 @@ export function TasksView({
       setSaveError(problem);
       return;
     }
+    setSaving(true);
+    setSaveError(null);
     try {
-      if (selectedId)
+      if (selectedId) {
         await store.updateTask(selectedId, input);
-      else
-        await store.createTask(input);
+      }
+      else {
+        const created = await store.createTask(input);
+        setSelectedId(created?.id ?? null);
+      }
       setEditing(false);
     }
     catch (caught) {
       setSaveError(caught instanceof Error ? caught.message : String(caught));
     }
-  }, [draft, selectedId, store, t]);
+    finally {
+      setSaving(false);
+    }
+  }, [draft, saving, selectedId, store, t]);
 
   /**
    * Remove the task, then drop the dialog. Deleting only marks the row
@@ -466,7 +468,6 @@ export function TasksView({
     }
     catch (caught) {
       setSaveError(caught instanceof Error ? caught.message : String(caught));
-      setDeleting(false);
     }
     finally {
       setDeleteBusy(false);
@@ -484,7 +485,7 @@ export function TasksView({
             )
           : null}
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{t("title")}</h1>
-        <Button leftIcon={<Plus className="size-3.5" />} size="sm" variant="primary" onClick={startCreate}>
+        <Button disabled={saving} leftIcon={<Plus className="size-3.5" />} size="sm" variant="primary" onClick={startCreate}>
           {t("new")}
         </Button>
       </header>
@@ -510,7 +511,9 @@ export function TasksView({
             return (
               <button
                 key={task.id}
-                className={`flex w-full flex-col gap-1.5 border-b border-line-soft px-4 py-3 text-left transition-colors hover:bg-surface-subtle ${task.id === selectedId ? "bg-surface-subtle" : ""}`}
+                aria-current={task.id === selectedId ? "true" : undefined}
+                disabled={saving}
+                className={`flex w-full flex-col gap-1.5 border-b border-line-soft px-4 py-3 text-left transition-colors ${task.id === selectedId ? "bg-surface-selected" : "hover:bg-surface-subtle"}`}
                 type="button"
                 onClick={() => {
                   setSelectedId(task.id);
@@ -524,25 +527,36 @@ export function TasksView({
                     ? <span className={`shrink-0 text-xs ${task.queued ? "text-accent" : "text-ink-muted"}`}>{status}</span>
                     : null}
                 </span>
-                <span className="truncate pl-3.5 text-xs text-ink-muted">
-                  {summarizeTrigger(t, task, locale)}
-                  {task.nextDueAt ? ` · ${formatEpoch(task.nextDueAt, locale, task.timezone)}` : ""}
-                </span>
+                <span className="truncate pl-3.5 text-xs text-ink-soft">{summarizeTrigger(t, task, locale)}</span>
+                {task.enabled && task.nextDueAt
+                  ? (
+                      <span className="truncate pl-3.5 text-xs tabular-nums text-ink-muted">
+                        {t("nextDue")}
+                        {" "}
+                        {formatEpoch(task.nextDueAt, locale, task.timezone)}
+                      </span>
+                    )
+                  : null}
+                {!task.enabled && <span className="pl-3.5 text-xs text-ink-muted">{t("paused")}</span>}
               </button>
             );
           })}
         </div>
 
-        <div className="min-w-0 flex-1 overflow-y-auto">
+        <div key={editing ? "editor" : `task:${selectedId}`} className="min-w-0 flex-1 overflow-y-auto">
           {editing
             ? (
                 <TaskForm
                   draft={draft}
                   error={saveError}
+                  saving={saving}
                   models={modelOptions}
                   providerNames={providerNames}
                   onCancel={() => setEditing(false)}
-                  onChange={patch => setDraft(current => ({ ...current, ...patch }))}
+                  onChange={(patch) => {
+                    setSaveError(null);
+                    setDraft(current => ({ ...current, ...patch }));
+                  }}
                   onSave={() => void save()}
                 />
               )
@@ -576,11 +590,12 @@ export function TasksView({
             </Button>
           </>
         )}
-        onClose={() => setDeleting(false)}
+        onClose={() => !deleteBusy && setDeleting(false)}
         open={deleting}
         title={t("deleteTitle")}
       >
         <p className="text-sm leading-5 text-ink-soft">{t("deleteDetail")}</p>
+        {saveError && <p className="mt-2 text-sm text-danger" role="alert">{saveError}</p>}
       </Dialog>
     </section>
   );
@@ -589,6 +604,7 @@ export function TasksView({
 function TaskForm({
   draft,
   error,
+  saving,
   models,
   providerNames,
   onChange,
@@ -597,6 +613,7 @@ function TaskForm({
 }: {
   draft: Draft;
   error: string | null;
+  saving: boolean;
   /** Enabled models only — the same list the composer offers. */
   models: AgentModelOption[];
   /** Provider id → display name, so each model option can name its vendor. */
@@ -637,6 +654,7 @@ function TaskForm({
    * cannot open at all must not clear a path the user already typed.
    */
   const chooseDirectory = async () => {
+    setBrowseError(null);
     try {
       const picked = await open({ directory: true, multiple: false, defaultPath: draft.cwd || undefined });
       if (typeof picked === "string")
@@ -648,10 +666,8 @@ function TaskForm({
   };
 
   return (
-    <div className="space-y-5 px-6 py-5 pb-10">
+    <div className="min-w-0 space-y-5 px-6 pt-5" inert={saving}>
       <h2 className="text-sm font-semibold text-ink">{t("form.title")}</h2>
-      {error ? <p className="text-xs text-danger">{error}</p> : null}
-      {browseError ? <p className="text-xs text-danger">{browseError}</p> : null}
 
       <label className="block space-y-1.5">
         <span className="text-xs text-ink-soft">{t("form.name")}</span>
@@ -724,7 +740,7 @@ function TaskForm({
         : (
             <div className="block space-y-1.5">
               <span className="text-xs text-ink-soft">{t("form.conversationMode")}</span>
-              <Select value={draft.conversationMode} onChange={e => onChange({ conversationMode: e.target.value })}>
+              <Select aria-label={t("form.conversationMode")} value={draft.conversationMode} onChange={e => onChange({ conversationMode: e.target.value })}>
                 <option value="chat">{t("form.conversationChat")}</option>
                 <option value="workspace">{t("form.conversationWorkspace")}</option>
               </Select>
@@ -739,6 +755,7 @@ function TaskForm({
               {/* `min-w-0 flex-1` on the field and `shrink-0` on the button:
                   the input's own width used to push the button past the panel
                   edge, leaving "browse" half cut off. */}
+              {browseError && <p className="text-xs text-danger" role="alert">{browseError}</p>}
               <div className="flex items-center gap-2">
                 <TextInput
                   aria-label={t("form.cwd")}
@@ -847,6 +864,7 @@ function TaskForm({
       <fieldset className="space-y-3 rounded-md border border-line-soft p-3">
         <legend className="px-1 text-xs text-ink-soft">{t("form.trigger")}</legend>
         <Select
+          aria-label={t("form.trigger")}
           value={trigger.mode}
           onChange={e => setTrigger({ mode: e.target.value as TriggerMode })}
         >
@@ -1038,9 +1056,10 @@ function TaskForm({
         {t("form.fullPermissionWarning")}
       </p>
 
-      <div className="flex gap-2 pt-1">
-        <Button size="sm" variant="primary" onClick={onSave}>{t("form.save")}</Button>
-        <Button size="sm" variant="ghost" onClick={onCancel}>{t("form.cancel")}</Button>
+      <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line-soft bg-surface py-3">
+        <Button disabled={saving} size="sm" variant="primary" onClick={onSave}>{t(saving ? "form.saving" : "form.save")}</Button>
+        <Button disabled={saving} size="sm" variant="ghost" onClick={onCancel}>{t("form.cancel")}</Button>
+        {error && <p className="min-w-32 flex-1 text-xs wrap-break-word text-danger" role="alert">{error}</p>}
       </div>
     </div>
   );
@@ -1120,15 +1139,28 @@ function TaskDetail({
   // Closed by default: the page opens on what the task did, not on how it is
   // configured (see the section's comment).
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [runs, setRuns] = useState<Awaited<ReturnType<typeof store.listRuns>>>([]);
+  const [toggleBusy, setToggleBusy] = useState(false);
+  const [toggleError, setToggleError] = useState<string | null>(null);
+  const { listRuns } = store;
+  const { data: runs, error: runsError, loading, reload: refresh } = useAsyncResource(
+    () => listRuns(task.id),
+    [listRuns, task.id],
+    [],
+  );
 
-  const refresh = useCallback(async () => {
-    setRuns(await store.listRuns(task.id));
-  }, [store, task.id]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  async function toggleEnabled() {
+    setToggleBusy(true);
+    setToggleError(null);
+    try {
+      await store.setEnabled(task.id, !task.enabled);
+    }
+    catch (error) {
+      setToggleError(error instanceof Error ? error.message : String(error));
+    }
+    finally {
+      setToggleBusy(false);
+    }
+  }
 
   // The runs of a task change while it is on screen (a run finishing). The host
   // announces those with the same "threads-updated" event the sidebar listens
@@ -1140,19 +1172,20 @@ function TaskDetail({
 
   return (
     <div className="space-y-6 px-6 py-5 pb-10">
-      <div className="flex items-start gap-2.5">
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-semibold text-ink">{task.name}</h2>
+      <div className="flex flex-wrap items-start gap-2.5">
+        <div className="min-w-0 flex-[1_1_15rem]">
+          <h2 className="text-base font-semibold wrap-break-word text-ink">{task.name}</h2>
           <p className="mt-1 text-xs text-ink-muted">
             {summarizeTrigger(t, task, locale)}
-            {task.nextDueAt ? ` · ${t("nextDue")} ${formatEpoch(task.nextDueAt, locale, task.timezone)}` : ""}
+            {task.enabled && task.nextDueAt ? ` · ${t("nextDue")} ${formatEpoch(task.nextDueAt, locale, task.timezone)}` : ""}
           </p>
         </div>
         <Button size="sm" variant="secondary" onClick={() => onEdit()}>{t("edit")}</Button>
         <Button
           size="sm"
           variant={task.enabled ? "ghost" : "secondary"}
-          onClick={() => void store.setEnabled(task.id, !task.enabled).then(refresh)}
+          disabled={toggleBusy}
+          onClick={() => void toggleEnabled()}
         >
           {task.enabled ? t("disable") : t("enable")}
         </Button>
@@ -1166,6 +1199,8 @@ function TaskDetail({
           <Trash2 className="size-3.5" />
         </Button>
       </div>
+
+      {toggleError && <p className="text-sm text-danger" role="alert">{toggleError}</p>}
 
       {/* The way into the definition sits above the history, not below it: a
           task that has run many times would otherwise push a one-line control
@@ -1224,8 +1259,9 @@ function TaskDetail({
 
       <section className="space-y-3">
         <h3 className="pl-3.5 text-xs font-medium text-ink-soft">{t("runs")}</h3>
+        {runsError && <p className="pl-3.5 text-sm text-danger" role="alert">{runsError}</p>}
         {runs.length === 0
-          ? <p className="pl-3.5 text-xs text-ink-muted">{t("runsNone")}</p>
+          ? (!runsError && <p className="pl-3.5 text-xs text-ink-muted">{t(loading ? "common:loading" : "runsNone")}</p>)
           : (
               // One card per run, with space between the cards: consecutive runs
               // used to share a single box separated by hairlines, and a run that
@@ -1233,7 +1269,7 @@ function TaskDetail({
               <ul className="space-y-3">
                 {runs.map(run => (
                   <li key={run.id} className="overflow-hidden rounded-md border border-line-soft">
-                    <div className="flex items-center gap-2 border-b border-line-soft bg-surface-subtle px-3.5 py-2.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 border-b border-line-soft bg-surface-subtle px-3.5 py-2.5 text-xs">
                       <span className="font-medium text-ink">{t(`status.${run.status}`)}</span>
                       <span aria-hidden className="text-line">·</span>
                       <span className="text-ink-muted">{t(`kind.${run.kind}`)}</span>
@@ -1248,7 +1284,7 @@ function TaskDetail({
                           )
                         : null}
                       <span aria-hidden className="text-line">·</span>
-                      <span className="min-w-0 flex-1 truncate text-ink-muted">
+                      <span className="flex-auto tabular-nums text-ink-muted">
                         {run.startedAt ? formatEpoch(run.startedAt, locale, task.timezone) : ""}
                       </span>
                       {run.threadId

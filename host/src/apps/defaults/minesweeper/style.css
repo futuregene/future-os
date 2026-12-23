@@ -251,12 +251,13 @@ body {
   min-height: 0;
   width: 100%;
   display: flex;
-  align-items: center;
-  justify-content: center;
   overflow: auto;
 }
 
 .board {
+  /* Center when it fits, but keep the first row and column reachable on overflow. */
+  flex: none;
+  margin: auto;
   --cell: 32px;
   --gap: 2px;
   display: grid;

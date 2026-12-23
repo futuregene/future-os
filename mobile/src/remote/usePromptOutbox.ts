@@ -105,7 +105,9 @@ function samePendingPrompt(
     pending.thinkingLevel === candidate.thinkingLevel &&
     pending.mode === candidate.mode &&
     pending.workspaceId === candidate.workspaceId &&
+    !!pending.startPersistent === !!candidate.startPersistent &&
     (pending.busyPolicy ?? "") === (candidate.busyPolicy ?? "") &&
+    (pending.appId ?? "") === (candidate.appId ?? "") &&
     JSON.stringify(attachmentKey(pending.attachments)) ===
       JSON.stringify(attachmentKey(candidate.attachments))
   );
@@ -128,6 +130,7 @@ async function deliverPendingPrompt(
   pending: PendingPrompt,
   checkReceipt: boolean,
   receiptSupported: boolean,
+  persistentPromptSupported: boolean,
   assertCurrentPairing: () => void,
   onUploadProgress?: (completedBytes: number, totalBytes: number) => void,
   recovering = false,
@@ -143,6 +146,8 @@ async function deliverPendingPrompt(
     (!pending.bridgeInstanceId || pending.bridgeInstanceId !== client.accessIdentity)
   )
     throw new Error("remote_access_changed");
+  if (pending.startPersistent && !persistentPromptSupported)
+    throw new Error("persistent_unsupported_desktop");
   const uploaded = await uploadTransferAttachments(client, pending.attachments, onUploadProgress);
   assertCurrentPairing();
   return (
@@ -163,6 +168,8 @@ async function deliverPendingPrompt(
         // to answer that itself by holding the message, and the session is the
         // one place the answer can be true for every device.
         ...(pending.busyPolicy ? { busyPolicy: pending.busyPolicy } : {}),
+        ...(pending.appId ? { appId: pending.appId } : {}),
+        ...(pending.startPersistent && !pending.sessionId ? { persistent: { action: "start" } } : {}),
         ...(pending.mode === "workspace"
           ? { mode: "workspace", workspaceId: pending.workspaceId }
           : {}),
@@ -223,6 +230,8 @@ interface PromptOutboxOptions {
   draft: boolean;
   draftMode: "chat" | "workspace";
   draftWorkspaceId: string;
+  draftPersistent?: boolean;
+  persistentPromptSupported?: boolean;
   modelId: string;
   thinkingLevel: ThinkingLevel;
   fileTransferSupported: boolean;
@@ -248,6 +257,8 @@ export function usePromptOutbox({
   draft,
   draftMode,
   draftWorkspaceId,
+  draftPersistent = false,
+  persistentPromptSupported = false,
   modelId,
   thinkingLevel,
   fileTransferSupported,
@@ -287,8 +298,11 @@ export function usePromptOutbox({
        * (`enqueue_coalescing`: the session holds it and runs it at the turn
        * boundary). Absent keeps the legacy refusal, which is what an idle send
        * wants: a busy session then answers with a reason the reader can read.
+       *
+       * `appId` binds a draft conversation to the app it modifies in the shared
+       * apps workspace, so later modifications reuse only that app's conversation.
        */
-      options?: { busyPolicy?: string; commandId?: string },
+      options?: { busyPolicy?: string; commandId?: string; appId?: string },
     ) => {
       const requestedCommandId = options?.commandId || null;
       const client = clientRef.current;
@@ -325,6 +339,8 @@ export function usePromptOutbox({
         text,
         attachments,
         ...(options?.busyPolicy ? { busyPolicy: options.busyPolicy } : {}),
+        ...(options?.appId ? { appId: options.appId } : {}),
+        ...(targetDraft && !targetSessionId && draftPersistent ? { startPersistent: true } : {}),
         modelId,
         thinkingLevel,
         mode: targetDraft ? targetDraftMode : ("chat" as const),
@@ -471,6 +487,7 @@ export function usePromptOutbox({
             pending,
             checkReceipt,
             promptReceiptSupported,
+            persistentPromptSupported,
             assertCurrentPairing,
             onUploadProgress,
           );
@@ -501,6 +518,8 @@ export function usePromptOutbox({
       draft,
       draftMode,
       draftWorkspaceId,
+      draftPersistent,
+      persistentPromptSupported,
       fileTransferSupported,
       modelId,
       promptReceiptSupported,
@@ -580,6 +599,7 @@ export function usePromptOutbox({
           pending,
           true,
           promptReceiptSupported,
+          persistentPromptSupported,
           assertCurrentPairing,
           undefined,
           true,
@@ -614,6 +634,7 @@ export function usePromptOutbox({
     reconcileSession,
     recordError,
     refreshSessions,
+    persistentPromptSupported,
   ]);
 
   const continueRun = useCallback(

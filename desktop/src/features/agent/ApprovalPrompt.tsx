@@ -30,6 +30,11 @@ const KIND_I18N: Record<string, { title: string }> = {
 
 interface ApprovalPromptProps {
   approval: StoredApprovalRequest;
+  /**
+   * The Agent is unreachable: the request and its consequence stay readable,
+   * but confirming waits for reconnection (never auto-approved).
+   */
+  offline?: boolean;
   onDecision: (
     approval: StoredApprovalRequest,
     status: "approved" | "rejected",
@@ -41,6 +46,7 @@ interface ApprovalPromptProps {
 
 export function ApprovalPrompt({
   approval,
+  offline = false,
   onDecision,
   threadMode,
 }: ApprovalPromptProps) {
@@ -94,7 +100,7 @@ export function ApprovalPrompt({
 
   const decide = useCallback(
     async (status: "approved" | "rejected") => {
-      if (deciding)
+      if (deciding || offline)
         return;
 
       setError(null);
@@ -109,12 +115,12 @@ export function ApprovalPrompt({
         setDeciding(null);
       }
     },
-    [approval, deciding, onDecision],
+    [approval, deciding, offline, onDecision],
   );
 
   // Save the (possibly edited) rule to the workspace file, then approve once.
   const confirmRule = useCallback(async () => {
-    if (deciding || !editorOpen || !saveSuggestion?.access)
+    if (deciding || offline || !editorOpen || !saveSuggestion?.access)
       return;
     const trimmed = pattern.trim();
     if (!trimmed) {
@@ -137,10 +143,10 @@ export function ApprovalPrompt({
     finally {
       setDeciding(null);
     }
-  }, [approval, deciding, editorOpen, onDecision, pattern, saveSuggestion, t]);
+  }, [approval, deciding, editorOpen, offline, onDecision, pattern, saveSuggestion, t]);
 
   const confirmCapabilityRules = useCallback(async () => {
-    if (deciding || !saveSuggestion?.rules)
+    if (deciding || offline || !saveSuggestion?.rules)
       return;
     setError(null);
     setDeciding("approved");
@@ -157,12 +163,19 @@ export function ApprovalPrompt({
     finally {
       setDeciding(null);
     }
-  }, [approval, deciding, onDecision, saveSuggestion]);
+  }, [approval, deciding, offline, onDecision, saveSuggestion]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (deciding)
         return;
+      if (offline) {
+        if (event.key === "Escape" && editorOpen) {
+          event.preventDefault();
+          setEditorOpen(false);
+        }
+        return;
+      }
       if (event.key === "Escape" && editorOpen) {
         event.preventDefault();
         setEditorOpen(false);
@@ -200,7 +213,7 @@ export function ApprovalPrompt({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [confirmCapabilityRules, decide, deciding, editorOpen, malformedCapability, openRuleEditor, saveSuggestion]);
+  }, [confirmCapabilityRules, decide, deciding, editorOpen, malformedCapability, offline, openRuleEditor, saveSuggestion]);
 
   return (
     <section className="rounded-lg border border-line bg-surface/95 p-4 shadow-panel backdrop-blur">
@@ -218,6 +231,14 @@ export function ApprovalPrompt({
             <pre className="mt-3 max-h-[33vh] overflow-auto whitespace-pre-wrap wrap-break-word rounded-md bg-surface-subtle p-3 text-xs leading-5 text-ink-soft">
               <code className="block min-w-0">{fallbackAction}</code>
             </pre>
+          )
+        : null}
+      {offline
+        ? (
+            <div className="mt-3 flex items-center gap-2 rounded-md bg-surface-subtle px-3 py-2 text-xs leading-5 text-ink-soft" data-offline-hint="">
+              <AlertTriangle className="size-3.5 shrink-0 text-warning" />
+              <span>{t("approval.offlineHint")}</span>
+            </div>
           )
         : null}
       {error
@@ -250,14 +271,14 @@ export function ApprovalPrompt({
               />
               <div className="mt-2 flex items-center justify-end gap-2">
                 <Button
-                  disabled={deciding !== null}
+                  disabled={deciding !== null || offline}
                   onClick={() => setEditorOpen(false)}
                   variant="toolbar"
                 >
                   {t("approval.ruleCancel")}
                 </Button>
                 <Button
-                  disabled={deciding !== null || malformedCapability}
+                  disabled={deciding !== null || malformedCapability || offline}
                   leftIcon={<Check className="size-3.5" />}
                   onClick={() => void confirmRule()}
                   variant="primary"
@@ -268,21 +289,21 @@ export function ApprovalPrompt({
             </div>
           )
         : null}
-      <div className="mt-4 flex items-center justify-between gap-3">
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <Button
           className="shadow-xs"
-          disabled={deciding !== null}
+          disabled={deciding !== null || offline}
           leftIcon={<X className="size-3.5" />}
           onClick={() => void decide("rejected")}
           variant="toolbar"
         >
           {deciding === "rejected" ? t("approval.denying") : t("approval.deny")}
         </Button>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {saveSuggestion
             ? (
                 <Button
-                  disabled={deciding !== null || malformedCapability}
+                  disabled={deciding !== null || malformedCapability || offline}
                   onClick={() => saveSuggestion.rules
                     ? void confirmCapabilityRules()
                     : openRuleEditor()}
@@ -296,7 +317,7 @@ export function ApprovalPrompt({
             : null}
           <Button
             className="shadow-xs"
-            disabled={deciding !== null || malformedCapability}
+            disabled={deciding !== null || malformedCapability || offline}
             leftIcon={<Check className="size-3.5" />}
             onClick={() => void decide("approved")}
             variant="primary"

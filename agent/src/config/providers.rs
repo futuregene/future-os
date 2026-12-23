@@ -225,7 +225,7 @@ pub fn validate_provider_upsert(spec: &ProviderUpsertSpec) -> Result<(), String>
             || model
                 .modalities
                 .iter()
-                .any(|modality| !matches!(modality.as_str(), "text" | "image"))
+                .any(|modality| !matches!(modality.as_str(), "text" | "image" | "audio" | "video"))
         {
             return Err("provider model modalities are invalid".to_string());
         }
@@ -287,6 +287,16 @@ fn read_json_object(path: &Path) -> Result<Map<String, Value>, String> {
         Value::Object(map) => Ok(map),
         _ => Err(format!("{} does not contain a JSON object", path.display())),
     }
+}
+
+/// Patch only the adapter switch: the desktop owns additional settings keys.
+pub(crate) fn set_codex_enabled(enabled: bool) -> Result<(), String> {
+    with_config_lock(|| {
+        let path = PathBuf::from(crate::models::settings_path());
+        let mut doc = read_json_object(&path)?;
+        doc.insert("codexAdapterEnabled".into(), Value::Bool(enabled));
+        write_json_atomic(&path, &doc, true)
+    })
 }
 
 /// Atomic write: serialize pretty (+ trailing newline, matching the GUI's
@@ -1932,7 +1942,7 @@ mod tests {
     #[test]
     fn validate_provider_upsert_rejects_invalid_modalities() {
         let mut bad = model_spec("m1");
-        bad.modalities = vec!["audio".to_string()];
+        bad.modalities = vec!["hologram".to_string()];
         let spec = ProviderUpsertSpec {
             id: "ok-id".into(),
             models: vec![bad],
@@ -1941,6 +1951,23 @@ mod tests {
         assert!(validate_provider_upsert(&spec)
             .unwrap_err()
             .contains("modalities"));
+    }
+
+    #[test]
+    fn validate_provider_upsert_accepts_audio_and_video_modalities() {
+        let mut spec_model = model_spec("m1");
+        spec_model.modalities = vec![
+            "text".to_string(),
+            "image".to_string(),
+            "audio".to_string(),
+            "video".to_string(),
+        ];
+        let spec = ProviderUpsertSpec {
+            id: "ok-id".into(),
+            models: vec![spec_model],
+            ..Default::default()
+        };
+        validate_provider_upsert(&spec).expect("audio/video modalities are valid");
     }
 
     #[test]

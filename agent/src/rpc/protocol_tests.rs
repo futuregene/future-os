@@ -266,6 +266,16 @@ fn rpc_response_ok_with_complex_data() {
     );
 }
 
+#[test]
+fn persistent_changed_is_session_scoped() {
+    assert!(is_session_scoped_event("persistent_changed"));
+}
+
+#[test]
+fn session_computer_use_changed_is_session_scoped() {
+    assert!(is_session_scoped_event("session_computer_use_changed"));
+}
+
 // ─── SseEvent ────────────────────────────────────────────────────────────
 
 #[test]

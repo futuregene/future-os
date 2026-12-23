@@ -4,18 +4,31 @@ use crate::backend::{
 };
 use crate::protocol::{HelperError, HELPER_VERSION, PROTOCOL_VERSION};
 use base64::Engine;
+use fast_image_resize::images::{Image as FastImage, ImageRef as FastImageRef};
+use fast_image_resize::{
+    FilterType as FastFilterType, PixelType as FastPixelType, ResizeAlg, ResizeOptions, Resizer,
+};
 use image::imageops::{crop_imm, resize, FilterType};
 use image::RgbaImage;
 use jpeg_encoder::{ColorType, Encoder as JpegEncoder};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const JPEG_QUALITY: u8 = 85;
 const MAX_SCREENSHOT_CACHE_ENTRIES: usize = 4;
+/// Bounded recent-receipt cache: a mutating request with a `requestId` can be
+/// resolved through `command: "receipt"` after a lost response without
+/// replaying the action.
+const MAX_RECEIPT_ENTRIES: usize = 32;
+const MAX_RECEIPT_BYTES: usize = 8 * 1024 * 1024;
+const RECEIPT_TTL: Duration = Duration::from_secs(60);
+const MAX_SESSIONS: usize = 32;
+const MAX_TOTAL_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_WAIT_FOR_NEW_FRAME_MS: u32 = 1_000;
 /// Upper bound on the actions in one `batch` request. Each action is a full
 /// helper command; keeping the list short bounds the wall time of the single
@@ -32,7 +45,30 @@ const DEFAULT_SCREENSHOT_MAX_EDGE: u32 = 2048;
 const MAX_SCREENSHOT_MAX_EDGE: u32 = 3840;
 /// Number of on-disk screenshots kept in the helper cache directory.
 const MAX_SCREENSHOT_FILES: usize = 64;
+/// Total on-disk bytes kept in the helper screenshot cache directory.
+const MAX_SCREENSHOT_DIR_BYTES: u64 = 32 * 1024 * 1024;
+/// Total encoded bytes kept across the in-memory screenshot cache.
+const MAX_SCREENSHOT_CACHE_BYTES: usize = 24 * 1024 * 1024;
+/// Short-lived image handles returned with screenshots and resolved by `command: "image"`.
+const MAX_IMAGE_HANDLES: usize = 16;
+const MAX_IMAGE_STORE_BYTES: usize = 32 * 1024 * 1024;
+const IMAGE_HANDLE_TTL: Duration = Duration::from_secs(120);
 static SCREENSHOT_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
+static IMAGE_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+static HELPER_EPOCH_SEQ: AtomicU64 = AtomicU64::new(1);
+/// Protocol features advertised by this helper through `status` / `capabilities`.
+pub const HELPER_FEATURES: &[&str] = &[
+    "protocol_v2",
+    "session_scope",
+    "deadline",
+    "cancel",
+    "receipts",
+    "image_handle",
+    "strict_read_only",
+    "structured_results",
+    "held_input_lease",
+    "target_echo",
+];
 
 #[derive(Debug, Clone, Copy)]
 struct Frame {
@@ -41,15 +77,183 @@ struct Frame {
     bounds: ScreenBounds,
 }
 
+type JpegBytes = Arc<[u8]>;
+
 struct CachedScreenshot {
     generation: u64,
-    image_b64: String,
+    /// Raw JPEG bytes shared with live image handles; Base64 is materialized
+    /// only when a response needs it.
+    jpeg: JpegBytes,
     frame: Frame,
+    frame_id: u64,
+}
+
+#[derive(Debug, Clone)]
+struct HeldButton {
+    button: MouseButton,
+    owner: Option<String>,
+    expires_at: Option<Instant>,
+}
+
+#[derive(Debug, Clone)]
+struct HeldKey {
+    key: String,
+    owner: Option<String>,
+    expires_at: Option<Instant>,
+}
+
+#[derive(Debug, Clone)]
+struct ImageEntry {
+    id: String,
+    /// Shared immutable encoded frame; never duplicated per cache or handle.
+    jpeg: JpegBytes,
+    width: u32,
+    height: u32,
+    frame_id: u64,
+    created: Instant,
+}
+
+/// Session-scoped short-lived image handles (bounded by count, bytes and TTL).
+#[derive(Default)]
+struct ImageStore {
+    entries: Vec<ImageEntry>,
+    total_bytes: usize,
+}
+
+impl ImageStore {
+    #[allow(clippy::too_many_arguments)]
+    fn insert_with_limits(
+        &mut self,
+        jpeg: JpegBytes,
+        width: u32,
+        height: u32,
+        frame_id: u64,
+        now: Instant,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> String {
+        self.prune_with(now);
+        let seq = IMAGE_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("img-{}-{seq}", std::process::id());
+        let bytes = jpeg.len();
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.push(ImageEntry {
+            id: id.clone(),
+            jpeg,
+            width,
+            height,
+            frame_id,
+            created: now,
+        });
+        while self.entries.len() > max_entries.max(1) || self.total_bytes > max_bytes {
+            if self.entries.len() <= 1 {
+                break;
+            }
+            let removed = self.entries.remove(0);
+            self.total_bytes = self.total_bytes.saturating_sub(removed.jpeg.len());
+        }
+        if self.total_bytes > max_bytes && self.entries.len() == 1 {
+            // A single image larger than the whole budget cannot be kept within
+            // the cap without truncating; keep the newest handle available.
+        }
+        id
+    }
+
+    fn insert(&mut self, jpeg: JpegBytes, width: u32, height: u32, frame_id: u64) -> String {
+        self.insert_with_limits(
+            jpeg,
+            width,
+            height,
+            frame_id,
+            Instant::now(),
+            MAX_IMAGE_HANDLES,
+            MAX_IMAGE_STORE_BYTES,
+        )
+    }
+
+    fn prune_with(&mut self, now: Instant) {
+        let mut removed_bytes = 0usize;
+        self.entries.retain(|entry| {
+            let keep = now.duration_since(entry.created) <= IMAGE_HANDLE_TTL;
+            if !keep {
+                removed_bytes += entry.jpeg.len();
+            }
+            keep
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+    }
+
+    fn lookup(&mut self, id: &str) -> Option<ImageEntry> {
+        self.prune_with(Instant::now());
+        let index = self.entries.iter().position(|entry| entry.id == id)?;
+        let entry = self.entries.remove(index);
+        let clone = entry.clone();
+        self.entries.push(entry);
+        Some(clone)
+    }
+
+    fn remove_oldest(&mut self) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        let removed = self.entries.remove(0);
+        self.total_bytes = self.total_bytes.saturating_sub(removed.jpeg.len());
+        true
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+}
+
+/// State partitioned by `sessionId`. The default (no sessionId) session keeps
+/// the exact legacy single-session behavior.
+#[derive(Default)]
+struct SessionState {
+    frame: Option<Frame>,
+    base_frame: Option<Frame>,
+    scoped_frames: HashMap<String, Frame>,
+    scoped_base_frames: HashMap<String, Frame>,
+    held_mouse: Vec<HeldButton>,
+    held_keys: Vec<HeldKey>,
+    frame_app: Option<String>,
+    frame_window: Option<String>,
+    frame_window_title: Option<String>,
+    screenshot_cache: HashMap<u32, CachedScreenshot>,
+    ax_app: Option<String>,
+    ax_window: Option<String>,
+    ax_max_elements: usize,
+    ax_max_depth: usize,
+    last_trees: HashMap<String, TreeSnapshot>,
+    tree_revision: u64,
+    tree_revisions: HashMap<String, u64>,
+    current_frame_id: Option<u64>,
+    base_frame_id: Option<u64>,
+    scoped_frame_ids: HashMap<String, u64>,
+    scoped_base_frame_ids: HashMap<String, u64>,
+    receipts: Vec<ReceiptEntry>,
+    images: ImageStore,
 }
 
 struct TreeSnapshot {
-    key: String,
     lines: Vec<String>,
+    revision: u64,
+}
+
+struct ReceiptEntry {
+    request_id: String,
+    response: Value,
+    approx_bytes: usize,
+    created: Instant,
+}
+
+struct CaptureResponseArgs {
+    zoom: bool,
+    scope_key: Option<String>,
+    persist: bool,
+    frame_id: u64,
+    include_image: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -69,8 +273,8 @@ pub struct App<B: Backend> {
     scoped_frames: HashMap<String, Frame>,
     scoped_base_frames: HashMap<String, Frame>,
     /// Mouse buttons and keys held down by toggleMouse/sendKeyEvent.
-    held_mouse: Vec<MouseButton>,
-    held_keys: Vec<String>,
+    held_mouse: Vec<HeldButton>,
+    held_keys: Vec<HeldKey>,
     /// Application captured by the current frame, when it came from
     /// `screenshot app=...` rather than the full display.
     frame_app: Option<String>,
@@ -86,7 +290,39 @@ pub struct App<B: Backend> {
     ax_window: Option<String>,
     ax_max_elements: usize,
     ax_max_depth: usize,
-    last_tree: Option<TreeSnapshot>,
+    /// Per-target tree snapshots (`app`/`windowId` key + comparison config)
+    /// so `showDiff` diffs against the same target instead of one global tree.
+    last_trees: HashMap<String, TreeSnapshot>,
+    /// Monotonic revision counter for accessibility tree observations.
+    tree_revision: u64,
+    /// Latest tree revision per target key for `expectedTreeRevision` checks.
+    tree_revisions: HashMap<String, u64>,
+    /// Monotonic screenshot frame id counter.
+    frame_seq: u64,
+    /// Frame id of the latest frame (global coordinate frame).
+    current_frame_id: Option<u64>,
+    /// Frame id of the latest un-zoomed base frame (global).
+    base_frame_id: Option<u64>,
+    /// Frame ids for window/app-scoped frames keyed like `scoped_frames`.
+    scoped_frame_ids: HashMap<String, u64>,
+    /// Base frame ids for window/app-scoped frames.
+    scoped_base_frame_ids: HashMap<String, u64>,
+    /// Bounded recent response cache for requestId/receipt resolution.
+    receipts: Vec<ReceiptEntry>,
+    /// Session-scoped short-lived image handles.
+    images: ImageStore,
+    /// Other sessions' partitioned state; the fields above belong to
+    /// `active_session` (None = default legacy session).
+    sessions: HashMap<String, SessionState>,
+    active_session: Option<String>,
+    /// Stable identity of this helper process instance for epoch checks.
+    helper_epoch: String,
+    /// Duration of the most recently handled request, reported by status.
+    last_request_ms: Option<u64>,
+    /// Absolute deadline for the request currently being dispatched.
+    request_deadline: Option<Instant>,
+    /// Request ids that were cancelled before being dispatched.
+    cancelled_request_ids: HashSet<String>,
     pub exit_requested: bool,
 }
 
@@ -108,8 +344,305 @@ impl<B: Backend> App<B> {
             ax_window: None,
             ax_max_elements: 300,
             ax_max_depth: 12,
-            last_tree: None,
+            last_trees: HashMap::new(),
+            tree_revision: 0,
+            tree_revisions: HashMap::new(),
+            frame_seq: 0,
+            current_frame_id: None,
+            base_frame_id: None,
+            scoped_frame_ids: HashMap::new(),
+            scoped_base_frame_ids: HashMap::new(),
+            receipts: Vec::new(),
+            images: ImageStore::default(),
+            sessions: HashMap::new(),
+            active_session: None,
+            helper_epoch: new_helper_epoch(),
+            last_request_ms: None,
+            request_deadline: None,
+            cancelled_request_ids: HashSet::new(),
             exit_requested: false,
+        }
+    }
+
+    fn take_session_state(&mut self) -> SessionState {
+        SessionState {
+            frame: self.frame.take(),
+            base_frame: self.base_frame.take(),
+            scoped_frames: std::mem::take(&mut self.scoped_frames),
+            scoped_base_frames: std::mem::take(&mut self.scoped_base_frames),
+            held_mouse: std::mem::take(&mut self.held_mouse),
+            held_keys: std::mem::take(&mut self.held_keys),
+            frame_app: self.frame_app.take(),
+            frame_window: self.frame_window.take(),
+            frame_window_title: self.frame_window_title.take(),
+            screenshot_cache: std::mem::take(&mut self.screenshot_cache),
+            ax_app: self.ax_app.take(),
+            ax_window: self.ax_window.take(),
+            ax_max_elements: std::mem::replace(&mut self.ax_max_elements, 300),
+            ax_max_depth: std::mem::replace(&mut self.ax_max_depth, 12),
+            last_trees: std::mem::take(&mut self.last_trees),
+            tree_revision: std::mem::replace(&mut self.tree_revision, 0),
+            tree_revisions: std::mem::take(&mut self.tree_revisions),
+            current_frame_id: self.current_frame_id.take(),
+            base_frame_id: self.base_frame_id.take(),
+            scoped_frame_ids: std::mem::take(&mut self.scoped_frame_ids),
+            scoped_base_frame_ids: std::mem::take(&mut self.scoped_base_frame_ids),
+            receipts: std::mem::take(&mut self.receipts),
+            images: std::mem::take(&mut self.images),
+        }
+    }
+
+    fn apply_session_state(&mut self, state: SessionState) {
+        self.frame = state.frame;
+        self.base_frame = state.base_frame;
+        self.scoped_frames = state.scoped_frames;
+        self.scoped_base_frames = state.scoped_base_frames;
+        self.held_mouse = state.held_mouse;
+        self.held_keys = state.held_keys;
+        self.frame_app = state.frame_app;
+        self.frame_window = state.frame_window;
+        self.frame_window_title = state.frame_window_title;
+        self.screenshot_cache = state.screenshot_cache;
+        self.ax_app = state.ax_app;
+        self.ax_window = state.ax_window;
+        self.ax_max_elements = if state.ax_max_elements == 0 {
+            300
+        } else {
+            state.ax_max_elements
+        };
+        self.ax_max_depth = if state.ax_max_depth == 0 && state.last_trees.is_empty() {
+            12
+        } else {
+            state.ax_max_depth
+        };
+        self.last_trees = state.last_trees;
+        self.tree_revision = state.tree_revision;
+        self.tree_revisions = state.tree_revisions;
+        self.current_frame_id = state.current_frame_id;
+        self.base_frame_id = state.base_frame_id;
+        self.scoped_frame_ids = state.scoped_frame_ids;
+        self.scoped_base_frame_ids = state.scoped_base_frame_ids;
+        self.receipts = state.receipts;
+        self.images = state.images;
+    }
+
+    fn switch_session(&mut self, key: &str) {
+        if self.active_session.as_deref() == Some(key) {
+            return;
+        }
+        if let Some(previous) = self.active_session.take() {
+            let state = self.take_session_state();
+            self.sessions.insert(previous, state);
+        }
+        while self.sessions.len() >= MAX_SESSIONS {
+            let Some(evict) = self
+                .sessions
+                .keys()
+                .find(|candidate| *candidate != key)
+                .cloned()
+            else {
+                break;
+            };
+            self.sessions.remove(&evict);
+        }
+        self.enforce_global_image_budget();
+        let state = self.sessions.remove(key).unwrap_or_else(|| SessionState {
+            ax_max_elements: 300,
+            ax_max_depth: 12,
+            ..SessionState::default()
+        });
+        self.apply_session_state(state);
+        self.active_session = Some(key.to_string());
+    }
+
+    /// Keep the combined byte footprint of image handles across active and
+    /// parked sessions bounded. Oldest inactive handles are dropped first; the
+    /// active session keeps its own per-session limit and TTL.
+    fn enforce_global_image_budget(&mut self) {
+        let mut total = self.images.total_bytes
+            + self
+                .sessions
+                .values()
+                .map(|state| state.images.total_bytes)
+                .sum::<usize>();
+        while total > MAX_TOTAL_IMAGE_BYTES {
+            let Some(session) = self
+                .sessions
+                .values_mut()
+                .find(|state| !state.images.entries.is_empty())
+            else {
+                break;
+            };
+            let before = session.images.total_bytes;
+            if !session.images.remove_oldest() {
+                break;
+            }
+            total = total.saturating_sub(before - session.images.total_bytes);
+        }
+    }
+
+    /// Periodic idle maintenance: expire held inputs without waiting for the
+    /// next client request and bound parked-session image memory.
+    pub fn tick_idle(&mut self) {
+        self.release_expired_held();
+        self.enforce_global_image_budget();
+    }
+
+    /// Invalidate all observation references (frames, trees, revisions, image
+    /// handles) for the active session and lift any held input it owns.
+    fn invalidate_observations(&mut self) {
+        self.frame = None;
+        self.base_frame = None;
+        self.scoped_frames.clear();
+        self.scoped_base_frames.clear();
+        self.frame_app = None;
+        self.frame_window = None;
+        self.frame_window_title = None;
+        self.screenshot_cache.clear();
+        self.last_trees.clear();
+        self.tree_revisions.clear();
+        self.tree_revision = 0;
+        self.current_frame_id = None;
+        self.base_frame_id = None;
+        self.scoped_frame_ids.clear();
+        self.scoped_base_frame_ids.clear();
+        self.images.clear();
+        self.release_held(None);
+    }
+
+    fn release_held(&mut self, owner: Option<&str>) -> (Vec<String>, Vec<String>) {
+        let matches_owner = |entry_owner: &Option<String>| match owner {
+            Some(owner) => entry_owner.as_deref() == Some(owner),
+            None => true,
+        };
+        let other_session_mouse: Vec<MouseButton> = self
+            .sessions
+            .values()
+            .flat_map(|state| state.held_mouse.iter().map(|held| held.button))
+            .collect();
+        let other_session_keys: Vec<String> = self
+            .sessions
+            .values()
+            .flat_map(|state| state.held_keys.iter().map(|held| held.key.clone()))
+            .collect();
+        let mut released_mouse: Vec<String> = Vec::new();
+        let mut remaining_mouse: Vec<HeldButton> = Vec::new();
+        for entry in self.held_mouse.drain(..) {
+            if matches_owner(&entry.owner) {
+                let name = mouse_button_name(entry.button).to_string();
+                if !released_mouse.contains(&name) {
+                    released_mouse.push(name);
+                }
+            } else {
+                remaining_mouse.push(entry);
+            }
+        }
+        let buttons_to_lift: Vec<MouseButton> = released_mouse
+            .iter()
+            .filter_map(|name| match name.as_str() {
+                "left" => Some(MouseButton::Left),
+                "right" => Some(MouseButton::Right),
+                "middle" => Some(MouseButton::Middle),
+                _ => None,
+            })
+            .filter(|button| {
+                !remaining_mouse.iter().any(|held| held.button == *button)
+                    && !other_session_mouse.contains(button)
+            })
+            .collect();
+        for button in buttons_to_lift {
+            let _ = self.backend.toggle_mouse(false, button);
+        }
+        self.held_mouse = remaining_mouse;
+        let mut released_keys: Vec<String> = Vec::new();
+        let mut remaining_keys: Vec<HeldKey> = Vec::new();
+        for entry in self.held_keys.drain(..) {
+            if matches_owner(&entry.owner) {
+                if !released_keys.contains(&entry.key) {
+                    released_keys.push(entry.key);
+                }
+            } else {
+                remaining_keys.push(entry);
+            }
+        }
+        for key in &released_keys {
+            if !remaining_keys.iter().any(|held| held.key == *key)
+                && !other_session_keys.iter().any(|held| held == key)
+            {
+                let _ = self.backend.send_key_event_window(key, false, None, None);
+            }
+        }
+        self.held_keys = remaining_keys;
+        (released_mouse, released_keys)
+    }
+
+    fn release_expired_held(&mut self) {
+        let now = Instant::now();
+        let mut expired_mouse: Vec<MouseButton> = Vec::new();
+        self.held_mouse.retain(|entry| {
+            let expired = entry.expires_at.is_some_and(|at| at <= now);
+            if expired {
+                expired_mouse.push(entry.button);
+            }
+            !expired
+        });
+        let mut expired_keys: Vec<String> = Vec::new();
+        self.held_keys.retain(|entry| {
+            let expired = entry.expires_at.is_some_and(|at| at <= now);
+            if expired {
+                expired_keys.push(entry.key.clone());
+            }
+            !expired
+        });
+        for state in self.sessions.values_mut() {
+            state.held_mouse.retain(|entry| {
+                let expired = entry.expires_at.is_some_and(|at| at <= now);
+                if expired {
+                    expired_mouse.push(entry.button);
+                }
+                !expired
+            });
+            state.held_keys.retain(|entry| {
+                let expired = entry.expires_at.is_some_and(|at| at <= now);
+                if expired {
+                    expired_keys.push(entry.key.clone());
+                }
+                !expired
+            });
+        }
+        let still_held_mouse: Vec<MouseButton> = self
+            .held_mouse
+            .iter()
+            .chain(
+                self.sessions
+                    .values()
+                    .flat_map(|state| state.held_mouse.iter()),
+            )
+            .map(|held| held.button)
+            .collect();
+        let still_held_keys: Vec<String> = self
+            .held_keys
+            .iter()
+            .chain(
+                self.sessions
+                    .values()
+                    .flat_map(|state| state.held_keys.iter()),
+            )
+            .map(|held| held.key.clone())
+            .collect();
+        expired_mouse.sort_by_key(|button| *button as u8);
+        expired_mouse.dedup();
+        for button in expired_mouse {
+            if !still_held_mouse.contains(&button) {
+                let _ = self.backend.toggle_mouse(false, button);
+            }
+        }
+        expired_keys.sort();
+        expired_keys.dedup();
+        for key in expired_keys {
+            if !still_held_keys.contains(&key) {
+                let _ = self.backend.send_key_event_window(&key, false, None, None);
+            }
         }
     }
 
@@ -126,14 +659,338 @@ impl<B: Backend> App<B> {
     }
 
     pub fn handle_request(&mut self, req: &Value) -> Value {
-        match self.dispatch(req) {
-            Ok(value) => value,
-            Err(error) => json!({
-                "ok": false,
-                "code": error.code,
-                "error": error.message,
-            }),
+        let started = Instant::now();
+        let session_id = request_session_id(req);
+        let session_key = session_id.clone().unwrap_or_default();
+        self.switch_session(&session_key);
+        self.release_expired_held();
+        let normalized_owned = normalize_request_target(req);
+        let normalized = normalized_owned.as_ref().unwrap_or(req);
+        let deadline_ms = parse_deadline_ms(normalized);
+        let previous_deadline = self.request_deadline;
+        self.request_deadline =
+            deadline_ms.map(|ms| request_deadline_instant(ms, started, SystemTime::now()));
+        let mut response = self.handle_request_inner(normalized, session_id.as_deref());
+        self.request_deadline = previous_deadline;
+        apply_structured_defaults(&mut response);
+        if let Some(object) = response.as_object_mut() {
+            object.insert("helperEpoch".into(), json!(self.helper_epoch));
+            if let Some(session) = session_id.as_deref() {
+                object.insert("sessionId".into(), json!(session));
+            }
+            if let Some(target) = normalized.get("target").filter(|value| value.is_object()) {
+                object.insert("target".into(), target.clone());
+            }
+            if let Some(deadline) = normalized
+                .get("deadlineMs")
+                .filter(|value| !value.is_null())
+            {
+                object.insert("deadlineMs".into(), deadline.clone());
+            }
+            if let Some(include) = normalized.get("includeImage").and_then(Value::as_bool) {
+                object.insert("includeImage".into(), json!(include));
+            }
         }
+        self.last_request_ms = Some(started.elapsed().as_millis() as u64);
+        response
+    }
+
+    /// Release held input owned by a request after its client disconnected
+    /// before receiving the response. Only the request's own session and
+    /// owner are touched, so a dropped client cannot lift another session's
+    /// held keys or mouse buttons.
+    pub fn release_held_for_request(&mut self, req: &Value) {
+        let session_id = request_session_id(req);
+        let session_key = session_id.unwrap_or_default();
+        self.switch_session(&session_key);
+        let owner = request_owner(req);
+        let _ = self.release_held(owner.as_deref());
+    }
+
+    fn handle_request_inner(&mut self, req: &Value, session_id: Option<&str>) -> Value {
+        let command = request_command_lower(req);
+        let command_is_receipt = command == "receipt";
+        let request_id = req
+            .get("requestId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        if command_is_receipt {
+            let Some(request_id) = request_id.as_deref() else {
+                return json!({
+                    "ok": false,
+                    "code": "bad_request",
+                    "error": "command receipt requires a requestId",
+                });
+            };
+            return match self.receipt_lookup(request_id) {
+                Some(response) => response,
+                None => json!({
+                    "ok": false,
+                    "code": "not_found",
+                    "requestId": request_id,
+                    "error": format!("No recent receipt for requestId {request_id}"),
+                }),
+            };
+        }
+        // Epoch mismatch: old frame/tree references belong to an earlier
+        // helper process (or an invalidated epoch). Invalidate them and fail
+        // explicitly so clients re-observe; status/capabilities still succeed
+        // so a client can re-negotiate the current epoch.
+        if let Some(epoch) = req
+            .get("helperEpoch")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|epoch| !epoch.is_empty())
+        {
+            if epoch != self.helper_epoch && !matches!(command.as_str(), "status" | "capabilities")
+            {
+                self.invalidate_observations();
+                let mut response = json!({
+                    "ok": false,
+                    "code": "stale_epoch",
+                    "error": format!(
+                        "helperEpoch {epoch} is stale; current helperEpoch is {}; frame/tree references were invalidated, re-observe",
+                        self.helper_epoch
+                    ),
+                    "staleEpoch": true,
+                    "invalidated": true,
+                    "cancelled": false,
+                });
+                if let Some(request_id) = request_id.as_deref() {
+                    if let Some(object) = response.as_object_mut() {
+                        object.insert("requestId".into(), json!(request_id));
+                    }
+                    self.record_receipt(request_id, &response);
+                }
+                return response;
+            }
+        }
+        if let Some(request_id) = request_id.as_deref() {
+            if let Some(cached) = self.receipt_lookup(request_id) {
+                return cached;
+            }
+            if self.cancelled_request_ids.remove(request_id) {
+                let response = json!({
+                    "ok": false,
+                    "code": "cancelled",
+                    "reason": "cancelled_before_dispatch",
+                    "cancelled": true,
+                    "requestId": request_id,
+                    "error": format!("Request {request_id} was cancelled before dispatch"),
+                    "completedSteps": 0,
+                    "failedStep": Value::Null,
+                    "dispatch": {"dispatched": false},
+                    "observation": Value::Null,
+                    "verification": Value::Null,
+                });
+                self.record_receipt(request_id, &response);
+                return response;
+            }
+        }
+        let has_version_guard =
+            req.get("expectedFrameId").is_some() || req.get("expectedTreeRevision").is_some();
+        let validation = if has_version_guard {
+            self.validate_expected_versions(req, &command)
+        } else {
+            Ok(())
+        };
+        let deadline_expired = self
+            .request_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline);
+        let deadline_sensitive = !matches!(
+            command.as_str(),
+            "status" | "capabilities" | "cancel" | "image" | "release_held"
+        );
+        let mut response = if deadline_expired && deadline_sensitive {
+            json!({
+                "ok": false,
+                "code": "deadline_exceeded",
+                "reason": "deadline_exceeded",
+                "cancelled": true,
+                "error": "Request deadline expired before dispatch; no input was executed",
+                "completedSteps": 0,
+                "failedStep": 0,
+                "dispatch": {"dispatched": false},
+                "observation": Value::Null,
+                "verification": Value::Null,
+            })
+        } else {
+            match validation {
+                Ok(()) => {
+                    self.backend
+                        .set_request_context(session_id, request_id.as_deref());
+                    match self.dispatch(req) {
+                        Ok(value) => value,
+                        Err(error) => json!({
+                            "ok": false,
+                            "code": error.code,
+                            "error": error.message,
+                        }),
+                    }
+                }
+                Err(error) => json!({
+                    "ok": false,
+                    "code": error.code,
+                    "error": error.message,
+                }),
+            }
+        };
+        if let Some(request_id) = request_id.as_deref() {
+            if let Some(object) = response.as_object_mut() {
+                object.insert("requestId".into(), json!(request_id));
+            }
+            self.record_receipt(request_id, &response);
+        }
+        let _ = session_id;
+        response
+    }
+
+    fn receipt_lookup(&mut self, request_id: &str) -> Option<Value> {
+        self.prune_receipts();
+        self.receipts
+            .iter()
+            .find(|entry| entry.request_id == request_id)
+            .map(|entry| entry.response.clone())
+    }
+
+    fn record_receipt(&mut self, request_id: &str, response: &Value) {
+        self.prune_receipts();
+        self.receipts.retain(|entry| entry.request_id != request_id);
+        let approx_bytes = 256
+            + response
+                .get("image")
+                .and_then(Value::as_str)
+                .map(str::len)
+                .unwrap_or(0)
+            + response
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::len)
+                .unwrap_or(0);
+        self.receipts.push(ReceiptEntry {
+            request_id: request_id.to_string(),
+            response: response.clone(),
+            approx_bytes,
+            created: Instant::now(),
+        });
+        let mut total_bytes: usize = self.receipts.iter().map(|entry| entry.approx_bytes).sum();
+        while self.receipts.len() > MAX_RECEIPT_ENTRIES
+            || (total_bytes > MAX_RECEIPT_BYTES && self.receipts.len() > 1)
+        {
+            let removed = self.receipts.remove(0);
+            total_bytes = total_bytes.saturating_sub(removed.approx_bytes);
+        }
+    }
+
+    fn prune_receipts(&mut self) {
+        let now = Instant::now();
+        self.receipts
+            .retain(|entry| now.duration_since(entry.created) <= RECEIPT_TTL);
+    }
+
+    fn validate_expected_versions(&self, req: &Value, command: &str) -> Result<(), HelperError> {
+        if let Some(expected) = expected_version(req, "expectedFrameId")? {
+            let base = command.eq_ignore_ascii_case("zoom");
+            let current = self.current_frame_id_for_request(req, base);
+            if current != Some(expected) {
+                return Err(HelperError::new(
+                    "stale_target",
+                    format!(
+                        "expectedFrameId {expected} does not match the current frame ({})",
+                        current
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "none".to_string())
+                    ),
+                ));
+            }
+        }
+        if let Some(expected) = expected_version(req, "expectedTreeRevision")? {
+            let target = if command.eq_ignore_ascii_case("tree") {
+                tree_target_key(
+                    string_value(req, "app").as_deref(),
+                    request_window_id(req).as_deref(),
+                )
+            } else {
+                self.effective_tree_target(
+                    string_value(req, "app").as_deref(),
+                    request_window_id(req).as_deref(),
+                )
+            };
+            let current = self.tree_revisions.get(&target).copied();
+            if current != Some(expected) {
+                return Err(HelperError::new(
+                    "stale_target",
+                    format!(
+                        "expectedTreeRevision {expected} does not match the current tree revision for {target} ({})",
+                        current
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "none".to_string())
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn current_frame_id_for_request(&self, req: &Value, base: bool) -> Option<u64> {
+        let explicit_window = request_window_id(req);
+        let explicit_app = string_value(req, "app")
+            .map(|app| app.trim().to_string())
+            .filter(|app| !app.is_empty());
+        if let Some(window_id) = explicit_window.as_deref() {
+            let key = frame_scope_key(None, Some(window_id));
+            if base {
+                return self
+                    .scoped_base_frame_ids
+                    .get(&key)
+                    .or_else(|| self.scoped_frame_ids.get(&key))
+                    .copied();
+            }
+            return self.scoped_frame_ids.get(&key).copied();
+        }
+        if let Some(app) = explicit_app.as_deref() {
+            let key = frame_scope_key(Some(app), None);
+            if base {
+                return self
+                    .scoped_base_frame_ids
+                    .get(&key)
+                    .or_else(|| self.scoped_frame_ids.get(&key))
+                    .copied();
+            }
+            return self.scoped_frame_ids.get(&key).copied();
+        }
+        if base {
+            self.base_frame_id.or(self.current_frame_id)
+        } else {
+            self.current_frame_id
+        }
+    }
+
+    fn effective_tree_target(&self, app: Option<&str>, window_id: Option<&str>) -> String {
+        if window_id
+            .and_then(|value| {
+                let trimmed = value.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            })
+            .is_some()
+            || app.map(|value| !value.trim().is_empty()).unwrap_or(false)
+        {
+            return tree_target_key(app, window_id);
+        }
+        if let Some(window) = self.ax_window.as_deref() {
+            return tree_target_key(None, Some(window));
+        }
+        if let Some(app) = self.ax_app.as_deref() {
+            return tree_target_key(Some(app), None);
+        }
+        "default".to_string()
+    }
+
+    fn next_frame_id(&mut self) -> u64 {
+        self.frame_seq = self.frame_seq.saturating_add(1);
+        self.frame_seq
     }
 
     fn dispatch(&mut self, req: &Value) -> Result<Value, HelperError> {
@@ -161,8 +1018,15 @@ impl<B: Backend> App<B> {
                 let ms = number_value(req, "ms")
                     .unwrap_or(500.0)
                     .clamp(0.0, 10_000.0);
-                std::thread::sleep(Duration::from_millis(ms as u64));
-                Ok(json!({"ok": true, "waitedMs": ms as i64}))
+                let mut waited = Duration::from_millis(ms as u64);
+                if let Some(deadline) = self.request_deadline {
+                    // Sleep the exact remaining duration rather than truncating it to
+                    // whole milliseconds: truncation can wake just before the deadline
+                    // and let the next batch item run despite an expired budget.
+                    waited = waited.min(deadline.saturating_duration_since(Instant::now()));
+                }
+                std::thread::sleep(waited);
+                Ok(json!({"ok": true, "waitedMs": waited.as_millis() as i64}))
             }
             "screenshot" | "zoom" => self.capture_command(req, command == "zoom"),
             "tree" => self.tree_command(req),
@@ -362,12 +1226,17 @@ impl<B: Backend> App<B> {
                 }
                 let before = self.frontmost_snapshot();
                 self.backend.toggle_mouse(down, button)?;
+                let owner = request_owner(req);
                 if down {
-                    if !self.held_mouse.contains(&button) {
-                        self.held_mouse.push(button);
+                    if !self.held_mouse.iter().any(|held| held.button == button) {
+                        self.held_mouse.push(HeldButton {
+                            button,
+                            owner,
+                            expires_at: request_lease(req),
+                        });
                     }
                 } else {
-                    self.held_mouse.retain(|held| *held != button);
+                    self.held_mouse.retain(|held| held.button != button);
                 }
                 let changed = self.foreground_changed(before);
                 Ok(self.action_response(
@@ -391,15 +1260,83 @@ impl<B: Backend> App<B> {
                 )?;
                 self.record_input_target(req);
                 let normalized_key = key.trim().to_ascii_lowercase();
+                let owner = request_owner(req);
                 if down {
-                    if !self.held_keys.contains(&normalized_key) {
-                        self.held_keys.push(normalized_key);
+                    if !self.held_keys.iter().any(|held| held.key == normalized_key) {
+                        self.held_keys.push(HeldKey {
+                            key: normalized_key,
+                            owner,
+                            expires_at: request_lease(req),
+                        });
                     }
                 } else {
-                    self.held_keys.retain(|held| *held != normalized_key);
+                    self.held_keys.retain(|held| held.key != normalized_key);
                 }
                 let verb = if down { "down" } else { "up" };
                 self.input_response_with_route(req, format!("Key {key} {verb}."), None)
+            }
+            "release_held" => {
+                let owner = string_value(req, "ownedBy")
+                    .or_else(|| string_value(req, "heldOwner"))
+                    .or_else(|| string_value(req, "owner"));
+                let (mouse, keys) = self.release_held(owner.as_deref());
+                Ok(json!({
+                    "ok": true,
+                    "text": format!("Released held input ({} mouse, {} key(s)).", mouse.len(), keys.len()),
+                    "released": {"mouse": mouse, "keys": keys},
+                    "cancelled": false,
+                }))
+            }
+            "cancel" => {
+                let target_id = string_value(req, "targetRequestId")
+                    .or_else(|| string_value(req, "cancelRequestId"))
+                    .or_else(|| string_value(req, "requestId"))
+                    .map(|id| id.trim().to_string())
+                    .filter(|id| !id.is_empty());
+                if let Some(target) = target_id.as_deref() {
+                    self.cancelled_request_ids.insert(target.to_string());
+                }
+                // Release only held input owned by the cancelled request (or
+                // all held input in this session when no target is given).
+                let (mouse, keys) = self.release_held(target_id.as_deref());
+                Ok(json!({
+                    "ok": true,
+                    "cancelled": true,
+                    "targetRequestId": target_id,
+                    "text": format!("Cancelled request ({} mouse, {} key(s) released).", mouse.len(), keys.len()),
+                    "released": {"mouse": mouse, "keys": keys},
+                }))
+            }
+            "image" => {
+                let image_id = string_value(req, "imageId")
+                    .or_else(|| string_value(req, "id"))
+                    .map(|id| id.trim().to_string())
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        HelperError::new("bad_request", "command image requires an `imageId`")
+                    })?;
+                match self.images.lookup(&image_id) {
+                    Some(entry) => {
+                        let encoded = base64::engine::general_purpose::STANDARD.encode(&entry.jpeg);
+                        Ok(json!({
+                            "ok": true,
+                            "imageId": entry.id,
+                            "image": encoded,
+                            "imageWidth": entry.width,
+                            "imageHeight": entry.height,
+                            "width": entry.width,
+                            "height": entry.height,
+                            "frameId": entry.frame_id,
+                            "text": format!("Image {} attached: {}x{} pixels.", entry.id, entry.width, entry.height),
+                        }))
+                    }
+                    None => Ok(json!({
+                        "ok": false,
+                        "code": "image_not_found",
+                        "imageId": image_id,
+                        "error": format!("Image handle {image_id} is expired or evicted; take a fresh screenshot"),
+                    })),
+                }
             }
             "shutdown" => {
                 self.exit_requested = true;
@@ -512,32 +1449,61 @@ impl<B: Backend> App<B> {
             .unwrap_or(all_ax_like);
         for (index, action) in actions.iter().enumerate() {
             let step = index + 1;
-            let mut step_action = action.clone();
-            if let Some(obj) = step_action.as_object_mut() {
-                let command = string_value(action, "command")
-                    .unwrap_or_default()
-                    .to_lowercase();
-                if matches!(command.as_str(), "invoke" | "select" | "type" | "key")
-                    && obj.get("refreshTree").is_none()
-                {
+            if let Some(deadline) = self.request_deadline {
+                if Instant::now() >= deadline {
+                    return Ok(json!({
+                        "ok": false,
+                        "code": "deadline_exceeded",
+                        "reason": "deadline_exceeded",
+                        "cancelled": true,
+                        "error": format!("Action=batch deadline expired before item {step}; remaining input was not executed"),
+                        "completedSteps": index,
+                        "failedStep": step,
+                        "dispatch": {"dispatched": index > 0, "completedSteps": index},
+                        "observation": Value::Null,
+                        "verification": Value::Null,
+                    }));
+                }
+            }
+            let command = string_value(action, "command")
+                .unwrap_or_default()
+                .to_lowercase();
+            let needs_refresh_flag =
+                matches!(command.as_str(), "invoke" | "select" | "type" | "key")
+                    && action.get("refreshTree").is_none();
+            // Request-level targeting applies to every step unless the step
+            // overrides it, so a window-scoped batch keeps acting on that
+            // window even for background windows of an app.
+            let needs_target = ["app", "windowId", "input"]
+                .iter()
+                .any(|key| req.get(*key).is_some() && action.get(*key).is_none());
+            let mut step_action = (needs_refresh_flag || needs_target).then(|| action.clone());
+            if let Some(obj) = step_action.as_mut().and_then(Value::as_object_mut) {
+                if needs_refresh_flag {
                     obj.insert("refreshTree".into(), Value::Bool(false));
                 }
-                // Request-level targeting applies to every step unless the
-                // step overrides it, so a window-scoped batch keeps acting
-                // on that window even for background windows of an app.
-                for key in ["app", "windowId", "input"] {
-                    if obj.get(key).is_none() {
-                        if let Some(value) = req.get(key) {
-                            obj.insert(key.into(), value.clone());
+                if needs_target {
+                    for key in ["app", "windowId", "input"] {
+                        if obj.get(key).is_none() {
+                            if let Some(value) = req.get(key) {
+                                obj.insert(key.into(), value.clone());
+                            }
                         }
                     }
                 }
             }
-            if let Err(error) = self.dispatch(&step_action) {
-                return Err(HelperError::new(
-                    error.code,
-                    format!("Action=batch item {step}: {}", error.message),
-                ));
+            let step_request = step_action.as_ref().unwrap_or(action);
+            if let Err(error) = self.dispatch(step_request) {
+                return Ok(json!({
+                    "ok": false,
+                    "code": error.code,
+                    "error": format!("Action=batch item {step}: {}", error.message),
+                    "completedSteps": index,
+                    "failedStep": step,
+                    "dispatch": {"dispatched": index > 0, "completedSteps": index},
+                    "observation": Value::Null,
+                    "verification": Value::Null,
+                }));
             }
         }
         let mut response = json!({"ok": true, "text": "ok", "actionsRun": actions.len()});
@@ -557,10 +1523,13 @@ impl<B: Backend> App<B> {
                 max_depth,
             ) {
                 Ok(tree) => {
+                    let target_key =
+                        self.effective_tree_target(app.as_deref(), window_id.as_deref());
                     response = self.ax_tree_response(
                         &tree,
                         Some(&format!("ok ({} actions).", actions.len())),
                         false,
+                        &target_key,
                     );
                     response["actionsRun"] = json!(actions.len());
                 }
@@ -575,6 +1544,15 @@ impl<B: Backend> App<B> {
             if let Some(text) = response.get("text").and_then(Value::as_str) {
                 response["text"] = json!(self.text_with_held_reminder(text));
             }
+        }
+        response["completedSteps"] = json!(actions.len());
+        response["failedStep"] = Value::Null;
+        response["dispatch"] = json!({"dispatched": true, "steps": actions.len()});
+        if response.get("observation").is_none() {
+            response["observation"] = Value::Null;
+        }
+        if response.get("verification").is_none() {
+            response["verification"] = Value::Null;
         }
         Ok(response)
     }
@@ -594,6 +1572,7 @@ impl<B: Backend> App<B> {
             max_elements,
             max_depth,
         )?;
+        let target_key = tree_target_key(app.as_deref(), window_id.as_deref());
         self.ax_app = app;
         self.ax_window = window_id;
         self.ax_max_elements = max_elements;
@@ -602,7 +1581,7 @@ impl<B: Backend> App<B> {
             .get("showDiff")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        Ok(self.ax_tree_response(&tree, None, show_diff))
+        Ok(self.ax_tree_response(&tree, None, show_diff, &target_key))
     }
 
     fn ax_action_command(&mut self, req: &Value, select: bool) -> Result<Value, HelperError> {
@@ -743,7 +1722,10 @@ impl<B: Backend> App<B> {
             max_elements,
             max_depth,
         ) {
-            Ok(tree) => Ok(self.ax_tree_response(&tree, Some(&prefix), false)),
+            Ok(tree) => {
+                let target_key = self.effective_tree_target(app.as_deref(), window_id.as_deref());
+                Ok(self.ax_tree_response(&tree, Some(&prefix), false, &target_key))
+            }
             Err(error) => Ok(json!({
                 "ok": true,
                 "dispatched": true,
@@ -757,13 +1739,19 @@ impl<B: Backend> App<B> {
         if self.held_mouse.is_empty() && self.held_keys.is_empty() {
             return Value::Null;
         }
+        let mouse: Vec<&str> = self
+            .held_mouse
+            .iter()
+            .map(|held| mouse_button_name(held.button))
+            .collect();
+        let keys: Vec<&str> = self
+            .held_keys
+            .iter()
+            .map(|held| held.key.as_str())
+            .collect();
         json!({
-            "mouse": self.held_mouse.iter().map(|button| match button {
-                MouseButton::Left => "left",
-                MouseButton::Right => "right",
-                MouseButton::Middle => "middle",
-            }).collect::<Vec<_>>(),
-            "keys": self.held_keys,
+            "mouse": mouse,
+            "keys": keys,
         })
     }
 
@@ -812,6 +1800,14 @@ impl<B: Backend> App<B> {
             if let Some(route) = route {
                 object.insert("route".into(), json!(route));
             }
+            let dispatch = json!({
+                "dispatched": true,
+                "route": route,
+                "foregroundChanged": Value::Null,
+            });
+            object.insert("dispatch".into(), dispatch);
+            object.entry("completedSteps").or_insert_with(|| json!(1));
+            object.entry("failedStep").or_insert(Value::Null);
             let held = self.held_input_json();
             if !held.is_null() {
                 object.insert("heldInput".into(), held);
@@ -826,15 +1822,24 @@ impl<B: Backend> App<B> {
             "text": text,
             "dispatched": true,
         });
-        if let Some(receipt) = receipt {
-            payload["route"] = json!(receipt.route);
-            payload["foregroundChanged"] = match receipt.foreground_changed {
+        let route = receipt.map(|receipt| receipt.route);
+        let foreground_changed = receipt.and_then(|receipt| receipt.foreground_changed);
+        if let Some(route) = route {
+            payload["route"] = json!(route);
+            payload["foregroundChanged"] = match foreground_changed {
                 Some(changed) => json!(changed),
                 None => Value::Null,
             };
         } else {
             payload["foregroundChanged"] = Value::Null;
         }
+        payload["dispatch"] = json!({
+            "dispatched": true,
+            "route": route,
+            "foregroundChanged": foreground_changed,
+        });
+        payload["completedSteps"] = json!(1);
+        payload["failedStep"] = Value::Null;
         let held = self.held_input_json();
         if !held.is_null() {
             payload["heldInput"] = held;
@@ -900,7 +1905,9 @@ impl<B: Backend> App<B> {
                 if req_window.is_some() {
                     self.ax_window = req_window;
                 }
-                let mut payload = self.ax_tree_response(&tree, Some(&action_text), false);
+                let target_key = self.effective_tree_target(app.as_deref(), window_id.as_deref());
+                let mut payload =
+                    self.ax_tree_response(&tree, Some(&action_text), false, &target_key);
                 self.decorate_input_payload(&mut payload, route);
                 Ok(payload)
             }
@@ -916,7 +1923,13 @@ impl<B: Backend> App<B> {
         }
     }
 
-    fn ax_tree_response(&mut self, tree: &AxTree, prefix: Option<&str>, show_diff: bool) -> Value {
+    fn ax_tree_response(
+        &mut self,
+        tree: &AxTree,
+        prefix: Option<&str>,
+        show_diff: bool,
+        target_key: &str,
+    ) -> Value {
         let mut text = String::new();
         if let Some(prefix) = prefix {
             text.push_str(prefix);
@@ -928,20 +1941,29 @@ impl<B: Backend> App<B> {
             tree.element_count,
             tree.truncated,
         ));
-        let key = tree_comparison_key(tree, self.ax_max_elements, self.ax_max_depth);
+        let comparison_key = tree_comparison_key(tree, self.ax_max_elements, self.ax_max_depth);
+        let mut key = String::with_capacity(target_key.len() + 1 + comparison_key.len());
+        key.push_str(target_key);
+        key.push('|');
+        key.push_str(&comparison_key);
+        self.tree_revision = self.tree_revision.saturating_add(1);
+        let revision = self.tree_revision;
+        if let Some(slot) = self.tree_revisions.get_mut(target_key) {
+            *slot = revision;
+        } else {
+            self.tree_revisions.insert(target_key.to_string(), revision);
+        }
         let mut changed = true;
+        let mut previous_revision = None;
         let body = if show_diff {
-            match self
-                .last_tree
-                .as_ref()
-                .filter(|snapshot| snapshot.key == key)
-            {
+            match self.last_trees.get(&key) {
                 Some(previous) => {
+                    previous_revision = Some(previous.revision);
                     let diff = diff_ax_lines(&previous.lines, &tree.lines);
                     changed = !diff.is_empty();
                     if changed {
                         format!(
-                            "Changes since the previous accessibility tree (+ added, - removed):\n{}",
+                            "Changes since the previous accessibility tree for this target (+ added, - removed):\n{}",
                             diff.join("\n")
                         )
                     } else {
@@ -957,14 +1979,18 @@ impl<B: Backend> App<B> {
         } else {
             tree.render()
         };
-        self.last_tree = Some(TreeSnapshot {
+        self.last_trees.insert(
             key,
-            lines: tree.lines.clone(),
-        });
+            TreeSnapshot {
+                lines: tree.lines.clone(),
+                revision,
+            },
+        );
         if !body.is_empty() {
             text.push('\n');
             text.push_str(&body);
         }
+        let _ = std::fmt::Write::write_fmt(&mut text, format_args!("\ntreeRevision: {revision}"));
         let mut payload = json!({
             "ok": true,
             "text": text,
@@ -973,10 +1999,22 @@ impl<B: Backend> App<B> {
             "elementCount": tree.element_count,
             "actionableCount": tree.actionable_count,
             "truncated": tree.truncated,
+            "treeRevision": revision,
+            "observation": {
+                "kind": "tree",
+                "treeRevision": revision,
+                "app": tree.app,
+                "windowTitle": tree.window_title,
+                "elementCount": tree.element_count,
+                "truncated": tree.truncated,
+            },
         });
         if show_diff {
             payload["diff"] = json!(true);
             payload["changed"] = json!(changed);
+            if let Some(previous) = previous_revision {
+                payload["previousTreeRevision"] = json!(previous);
+            }
         }
         payload
     }
@@ -986,9 +2024,11 @@ impl<B: Backend> App<B> {
         let methods: &[&str] = &[
             "activate",
             "batch",
+            "cancel",
             "click",
             "doubleClick",
             "drag",
+            "expect",
             "findApps",
             "frontmost",
             "getAccessibilityTree",
@@ -999,6 +2039,7 @@ impl<B: Backend> App<B> {
             "getState",
             "getWindow",
             "getWindows",
+            "image",
             "invoke",
             "key",
             "launchApp",
@@ -1009,6 +2050,7 @@ impl<B: Backend> App<B> {
             "paste",
             "performAction",
             "pressKey",
+            "releaseHeld",
             "rightClick",
             "screenshot",
             "scroll",
@@ -1021,11 +2063,21 @@ impl<B: Backend> App<B> {
             "tree",
             "type",
             "typeText",
+            "verify",
+            "fillForm",
             "wait",
+            "waitUntil",
             "zoom",
         ];
         let mut payload = json!({
             "ok": true,
+            "protocol": PROTOCOL_VERSION,
+            "protocolVersion": 2,
+            "helperEpoch": self.helper_epoch,
+            "features": HELPER_FEATURES,
+            "backend": self.backend.platform(),
+            "degradation": Value::Null,
+            "lastRequestMs": self.last_request_ms,
             "platform": self.backend.platform(),
             "permissions": status.permissions,
             "appLevelAccessibility": self.backend.ax_available(),
@@ -1070,6 +2122,12 @@ impl<B: Backend> App<B> {
         let mut payload = json!({
             "ok": true,
             "protocol": PROTOCOL_VERSION,
+            "protocolVersion": 2,
+            "helperEpoch": self.helper_epoch,
+            "features": HELPER_FEATURES,
+            "backend": self.backend.platform(),
+            "degradation": Value::Null,
+            "lastRequestMs": self.last_request_ms,
             "version": HELPER_VERSION,
             "pid": std::process::id(),
             "platform": self.backend.platform(),
@@ -1091,6 +2149,13 @@ impl<B: Backend> App<B> {
     }
 
     fn capture_command(&mut self, req: &Value, zoom: bool) -> Result<Value, HelperError> {
+        // Persisting the JPEG to disk is the default (protocol v1 behavior).
+        // Internal automatic refreshes opt out with `persist: false`.
+        let persist = req.get("persist").and_then(Value::as_bool).unwrap_or(true);
+        let include_image = req
+            .get("includeImage")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let max_edge = number_value(req, "maxWidth")
             .unwrap_or(DEFAULT_SCREENSHOT_MAX_EDGE as f64)
             .clamp(64.0, MAX_SCREENSHOT_MAX_EDGE as f64)
@@ -1221,9 +2286,19 @@ impl<B: Backend> App<B> {
                 self.frame_app = requested_app.clone();
                 self.frame_window = requested_window.clone();
             }
-            let jpeg = encode_jpeg(&zoomed)?;
-            let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
-            return Ok(self.capture_response(true, frame, image_b64, scope_key));
+            let jpeg: JpegBytes = encode_jpeg(&zoomed)?.into();
+            let frame_id = self.next_frame_id();
+            return Ok(self.capture_response(
+                CaptureResponseArgs {
+                    zoom: true,
+                    scope_key,
+                    persist,
+                    frame_id,
+                    include_image,
+                },
+                frame,
+                jpeg,
+            ));
         }
 
         let wait_ms = number_value(req, "waitForNewFrameMs")
@@ -1247,8 +2322,7 @@ impl<B: Backend> App<B> {
                 image_height: image.height() as f64,
                 bounds: fresh.bounds,
             };
-            let jpeg = encode_jpeg(&image)?;
-            let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+            let jpeg: JpegBytes = encode_jpeg(&image)?.into();
             self.frame_app = requested_app.clone();
             self.frame_window = requested_window.clone();
             self.frame_window_title = target_title;
@@ -1258,18 +2332,40 @@ impl<B: Backend> App<B> {
             if requested_window.is_some() {
                 self.ax_window = requested_window;
             }
-            return Ok(self.capture_response(false, frame, image_b64, scope_key));
+            let frame_id = self.next_frame_id();
+            return Ok(self.capture_response(
+                CaptureResponseArgs {
+                    zoom: false,
+                    scope_key,
+                    persist,
+                    frame_id,
+                    include_image,
+                },
+                frame,
+                jpeg,
+            ));
         }
 
         if let Some(generation) = self.backend.frame_generation() {
             if let Some(entry) = self.screenshot_cache.get(&max_edge) {
                 if entry.generation == generation {
                     let frame = entry.frame;
-                    let image_b64 = entry.image_b64.clone();
+                    let jpeg = entry.jpeg.clone();
+                    let frame_id = entry.frame_id;
                     self.frame_app = None;
                     self.frame_window = None;
                     self.frame_window_title = None;
-                    return Ok(self.capture_response(false, frame, image_b64, None));
+                    return Ok(self.capture_response(
+                        CaptureResponseArgs {
+                            zoom: false,
+                            scope_key: None,
+                            persist,
+                            frame_id,
+                            include_image,
+                        },
+                        frame,
+                        jpeg,
+                    ));
                 }
             }
         }
@@ -1290,31 +2386,65 @@ impl<B: Backend> App<B> {
             image_height: scaled.image.height() as f64,
             bounds: scaled.bounds,
         };
-        let jpeg = encode_jpeg(&scaled.image)?;
-        let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+        let jpeg: JpegBytes = encode_jpeg(&scaled.image)?.into();
+        let frame_id = self.next_frame_id();
         if let Some(generation) = self.backend.frame_generation() {
             self.screenshot_cache
                 .retain(|_, entry| entry.generation == generation);
-            if !self.screenshot_cache.contains_key(&max_edge)
-                && self.screenshot_cache.len() >= MAX_SCREENSHOT_CACHE_ENTRIES
-            {
-                if let Some(key) = self.screenshot_cache.keys().next().copied() {
-                    self.screenshot_cache.remove(&key);
-                }
-            }
-            self.screenshot_cache.insert(
-                max_edge,
-                CachedScreenshot {
-                    generation,
-                    image_b64: image_b64.clone(),
-                    frame,
-                },
-            );
+            let entry = CachedScreenshot {
+                generation,
+                jpeg: Arc::clone(&jpeg),
+                frame,
+                frame_id,
+            };
+            self.insert_screenshot_cache(max_edge, entry);
         }
         self.frame_app = None;
         self.frame_window = None;
         self.frame_window_title = None;
-        Ok(self.capture_response(false, frame, image_b64, None))
+        Ok(self.capture_response(
+            CaptureResponseArgs {
+                zoom: false,
+                scope_key: None,
+                persist,
+                frame_id,
+                include_image,
+            },
+            frame,
+            jpeg,
+        ))
+    }
+
+    /// Bounded screenshot cache: entry count and total JPEG bytes.
+    fn insert_screenshot_cache(&mut self, max_edge: u32, entry: CachedScreenshot) {
+        self.screenshot_cache.insert(max_edge, entry);
+        loop {
+            let total_bytes: usize = self
+                .screenshot_cache
+                .values()
+                .map(|cached| cached.jpeg.len())
+                .sum();
+            if self.screenshot_cache.len() <= MAX_SCREENSHOT_CACHE_ENTRIES
+                && total_bytes <= MAX_SCREENSHOT_CACHE_BYTES
+            {
+                break;
+            }
+            if self.screenshot_cache.len() <= 1 {
+                break;
+            }
+            let oldest = self
+                .screenshot_cache
+                .iter()
+                .filter(|(key, _)| **key != max_edge)
+                .min_by_key(|(_, cached)| cached.frame_id)
+                .map(|(key, _)| *key);
+            match oldest {
+                Some(key) => {
+                    self.screenshot_cache.remove(&key);
+                }
+                None => break,
+            }
+        }
     }
 
     fn wants_directed_input(&self, req: &Value) -> bool {
@@ -1419,7 +2549,7 @@ impl<B: Backend> App<B> {
             if background {
                 self.record_input_target(req);
                 return Ok(ActionReceipt {
-                    route: "background",
+                    route: self.backend.directed_input_route(),
                     foreground_changed: None,
                 });
             }
@@ -1488,7 +2618,7 @@ impl<B: Backend> App<B> {
             if background {
                 self.record_input_target(req);
                 return Ok(ActionReceipt {
-                    route: "background",
+                    route: self.backend.directed_input_route(),
                     foreground_changed: None,
                 });
             }
@@ -1539,7 +2669,7 @@ impl<B: Backend> App<B> {
             )? {
                 self.record_input_target(req);
                 return Ok(ActionReceipt {
-                    route: "background",
+                    route: self.backend.directed_input_route(),
                     foreground_changed: None,
                 });
             }
@@ -1564,7 +2694,7 @@ impl<B: Backend> App<B> {
                 .type_directed_window(text, app.as_deref(), window_id.as_deref())?
             {
                 self.record_input_target(req);
-                return Ok("background");
+                return Ok(self.backend.directed_input_route());
             }
         }
         self.ensure_controllable()?;
@@ -1596,7 +2726,7 @@ impl<B: Backend> App<B> {
                 .key_directed_window(combo, app.as_deref(), window_id.as_deref())?
             {
                 self.record_input_target(req);
-                return Ok("background");
+                return Ok(self.backend.directed_input_route());
             }
         }
         self.ensure_controllable()?;
@@ -1607,23 +2737,40 @@ impl<B: Backend> App<B> {
 
     fn capture_response(
         &mut self,
-        zoom: bool,
+        args: CaptureResponseArgs,
         frame: Frame,
-        image_b64: String,
-        scope_key: Option<String>,
+        jpeg: JpegBytes,
     ) -> Value {
+        let CaptureResponseArgs {
+            zoom,
+            scope_key,
+            persist,
+            frame_id,
+            include_image,
+        } = args;
         self.frame = Some(frame);
+        self.current_frame_id = Some(frame_id);
         if let Some(key) = scope_key.as_deref() {
             self.scoped_frames.insert(key.to_string(), frame);
+            self.scoped_frame_ids.insert(key.to_string(), frame_id);
             if !zoom {
                 self.scoped_base_frames.insert(key.to_string(), frame);
+                self.scoped_base_frame_ids.insert(key.to_string(), frame_id);
             }
         } else if !zoom {
             self.base_frame = Some(frame);
+            self.base_frame_id = Some(frame_id);
         }
         let width = frame.image_width as u32;
         let height = frame.image_height as u32;
-        let saved_path = save_screenshot_file(&image_b64);
+        let image_id = self
+            .images
+            .insert(Arc::clone(&jpeg), width, height, frame_id);
+        let saved_path = if persist {
+            save_screenshot_file(&jpeg)
+        } else {
+            None
+        };
         let mut text = if zoom {
             format!(
                 "Zoomed screenshot attached: {width}x{height} pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns the full-screen frame; another zoom selects from the un-zoomed screenshot."
@@ -1636,22 +2783,43 @@ impl<B: Backend> App<B> {
         if let Some(path) = saved_path.as_deref() {
             text.push_str(&format!("\nSaved image: {path}"));
         }
+        text.push_str(&format!("\nframeId: {frame_id}\nimageId: {image_id}"));
+        if !include_image {
+            text.push_str(
+                "\nImage payload omitted (includeImage=false); fetch it with command `image` and this imageId.",
+            );
+        }
         let mut payload = json!({
             "ok": true,
             "text": text,
-            "image": image_b64,
             "imageWidth": width,
             "imageHeight": height,
             "width": width,
             "height": height,
             "pixelWidth": width,
             "pixelHeight": height,
+            "frameId": frame_id,
+            "imageId": image_id,
+            "observation": {
+                "kind": if zoom { "zoom" } else { "screenshot" },
+                "frameId": frame_id,
+                "imageId": image_id,
+                "width": width,
+                "height": height,
+                "included": include_image,
+            },
+            "verification": Value::Null,
             "frontmost": self.backend.frontmost().unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0})),
             "screenPoints": {
                 "width": frame.bounds.width.round() as i64,
                 "height": frame.bounds.height.round() as i64,
             },
         });
+        if include_image {
+            payload["image"] = json!(base64::engine::general_purpose::STANDARD.encode(&jpeg));
+        } else {
+            payload["imageOmitted"] = json!(true);
+        }
         if let Some(path) = saved_path {
             payload["path"] = json!(path);
         }
@@ -1766,14 +2934,38 @@ fn scale_to_max_edge(image: RgbaImage, max_edge: u32, allow_upscale: bool) -> Rg
     let (nw, nh) = scaled_dimensions(w, h, max_edge, allow_upscale);
     if nw == w && nh == h {
         image
-    } else if nw <= w && nh <= h {
-        // Screenshots are downscaled by an integer-ish factor. Area averaging
-        // (thumbnail) is both faster than a Lanczos kernel and avoids aliasing
-        // thin UI strokes; it is the common path for full-screen captures.
-        image::imageops::thumbnail(&image, nw, nh)
     } else {
-        // Zoom can upscale a small crop; use a smooth filter for that path.
-        resize(&image, nw, nh, FilterType::CatmullRom)
+        let downscale = nw <= w && nh <= h;
+        // Full-screen captures are downscaled with a SIMD box filter, which
+        // avoids aliasing thin UI strokes while staying faster than scalar
+        // thumbnailing. Zoom can upscale a small crop; use a smooth SIMD
+        // Catmull-Rom filter there. Keep the image-crate paths as fallbacks
+        // for uncommon layouts the fast resizer rejects.
+        let mut resized = RgbaImage::new(nw, nh);
+        let filter = if downscale {
+            FastFilterType::Box
+        } else {
+            FastFilterType::CatmullRom
+        };
+        // Screen captures are opaque; skipping alpha premultiplication avoids a
+        // second full-frame temporary buffer without changing screenshot pixels.
+        let options = ResizeOptions::new()
+            .resize_alg(ResizeAlg::Convolution(filter))
+            .use_alpha(false);
+        let resized_ok = match (
+            FastImageRef::new(w, h, image.as_raw(), FastPixelType::U8x4),
+            FastImage::from_slice_u8(nw, nh, resized.as_mut(), FastPixelType::U8x4),
+        ) {
+            (Ok(src), Ok(mut dst)) => Resizer::new().resize(&src, &mut dst, &options).is_ok(),
+            _ => false,
+        };
+        if resized_ok {
+            resized
+        } else if downscale {
+            image::imageops::thumbnail(&image, nw, nh)
+        } else {
+            resize(&image, nw, nh, FilterType::CatmullRom)
+        }
     }
 }
 
@@ -1813,43 +3005,104 @@ fn prune_screenshot_dir(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let path = entry.path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("jpg") {
                 return None;
             }
-            let modified = entry
-                .metadata()
-                .and_then(|meta| meta.modified())
+            let metadata = entry.metadata().ok();
+            let modified = metadata
+                .as_ref()
+                .and_then(|meta| meta.modified().ok())
                 .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            Some((modified, path))
+            let bytes = metadata.map(|meta| meta.len()).unwrap_or(0);
+            Some((modified, bytes, path))
         })
         .collect();
-    if files.len() <= MAX_SCREENSHOT_FILES {
+    if files.len() <= MAX_SCREENSHOT_FILES
+        && files.iter().map(|(_, bytes, _)| *bytes).sum::<u64>() <= MAX_SCREENSHOT_DIR_BYTES
+    {
         return;
     }
-    files.sort_by_key(|(modified, _)| Reverse(*modified));
-    for (_, path) in files.into_iter().skip(MAX_SCREENSHOT_FILES) {
+    files.sort_by_key(|(modified, _, _)| Reverse(*modified));
+    let mut total_bytes: u64 = 0;
+    let mut kept = 0usize;
+    for (_, bytes, path) in files {
+        kept += 1;
+        total_bytes = total_bytes.saturating_add(bytes);
+        if kept <= MAX_SCREENSHOT_FILES && total_bytes <= MAX_SCREENSHOT_DIR_BYTES {
+            continue;
+        }
         let _ = std::fs::remove_file(path);
+        total_bytes = total_bytes.saturating_sub(bytes);
     }
 }
 
-/// Persist the exact JPEG the model sees and return its absolute path. The
-/// in-memory response still carries base64 for existing clients; the path lets
-/// a harness open the capture later without decoding or copying it.
-fn save_screenshot_file(image_b64: &str) -> Option<String> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(image_b64)
-        .ok()?;
+fn schedule_prune_screenshot_dir(dir: PathBuf) {
+    static PRUNE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if PRUNE_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("cua-screenshot-prune".into())
+        .spawn(move || {
+            prune_screenshot_dir(&dir);
+            PRUNE_RUNNING.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        PRUNE_RUNNING.store(false, Ordering::Release);
+    }
+}
+
+/// Persist the exact JPEG bytes the model sees and return their absolute path.
+/// The caller already has the encoded bytes, so this writes them directly
+/// instead of Base64-decoding the response string again. Cleanup of older
+/// cached screenshots runs in the background so it never blocks the response.
+fn save_screenshot_file(jpeg: &[u8]) -> Option<String> {
     let dir = screenshot_cache_dir();
     std::fs::create_dir_all(&dir).ok()?;
     let seq = SCREENSHOT_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = dir.join(format!("cua-{}-{seq:06}.jpg", std::process::id()));
-    std::fs::write(&path, bytes).ok()?;
-    prune_screenshot_dir(&dir);
+    std::fs::write(&path, jpeg).ok()?;
+    schedule_prune_screenshot_dir(dir);
     Some(path.to_string_lossy().to_string())
+}
+
+fn expected_version(req: &Value, key: &str) -> Result<Option<u64>, HelperError> {
+    let Some(value) = req.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    if let Some(number) = value.as_u64() {
+        return Ok(Some(number));
+    }
+    if let Some(number) = value
+        .as_str()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+    {
+        return Ok(Some(number));
+    }
+    Err(HelperError::new(
+        "bad_request",
+        format!("`{key}` must be a non-negative integer version"),
+    ))
+}
+
+fn tree_target_key(app: Option<&str>, window_id: Option<&str>) -> String {
+    if let Some(window_id) = window_id.map(str::trim).filter(|value| !value.is_empty()) {
+        format!("w:{window_id}")
+    } else if let Some(app) = app.map(str::trim).filter(|value| !value.is_empty()) {
+        format!("a:{app}")
+    } else {
+        "default".to_string()
+    }
 }
 
 fn number_value(req: &Value, key: &str) -> Option<f64> {
@@ -1872,6 +3125,160 @@ fn request_window_id(req: &Value) -> Option<String> {
     string_value(req, "windowId")
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+fn new_helper_epoch() -> String {
+    format!(
+        "epoch-{}-{}",
+        std::process::id(),
+        HELPER_EPOCH_SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn mouse_button_name(button: MouseButton) -> &'static str {
+    match button {
+        MouseButton::Left => "left",
+        MouseButton::Right => "right",
+        MouseButton::Middle => "middle",
+    }
+}
+
+fn request_session_id(req: &Value) -> Option<String> {
+    req.get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn request_command_lower(req: &Value) -> String {
+    string_value(req, "command")
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase()
+}
+
+pub(crate) fn parse_deadline_ms(req: &Value) -> Option<u64> {
+    match req.get("deadlineMs") {
+        Some(Value::Number(number)) => number.as_u64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|value| *value >= 0.0)
+                .map(|value| value as u64)
+        }),
+        Some(Value::String(text)) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+/// Values above 1e11 are absolute Unix-epoch milliseconds; smaller values are
+/// a relative budget starting at request admission. This matches the Swift
+/// helper so clients can pass either form to any platform.
+pub(crate) fn request_deadline_instant(ms: u64, started: Instant, now: SystemTime) -> Instant {
+    const ABSOLUTE_EPOCH_THRESHOLD_MS: u64 = 100_000_000_000;
+    if ms > ABSOLUTE_EPOCH_THRESHOLD_MS {
+        let now_ms = now
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(0);
+        started + Duration::from_millis(ms.saturating_sub(now_ms))
+    } else {
+        started + Duration::from_millis(ms)
+    }
+}
+
+/// Copy `target.app` / `target.windowId` into the legacy top-level request
+/// fields when the caller only provided the structured target object.
+fn normalize_request_target(req: &Value) -> Option<Value> {
+    let target = req.get("target").and_then(Value::as_object)?;
+    let mut normalized = req.clone();
+    let object = normalized.as_object_mut()?;
+    if object.get("app").is_none() {
+        if let Some(app) = target.get("app") {
+            if let Some(name) = app
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    app.get("app")
+                        .or_else(|| app.get("name"))
+                        .or_else(|| app.get("bundleId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                })
+            {
+                object.insert("app".into(), json!(name));
+            }
+        }
+    }
+    if object.get("windowId").is_none() {
+        if let Some(window_id) = target.get("windowId").and_then(|value| match value {
+            Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_string()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        }) {
+            object.insert("windowId".into(), json!(window_id));
+        }
+    }
+    Some(normalized)
+}
+
+fn request_owner(req: &Value) -> Option<String> {
+    req.get("owner")
+        .or_else(|| req.get("leaseOwner"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|owner| !owner.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            req.get("requestId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|owner| !owner.is_empty())
+                .map(str::to_string)
+        })
+}
+
+fn request_lease(req: &Value) -> Option<Instant> {
+    number_value(req, "leaseMs")
+        .or_else(|| number_value(req, "heldLeaseMs"))
+        .filter(|ms| *ms > 0.0)
+        .map(|ms| Instant::now() + Duration::from_millis(ms as u64))
+}
+
+/// Every helper response carries the same structured result envelope so
+/// callers can distinguish dispatch from observation and verification without
+/// guessing from free-form text. Existing commands keep their fields.
+fn apply_structured_defaults(response: &mut Value) {
+    let Some(object) = response.as_object_mut() else {
+        return;
+    };
+    let ok = object.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    object.entry("completedSteps").or_insert(Value::Null);
+    object.entry("failedStep").or_insert(Value::Null);
+    if !object.contains_key("dispatch") && ok {
+        if let Some(dispatched) = object.get("dispatched").and_then(Value::as_bool) {
+            let route = object.get("route").cloned().unwrap_or(Value::Null);
+            let foreground_changed = object
+                .get("foregroundChanged")
+                .cloned()
+                .unwrap_or(Value::Null);
+            object.insert(
+                "dispatch".into(),
+                json!({
+                    "dispatched": dispatched,
+                    "route": route,
+                    "foregroundChanged": foreground_changed,
+                }),
+            );
+        }
+    }
+    object.entry("observation").or_insert(Value::Null);
+    object.entry("verification").or_insert(Value::Null);
+    object.entry("dispatch").or_insert(Value::Null);
 }
 
 fn bool_value(req: &Value, key: &str) -> bool {
@@ -2020,6 +3427,20 @@ mod tests {
     use crate::protocol::Permissions;
     use image::RgbaImage;
 
+    #[test]
+    fn scale_to_max_edge_preserves_dimensions_and_solid_color() {
+        let source = RgbaImage::from_pixel(64, 32, image::Rgba([10, 200, 30, 255]));
+        let downscaled = scale_to_max_edge(source.clone(), 16, false);
+        assert_eq!(downscaled.dimensions(), (16, 8));
+        assert!(downscaled
+            .pixels()
+            .all(|pixel| pixel.0 == [10, 200, 30, 255]));
+
+        let upscaled = scale_to_max_edge(source, 128, true);
+        assert_eq!(upscaled.dimensions(), (128, 64));
+        assert!(upscaled.pixels().all(|pixel| pixel.0 == [10, 200, 30, 255]));
+    }
+
     struct FakeBackend {
         width: u32,
         height: u32,
@@ -2052,6 +3473,11 @@ mod tests {
         listed_windows: Vec<Value>,
         directed_clicks: Vec<(Option<String>, Option<String>, f64, f64)>,
         directed_click_ok: bool,
+        directed_drag_ok: bool,
+        directed_scroll_ok: bool,
+        directed_type_ok: bool,
+        directed_key_ok: bool,
+        directed_route: &'static str,
         session_locked: bool,
         elevated: Option<bool>,
         capture_available: Option<bool>,
@@ -2094,6 +3520,11 @@ mod tests {
                 listed_windows: Vec::new(),
                 directed_clicks: Vec::new(),
                 directed_click_ok: true,
+                directed_drag_ok: false,
+                directed_scroll_ok: false,
+                directed_type_ok: false,
+                directed_key_ok: false,
+                directed_route: "background",
                 session_locked: false,
                 elevated: None,
                 capture_available: None,
@@ -2235,13 +3666,14 @@ mod tests {
 
         fn ax_tree(
             &mut self,
-            _app: Option<&str>,
+            app: Option<&str>,
             _max_elements: usize,
             _max_depth: usize,
         ) -> Result<AxTree, HelperError> {
+            let name = app.unwrap_or("Fake");
             Ok(AxTree {
-                app: json!({"app": "Fake", "bundleId": "fake", "pid": 7}),
-                window_title: "Fake Window".into(),
+                app: json!({"app": name, "bundleId": name.to_ascii_lowercase(), "pid": 7}),
+                window_title: format!("{name} Window"),
                 lines: self.ax_lines.clone(),
                 element_count: self.ax_lines.len(),
                 actionable_count: 1,
@@ -2381,6 +3813,10 @@ mod tests {
             Ok(())
         }
 
+        fn directed_input_route(&self) -> &'static str {
+            self.directed_route
+        }
+
         fn click_directed_window(
             &mut self,
             x: f64,
@@ -2400,6 +3836,47 @@ mod tests {
                 y,
             ));
             Ok(self.directed_click_ok)
+        }
+
+        fn drag_directed_window(
+            &mut self,
+            _x1: f64,
+            _y1: f64,
+            _x2: f64,
+            _y2: f64,
+            _app: Option<&str>,
+            _window_id: Option<&str>,
+        ) -> Result<bool, HelperError> {
+            Ok(self.directed_drag_ok)
+        }
+
+        fn scroll_directed_window(
+            &mut self,
+            _point: Option<(f64, f64)>,
+            _dy: i32,
+            _dx: i32,
+            _app: Option<&str>,
+            _window_id: Option<&str>,
+        ) -> Result<bool, HelperError> {
+            Ok(self.directed_scroll_ok)
+        }
+
+        fn type_directed_window(
+            &mut self,
+            _text: &str,
+            _app: Option<&str>,
+            _window_id: Option<&str>,
+        ) -> Result<bool, HelperError> {
+            Ok(self.directed_type_ok)
+        }
+
+        fn key_directed_window(
+            &mut self,
+            _combo: &str,
+            _app: Option<&str>,
+            _window_id: Option<&str>,
+        ) -> Result<bool, HelperError> {
+            Ok(self.directed_key_ok)
         }
 
         fn mouse_move(&mut self, x: f64, y: f64) -> Result<(), HelperError> {
@@ -3346,6 +4823,110 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_persist_opt_out_skips_file_and_path_while_explicit_true_persists() {
+        let mut app = App::new(FakeBackend::new());
+        let skipped = app.handle_request(&json!({
+            "command": "screenshot", "maxWidth": 200, "persist": false
+        }));
+        assert_eq!(skipped["ok"], true, "{skipped}");
+        assert!(skipped.get("path").is_none(), "{skipped}");
+        assert!(
+            !skipped["text"].as_str().unwrap().contains("Saved image:"),
+            "{skipped}"
+        );
+        assert!(skipped["image"].as_str().unwrap().starts_with("/9j/"));
+
+        // Zoom follows the same opt-out; explicit true keeps default behavior.
+        let zoom = app.handle_request(&json!({
+            "command": "zoom",
+            "x": 0, "y": 0, "w": 50, "h": 50, "maxWidth": 100,
+            "persist": false
+        }));
+        assert_eq!(zoom["ok"], true, "{zoom}");
+        assert!(zoom.get("path").is_none(), "{zoom}");
+        assert!(!zoom["text"].as_str().unwrap().contains("Saved image:"));
+
+        let persisted = app.handle_request(&json!({
+            "command": "screenshot", "maxWidth": 200, "persist": true
+        }));
+        assert_eq!(persisted["ok"], true, "{persisted}");
+        let path = persisted["path"].as_str().expect("explicit persist path");
+        let bytes = std::fs::read(path).expect("saved screenshot exists");
+        let _ = std::fs::remove_file(path);
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(persisted["image"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes, decoded);
+        assert!(persisted["text"]
+            .as_str()
+            .unwrap()
+            .contains("Saved image: "));
+
+        // A cached frame still honors persist: false on the cache-hit path.
+        let cached_skip = app.handle_request(&json!({
+            "command": "screenshot", "maxWidth": 200, "persist": false
+        }));
+        assert_eq!(cached_skip["ok"], true, "{cached_skip}");
+        assert!(cached_skip.get("path").is_none(), "{cached_skip}");
+
+        let cached_save = app.handle_request(&json!({
+            "command": "screenshot", "maxWidth": 200, "persist": true
+        }));
+        let cached_path = cached_save["path"].as_str().expect("cached save path");
+        let _ = std::fs::remove_file(cached_path);
+    }
+
+    #[test]
+    fn directed_input_route_hook_labels_directed_receipts_without_duplicating_input() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        app.backend.directed_route = "system";
+        app.backend.directed_drag_ok = true;
+        app.backend.directed_scroll_ok = true;
+        app.backend.directed_type_ok = true;
+        app.backend.directed_key_ok = true;
+
+        let click = app.handle_request(&json!({"command": "click", "x": 100, "y": 50}));
+        assert_eq!(click["ok"], true, "{click}");
+        assert_eq!(click["dispatched"], true, "{click}");
+        assert_eq!(click["route"], "system", "{click}");
+        // The directed call succeeded: the system fallback must not run again.
+        assert_eq!(app.backend.clicks.len(), 1);
+
+        let drag = app.handle_request(&json!({
+            "command": "drag", "x1": 1, "y1": 2, "x2": 3, "y2": 4
+        }));
+        assert_eq!(drag["ok"], true, "{drag}");
+        assert_eq!(drag["route"], "system", "{drag}");
+
+        let scroll = app.handle_request(&json!({
+            "command": "scroll", "x": 10, "y": 10, "dy": -3
+        }));
+        assert_eq!(scroll["ok"], true, "{scroll}");
+        assert_eq!(scroll["route"], "system", "{scroll}");
+
+        let typed = app.handle_request(&json!({"command": "type", "text": "hi"}));
+        assert_eq!(typed["ok"], true, "{typed}");
+        assert_eq!(typed["route"], "system", "{typed}");
+        assert!(
+            app.backend.typed.is_empty(),
+            "system fallback must not type"
+        );
+
+        let keyed = app.handle_request(&json!({"command": "key", "key": "return"}));
+        assert_eq!(keyed["ok"], true, "{keyed}");
+        assert_eq!(keyed["route"], "system", "{keyed}");
+
+        // The default hook keeps the previous background label.
+        let mut default_app = App::new(FakeBackend::new());
+        let _ = default_app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let background = default_app.handle_request(&json!({
+            "command": "click", "x": 100, "y": 50
+        }));
+        assert_eq!(background["route"], "background", "{background}");
+    }
+
+    #[test]
     fn window_frame_survives_a_later_global_screenshot_for_scoped_clicks() {
         let mut app = App::new(FakeBackend::new());
         let window = app.handle_request(&json!({
@@ -3465,5 +5046,730 @@ mod tests {
             .contains("Held input still DOWN"));
         assert_eq!(app.backend.mouse_toggles.len(), 2);
         assert_eq!(app.backend.key_events.len(), 2);
+    }
+
+    #[test]
+    fn request_ids_cache_receipts_and_do_not_replay_actions() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let request = json!({
+            "command": "click", "x": 100, "y": 50, "requestId": "req-1"
+        });
+        let first = app.handle_request(&request);
+        assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(first["requestId"], "req-1");
+        assert_eq!(app.backend.clicks.len(), 1);
+
+        // Re-sending the same requestId returns the cached receipt instead of
+        // executing the click a second time.
+        let replay = app.handle_request(&request);
+        assert_eq!(replay["dispatched"], true, "{replay}");
+        assert_eq!(replay["requestId"], "req-1");
+        assert_eq!(app.backend.clicks.len(), 1);
+
+        let receipt = app.handle_request(&json!({
+            "command": "receipt", "requestId": "req-1"
+        }));
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        assert_eq!(receipt["requestId"], "req-1");
+        assert_eq!(receipt["dispatched"], true);
+        assert_eq!(app.backend.clicks.len(), 1);
+
+        let missing = app.handle_request(&json!({
+            "command": "receipt", "requestId": "unknown"
+        }));
+        assert_eq!(missing["ok"], false, "{missing}");
+        assert_eq!(missing["code"], "not_found");
+
+        // Errors are echoed and cached under their requestId too.
+        let error = app.handle_request(&json!({
+            "command": "click", "x": 999, "y": 10, "requestId": "req-err"
+        }));
+        assert_eq!(error["ok"], false, "{error}");
+        assert_eq!(error["code"], "coords_out_of_bounds");
+        assert_eq!(error["requestId"], "req-err");
+        let error_receipt = app.handle_request(&json!({
+            "command": "receipt", "requestId": "req-err"
+        }));
+        assert_eq!(error_receipt["code"], "coords_out_of_bounds");
+        assert_eq!(error_receipt["requestId"], "req-err");
+        assert_eq!(app.backend.clicks.len(), 1);
+
+        // The receipt cache is bounded: the oldest of 40 entries is evicted.
+        for index in 0..40 {
+            let response = app.handle_request(&json!({
+                "command": "status", "requestId": format!("status-{index}")
+            }));
+            assert_eq!(response["ok"], true, "{response}");
+        }
+        let evicted = app.handle_request(&json!({
+            "command": "receipt", "requestId": "status-0"
+        }));
+        assert_eq!(evicted["code"], "not_found");
+        let kept = app.handle_request(&json!({
+            "command": "receipt", "requestId": "status-39"
+        }));
+        assert_eq!(kept["ok"], true, "{kept}");
+    }
+
+    #[test]
+    fn screenshot_frame_ids_are_monotonic_and_guarded_actions_reject_stale_frames() {
+        let mut app = App::new(FakeBackend::new());
+        let first = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        assert_eq!(first["ok"], true, "{first}");
+        let first_id = first["frameId"].as_u64().expect("frameId");
+        assert!(first_id >= 1, "{first}");
+        assert!(first["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("frameId: {first_id}")));
+
+        // Same cached desktop frame keeps the same id.
+        let cached = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        assert_eq!(cached["frameId"].as_u64(), Some(first_id));
+
+        app.backend.generation += 1;
+        let second = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let second_id = second["frameId"].as_u64().expect("frameId");
+        assert!(second_id > first_id, "{first_id} -> {second_id}");
+
+        let stale = app.handle_request(&json!({
+            "command": "click", "x": 100, "y": 50, "expectedFrameId": first_id
+        }));
+        assert_eq!(stale["ok"], false, "{stale}");
+        assert_eq!(stale["code"], "stale_target");
+        assert!(app.backend.clicks.is_empty());
+
+        let fresh = app.handle_request(&json!({
+            "command": "click", "x": 100, "y": 50, "expectedFrameId": second_id
+        }));
+        assert_eq!(fresh["ok"], true, "{fresh}");
+        assert_eq!(app.backend.clicks.len(), 1);
+        let unguarded = app.handle_request(&json!({"command": "click", "x": 100, "y": 50}));
+        assert_eq!(unguarded["ok"], true, "{unguarded}");
+        assert_eq!(app.backend.clicks.len(), 2);
+    }
+
+    #[test]
+    fn tree_revisions_guard_actions_and_diffs_are_per_target() {
+        let mut app = App::new(FakeBackend::new());
+        let alpha = app.handle_request(&json!({
+            "command": "tree", "app": "Alpha", "showDiff": true
+        }));
+        assert_eq!(alpha["ok"], true, "{alpha}");
+        let alpha_rev = alpha["treeRevision"].as_u64().expect("treeRevision");
+        assert!(alpha["text"]
+            .as_str()
+            .unwrap()
+            .contains("No comparable previous tree"));
+        assert!(alpha["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("treeRevision: {alpha_rev}")));
+
+        let beta = app.handle_request(&json!({
+            "command": "tree", "app": "Beta", "showDiff": true
+        }));
+        assert_eq!(beta["ok"], true, "{beta}");
+        let beta_rev = beta["treeRevision"].as_u64().expect("treeRevision");
+        assert!(beta_rev > alpha_rev, "{alpha_rev} -> {beta_rev}");
+        assert!(beta["text"]
+            .as_str()
+            .unwrap()
+            .contains("No comparable previous tree"));
+
+        // Returning to Alpha diffs against Alpha's snapshot, not Beta's.
+        let alpha_again = app.handle_request(&json!({
+            "command": "tree", "app": "Alpha", "showDiff": true
+        }));
+        assert_eq!(alpha_again["ok"], true, "{alpha_again}");
+        assert_eq!(alpha_again["changed"], false, "{alpha_again}");
+        assert_eq!(
+            alpha_again["previousTreeRevision"].as_u64(),
+            Some(alpha_rev)
+        );
+        let alpha_rev_3 = alpha_again["treeRevision"].as_u64().expect("treeRevision");
+        assert!(alpha_rev_3 > beta_rev);
+
+        let stale = app.handle_request(&json!({
+            "command": "invoke", "id": "0", "app": "Alpha", "expectedTreeRevision": alpha_rev
+        }));
+        assert_eq!(stale["ok"], false, "{stale}");
+        assert_eq!(stale["code"], "stale_target");
+        assert!(app.backend.ax_invoked.is_empty());
+
+        let fresh = app.handle_request(&json!({
+            "command": "invoke", "id": "0", "app": "Alpha", "expectedTreeRevision": alpha_rev_3
+        }));
+        assert_eq!(fresh["ok"], true, "{fresh}");
+        assert_eq!(app.backend.ax_invoked, vec!["0"]);
+        let refreshed_rev = fresh["treeRevision"].as_u64().expect("treeRevision");
+        assert!(refreshed_rev > alpha_rev_3);
+
+        let stale_again = app.handle_request(&json!({
+            "command": "invoke", "id": "0", "app": "Alpha", "expectedTreeRevision": alpha_rev_3
+        }));
+        assert_eq!(stale_again["code"], "stale_target");
+        let unguarded = app.handle_request(&json!({"command": "invoke", "id": "0"}));
+        assert_eq!(unguarded["ok"], true, "{unguarded}");
+    }
+
+    #[test]
+    fn capabilities_and_status_negotiate_epoch_features_and_echo_request_context() {
+        let mut app = App::new(FakeBackend::new());
+        let status = app.handle_request(&json!({"command": "status"}));
+        assert_eq!(status["ok"], true, "{status}");
+        assert_eq!(status["protocol"], 1, "{status}");
+        assert_eq!(status["protocolVersion"], 2, "{status}");
+        let epoch = status["helperEpoch"].as_str().expect("helperEpoch");
+        assert!(!epoch.is_empty());
+        assert_eq!(status["degradation"], Value::Null, "{status}");
+        assert_eq!(status["lastRequestMs"], Value::Null, "{status}");
+        assert_eq!(status["backend"], "fake", "{status}");
+        let features = status["features"].as_array().expect("features array");
+        for expected in [
+            "protocol_v2",
+            "session_scope",
+            "deadline",
+            "receipts",
+            "image_handle",
+        ] {
+            assert!(
+                features.iter().any(|value| value == expected),
+                "missing feature {expected}: {status}"
+            );
+        }
+
+        let capabilities = app.handle_request(&json!({"command": "capabilities"}));
+        assert_eq!(capabilities["ok"], true, "{capabilities}");
+        assert_eq!(capabilities["helperEpoch"], status["helperEpoch"]);
+        assert_eq!(capabilities["degradation"], Value::Null);
+        let methods = capabilities["methods"].as_array().unwrap();
+        for expected in ["image", "verify", "fillForm", "releaseHeld"] {
+            assert!(
+                methods.iter().any(|value| value == expected),
+                "missing method {expected}: {capabilities}"
+            );
+        }
+
+        let second_status = app.handle_request(&json!({"command": "status"}));
+        assert!(
+            second_status["lastRequestMs"].is_u64(),
+            "status should report the previous request duration: {second_status}"
+        );
+
+        let echo = app.handle_request(&json!({
+            "command": "screenshot",
+            "sessionId": "s-echo",
+            "helperEpoch": epoch,
+            "deadlineMs": 5000,
+            "includeImage": false,
+            "persist": false,
+            "target": {"app": "TextEdit", "windowId": 42, "display": 0}
+        }));
+        assert_eq!(echo["ok"], true, "{echo}");
+        assert_eq!(echo["helperEpoch"], epoch);
+        assert_eq!(echo["sessionId"], "s-echo");
+        assert_eq!(echo["target"]["windowId"], 42);
+        assert_eq!(echo["deadlineMs"], 5000);
+        assert_eq!(echo["includeImage"], false);
+        assert_eq!(
+            app.backend.window_targets.last(),
+            Some(&(Some("TextEdit".to_string()), Some("42".to_string()))),
+            "target fields must normalize into the legacy targeting path"
+        );
+    }
+
+    #[test]
+    fn stale_epoch_invalidates_frame_tree_and_image_references() {
+        let mut app = App::new(FakeBackend::new());
+        let shot = app.handle_request(&json!({"command": "screenshot", "persist": false}));
+        let image_id = shot["imageId"].as_str().unwrap().to_string();
+        let frame_id = shot["frameId"].as_u64().unwrap();
+        let tree = app.handle_request(&json!({"command": "tree", "app": "Alpha"}));
+        let revision = tree["treeRevision"].as_u64().unwrap();
+        let epoch = tree["helperEpoch"].as_str().unwrap().to_string();
+
+        let stale = app.handle_request(&json!({
+            "command": "click", "x": 5, "y": 5, "helperEpoch": "epoch-old"
+        }));
+        assert_eq!(stale["ok"], false, "{stale}");
+        assert_eq!(stale["code"], "stale_epoch", "{stale}");
+        assert_eq!(stale["invalidated"], true, "{stale}");
+        assert_eq!(stale["helperEpoch"], epoch);
+        assert!(app.backend.clicks.is_empty());
+
+        let no_frame = app.handle_request(&json!({
+            "command": "click", "x": 5, "y": 5, "helperEpoch": epoch,
+            "expectedFrameId": frame_id
+        }));
+        assert_eq!(no_frame["ok"], false, "{no_frame}");
+        assert_eq!(no_frame["code"], "stale_target", "{no_frame}");
+        let stale_tree = app.handle_request(&json!({
+            "command": "invoke", "id": "0", "app": "Alpha",
+            "helperEpoch": epoch, "expectedTreeRevision": revision
+        }));
+        assert_eq!(stale_tree["code"], "stale_target", "{stale_tree}");
+        let missing_image = app.handle_request(&json!({
+            "command": "image", "imageId": image_id
+        }));
+        assert_eq!(missing_image["ok"], false, "{missing_image}");
+        assert_eq!(missing_image["code"], "image_not_found", "{missing_image}");
+
+        // A stale epoch still lets status/capabilities negotiate the new epoch.
+        let status = app.handle_request(&json!({"command": "status", "helperEpoch": "epoch-old"}));
+        assert_eq!(status["ok"], true, "{status}");
+        assert_eq!(status["helperEpoch"], epoch);
+    }
+
+    #[test]
+    fn sessions_partition_frames_trees_receipts_images_and_held_input() {
+        let mut app = App::new(FakeBackend::new());
+        let s1_shot = app.handle_request(&json!({
+            "command": "screenshot", "sessionId": "s1", "persist": false
+        }));
+        let s1_frame = s1_shot["frameId"].as_u64().unwrap();
+        let s1_image = s1_shot["imageId"].as_str().unwrap().to_string();
+        let s2_shot = app.handle_request(&json!({
+            "command": "screenshot", "sessionId": "s2", "persist": false
+        }));
+        let s2_frame = s2_shot["frameId"].as_u64().unwrap();
+        assert!(s2_frame > s1_frame);
+
+        // Each session keeps its own current frame even though frame ids are global.
+        let s1_click = app.handle_request(&json!({
+            "command": "click", "x": 5, "y": 5, "sessionId": "s1",
+            "expectedFrameId": s1_frame, "requestId": "s1-click"
+        }));
+        assert_eq!(s1_click["ok"], true, "{s1_click}");
+        let s2_click = app.handle_request(&json!({
+            "command": "click", "x": 6, "y": 6, "sessionId": "s2",
+            "expectedFrameId": s2_frame
+        }));
+        assert_eq!(s2_click["ok"], true, "{s2_click}");
+
+        // Receipts are session scoped.
+        let in_s1 = app.handle_request(&json!({
+            "command": "receipt", "requestId": "s1-click", "sessionId": "s1"
+        }));
+        assert_eq!(in_s1["ok"], true, "{in_s1}");
+        let in_s2 = app.handle_request(&json!({
+            "command": "receipt", "requestId": "s1-click", "sessionId": "s2"
+        }));
+        assert_eq!(in_s2["ok"], false, "{in_s2}");
+        assert_eq!(in_s2["code"], "not_found", "{in_s2}");
+
+        // Tree revisions and snapshots are independent per session for the
+        // same app/window name.
+        let s1_tree = app.handle_request(&json!({
+            "command": "tree", "app": "Same", "windowId": "7", "sessionId": "s1"
+        }));
+        let s1_rev = s1_tree["treeRevision"].as_u64().unwrap();
+        let s2_tree = app.handle_request(&json!({
+            "command": "tree", "app": "Same", "windowId": "7", "sessionId": "s2"
+        }));
+        let s2_rev = s2_tree["treeRevision"].as_u64().unwrap();
+        assert_eq!(
+            s1_rev, s2_rev,
+            "new session starts its own revision sequence"
+        );
+        let s1_tree_again = app.handle_request(&json!({
+            "command": "tree", "app": "Same", "windowId": "7", "sessionId": "s1", "showDiff": true
+        }));
+        assert_eq!(s1_tree_again["changed"], false, "{s1_tree_again}");
+        assert_eq!(s1_tree_again["previousTreeRevision"].as_u64(), Some(s1_rev));
+        let s2_guarded = app.handle_request(&json!({
+            "command": "invoke", "id": "0", "app": "Same", "windowId": "7",
+            "sessionId": "s2", "expectedTreeRevision": s2_rev
+        }));
+        assert_eq!(s2_guarded["ok"], true, "{s2_guarded}");
+
+        // Image handles are session scoped.
+        let s2_image = app.handle_request(&json!({
+            "command": "image", "imageId": s1_image, "sessionId": "s2"
+        }));
+        assert_eq!(s2_image["code"], "image_not_found", "{s2_image}");
+        let s1_image_ok = app.handle_request(&json!({
+            "command": "image", "imageId": s1_image, "sessionId": "s1"
+        }));
+        assert_eq!(s1_image_ok["ok"], true, "{s1_image_ok}");
+
+        // Held input is owned per session: cancelling s2's hold must not lift
+        // s1's mouse button.
+        let s1_down = app.handle_request(&json!({
+            "command": "toggle_mouse", "down": true, "button": "left",
+            "sessionId": "s1", "requestId": "s1-hold"
+        }));
+        assert_eq!(s1_down["heldInput"]["mouse"], json!(["left"]), "{s1_down}");
+        let s2_down = app.handle_request(&json!({
+            "command": "toggle_mouse", "down": true, "button": "left",
+            "sessionId": "s2", "requestId": "s2-hold"
+        }));
+        assert_eq!(s2_down["heldInput"]["mouse"], json!(["left"]), "{s2_down}");
+        let cancelled = app.handle_request(&json!({
+            "command": "cancel", "targetRequestId": "s2-hold", "sessionId": "s2"
+        }));
+        assert_eq!(cancelled["ok"], true, "{cancelled}");
+        assert_eq!(
+            cancelled["released"]["mouse"],
+            json!(["left"]),
+            "{cancelled}"
+        );
+        let ups = app
+            .backend
+            .mouse_toggles
+            .iter()
+            .filter(|(down, _)| !down)
+            .count();
+        assert_eq!(
+            ups, 0,
+            "s1 still holds left: {:?}",
+            app.backend.mouse_toggles
+        );
+        let s1_after = app.handle_request(&json!({
+            "command": "status", "sessionId": "s1"
+        }));
+        assert_eq!(s1_after["ok"], true, "{s1_after}");
+        let s1_release = app.handle_request(&json!({
+            "command": "release_held", "sessionId": "s1"
+        }));
+        assert_eq!(
+            s1_release["released"]["mouse"],
+            json!(["left"]),
+            "{s1_release}"
+        );
+        assert_eq!(
+            app.backend
+                .mouse_toggles
+                .iter()
+                .filter(|(down, _)| !down)
+                .count(),
+            1,
+            "releasing the last session lifts the button once: {:?}",
+            app.backend.mouse_toggles
+        );
+    }
+
+    #[test]
+    fn idle_tick_releases_expired_input_in_parked_session() {
+        let mut app = App::new(FakeBackend::new());
+        let down = app.handle_request(&json!({
+            "command": "toggle_mouse", "down": true, "button": "middle",
+            "sessionId": "parked", "requestId": "parked-hold", "leaseMs": 2
+        }));
+        assert_eq!(down["heldInput"]["mouse"], json!(["middle"]), "{down}");
+        let other = app.handle_request(&json!({"command": "status", "sessionId": "other"}));
+        assert_eq!(other["ok"], true, "{other}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.tick_idle();
+        assert!(
+            app.backend
+                .mouse_toggles
+                .iter()
+                .any(|(down, button)| !down && *button == MouseButton::Middle),
+            "idle maintenance must lift an expired parked-session hold: {:?}",
+            app.backend.mouse_toggles
+        );
+    }
+
+    #[test]
+    fn held_input_leases_expire_and_disconnect_release_only_own_session() {
+        let mut app = App::new(FakeBackend::new());
+        let down = app.handle_request(&json!({
+            "command": "toggle_mouse", "down": true, "button": "right",
+            "sessionId": "lease", "requestId": "lease-1", "leaseMs": 2
+        }));
+        assert_eq!(down["heldInput"]["mouse"], json!(["right"]), "{down}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let expired = app.handle_request(&json!({"command": "status", "sessionId": "lease"}));
+        assert_eq!(expired["ok"], true, "{expired}");
+        assert!(
+            app.backend
+                .mouse_toggles
+                .iter()
+                .any(|(down, button)| !down && *button == MouseButton::Right),
+            "expired lease must lift the held button: {:?}",
+            app.backend.mouse_toggles
+        );
+
+        // Key events also carry an owner; a disconnect release only touches
+        // the request's own session.
+        let key_hold = app.handle_request(&json!({
+            "command": "send_key_event", "key": "Shift", "down": true,
+            "sessionId": "disc", "requestId": "disc-1"
+        }));
+        assert_eq!(
+            key_hold["heldInput"]["keys"],
+            json!(["shift"]),
+            "{key_hold}"
+        );
+        let other_hold = app.handle_request(&json!({
+            "command": "send_key_event", "key": "Alt", "down": true,
+            "sessionId": "other", "requestId": "other-1"
+        }));
+        assert_eq!(
+            other_hold["heldInput"]["keys"],
+            json!(["alt"]),
+            "{other_hold}"
+        );
+        app.release_held_for_request(&json!({
+            "sessionId": "disc", "requestId": "disc-1"
+        }));
+        let released = app
+            .backend
+            .key_events
+            .iter()
+            .filter(|(key, down, _, _)| key == "shift" && !down)
+            .count();
+        assert_eq!(
+            released, 1,
+            "disconnect releases its key: {:?}",
+            app.backend.key_events
+        );
+        let other_release =
+            app.handle_request(&json!({ "command": "status", "sessionId": "other" }));
+        assert_eq!(other_release["ok"], true);
+        let other_held = app.handle_request(&json!({
+            "command": "screenshot", "sessionId": "other", "persist": false
+        }));
+        assert_eq!(other_held["ok"], true, "{other_held}");
+        let other_click = app.handle_request(&json!({
+            "command": "click", "x": 1, "y": 1, "sessionId": "other"
+        }));
+        assert_eq!(
+            other_click["heldInput"]["keys"],
+            json!(["alt"]),
+            "{other_click}"
+        );
+        // Clear the still-held Alt from the shared backend after the assertion.
+        let _ = app.handle_request(&json!({ "command": "release_held", "sessionId": "other" }));
+    }
+
+    #[test]
+    fn include_image_false_omits_base64_and_image_command_fetches_image_handles() {
+        let mut app = App::new(FakeBackend::new());
+        let omitted = app.handle_request(&json!({
+            "command": "screenshot", "includeImage": false, "persist": false
+        }));
+        assert_eq!(omitted["ok"], true, "{omitted}");
+        assert!(omitted.get("image").is_none(), "{omitted}");
+        assert_eq!(omitted["imageOmitted"], true, "{omitted}");
+        assert_eq!(omitted["observation"]["included"], false, "{omitted}");
+        let image_id = omitted["imageId"].as_str().expect("imageId").to_string();
+        assert!(omitted["text"].as_str().unwrap().contains(&image_id));
+
+        let fetched = app.handle_request(&json!({"command": "image", "imageId": image_id}));
+        assert_eq!(fetched["ok"], true, "{fetched}");
+        assert_eq!(fetched["imageId"], image_id);
+        assert_eq!(fetched["imageWidth"], omitted["imageWidth"]);
+        assert!(fetched["image"].as_str().unwrap().starts_with("/9j/"));
+        assert!(fetched.get("imageId").is_some());
+
+        // Default behavior still includes the base64 image (v1 compatibility).
+        let with_image = app.handle_request(&json!({
+            "command": "screenshot", "persist": false
+        }));
+        assert!(with_image["image"].as_str().unwrap().starts_with("/9j/"));
+        assert!(with_image.get("imageOmitted").is_none());
+
+        // Zoom also carries an image handle and honors includeImage.
+        let zoom = app.handle_request(&json!({
+            "command": "zoom", "x": 0, "y": 0, "w": 20, "h": 20,
+            "maxWidth": 100, "includeImage": false, "persist": false
+        }));
+        assert_eq!(zoom["ok"], true, "{zoom}");
+        assert!(zoom.get("image").is_none(), "{zoom}");
+        let zoom_id = zoom["imageId"].as_str().unwrap().to_string();
+        let zoom_fetched = app.handle_request(&json!({"command": "image", "imageId": zoom_id}));
+        assert_eq!(zoom_fetched["ok"], true, "{zoom_fetched}");
+        assert_eq!(zoom_fetched["observation"], Value::Null);
+
+        let missing = app.handle_request(&json!({"command": "image", "imageId": "img-missing"}));
+        assert_eq!(missing["ok"], false, "{missing}");
+        assert_eq!(missing["code"], "image_not_found", "{missing}");
+        let no_id = app.handle_request(&json!({"command": "image"}));
+        assert_eq!(no_id["ok"], false, "{no_id}");
+    }
+
+    #[test]
+    fn image_store_enforces_count_byte_and_ttl_limits() {
+        let now = Instant::now();
+        let mut store = ImageStore::default();
+        for index in 0..4 {
+            let old =
+                store.insert_with_limits(vec![index as u8; 10].into(), 10, 10, index, now, 3, 100);
+            if index > 0 {
+                assert!(store.lookup(&old).is_some(), "recent handle {old} is live");
+            }
+        }
+        assert_eq!(store.entries.len(), 3, "count bound enforced");
+        assert!(
+            store.total_bytes <= 100,
+            "byte bound enforced: {}",
+            store.total_bytes
+        );
+
+        let mut byte_store = ImageStore::default();
+        byte_store.insert_with_limits(vec![0u8; 60].into(), 10, 10, 1, now, 8, 100);
+        byte_store.insert_with_limits(vec![0u8; 45].into(), 10, 10, 2, now, 8, 100);
+        assert_eq!(
+            byte_store.entries.len(),
+            1,
+            "oldest evicted to fit byte budget"
+        );
+        assert_eq!(byte_store.total_bytes, 45);
+
+        let expired_id =
+            byte_store.insert_with_limits(vec![0u8; 10].into(), 10, 10, 3, now, 8, 100);
+        assert!(byte_store.lookup(&expired_id).is_some());
+        byte_store.prune_with(now + IMAGE_HANDLE_TTL + Duration::from_millis(1));
+        assert!(byte_store.entries.is_empty(), "TTL expiry clears handles");
+        assert_eq!(byte_store.total_bytes, 0);
+    }
+
+    #[test]
+    fn screenshot_dir_prune_bounds_file_count_and_total_bytes() {
+        let base = std::env::temp_dir().join(format!("cua3-prune-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let count_dir = base.join("count");
+        std::fs::create_dir_all(&count_dir).unwrap();
+        for index in 0..(MAX_SCREENSHOT_FILES + 5) {
+            std::fs::write(count_dir.join(format!("cua-{index:06}.jpg")), [0u8; 4]).unwrap();
+        }
+        prune_screenshot_dir(&count_dir);
+        let remaining = std::fs::read_dir(&count_dir).unwrap().count();
+        assert_eq!(remaining, MAX_SCREENSHOT_FILES, "count bound");
+
+        let bytes_dir = base.join("bytes");
+        std::fs::create_dir_all(&bytes_dir).unwrap();
+        let chunk = 9 * 1024 * 1024u64;
+        for index in 0..4 {
+            std::fs::write(
+                bytes_dir.join(format!("cua-{index:06}.jpg")),
+                vec![0u8; chunk as usize],
+            )
+            .unwrap();
+        }
+        prune_screenshot_dir(&bytes_dir);
+        let total: u64 = std::fs::read_dir(&bytes_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|meta| meta.len())
+            .sum();
+        assert!(total <= MAX_SCREENSHOT_DIR_BYTES, "byte bound: {total}");
+        assert!(
+            std::fs::read_dir(&bytes_dir).unwrap().count() < 4,
+            "oldest files pruned"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn deadline_and_batch_failures_report_structured_results_without_extra_input() {
+        let mut app = App::new(FakeBackend::new());
+        let shot = app.handle_request(&json!({"command": "screenshot", "persist": false}));
+        assert_eq!(shot["ok"], true);
+        assert_eq!(shot["observation"]["kind"], "screenshot", "{shot}");
+        assert_eq!(shot["verification"], Value::Null, "{shot}");
+        assert_eq!(shot["failedStep"], Value::Null, "{shot}");
+
+        // A non-batch action response carries dispatch and step fields.
+        let click = app.handle_request(&json!({"command": "click", "x": 5, "y": 5}));
+        assert_eq!(click["ok"], true, "{click}");
+        assert_eq!(click["dispatch"]["dispatched"], true, "{click}");
+        assert_eq!(click["completedSteps"], 1, "{click}");
+        assert_eq!(click["failedStep"], Value::Null, "{click}");
+        assert_eq!(click["observation"], Value::Null, "{click}");
+        assert_eq!(click["verification"], Value::Null, "{click}");
+        let clicks_before = app.backend.clicks.len();
+
+        // An already-expired deadline must not execute queued input.
+        let expired = app.handle_request(&json!({
+            "command": "click", "x": 5, "y": 5, "deadlineMs": 0
+        }));
+        assert_eq!(expired["ok"], false, "{expired}");
+        assert_eq!(expired["code"], "deadline_exceeded", "{expired}");
+        assert_eq!(expired["cancelled"], true, "{expired}");
+        assert_eq!(expired["dispatch"]["dispatched"], false, "{expired}");
+        assert_eq!(expired["completedSteps"], 0, "{expired}");
+        assert_eq!(expired["observation"], Value::Null, "{expired}");
+        assert_eq!(expired["verification"], Value::Null, "{expired}");
+        assert_eq!(
+            app.backend.clicks.len(),
+            clicks_before,
+            "expired click did not dispatch"
+        );
+
+        // Absolute epoch deadlines use the same threshold as the Swift helper.
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let expired_abs = app.handle_request(&json!({
+            "command": "click", "x": 5, "y": 5, "deadlineMs": now_ms.saturating_sub(1000)
+        }));
+        assert_eq!(expired_abs["ok"], false, "{expired_abs}");
+        assert_eq!(expired_abs["code"], "deadline_exceeded", "{expired_abs}");
+        assert_eq!(expired_abs["cancelled"], true, "{expired_abs}");
+        assert_eq!(
+            app.backend.clicks.len(),
+            clicks_before,
+            "pasted absolute epoch deadline did not dispatch"
+        );
+
+        // Batch failure keeps completed step count and the failing step index.
+        let batch = app.handle_request(&json!({
+            "command": "batch",
+            "actions": [
+                {"command": "click", "x": 5, "y": 5},
+                {"command": "click", "x": 9999, "y": 5}
+            ]
+        }));
+        assert_eq!(batch["ok"], false, "{batch}");
+        assert_eq!(batch["code"], "coords_out_of_bounds", "{batch}");
+        assert_eq!(batch["completedSteps"], 1, "{batch}");
+        assert_eq!(batch["failedStep"], 2, "{batch}");
+        assert_eq!(batch["dispatch"]["dispatched"], true, "{batch}");
+        assert_eq!(batch["observation"], Value::Null, "{batch}");
+        assert_eq!(batch["verification"], Value::Null, "{batch}");
+        assert_eq!(app.backend.clicks.len(), clicks_before + 1);
+
+        // A batch deadline expiring before the second step stops further input.
+        let before_deadline = app.backend.clicks.len();
+        let batch_timeout = app.handle_request(&json!({
+            "command": "batch", "deadlineMs": 30,
+            "actions": [
+                {"command": "wait", "ms": 40},
+                {"command": "click", "x": 5, "y": 5}
+            ]
+        }));
+        assert_eq!(batch_timeout["ok"], false, "{batch_timeout}");
+        assert_eq!(
+            batch_timeout["code"], "deadline_exceeded",
+            "{batch_timeout}"
+        );
+        assert_eq!(batch_timeout["completedSteps"], 1, "{batch_timeout}");
+        assert_eq!(batch_timeout["failedStep"], 2, "{batch_timeout}");
+        assert_eq!(batch_timeout["cancelled"], true, "{batch_timeout}");
+        assert_eq!(
+            app.backend.clicks.len(),
+            before_deadline,
+            "step after deadline must not click"
+        );
+
+        // A type action with an automatic tree observation keeps the input
+        // receipt fields alongside the structured observation.
+        let refreshed = app.handle_request(&json!({
+            "command": "type", "text": "hi", "refreshTree": true
+        }));
+        assert_eq!(refreshed["ok"], true, "{refreshed}");
+        assert_eq!(refreshed["dispatch"]["dispatched"], true, "{refreshed}");
+        assert_eq!(refreshed["completedSteps"], 1, "{refreshed}");
+        assert_eq!(refreshed["observation"]["kind"], "tree", "{refreshed}");
+        assert!(refreshed["text"]
+            .as_str()
+            .unwrap()
+            .contains("Typed 2 characters."));
     }
 }

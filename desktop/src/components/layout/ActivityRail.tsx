@@ -20,6 +20,7 @@ import {
   PanelLeft,
   Pin,
   Plus,
+  SearchX,
   Sparkles,
   SquarePen,
 } from "lucide-react";
@@ -1545,7 +1546,7 @@ export function ActivityRail({
     }
     return filteredPinnedThreads.length > 0
       || filteredChatThreads.length > 0
-      || workspaceGroups.some(group => group.rows.length > 0);
+      || workspaceGroups.length > 0;
   }, [
     queryActive,
     mergedMode,
@@ -1746,7 +1747,7 @@ export function ActivityRail({
         // A folded-away section has no rows on screen, so the walk must not stop
         // on them either: the keyboard follows what is drawn, and the local list
         // already answers the same fold this way.
-        ...(workspaceSectionCollapsed
+        ...(workspaceSectionCollapsed && !queryActive
           ? []
           : workspaces.map(group => toBlock("workspace", group.rows.map(toRows)))),
         ...byRoot(chats, rootOf).map(rows => toBlock("chat", rows.map(toRows))),
@@ -1791,6 +1792,7 @@ export function ActivityRail({
     onSelectThread,
     onSelectWorkspace,
     openRow,
+    queryActive,
     railView,
     recent.roots,
     recent.rows,
@@ -1800,6 +1802,10 @@ export function ActivityRail({
     visiblePinnedThreads,
     visibleWorkspaceGroups,
   ]);
+
+  const firstResult = queryActive && railView !== "archived"
+    ? walkBlocks.find(block => block.rows.length > 0)?.rows[0]
+    : undefined;
 
   /** The rows the fine move walks: the blocks the current section draws. */
   const walkableRows = useMemo(
@@ -2171,16 +2177,21 @@ export function ActivityRail({
                               />
                             )
                           : null}
-                        {/* A magnifier until it is clicked, then the field in
-                            its place: the rail is a narrow column and the list is
-                            the point, so a field that is always drawn would spend
-                            a row on a control most sessions never touch. */}
+                        {/* A compact search control that expands in place into
+                            the field, keeping the conversation list in the same
+                            spot when the reader starts typing. */}
                         {selectionMode
                           ? null
                           : (
                               <ConversationSearch
                                 onClose={closeSearch}
                                 onQueryChange={setSearchQuery}
+                                onOpenResult={firstResult
+                                  ? () => {
+                                      firstResult.open();
+                                      closeSearch();
+                                    }
+                                  : undefined}
                                 onToggleOpen={() => setSearchOpen(current => !current)}
                                 open={searchOpen}
                                 query={searchQuery}
@@ -2256,7 +2267,11 @@ export function ActivityRail({
                       <div ref={listScrollbar.contentRef} className="flex min-h-full flex-col" data-activity-rail-content="true">
                         {!hasAnyVisibleRow
                           ? (
-                              <div className="px-2 py-1 text-xs text-ink-muted" data-testid="no-matches">{noMatchesText}</div>
+                              <div className="flex flex-col items-center gap-2 px-3 py-8 text-center" data-testid="no-matches" role="status">
+                                <SearchX aria-hidden className="size-5 text-ink-muted" />
+                                <div className="text-13 font-medium text-ink">{noMatchesText}</div>
+                                <p className="text-xs leading-5 text-ink-muted">{t("activityRail.searchHint")}</p>
+                              </div>
                             )
                           : null}
                         {railView === "archived"
@@ -2273,13 +2288,7 @@ export function ActivityRail({
                                     ? null
                                     : filteredArchivedWorkspaces.length === 0
                                       && archivedRemote.workspaces.length === 0
-                                      ? (
-                                          <ArchivedEmpty
-                                            label={archivedQuery.length > 0
-                                              ? noMatchesText
-                                              : t("activityRail.archivedWorkspacesEmpty")}
-                                          />
-                                        )
+                                      ? (queryActive ? null : <ArchivedEmpty label={t("activityRail.archivedWorkspacesEmpty")} />)
                                       : (
                                           <>
                                             {filteredArchivedWorkspaces.map((workspace) => {
@@ -2436,13 +2445,7 @@ export function ActivityRail({
                                   {archivedThreadsCollapsed && !queryActive
                                     ? null
                                     : looseArchivedRows.length === 0 && archivedRemote.rows.length === 0
-                                      ? (
-                                          <ArchivedEmpty
-                                            label={archivedQuery.length > 0
-                                              ? noMatchesText
-                                              : t("activityRail.archivedThreadsEmpty")}
-                                          />
-                                        )
+                                      ? (queryActive ? null : <ArchivedEmpty label={t("activityRail.archivedThreadsEmpty")} />)
                                       : (
                                           <>
                                             {looseArchivedRows.map(row => renderArchivedRow(row))}
@@ -2518,6 +2521,7 @@ export function ActivityRail({
                             ? (
                                 <MergedRows
                                   activeKey={activeConversationKey}
+                                  searching={queryActive}
                                   ageLabels={railView === "recent" ? recentAgeLabels : undefined}
                                   chatSectionCollapsed={queryActive ? false : chatSectionCollapsed}
                                   collapsedWorkspaces={queryActive ? NO_FOLDED_GROUPS : collapsedWorkspaces}
@@ -2631,9 +2635,9 @@ export function ActivityRail({
                                       </button>
                                     </div>
                                   </div>
-                                  {!workspaceSectionCollapsed && workspaceGroups.length === 0 && (filteredChatThreads.length === 0 || chatSectionCollapsed)
+                                  {!queryActive && !workspaceSectionCollapsed && workspaceGroups.length === 0 && (filteredChatThreads.length === 0 || chatSectionCollapsed)
                                     ? (
-                                        <div className="px-2 py-1 text-xs text-ink-muted" data-testid="no-matches-workspace">{noMatchesText}</div>
+                                        <div className="px-2 py-1 text-xs text-ink-muted" data-testid="no-matches-workspace">{t("activityRail.noWorkspaceThreads")}</div>
                                       )
                                     : null}
                                   {visibleWorkspaceGroups.map(({ workspace, threads: groupThreads, rows, more, loading }) => {
@@ -2720,9 +2724,9 @@ export function ActivityRail({
                                       </button>
                                     </div>
                                   </div>
-                                  {!chatSectionCollapsed && filteredChatThreads.length === 0
+                                  {!queryActive && !chatSectionCollapsed && filteredChatThreads.length === 0
                                     ? (
-                                        <div className="px-2 py-1 text-xs text-ink-muted" data-testid="no-matches">{noMatchesText}</div>
+                                        <div className="px-2 py-1 text-xs text-ink-muted">{t("activityRail.noChats")}</div>
                                       )
                                     : null}
                                   <div className="shrink-0 space-y-0.5">

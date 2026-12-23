@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS threads (
     -- permanent — see `store::rename_thread`. A thread is auto-titled only
     -- while it still wears this exact title (run_control::title_settled_thread_if_enabled).
     title_seed TEXT,
+    -- The app whose modification conversation this is. Every app shares one
+    -- workspace and one Git repository; this keeps each app's edits in its
+    -- own conversation instead of the workspace's latest one.
+    app_id TEXT,
     status TEXT NOT NULL DEFAULT 'active',
     pinned INTEGER NOT NULL DEFAULT 0,
     readonly INTEGER NOT NULL DEFAULT 0,
@@ -355,6 +359,12 @@ pub(super) const VERSIONED_MIGRATIONS: &[(&str, &str, &str, &str)] = &[
         "threads",
         "title_seed",
         "ALTER TABLE threads ADD COLUMN title_seed TEXT",
+    ),
+    (
+        "v1.2.5-thread-app-id",
+        "threads",
+        "app_id",
+        "ALTER TABLE threads ADD COLUMN app_id TEXT",
     ),
 ];
 

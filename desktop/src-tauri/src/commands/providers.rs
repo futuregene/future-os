@@ -48,6 +48,11 @@ pub async fn delete_custom_provider(
     agent_providers::delete_custom_provider(id).await
 }
 
+#[tauri::command]
+pub async fn codex_adapter(action: String) -> Result<serde_json::Value, crate::AppError> {
+    agent_providers::codex_adapter(&action).await
+}
+
 /// Detect which thinking levels the provider in the editor accepts. One level
 /// per call: the GUI probes the implicit `default` first (which proves the
 /// endpoint, key and model id), then each candidate level.
@@ -74,6 +79,7 @@ mod tests {
                 update_builtin_provider,
                 set_builtin_provider_base_url,
                 delete_custom_provider,
+                codex_adapter,
                 probe_thinking_level
             ],
             &[
@@ -82,6 +88,7 @@ mod tests {
                 "update_builtin_provider",
                 "set_builtin_provider_base_url",
                 "delete_custom_provider",
+                "codex_adapter",
                 "probe_thinking_level",
             ],
         );
@@ -146,6 +153,16 @@ mod tests {
         .expect("atomic update");
         assert!(agent.served("upsert_provider", ""));
         assert!(view.builtin.iter().any(|p| p.id == "deepseek"));
+
+        let snapshot = serde_json::json!({
+            "enabled": false, "state": "disabled", "version": null,
+            "modelCount": 0, "checkedAtMs": null,
+        });
+        agent.script("codex_adapter", true, snapshot.clone(), "");
+        assert_eq!(codex_adapter("status".into()).await.unwrap(), snapshot);
+        let sent = agent.last_full_request("codex_adapter").unwrap();
+        assert_eq!(sent.message, "status");
+        assert!(sent.session_id.is_empty());
 
         // thinking-level detection: one level per call, against the form the
         // editor holds (nothing is saved before a probe).

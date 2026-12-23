@@ -275,8 +275,9 @@ const jobsResponse = jobs => ({
   text: async () => JSON.stringify({ total_count: jobs.length, jobs }),
 });
 const deniedResponse = status => ({
-  ok: false, status, statusText: status === 429 ? 'Too Many Requests' : 'Forbidden',
-  text: async () => '{"message":"API rate limit exceeded"}',
+  ok: false, status,
+  statusText: status === 429 ? 'Too Many Requests' : status >= 500 ? 'Bad Gateway' : 'Forbidden',
+  text: async () => JSON.stringify({ message: status >= 500 ? 'Server Error' : 'API rate limit exceeded' }),
 });
 const stubFetch = handler => {
   const calls = [];
@@ -311,7 +312,7 @@ test("gate reads this run's jobs anonymously and signs the request only when a t
 });
 
 test('gate degrades to the caller results when the anonymous jobs API is unavailable', async () => {
-  for (const status of [403, 429]) {
+  for (const status of [403, 429, 500, 502, 503, 504]) {
     const lines = [];
     const log = console.log;
     console.log = (...args) => lines.push(args.join(' '));
@@ -341,6 +342,8 @@ test('gate degrades to the caller results when the anonymous jobs API is unavail
   // anonymous read, never one the workflow authorized.
   await assert.rejects(runJobs({ fetch: stubFetch(() => deniedResponse(403)), token: 'workflow-token',
     repository: 'o/r', runId: '1', retryDelayMs: 1 }), /403/);
+  await assert.rejects(runJobs({ fetch: stubFetch(() => deniedResponse(502)), token: 'workflow-token',
+    repository: 'o/r', runId: '1', retryDelayMs: 1 }), /502/);
 });
 
 test('regular CI contains no specialty commands and has a stable always-run gate', () => {

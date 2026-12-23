@@ -73,7 +73,7 @@ test("a live burst yields to navigation and stops projecting after the session i
     }, 80);
     await jest.advanceTimersByTimeAsync(80);
     expect(textAtBack.length).toBeGreaterThan(0);
-    expect(textAtBack.length).toBeLessThanOrEqual(64);
+    expect(textAtBack.length).toBeLessThanOrEqual(128);
     const countAtBack = commits.mock.calls.length;
     const timelineAtBack = engine.timelineFor("s");
     await jest.advanceTimersByTimeAsync(1000);

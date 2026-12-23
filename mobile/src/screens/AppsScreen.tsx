@@ -22,6 +22,7 @@ import { ActionMenu } from "../components/ActionMenu";
 import { Button } from "../components/Button";
 import { DialogSurface } from "../components/DialogSurface";
 import { useAttachmentPicker } from "../features/chat/useAttachmentPicker";
+import { QUEUED_SEND_POLICY } from "../features/chat/useSendMessage";
 import { deleteTemporaryAttachment } from "../remote/files";
 import { desktopDraftKey } from "../remote/desktopDraftKey";
 import { saveSessionDraft } from "../remote/draftStorage";
@@ -34,6 +35,8 @@ import type {
   RemoteAppHttpResponse,
   RemoteAppSummary,
 } from "../remote/appTypes";
+import type { LiteLoader } from "../remote/liteApp";
+import { LiteAppView } from "../components/LiteAppView";
 import {
   DesktopAppsProbes,
   useDesktopAppsCatalog,
@@ -191,6 +194,8 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     renewAppToken: renewRemoteAppToken,
     requestAppHttp,
     prepareAppModify,
+    workspaces,
+    refreshWorkspaces,
     setAppPinned,
     moveApp: moveRemoteApp,
     openSessionOnDesktop,
@@ -271,6 +276,10 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
   }, []);
 
   const building = openApp?.draft === true;
+  const liteLoader = useMemo<LiteLoader>(
+    () => ({ renewToken: renewRemoteAppToken, requestHttp: requestAppHttp }),
+    [renewRemoteAppToken, requestAppHttp],
+  );
 
   // The open app's draft flag flips in the list snapshot when the agent
   // finishes building it; adopt the fresh entry so the frame opens on its own.
@@ -301,6 +310,12 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     setOpenError(null);
     setLoaded(false);
     tokenRef.current = "";
+    if (openApp.lite) {
+      // Lite apps render natively from the manifest; there is no HTML bundle
+      // to fetch or WebView to load.
+      setOpening(false);
+      return () => { alive = false; };
+    }
     if (openApp.draft === true) {
       // A draft is still the scaffold `future app new` wrote — wait for the
       // agent to clear the flag instead of loading the placeholder page.
@@ -505,17 +520,30 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
   const createApp = useCallback(async () => {
     setCreateError(null);
     try {
+      let workspaceId = state?.workspaceId;
+      if (workspaceId === undefined) {
+        // Older hosts only identify the shared root in the workspace catalogue.
+        // Never guess from its display name or reuse an individual app's thread.
+        const roots = workspaces.filter(row => row.description === "FutureOS 应用"
+          && /[\\/]apps[\\/]?$/.test(row.path));
+        if (roots.length === 1) workspaceId = roots[0]?.id;
+      }
+      if (!workspaceId) {
+        setCreateError(t("apps.workspaceUnavailable"));
+        return;
+      }
+      if (!workspaces.some(row => row.id === workspaceId)) void refreshWorkspaces();
       await saveSessionDraft(desktopDraftKey(desktopId), {
         text: t("apps.createPrompt"),
         attachments: [],
       });
-      await newConversationOn(desktopId, "chat", "");
+      await newConversationOn(desktopId, "workspace", workspaceId);
       onModifySent();
     }
     catch (caught) {
       setCreateError(caught instanceof Error ? caught.message : String(caught));
     }
-  }, [desktopId, newConversationOn, onModifySent, t]);
+  }, [desktopId, newConversationOn, onModifySent, refreshWorkspaces, state, t, workspaces]);
 
   const pinApp = useCallback(async (target: RemoteAppSummary) => {
     if (managingId) return;
@@ -595,7 +623,17 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
       // selection; let that render land so the send uses the conversation's
       // own model rather than this pane's previous closure.
       await new Promise<void>(resolve => setTimeout(resolve, 0));
-      await remoteRef.current.sendMessage(prompt, files.length > 0 ? files : undefined);
+      // The app's conversation may still be streaming when the edit is sent.
+      // Hand the prompt to the session's queue (as the chat composer does)
+      // rather than letting the host refuse it as `session_busy`: the edit
+      // belongs in the conversation that holds the app's context, and it must
+      // not race another run in the same app workspace.
+      await remoteRef.current.sendMessage(
+        prompt,
+        files.length > 0 ? files : undefined,
+        undefined,
+        { busyPolicy: QUEUED_SEND_POLICY, appId: openApp.id },
+      );
       setModifyOpen(false);
       resetModifyDrag();
       setAnnotations([]);
@@ -643,7 +681,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
           <ArrowLeft size={20} color={colors.ink} />
         </Pressable>
         <Text accessibilityRole="header" numberOfLines={1} style={styles.appTitle}>{openApp.title || openApp.id}</Text>
-        {canEdit && bundle && !openError
+        {canEdit && !openError && (openApp.lite ? !building : bundle !== null)
           ? <Pressable
               accessibilityLabel={t("apps.modify")}
               accessibilityRole="button"
@@ -701,13 +739,21 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
               <Text style={styles.errorBody}>{t("desktopSettings.appsBuildingBody")}</Text>
             </View>
           : null}
-        {!openError && !building && (opening || !bundle)
+        {!openError && !building && !openApp.lite && (opening || !bundle)
           ? <View style={styles.center}>
               <ActivityIndicator color={colors.accent} />
               <Text style={styles.loadingText}>{t("desktopSettings.appsLoading")}</Text>
             </View>
           : null}
-        {!openError && !building && bundle && source
+        {!openError && !building && openApp.lite
+          ? <LiteAppView
+              active
+              app={openApp}
+              loader={liteLoader}
+              reloadNonce={bundleNonce}
+            />
+          : null}
+        {!openError && !building && !openApp.lite && bundle && source
           ? <WebView<object>
               key={`${openApp.id}:${bundleNonce}`}
               ref={webRef}
@@ -720,7 +766,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
               style={styles.webview}
             />
           : null}
-        {modifyOpen && bundle && !openError
+        {modifyOpen && !openError && (openApp.lite ? !building : bundle !== null)
           ? <View
               testID="apps-modify-panel"
               onLayout={(event) => {
@@ -734,7 +780,9 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
                 <View style={styles.modifyDragHandle} />
               </View>
               <View style={styles.modifyHead}>
-                <Text style={styles.modifyHint}>{t("apps.annotateHint")}</Text>
+                <Text style={styles.modifyHint}>
+                  {t(openApp.lite ? "apps.liteModifyHint" : "apps.annotateHint")}
+                </Text>
                 <Pressable
                   accessibilityLabel={t("apps.annotateClose")}
                   accessibilityRole="button"
@@ -745,7 +793,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
                   <X size={16} color={colors.inkMuted} />
                 </Pressable>
               </View>
-              {annotations.length > 0
+              {!openApp.lite && annotations.length > 0
                 ? <ScrollView style={styles.annotationList} nestedScrollEnabled>
                     {annotations.map((item, index) => (
                       <View key={`${item.selector}-${index}`} style={styles.annotationRow}>
@@ -793,11 +841,11 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
                 ? <Text accessibilityRole="alert" style={styles.modifyError}>{modifyError}</Text>
                 : null}
               <TextInput
-                accessibilityLabel={t("apps.annotatePlaceholderGeneral")}
+                accessibilityLabel={t(openApp.lite ? "apps.liteModifyPlaceholder" : "apps.annotatePlaceholderGeneral")}
                 editable={!modifySending}
                 multiline
                 onChangeText={setModifyDraft}
-                placeholder={t("apps.annotatePlaceholderGeneral")}
+                placeholder={t(openApp.lite ? "apps.liteModifyPlaceholder" : "apps.annotatePlaceholderGeneral")}
                 placeholderTextColor={colors.inkMuted}
                 style={styles.modifyInput}
                 value={modifyDraft}
@@ -813,13 +861,15 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
                 >
                   <ImagePlus size={20} color={colors.inkSoft} />
                 </Pressable>
-                <Button
-                  compact
-                  disabled={!modifyDraft.trim() || modifySending}
-                  label={t("apps.annotateAdd")}
-                  onPress={commitModifyDraft}
-                  variant="secondary"
-                />
+                {!openApp.lite
+                  ? <Button
+                      compact
+                      disabled={!modifyDraft.trim() || modifySending}
+                      label={t("apps.annotateAdd")}
+                      onPress={commitModifyDraft}
+                      variant="secondary"
+                    />
+                  : null}
                 <View style={styles.modifySend}>
                   <Button
                     compact
@@ -845,6 +895,9 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
             <ActivityIndicator color={colors.accent} />
             <Text style={styles.loadingText}>{t("apps.loadingApps")}</Text>
           </View>
+        : null}
+      {state?.offline && apps.length > 0
+        ? <Text style={styles.offlineNote}>{t("apps.offlineCached")}</Text>
         : null}
       {error
         ? <View style={styles.errorBox}>
@@ -1002,11 +1055,8 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
 /**
  * The Apps destination from the conversation list's More menu.
  *
- * Every paired desktop is probed through its own runtime. Only desktops that
- * actually have apps appear in the device dropdown, and one is chosen for the
- * reader immediately — the active desktop when it has apps, otherwise the first
- * one that does — so a phone with one app-capable desktop lands straight on
- * that desktop's app list without an extra tap.
+ * The dropdown offers every desktop that supports apps. Prefer the active
+ * desktop when it has apps, otherwise the first non-empty catalogue.
  */
 export function AppsScreen({ onBack }: { onBack(): void }) {
   const styles = useStyles();
@@ -1481,4 +1531,10 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
   errorTitle: { color: theme.colors.ink, fontSize: theme.font(15), fontWeight: "600" },
   errorBody: { color: theme.colors.inkMuted, fontSize: theme.font(13), textAlign: "center" },
   loadingText: { color: theme.colors.inkMuted, fontSize: theme.font(13) },
+  offlineNote: {
+    color: theme.colors.inkMuted,
+    fontSize: theme.font(12),
+    paddingHorizontal: layout.gutter,
+    paddingBottom: spacing.xs,
+  },
 }));

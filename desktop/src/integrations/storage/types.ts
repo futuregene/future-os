@@ -3,6 +3,8 @@ export interface StoredThread {
   workspaceId: string;
   mode: "chat" | "workspace";
   title: string;
+  /** The app this conversation modifies in the shared apps workspace. */
+  appId?: string | null;
   status: "active" | "archived" | "deleted";
   pinned: boolean;
   readonly: boolean;

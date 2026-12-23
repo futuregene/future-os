@@ -32,14 +32,14 @@ export function MachineBadge({
 }) {
   return (
     <span
-      className="ml-2 inline-flex min-w-0 shrink-0 items-center gap-1 text-xs font-normal text-ink-muted"
+      className="ml-2 hidden min-w-0 shrink items-center gap-1 text-xs font-normal text-ink-muted sm:inline-flex"
       data-testid="thread-machine"
       title={title ?? label}
     >
       <span aria-hidden className="shrink-0">{glyph}</span>
       {/* Capped rather than free: a long machine name must not squeeze the
           conversation's own title, which is what the header is for. */}
-      <span className="max-w-40 truncate">{label}</span>
+      <span className="min-w-0 max-w-40 truncate">{label}</span>
     </span>
   );
 }

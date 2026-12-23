@@ -639,3 +639,39 @@ describe("the desktop's file quotas, said with its own numbers", () => {
       .toEqual({ key: "attachment.errors.attachment_count" });
   });
 });
+
+describe("D6 unknown delivery receipts", () => {
+  test("a recorded request interrupted by the link is unknown, keeps its command id and offers a check", async () => {
+    const error = Object.assign(new Error("not_connected"), { commandId: "cmd-1" });
+    const remote = remoteFor({ sendMessage: jest.fn(async () => { throw error; }) });
+    const { setMessage } = mount({ remote, message: "keep me" });
+    let delivered: boolean | undefined;
+    await act(async () => { delivered = await api.send(); });
+    expect(delivered).toBe(false);
+    expect(toast).not.toHaveBeenCalled();
+    expect(setMessage).toHaveBeenCalledWith("keep me");
+    expect(api.delivery).toMatchObject({ status: "unknown", commandId: "cmd-1" });
+    // Nothing is re-sent until the reader asks to check.
+    expect(remote.sendMessage).toHaveBeenCalledTimes(1);
+    await act(async () => { await api.checkDelivery?.(); });
+    expect(remote.sendMessage).toHaveBeenLastCalledWith(
+      "keep me", [], expect.any(Function), { commandId: "cmd-1" },
+    );
+  });
+
+  test("a status check that finds the accepted prompt clears the unknown state without a false failure", async () => {
+    const error = Object.assign(new Error("not_connected"), { commandId: "cmd-2" });
+    const sendMessage = jest.fn()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(undefined);
+    const remote = remoteFor({ sendMessage });
+    const { setMessage } = mount({ remote, message: "hello" });
+    await act(async () => { await api.send(); });
+    expect(api.delivery).toMatchObject({ status: "unknown", commandId: "cmd-2" });
+    setMessage.mockClear();
+    await act(async () => { await api.checkDelivery?.(); });
+    expect(api.delivery?.status).toBe("delivered");
+    expect(toast).not.toHaveBeenCalled();
+    expect(setMessage).toHaveBeenCalledWith("");
+  });
+});

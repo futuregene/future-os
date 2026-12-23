@@ -587,6 +587,31 @@ fn fetch_future_models(api_key: &str, base_url: &str) -> Option<FutureCatalog> {
 /// catalogue declares image input itself.
 const FUTURE_IMAGE_INPUT_MODELS: &[&str] = &["deepseek-flash"];
 
+/// Future-platform models that accept audio and video input upstream even
+/// before the catalogue's `architecture.modality` catches up. GPT 6.3 Astra
+/// shipped with `text+image->text` in the platform payload and native audio /
+/// video input on the model; drop this once `/v1/models` declares them.
+///
+/// It is also the runtime gate for inline audio/video: see
+/// [`accepts_inline_audio_video`].
+const FUTURE_AV_INPUT_MODELS: &[&str] = &["gpt-6.3-astra"];
+
+/// Whether audio and video attachments are sent as inline media blocks for
+/// this model.
+///
+/// Only the Future platform's Astra is wired end-to-end for them (`input_audio`
+/// / `video_url`, and a `/files` upload for video). The built-in catalogue
+/// declares `audio`/`video` on hundreds of third-party models, but those keep
+/// the path-manifest projection — an inline block is not something every
+/// OpenAI-compatible endpoint accepts, and neither the adapters nor the video
+/// upload path were verified against them.
+pub(crate) fn accepts_inline_audio_video(provider: &str, id: &str) -> bool {
+    provider == "future"
+        && FUTURE_AV_INPUT_MODELS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(id))
+}
+
 fn apply_known_input_modalities(id: &str, input: &mut Vec<String>) {
     if FUTURE_IMAGE_INPUT_MODELS
         .iter()
@@ -594,6 +619,16 @@ fn apply_known_input_modalities(id: &str, input: &mut Vec<String>) {
         && !input.iter().any(|kind| kind == "image")
     {
         input.push("image".to_string());
+    }
+    if FUTURE_AV_INPUT_MODELS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(id))
+    {
+        for kind in ["image", "audio", "video"] {
+            if !input.iter().any(|existing| existing == kind) {
+                input.push(kind.to_string());
+            }
+        }
     }
 }
 
@@ -811,7 +846,10 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
                 parse_price_string(&cache_write, price_unit),
             )
         })
-        .unwrap_or((0.0, 0.0, 0.0, 0.0));
+        .unwrap_or_else(|| {
+            let rate = super::gpt::standard(&entry.id).unwrap_or_default();
+            (rate.input, rate.output, rate.cache_read, rate.cache_write)
+        });
 
     let name = entry.name.unwrap_or_else(|| entry.id.clone());
 
@@ -827,6 +865,7 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
         input,
         output,
         context_window,
+        codex_window: Default::default(),
         max_tokens,
         cost: Cost {
             input: cost_input,
@@ -1531,6 +1570,33 @@ mod tests {
     }
 
     #[test]
+    fn convert_model_gpt63_astra_declares_audio_and_video_input() {
+        let entry: FutureModelEntry = serde_json::from_value(serde_json::json!({
+            "id": "gpt-6.3-astra",
+            "architecture": {"modality": "text+image->text"},
+        }))
+        .unwrap();
+        let model = convert_future_model(entry, "https://api.example.com/v1");
+        for kind in ["text", "image", "audio", "video"] {
+            assert!(
+                model.input.iter().any(|value| value == kind),
+                "missing {kind} in {:?}",
+                model.input
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_inline_audio_video_only_for_future_astra() {
+        assert!(accepts_inline_audio_video("future", "gpt-6.3-astra"));
+        assert!(accepts_inline_audio_video("future", "GPT-6.3-Astra"));
+        // Same model name under another provider, or another Future model, is
+        // not covered by the Astra wiring.
+        assert!(!accepts_inline_audio_video("custom", "gpt-6.3-astra"));
+        assert!(!accepts_inline_audio_video("future", "gemini-2.5-flash"));
+    }
+
+    #[test]
     fn convert_model_image_input() {
         let entry = FutureModelEntry {
             id: "vision".to_string(),
@@ -1558,6 +1624,25 @@ mod tests {
         assert!(model.input.iter().any(|i| i == "image"));
         assert_eq!(model.context_window, 128000); // default
         assert_eq!(model.max_tokens, 0); // runtime fallback applies when omitted
+    }
+
+    #[test]
+    fn gpt_estimates_only_fill_missing_platform_pricing() {
+        for (pricing, expected) in [
+            (serde_json::Value::Null, 56.),
+            (serde_json::json!({"prices":[{"input":"0"}]}), 0.),
+        ] {
+            let entry = serde_json::from_value(
+                serde_json::json!({"id":"gpt-6.3-astra", "pricing":pricing}),
+            )
+            .unwrap();
+            assert_eq!(
+                convert_future_model(entry, "https://example.invalid")
+                    .cost
+                    .input,
+                expected
+            );
+        }
     }
 
     #[test]

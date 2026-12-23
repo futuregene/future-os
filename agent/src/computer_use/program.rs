@@ -18,9 +18,12 @@ use boa_engine::parser::Parser;
 use boa_engine::property::{Attribute, PropertyDescriptor};
 use boa_engine::{js_string, Context, JsNativeError, JsResult, JsValue, NativeFunction, Source};
 use regex::Regex;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -29,6 +32,17 @@ use std::time::{Duration, Instant};
 /// Screenshots attached from one program call. Kept small so a loop that
 /// inspects every frame cannot blow up the next model request.
 pub const MAX_PROGRAM_IMAGES: usize = 4;
+/// Maximum total base64/data-URL bytes kept across the attached images of one
+/// program call (and its observation slot). Older images are evicted first
+/// and the output states explicitly what was omitted.
+pub const MAX_PROGRAM_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// `cua.waitUntil` / `cua.expect` polling defaults and bounds.
+const DEFAULT_WAIT_UNTIL_TIMEOUT_MS: u64 = 3_000;
+const MAX_WAIT_UNTIL_TIMEOUT_MS: u64 = 10_000;
+const DEFAULT_WAIT_UNTIL_INTERVAL_MS: u64 = 100;
+/// Remaining-time budget attached to each helper request made from one JS call.
+const PROGRAM_CALL_BUDGET_MS: u64 = 25_000;
 
 /// Text returned to the model from one program call.
 const MAX_OUTPUT_CHARS: usize = 12_000;
@@ -47,6 +61,22 @@ const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub struct ProgramResult {
     pub text: String,
     pub images: Vec<String>,
+    /// Images dropped from this call's output by the image count/byte budget.
+    pub images_omitted: usize,
+    /// Total data-URL bytes attached to this call's output.
+    pub image_bytes: usize,
+}
+
+/// Cumulative per-session image budget statistics for one JS program session.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionImageStats {
+    pub calls: u64,
+    pub images: u64,
+    pub bytes: u64,
+    pub omitted: u64,
+    pub last_budget_images: usize,
+    pub last_budget_bytes: usize,
 }
 
 pub type HelperCall = Arc<dyn Fn(&Value) -> Result<Value> + Send + Sync>;
@@ -60,8 +90,20 @@ struct ProgramEnv {
     call: HelperCall,
     output: RefCell<ProgramOutput>,
     timers: RefCell<TimerState>,
-    last_receipt: RefCell<Value>,
+    versions: RefCell<VersionState>,
     cwd: SharedCwd,
+    session_id: Option<String>,
+    call_deadline: RefCell<Instant>,
+}
+
+/// Latest observation versions seen in helper responses, used to attach
+/// `expectedFrameId` / `expectedTreeRevision` automatically.
+#[derive(Default)]
+struct VersionState {
+    frame_ids: HashMap<String, u64>,
+    tree_revisions: HashMap<String, u64>,
+    last_frame_id: Option<u64>,
+    last_tree_revision: Option<u64>,
 }
 
 #[derive(Default)]
@@ -70,7 +112,8 @@ struct ProgramOutput {
     chars: usize,
     truncated: bool,
     images: Vec<String>,
-    images_truncated: bool,
+    image_bytes: usize,
+    images_omitted: usize,
 }
 
 impl ProgramOutput {
@@ -89,11 +132,34 @@ impl ProgramOutput {
     }
 
     fn push_image(&mut self, image: String) {
-        if self.images.len() >= MAX_PROGRAM_IMAGES {
-            self.images_truncated = true;
+        self.push_image_with_limits(image, MAX_PROGRAM_IMAGES, MAX_PROGRAM_IMAGE_BYTES);
+    }
+
+    fn push_image_with_limits(&mut self, image: String, max_images: usize, max_bytes: usize) {
+        if max_images == 0 {
+            self.images_omitted += 1;
             return;
         }
-        self.images.push(image);
+        let mut omitted = 0usize;
+        while !self.images.is_empty() && self.images.len() >= max_images {
+            let removed = self.images.remove(0);
+            self.image_bytes -= removed.len();
+            omitted += 1;
+        }
+        while !self.images.is_empty() && self.image_bytes + image.len() > max_bytes {
+            let removed = self.images.remove(0);
+            self.image_bytes -= removed.len();
+            omitted += 1;
+        }
+        if self.image_bytes + image.len() > max_bytes {
+            // A single image larger than the whole budget is omitted cleanly
+            // instead of being truncated (which would corrupt the base64).
+            omitted += 1;
+        } else {
+            self.image_bytes += image.len();
+            self.images.push(image);
+        }
+        self.images_omitted += omitted;
     }
 
     fn finish_text(&self) -> String {
@@ -104,12 +170,12 @@ impl ProgramOutput {
             }
             text.push_str("...[inspect output truncated]");
         }
-        if self.images_truncated {
+        if self.images_omitted > 0 {
             if !text.is_empty() {
                 text.push('\n');
             }
             text.push_str(&format!(
-                "...[additional screenshots omitted; inspect attaches at most {MAX_PROGRAM_IMAGES} images per call]"
+                "...[additional screenshots omitted to stay within the {MAX_PROGRAM_IMAGES}-image / {MAX_PROGRAM_IMAGE_BYTES}-byte image budget; oldest were evicted first]"
             ));
         }
         text
@@ -151,6 +217,14 @@ pub struct ProgramSession {
     call: HelperCall,
     idle_timeout: Duration,
     cwd: SharedCwd,
+    /// Stable helper session id: every helper request from this JS session
+    /// carries it so helper frames/trees/receipts/images stay partitioned.
+    session_id: String,
+    image_stats: Mutex<SessionImageStats>,
+    /// Per-session Computer Use opt-in. Global settings and this flag must
+    /// both be enabled; the server flips it live when the user toggles the
+    /// session switch, so a tool call already in flight can be fenced off.
+    enabled: std::sync::atomic::AtomicBool,
 }
 
 struct SessionState {
@@ -204,7 +278,41 @@ impl ProgramSession {
             call,
             idle_timeout,
             cwd: Arc::new(parking_lot::RwLock::new(cwd)),
+            session_id: fresh_program_session_id(),
+            image_stats: Mutex::new(SessionImageStats {
+                last_budget_images: MAX_PROGRAM_IMAGES,
+                last_budget_bytes: MAX_PROGRAM_IMAGE_BYTES,
+                ..SessionImageStats::default()
+            }),
+            // Standalone/test runtimes have no ServerSession gate; the owning
+            // session sets this explicitly when it is created or restored.
+            enabled: std::sync::atomic::AtomicBool::new(true),
         }
+    }
+
+    /// Stable helper session id for this JS program session.
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// Whether this session has opted into Computer Use. Callers combine this
+    /// with the global setting; it is live so a mid-run toggle takes effect
+    /// before the next tool call.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Cumulative image count/byte/omission statistics for this session.
+    pub fn image_stats(&self) -> SessionImageStats {
+        self.image_stats
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     /// Keep the JS runtime's working directory in step with the session when
@@ -235,6 +343,7 @@ impl ProgramSession {
                         self.call.clone(),
                         self.idle_timeout,
                         self.cwd.clone(),
+                        Some(self.session_id.clone()),
                     )?);
                     tracing::debug!(target: "future_agent::computer_use", lock_ms, spawn_ms = spawn_start.elapsed().as_millis() as u64, recycled, "computer_run_code worker spawned");
                 } else {
@@ -264,6 +373,18 @@ impl ProgramSession {
                     tracing::debug!(target: "future_agent::computer_use", elapsed_ms = run_start.elapsed().as_millis() as u64, "computer_run_code worker replied");
                     self.inner.lock().unwrap_or_else(|e| e.into_inner()).has_run = true;
                     let mut result = result?;
+                    {
+                        let mut stats = self
+                            .image_stats
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        stats.calls = stats.calls.saturating_add(1);
+                        stats.images = stats.images.saturating_add(result.images.len() as u64);
+                        stats.bytes = stats.bytes.saturating_add(result.image_bytes as u64);
+                        stats.omitted = stats.omitted.saturating_add(result.images_omitted as u64);
+                        stats.last_budget_images = MAX_PROGRAM_IMAGES;
+                        stats.last_budget_bytes = MAX_PROGRAM_IMAGE_BYTES;
+                    }
                     if recycled {
                         result.text = if result.text.is_empty() {
                             RECYCLE_NOTICE.to_string()
@@ -300,13 +421,18 @@ impl Drop for ProgramSession {
 }
 
 impl Worker {
-    fn spawn(call: HelperCall, idle_timeout: Duration, cwd: SharedCwd) -> Result<Self> {
+    fn spawn(
+        call: HelperCall,
+        idle_timeout: Duration,
+        cwd: SharedCwd,
+        session_id: Option<String>,
+    ) -> Result<Self> {
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
         let join = std::thread::Builder::new()
             .name("future-cua-program".to_string())
             .spawn(move || {
                 let thread_start = Instant::now();
-                let mut runtime = Runtime::new(call, cwd);
+                let mut runtime = Runtime::new(call, cwd, session_id);
                 tracing::debug!(target: "future_agent::computer_use", elapsed_ms = thread_start.elapsed().as_millis() as u64, ok = runtime.is_ok(), "computer_run_code worker thread ready");
                 while let Ok(command) = rx.recv_timeout(idle_timeout) {
                     let result = match runtime.as_mut() {
@@ -331,8 +457,18 @@ pub fn run(code: &str) -> Result<ProgramResult> {
 }
 
 fn execute_with(code: &str, call: HelperCall) -> Result<ProgramResult> {
-    let mut runtime = Runtime::new(call, Arc::new(parking_lot::RwLock::new(None)))?;
+    let mut runtime = Runtime::new(call, Arc::new(parking_lot::RwLock::new(None)), None)?;
     runtime.execute(code)
+}
+
+fn fresh_program_session_id() -> String {
+    static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SESSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("cua-js-{}-{nanos}-{seq}", std::process::id())
 }
 
 struct Runtime {
@@ -340,7 +476,7 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn new(call: HelperCall, cwd: SharedCwd) -> Result<Self> {
+    fn new(call: HelperCall, cwd: SharedCwd, session_id: Option<String>) -> Result<Self> {
         let mut context = Context::default();
         context
             .runtime_limits_mut()
@@ -349,8 +485,10 @@ impl Runtime {
             call,
             output: RefCell::new(ProgramOutput::default()),
             timers: RefCell::new(TimerState::default()),
-            last_receipt: RefCell::new(Value::Null),
+            versions: RefCell::new(VersionState::default()),
             cwd,
+            session_id,
+            call_deadline: RefCell::new(Instant::now()),
         });
         install_globals(&mut context)
             .map_err(|error| anyhow!("JS runtime setup failed: {error}"))?;
@@ -368,6 +506,8 @@ impl Runtime {
                 .ok_or_else(|| anyhow!("JS runtime state disappeared"))?;
             *env.output.borrow_mut() = ProgramOutput::default();
             *env.timers.borrow_mut() = TimerState::default();
+            *env.call_deadline.borrow_mut() =
+                Instant::now() + Duration::from_millis(PROGRAM_CALL_BUDGET_MS);
         }
         // Reset the callback registry while keeping the persistent globals.
         self.context
@@ -456,7 +596,8 @@ impl Runtime {
                 chars: current.chars,
                 truncated: current.truncated,
                 images: current.images.clone(),
-                images_truncated: current.images_truncated,
+                image_bytes: current.image_bytes,
+                images_omitted: current.images_omitted,
             }
         };
         if !returned.is_undefined() && !returned.is_null() {
@@ -473,6 +614,8 @@ impl Runtime {
         }
         Ok(ProgramResult {
             text,
+            image_bytes: output.image_bytes,
+            images_omitted: output.images_omitted,
             images: output.images,
         })
     }
@@ -1138,6 +1281,7 @@ const BOOTSTRAP_JS: &str = r#"
 globalThis.window = globalThis;
 globalThis.self = globalThis;
 globalThis.global = globalThis;
+globalThis.__cua_last_receipt = null;
 globalThis.queueMicrotask = (fn, ...args) => Promise.resolve().then(() => fn(...args));
 globalThis.setImmediate = (fn, ...args) => setTimeout(fn, 0, ...args);
 globalThis.clearImmediate = (id) => clearTimeout(id);
@@ -1187,6 +1331,31 @@ fn install_globals(context: &mut Context) -> JsResult<()> {
         .function(NativeFunction::from_fn_ptr(js_type), js_string!("type"), 2)
         .function(NativeFunction::from_fn_ptr(js_key), js_string!("key"), 2)
         .function(NativeFunction::from_fn_ptr(js_wait), js_string!("wait"), 1)
+        .function(
+            NativeFunction::from_fn_ptr(js_wait_until),
+            js_string!("waitUntil"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_expect),
+            js_string!("expect"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_verify),
+            js_string!("verify"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_fill_form),
+            js_string!("fillForm"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_image),
+            js_string!("image"),
+            2,
+        )
         .function(
             NativeFunction::from_fn_ptr(js_invoke),
             js_string!("invoke"),
@@ -1540,23 +1709,266 @@ fn response_text(response: &Value) -> String {
         .to_string()
 }
 
-fn call_raw(context: &mut Context, request: &Value) -> JsResult<Value> {
+fn request_target_key(request: &Value) -> String {
+    if let Some(window_id) = request
+        .get("windowId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        format!("w:{window_id}")
+    } else if let Some(app) = request
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        format!("a:{app}")
+    } else {
+        "default".to_string()
+    }
+}
+
+fn is_frame_action(command: &str) -> bool {
+    matches!(
+        command,
+        "click"
+            | "double_click"
+            | "right_click"
+            | "drag"
+            | "scroll"
+            | "mouse_move"
+            | "toggle_mouse"
+    )
+}
+
+fn is_tree_action(command: &str) -> bool {
+    matches!(
+        command,
+        "invoke" | "select" | "set_value" | "perform_action" | "select_text"
+    )
+}
+
+fn observed_frame_for_target(versions: &VersionState, target: &str) -> Option<u64> {
+    versions.frame_ids.get(target).copied().or_else(|| {
+        if target == "default" {
+            versions.last_frame_id
+        } else {
+            None
+        }
+    })
+}
+
+fn observed_tree_for_target(versions: &VersionState, target: &str) -> Option<u64> {
+    versions.tree_revisions.get(target).copied().or_else(|| {
+        if target == "default" {
+            versions.last_tree_revision
+        } else {
+            None
+        }
+    })
+}
+
+/// Effective target key for a batch item, accounting for helper batch
+/// inheritance: a missing item windowId/app inherits the request-level one,
+/// and windowId takes precedence over app.
+fn batch_item_target_key(item: &Value, parent: &Value) -> String {
+    if let Some(window_id) = item
+        .get("windowId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return format!("w:{window_id}");
+    }
+    if let Some(window_id) = parent
+        .get("windowId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return format!("w:{window_id}");
+    }
+    if let Some(app) = item
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return format!("a:{app}");
+    }
+    request_target_key(parent)
+}
+
+/// Conservative single guard shared by all items of a batch: every matching
+/// item must resolve to the same version (explicit item guard or the latest
+/// observed version for that item's target), otherwise the batch is left
+/// unguarded rather than guarding against the wrong target.
+fn batch_shared_version(
+    actions: &[Value],
+    parent: &Value,
+    versions: &VersionState,
+    frame: bool,
+) -> Option<u64> {
+    let mut shared: Option<u64> = None;
+    for item in actions {
+        let command = item
+            .get("command")
+            .or_else(|| item.get("action"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let relevant = if frame {
+            is_frame_action(&command)
+        } else {
+            is_tree_action(&command)
+        };
+        if !relevant {
+            continue;
+        }
+        let key = if frame {
+            "expectedFrameId"
+        } else {
+            "expectedTreeRevision"
+        };
+        let explicit = item
+            .get(key)
+            .and_then(Value::as_u64)
+            .or_else(|| parent.get(key).and_then(Value::as_u64));
+        let target = batch_item_target_key(item, parent);
+        let candidate = explicit.or_else(|| {
+            if frame {
+                observed_frame_for_target(versions, &target)
+            } else {
+                observed_tree_for_target(versions, &target)
+            }
+        })?;
+        match shared {
+            Some(value) if value != candidate => return None,
+            None => shared = Some(candidate),
+            _ => {}
+        }
+    }
+    shared
+}
+
+fn prepare_guarded_request(env: &ProgramEnv, request: &Value) -> Value {
+    let command = request
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let Some(map) = request.as_object() else {
+        return request.clone();
+    };
+    let versions = env.versions.borrow();
+    if command == "batch" {
+        let Some(actions) = map.get("actions").and_then(Value::as_array) else {
+            return request.clone();
+        };
+        let mut guarded = map.clone();
+        if !guarded.contains_key("expectedFrameId") {
+            if let Some(frame_id) = batch_shared_version(actions, request, &versions, true) {
+                guarded.insert("expectedFrameId".into(), json!(frame_id));
+            }
+        }
+        if !guarded.contains_key("expectedTreeRevision") {
+            if let Some(revision) = batch_shared_version(actions, request, &versions, false) {
+                guarded.insert("expectedTreeRevision".into(), json!(revision));
+            }
+        }
+        return Value::Object(guarded);
+    }
+    let inject_frame = is_frame_action(&command);
+    let inject_tree = is_tree_action(&command);
+    if !inject_frame && !inject_tree {
+        return request.clone();
+    }
+    let target = request_target_key(request);
+    let mut guarded = map.clone();
+    if inject_frame && !guarded.contains_key("expectedFrameId") {
+        if let Some(frame_id) = observed_frame_for_target(&versions, &target) {
+            guarded.insert("expectedFrameId".into(), json!(frame_id));
+        }
+    }
+    if inject_tree && !guarded.contains_key("expectedTreeRevision") {
+        if let Some(revision) = observed_tree_for_target(&versions, &target) {
+            guarded.insert("expectedTreeRevision".into(), json!(revision));
+        }
+    }
+    Value::Object(guarded)
+}
+
+fn record_response_versions(env: &ProgramEnv, request: &Value, response: &Value) {
+    let target = request_target_key(request);
+    let mut versions = env.versions.borrow_mut();
+    if let Some(frame_id) = response.get("frameId").and_then(Value::as_u64) {
+        versions.frame_ids.insert(target.clone(), frame_id);
+        versions.last_frame_id = Some(frame_id);
+    }
+    if let Some(revision) = response.get("treeRevision").and_then(Value::as_u64) {
+        versions.tree_revisions.insert(target, revision);
+        versions.last_tree_revision = Some(revision);
+    }
+}
+
+fn inject_program_context(env: &ProgramEnv, request: &Value) -> Value {
+    let mut enriched = request.clone();
+    let Some(object) = enriched.as_object_mut() else {
+        return enriched;
+    };
+    if let Some(session_id) = env.session_id.as_deref() {
+        object.insert("sessionId".into(), json!(session_id));
+    }
+    if !object.contains_key("deadlineMs") {
+        let remaining = env
+            .call_deadline
+            .borrow()
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        object.insert("deadlineMs".into(), json!(remaining.max(1)));
+    }
+    enriched
+}
+
+fn invoke_helper(context: &mut Context, request: &Value) -> Result<Value, String> {
     let env = context
         .get_data::<ProgramEnv>()
-        .ok_or_else(|| js_error("internal error: program runtime missing"))?;
-    let response = (env.call)(request).map_err(|error| js_error(error.to_string()))?;
-    *env.last_receipt.borrow_mut() = response.clone();
+        .ok_or_else(|| "internal error: program runtime missing".to_string())?;
+    let prepared = prepare_guarded_request(env, request);
+    let prepared = inject_program_context(env, &prepared);
+    let response = (env.call)(&prepared).map_err(|error| error.to_string())?;
+    record_response_versions(env, &prepared, &response);
+    Ok(response)
+}
+
+fn store_last_receipt_value(context: &mut Context, value: JsValue) -> JsResult<()> {
+    context
+        .global_object()
+        .set(js_string!("__cua_last_receipt"), value, false, context)?;
+    Ok(())
+}
+
+/// Convert the response to its JS value once and keep that same value as the
+/// session's `lastReceipt`; no second copy of the base64 image is retained.
+fn store_last_receipt_json(context: &mut Context, response: &Value) -> JsResult<JsValue> {
+    let value = JsValue::from_json(response, context)?;
+    store_last_receipt_value(context, value.clone())?;
+    Ok(value)
+}
+
+fn call_raw(context: &mut Context, request: &Value) -> JsResult<Value> {
+    let response = invoke_helper(context, request).map_err(js_error)?;
+    let _ = store_last_receipt_json(context, &response)?;
     Ok(response)
 }
 
 fn js_last_receipt(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let receipt = context
-        .get_data::<ProgramEnv>()
-        .ok_or_else(|| js_error("internal error: program runtime missing"))?
-        .last_receipt
-        .borrow()
-        .clone();
-    JsValue::from_json(&receipt, context)
+    context
+        .global_object()
+        .get(js_string!("__cua_last_receipt"), context)
 }
 
 fn call_text(context: &mut Context, request: &Value) -> JsResult<JsValue> {
@@ -1565,16 +1977,16 @@ fn call_text(context: &mut Context, request: &Value) -> JsResult<JsValue> {
 }
 
 fn call_json(context: &mut Context, request: &Value) -> JsResult<JsValue> {
-    let response = call_raw(context, request)?;
-    JsValue::from_json(&response, context)
+    let response = invoke_helper(context, request).map_err(js_error)?;
+    store_last_receipt_json(context, &response)
 }
 
 fn stripped_response(context: &mut Context, request: &Value) -> JsResult<JsValue> {
-    let mut response = call_raw(context, request)?;
+    let mut response = invoke_helper(context, request).map_err(js_error)?;
     if let Some(object) = response.as_object_mut() {
         object.remove("ok");
     }
-    JsValue::from_json(&response, context)
+    store_last_receipt_json(context, &response)
 }
 
 fn text_request(
@@ -1798,6 +2210,1014 @@ fn js_wait(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
     call_text(context, &json!({"command": "wait", "ms": ms}))
 }
 
+#[derive(Default)]
+struct WaitCondition {
+    tree_contains: Vec<String>,
+    tree_not_contains: Vec<String>,
+    value_equals: Vec<(String, String)>,
+    frontmost: Option<String>,
+    window_title: Option<String>,
+}
+
+impl WaitCondition {
+    fn needs_tree(&self) -> bool {
+        !self.tree_contains.is_empty()
+            || !self.tree_not_contains.is_empty()
+            || !self.value_equals.is_empty()
+            || self.window_title.is_some()
+    }
+}
+
+struct WaitOptions {
+    app: Option<String>,
+    window_id: Option<String>,
+    max_elements: Option<u64>,
+    max_depth: Option<u64>,
+    timeout_ms: u64,
+    interval_ms: u64,
+}
+
+fn wait_condition_strings(value: &Value, key: &str, method: &str) -> JsResult<Vec<String>> {
+    match value {
+        Value::String(text) if !text.is_empty() => Ok(vec![text.clone()]),
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    Value::String(text) if !text.is_empty() => out.push(text.clone()),
+                    _ => {
+                        return Err(type_error(format!(
+                            "cua.{method}: condition `{key}` must contain non-empty strings"
+                        )))
+                    }
+                }
+            }
+            if out.is_empty() {
+                return Err(type_error(format!(
+                    "cua.{method}: condition `{key}` must not be an empty array"
+                )));
+            }
+            Ok(out)
+        }
+        _ => Err(type_error(format!(
+            "cua.{method}: condition `{key}` must be a string or an array of strings"
+        ))),
+    }
+}
+
+fn parse_wait_condition(condition: &Value, method: &str) -> JsResult<WaitCondition> {
+    let Some(map) = condition.as_object() else {
+        return Err(type_error(format!(
+            "cua.{method}: condition must be a plain declarative object"
+        )));
+    };
+    let mut parsed = WaitCondition::default();
+    let mut recognized = 0usize;
+    for (key, value) in map {
+        match key.as_str() {
+            "treeContains" => {
+                parsed.tree_contains = wait_condition_strings(value, key, method)?;
+                recognized += 1;
+            }
+            "treeNotContains" => {
+                parsed.tree_not_contains = wait_condition_strings(value, key, method)?;
+                recognized += 1;
+            }
+            "valueEquals" => {
+                let Some(object) = value.as_object() else {
+                    return Err(type_error(format!(
+                        "cua.{method}: condition `valueEquals` must be an object {{id, value}}"
+                    )));
+                };
+                let id = object
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        type_error(format!(
+                            "cua.{method}: condition `valueEquals` requires a non-empty `id`"
+                        ))
+                    })?;
+                let expected = object.get("value").ok_or_else(|| {
+                    type_error(format!(
+                        "cua.{method}: condition `valueEquals` requires a `value`"
+                    ))
+                })?;
+                let expected = match expected {
+                    Value::String(text) => text.clone(),
+                    Value::Null => "null".to_string(),
+                    other => other.to_string(),
+                };
+                parsed.value_equals.push((id.to_string(), expected));
+                recognized += 1;
+            }
+            "frontmost" => {
+                let app = value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|app| !app.is_empty())
+                    .ok_or_else(|| {
+                        type_error(format!(
+                            "cua.{method}: condition `frontmost` must be a non-empty app name or bundle id"
+                        ))
+                    })?;
+                parsed.frontmost = Some(app.to_string());
+                recognized += 1;
+            }
+            "windowTitle" => {
+                let title = value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                    .ok_or_else(|| {
+                        type_error(format!(
+                            "cua.{method}: condition `windowTitle` must be a non-empty string"
+                        ))
+                    })?;
+                parsed.window_title = Some(title.to_string());
+                recognized += 1;
+            }
+            other => {
+                return Err(type_error(format!(
+                    "cua.{method}: unknown condition `{other}` (use treeContains, treeNotContains, valueEquals, frontmost, windowTitle)"
+                )))
+            }
+        }
+    }
+    if recognized == 0 {
+        return Err(type_error(format!(
+            "cua.{method}: condition object must contain at least one condition"
+        )));
+    }
+    Ok(parsed)
+}
+
+fn wait_option_number(
+    options: &Map<String, Value>,
+    key: &str,
+    method: &str,
+) -> JsResult<Option<f64>> {
+    let Some(value) = options.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let number = value
+        .as_f64()
+        .or_else(|| {
+            value
+                .as_str()
+                .and_then(|text| text.trim().parse::<f64>().ok())
+        })
+        .ok_or_else(|| type_error(format!("cua.{method}: option `{key}` must be a number")))?;
+    if !number.is_finite() {
+        return Err(type_error(format!(
+            "cua.{method}: option `{key}` must be a finite number"
+        )));
+    }
+    Ok(Some(number))
+}
+
+fn parse_wait_options(options: Option<Map<String, Value>>, method: &str) -> JsResult<WaitOptions> {
+    let options = options.unwrap_or_default();
+    let app = match options.get("app") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if value.trim().is_empty() => None,
+        Some(Value::String(value)) => Some(value.trim().to_string()),
+        Some(_) => {
+            return Err(type_error(format!(
+                "cua.{method}: option `app` must be a string"
+            )))
+        }
+    };
+    let window_id = match options.get("windowId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if value.trim().is_empty() => None,
+        Some(Value::String(value)) => Some(value.trim().to_string()),
+        Some(Value::Number(number)) => Some(number.to_string()),
+        Some(_) => {
+            return Err(type_error(format!(
+                "cua.{method}: option `windowId` must be a string or number"
+            )))
+        }
+    };
+    let max_elements = wait_option_number(&options, "maxElements", method)?
+        .map(|value| value.trunc().clamp(1.0, 2000.0) as u64);
+    let max_depth = wait_option_number(&options, "maxDepth", method)?
+        .map(|value| value.trunc().clamp(0.0, 64.0) as u64);
+    let timeout_ms = wait_option_number(&options, "timeoutMs", method)?
+        .map(|value| value.trunc().clamp(0.0, MAX_WAIT_UNTIL_TIMEOUT_MS as f64) as u64)
+        .unwrap_or(DEFAULT_WAIT_UNTIL_TIMEOUT_MS);
+    let interval_ms = wait_option_number(&options, "intervalMs", method)?
+        .map(|value| value.trunc().clamp(1.0, 10_000.0) as u64)
+        .unwrap_or(DEFAULT_WAIT_UNTIL_INTERVAL_MS);
+    Ok(WaitOptions {
+        app,
+        window_id,
+        max_elements,
+        max_depth,
+        timeout_ms,
+        interval_ms,
+    })
+}
+
+fn extract_tree_value(tree_text: &str, id: &str) -> Option<String> {
+    let needle = format!("[{id}]");
+    for line in tree_text.lines() {
+        let Some(position) = line.find(&needle) else {
+            continue;
+        };
+        let rest = &line[position + needle.len()..];
+        let eq = rest.find(" = \"")?;
+        let after = &rest[eq + 4..];
+        let mut out = String::new();
+        let mut chars = after.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => out.push(other),
+                    None => break,
+                },
+                '"' => return Some(out),
+                other => out.push(other),
+            }
+        }
+        return Some(out);
+    }
+    None
+}
+
+fn frontmost_matches(frontmost: &Value, expected: &str) -> bool {
+    let expected = expected.trim().to_ascii_lowercase();
+    if expected.is_empty() {
+        return false;
+    }
+    match frontmost {
+        Value::String(app) => app.trim().eq_ignore_ascii_case(&expected),
+        Value::Object(map) => {
+            for key in ["app", "bundleId", "id"] {
+                if let Some(value) = map.get(key).and_then(Value::as_str) {
+                    if value.trim().eq_ignore_ascii_case(&expected) {
+                        return true;
+                    }
+                }
+            }
+            if let Some(pid) = map.get("pid").and_then(Value::as_u64) {
+                return pid.to_string() == expected;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn wait_condition_once(
+    context: &mut Context,
+    condition: &WaitCondition,
+    options: &WaitOptions,
+) -> (bool, Map<String, Value>) {
+    let mut matched = true;
+    let mut observation = Map::new();
+    if condition.needs_tree() {
+        let mut request = Map::new();
+        request.insert("command".into(), json!("tree"));
+        if let Some(app) = &options.app {
+            request.insert("app".into(), json!(app));
+        }
+        if let Some(window_id) = &options.window_id {
+            request.insert("windowId".into(), json!(window_id));
+        }
+        if let Some(max_elements) = options.max_elements {
+            request.insert("maxElements".into(), json!(max_elements));
+        }
+        if let Some(max_depth) = options.max_depth {
+            request.insert("maxDepth".into(), json!(max_depth));
+        }
+        match invoke_helper(context, &Value::Object(request)) {
+            Ok(response) => {
+                let tree_text = response
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let window_title = response
+                    .get("windowTitle")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                observation.insert("tree".into(), json!(tree_text));
+                if let Some(revision) = response.get("treeRevision").and_then(Value::as_u64) {
+                    observation.insert("treeRevision".into(), json!(revision));
+                }
+                if let Some(title) = &window_title {
+                    observation.insert("windowTitle".into(), json!(title));
+                }
+                for needle in &condition.tree_contains {
+                    if !tree_text.contains(needle) {
+                        matched = false;
+                    }
+                }
+                for needle in &condition.tree_not_contains {
+                    if tree_text.contains(needle) {
+                        matched = false;
+                    }
+                }
+                for (id, expected) in &condition.value_equals {
+                    if extract_tree_value(&tree_text, id).as_deref() != Some(expected.as_str()) {
+                        matched = false;
+                    }
+                }
+                if let Some(expected_title) = &condition.window_title {
+                    if window_title
+                        .as_deref()
+                        .map(str::trim)
+                        .map(|title| title == expected_title.as_str())
+                        != Some(true)
+                    {
+                        matched = false;
+                    }
+                }
+            }
+            Err(error) => {
+                matched = false;
+                observation.insert("lastError".into(), json!(error));
+            }
+        }
+    }
+    if let Some(expected_front) = &condition.frontmost {
+        match invoke_helper(context, &json!({"command": "frontmost"})) {
+            Ok(response) => {
+                let frontmost = response.get("frontmost").cloned().unwrap_or(response);
+                if !frontmost_matches(&frontmost, expected_front) {
+                    matched = false;
+                }
+                observation.insert("frontmost".into(), frontmost);
+            }
+            Err(error) => {
+                matched = false;
+                observation.insert("lastError".into(), json!(error));
+            }
+        }
+    }
+    (matched, observation)
+}
+
+fn verification_status(matched: bool, observation: &Map<String, Value>) -> &'static str {
+    if matched {
+        "verified"
+    } else if observation.contains_key("lastError") {
+        "unknown"
+    } else {
+        "mismatch"
+    }
+}
+
+fn verification_summary(
+    status: &str,
+    matched: bool,
+    attempts: u64,
+    waited_ms: u64,
+    condition: &Value,
+    observation: &Map<String, Value>,
+) -> Value {
+    json!({
+        "kind": "observation",
+        "status": status,
+        "matched": matched,
+        "attempts": attempts,
+        "waitedMs": waited_ms,
+        "condition": condition,
+        "observation": Value::Object(observation.clone()),
+    })
+}
+
+fn wait_until_evaluate(
+    context: &mut Context,
+    args: &[JsValue],
+    method: &str,
+) -> JsResult<(Value, Value)> {
+    let condition_value = arg_json(args, 0, context)?.ok_or_else(|| {
+        type_error(format!(
+            "cua.{method}(condition, options?): condition is required"
+        ))
+    })?;
+    let condition = parse_wait_condition(&condition_value, method)?;
+    let options_map = arg_object(args, 1, method, context)?;
+    let options = parse_wait_options(options_map, method)?;
+    let started = Instant::now();
+    let timeout = Duration::from_millis(options.timeout_ms);
+    let interval = Duration::from_millis(options.interval_ms.max(1));
+    let mut attempts = 0u64;
+    loop {
+        attempts += 1;
+        let (matched, observation) = wait_condition_once(context, &condition, &options);
+        if matched {
+            let waited = started.elapsed().as_millis() as u64;
+            let status = verification_status(true, &observation);
+            let verification = verification_summary(
+                status,
+                true,
+                attempts,
+                waited,
+                &condition_value,
+                &observation,
+            );
+            return Ok((
+                json!({
+                    "ok": true,
+                    "matched": true,
+                    "attempts": attempts,
+                    "waitedMs": waited,
+                    "observation": Value::Object(observation),
+                    "verification": verification,
+                }),
+                condition_value,
+            ));
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            let waited = started.elapsed().as_millis() as u64;
+            let status = verification_status(false, &observation);
+            let verification = verification_summary(
+                status,
+                false,
+                attempts,
+                waited,
+                &condition_value,
+                &observation,
+            );
+            return Ok((
+                json!({
+                    "ok": false,
+                    "matched": false,
+                    "attempts": attempts,
+                    "waitedMs": waited,
+                    "observation": Value::Object(observation),
+                    "verification": verification,
+                }),
+                condition_value,
+            ));
+        }
+        let remaining = timeout.saturating_sub(elapsed);
+        std::thread::sleep(interval.min(remaining));
+    }
+}
+
+/// `cua.verify(condition, options?)` evaluates an observable condition once
+/// and returns a structured verification summary. It never equates a screen
+/// change with task completion: only the declared observable values decide.
+fn js_verify(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let condition_value = arg_json(args, 0, context)?
+        .ok_or_else(|| type_error("cua.verify(condition, options?): condition is required"))?;
+    let condition = parse_wait_condition(&condition_value, "verify")?;
+    let options_map = arg_object(args, 1, "verify", context)?;
+    let options = parse_wait_options(options_map, "verify")?;
+    let started = Instant::now();
+    let (matched, observation) = wait_condition_once(context, &condition, &options);
+    let waited = started.elapsed().as_millis() as u64;
+    let status = verification_status(matched, &observation);
+    let verification =
+        verification_summary(status, matched, 1, waited, &condition_value, &observation);
+    let result = json!({
+        "ok": matched,
+        "verified": matched,
+        "status": status,
+        "condition": condition_value,
+        "attempts": 1,
+        "waitedMs": waited,
+        "observation": Value::Object(observation),
+        "verification": verification,
+    });
+    JsValue::from_json(&result, context)
+}
+
+fn js_wait_until(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (result, _) = wait_until_evaluate(context, args, "waitUntil")?;
+    JsValue::from_json(&result, context)
+}
+
+fn js_expect(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (result, condition_value) = wait_until_evaluate(context, args, "expect")?;
+    if result.get("matched").and_then(Value::as_bool) == Some(true) {
+        return JsValue::from_json(&result, context);
+    }
+    let attempts = result.get("attempts").and_then(Value::as_u64).unwrap_or(0);
+    let waited = result.get("waitedMs").and_then(Value::as_u64).unwrap_or(0);
+    let condition_text =
+        serde_json::to_string(&condition_value).unwrap_or_else(|_| condition_value.to_string());
+    let observation = result
+        .get("observation")
+        .map(|value| serde_json::to_string(value).unwrap_or_default())
+        .unwrap_or_default();
+    let observation: String = observation.chars().take(500).collect();
+    Err(js_error(format!(
+        "cua.expect condition not matched after {waited}ms ({attempts} attempt(s)): {condition_text}. Last observation: {observation}"
+    )))
+}
+
+fn js_image(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let image_id = arg_string(args, 0, "image", "imageId", context)?;
+    let mut request = Map::new();
+    merge_options(&mut request, arg_object(args, 1, "image", context)?);
+    request.insert("command".into(), json!("image"));
+    request.insert("imageId".into(), json!(image_id));
+    let response = invoke_helper(context, &Value::Object(request)).map_err(js_error)?;
+    if response.get("ok").and_then(Value::as_bool) == Some(false) {
+        let code = response
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("image_not_found");
+        let message = response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("image handle is expired or evicted");
+        return Err(js_error(format!(
+            "cua.image({image_id}): {message} ({code}); image handles are short-lived and bounded — take a fresh screenshot"
+        )));
+    }
+    store_last_receipt_json(context, &response)
+}
+
+#[derive(Debug, Clone)]
+struct AxFieldInfo {
+    id: String,
+    title: String,
+    automation_id: Option<String>,
+    value: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum FieldLocator {
+    AutomationId(String),
+    Id(String),
+}
+
+impl FieldLocator {
+    fn pass_id(&self) -> &str {
+        match self {
+            FieldLocator::AutomationId(value) | FieldLocator::Id(value) => value,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            FieldLocator::AutomationId(value) => json!({"automationId": value}),
+            FieldLocator::Id(value) => json!({"id": value}),
+        }
+    }
+
+    fn matches(&self, info: &AxFieldInfo) -> bool {
+        match self {
+            FieldLocator::AutomationId(value) => info.automation_id.as_deref() == Some(value),
+            FieldLocator::Id(value) => info.id == *value,
+        }
+    }
+}
+
+fn parse_ax_quoted_at(text: &str) -> Option<(String, usize)> {
+    let mut chars = text.char_indices();
+    let (_, first) = chars.next()?;
+    if first != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    let mut escaped = false;
+    for (index, ch) in chars {
+        if escaped {
+            match ch {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                other => out.push(other),
+            }
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '"' => return Some((out, index + 1)),
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn parse_ax_quoted_attr(text: &str, key: &str) -> Option<String> {
+    let marker = format!("{key}=\"");
+    let start = text.find(&marker)?;
+    parse_ax_quoted_at(&text[start + key.len() + 1..]).map(|(value, _)| value)
+}
+
+fn parse_ax_field_line(line: &str) -> Option<AxFieldInfo> {
+    let trimmed = line.trim_start();
+    let rest = trimmed.strip_prefix('[')?;
+    let close = rest.find(']')?;
+    let id = rest[..close].trim();
+    if id.is_empty() || id.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let after = rest[close + 1..].trim_start();
+    let role_end = after
+        .find(|ch: char| ch.is_whitespace() || ch == '"')
+        .unwrap_or(after.len());
+    if role_end == 0 {
+        return None;
+    }
+    let mut tail = &after[role_end..];
+    tail = tail.trim_start();
+    let mut title = String::new();
+    if tail.starts_with('"') {
+        if let Some((parsed, consumed)) = parse_ax_quoted_at(tail) {
+            title = parsed;
+            tail = &tail[consumed..];
+        }
+    }
+    let automation_id = parse_ax_quoted_attr(tail, "automationId");
+    let value = tail
+        .find(" = \"")
+        .and_then(|index| parse_ax_quoted_at(&tail[index + 3..]).map(|(parsed, _)| parsed));
+    Some(AxFieldInfo {
+        id: id.to_string(),
+        title,
+        automation_id,
+        value,
+    })
+}
+
+fn parse_ax_field_lines(text: &str) -> Vec<AxFieldInfo> {
+    text.lines().filter_map(parse_ax_field_line).collect()
+}
+
+#[derive(Debug, Clone)]
+struct FillFieldSpec {
+    label: String,
+    id: Option<String>,
+    automation_id: Option<String>,
+    name: Option<String>,
+    value: Value,
+    expected: String,
+}
+
+fn scalar_expected_string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn fill_optional_string(map: &Map<String, Value>, key: &str) -> Option<String> {
+    map.get(key).and_then(|value| match value {
+        Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
+fn parse_fill_fields(raw: &Value) -> JsResult<Vec<FillFieldSpec>> {
+    let mut specs = Vec::new();
+    match raw {
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let Some(map) = item.as_object() else {
+                    return Err(type_error(format!(
+                        "cua.fillForm: fields[{index}] must be an object"
+                    )));
+                };
+                let value = map.get("value").cloned().ok_or_else(|| {
+                    type_error(format!("cua.fillForm: fields[{index}] requires `value`"))
+                })?;
+                let id = fill_optional_string(map, "id");
+                let automation_id = fill_optional_string(map, "automationId");
+                let name = fill_optional_string(map, "field")
+                    .or_else(|| fill_optional_string(map, "label"))
+                    .or_else(|| fill_optional_string(map, "name"))
+                    .or_else(|| fill_optional_string(map, "title"));
+                if id.is_none() && automation_id.is_none() && name.is_none() {
+                    return Err(type_error(format!(
+                        "cua.fillForm: fields[{index}] needs `id`, `automationId` or a field label/name"
+                    )));
+                }
+                let label = name
+                    .clone()
+                    .or_else(|| automation_id.clone())
+                    .or_else(|| id.clone())
+                    .unwrap_or_else(|| format!("field-{}", index + 1));
+                let expected = scalar_expected_string(&value);
+                specs.push(FillFieldSpec {
+                    label,
+                    id,
+                    automation_id,
+                    name,
+                    value,
+                    expected,
+                });
+            }
+        }
+        Value::Object(map) => {
+            for (name, value) in map {
+                let expected = scalar_expected_string(value);
+                specs.push(FillFieldSpec {
+                    label: name.clone(),
+                    id: None,
+                    automation_id: None,
+                    name: Some(name.clone()),
+                    value: value.clone(),
+                    expected,
+                });
+            }
+        }
+        _ => {
+            return Err(type_error(
+                "cua.fillForm(fields, options?): fields must be an array of {id?, automationId?, label?, value} or an object map",
+            ))
+        }
+    }
+    if specs.is_empty() {
+        return Err(type_error("cua.fillForm: fields must not be empty"));
+    }
+    Ok(specs)
+}
+
+fn resolve_fill_field<'a>(
+    lines: &'a [AxFieldInfo],
+    spec: &FillFieldSpec,
+) -> Option<(FieldLocator, &'a AxFieldInfo)> {
+    let selected = if let Some(automation_id) = spec.automation_id.as_deref() {
+        lines
+            .iter()
+            .find(|info| info.automation_id.as_deref() == Some(automation_id))?
+    } else if let Some(id) = spec.id.as_deref() {
+        lines.iter().find(|info| info.id == id)?
+    } else {
+        let name = spec.name.as_deref()?;
+        lines
+            .iter()
+            .find(|info| info.title == name)
+            .or_else(|| {
+                lines
+                    .iter()
+                    .find(|info| info.automation_id.as_deref() == Some(name))
+            })
+            .or_else(|| lines.iter().find(|info| info.id == name))?
+    };
+    let locator = match selected.automation_id.as_deref() {
+        Some(automation_id) if !automation_id.is_empty() => {
+            FieldLocator::AutomationId(automation_id.to_string())
+        }
+        _ => FieldLocator::Id(selected.id.clone()),
+    };
+    Some((locator, selected))
+}
+
+fn fill_target_options(options: &Map<String, Value>) -> Map<String, Value> {
+    let mut target = Map::new();
+    for key in ["app", "windowId", "maxElements", "maxDepth"] {
+        if let Some(value) = options.get(key) {
+            if !value.is_null() {
+                target.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    target
+}
+
+fn app_identity(response: &Value) -> Option<String> {
+    let app = response.get("app")?.as_object()?;
+    let name = app.get("bundleId").and_then(Value::as_str).unwrap_or("");
+    let label = app.get("app").and_then(Value::as_str).unwrap_or("");
+    let pid = app.get("pid").and_then(Value::as_i64).unwrap_or(0);
+    if name.is_empty() && label.is_empty() {
+        return None;
+    }
+    Some(format!("{label}|{name}|{pid}"))
+}
+
+/// `cua.fillForm(fields, options?)` closes the loop locally: read the tree
+/// once to resolve stable locators (preferring automationId), write each field
+/// with a refresh and read its value back, stop on a new page or failure, and
+/// return per-field results plus a verification summary. It never throws for
+/// a field-level failure; the structured result carries the reason.
+fn js_fill_form(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let fields_raw = arg_json(args, 0, context)?
+        .ok_or_else(|| type_error("cua.fillForm(fields, options?): fields is required"))?;
+    let specs = parse_fill_fields(&fields_raw)?;
+    let options = arg_object(args, 1, "fillForm", context)?.unwrap_or_default();
+    let stop_on_new_page = options
+        .get("stopOnNewPage")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let target = fill_target_options(&options);
+    let total = specs.len();
+
+    let mut tree_request = target.clone();
+    tree_request.insert("command".into(), json!("tree"));
+    let tree_response = match invoke_helper(context, &Value::Object(tree_request)) {
+        Ok(response) => response,
+        Err(error) => {
+            return JsValue::from_json(
+                &json!({
+                    "ok": false,
+                    "filled": 0,
+                    "total": total,
+                    "results": [],
+                    "changedFields": [],
+                    "stoppedReason": "tree_error",
+                    "skipped": total,
+                    "error": error,
+                    "observation": Value::Null,
+                    "verification": {
+                        "kind": "fillForm",
+                        "status": "unknown",
+                        "verifiedFields": 0,
+                        "totalFields": total,
+                    },
+                }),
+                context,
+            );
+        }
+    };
+    let initial_text = tree_response
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let initial_lines = parse_ax_field_lines(initial_text);
+    let initial_title = tree_response
+        .get("windowTitle")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let initial_identity = app_identity(&tree_response);
+    let initial_tree_revision = tree_response
+        .get("treeRevision")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let initial_app = tree_response.get("app").cloned().unwrap_or(Value::Null);
+
+    let mut results: Vec<Value> = Vec::new();
+    let mut changed_fields: Vec<String> = Vec::new();
+    let mut filled = 0usize;
+    let mut verified_fields = 0usize;
+    let mut failed_fields = 0usize;
+    let mut stopped_reason: Option<&'static str> = None;
+
+    for spec in &specs {
+        let Some((locator, info)) = resolve_fill_field(&initial_lines, spec) else {
+            failed_fields += 1;
+            results.push(json!({
+                "field": spec.label,
+                "ok": false,
+                "verified": false,
+                "error": "not_found",
+                "expected": spec.expected,
+                "actual": Value::Null,
+            }));
+            stopped_reason = Some("not_found");
+            break;
+        };
+        let initial_value = info.value.clone().unwrap_or_default();
+        let mut set_request = target.clone();
+        set_request.insert("command".into(), json!("set_value"));
+        set_request.insert("id".into(), json!(locator.pass_id()));
+        set_request.insert("value".into(), spec.value.clone());
+        set_request.insert("refreshTree".into(), json!(true));
+        match invoke_helper(context, &Value::Object(set_request)) {
+            Ok(response) => {
+                let new_text = response.get("text").and_then(Value::as_str).unwrap_or("");
+                let new_lines = parse_ax_field_lines(new_text);
+                let new_title = response
+                    .get("windowTitle")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let new_identity = app_identity(&response);
+                let new_page =
+                    (initial_title.is_some() && new_title.is_some() && new_title != initial_title)
+                        || (initial_identity.is_some()
+                            && new_identity.is_some()
+                            && new_identity != initial_identity);
+                let readback = new_lines
+                    .iter()
+                    .find(|candidate| locator.matches(candidate))
+                    .map(|candidate| candidate.value.clone().unwrap_or_default());
+                let changed = initial_value != spec.expected;
+                if new_page && stop_on_new_page {
+                    filled += 1;
+                    if changed {
+                        changed_fields.push(spec.label.clone());
+                    }
+                    results.push(json!({
+                        "field": spec.label,
+                        "ok": true,
+                        "verified": false,
+                        "navigated": true,
+                        "locator": locator.to_json(),
+                        "expected": spec.expected,
+                        "actual": readback,
+                        "changed": changed,
+                        "windowTitle": new_title,
+                    }));
+                    stopped_reason = Some("new_page");
+                    break;
+                }
+                let Some(actual) = readback else {
+                    failed_fields += 1;
+                    results.push(json!({
+                        "field": spec.label,
+                        "ok": false,
+                        "verified": false,
+                        "error": "element_missing",
+                        "locator": locator.to_json(),
+                        "expected": spec.expected,
+                        "actual": Value::Null,
+                    }));
+                    stopped_reason = Some("element_missing");
+                    break;
+                };
+                if actual != spec.expected {
+                    failed_fields += 1;
+                    results.push(json!({
+                        "field": spec.label,
+                        "ok": false,
+                        "verified": false,
+                        "error": "readback_mismatch",
+                        "locator": locator.to_json(),
+                        "expected": spec.expected,
+                        "actual": actual,
+                        "changed": changed,
+                    }));
+                    stopped_reason = Some("readback_mismatch");
+                    break;
+                }
+                filled += 1;
+                verified_fields += 1;
+                if changed {
+                    changed_fields.push(spec.label.clone());
+                }
+                results.push(json!({
+                    "field": spec.label,
+                    "ok": true,
+                    "verified": true,
+                    "locator": locator.to_json(),
+                    "expected": spec.expected,
+                    "actual": actual,
+                    "changed": changed,
+                    "treeRevision": response.get("treeRevision").cloned().unwrap_or(Value::Null),
+                }));
+            }
+            Err(error) => {
+                failed_fields += 1;
+                results.push(json!({
+                    "field": spec.label,
+                    "ok": false,
+                    "verified": false,
+                    "error": "set_value_failed",
+                    "message": error,
+                    "locator": locator.to_json(),
+                    "expected": spec.expected,
+                    "actual": Value::Null,
+                }));
+                stopped_reason = Some("error");
+                break;
+            }
+        }
+    }
+    let skipped = total.saturating_sub(results.len());
+    let verification_status = match stopped_reason {
+        None => "verified",
+        Some(_) if filled > 0 => "partial",
+        Some(_) => "failed",
+    };
+    let result = json!({
+        "ok": stopped_reason.is_none() && filled == total,
+        "filled": filled,
+        "total": total,
+        "results": results,
+        "changedFields": changed_fields,
+        "stoppedReason": stopped_reason,
+        "skipped": skipped,
+        "observation": {
+            "kind": "tree",
+            "treeRevision": initial_tree_revision,
+            "windowTitle": initial_title,
+            "app": initial_app,
+        },
+        "verification": {
+            "kind": "fillForm",
+            "status": verification_status,
+            "verifiedFields": verified_fields,
+            "failedFields": failed_fields,
+            "totalFields": total,
+            "stoppedReason": stopped_reason,
+        },
+    });
+    JsValue::from_json(&result, context)
+}
+
 fn js_invoke(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     text_request(context, "invoke", args, 0, "id", 1)
 }
@@ -1930,15 +3350,21 @@ fn js_batch(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
     if refresh_tree {
         call_text(context, &Value::Object(request))
     } else {
-        call_raw(context, &Value::Object(request))?;
-        call_json(
-            context,
-            &json!({
-                "command": "screenshot",
-                "waitForNewFrameMs": 50,
-                "followApp": true
-            }),
-        )
+        let receipt = invoke_helper(context, &Value::Object(request)).map_err(js_error)?;
+        // Internal post-batch refresh: do not persist the JPEG to disk.
+        let shot_request = json!({
+            "command": "screenshot",
+            "waitForNewFrameMs": 50,
+            "followApp": true,
+            "persist": false
+        });
+        let merged = match invoke_helper(context, &shot_request) {
+            Ok(shot) => crate::computer_use::merge_action_observation_owned(receipt, shot),
+            Err(error) => {
+                crate::computer_use::action_receipt_with_observation_error(&receipt, &error)
+            }
+        };
+        store_last_receipt_json(context, &merged)
     }
 }
 
@@ -1979,15 +3405,24 @@ fn js_console_log(_this: &JsValue, args: &[JsValue], context: &mut Context) -> J
 
 fn inspect_value(value: &JsValue, context: &mut Context) -> JsResult<(String, Option<String>)> {
     let json = value.to_json(context).ok().flatten();
-    if let Some(json) = &json {
-        if let Some(observation) = crate::computer_use::observation_from_response(0, json) {
-            return Ok((
-                observation.caption,
-                observation.image_data_urls.into_iter().next(),
-            ));
+    if let Some(json) = json {
+        let has_image = json
+            .get("image")
+            .and_then(Value::as_str)
+            .is_some_and(|image| !image.is_empty());
+        if has_image {
+            if let Some(observation) = crate::computer_use::observation_from_response_owned(0, json)
+            {
+                return Ok((
+                    observation.caption,
+                    observation.image_data_urls.into_iter().next(),
+                ));
+            }
+            return Ok(("Screenshot attached.".to_string(), None));
         }
+        return Ok((render_value(value, Some(&json), context), None));
     }
-    Ok((render_value(value, json.as_ref(), context), None))
+    Ok((render_value(value, None, context), None))
 }
 
 fn render_value(value: &JsValue, json: Option<&Value>, context: &mut Context) -> String {
@@ -2580,17 +4015,20 @@ fn js_list_windows(_this: &JsValue, args: &[JsValue], context: &mut Context) -> 
 
 fn js_get_window(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let window_id = arg_string(args, 0, "getWindow", "windowId", context)?;
-    let app = if let Some(options) = arg_object(args, 1, "getWindow", context)? {
-        options
-            .get("app")
+    let undefined = JsValue::undefined();
+    let second = args.get(1).unwrap_or(&undefined);
+    let app = if second.as_object().is_some() {
+        let options = second.to_json(context)?;
+        match options
+            .as_ref()
+            .and_then(|value| value.get("app"))
             .and_then(Value::as_str)
-            .map(str::to_string)
+        {
+            Some(app) => Some(app.to_string()),
+            None => app_selector_from_value(second, "getWindow", context)?,
+        }
     } else {
-        app_selector_from_value(
-            args.get(1).unwrap_or(&JsValue::undefined()),
-            "getWindow",
-            context,
-        )?
+        app_selector_from_value(second, "getWindow", context)?
     };
     let mut request = json!({"command": "list_windows"});
     if let Some(app) = &app {
@@ -2872,8 +4310,8 @@ fn js_get_action_schema(
     JsValue::from_json(&selected, context)
 }
 
-fn action_schema() -> Value {
-    json!({
+pub(crate) fn action_schema() -> Value {
+    let mut schema = json!({
         "getCapabilities": {"returns": "platform, permissions, systemInput, sessionLocked, methods"},
         "getState": {"returns": "capabilities plus frontmost application and screen"},
         "listApps": {"returns": "running applications"},
@@ -2884,24 +4322,68 @@ fn action_schema() -> Value {
         "activate": {"args": ["app"], "note": "brings the app to the foreground"},
         "launchApp": {"args": ["app"], "returns": "app handle"},
         "show": {"args": ["app or window"], "note": "restores a minimized window"},
-        "click": {"args": ["x, y, options?", "object", "[x, y]"], "options": ["input: auto|app|system", "modifiers", "windowId", "app", "relative"], "note": "coordinates in the latest screenshot (or in that window's scoped screenshot when windowId/app is given); relative:true uses 0..999. Returns text; cua.lastReceipt() has dispatched/route/foregroundChanged/heldInput"},
+        "click": {"args": ["x, y, options?", "object", "[x, y]"], "options": ["input: auto|app|system", "modifiers", "windowId", "app", "relative", "leaseMs"], "note": "coordinates in the latest screenshot (or in that window's scoped screenshot when windowId/app is given); relative:true uses 0..999. Returns text; cua.lastReceipt() has dispatch, dispatched/route/foregroundChanged/heldInput, observation and verification"},
+        "doubleClick": {"args": ["x, y, options?", "object", "[x, y]"], "note": "same options and receipt fields as click"},
+        "rightClick": {"args": ["x, y, options?", "object", "[x, y]"], "note": "same options and receipt fields as click"},
+        "drag": {"args": ["x1, y1, x2, y2, options?", "object"], "note": "integer pixels or relative:true thousandths; returns dispatch receipt"},
+        "scroll": {"args": ["dy, options?", "object"], "note": "positive dy scrolls up; options include x, y, dx, app, windowId, relative"},
+        "invoke": {"args": ["id", "options?"], "note": "accessibility default action on a tree element id; returns refreshed tree when available"},
+        "select": {"args": ["id", "options?"], "note": "selects a selectable row/cell/list item by element id"},
+        "setValue": {"args": ["id", "value", "options?"], "note": "writes a control value and refreshes the tree"},
+        "performAction": {"args": ["id", "axAction", "argument?", "options?"], "note": "runs an advertised accessibility action from listActions"},
+        "selectText": {"args": ["id", "text", "options?"], "note": "selects a literal text occurrence or places a caret beside it"},
+        "listActions": {"args": ["id", "options?"], "note": "lists the accessibility action names advertised by an element"},
         "type": {"args": ["text", "options?"]},
         "key": {"args": ["combo", "options?"]},
         "pressKey": {"args": ["key, modifiers?, options?"], "note": "available on app and window handles; modifiers array is combined with key, third options object is forwarded (input, windowId, app, refreshTree)"},
         "getActionSchema": {"args": ["name?"], "returns": "this schema or one action's entry"},
-        "lastReceipt": {"args": [], "returns": "raw response of the most recent helper call (dispatched, route, foregroundChanged, heldInput, path, axUnavailable, ...); cua only"},
+        "lastReceipt": {"args": [], "returns": "raw response of the most recent helper call (dispatched, route, foregroundChanged, heldInput, path, frameId, treeRevision, axUnavailable, ...); cua only"},
         "paste": {"args": ["text", "options?"]},
         "mouseMove": {"args": ["x, y, options?", "[x, y]", "object"]},
         "toggleMouse": {"args": ["button, direction, options?", "down, options?", "object"]},
-        "sendKeyEvent": {"args": ["key, \"down\"|\"up\", options?", "key, boolean"]},
-        "tree": {"args": ["app? or options"], "options": ["app", "windowId", "maxElements", "maxDepth", "includeScreenshot", "showDiff"], "fields": ["automationId", "class", "patterns", "valueWritable"]},
-        "screenshot": {"args": ["app? or options"], "options": ["app", "windowId", "maxWidth (default 2048)"], "returns": "text, image, path, width, height; app/window getScreenshot covers that target"},
+        "sendKeyEvent": {"args": ["key, \"down\"|\"up\", options?", "key, boolean"]}
+    });
+    let rest = json!({
+        "tree": {"args": ["app? or options"], "options": ["app", "windowId", "maxElements", "maxDepth", "includeScreenshot", "showDiff", "expectedTreeRevision"], "fields": ["treeRevision", "automationId", "class", "patterns", "valueWritable"], "note": "showDiff diffs against the previous tree of the same app/window target only"},
+        "screenshot": {"args": ["app? or options"], "options": ["app", "windowId", "maxWidth (default 2048)", "stream (macOS short-burst SCStream, falls back)", "includeImage (default true; false omits base64 and returns imageId)"], "returns": "text, image (unless includeImage:false), imageId, path, width, height, frameId, observation; app/window getScreenshot covers that target"},
+        "image": {"args": ["imageId", "options?"], "returns": "base64 image for a short-lived imageId; throws a clear expired/evicted error (image_not_found) when the handle is gone"},
         "zoom": {"args": ["x, y, w, h, options?"]},
-        "batch": {"args": ["actions", "options?"], "options": ["observe: auto|ax|screenshot"]},
+        "batch": {"args": ["actions", "options?"], "options": ["observe: auto|ax|screenshot", "expectedFrameId", "expectedTreeRevision", "deadlineMs"], "returns": "text, treeRevision or image, completedSteps, failedStep, dispatch, observation, verification"},
         "wait": {"args": ["ms"]},
+        "waitUntil": {
+            "args": ["condition", "options?"],
+            "condition": [
+                "treeContains: string | string[] (all listed strings present in the tree text)",
+                "treeNotContains: string | string[] (none of the listed strings present)",
+                "valueEquals: {id, value} (element line's `= \"value\"` matches)",
+                "frontmost: string (app name or bundle id equals the frontmost app)",
+                "windowTitle: string (target window title equals)"
+            ],
+            "options": ["app", "windowId", "maxElements", "maxDepth", "timeoutMs (default 3000, max 10000)", "intervalMs (default 100)"],
+            "returns": "{ok, matched, attempts, waitedMs, observation, verification}; polls tree/frontmost only, stops on first match, never throws on timeout"
+        },
+        "expect": {
+            "args": ["condition", "options?"],
+            "note": "same declarative condition/options as waitUntil, but throws a clear Error when the condition is not matched within timeoutMs"
+        },
+        "verify": {
+            "args": ["condition", "options?"],
+            "condition": ["treeContains", "treeNotContains", "valueEquals", "frontmost", "windowTitle"],
+            "returns": "{ok, verified, status: verified|mismatch|unknown, condition, attempts:1, waitedMs, observation, verification}; evaluates only observable values once and never treats screen change alone as completion"
+        },
+        "fillForm": {
+            "args": ["fields", "options?"],
+            "fields": "[{id?, automationId?, label?/name?/title?, value}] or {label: value}; reads the tree once to resolve stable locators (preferring automationId), writes each value with refreshTree:true and reads it back",
+            "options": ["app", "windowId", "maxElements", "maxDepth", "stopOnNewPage (default true)"],
+            "returns": "{ok, filled, total, results, changedFields, stoppedReason, skipped, observation, verification}; stops at the first new page or failure, never throws for field failures"
+        },
         "frontmost": {"returns": "frontmost application"},
         "call": {"args": ["raw helper request object"]}
-    })
+    });
+    if let (Value::Object(target), Value::Object(rest)) = (&mut schema, rest) {
+        target.extend(rest);
+    }
+    schema
 }
 
 // ─── App handle methods ────────────────────────────────────────────────────
@@ -4039,7 +5521,9 @@ mod tests {
             .all(|image| image.starts_with("data:image/jpeg;base64,")));
         assert_eq!(requests[0]["command"], "screenshot");
         assert_eq!(requests[0]["app"], "Calculator");
+        assert!(requests[0].get("persist").is_none(), "{:?}", requests[0]);
         assert_eq!(requests[1]["command"], "zoom");
+        assert!(requests[1].get("persist").is_none(), "{:?}", requests[1]);
         assert_eq!(requests[1]["w"], 10);
     }
 
@@ -4127,12 +5611,62 @@ mod tests {
         assert_eq!(pixel_batch["actions"][1]["command"], "type");
         assert_eq!(requests[17]["command"], "screenshot");
         assert_eq!(requests[17]["followApp"], true);
+        assert_eq!(requests[17]["persist"], false);
         assert_eq!(requests[19]["command"], "tree");
         assert_eq!(requests[19]["app"], "Notes");
         assert_eq!(requests[20]["command"], "frontmost");
         let ax_batch = &requests[18];
         assert_eq!(ax_batch["refreshTree"], true);
         assert_eq!(ax_batch["observe"], "ax");
+    }
+
+    #[test]
+    fn pixel_batch_preserves_receipt_and_reports_screenshot_failure() {
+        let shots = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shots_for_handler = shots.clone();
+        let (result, requests) = run_mock(
+            r#"
+            const first = await cua.batch([{ action: "click", x: 1, y: 2 }]);
+            inspect("first", first.actionsRun, first.dispatched, first.route, first.imageWidth);
+            const afterFirst = cua.lastReceipt();
+            inspect("receipt", afterFirst.actionsRun, afterFirst.dispatched, afterFirst.imageWidth);
+            const second = await cua.batch([{ action: "click", x: 3, y: 4 }]);
+            inspect("second", second.actionsRun, second.dispatched, second.observationFailed);
+            const afterSecond = cua.lastReceipt();
+            inspect("last", afterSecond.actionsRun, afterSecond.dispatched, afterSecond.observationFailed);
+            "#,
+            move |request| match request["command"].as_str() {
+                Some("batch") => Ok(json!({
+                    "ok": true, "text": "ok", "actionsRun": 1,
+                    "dispatched": true, "route": "background"
+                })),
+                Some("screenshot") => {
+                    let n = shots_for_handler.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        Ok(json!({
+                            "ok": true, "text": "Screenshot 4x4",
+                            "image": "aGVsbG8=", "imageWidth": 4, "imageHeight": 4
+                        }))
+                    } else {
+                        Err(anyhow!("[capture_failed] display lost"))
+                    }
+                }
+                _ => ok_text(request),
+            },
+        );
+        let result = result.unwrap();
+        let text = result.text;
+        assert!(text.contains("first 1 true background 4"), "{text}");
+        assert!(text.contains("receipt 1 true 4"), "{text}");
+        assert!(text.contains("second 1 true true"), "{text}");
+        assert!(text.contains("last 1 true true"), "{text}");
+        assert_eq!(requests[0]["command"], "batch");
+        assert_eq!(requests[1]["command"], "screenshot");
+        assert_eq!(requests[1]["persist"], false);
+        assert_eq!(requests[1]["followApp"], true);
+        assert_eq!(requests[2]["command"], "batch");
+        assert_eq!(requests[3]["command"], "screenshot");
+        assert_eq!(requests[3]["persist"], false);
     }
 
     #[test]
@@ -4203,6 +5737,10 @@ mod tests {
             inspect(wins.length);
             const win = await calc.getWindow("15604");
             inspect(win.windowId, win.title);
+            const winByApp = await cua.getWindow("15604", "com.apple.calculator");
+            inspect("win-by-app", winByApp.windowId, winByApp.title);
+            const winByOptions = await cua.getWindow("15604", { app: "com.apple.calculator" });
+            inspect("win-by-options", winByOptions.windowId);
             inspect(await calc.getAccessibilityTree({ details: true }));
             inspect(await win.getScreenshot());
             await win.invoke("3");
@@ -4246,6 +5784,16 @@ mod tests {
         assert!(result.text.contains("macos 3"), "{}", result.text);
         assert!(result.text.contains("1 Calculator"), "{}", result.text);
         assert!(result.text.contains("15604"), "{}", result.text);
+        assert!(
+            result.text.contains("win-by-app 15604 Calculator"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("win-by-options 15604"),
+            "{}",
+            result.text
+        );
         assert!(result.text.contains("Screenshot 10x10"), "{}", result.text);
         assert!(
             result.text.contains("com.apple.calculator"),
@@ -4509,5 +6057,685 @@ mod tests {
         );
         assert!(third.text.ends_with("false"), "{}", third.text);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wait_until_returns_early_and_polls_only_observations() {
+        let calls = Arc::new(Mutex::new(0usize));
+        let calls_ref = calls.clone();
+        let (result, requests) = run_mock(
+            r#"
+            const res = await cua.waitUntil({ treeContains: "Ready" }, { timeoutMs: 2000, intervalMs: 10 });
+            inspect("wait", res.ok, res.matched, res.attempts, typeof res.waitedMs, res.observation.tree.includes("Ready"), res.verification.status);
+            "#,
+            move |request| {
+                assert_eq!(request["command"], "tree");
+                let mut count = calls_ref.lock().unwrap();
+                *count += 1;
+                if *count == 1 {
+                    Ok(
+                        json!({"ok": true, "text": "window\n [0] button \"Loading\"", "windowTitle": "Demo", "treeRevision": 1}),
+                    )
+                } else {
+                    Ok(
+                        json!({"ok": true, "text": "window\n [0] button \"Ready\"", "windowTitle": "Demo", "treeRevision": 2}),
+                    )
+                }
+            },
+        );
+        let result = result.unwrap();
+        assert!(
+            result
+                .text
+                .contains("wait true true 2 number true verified"),
+            "{}",
+            result.text
+        );
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(requests.iter().all(|request| request["command"] == "tree"));
+    }
+
+    #[test]
+    fn wait_until_timeout_is_bounded_forwards_options_and_never_throws() {
+        let (result, requests) = run_mock(
+            r#"
+            const res = await cua.waitUntil(
+              { treeContains: "Missing", treeNotContains: "Loading", windowTitle: "Expected" },
+              { app: "Demo", windowId: 42, maxElements: 50, maxDepth: 3, timeoutMs: 60, intervalMs: 10 }
+            );
+            inspect("timeout", res.ok, res.matched, res.attempts >= 1, res.waitedMs >= 40, res.observation.windowTitle, res.verification.status);
+            "#,
+            |_request| {
+                Ok(
+                    json!({"ok": true, "text": "window\n [0] button \"Loading\"", "windowTitle": "Other", "treeRevision": 7}),
+                )
+            },
+        );
+        let result = result.unwrap();
+        assert!(
+            result
+                .text
+                .contains("timeout false false true true Other mismatch"),
+            "{}",
+            result.text
+        );
+        assert!(requests.len() >= 2, "{requests:?}");
+        for request in &requests {
+            assert_eq!(request["command"], "tree", "{request:?}");
+            assert_eq!(request["app"], "Demo", "{request:?}");
+            assert_eq!(request["windowId"], "42", "{request:?}");
+            assert_eq!(request["maxElements"], 50, "{request:?}");
+            assert_eq!(request["maxDepth"], 3, "{request:?}");
+            assert!(request.get("expectedTreeRevision").is_none(), "{request:?}");
+        }
+        // Polling only observed the tree; no action commands were issued.
+        assert!(requests.iter().all(|request| request["command"] == "tree"));
+    }
+
+    #[test]
+    fn wait_until_supports_value_equals_frontmost_and_expect_throws() {
+        let (result, requests) = run_mock(
+            r#"
+            const ok = await cua.waitUntil({ valueEquals: { id: "1", value: "Ada" } }, { timeoutMs: 500, intervalMs: 5 });
+            inspect("value", ok.matched, ok.attempts, ok.verification.status);
+            const front = await cua.waitUntil({ frontmost: "Calculator" }, { intervalMs: 5, timeoutMs: 500 });
+            inspect("front", front.matched, front.observation.frontmost.app);
+            const expected = await cua.expect({ treeContains: "button" }, { timeoutMs: 500, intervalMs: 5 });
+            inspect("expect", expected.ok, expected.matched, expected.verification.status);
+            try {
+              await cua.expect({ valueEquals: { id: "1", value: "Bob" } }, { timeoutMs: 30, intervalMs: 5 });
+              inspect("stale false");
+            } catch (error) {
+              inspect("threw", String(error).includes("cua.expect condition not matched"), String(error).includes("valueEquals"));
+            }
+            "#,
+            |request| match request["command"].as_str() {
+                Some("tree") => Ok(json!({
+                    "ok": true,
+                    "text": "window\n  [1] textfield \"Name\" = \"Ada\"\n  [2] button \"OK\"",
+                    "windowTitle": "Demo",
+                    "treeRevision": 3
+                })),
+                Some("frontmost") => Ok(json!({
+                    "ok": true,
+                    "frontmost": {"app": "Calculator", "bundleId": "com.apple.calculator", "pid": 9}
+                })),
+                other => panic!("unexpected command {other:?}"),
+            },
+        );
+        let result = result.unwrap();
+        assert!(
+            result.text.contains("value true 1 verified"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("front true Calculator"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("expect true true verified"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("threw true true"), "{}", result.text);
+        assert!(requests
+            .iter()
+            .any(|request| request["command"] == "frontmost"));
+        assert!(requests
+            .iter()
+            .all(|request| matches!(request["command"].as_str(), Some("tree" | "frontmost"))));
+    }
+
+    #[test]
+    fn facade_automatically_attaches_latest_frame_and_tree_versions() {
+        let (result, requests) = run_mock(
+            r#"
+            const tree = await cua.tree({ app: "Demo" });
+            inspect("tree", tree.includes("treeRevision"));
+            await cua.invoke("0", { app: "Demo" });
+            await cua.invoke("1", { app: "Demo", expectedTreeRevision: 6 });
+            const shot = await cua.screenshot({ app: "Demo" });
+            inspect("frame", shot.frameId);
+            await cua.click({ x: 5, y: 6, app: "Demo" });
+            try {
+              await cua.invoke("2", { app: "Demo", expectedTreeRevision: 1 });
+            } catch (error) {
+              inspect("stale", String(error).includes("stale_target"));
+            }
+            "#,
+            |request| match request["command"].as_str() {
+                Some("tree") => Ok(json!({
+                    "ok": true, "text": "tree text\ntreeRevision: 5", "windowTitle": "Demo", "treeRevision": 5
+                })),
+                Some("invoke") => {
+                    if request.get("expectedTreeRevision").and_then(Value::as_u64) == Some(1) {
+                        Err(anyhow!(
+                            "[stale_target] expectedTreeRevision 1 does not match 6"
+                        ))
+                    } else {
+                        Ok(json!({"ok": true, "text": "Invoked.", "treeRevision": 6}))
+                    }
+                }
+                Some("screenshot") => Ok(json!({
+                    "ok": true, "text": "Screenshot", "image": "aGVsbG8=",
+                    "imageWidth": 10, "imageHeight": 10, "frameId": 9
+                })),
+                Some("click") => Ok(json!({"ok": true, "text": "ok", "dispatched": true})),
+                other => panic!("unexpected command {other:?}"),
+            },
+        );
+        let result = result.unwrap();
+        assert!(result.text.contains("tree true"), "{}", result.text);
+        assert!(result.text.contains("frame 9"), "{}", result.text);
+        assert!(result.text.contains("stale true"), "{}", result.text);
+        let invoke_requests: Vec<&Value> = requests
+            .iter()
+            .filter(|request| request["command"] == "invoke")
+            .collect();
+        assert_eq!(invoke_requests.len(), 3, "{requests:?}");
+        assert_eq!(invoke_requests[0]["expectedTreeRevision"], 5);
+        assert_eq!(invoke_requests[1]["expectedTreeRevision"], 6);
+        assert_eq!(invoke_requests[2]["expectedTreeRevision"], 1);
+        let click = requests
+            .iter()
+            .find(|request| request["command"] == "click")
+            .expect("click request");
+        assert_eq!(click["expectedFrameId"], 9, "{click:?}");
+        let tree_request = requests
+            .iter()
+            .find(|request| request["command"] == "tree")
+            .expect("tree request");
+        assert!(tree_request.get("expectedTreeRevision").is_none());
+        let screenshot_request = requests
+            .iter()
+            .find(|request| request["command"] == "screenshot")
+            .expect("screenshot request");
+        assert!(screenshot_request.get("expectedFrameId").is_none());
+    }
+
+    #[test]
+    fn facade_attaches_batch_version_guards_conservatively() {
+        let (result, requests) = run_mock(
+            r#"
+            const tree = await cua.tree({ app: "Demo" });
+            const shot = await cua.screenshot({ app: "Demo" });
+            await cua.batch([
+              { action: "click", x: 1, y: 2, app: "Demo" },
+              { action: "invoke", id: "0", app: "Demo" },
+              { action: "wait", ms: 1 }
+            ]);
+            await cua.batch([
+              { action: "invoke", id: "0", expectedTreeRevision: 6 },
+              { action: "invoke", id: "1" }
+            ], { observe: "ax" });
+            await cua.batch([
+              { action: "invoke", id: "0", expectedTreeRevision: 6 },
+              { action: "invoke", id: "1", expectedTreeRevision: 6 }
+            ], { observe: "ax" });
+            inspect("batches");
+            "#,
+            |request| match request["command"].as_str() {
+                Some("tree") => Ok(json!({
+                    "ok": true, "text": "tree text\ntreeRevision: 5", "treeRevision": 5
+                })),
+                Some("screenshot") => Ok(json!({
+                    "ok": true, "text": "Screenshot", "image": "aGVsbG8=",
+                    "imageWidth": 10, "imageHeight": 10, "frameId": 9
+                })),
+                Some("batch") => Ok(json!({"ok": true, "text": "Batch done."})),
+                other => panic!("unexpected command {other:?}"),
+            },
+        );
+        assert!(result.unwrap().text.contains("batches"));
+        let batches: Vec<&Value> = requests
+            .iter()
+            .filter(|request| request["command"] == "batch")
+            .collect();
+        assert_eq!(batches.len(), 3, "{requests:?}");
+        assert_eq!(batches[0]["expectedFrameId"], 9, "{:?}", batches[0]);
+        assert_eq!(batches[0]["expectedTreeRevision"], 5, "{:?}", batches[0]);
+        // Conflicting explicit per-item tree guards cannot be represented as
+        // one top-level guard; the batch is left unguarded for that version.
+        assert!(
+            batches[1].get("expectedFrameId").is_none(),
+            "{:?}",
+            batches[1]
+        );
+        assert!(
+            batches[1].get("expectedTreeRevision").is_none(),
+            "{:?}",
+            batches[1]
+        );
+        // Agreeing explicit item guards become the shared top-level guard.
+        assert_eq!(batches[2]["expectedTreeRevision"], 6, "{:?}", batches[2]);
+    }
+
+    #[test]
+    fn program_output_enforces_image_byte_budget_with_explicit_marker() {
+        let mut output = ProgramOutput::default();
+        output.push_image_with_limits("aaaa".to_string(), 2, 10);
+        output.push_image_with_limits("bbbb".to_string(), 2, 10);
+        output.push_image_with_limits("cccc".to_string(), 2, 10);
+        assert_eq!(output.images, vec!["bbbb".to_string(), "cccc".to_string()]);
+        assert_eq!(output.image_bytes, 8);
+        assert_eq!(output.images_omitted, 1);
+        let text = output.finish_text();
+        assert!(text.contains("additional screenshots omitted"), "{text}");
+        assert!(text.contains("oldest were evicted first"), "{text}");
+
+        // A single image bigger than the cap is omitted, never truncated.
+        let mut huge = ProgramOutput::default();
+        huge.push_image_with_limits("x".repeat(11), 2, 10);
+        assert!(huge.images.is_empty());
+        assert_eq!(huge.images_omitted, 1);
+        const { assert!(MAX_PROGRAM_IMAGE_BYTES > 0) };
+    }
+
+    #[test]
+    fn inspect_evicts_oldest_screenshot_when_base64_budget_is_exceeded() {
+        let large = MAX_PROGRAM_IMAGE_BYTES / 2 + 32;
+        let (result, _) = run_mock(
+            r#"
+            inspect("first", await cua.screenshot());
+            inspect("second", await cua.screenshot());
+            "#,
+            move |_request| {
+                Ok(json!({
+                    "ok": true,
+                    "text": "Screenshot",
+                    "image": "A".repeat(large),
+                    "imageWidth": 10,
+                    "imageHeight": 10,
+                    "frameId": 1
+                }))
+            },
+        );
+        let result = result.unwrap();
+        assert_eq!(result.images.len(), 1, "budget must evict the oldest image");
+        assert!(result.text.contains("first Screenshot"), "{}", result.text);
+        assert!(result.text.contains("second Screenshot"), "{}", result.text);
+        assert!(
+            result.text.contains("additional screenshots omitted"),
+            "{}",
+            result.text
+        );
+    }
+
+    #[test]
+    fn verify_returns_structured_verification_for_match_mismatch_and_unknown() {
+        let (result, requests) = run_mock(
+            r#"
+            const matched = await cua.verify({
+              treeContains: "Name",
+              valueEquals: { id: "4", value: "Ada" },
+              windowTitle: "Form",
+              frontmost: "Notes"
+            });
+            inspect("match", JSON.stringify(matched));
+            const mismatch = await cua.verify({ valueEquals: { id: "4", value: "Grace" } });
+            inspect("mismatch", JSON.stringify(mismatch));
+            const unknown = await cua.verify({ treeContains: "X" }, { app: "Missing" });
+            inspect("unknown", JSON.stringify(unknown));
+            "#,
+            |request| match request["command"].as_str().unwrap_or("") {
+                "tree" => {
+                    if request["app"] == "Missing" {
+                        Err(anyhow!("helper transport down"))
+                    } else {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "[4] textfield \"Name\" = \"Ada\"",
+                            "windowTitle": "Form",
+                            "treeRevision": 7
+                        }))
+                    }
+                }
+                "frontmost" => Ok(json!({
+                    "ok": true,
+                    "frontmost": {"app": "Notes", "bundleId": "com.apple.Notes"}
+                })),
+                other => panic!("unexpected command {other}"),
+            },
+        );
+        let result = result.unwrap();
+        let line = |prefix: &str| -> Value {
+            let raw = result
+                .text
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap_or_else(|| panic!("missing line {prefix} in {}", result.text));
+            serde_json::from_str(raw).unwrap()
+        };
+        let matched = line("match ");
+        assert_eq!(matched["ok"], true);
+        assert_eq!(matched["verified"], true);
+        assert_eq!(matched["status"], "verified");
+        assert_eq!(matched["attempts"], 1);
+        assert_eq!(matched["verification"]["kind"], "observation");
+        assert_eq!(matched["verification"]["status"], "verified");
+        assert_eq!(matched["observation"]["windowTitle"], "Form");
+        assert_eq!(matched["observation"]["frontmost"]["app"], "Notes");
+
+        let mismatch = line("mismatch ");
+        assert_eq!(mismatch["ok"], false);
+        assert_eq!(mismatch["verified"], false);
+        assert_eq!(mismatch["status"], "mismatch");
+        assert_eq!(mismatch["verification"]["status"], "mismatch");
+
+        let unknown = line("unknown ");
+        assert_eq!(unknown["ok"], false);
+        assert_eq!(unknown["status"], "unknown");
+        assert_eq!(unknown["verification"]["status"], "unknown");
+        let last_error = unknown["observation"]["lastError"].as_str().unwrap();
+        assert!(last_error.contains("helper transport down"), "{last_error}");
+        assert_eq!(requests.len(), 4);
+    }
+
+    #[test]
+    fn fill_form_reads_tree_once_writes_by_automation_id_and_verifies_readback() {
+        let values: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+        let handler_values = values.clone();
+        let (result, requests) = run_mock(
+            r#"
+            const result = await cua.fillForm([
+              { automationId: "first", value: "Ada" },
+              { label: "Last", value: "Lovelace" },
+              { label: "Email", value: "ada@example.com" }
+            ]);
+            inspect("fill", JSON.stringify(result));
+            "#,
+            move |request| {
+                let tree_text = |values: &HashMap<String, String>| {
+                    let value = |key: &str| values.get(key).cloned().unwrap_or_default();
+                    format!(
+                        "[10] textfield \"First\" automationId=\"first\" = \"{}\"\n[11] textfield \"Last\" automationId=\"last\" = \"{}\"\n[12] textfield \"Email\" automationId=\"email\" = \"{}\"",
+                        value("first"),
+                        value("last"),
+                        value("email")
+                    )
+                };
+                match request["command"].as_str().unwrap_or("") {
+                    "tree" => {
+                        let values = handler_values.lock().unwrap();
+                        Ok(json!({
+                            "ok": true,
+                            "text": tree_text(&values),
+                            "windowTitle": "Profile",
+                            "treeRevision": 1,
+                            "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                        }))
+                    }
+                    "set_value" => {
+                        let id = request["id"].as_str().unwrap().to_string();
+                        let value = request["value"].as_str().unwrap().to_string();
+                        let mut values = handler_values.lock().unwrap();
+                        values.insert(id, value);
+                        Ok(json!({
+                            "ok": true,
+                            "text": tree_text(&values),
+                            "windowTitle": "Profile",
+                            "treeRevision": 2,
+                            "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                        }))
+                    }
+                    other => panic!("unexpected command {other}"),
+                }
+            },
+        );
+        let result = result.unwrap();
+        let raw = result
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("fill "))
+            .expect("fill output");
+        let fill: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(fill["ok"], true);
+        assert_eq!(fill["filled"], 3);
+        assert_eq!(fill["total"], 3);
+        assert!(fill["stoppedReason"].is_null());
+        assert_eq!(fill["skipped"], 0);
+        assert_eq!(fill["changedFields"], json!(["first", "Last", "Email"]));
+        assert_eq!(fill["verification"]["status"], "verified");
+        assert_eq!(fill["verification"]["verifiedFields"], 3);
+        assert_eq!(fill["results"][0]["locator"]["automationId"], "first");
+        assert_eq!(fill["results"][0]["actual"], "Ada");
+        assert_eq!(fill["results"][1]["locator"]["automationId"], "last");
+
+        // One initial tree read, then one set_value with refreshTree per field.
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[0]["command"], "tree");
+        let set_ids: Vec<&str> = requests[1..]
+            .iter()
+            .map(|request| request["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(set_ids, vec!["first", "last", "email"]);
+        assert!(requests[1..]
+            .iter()
+            .all(|request| request["refreshTree"] == true));
+    }
+
+    #[test]
+    fn fill_form_stops_on_new_page_and_reports_readback_mismatch() {
+        let (page_result, _) = run_mock(
+            r#"
+            const result = await cua.fillForm([
+              { label: "First", value: "Ada" },
+              { label: "Last", value: "Go" },
+              { label: "Email", value: "later@example.com" }
+            ]);
+            inspect("page", JSON.stringify(result));
+            "#,
+            |request| match request["command"].as_str().unwrap_or("") {
+                "tree" => Ok(json!({
+                    "ok": true,
+                    "text": "[10] textfield \"First\" = \"\"\n[11] textfield \"Last\" = \"\"\n[12] textfield \"Email\" = \"\"",
+                    "windowTitle": "Profile",
+                    "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                })),
+                "set_value" => {
+                    if request["id"] == "11" {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "[20] button \"Done\"",
+                            "windowTitle": "Success",
+                            "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                        }))
+                    } else {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "[10] textfield \"First\" = \"Ada\"\n[11] textfield \"Last\" = \"\"\n[12] textfield \"Email\" = \"\"",
+                            "windowTitle": "Profile",
+                            "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                        }))
+                    }
+                }
+                other => panic!("unexpected command {other}"),
+            },
+        );
+        let page_result = page_result.unwrap();
+        let raw = page_result
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("page "))
+            .expect("page output");
+        let page: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(page["ok"], false);
+        assert_eq!(page["filled"], 2);
+        assert_eq!(page["total"], 3);
+        assert_eq!(page["skipped"], 1);
+        assert_eq!(page["stoppedReason"], "new_page");
+        assert_eq!(page["results"].as_array().unwrap().len(), 2);
+        assert_eq!(page["results"][1]["navigated"], true);
+        assert_eq!(page["results"][1]["verified"], false);
+        assert_eq!(page["verification"]["status"], "partial");
+
+        let (mismatch_result, _) = run_mock(
+            r#"
+            const result = await cua.fillForm({ Name: "Ada" });
+            inspect("mismatch", JSON.stringify(result));
+            "#,
+            |request| match request["command"].as_str().unwrap_or("") {
+                "tree" | "set_value" => Ok(json!({
+                    "ok": true,
+                    "text": "[10] textfield \"Name\" = \"old\"",
+                    "windowTitle": "Profile",
+                    "app": {"app": "Mock", "bundleId": "mock.app", "pid": 7}
+                })),
+                other => panic!("unexpected command {other}"),
+            },
+        );
+        let mismatch_result = mismatch_result.unwrap();
+        let raw = mismatch_result
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("mismatch "))
+            .expect("mismatch output");
+        let mismatch: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(mismatch["ok"], false);
+        assert_eq!(mismatch["filled"], 0);
+        assert_eq!(mismatch["stoppedReason"], "readback_mismatch");
+        assert_eq!(mismatch["results"][0]["error"], "readback_mismatch");
+        assert_eq!(mismatch["results"][0]["expected"], "Ada");
+        assert_eq!(mismatch["results"][0]["actual"], "old");
+        assert_eq!(mismatch["verification"]["status"], "failed");
+    }
+
+    #[test]
+    fn image_facade_include_image_last_receipt_and_session_stats() {
+        let (call, requests) = mock_call(|request| {
+            match request["command"].as_str().unwrap_or("") {
+                "screenshot" => {
+                    if request.get("includeImage").and_then(Value::as_bool) == Some(false) {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "Screenshot attached (image omitted).",
+                            "imageId": "img-1",
+                            "imageOmitted": true,
+                            "observation": {"kind": "screenshot", "imageId": "img-1", "included": false}
+                        }))
+                    } else {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "Screenshot attached: 4x2 pixels.",
+                            "image": "aGVsbG8=",
+                            "imageId": "img-2",
+                            "imageWidth": 4,
+                            "imageHeight": 2,
+                            "observation": {"kind": "screenshot", "imageId": "img-2", "included": true}
+                        }))
+                    }
+                }
+                "image" => {
+                    if request["imageId"] == "img-1" {
+                        Ok(json!({
+                            "ok": true,
+                            "text": "Image img-1 attached.",
+                            "image": "aGVsbG8=",
+                            "imageId": "img-1"
+                        }))
+                    } else {
+                        Ok(json!({
+                            "ok": false,
+                            "code": "image_not_found",
+                            "error": "image handle expired or evicted"
+                        }))
+                    }
+                }
+                other => panic!("unexpected command {other}"),
+            }
+        });
+        let session = ProgramSession::new(call);
+        let session_id = session.session_id().to_string();
+        assert!(session_id.starts_with("cua-js-"), "{session_id}");
+        let result = session
+            .run(
+                r#"
+                const shot = await cua.screenshot({ includeImage: false });
+                const receipt = cua.lastReceipt();
+                inspect("meta", shot.imageId, shot.imageOmitted, "image" in shot, receipt.imageId, receipt === shot);
+                const fetched = await cua.image("img-1");
+                inspect("fetched", fetched.imageId, fetched.image);
+                const full = await cua.screenshot();
+                inspect("sameReceipt", cua.lastReceipt() === full, "image" in full);
+                inspect(full);
+                try {
+                  await cua.image("img-old");
+                } catch (error) {
+                  inspect("expired", error.message);
+                }
+                "#,
+            )
+            .unwrap();
+        assert!(
+            result.text.contains("meta img-1 true false img-1 true"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("fetched img-1 aGVsbG8="),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("sameReceipt true true"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("expired"), "{}", result.text);
+        assert!(result.text.contains("image_not_found"), "{}", result.text);
+        assert!(
+            result.text.contains("expired or evicted"),
+            "{}",
+            result.text
+        );
+        assert_eq!(result.images.len(), 1);
+        assert_eq!(result.images[0], "data:image/jpeg;base64,aGVsbG8=");
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 4);
+        assert!(requests
+            .iter()
+            .all(|request| request["sessionId"] == session_id));
+        assert!(requests.iter().all(|request| {
+            let deadline = request["deadlineMs"].as_u64().unwrap_or(0);
+            deadline > 0 && deadline <= PROGRAM_CALL_BUDGET_MS
+        }));
+        assert_eq!(requests[0]["command"], "screenshot");
+        assert_eq!(requests[0]["includeImage"], false);
+        assert_eq!(requests[1]["command"], "image");
+        assert_eq!(requests[1]["imageId"], "img-1");
+        assert_eq!(requests[2]["command"], "screenshot");
+        assert!(requests[2].get("includeImage").is_none());
+        assert_eq!(requests[3]["imageId"], "img-old");
+
+        let stats = session.image_stats();
+        assert_eq!(stats.calls, 1);
+        assert_eq!(stats.images, 1);
+        assert!(stats.bytes > 0);
+        assert_eq!(stats.omitted, 0);
+        assert_eq!(stats.last_budget_images, MAX_PROGRAM_IMAGES);
+        assert_eq!(stats.last_budget_bytes, MAX_PROGRAM_IMAGE_BYTES);
+    }
+
+    #[test]
+    fn action_schema_exposes_verify_fill_form_image_and_facade_actions() {
+        let schema = action_schema();
+        for key in [
+            "verify",
+            "fillForm",
+            "image",
+            "waitUntil",
+            "expect",
+            "doubleClick",
+            "drag",
+            "invoke",
+            "setValue",
+            "performAction",
+            "selectText",
+            "listActions",
+        ] {
+            assert!(schema.get(key).is_some(), "action schema missing {key}");
+        }
     }
 }

@@ -375,6 +375,8 @@ export function installAgentEventListener() {
       case "compaction_committed":
       case "compaction_failed":
       case "compaction_unchanged":
+      case "persistent_changed":
+      case "session_computer_use_changed":
         if (!threadId)
           return;
         applyCompactionEvent(

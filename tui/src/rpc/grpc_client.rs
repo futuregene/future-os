@@ -641,6 +641,21 @@ impl GrpcClient {
         Ok(ack)
     }
 
+    pub async fn persistent_get(&self) -> Result<Value, String> {
+        self.call("persistent_get", RpcCommand::default()).await
+    }
+
+    pub async fn persistent_control(&self, input: Value) -> Result<Value, String> {
+        self.call(
+            "persistent_control",
+            RpcCommand {
+                message: input.to_string(),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
     pub async fn fusion_settings(
         &self,
         patch: Option<future_fusion::SettingsPatch>,
@@ -1151,6 +1166,17 @@ impl GrpcClient {
     pub async fn reload_auth(&self) -> Result<(), String> {
         self.call("reload_auth", RpcCommand::default()).await?;
         Ok(())
+    }
+
+    pub async fn codex_adapter(&self, action: &str) -> Result<Value, String> {
+        self.call(
+            "codex_adapter",
+            RpcCommand {
+                message: action.into(),
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     /// `syncFutureModels()` — fetch the Future catalogue; returns

@@ -45,7 +45,7 @@ export interface RemoteCommand {
   task?: Record<string, unknown>;
   taskId?: string;
   revisionId?: string;
-  /** set_task_enabled */
+  /** set_task_enabled / set_computer_use_enabled */
   enabled?: boolean;
   /** set_task_dep: the upstream a task waits for, and the condition it fires on. `remove_task_dep` needs only the id pair. */
   upstreamTaskId?: string;
@@ -57,6 +57,8 @@ export interface RemoteCommand {
   messageHash?: string;
   /** Provider configuration: one whole provider write (see `list_providers` in `remote_host::business`). */
   provider?: CustomProviderUpsert | BuiltinProviderUpdate;
+  /** codex_adapter: read or change the host Agent's Codex CLI adapter (codex_adapter_v1). */
+  action?: "status" | "enable" | "disable" | "recheck";
   /** probe_thinking_level: one thinking-level probe of the provider the client is editing (`ThinkingLevelProbeInput`). The host asks its Agent, which builds the same request a real call would; nothing is saved. */
   probe?: ThinkingLevelProbeInput;
   /** set_approval_tier */
@@ -108,6 +110,8 @@ export interface RemoteCommand {
   contentRequest?: { databaseId: string; restoreGeneration: string; epoch: number; cursor: number; field: string; offset?: number; maxBytes?: number };
   /** Host-owned Fusion settings patch with expected_revision. */
   fusionSettings?: Record<string, unknown>;
+  /** Persistent Mode control payload. On a new-session `prompt`, `{ action: "start" }` arms the first turn (persistent_prompt_v1). */
+  persistent?: Record<string, unknown>;
   /** Embedded terminal: the session's id on the host that owns it (`terminal_list` / `terminal_read` / `terminal_write` / `terminal_update` / `terminal_delete`). */
   terminalId?: string;
   /** Embedded terminal: the absolute output byte offset the client already applied; -1 tails from the current end. */
@@ -122,7 +126,7 @@ export interface RemoteCommand {
   rows?: number;
   /** The commit a `get_git_commit` read is about: a sha (abbreviated or full), never a path. */
   gitRef?: string;
-  /** Remote apps: the app a command addresses (`open_app` / `app_http`). */
+  /** Remote apps: the app a command addresses (`open_app` / `app_http`); on prompt, the app this conversation modifies in the shared apps workspace, binding the thread to that app. */
   appId?: string;
   /** Remote apps: the app session token minted by `open_app`, forwarded as a bearer token by `app_http`. */
   appToken?: string;
@@ -130,6 +134,10 @@ export interface RemoteCommand {
   appTheme?: string;
   /** Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url). */
   appRequest?: Record<string, unknown>;
+  /** Remote apps: the manifest-declared action an `app_action` command invokes. */
+  appActionId?: string;
+  /** Remote apps: optional request body for `app_action` (raw UTF-8 JSON or text). */
+  appActionBody?: string;
   /** Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`). */
   appMeta?: Record<string, unknown>;
   /** Remote apps: the target pinned group for `set_app_pinned` and `move_app`. */

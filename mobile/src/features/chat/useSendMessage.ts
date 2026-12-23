@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { TFunction } from "i18next";
 import { File } from "expo-file-system";
 import { classifyNatsError } from "@future-os/remote-client/natsErrors";
@@ -29,6 +29,21 @@ export interface SendMessageIntent {
    * — the interrupt worked and the paragraph is still in the field.
    */
   busyPolicy?: string;
+  /** The request identity a re-attempt already minted (see usePromptOutbox). */
+  commandId?: string;
+}
+
+export interface SendDeliveryState {
+  status: "idle" | "sending" | "unknown" | "delivered" | "refused";
+  commandId?: string | null;
+}
+
+interface UnknownDelivery {
+  commandId: string;
+  draftValue: string;
+  text: string;
+  attachments: MobileAttachment[];
+  busyPolicy?: string;
 }
 
 export interface SendMessageApi {
@@ -42,6 +57,10 @@ export interface SendMessageApi {
    * delivery from a refusal that only restored the draft.
    */
   send: (override?: string, intent?: SendMessageIntent) => Promise<boolean>;
+  /** Delivery of the last send: unknown means the request may have reached the desktop. */
+  delivery: SendDeliveryState;
+  /** Reconcile an unknown delivery under its existing command id; never mints a new one. */
+  checkDelivery: () => Promise<boolean>;
   retryMessage: (item: TimelineItem) => void;
   continueMessage: (item: TimelineItem) => void;
   /** Fork the conversation at a settled reply's turn and open the child. */
@@ -131,6 +150,7 @@ export function sendFailureText(error: unknown, holder: string | undefined): Fai
   if (code === "send_compacting") return { key: "chat.compacting" };
   if (code === "prompt_too_large") return { key: "chat.promptTooLarge" };
   if (code === "send_busy") return { key: "chat.sendInFlight" };
+  if (code === "persistent_unsupported_desktop") return { key: "chat.persistentFailed" };
   // A desktop that takes no files at all. The composer's paperclip is disabled
   // for this, so the path that reaches here is a file sent anyway (a waiting
   // row's "+", or a draft that outlived the connection it was written on), and
@@ -214,9 +234,16 @@ export interface SendMessageOptions {
   streaming: boolean;
 }
 
+function deliveryCommandIdOf(error: unknown): string | null {
+  const value = (error as { commandId?: unknown } | null | undefined)?.commandId;
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
 export function useSendMessage(options: SendMessageOptions): SendMessageApi {
   const inputRef = useCommittedRef(options);
   const { captureOperation } = useConversationOperation(options.remote);
+  const [delivery, setDelivery] = useState<SendDeliveryState>({ status: "idle" });
+  const unknownRef = useRef<UnknownDelivery | null>(null);
   const send = useCallback(async (
     override?: string,
     intent?: SendMessageIntent,
@@ -240,13 +267,24 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
     // run they cannot see. A caller whose send *is* queueing names the policy
     // itself (`intent`), so that answer stops depending on the projection.
     const busyPolicy = intent?.busyPolicy ?? (streaming ? QUEUED_SEND_POLICY : undefined);
+    const prior = unknownRef.current?.text === value ? unknownRef.current : null;
+    const commandId = intent?.commandId ?? prior?.commandId;
+    const sendOptions = busyPolicy || commandId
+      ? {
+          ...(busyPolicy ? { busyPolicy } : {}),
+          ...(commandId ? { commandId } : {}),
+        }
+      : undefined;
+    setDelivery({ status: "sending", commandId });
     setTransferProgress(attachments.length ? 0 : null);
     try {
       await remote.sendMessage(value, attachments, (done, total) => {
         if (isCurrent()) setTransferProgress(total > 0 ? done / total : null);
-      }, busyPolicy ? { busyPolicy } : undefined);
+      }, sendOptions);
       probeMark("ack");
       if (!isCurrent()) return false;
+      unknownRef.current = null;
+      setDelivery({ status: "delivered" });
       if (sameText()) setMessage("");
       probeMark("draft-cleared");
       const submitted = new Set(attachments.map(item => item.localUri));
@@ -255,6 +293,66 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
     } catch (error) {
       if (!isCurrent()) return false;
       if (sameText()) setMessage(draftValue);
+      const recordedId = deliveryCommandIdOf(error);
+      if (recordedId) {
+        // The outbox kept the request under this id: it may still deliver on
+        // the next readiness edge, so this is unknown — not a refusable failure
+        // and never a second request id.
+        unknownRef.current = {
+          attachments,
+          busyPolicy,
+          commandId: recordedId,
+          draftValue,
+          text: value,
+        };
+        setDelivery({ status: "unknown", commandId: recordedId });
+        return false;
+      }
+      unknownRef.current = null;
+      setDelivery({ status: "refused" });
+      const failure = sendFailureText(error, readableDeviceName(remote.presence?.holder?.name));
+      probeNoteLinkIssue(failure.key);
+      showToast(t(failure.key, failure.params));
+      return false;
+    } finally {
+      if (isCurrent()) setTransferProgress(null);
+    }
+  }, [captureOperation, inputRef]);
+
+  const checkDelivery = useCallback(async (): Promise<boolean> => {
+    const pending = unknownRef.current;
+    if (!pending)
+      return false;
+    const { remote, t, setMessage, setAttachments, setTransferProgress } = inputRef.current;
+    const isCurrent = captureOperation();
+    setDelivery({ status: "sending", commandId: pending.commandId });
+    setTransferProgress(pending.attachments.length ? 0 : null);
+    try {
+      const options = {
+        ...(pending.busyPolicy ? { busyPolicy: pending.busyPolicy } : {}),
+        commandId: pending.commandId,
+      };
+      await remote.sendMessage(pending.text, pending.attachments, (done, total) => {
+        if (isCurrent()) setTransferProgress(total > 0 ? done / total : null);
+      }, options);
+      if (!isCurrent()) return false;
+      unknownRef.current = null;
+      setDelivery({ status: "delivered" });
+      if ([pending.draftValue, pending.text].includes(inputRef.current.message.trim()))
+        setMessage("");
+      const submitted = new Set(pending.attachments.map(item => item.localUri));
+      setAttachments(inputRef.current.attachments.filter(item => !submitted.has(item.localUri)));
+      return true;
+    } catch (error) {
+      if (!isCurrent()) return false;
+      const recordedId = deliveryCommandIdOf(error);
+      if (recordedId) {
+        unknownRef.current = { ...pending, commandId: recordedId };
+        setDelivery({ status: "unknown", commandId: recordedId });
+        return false;
+      }
+      unknownRef.current = null;
+      setDelivery({ status: "refused" });
       const failure = sendFailureText(error, readableDeviceName(remote.presence?.holder?.name));
       probeNoteLinkIssue(failure.key);
       showToast(t(failure.key, failure.params));
@@ -376,6 +474,6 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
     [captureOperation, inputRef],
   );
 
-  return useMemo(() => ({ send, retryMessage, continueMessage, forkMessage }),
-    [send, retryMessage, continueMessage, forkMessage]);
+  return useMemo(() => ({ send, delivery, checkDelivery, retryMessage, continueMessage, forkMessage }),
+    [send, delivery, checkDelivery, retryMessage, continueMessage, forkMessage]);
 }

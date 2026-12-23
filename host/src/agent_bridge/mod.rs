@@ -44,7 +44,7 @@ pub use self::queue::{empty_queue, queue_state_json, session_queue_snapshot};
 pub use self::config_observer::spawn_provider_config_observer;
 pub use self::delete_outbox::{reconcile_delete_outbox, spawn_delete_outbox_worker};
 pub use self::headless::{
-    prepare_prompt_persisted_busy, prepare_prompt_persisted_busy_with_choice,
+    is_queued_run_error, prepare_prompt_persisted_busy, prepare_prompt_persisted_busy_with_choice,
     prepare_prompt_persisted_with_trigger, run_prepared_prompt_with_acceptance, PreparedPrompt,
 };
 pub(crate) use self::import::{list_agent_session_ids, session_has_messages};
@@ -84,9 +84,9 @@ pub use self::queries::{
 pub use self::queries::{
     get_event_content_range, get_events_since_page, get_events_since_page_until, get_reasoning,
     get_run_snapshot, get_run_snapshot_probe, get_session_entries_at_offset,
-    get_session_entries_before_with_client, get_session_entries_with_client, get_tool_call_args,
-    provision_agent_session, query_tools, query_tools_with_client, session_contains_run,
-    session_has_entries, RunSnapshotProbe,
+    get_session_entries_before_with_client, get_session_entries_folded_with_client,
+    get_session_entries_with_client, get_tool_call_args, provision_agent_session, query_tools,
+    query_tools_with_client, session_contains_run, session_has_entries, RunSnapshotProbe,
 };
 pub use self::reconciliation::{
     attach_remote_stream, reconcile_interrupted_runs, reconcile_thread_workspace,

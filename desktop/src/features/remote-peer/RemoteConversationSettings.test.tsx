@@ -681,21 +681,31 @@ async function mountPicker(settings: Parameters<typeof RemoteConversationSetting
   await act(async () => {
     root.render(<RemoteConversationSettings settings={settings} />);
   });
-  const MODEL_LABEL = "Model for this conversation (on that computer)";
-  const THINKING_LABEL = "Thinking level (on that computer)";
+  const MODEL_LABEL = "Model and thinking level (on that computer)";
+  const THINKING_LABEL = MODEL_LABEL;
   // This app's own dropdown, not a native `<select>`: a trigger with the current
   // value, whose menu is a listbox of items.
-  const trigger = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
-  // Rows inside an open `SelectMenu` panel, which is the absolutely positioned
-  // surface every dropdown in this app uses.
+  const trigger = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="${label}"]`)!;
+  // Rows inside an open `SelectMenu` panel, split by the two sections the
+  // combined picker renders.
   const menuItems = () => [...container.querySelectorAll<HTMLButtonElement>("div.absolute.bottom-9 button")];
+  const modelItems = () => [...container.querySelectorAll<HTMLButtonElement>("[data-model-options] button")];
+  const thinkingItems = () => [...container.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button")];
+  const thinkingTrigger = () => container.querySelector<HTMLButtonElement>("[data-thinking-trigger]")!;
+  const openThinking = async () => {
+    await act(async () => thinkingTrigger().click());
+  };
   return {
     container,
     menuItems,
+    modelItems,
+    thinkingItems,
+    thinkingTrigger,
+    openThinking,
     model: () => trigger(MODEL_LABEL),
-    modelLabel: () => trigger(MODEL_LABEL).textContent,
+    modelLabel: () => trigger(MODEL_LABEL).querySelector("span")?.textContent ?? "",
     thinking: () => trigger(THINKING_LABEL),
-    thinkingLabel: () => trigger(THINKING_LABEL).textContent,
+    thinkingLabel: () => trigger(THINKING_LABEL).querySelectorAll("span")[1]?.textContent ?? "",
     open: async (label: string) => {
       await act(async () => trigger(label).click());
     },
@@ -734,13 +744,29 @@ it("offers the host's models, and reports a choice", async () => {
 
   // The trigger is the current model, at the local composer's shape.
   expect(view.modelLabel()).toContain("GPT-5");
-  await view.open("Model for this conversation (on that computer)");
-  expect(view.menuItems().map(node => node.textContent)).toEqual(["GPT-5openai", "Autoopenrouter"]);
-  await act(async () => view.menuItems()[1]!.click());
+  await view.open("Model and thinking level (on that computer)");
+  expect(view.modelItems().map(node => node.textContent)).toEqual(["GPT-5openai", "Autoopenrouter"]);
+  await act(async () => view.modelItems()[1]!.click());
   expect(settings.setModel).toHaveBeenCalledWith("openrouter/auto");
-  // The menu closes on a choice; the trigger shows the host's own value until it
-  // announces the new one.
+  // The combined menu stays open for the other half of the choice; outside
+  // click or Escape closes it.
+  expect(view.container.querySelector("div.absolute.bottom-9")).not.toBeNull();
+  await view.openThinking();
+  expect(view.thinkingItems().length).toBeGreaterThan(0);
+  await view.unmount();
+});
+
+it("closes the menu from its explicit Done action", async () => {
+  const settings = state();
+  const view = await mountPicker(settings);
+
+  await view.open("Model and thinking level (on that computer)");
+  const done = view.container.querySelector<HTMLButtonElement>("[data-thinking-done]")!;
+  expect(done.textContent).toBe("Done");
+  await act(async () => done.click());
   expect(view.container.querySelector("div.absolute.bottom-9")).toBeNull();
+  expect(settings.setModel).not.toHaveBeenCalled();
+  expect(settings.setThinkingLevel).not.toHaveBeenCalled();
   await view.unmount();
 });
 
@@ -749,7 +775,11 @@ it("offers the thinking levels, and reports a choice", async () => {
   const view = await mountPicker(settings);
 
   expect(view.thinkingLabel()).toContain("off");
-  await view.choose("Thinking level (on that computer)", "high");
+  await view.open("Model and thinking level (on that computer)");
+  await view.openThinking();
+  const high = view.thinkingItems().find(node => (node.textContent ?? "").startsWith("high"));
+  expect(high).toBeTruthy();
+  await act(async () => high!.click());
   expect(settings.setThinkingLevel).toHaveBeenCalledWith("high");
   await view.unmount();
 });
@@ -766,14 +796,15 @@ it("shows exactly the host-declared levels, arbitrary values included", async ()
   const view = await mountPicker(settings);
 
   expect(view.thinkingLabel()).toContain("max");
-  await view.open("Thinking level (on that computer)");
-  expect(view.menuItems().map(node => node.textContent)).toEqual(["default", "off", "max"]);
-  await act(async () => view.menuItems()[1]!.click());
+  await view.open("Model and thinking level (on that computer)");
+  await view.openThinking();
+  expect(view.thinkingItems().map(node => node.textContent)).toEqual(["default", "off", "max"]);
+  await act(async () => view.thinkingItems()[1]!.click());
   expect(settings.setThinkingLevel).toHaveBeenCalledWith("off");
   await view.unmount();
 });
 
-it("disables the thinking picker when the model offers a single level", async () => {
+it("disables only the thinking rows when the model offers a single level", async () => {
   const models = [{
     id: "gpt-5",
     label: "GPT-5",
@@ -783,8 +814,12 @@ it("disables the thinking picker when the model offers a single level", async ()
   }];
   const view = await mountPicker(state({ models, model: "openai/gpt-5", thinkingLevel: "default" }));
 
-  expect(view.thinking().disabled).toBe(true);
+  expect(view.thinking().disabled).toBe(false);
   expect(view.thinkingLabel()).toContain("default");
+  await view.open("Model and thinking level (on that computer)");
+  await view.openThinking();
+  expect(view.thinkingItems()).toHaveLength(1);
+  expect(view.thinkingItems()[0]!.disabled).toBe(true);
   await view.unmount();
 });
 
@@ -798,9 +833,9 @@ it("keeps a current model the catalogue does not list", async () => {
   const view = await mountPicker(state({ model: "internal/house-model" }));
 
   expect(view.modelLabel()).toContain("internal/house-model");
-  await view.open("Model for this conversation (on that computer)");
+  await view.open("Model and thinking level (on that computer)");
   // It is also selectable, and first — it is the conversation's current value.
-  expect(view.menuItems()[0]!.textContent).toContain("internal/house-model");
+  expect(view.modelItems()[0]!.textContent).toContain("internal/house-model");
   await view.unmount();
 });
 
@@ -812,13 +847,16 @@ it("disables both controls while a change is in flight", async () => {
   await view.unmount();
 });
 
-/** No catalogue means nothing to choose from, so the control says so by being unusable. */
-it("disables the model control when the host listed none", async () => {
+/** No catalogue still leaves the thinking level usable in the same picker. */
+it("keeps the control usable for thinking when the host listed no models", async () => {
   const view = await mountPicker(state({ model: null, models: [] }));
 
-  expect(view.model().disabled).toBe(true);
-  // The thinking level is independent of the catalogue and stays usable.
-  expect(view.thinking().disabled).toBe(false);
+  expect(view.model().disabled).toBe(false);
+  expect(view.modelLabel()).toContain("Model");
+  await view.open("Model and thinking level (on that computer)");
+  expect(view.modelItems()).toHaveLength(0);
+  await view.openThinking();
+  expect(view.thinkingItems().length).toBeGreaterThan(0);
   await view.unmount();
 });
 
@@ -1045,7 +1083,7 @@ it("shows a short word, not its own label, while the model is unknown", async ()
 
   expect(view.modelLabel()?.trim()).toBe("Model");
   // The sentence is still where it belongs: the accessible name and the tooltip.
-  expect(view.model().getAttribute("title")).toBe("Model for this conversation (on that computer)");
+  expect(view.model().getAttribute("title")).toBe("Model and thinking level (on that computer)");
   await view.unmount();
 });
 
@@ -1173,17 +1211,17 @@ it("re-reads the catalogue when the host's models move, and not for another doma
  * catalogue does not list, and that row exists to keep the current value on screen
  * — it has to close the menu when chosen like any other row.
  */
-it("closes each picker on an outside click", async () => {
+it("closes the picker on an outside click and opens again", async () => {
   const view = await mountPicker(state());
   try {
-    await view.open("Model for this conversation (on that computer)");
+    await view.open("Model and thinking level (on that computer)");
     expect(view.menuItems().length).toBeGreaterThan(0);
     await act(async () => {
       document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     });
     expect(view.menuItems()).toHaveLength(0);
 
-    await view.open("Thinking level (on that computer)");
+    await view.open("Model and thinking level (on that computer)");
     expect(view.menuItems().length).toBeGreaterThan(0);
     await act(async () => {
       document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
@@ -1201,8 +1239,8 @@ it("closes the model menu when the unlisted current model is chosen", async () =
   try {
     expect(view.modelLabel()).toContain("openai/retired-model");
 
-    await view.open("Model for this conversation (on that computer)");
-    const row = view.menuItems().find(item => (item.textContent ?? "").includes("openai/retired-model"));
+    await view.open("Model and thinking level (on that computer)");
+    const row = view.modelItems().find(item => (item.textContent ?? "").includes("openai/retired-model"));
     expect(row).toBeTruthy();
     await act(async () => row!.click());
 

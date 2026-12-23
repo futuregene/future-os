@@ -23,14 +23,14 @@ export function WorkspaceBadge({
 }) {
   return (
     <span
-      className="ml-2 inline-flex min-w-0 shrink-0 items-center gap-1 text-xs font-normal text-ink-muted"
+      className="ml-2 hidden min-w-0 shrink items-center gap-1 text-xs font-normal text-ink-muted sm:inline-flex"
       data-testid="thread-workspace"
       title={name}
     >
       <Folder aria-hidden className="size-3.5 shrink-0" />
       {/* Capped like the machine badge: a long workspace name must not squeeze
           the conversation's own title, which is what the header is for. */}
-      <span className="max-w-40 truncate">{name}</span>
+      <span className="min-w-0 max-w-40 truncate">{name}</span>
     </span>
   );
 }

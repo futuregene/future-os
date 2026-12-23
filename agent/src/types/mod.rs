@@ -14,6 +14,8 @@ use anyhow;
 /// Serializes exactly as Go does:
 /// - TextBlock:    `{"type":"text","text":"..."}`
 /// - ImageBlock:   `{"type":"image_url","image_url":{"url":"data:...;base64,..."}}`
+/// - AudioBlock:   `{"type":"audio_url","audio_url":{"url":"data:audio/mpeg;base64,..."}}`
+/// - VideoBlock:   `{"type":"video_url","video_url":{"url":"data:video/mp4;base64,..."}}`
 /// - ToolResultBlock: `{"type":"tool_result","tool_call_id":"...","content":"..."}`
 #[derive(Debug, Clone)]
 pub enum ContentBlock {
@@ -22,6 +24,12 @@ pub enum ContentBlock {
     },
     Image {
         image_url: ImageUrlData,
+    },
+    Audio {
+        audio_url: MediaUrlData,
+    },
+    Video {
+        video_url: MediaUrlData,
     },
     Reasoning {
         text: String,
@@ -84,6 +92,87 @@ impl Serialize for ImageUrlData {
     }
 }
 
+/// Which input media modalities a model accepts (catalog `input` list).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputModalities {
+    pub image: bool,
+    pub audio: bool,
+    pub video: bool,
+}
+
+impl InputModalities {
+    pub fn from_inputs(input: &[String]) -> Self {
+        let has = |kind: &str| input.iter().any(|value| value == kind);
+        Self {
+            image: has("image"),
+            audio: has("audio"),
+            video: has("video"),
+        }
+    }
+}
+
+/// Unit conversion kept for older call sites/tests that only knew images.
+impl From<bool> for InputModalities {
+    fn from(images: bool) -> Self {
+        Self {
+            image: images,
+            audio: false,
+            video: false,
+        }
+    }
+}
+
+/// Media reference for an audio/video content block. Mirrors [`ImageUrlData`]
+/// and also carries a provider file id (Files API) when the media was uploaded
+/// instead of inlined.
+#[derive(Debug, Clone, Default)]
+pub struct MediaUrlData {
+    pub url: Option<String>,
+    #[allow(dead_code)]
+    pub file_id: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for MediaUrlData {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Object {
+                url: Option<String>,
+                file_id: Option<String>,
+            },
+            String(String),
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw {
+            Raw::Object { url, file_id } => Ok(MediaUrlData { url, file_id }),
+            Raw::String(s) => Ok(MediaUrlData {
+                url: Some(s),
+                file_id: None,
+            }),
+        }
+    }
+}
+
+impl Serialize for MediaUrlData {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut s = serializer.serialize_struct("MediaUrlData", 2)?;
+        if let Some(ref url) = self.url {
+            s.serialize_field("url", url)?;
+        }
+        if let Some(ref file_id) = self.file_id {
+            s.serialize_field("file_id", file_id)?;
+        }
+        s.end()
+    }
+}
+
 impl ContentBlock {
     pub fn text(text: impl Into<String>) -> Self {
         ContentBlock::Text { text: text.into() }
@@ -92,6 +181,22 @@ impl ContentBlock {
         ContentBlock::Image {
             image_url: ImageUrlData {
                 url: Some(url.into()),
+            },
+        }
+    }
+    pub fn audio(url: impl Into<String>) -> Self {
+        ContentBlock::Audio {
+            audio_url: MediaUrlData {
+                url: Some(url.into()),
+                file_id: None,
+            },
+        }
+    }
+    pub fn video(url: impl Into<String>) -> Self {
+        ContentBlock::Video {
+            video_url: MediaUrlData {
+                url: Some(url.into()),
+                file_id: None,
             },
         }
     }
@@ -167,6 +272,12 @@ impl<'de> Deserialize<'de> for ContentBlock {
             "type",
             "text",
             "image_url",
+            "audio_url",
+            "video_url",
+            "input_audio",
+            "input_video",
+            "input_video_reference",
+            "file_id",
             "tool_call_id",
             "content",
             "is_error",
@@ -193,6 +304,10 @@ impl<'de> de::Visitor<'de> for ContentBlockVisitor {
         let mut typ: Option<String> = None;
         let mut text: Option<String> = None;
         let mut image_url: Option<ImageUrlData> = None;
+        let mut audio_url: Option<MediaUrlData> = None;
+        let mut video_url: Option<MediaUrlData> = None;
+        let mut input_media: Option<serde_json::Value> = None;
+        let mut file_id: Option<String> = None;
         let mut tool_call_id: Option<String> = None;
         let mut content: Option<String> = None;
         let mut is_error: Option<bool> = None;
@@ -212,6 +327,16 @@ impl<'de> de::Visitor<'de> for ContentBlockVisitor {
                 "image_url" => {
                     image_url = Some(map.next_value()?);
                 }
+                "audio_url" => {
+                    audio_url = Some(map.next_value()?);
+                }
+                "video_url" => {
+                    video_url = Some(map.next_value()?);
+                }
+                "input_audio" | "input_video" | "input_video_reference" => {
+                    input_media = Some(map.next_value()?);
+                }
+                "file_id" => file_id = Some(map.next_value()?),
                 "tool_call_id" => {
                     tool_call_id = Some(map.next_value()?);
                 }
@@ -238,6 +363,16 @@ impl<'de> de::Visitor<'de> for ContentBlockVisitor {
             }
             "image_url" => Ok(ContentBlock::Image {
                 image_url: image_url.unwrap_or_default(),
+            }),
+            "audio_url" | "input_audio" => Ok(ContentBlock::Audio {
+                audio_url: audio_url
+                    .or_else(|| input_media.as_ref().and_then(media_from_value))
+                    .unwrap_or(MediaUrlData { url: None, file_id }),
+            }),
+            "video_url" | "input_video" | "input_video_reference" => Ok(ContentBlock::Video {
+                video_url: video_url
+                    .or_else(|| input_media.as_ref().and_then(media_from_value))
+                    .unwrap_or(MediaUrlData { url: None, file_id }),
             }),
             "reasoning" => Ok(ContentBlock::Reasoning {
                 text: text.unwrap_or_default(),
@@ -270,6 +405,58 @@ impl<'de> de::Visitor<'de> for ContentBlockVisitor {
     }
 }
 
+/// Decode an OpenAI-shaped media part value into a [`MediaUrlData`].
+///
+/// Accepts a bare data URL, `{url, file_id}`, Responses' `{audio_url}` /
+/// `{video_url}` shapes, and Chat Completions' `{data, format}` audio shape.
+fn media_from_value(value: &serde_json::Value) -> Option<MediaUrlData> {
+    match value {
+        serde_json::Value::String(url) => Some(MediaUrlData {
+            url: Some(url.clone()),
+            file_id: None,
+        }),
+        serde_json::Value::Object(obj) => {
+            let url = obj
+                .get("url")
+                .or_else(|| obj.get("audio_url"))
+                .or_else(|| obj.get("video_url"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            let file_id = obj
+                .get("file_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            if url.is_some() || file_id.is_some() {
+                return Some(MediaUrlData { url, file_id });
+            }
+            let data = obj.get("data").and_then(serde_json::Value::as_str)?;
+            let format = obj
+                .get("format")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("mp3");
+            let mime = match format.to_ascii_lowercase().as_str() {
+                "mp3" | "mpeg" => "audio/mpeg",
+                "wav" => "audio/wav",
+                "m4a" | "mp4" => "audio/mp4",
+                "webm" => "audio/webm",
+                "ogg" => "audio/ogg",
+                "pcm" => "audio/pcm",
+                other => {
+                    return Some(MediaUrlData {
+                        url: Some(format!("data:audio/{other};base64,{data}")),
+                        file_id: None,
+                    })
+                }
+            };
+            Some(MediaUrlData {
+                url: Some(format!("data:{mime};base64,{data}")),
+                file_id: None,
+            })
+        }
+        _ => None,
+    }
+}
+
 impl Serialize for ContentBlock {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -286,6 +473,18 @@ impl Serialize for ContentBlock {
                 let mut s = serializer.serialize_struct("ContentBlock", 2)?;
                 s.serialize_field("type", "image_url")?;
                 s.serialize_field("image_url", image_url)?;
+                s.end()
+            }
+            ContentBlock::Audio { audio_url } => {
+                let mut s = serializer.serialize_struct("ContentBlock", 2)?;
+                s.serialize_field("type", "audio_url")?;
+                s.serialize_field("audio_url", audio_url)?;
+                s.end()
+            }
+            ContentBlock::Video { video_url } => {
+                let mut s = serializer.serialize_struct("ContentBlock", 2)?;
+                s.serialize_field("type", "video_url")?;
+                s.serialize_field("video_url", video_url)?;
                 s.end()
             }
             ContentBlock::Reasoning {
@@ -615,6 +814,29 @@ impl AgentMessage {
                                     };
                                     Some(ContentBlock::Image {
                                         image_url: crate::types::ImageUrlData { url: Some(url) },
+                                    })
+                                }
+                                "audio_url" | "input_audio" => {
+                                    let value = obj
+                                        .remove("audio_url")
+                                        .or_else(|| obj.remove("input_audio"));
+                                    Some(ContentBlock::Audio {
+                                        audio_url: value
+                                            .as_ref()
+                                            .and_then(media_from_value)
+                                            .unwrap_or_default(),
+                                    })
+                                }
+                                "video_url" | "input_video" | "input_video_reference" => {
+                                    let value = obj
+                                        .remove("video_url")
+                                        .or_else(|| obj.remove("input_video"))
+                                        .or_else(|| obj.remove("input_video_reference"));
+                                    Some(ContentBlock::Video {
+                                        video_url: value
+                                            .as_ref()
+                                            .and_then(media_from_value)
+                                            .unwrap_or_default(),
                                     })
                                 }
                                 _ => Some(ContentBlock::Text {
@@ -1116,7 +1338,10 @@ impl AgentMessage {
         let blocks: Vec<serde_json::Value> = model_content
             .iter()
             .filter_map(|block| match block {
-                ContentBlock::Text { .. } | ContentBlock::Image { .. } => {
+                ContentBlock::Text { .. }
+                | ContentBlock::Image { .. }
+                | ContentBlock::Audio { .. }
+                | ContentBlock::Video { .. } => {
                     Some(serde_json::to_value(block).unwrap_or(serde_json::Value::Null))
                 }
                 ContentBlock::ToolResult { content, .. } => {
@@ -1233,6 +1458,23 @@ pub fn convert_from_llm(msgs: Vec<Message>) -> Vec<AgentMessage> {
                                     Some(ContentBlock::Image {
                                         image_url: url_data,
                                     })
+                                }
+                                "audio_url" | "input_audio" => {
+                                    let media = obj
+                                        .get("audio_url")
+                                        .or_else(|| obj.get("input_audio"))
+                                        .and_then(media_from_value)
+                                        .unwrap_or_default();
+                                    Some(ContentBlock::Audio { audio_url: media })
+                                }
+                                "video_url" | "input_video" | "input_video_reference" => {
+                                    let media = obj
+                                        .get("video_url")
+                                        .or_else(|| obj.get("input_video"))
+                                        .or_else(|| obj.get("input_video_reference"))
+                                        .and_then(media_from_value)
+                                        .unwrap_or_default();
+                                    Some(ContentBlock::Video { video_url: media })
                                 }
                                 _ => None,
                             }

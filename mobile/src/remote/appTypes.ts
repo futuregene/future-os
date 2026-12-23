@@ -13,9 +13,87 @@ export interface RemoteAppSummary {
   error?: string | null;
   lastOpened?: number | null;
   draft?: boolean;
+  /** Present for a declarative lite app: rendered natively, never in a WebView. */
+  lite?: LiteApp | null;
+}
+
+/** A read-only GET route on the app's own backend that feeds a lite component. */
+export interface LiteSource {
+  /** App-local read-only route, starting with `/api/`. */
+  api: string;
+  /** Optional dot-separated selection inside the JSON response. */
+  path?: string | null;
+}
+
+export interface LiteMetricComponent {
+  type: "metric";
+  label: string;
+  unit?: string | null;
+  hint?: string | null;
+  value?: string | number | boolean;
+  source?: LiteSource | null;
+}
+
+export interface LiteTextComponent {
+  type: "text";
+  title?: string | null;
+  text?: string;
+  source?: LiteSource | null;
+}
+
+export interface LiteListComponent {
+  type: "list";
+  title?: string | null;
+  items?: string[];
+  source?: LiteSource | null;
+}
+
+export interface LiteTableComponent {
+  type: "table";
+  title?: string | null;
+  columns: string[];
+  rows?: (string | number | boolean | null)[][];
+  source?: LiteSource | null;
+}
+
+export interface LiteBarItem {
+  label: string;
+  value: number;
+}
+
+export interface LiteBarComponent {
+  type: "bar";
+  title?: string | null;
+  items?: LiteBarItem[];
+  source?: LiteSource | null;
+}
+
+export interface LiteLineComponent {
+  type: "line";
+  title?: string | null;
+  points?: number[];
+  source?: LiteSource | null;
+}
+
+export type LiteComponent
+  = | LiteMetricComponent
+    | LiteTextComponent
+    | LiteListComponent
+    | LiteTableComponent
+    | LiteBarComponent
+    | LiteLineComponent;
+
+/** Declarative app rendered natively by `LiteAppView` (no WebView or JS). */
+export interface LiteApp {
+  title?: string | null;
+  /** Auto-refresh interval in seconds (5–3600); absent means manual only. */
+  refreshSeconds?: number | null;
+  components: LiteComponent[];
 }
 
 export interface RemoteAppSnapshot {
+  /** Shared apps repository. Older hosts omit this; null means setup failed. */
+  workspaceId?: string | null;
   apps: RemoteAppSummary[];
   serverRunning: boolean;
   error?: string | null;
@@ -26,6 +104,28 @@ export interface RemoteAppBundle {
   title: string;
   token: string;
   html: string;
+}
+
+export interface RemoteAppResource {
+  /** App-relative logical path (`_shared/...` for shared files). */
+  path: string;
+  /** SHA-256 hex of the resource bytes. */
+  hash: string;
+  size: number;
+  mime: string;
+  url: string;
+}
+
+export interface RemoteAppManifest {
+  appId: string;
+  title: string;
+  theme: string;
+  revision: string;
+  entry: string;
+  resources: RemoteAppResource[];
+  /** Content hashes not covered by the client's `have` set. */
+  missing: string[];
+  unchanged: number;
 }
 
 export interface RemoteAppHttpRequest {

@@ -2,9 +2,13 @@ import type { AppSummary } from "./appsClient";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   appDoctor,
+  appHistory,
   applyAppsEnabled,
+  appMemoryStatus,
   appsSetupStatus,
+  appStatus,
   appThreadContext,
+  appWidgetSummaries,
   ensureAppWorkspace,
   listApps,
   matchApps,
@@ -13,6 +17,8 @@ import {
   orderApps,
   removeApp,
   restartApps,
+  rollbackApp,
+  saveArtifactAsApp,
   setAppPinned,
   updateAppMeta,
   warmApps,
@@ -120,6 +126,20 @@ describe("supervisor commands", () => {
     invokeCommand.mockResolvedValueOnce(report);
     await expect(removeApp("trade-os")).resolves.toBe(report);
     expect(invokeCommand).toHaveBeenLastCalledWith("apps_remove", { id: "trade-os" });
+
+    invokeCommand.mockResolvedValueOnce("weekly-digest-2");
+    await expect(saveArtifactAsApp("Weekly digest", "<h1>Hi</h1>")).resolves.toBe("weekly-digest-2");
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_save_as_app", {
+      title: "Weekly digest",
+      html: "<h1>Hi</h1>",
+    });
+  });
+
+  it("batch-fetches widget summaries for the listed apps", async () => {
+    const entries = [{ appId: "system-monitor", summary: { appId: "system-monitor", metrics: [], fetchedAt: 1 }, error: null }];
+    invokeCommand.mockResolvedValueOnce(entries);
+    await expect(appWidgetSummaries(["system-monitor"])).resolves.toBe(entries);
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_widget_summaries", { ids: ["system-monitor"] });
   });
 
   it("opens a app with the theme on screen and returns the session URL", async () => {
@@ -141,6 +161,19 @@ describe("supervisor commands", () => {
     invokeCommand.mockResolvedValueOnce({ root: "/r", runtimePath: "/t", interpreter: null, server: null, log: "" });
     await appDoctor();
     expect(invokeCommand).toHaveBeenLastCalledWith("apps_doctor", undefined);
+
+    invokeCommand.mockResolvedValueOnce({ totalBytes: 100, availableBytes: 5, underPressure: true });
+    await expect(appMemoryStatus()).resolves.toEqual({ totalBytes: 100, availableBytes: 5, underPressure: true });
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_memory_status", undefined);
+
+    const status = { server: { running: true, pid: 1, port: 2, startedAt: 3 }, apps: [] };
+    invokeCommand.mockResolvedValueOnce(status);
+    await expect(appStatus()).resolves.toBe(status);
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_status", { ids: null });
+
+    invokeCommand.mockResolvedValueOnce(status);
+    await appStatus(["demo"]);
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_status", { ids: ["demo"] });
 
     invokeCommand.mockResolvedValueOnce({ enabled: true, skillInstalled: true, apps: 2, defaultsInstalled: [] });
     await appsSetupStatus(true);
@@ -169,5 +202,35 @@ describe("supervisor commands", () => {
 
     invokeCommand.mockRejectedValueOnce(new Error("no runtime"));
     await expect(warmApps()).resolves.toBeUndefined();
+  });
+});
+
+describe("app history and rollback", () => {
+  beforeEach(() => invokeCommand.mockReset());
+
+  it("asks the host for an app's history, using its default page size when no limit is given", async () => {
+    invokeCommand.mockResolvedValue([]);
+    await appHistory("demo");
+    expect(invokeCommand).toHaveBeenCalledWith("apps_history", { id: "demo", limit: undefined });
+
+    await appHistory("demo", 5);
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_history", { id: "demo", limit: 5 });
+  });
+
+  it("applies a rollback through the host command", async () => {
+    invokeCommand.mockResolvedValue({ applied: true, files: [] });
+    await rollbackApp("demo", "abc1234");
+    expect(invokeCommand).toHaveBeenCalledWith("apps_rollback", {
+      id: "demo",
+      commit: "abc1234",
+      apply: true,
+    });
+
+    await rollbackApp("demo", "abc1234", false);
+    expect(invokeCommand).toHaveBeenLastCalledWith("apps_rollback", {
+      id: "demo",
+      commit: "abc1234",
+      apply: false,
+    });
   });
 });

@@ -34,6 +34,36 @@ export type AgentLoadResult
   }
   | { status: "failed"; error: string };
 
+interface RunObservation {
+  run: StoredRun | null;
+  error?: unknown;
+}
+interface PreviewObservation {
+  bubble: AgentMessage | null;
+  error?: unknown;
+}
+
+function runForId(run: StoredRun | null | undefined, runId: string): StoredRun | null {
+  return run && run.id === runId ? run : null;
+}
+
+/** A terminal row is final for its run id; pick the newest one we observed. */
+function pickTerminalRun(runId: string, ...candidates: Array<StoredRun | null>): StoredRun | null {
+  let chosen: StoredRun | null = null;
+  let chosenAt = -Infinity;
+  for (const candidate of candidates) {
+    const run = runForId(candidate, runId);
+    if (!run || !matchesSettledRun(run.status))
+      continue;
+    const at = run.updatedAt ?? run.endedAt ?? run.createdAt ?? 0;
+    if (!chosen || at >= chosenAt) {
+      chosen = run;
+      chosenAt = at;
+    }
+  }
+  return chosen;
+}
+
 export async function loadThreadHistory(
   threadId: string,
   activeRunId?: string | null,
@@ -42,6 +72,41 @@ export async function loadThreadHistory(
   historySource?: string,
   isCurrent?: () => boolean,
 ): Promise<AgentLoadResult> {
+  const runId = activeRunId ?? null;
+  const earlyState: { observation: RunObservation | null; settled: boolean } = {
+    observation: null,
+    settled: false,
+  };
+  const previewState: { promise: Promise<PreviewObservation> | null } = { promise: null };
+  let previewAllowed = false;
+
+  const startPreview = (run: StoredRun) => {
+    if (!runId || previewState.promise || !previewAllowed || matchesSettledRun(run.status))
+      return;
+    if (isCurrent && !isCurrent())
+      return;
+    const startedAt = activeRunStartedAt ?? run.startedAt ?? run.createdAt ?? null;
+    previewState.promise = buildStreamingPreview(runId, startedAt).then(
+      bubble => ({ bubble }),
+      error => ({ bubble: null, error }),
+    );
+  };
+
+  // The known active run's candidate state is a hint only: read it together
+  // with the history page so it never adds a serial wait, then confirm the
+  // authoritative state below before committing a live bubble.
+  if (runId) {
+    getRun(runId).then(
+      run => ({ run: runForId(run, runId) }),
+      error => ({ run: null, error }),
+    ).then((observation) => {
+      earlyState.observation = observation;
+      earlyState.settled = true;
+      if (observation.run)
+        startPreview(observation.run);
+    }).catch(() => {});
+  }
+
   try {
     const result = isCurrent
       ? await getSessionEntriesPage(threadId, before, 10, historySource, isCurrent)
@@ -103,10 +168,24 @@ export async function loadThreadHistory(
         && time <= lastTime
       );
     });
+    const rangeRun = runId
+      ? runForId(allRuns.find(run => run.id === runId), runId)
+      : null;
+    // Open the speculative preview window only after the range records prove
+    // the run has not already settled. The early read's active state is the
+    // hint that lets the preview start before the authoritative end check;
+    // the final state below still decides whether the bubble is kept.
+    if (runId && !pickTerminalRun(runId, rangeRun)) {
+      previewAllowed = true;
+      if (earlyState.settled && earlyState.observation?.run)
+        startPreview(earlyState.observation.run);
+    }
     const withRunMeta = applyRunMetadata(messages, runs);
     // An aborted exchange has no reply in the Agent transcript — recover the partial
     // text the model streamed (persisted as run events) so it isn't lost.
     const recovered = await recoverAbortedTurns(withRunMeta);
+    if (isCurrent && !isCurrent())
+      throw new Error("stale_history_transfer");
     // A run that failed before any assistant entry was saved (e.g. the model
     // API rejected the first call) leaves no trace in the Agent transcript —
     // rebuild its failure bubble from the run record so the error survives a
@@ -117,23 +196,63 @@ export async function loadThreadHistory(
     // paints both in a single frame instead of history then bubble. The fold
     // also dedups a mid-run snapshot the agent's save_callback may already
     // have persisted for this exchange (mergeStreamingPreview). Verified
-    // against the run row so a settle that raced the reload never resurrects
-    // a bubble for a finished run.
-    const runId = activeRunId ?? null;
-    const activeRun = runId
-      ? await getRun(runId).catch((error) => {
-          warnLivePreviewFallback(runId, "run row read failed", error);
-          return null;
-        })
-      : null;
+    // against the authoritative run state so a settle that raced the reload
+    // never resurrects a bubble for a finished run.
+    let activeRun: StoredRun | null = null;
+    if (runId) {
+      const terminal = pickTerminalRun(
+        runId,
+        earlyState.settled ? earlyState.observation?.run ?? null : null,
+        rangeRun,
+      );
+      if (terminal) {
+        // A terminal row cannot transition again, so it is reliable proof
+        // without a second read.
+        activeRun = terminal;
+        previewAllowed = false;
+      }
+      else {
+        if (earlyState.settled && earlyState.observation?.run)
+          startPreview(earlyState.observation.run);
+        // No terminal proof from either observation: keep the original
+        // end-of-path authoritative read so a settle during recovery cannot
+        // be overwritten by the early hint.
+        activeRun = await getRun(runId).then(
+          run => runForId(run, runId),
+          (error) => {
+            warnLivePreviewFallback(runId, "run row read failed", error);
+            return null;
+          },
+        );
+        if (isCurrent && !isCurrent())
+          throw new Error("stale_history_transfer");
+        if (activeRun && matchesSettledRun(activeRun.status))
+          previewAllowed = false;
+        else if (activeRun)
+          startPreview(activeRun);
+      }
+    }
+    previewAllowed = false;
     const runActive = !!activeRun && !matchesSettledRun(activeRun.status);
     const runStartedAt = activeRunStartedAt ?? activeRun?.startedAt ?? activeRun?.createdAt ?? null;
-    const liveBubble = runActive && runId
-      ? await buildStreamingPreview(runId, runStartedAt).catch((error) => {
-          warnLivePreviewFallback(runId, "run events unavailable", error);
-          return null;
-        })
-      : null;
+    let liveBubble: AgentMessage | null = null;
+    if (runActive && runId && previewState.promise) {
+      const preview = await previewState.promise;
+      if (isCurrent && !isCurrent())
+        throw new Error("stale_history_transfer");
+      if ("error" in preview)
+        warnLivePreviewFallback(runId, "run events unavailable", preview.error);
+      else
+        liveBubble = preview.bubble;
+    }
+    else if (runActive && runId && !previewState.promise) {
+      liveBubble = await buildStreamingPreview(runId, runStartedAt).catch((error) => {
+        warnLivePreviewFallback(runId, "run events unavailable", error);
+        return null;
+      });
+      if (isCurrent && !isCurrent())
+        throw new Error("stale_history_transfer");
+    }
     const mergedMessages = liveBubble
       ? mergeStreamingPreview(withFailures, liveBubble)
       : withFailures;
@@ -145,6 +264,8 @@ export async function loadThreadHistory(
     const finalMessages = runActive && runId && mergedMessages === withFailures
       ? ensureLiveReply(withFailures, runId, runStartedAt)
       : mergedMessages;
+    if (isCurrent && !isCurrent())
+      throw new Error("stale_history_transfer");
     return {
       status: "loaded",
       ...(result.history ? { history: result.history } : {}),
@@ -160,5 +281,8 @@ export async function loadThreadHistory(
   }
   catch (error) {
     return { status: "failed", error: errorMessage(error) };
+  }
+  finally {
+    previewAllowed = false;
   }
 }

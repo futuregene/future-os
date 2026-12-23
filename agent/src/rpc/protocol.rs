@@ -345,6 +345,8 @@ pub(super) fn is_session_scoped_event(event_type: &str) -> bool {
             | "config_reloaded"
             | "skills_reloaded"
             | "provider_config_changed"
+            | "session_computer_use_changed"
+            | "persistent_changed"
     )
 }
 

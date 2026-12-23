@@ -1,9 +1,11 @@
+import type { AgentMessage } from "@future-os/thread-projection";
 import type { RefObject } from "react";
 import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { IconButton } from "../../../components/ui/IconButton";
 import { useCommand } from "../../keyboard/commands";
+import { mayContainThreadSearch } from "../threadSearchCache";
 import { isThreadSearchQuery } from "../threadSearchQuery";
 import { findThreadTextRanges } from "../threadSearchRanges";
 
@@ -22,6 +24,14 @@ interface ThreadSearchProps {
   onPrepareSearch?: (query: string, signal: AbortSignal) => Promise<void>;
   onRevealMatch?: (range: Range) => void;
   rootRef: RefObject<HTMLElement | null>;
+  /**
+   * Full data window (oldest first). When supplied with
+   * `onEnsureMessageMounted`, search matches are located by message id from
+   * this data source and each target is mounted before its text range is
+   * highlighted — the mounted DOM is no longer the search authority.
+   */
+  searchMessages?: readonly AgentMessage[];
+  onEnsureMessageMounted?: (messageId: string) => Promise<HTMLElement | null>;
 }
 
 interface DeferredWork {
@@ -29,9 +39,12 @@ interface DeferredWork {
   secondFrame: number | null;
 }
 
-export function ThreadSearch({ contentKey, onPrepareSearch, onRevealMatch, rootRef }: ThreadSearchProps) {
+export function ThreadSearch({ contentKey, onPrepareSearch, onRevealMatch, rootRef, searchMessages, onEnsureMessageMounted }: ThreadSearchProps) {
   const { t } = useTranslation("agent");
   const currentIndexRef = useRef(-1);
+  const currentMessageIdRef = useRef<string | null>(null);
+  const candidateIdsRef = useRef<string[]>([]);
+  const dataTokenRef = useRef(0);
   const deferredWorkRef = useRef<DeferredWork | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const previousQueryRef = useRef("");
@@ -46,6 +59,7 @@ export function ThreadSearch({ contentKey, onPrepareSearch, onRevealMatch, rootR
   const [searchFailed, setSearchFailed] = useState(false);
   const [preparedQuery, setPreparedQuery] = useState<string | null>(null);
   const pendingRevealRef = useRef(false);
+  const dataSearchActive = searchMessages !== undefined && onEnsureMessageMounted !== undefined;
 
   useEffect(() => {
     if (!open || !eligible) {
@@ -53,7 +67,10 @@ export function ThreadSearch({ contentKey, onPrepareSearch, onRevealMatch, rootR
       setPreparedQuery(null);
       setSearchFailed(false);
       rangesRef.current = [];
+      candidateIdsRef.current = [];
       currentIndexRef.current = -1;
+      currentMessageIdRef.current = null;
+      dataTokenRef.current += 1;
       setCurrentIndex(-1);
       setMatchCount(0);
       return;
@@ -150,6 +167,55 @@ export function ThreadSearch({ contentKey, onPrepareSearch, onRevealMatch, rootR
     }
   }, [clearHighlights, onRevealMatch]);
 
+  const showDataMatch = useCallback((index: number, scroll = true) => {
+    const candidates = candidateIdsRef.current;
+    const registry = getHighlightRegistry();
+    clearHighlights();
+    const token = ++dataTokenRef.current;
+    if (candidates.length === 0) {
+      rangesRef.current = [];
+      currentIndexRef.current = -1;
+      currentMessageIdRef.current = null;
+      setCurrentIndex(-1);
+      return;
+    }
+    const normalized = ((index % candidates.length) + candidates.length) % candidates.length;
+    const messageId = candidates[normalized]!;
+    currentIndexRef.current = normalized;
+    currentMessageIdRef.current = messageId;
+    setCurrentIndex(normalized);
+    const ensure = onEnsureMessageMounted;
+    if (!ensure)
+      return;
+    void Promise.resolve(ensure(messageId)).then((mountedRow) => {
+      if (token !== dataTokenRef.current || !eligible)
+        return;
+      const mounted = mountedRow
+        ?? rootRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId.replace(/"/g, "\\\"")}"]`)
+        ?? null;
+      if (!mounted) {
+        rangesRef.current = [];
+        return;
+      }
+      const { ranges } = findThreadTextRanges(mounted, query, MAX_PAINTED_MATCHES);
+      rangesRef.current = ranges;
+      if (ranges.length === 0)
+        return;
+      const current = ranges[0]!;
+      const others = ranges.slice(1, MAX_PAINTED_MATCHES);
+      if (registry && typeof Highlight !== "undefined") {
+        registry.set(MATCH_HIGHLIGHT, new Highlight(...others));
+        registry.set(CURRENT_HIGHLIGHT, new Highlight(current));
+      }
+      if (scroll) {
+        if (onRevealMatch)
+          onRevealMatch(current);
+        else
+          current.startContainer.parentElement?.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+    }).catch(() => {});
+  }, [clearHighlights, eligible, onEnsureMessageMounted, onRevealMatch, query, rootRef]);
+
   const recompute = useCallback(() => {
     if (!eligible) {
       clearHighlights();
@@ -157,6 +223,30 @@ export function ThreadSearch({ contentKey, onPrepareSearch, onRevealMatch, rootR
     }
     if (query && (searching || preparedQuery !== query))
       return;
+    if (dataSearchActive) {
+      const previousId = currentMessageIdRef.current;
+      const queryChanged = previousQueryRef.current !== query;
+      if (queryChanged)
+        pendingRevealRef.current = true;
+      previousQueryRef.current = query;
+      const candidates = searchMessages!.filter(message => mayContainThreadSearch(message, query)).map(message => message.id);
+      candidateIdsRef.current = candidates;
+      rangesRef.current = [];
+      setMatchCount(candidates.length);
+      if (candidates.length === 0) {
+        clearHighlights();
+        currentIndexRef.current = -1;
+        currentMessageIdRef.current = null;
+        setCurrentIndex(-1);
+        return;
+      }
+      const preserved = !queryChanged && previousId ? candidates.indexOf(previousId) : -1;
+      const nextIndex = preserved >= 0 ? preserved : 0;
+      const shouldScroll = pendingRevealRef.current;
+      pendingRevealRef.current = false;
+      showDataMatch(nextIndex, shouldScroll);
+      return;
+    }
     const root = rootRef.current;
     const previousRange = rangesRef.current[currentIndexRef.current];
     const result = root && query
@@ -184,7 +274,7 @@ export function ThreadSearch({ contentKey, onPrepareSearch, onRevealMatch, rootR
     showMatch(nextIndex, pendingRevealRef.current && ranges.length > 0);
     if (ranges.length > 0)
       pendingRevealRef.current = false;
-  }, [clearHighlights, eligible, preparedQuery, query, rootRef, searching, showMatch]);
+  }, [clearHighlights, dataSearchActive, eligible, preparedQuery, query, rootRef, searchMessages, searching, showDataMatch, showMatch]);
 
   // The find bar's key is an ordinary command (Settings → Keyboard shortcuts),
   // not this component's private listener: one dispatcher owns every global
@@ -250,9 +340,18 @@ export function ThreadSearch({ contentKey, onPrepareSearch, onRevealMatch, rootR
   }, [deferUntilAfterPaint, open, recompute, rootRef]);
 
   const move = useCallback((delta: number) => {
-    if (eligible && !searching && !searchFailed && rangesRef.current.length > 0)
+    if (!eligible || searching || searchFailed)
+      return;
+    if (dataSearchActive) {
+      if (candidateIdsRef.current.length === 0)
+        return;
+      pendingRevealRef.current = true;
+      showDataMatch(currentIndexRef.current + delta, true);
+      return;
+    }
+    if (rangesRef.current.length > 0)
       showMatch(currentIndexRef.current + delta);
-  }, [eligible, searchFailed, searching, showMatch]);
+  }, [dataSearchActive, eligible, searchFailed, searching, showDataMatch, showMatch]);
 
   return (
     <>

@@ -31,7 +31,7 @@ export function SessionListActions({
 }: {
   /** Whether the archived view is the one being shown (the row then closes it). */
   archivedOpen: boolean;
-  /** Whether any paired desktop has at least one app to open. */
+  /** Whether any paired desktop supports apps, even if its list is empty. */
   appsAvailable: boolean;
   /** Leave the conversation list for the paired desktops' apps. */
   onOpenApps(): void;

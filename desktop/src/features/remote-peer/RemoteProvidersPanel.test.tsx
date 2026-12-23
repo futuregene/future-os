@@ -137,6 +137,7 @@ it("reads that host's providers", async () => {
     command: { type: "list_providers" },
     lane: "list",
   });
+  expect(panel.text()).not.toContain("Codex CLI");
   expect(panel.text()).toContain("Mine");
   expect(panel.text()).toContain("DeepSeek");
   await panel.unmount();
@@ -408,5 +409,24 @@ it("reports a failed read", async () => {
   const panel = await mount();
 
   expect(panel.text()).toContain("peer_not_connected");
+  await panel.unmount();
+});
+
+it("addresses the paired Agent for Codex and refreshes only that host’s models", async () => {
+  let enabled = false;
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "remote_peer_codex_adapter") {
+      if (args.action === "enable")
+        enabled = true;
+      return { enabled, state: enabled ? "ready" : "disabled", modelCount: 2, version: null, checkedAtMs: null };
+    }
+    return args.command.type === "list_models" ? { models: [] } : hostView();
+  });
+  const panel = await mount({ peer: peer({ features: ["provider_management_v1", "codex_adapter_v1"] }) });
+  expect(invoke).toHaveBeenCalledWith("remote_peer_codex_adapter", { action: "status", desktopId: "desktop_a" });
+  await act(async () => panel.container.querySelector<HTMLButtonElement>("[role=\"switch\"]")!.click());
+  expect(invoke).toHaveBeenCalledWith("remote_peer_codex_adapter", { action: "enable", desktopId: "desktop_a" });
+  expect(sent("list_models")[0]).toMatchObject({ desktopId: "desktop_a" });
+  expect(panel.text()).toContain("Ready");
   await panel.unmount();
 });
