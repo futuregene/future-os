@@ -228,8 +228,18 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
      *
      * `appId` binds a draft conversation to the app it modifies in the shared
      * apps workspace.
+     *
+     * `mode` and `workspaceId` override the draft's own mode for a caller that
+     * opened the conversation programmatically and cannot rely on the state it
+     * set having reached this closure yet.
      */
-    options?: { busyPolicy?: string; commandId?: string; appId?: string },
+    options?: {
+      busyPolicy?: string;
+      commandId?: string;
+      appId?: string;
+      mode?: "chat" | "workspace";
+      workspaceId?: string;
+    },
   ): Promise<void>;
   /**
    * The conversation's waiting messages, as the session holds them, and the
