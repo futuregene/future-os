@@ -42,6 +42,52 @@ fn spare_is_exclusive_runtime_local_and_revoked_on_reset() {
     assert!(pool.reserve(8).is_some());
 }
 
+#[tokio::test]
+async fn only_the_same_run_can_claim_a_live_transport() {
+    let mut pool = Pool {
+        epoch: 7,
+        idle: VecDeque::new(),
+        spare: None,
+    };
+    let first = Run::new("chat");
+    let next = Run::new("chat");
+    let other = Run::new("other");
+    let mut waiting = pool.reserve_worker(&first, 7, true).unwrap();
+    assert!(pool.checkout(&next).is_none());
+    assert!(pool.checkout(&other).is_none());
+    let sender = pool.checkout(&first).unwrap();
+    assert!(pool.checkout(&first).is_none());
+    let (tx, _rx) = oneshot::channel();
+    assert!(sender.send(tx).is_ok());
+    assert!(waiting.try_recv().is_ok());
+
+    // Ending the run signals cleanup even with no next model call. A
+    // cleaned process can stay parked across runs of the same conversation.
+    let mut waiting = pool.reserve_worker(&first, 7, true).unwrap();
+    let mut idle = pool.reserve_worker(&other, 7, false).unwrap();
+    pool.retire(first.id);
+    assert!(matches!(
+        waiting.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    pool.retire(other.id);
+    assert!(pool.checkout(&next).is_none());
+    assert!(pool.checkout(&Run::new("other")).is_some());
+    assert!(matches!(
+        idle.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+
+    let mut waiting = pool.reserve_worker(&first, 7, true).unwrap();
+    pool.reset();
+    assert!(matches!(
+        waiting.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert!(pool.reserve_worker(&first, 7, true).is_none());
+    assert!(pool.reserve_worker(&Run::new(""), 8, true).is_none());
+}
+
 fn row() -> Value {
     json!({"providerID":"opencode-go","id":"demo-free","type":"chat","enabled":true,
         "name":"Demo","headers":{"private":"do not forward"},"settings":{"baseURL":"https://unused.invalid"},
