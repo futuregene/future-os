@@ -95,6 +95,82 @@ pub async fn verify_thread_source(thread_id: &str, session_id: &str) -> Result<(
         .map(|_| ())
 }
 
+/// Verify source bindings for existing threads in batches.
+///
+/// Each pair is `(thread_id, session_id)`. A `present` answer records the
+/// source binding, and any other status reports the same unavailable-source
+/// error [`verify_thread_source`] does. At most
+/// [`future_rpc::session_deletion::MAX_DELETE_SESSIONS`] ids travel per
+/// `get_session_presence` RPC — the discovery pass re-proves every mirrored
+/// thread once a minute, and one RPC per thread made that a burst of
+/// hundreds of calls. A `missing` answer is rechecked once after
+/// [`PRESENCE_RECHECK_DELAY`], as in [`require_present_with_client`].
+///
+/// Returns one outcome per input pair, in the same order.
+pub(crate) async fn verify_thread_sources(pairs: &[(String, String)]) -> Vec<Result<(), String>> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let mut client = match connect_agent().await {
+        Ok(client) => client,
+        Err(error) => return vec![Err(error.to_string()); pairs.len()],
+    };
+    let mut results: Vec<Result<(), String>> = (0..pairs.len())
+        .map(|_| Err("Session catalogue query was not attempted.".to_string()))
+        .collect();
+    const MAX_BATCH: usize = future_rpc::session_deletion::MAX_DELETE_SESSIONS;
+    for (batch_index, batch) in pairs.chunks(MAX_BATCH).enumerate() {
+        let base = batch_index * MAX_BATCH;
+        let mut pending: Vec<usize> = (0..batch.len()).collect();
+        let mut retried = false;
+        loop {
+            let ids: Vec<String> = pending.iter().map(|&i| batch[i].1.clone()).collect();
+            let presence = match session_presence_with_client(&mut client, ids).await {
+                Ok(presence) => presence,
+                Err(error) => {
+                    let message = error.to_string();
+                    for &i in &pending {
+                        results[base + i] = Err(message.clone());
+                    }
+                    break;
+                }
+            };
+            let mut still_missing = Vec::new();
+            for &i in &pending {
+                let (thread_id, session_id) = &batch[i];
+                let status = presence
+                    .sessions
+                    .iter()
+                    .find(|item| item.session_id == *session_id)
+                    .map(|item| item.status.as_str())
+                    .unwrap_or("missing");
+                match status {
+                    "present" => {
+                        results[base + i] = crate::store::record_thread_source(
+                            thread_id,
+                            session_id,
+                            &presence.database_id,
+                            &presence.restore_generation,
+                        )
+                        .map_err(|error| error.to_string());
+                    }
+                    "missing" if !retried => still_missing.push(i),
+                    _ => {
+                        results[base + i] = Err("Conversation source is unavailable; restore the matching Agent database before continuing.".to_string());
+                    }
+                }
+            }
+            if still_missing.is_empty() {
+                break;
+            }
+            retried = true;
+            pending = still_missing;
+            tokio::time::sleep(PRESENCE_RECHECK_DELAY).await;
+        }
+    }
+    results
+}
+
 pub async fn verify_thread_source_with_client(
     client: &mut super::client::AgentClient,
     thread_id: &str,

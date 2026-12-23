@@ -468,7 +468,18 @@ fn seed_auto_title_best_effort(thread_id: &str, title: &str) {
 
 /// Import a single agent session. Creates workspace, thread, and per-reply run
 /// records. Idempotent via `find_thread_by_agent_session`.
+#[cfg(test)]
 async fn import_one(summary: &AgentSessionSummary) -> Result<usize, crate::Error> {
+    import_one_with_source(summary, None).await
+}
+
+/// `verified_source` carries the batched source check the discovery pass already
+/// ran for an existing thread; direct callers leave it `None` and the single
+/// thread fence runs instead.
+async fn import_one_with_source(
+    summary: &AgentSessionSummary,
+    verified_source: Option<&Result<(), String>>,
+) -> Result<usize, crate::Error> {
     #[cfg(test)]
     if summary.id == "cov-test-import-panic" {
         panic!("cov test seam: simulated import panic");
@@ -489,7 +500,11 @@ async fn import_one(summary: &AgentSessionSummary) -> Result<usize, crate::Error
     // workspace directory name. Re-sync when the stored title is clearly
     // stale and a better one is available.
     if let Some(existing) = store::find_thread_by_agent_session(&summary.id)? {
-        super::verify_thread_source(&existing.id, &summary.id).await?;
+        match verified_source {
+            Some(Ok(())) => {}
+            Some(Err(message)) => return Err(crate::Error::Message(message.clone())),
+            None => super::verify_thread_source(&existing.id, &summary.id).await?,
+        }
         if store::sync_thread_parent_session(&summary.id, &summary.parent_session_id)? {
             // Upgrade/backfill can change an already-rendered tree without
             // importing any new rows. Do not wait for a restart to reveal it.
@@ -776,11 +791,41 @@ const IMPORT_CONCURRENCY: usize = 4;
 /// a child always sees the parent conversation it attaches to. Without that
 /// order a fork whose parent is imported in the same pass could land in the
 /// Agent list first and open a workspace group of its own.
+/// Verify the source binding of every already-mirrored session in batches, so a
+/// discovery pass costs `ceil(threads / 32)` presence RPCs instead of one per
+/// thread. Sessions without a local thread, or tombstoned ones, are left out;
+/// the import itself still handles them.
+async fn verify_existing_sources(
+    sessions: &[AgentSessionSummary],
+) -> HashMap<String, Result<(), String>> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for summary in sessions {
+        match crate::store::is_agent_session_tombstoned(&summary.id) {
+            Ok(true) | Err(_) => continue,
+            Ok(false) => {}
+        }
+        if let Ok(Some(thread)) = crate::store::find_thread_by_agent_session(&summary.id) {
+            pairs.push((thread.id, summary.id.clone()));
+        }
+    }
+    super::verify_thread_sources(&pairs)
+        .await
+        .into_iter()
+        .zip(pairs)
+        .map(|(outcome, (_, session_id))| (session_id, outcome))
+        .collect()
+}
+
 pub async fn import_missing_sessions() {
     let sessions = list_agent_sessions().await;
     if sessions.is_empty() {
         return;
     }
+    // Re-prove existing threads' source bindings in batched presence queries.
+    // `import_one` used to verify each existing thread separately, which made
+    // the 60-second discovery pass issue one `get_session_presence` RPC per
+    // conversation.
+    let existing_sources = verify_existing_sources(&sessions).await;
 
     let total = sessions.len();
     let mut imported = 0usize;
@@ -790,11 +835,15 @@ pub async fn import_missing_sessions() {
         // Keep child imports inside the parent's future. Dropping JoinHandles
         // detaches spawned imports; cancelling startup must drop every in-flight
         // import before the next fixture can publish a different HOME.
+        let existing_sources = &existing_sources;
         let mut results = stream::iter(generation)
-            .map(|summary| async move {
-                std::panic::AssertUnwindSafe(import_one(&summary))
-                    .catch_unwind()
-                    .await
+            .map(move |summary| {
+                let verified = existing_sources.get(&summary.id);
+                async move {
+                    std::panic::AssertUnwindSafe(import_one_with_source(&summary, verified))
+                        .catch_unwind()
+                        .await
+                }
             })
             .buffer_unordered(IMPORT_CONCURRENCY);
         while let Some(result) = results.next().await {
@@ -1331,6 +1380,44 @@ mod tests {
 
     /// One session whose history cannot be read is reported and skipped; the
     /// pass still returns, and no thread row is left behind for it.
+    #[tokio::test]
+    async fn import_missing_sessions_batches_presence_for_existing_threads() {
+        let home = super::super::test_support::TestHome::new("import-presence-batch");
+        let mock = super::super::test_support::mock_agent();
+        let workspace = super::super::test_support::seed_workspace(home.path(), "ws");
+        let mut rows = Vec::new();
+        for index in 0..40 {
+            let id = format!("sess-batch-{index}");
+            super::super::test_support::seed_thread(&workspace.id, Some(&id));
+            rows.push(session_row(&id));
+        }
+        mock.push_typed_data("list_sessions", serde_json::json!({"sessions": rows}));
+
+        import_missing_sessions().await;
+        settle_spawns().await;
+
+        let presence_requests = mock.requests_of("get_session_presence");
+        assert_eq!(
+            presence_requests.len(),
+            2,
+            "40 existing threads must be verified in ceil(40/32) batched RPCs, not one per thread"
+        );
+        assert!(
+            presence_requests
+                .iter()
+                .all(|request| request.session_ids.len() <= 32),
+            "no presence RPC may exceed the Agent's 32-id batch limit"
+        );
+        assert_eq!(
+            presence_requests
+                .iter()
+                .map(|request| request.session_ids.len())
+                .sum::<usize>(),
+            40,
+            "every existing thread must still be re-proved once per pass"
+        );
+    }
+
     #[tokio::test]
     async fn import_missing_sessions_reports_a_rejected_history() {
         let _home = super::super::test_support::TestHome::new("import-missing-rejected");
