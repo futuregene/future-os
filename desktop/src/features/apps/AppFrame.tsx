@@ -148,6 +148,10 @@ export function AppFrame(
   const [updateReady, setUpdateReady] = useState(false);
   const [watchingModify, setWatchingModify] = useState(false);
   const modifyBaselineRef = useRef<string | null>(null);
+  /** Commit the current document was opened from, for re-entry checks. */
+  const loadedCommitRef = useRef<string | null>(null);
+  /** Another section hid this kept-alive frame since it was last checked. */
+  const wasInactiveRef = useRef(false);
   const modifyOpenRef = useRef(false);
   const guideOpenedModifyRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -183,10 +187,32 @@ export function AppFrame(
   // After a modify request, keep the current page visible until the user has
   // seen the new commit. Compare against the commit that existed when the
   // request was sent, so unrelated later edits still count as an update.
+  // A kept-alive frame stays mounted while another section covers it; when
+  // the reader comes back, reload an app that gained a commit in the meantime
+  // instead of leaving the old document on screen until a manual refresh.
   useEffect(() => {
-    if (!active || building || !watchingModify || updateReady)
+    if (!active) {
+      wasInactiveRef.current = true;
       return;
+    }
+    if (building)
+      return;
+    if (updateReady) {
+      if (!wasInactiveRef.current)
+        return;
+      wasInactiveRef.current = false;
+      modifyBaselineRef.current = null;
+      setWatchingModify(false);
+      setUpdateReady(false);
+      setNonce(value => value + 1);
+      return;
+    }
+    const returning = wasInactiveRef.current;
+    if (!watchingModify && !returning)
+      return;
+    wasInactiveRef.current = false;
     let cancelled = false;
+    let firstCheck = returning;
     const check = async () => {
       const commits = await appHistory(app.id, 2).catch(() => null);
       if (cancelled || !Array.isArray(commits) || commits.length === 0)
@@ -194,17 +220,36 @@ export function AppFrame(
       const latest = commits[0]?.sha;
       if (!latest)
         return;
-      if (!modifyBaselineRef.current) {
-        modifyBaselineRef.current = latest;
+      const baseline = watchingModify ? modifyBaselineRef.current : loadedCommitRef.current;
+      if (!baseline) {
+        if (watchingModify)
+          modifyBaselineRef.current = latest;
+        else
+          loadedCommitRef.current = latest;
+        firstCheck = false;
         return;
       }
-      if (latest !== modifyBaselineRef.current) {
+      if (latest === baseline) {
+        firstCheck = false;
+        return;
+      }
+      if (firstCheck) {
+        // The update landed while the reader was away: show the latest version
+        // straight away rather than prompting over a stale page.
+        modifyBaselineRef.current = null;
+        setWatchingModify(false);
+        setUpdateReady(false);
+        setNonce(value => value + 1);
+      }
+      else {
         setUpdateReady(true);
         setWatchingModify(false);
       }
     };
-    const timer = window.setInterval(() => void check(), 3000);
     void check();
+    if (!watchingModify)
+      return () => { cancelled = true; };
+    const timer = window.setInterval(() => void check(), 3000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -287,6 +332,13 @@ export function AppFrame(
     setUrl(null);
     setError(null);
     setLoaded(false);
+    loadedCommitRef.current = null;
+    void appHistory(app.id, 1)
+      .then((commits) => {
+        if (alive && Array.isArray(commits) && commits[0]?.sha)
+          loadedCommitRef.current = commits[0].sha;
+      })
+      .catch(() => {});
     openApp(app.id, themeRef.current)
       .then((next) => {
         if (alive)
