@@ -106,8 +106,9 @@ fn stream_progress(
     )
 }
 
-/// No new reasoning or text for this interval ends an unfinished response.
-/// Transport heartbeats, usage and empty deltas do not count as content.
+/// No new reasoning, text or tool-call argument for this interval ends an
+/// unfinished response. Transport heartbeats, usage and empty deltas do not
+/// count as progress.
 fn llm_idle_timeout_secs() -> u64 {
     std::env::var("FUTURE_LLM_IDLE_TIMEOUT_SECS")
         .ok()
@@ -914,11 +915,21 @@ impl LLMProvider for Client {
                         }
                     };
                     for event in events {
-                        if matches!(&event,
+                        let is_progress = match &event {
                             schema::ModelStreamEvent::TextDelta { text, .. }
-                            | schema::ModelStreamEvent::ReasoningDelta { text, .. }
-                            if !text.is_empty())
-                        {
+                            | schema::ModelStreamEvent::ReasoningDelta { text, .. } => {
+                                !text.is_empty()
+                            }
+                            // A long tool-call argument (writing a large file)
+                            // streams as ToolInputDelta with no new reasoning
+                            // or text; that is real progress and must keep the
+                            // stream alive instead of tripping the idle watchdog.
+                            schema::ModelStreamEvent::ToolInputDelta { delta, .. } => {
+                                !delta.is_empty()
+                            }
+                            _ => false,
+                        };
+                        if is_progress {
                             content_deadline = tokio::time::Instant::now() + content_idle;
                         }
                         protocol_terminal |= matches!(

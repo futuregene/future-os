@@ -109,12 +109,16 @@ jest.mock("lucide-react-native", () => ({
   TriangleAlert: "TriangleAlert",
   X: "X",
 }));
+let mockPickerSetAttachments: ((value: unknown) => void) | null = null;
 jest.mock("../../features/chat/useAttachmentPicker", () => ({
-  useAttachmentPicker: () => ({
-    openAttachmentMenu: jest.fn(),
-    attachmentMenu: null,
-    albumPicker: null,
-  }),
+  useAttachmentPicker: (_attachments: unknown, setAttachments: (value: unknown) => void) => {
+    mockPickerSetAttachments = setAttachments;
+    return {
+      openAttachmentMenu: jest.fn(),
+      attachmentMenu: null,
+      albumPicker: null,
+    };
+  },
 }));
 jest.mock("../../remote/PeerIconGlyph", () => ({ PeerIconGlyph: "PeerIconGlyph" }));
 jest.mock("react-native-safe-area-context", () => ({
@@ -687,7 +691,38 @@ test("starts a new workspace conversation when the app has no reusable one", asy
     expect.stringContaining("Use a blue accent"),
     undefined,
     undefined,
-    { busyPolicy: "enqueue_coalescing", appId: "watchlist" },
+    { busyPolicy: "enqueue_coalescing", appId: "watchlist", mode: "workspace", workspaceId: "ws-watchlist" },
+  );
+});
+
+test("falls back to a plain new conversation when no apps workspace is available", async () => {
+  mockScoped.get("d1")!.prepareAppModify.mockResolvedValueOnce({
+    workspace: { id: "", name: "", path: "" },
+    sessionId: null,
+    threadId: null,
+  } as never);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Watchlist")).props.onPress());
+  await flush();
+  const view = tree.root.findAll(node => node.props.source?.html === "<!doctype html><p>watchlist</p>")[0]!;
+  act(() => view.props.onLoadEnd());
+  await act(async () => button("apps.modify").props.onPress());
+  await flush();
+
+  const input = tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.annotatePlaceholderGeneral" && typeof node.props.onChangeText === "function",
+  )[0]!;
+  act(() => input.props.onChangeText("Use a blue accent"));
+  await act(async () => button("apps.annotateSend").props.onPress());
+  await flush();
+
+  expect(mockScoped.get("d1")!.newConversationOn).toHaveBeenCalledWith("d1", "chat", "");
+  expect(mockScoped.get("d1")!.sendMessage).toHaveBeenCalledWith(
+    expect.stringContaining("Use a blue accent"),
+    undefined,
+    undefined,
+    { busyPolicy: "enqueue_coalescing", appId: "watchlist", mode: "chat" },
   );
 });
 
@@ -812,6 +847,49 @@ test("opens a static lite app natively without loading a remote HTML bundle", as
   expect(onBack).not.toHaveBeenCalled();
   expect(tree.root.findAll(node => node.props.accessibilityLabel === appHint("Quick reference")).length)
     .toBeGreaterThan(0);
+});
+
+test("an app keeps its open frame and photo while the catalog probe briefly drops", async () => {
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Watchlist")).props.onPress());
+  await flush();
+  const view = tree.root.findAll(node => node.props.source?.html === "<!doctype html><p>watchlist</p>")[0]!;
+  act(() => view.props.onLoadEnd());
+  await act(async () => button("apps.modify").props.onPress());
+  await flush();
+
+  act(() => {
+    mockPickerSetAttachments!((items: unknown[]) => [...items, {
+      localUri: "file:///photo.jpg",
+      name: "photo.jpg",
+      mimeType: "image/jpeg",
+      kind: "image",
+      originalSize: 10,
+      transferSize: 10,
+    }]);
+  });
+  await flush();
+  expect(tree.root.findAll(node => node.props.testID === "apps-modify-panel").length).toBeGreaterThan(0);
+
+  // Returning from the system camera can leave the handshake briefly empty:
+  // no capabilities, no online desktop. The open app must survive that.
+  mockScoped.set("d1", {
+    ...remoteWithApps([app("watchlist", "Watchlist")]),
+    capabilities: new Set(),
+    desktopOnline: false,
+  });
+  await act(async () => { tree.update(createElement(AppsScreen, { onBack })); });
+  await flush();
+  mockScoped.set("d1", remoteWithApps([app("watchlist", "Watchlist")]));
+  await act(async () => { tree.update(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  expect(tree.root.findAll(node => node.props.source?.html === "<!doctype html><p>watchlist</p>").length)
+    .toBeGreaterThan(0);
+  expect(tree.root.findAll(node => node.props.testID === "apps-modify-panel").length).toBeGreaterThan(0);
+  expect(tree.root.findAll(node => node.props.source?.uri === "file:///photo.jpg").length).toBeGreaterThan(0);
+  expect(tree.root.findAllByType(Text).map(node => node.props.children)).not.toContain("apps.title");
 });
 
 test("sends a modification for a lite app from the plain-text composer", async () => {
