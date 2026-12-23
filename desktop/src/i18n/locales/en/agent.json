@@ -105,21 +105,22 @@
     }
   },
   "usage": {
-    "title": "Token usage and amount",
-    "open": "Token usage and amount",
+    "title": "Token usage, credits and estimates",
+    "open": "Token usage, credits and estimates",
     "category": "Category",
     "tokens": "Tokens",
-    "cost": "Amount",
+    "cost": "API estimate",
     "input": "Input",
     "output": "Output",
     "cacheRead": "Cache read",
     "cacheWrite": "Cache write",
-    "total": "Total",
     "cacheHit": "Cache hit {{rate}}",
     "reasoningSubset": "Output includes {{value}} reasoning tokens",
-    "hintPriced": "Category prices are estimates. The total can include API-equivalent estimates, not subscription charges or remaining quota.",
-    "hintUnpriced": "This model has no prices configured. Unreported amounts are shown as —.",
-    "unavailable": "No usage recorded for this conversation yet."
+    "unavailable": "No usage recorded for this conversation yet.",
+    "credits": "Provider credits used",
+    "estimate": "API-equivalent estimate (CNY)",
+    "partial": "Some requests only",
+    "hint": "API estimates are not charges or remaining quota. A dash (—) means no data, not zero."
   },
   "failure": {
     "connect": "Please quit FutureOS completely, reopen it, and try again.",

@@ -43,7 +43,7 @@ function manifest(id) {
 test("starter manifests carry bumped versions, safe actions and matching routes", () => {
   const minimumVersions = {
     "system-monitor": 8,
-    "token-usage": 9,
+    "token-usage": 10,
     minesweeper: 4,
     "daily-toolkit": 3,
   };
@@ -423,6 +423,145 @@ test("isolated token-usage keeps SQLite reads, route cache and health working", 
   }
 });
 
+
+test("token-usage bundle retries with bounded backoff and reloads on a parent token", async () => {
+  const timers = new Map();
+  const requests = [];
+  const parent = {};
+  const messages = [];
+  const document = {
+    addEventListener() {},
+    getElementById: () => ({ dataset: {}, addEventListener() {} }),
+  };
+  let success = false;
+  new Script(appFile("token-usage", "dist/app.js")).runInNewContext({
+    window: { parent, document, addEventListener(type, fn) { if (type === "message") messages.push(fn); } },
+    document, AbortController, URLSearchParams,
+    setInterval: () => 1, clearInterval() {},
+    setTimeout(fn, delay) { timers.set(fn, delay); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+    fetch(url) {
+      requests.push(url);
+      return { ok: success, status: 401, json: () => ({ available: false }) };
+    },
+  });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const retry = async delay => {
+    await settle();
+    assert.deepEqual([...timers.values()], [delay]);
+    const [fn] = timers.keys();
+    timers.delete(fn);
+    fn();
+  };
+  for (const delay of [1000, 2000, 4000, ...Array(7).fill(8000)]) await retry(delay);
+  await settle();
+  assert.equal(timers.size, 0);
+  assert.equal(requests.length, 11);
+  const send = (source, token) => messages.forEach(fn => fn({ source, data: { type: "future-app:token", token } }));
+  send({}, "other");
+  send(parent, "");
+  assert.equal(requests.length, 11);
+  send(parent, "renewed");
+  await settle();
+  assert.equal(requests.length, 12);
+  assert.deepEqual([...timers.values()], [1000]);
+  success = true;
+  send(parent, "replacement");
+  assert.equal(requests.length, 13);
+  assert.match(requests.at(-1), /refresh=1/);
+  await settle();
+  assert.equal(timers.size, 0, "renewal cancels the pending retry");
+});
+
+test("token-usage rejects inconsistent ledgers without losing durable counters", async t => {
+  try { await import("node:sqlite"); } catch { return t.skip("requires node:sqlite"); }
+  const home = mkdtempSync(join(tmpdir(), "future-token-reconciliation-"));
+  const appsRoot = join(home, "apps");
+  const dbPath = join(home, "agent", "agent.db");
+  let host;
+  try {
+    cpSync(join(defaultsDir, "token-usage"), join(appsRoot, "token-usage"), { recursive: true });
+    await writeFixtureDb(dbPath, Date.now());
+    await mutateFixtureDb(dbPath, db => db.exec(`
+      ALTER TABLE runs ADD COLUMN reasoning_tokens INTEGER;
+      ALTER TABLE runs ADD COLUMN request_usage_json TEXT;
+      UPDATE runs SET reasoning_tokens=12;
+      INSERT INTO entries SELECT session_id, run_id, 'run_terminal', started_at_ms, '{}' FROM runs;
+    `));
+    host = await startHost(home, appsRoot);
+    const token = (await control(host, "/__apps/session", { app: "token-usage" })).token;
+    const read = async (items, overflow = null) => {
+      await mutateFixtureDb(dbPath, db => {
+        db.prepare("UPDATE entries SET content_json=? WHERE entry_type='run_terminal'")
+          .run(JSON.stringify({ request_usage: items }));
+        db.prepare("UPDATE runs SET request_usage_json=?").run(overflow && JSON.stringify(overflow));
+      });
+      const response = await api(host, token, "/overview?range=7d&tz=0&refresh=1");
+      const body = await response.json();
+      assert.equal(body.available, true, JSON.stringify(body));
+      assert.equal(body.totals.tokens, 150);
+      return body;
+    };
+    const a = { requestId: "a", model: "one", inputTokens: 10, outputTokens: 5, cacheReadTokens: 5,
+      cacheWriteTokens: 0, estimatedCostCny: 0, creditCost: 0 };
+    const b = { ...a, requestId: "b", model: "two", inputTokens: 90, outputTokens: 45, cacheReadTokens: 15 };
+    for (const items of [
+      [a], [a, { ...b, outputTokens: 44 }], [a, { ...b, cacheReadTokens: 14 }],
+      [{ ...a, creditCost: 7 }, a, b], [a, b, { ...b, model: "conflict" }],
+      [{ ...a, cacheReadTokens: 11 }, { ...b, cacheReadTokens: 9 }],
+      [{ ...a, reasoningTokens: 6 }, b], [{ ...a, reasoningTokens: -1 }, b],
+    ]) {
+      const { totals, models } = await read(items);
+      assert.equal(totals.requestsEstimated, true, JSON.stringify(items));
+      assert.equal(totals.credits, null);
+      assert.equal(totals.estimatedCostCny, null);
+      assert.equal(totals.reasoningTokens, 12);
+      assert.equal(totals.cacheHitRate, 0.2);
+      assert.deepEqual(models.map(m => m.model), ["模型未记录"]);
+    }
+    await mutateFixtureDb(dbPath, db => {
+      db.exec("INSERT INTO stream_runs SELECT 1, session_id, run_id FROM runs");
+      db.prepare("INSERT INTO stream_changes VALUES(1,'usage',1,?)").run(JSON.stringify({ data: { usage: {
+        prompt_tokens: 100, completion_tokens: 50, cache_read_tokens: 20, cache_write_tokens: 0,
+        credit_cost: 0, model: "journal",
+      } } }));
+    });
+    const recovered = await read([a], [b]);
+    assert.equal(recovered.totals.credits, 0);
+    assert.equal(recovered.totals.estimatedCostCny, null);
+    assert.equal(recovered.totals.reasoningTokens, 12);
+    assert.equal(recovered.models[0].model, "journal");
+    const valid = await read([a], [a, b, Object.fromEntries(Object.entries(a).reverse())]);
+    assert.equal(valid.totals.requestsEstimated, false);
+    assert.equal(valid.totals.requests, 2);
+    assert.equal(valid.totals.credits, 0);
+    assert.equal(valid.totals.estimatedCostCny, 0);
+    assert.equal(valid.totals.reasoningTokens, 12);
+    assert.equal(valid.sessions[0].reasoningTokens, 12);
+    assert.equal(valid.daily.find(day => day.tokens).reasoningTokens, 12);
+    assert.ok(valid.models.every(model => model.reasoningTokens === null));
+    await mutateFixtureDb(dbPath, db => db.exec(`
+      DELETE FROM entries WHERE entry_type='run_terminal';
+      UPDATE runs SET cache_read_tokens=110, reasoning_tokens=0;
+    `));
+    const invalid = await read(null, [{ ...a, cacheReadTokens: 95 }, b]);
+    assert.equal(invalid.totals.reasoningTokens, 0);
+    assert.equal(invalid.totals.credits, null);
+    for (const row of [invalid.totals, ...invalid.models, ...invalid.daily, ...invalid.sessions]) {
+      assert.equal(row.uncached + row.cacheRead + row.cacheWrite, row.prompt);
+    }
+    assert.ok(invalid.totals.cacheHitRate <= 1);
+    await mutateFixtureDb(dbPath, db => db.exec(`
+      UPDATE runs SET cache_read_tokens=95, cache_write_tokens=10, reasoning_tokens=51;
+    `));
+    const impossible = await read(null);
+    assert.equal(impossible.totals.reasoningTokens, null);
+    assert.equal(impossible.totals.uncached + impossible.totals.cacheRead + impossible.totals.cacheWrite, 100);
+  } finally {
+    if (host) await stopHost(host);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("token-usage reconciles legacy journals and prioritizes the terminal request ledger", async t => {
   try { await import("node:sqlite"); } catch { return t.skip("requires node:sqlite"); }

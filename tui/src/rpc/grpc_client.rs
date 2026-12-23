@@ -2886,6 +2886,10 @@ pub(crate) mod tests {
                                     reasoning_tokens: Some(7),
                                 }),
                                 cost: 1.5,
+                                estimated_cost_cny: Some(1.5),
+                                estimate_partial: Some(false),
+                                provider_credits: Some(0.),
+                                credits_partial: Some(true),
                             },
                         )),
                     },
@@ -2937,6 +2941,10 @@ pub(crate) mod tests {
         assert_eq!(stats["tokens"]["cacheHitRate"], 0.1);
         assert_eq!(stats["tokens"]["reasoningTokens"], 7);
         assert_eq!(stats["cost"], 1.5);
+        assert_eq!(stats["providerCredits"], 0.);
+        assert_eq!(stats["estimatedCostCny"], 1.5);
+        assert_eq!(stats["creditsPartial"], true);
+        assert_eq!(stats["estimatePartial"], false);
         client.disconnect();
     }
 

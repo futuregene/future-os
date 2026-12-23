@@ -256,7 +256,7 @@
   "slashSkills": "技能",
   "sessionMenuTitle": "对话",
   "noSessionMatches": "没有匹配的对话。",
-  "usageTitle": "Token 用量与金额",
+  "usageTitle": "Token 用量与金额：平台积分和 API 估价",
   "usageUnavailable": "无法从对端获取此对话的用量：{{message}}",
   "workspaceRemove": "从列表中移除工作区",
   "jumpToLatest": "跳到最新",

@@ -8,7 +8,8 @@ use crate::types::{AgentMessage, AgentTool, ContentBlock, LLMProvider, ToolCall}
 use anyhow::{anyhow, Result};
 pub use events::RunEvent;
 use parking_lot::Mutex;
-pub(crate) use run_loop::{add_request_usage, estimate_usage_cost_with, usage_cost_split_with};
+pub(crate) use request_usage::Pricing;
+pub(crate) use run_loop::add_request_usage;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -335,7 +336,9 @@ pub struct Loop {
     pub(crate) cumulative_reasoning_tokens: Arc<Mutex<ReasoningTokens>>,
     pub cumulative_cache_read_tokens: Arc<std::sync::atomic::AtomicI64>,
     pub cumulative_cache_write_tokens: Arc<std::sync::atomic::AtomicI64>,
-    /// Cumulative cost as reported by upstream (Future API `credit_cost`).
+    /// Legacy soft-budget counter (reported charge or estimate for each call).
+    /// Never publish this mixed-unit value as credits or CNY. Only the split
+    /// carries user-facing, independent accounting.
     pub cumulative_cost: Arc<parking_lot::Mutex<f64>>,
     /// Only an executing session snapshot retains final, non-progressive usage.
     pub(crate) request_usage: Option<Arc<Mutex<Vec<serde_json::Value>>>>,

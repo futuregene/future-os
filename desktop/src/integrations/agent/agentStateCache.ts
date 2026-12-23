@@ -1,3 +1,4 @@
+import type { AgentSessionUsage } from "./sessionUsage";
 import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 
@@ -6,26 +7,9 @@ import { useSyncExternalStore } from "react";
 import i18n from "../../i18n";
 import { emitFutureEvent } from "../../lib/futureEvents";
 import { invokeCommand } from "../tauri/invoke";
+import { parseSessionUsage } from "./sessionUsage";
 
-/**
- * Session-level token usage and the amount it represents, from `usage` in the
- * agent's get_state payload.
- */
-export interface AgentSessionUsage {
-  inputTokens: number;
-  outputTokens: number;
-  /** Provider-reported subset of outputTokens. Missing is not zero. */
-  reasoningTokens?: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  /** Total spent (¥): the provider's own billing, or the priced estimate. */
-  costCny: number;
-  /** Per-category estimates; all 0 for a model with no prices on file. */
-  costInputCny: number;
-  costOutputCny: number;
-  costCacheReadCny: number;
-  costCacheWriteCny: number;
-}
+export type { AgentSessionUsage } from "./sessionUsage";
 
 /** Agent-side session state, fetched via get_state RPC. */
 export interface AgentSessionState {
@@ -158,7 +142,7 @@ export async function getAgentState(
           typeof raw.isCompacting === "boolean" ? raw.isCompacting : undefined,
         sandboxTier:
           typeof raw.sandboxTier === "string" ? raw.sandboxTier : null,
-        usage: parseUsage(raw.usage),
+        usage: parseSessionUsage(raw.usage),
         activeRun: parseActiveRun(raw.activeRun),
       };
       if ((versions.get(threadId) ?? 0) === requestVersion) {
@@ -175,35 +159,6 @@ export async function getAgentState(
     });
   inFlight.set(threadId, request);
   return request;
-}
-
-/**
- * Session token usage + amount from `usage` in the state payload. Returns
- * undefined when the field is missing or malformed (legacy agent) so callers
- * render nothing rather than a fabricated ¥0.
- */
-function parseUsage(value: unknown): AgentSessionUsage | undefined {
-  if (!value || typeof value !== "object")
-    return undefined;
-  const usage = value as Record<string, unknown>;
-  const count = (key: string) => {
-    const field = usage[key];
-    return typeof field === "number" && Number.isFinite(field) ? field : 0;
-  };
-  return {
-    inputTokens: count("inputTokens"),
-    outputTokens: count("outputTokens"),
-    ...(typeof usage.reasoningTokens === "number" && Number.isFinite(usage.reasoningTokens)
-      ? { reasoningTokens: usage.reasoningTokens }
-      : {}),
-    cacheReadTokens: count("cacheReadTokens"),
-    cacheWriteTokens: count("cacheWriteTokens"),
-    costCny: count("costCny"),
-    costInputCny: count("costInputCny"),
-    costOutputCny: count("costOutputCny"),
-    costCacheReadCny: count("costCacheReadCny"),
-    costCacheWriteCny: count("costCacheWriteCny"),
-  };
 }
 
 function parseActiveRun(value: unknown): AgentSessionState["activeRun"] {

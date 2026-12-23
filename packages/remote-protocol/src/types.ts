@@ -598,9 +598,9 @@ export function modelLabelForReference<M extends Pick<RemoteModel, "id" | "provi
 }
 
 /**
- * Session-level token usage and the amount it represents, mirroring the
- * agent's get_state `usage` object. The per-category amounts are priced by the
- * agent from the model's rates; a model with no rates on file reports zeros.
+ * Session usage from get_state. Credits and API estimates are independent:
+ * an omitted figure is unknown, while an explicit zero is meaningful.
+ * Per-category CNY estimates are zero when no model rates are available.
  */
 export interface RemoteSessionUsage {
   inputTokens: number;
@@ -609,8 +609,14 @@ export interface RemoteSessionUsage {
   reasoningTokens?: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
-  /** Total spent (¥): the provider's own billing, or the priced estimate. */
+  /** @deprecated Mixed legacy total; neither a credit count nor a CNY amount. */
   costCny: number;
+  /** Future credits reported by the provider. */
+  providerCredits?: number;
+  creditsPartial?: boolean;
+  /** API cost estimated from model rates, in CNY. */
+  estimatedCostCny?: number;
+  estimatePartial?: boolean;
   costInputCny: number;
   costOutputCny: number;
   costCacheReadCny: number;

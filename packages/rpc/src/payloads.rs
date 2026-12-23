@@ -363,6 +363,7 @@ mod tests {
                 cost_output_cny: 0.02,
                 cost_cache_read_cny: 0.03,
                 cost_cache_write_cny: 0.04,
+                ..Default::default()
             },
             permission_level: "workspace".to_string(),
             parent_session_id: None,
@@ -604,6 +605,7 @@ mod tests {
                 cost_output_cny: 0.02,
                 cost_cache_read_cny: 0.03,
                 cost_cache_write_cny: 0.04,
+                ..Default::default()
             },
             permission_level: "workspace".to_string(),
             parent_session_id: None,

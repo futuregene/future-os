@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 /// A snapshot taken before dispatch: a provider reload during streaming must not
 /// reprice this response or reattribute it to the session's next model.
-pub(super) struct Pricing {
+pub(crate) struct Pricing {
     pub model: String,
     rates: crate::models::Cost,
     overrides: [bool; 4],
@@ -58,6 +58,18 @@ impl Pricing {
         amounts
     }
 
+    pub fn priced(&self) -> bool {
+        [
+            self.rates.input,
+            self.rates.output,
+            self.rates.cache_read,
+            self.rates.cache_write,
+        ]
+        .iter()
+        .any(|v| *v > 0.)
+            || self.overrides.iter().all(|v| *v)
+    }
+
     pub fn record(&self, u: &Usage, parts: [f64; 4]) -> Value {
         let meta = metadata(u);
         let mut row = json!({
@@ -69,16 +81,7 @@ impl Pricing {
         if let Some(n) = u.reasoning_tokens {
             row["reasoningTokens"] = json!(n);
         }
-        if [
-            self.rates.input,
-            self.rates.output,
-            self.rates.cache_read,
-            self.rates.cache_write,
-        ]
-        .iter()
-        .any(|v| *v > 0.)
-            || self.overrides.iter().all(|v| *v)
-        {
+        if self.priced() {
             row["estimatedCostCny"] = json!(parts.iter().sum::<f64>());
             row["source"] = json!("estimate");
         }

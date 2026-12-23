@@ -101,21 +101,22 @@
     }
   },
   "usage": {
-    "title": "Token 用量与金额",
-    "open": "Token 用量与金额",
+    "title": "Token 用量、积分与估价",
+    "open": "Token 用量与金额：平台积分和 API 估价",
     "category": "类别",
     "tokens": "Token",
-    "cost": "金额",
+    "cost": "API 估价",
     "input": "输入",
     "output": "输出",
     "cacheRead": "缓存读取",
     "cacheWrite": "缓存写入",
-    "total": "合计",
     "cacheHit": "缓存命中 {{rate}}",
     "reasoningSubset": "输出含 {{value}} 个推理 Token",
-    "hintPriced": "分类金额按模型价格估算。合计可能包含 API 等价估算，不代表订阅扣费或剩余额度。",
-    "hintUnpriced": "没有模型单价。未上报的金额显示为「—」。",
-    "unavailable": "本会话尚无用量记录。"
+    "unavailable": "本会话尚无用量记录。",
+    "credits": "平台上报的积分消耗",
+    "estimate": "API 等价估算（人民币）",
+    "partial": "仅部分请求",
+    "hint": "API 估价不代表实际扣款或剩余额度。「—」表示暂无数据，不是零。"
   },
   "failure": {
     "connect": "请完全退出 FutureOS 后重新打开，然后再试一次。",

@@ -24,13 +24,13 @@ beforeEach(() => {
 describe("useRemoteUsage", () => {
   it("reads the host's state and reports its usage", async () => {
     request.mockResolvedValue({
-      usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 40, costCny: 0.5, costInputCny: 0.3, costOutputCny: 0.2, costCacheReadCny: 0, costCacheWriteCny: 0 },
+      usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 40, providerCredits: 0, creditsPartial: true, estimatedCostCny: 0.5, estimatePartial: false, costInputCny: 0.3, costOutputCny: 0.2, costCacheReadCny: 0, costCacheWriteCny: 0 },
     });
     const hook = renderHook(() => useRemoteUsage("desktop_a", "sess_1", true));
     await flushAsync();
 
     expect(request).toHaveBeenCalledWith("desktop_a", { type: "get_state", sessionId: "sess_1" }, "sess_1");
-    expect(hook.current.usage).toMatchObject({ inputTokens: 100, outputTokens: 20, costCny: 0.5 });
+    expect(hook.current.usage).toMatchObject({ inputTokens: 100, outputTokens: 20, providerCredits: 0, creditsPartial: true, estimatedCostCny: 0.5, estimatePartial: false });
     hook.unmount();
   });
 

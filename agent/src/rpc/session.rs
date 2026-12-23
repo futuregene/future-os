@@ -248,7 +248,9 @@ pub struct ServerSession {
     pub(crate) tokens_reasoning: Arc<parking_lot::Mutex<crate::agent::ReasoningTokens>>,
     pub tokens_cache_r: Arc<std::sync::atomic::AtomicI64>,
     pub tokens_cache_w: Arc<std::sync::atomic::AtomicI64>,
-    /// Cumulative cost as reported by upstream (Future API `credit_cost`).
+    /// Legacy soft-budget counter (reported charge or estimate for each call).
+    /// Never publish this mixed-unit value as credits or CNY. Only the split
+    /// carries user-facing, independent accounting.
     pub cumulative_cost: Arc<parking_lot::Mutex<f64>>,
     /// Cumulative spend per token category, accumulated one request at a time at
     /// the rates of the model that served it (see [`crate::models::CostSplit`]).
@@ -1805,6 +1807,7 @@ impl ServerSession {
         let output = self.tokens_out.load(Ordering::Relaxed);
         let cache_read = self.tokens_cache_r.load(Ordering::Relaxed);
         let cache_write = self.tokens_cache_w.load(Ordering::Relaxed);
+        let amounts = self.cumulative_cost_split.lock().reported();
         let mut stats = serde_json::json!({
             "sessionFile": self.session_manager.database_path(),
             "sessionId": self.session_id(),
@@ -1824,8 +1827,16 @@ impl ServerSession {
                 // definition of the ratio, rather than a second division here.
                 "cacheHitRate": crate::models::cache_hit_rate(input, cache_read),
             },
-            "cost": *self.cumulative_cost.lock(),
+            "cost": amounts.estimated_cost_cny.unwrap_or_default(),
+            "estimatePartial": amounts.estimate_partial,
+            "creditsPartial": amounts.credits_partial,
         });
+        if let Some(estimate) = amounts.estimated_cost_cny {
+            stats["estimatedCostCny"] = estimate.into();
+        }
+        if let Some(credits) = amounts.provider_credits {
+            stats["providerCredits"] = credits.into();
+        }
         if let Some(tokens) = self.tokens_reasoning.lock().total {
             stats["tokens"]["reasoningTokens"] = tokens.into();
         }
@@ -1888,12 +1899,9 @@ impl ServerSession {
     /// model — the same assumption the old derive-from-totals fallback made for
     /// everything, but here it only covers the span before the first switch.
     /// Requests served by a model with no prices on file contribute nothing.
-    fn replay_cost_split(&self) -> crate::models::CostSplit {
+    fn replay_cost_split(&self, id: &str) -> crate::models::CostSplit {
         let mut split = crate::models::CostSplit::default();
-        let Ok(payloads) = self
-            .session_manager
-            .pricing_event_payloads(&self.session_id)
-        else {
+        let Ok(payloads) = self.session_manager.pricing_event_payloads(id) else {
             return split;
         };
         let registry = self.model_registry.read();
@@ -1919,15 +1927,26 @@ impl ServerSession {
                     let Some(usage) = data.get("usage") else {
                         continue;
                     };
-                    let Some(model) = registry.resolve(&model_ref) else {
+                    let served = data
+                        .get("model")
+                        .and_then(|v| v.as_str())
+                        .filter(|id| !id.is_empty())
+                        .unwrap_or(&model_ref);
+                    let Some(model) = registry.resolve(served) else {
                         continue;
                     };
                     let count = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
-                    let parts = model.cost.parts(
-                        count("prompt_tokens"),
-                        count("completion_tokens"),
-                        count("cache_read_tokens"),
-                        count("cache_write_tokens"),
+                    let parts = crate::agent::Pricing::new(served, Some(&model)).parts(
+                        &crate::types::Usage {
+                            prompt_tokens: count("prompt_tokens"),
+                            completion_tokens: count("completion_tokens"),
+                            cache_read_tokens: Some(count("cache_read_tokens")),
+                            cache_write_tokens: Some(count("cache_write_tokens")),
+                            provider_metadata: usage
+                                .get("provider_metadata")
+                                .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                            ..Default::default()
+                        },
                     );
                     if parts.iter().any(|amount| *amount > 0.0) {
                         split.add(parts);
@@ -2132,6 +2151,17 @@ impl ServerSession {
             self.cua_program.set_enabled(false);
             // Do not leak a previous session's total into a legacy record.
             let info = session.get_session_info();
+            *self.cumulative_cost_split.lock() = Default::default();
+            *self.cumulative_cost.lock() = 0.;
+            for counter in [
+                &self.tokens_in,
+                &self.tokens_out,
+                &self.tokens_cache_r,
+                &self.tokens_cache_w,
+                &self.last_prompt_tokens,
+            ] {
+                counter.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
             self.tokens_reasoning.lock().total = info.and_then(|v| v["tokens_reasoning"].as_i64());
             // Restore metadata from session_info entry
             if let Some(info) = info {
@@ -2216,7 +2246,7 @@ impl ServerSession {
                     // have its whole history billed at the wrong rates, which is
                     // exactly the mismatch this split exists to avoid.
                     _ => {
-                        let split = self.replay_cost_split();
+                        let split = self.replay_cost_split(id);
                         *self.cumulative_cost_split.lock() = split;
                         self.cost_split_complete
                             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2239,6 +2269,19 @@ impl ServerSession {
                                     "[session] could not persist the replayed cost split: {error}"
                                 );
                             });
+                    }
+                }
+                // Do not claim full coverage after extending an unpriced legacy session.
+                if self.tokens_in.load(Ordering::Relaxed) > 0
+                    || self.tokens_out.load(Ordering::Relaxed) > 0
+                {
+                    let mut split = self.cumulative_cost_split.lock();
+                    if split.amounts.is_none() {
+                        split.amounts = Some(crate::models::SessionAmounts {
+                            credits_partial: true,
+                            estimate_partial: true,
+                            ..split.reported()
+                        });
                     }
                 }
             }
@@ -2974,6 +3017,56 @@ mod tests {
     // ─── get_session_stats ──────────────────────────────────────────────────
 
     #[test]
+    fn mixed_billing_keeps_zero_and_partial_coverage_after_restart() {
+        let mut s = make_test_session("mixed-amounts");
+        let mut split = crate::models::CostSplit::default();
+        split.record_request([1., 0., 0., 0.], true, Some(0.));
+        assert_eq!(split.reported().provider_credits, Some(0.));
+        assert!(!split.reported().credits_partial);
+        split.record_request([0., 2., 0., 0.], true, None);
+        split.record_request([0.; 4], false, Some(0.25));
+        let info = serde_json::json!({"tokens_in":100, "total_cost":2.25, "cost_split":split, "cost_split_complete":true});
+        let meta = future_rpc::message::session_metadata(&info);
+        assert_eq!(meta["usage"]["providerCredits"], 0.25);
+        assert_eq!(meta["usage"]["estimatedCostCny"], 3.);
+        assert_eq!(meta["usage"]["costCny"], 3.);
+        for (id, fields) in [
+            ("mixed-amounts", info),
+            (
+                "old-amounts",
+                serde_json::json!({"tokens_in":42,"total_cost":17.}),
+            ),
+        ] {
+            let entry = crate::session::SessionEntry::session_info(
+                fields,
+                s.model.clone(),
+                s.thinking_level.clone(),
+            );
+            s.session_manager
+                .save(&crate::session::Session::snapshot(
+                    id.into(),
+                    s.cwd.clone(),
+                    s.model.clone(),
+                    String::new(),
+                    String::new(),
+                    vec![entry],
+                ))
+                .unwrap();
+            s.switch_session(id).unwrap();
+            let stats = s.get_session_stats();
+            if id == "mixed-amounts" {
+                assert_eq!(stats["providerCredits"], 0.25);
+                assert_eq!(stats["estimatedCostCny"], 3.);
+                assert_eq!(stats["creditsPartial"], true);
+                assert_eq!(stats["estimatePartial"], true);
+            } else {
+                assert!(stats.get("providerCredits").is_none());
+                assert!(stats.get("estimatedCostCny").is_none());
+            }
+        }
+    }
+
+    #[test]
     fn session_stats_empty() {
         let session = make_test_session("s1");
         session
@@ -2982,7 +3075,10 @@ mod tests {
         session
             .tokens_out
             .store(45, std::sync::atomic::Ordering::Relaxed);
-        *session.cumulative_cost.lock() = 0.75;
+        session
+            .cumulative_cost_split
+            .lock()
+            .record_request([0.75, 0., 0., 0.], true, Some(0.));
         assert!(session.get_session_stats()["tokens"]
             .get("reasoningTokens")
             .is_none());
@@ -2991,6 +3087,8 @@ mod tests {
         assert_eq!(measured["tokens"]["reasoningTokens"], 0);
         assert_eq!(measured["tokens"]["total"], 168);
         assert_eq!(measured["cost"], 0.75);
+        assert_eq!(measured["providerCredits"], 0.0);
+        assert_eq!(measured["estimatedCostCny"], 0.75);
         assert_eq!(
             measured["sessionFile"],
             serde_json::json!(session.session_manager.database_path())
@@ -6303,6 +6401,7 @@ mod tests {
             output: 0.25,
             cache_read: 0.125,
             cache_write: 0.0625,
+            ..Default::default()
         };
         session.set_model("glm-4.5v").unwrap();
         session.agent_loop.try_write().unwrap().provider =
@@ -6395,6 +6494,8 @@ mod tests {
         );
         restarted.switch_session(&session.session_id).unwrap();
         assert_eq!(*restarted.cumulative_cost.lock(), 0.25);
+        assert_eq!(restarted.get_session_stats()["providerCredits"], 0.125);
+        assert_eq!(restarted.get_session_stats()["creditsPartial"], true);
         assert_eq!(
             restarted.get_session_stats()["tokens"]["reasoningTokens"],
             7

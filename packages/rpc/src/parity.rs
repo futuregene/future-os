@@ -66,7 +66,7 @@ fn get_state_fixture() -> Value {
             "contextWindow": 200000,
             "contextTokens": 1234,
             "contextPercent": 0.62,
-            "usage":{"inputTokens":100,"outputTokens":50,"cacheReadTokens":10,"cacheWriteTokens":5,"reasoningTokens":7,"costCny":0.01,"costInputCny":0.002,"costOutputCny":0.004,"costCacheReadCny":0.003,"costCacheWriteCny":0.001},
+            "usage":{"inputTokens":100,"outputTokens":50,"cacheReadTokens":10,"cacheWriteTokens":5,"reasoningTokens":7,"providerCredits":0.0,"creditsPartial":true,"estimatedCostCny":0.01,"estimatePartial":false,"costCny":0.01,"costInputCny":0.002,"costOutputCny":0.004,"costCacheReadCny":0.003,"costCacheWriteCny":0.001},
             "permissionLevel": "workspace",
             "createdBy": "desktop",
             "sourceMeta": {"threadId": "t1"},
@@ -609,6 +609,7 @@ fn get_session_stats_wire_parity() {
             "totalMessages": 16,
             "tokens": {"input": 100, "output": 20, "cacheRead": 75, "cacheWrite": 5,
                        "cacheHitRate": 0.75, "reasoningTokens": 6, "total": 120},
+            "providerCredits":0.0,"creditsPartial":true,"estimatedCostCny":0.0,"estimatePartial":false,
             "cost": 0.0
         }),
     );

@@ -287,6 +287,17 @@ impl Model {
     }
 }
 
+/// Coverage is independent per unit: a reported zero is a measurement, not
+/// permission to substitute a price. Stored atomically with the category split.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionAmounts {
+    pub provider_credits: Option<f64>,
+    pub estimated_cost_cny: Option<f64>,
+    pub credits_partial: bool,
+    pub estimate_partial: bool,
+}
+
 /// A session's spend, split by token category and accumulated one request at a
 /// time — each request priced with the rates of the model that served it.
 ///
@@ -305,9 +316,42 @@ pub struct CostSplit {
     pub cache_read: f64,
     #[serde(default)]
     pub cache_write: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amounts: Option<SessionAmounts>,
 }
 
 impl CostSplit {
+    /// Pre-coverage snapshots can prove an estimate, never a credit charge.
+    pub fn reported(&self) -> SessionAmounts {
+        self.amounts.unwrap_or_else(|| {
+            let known = !self.is_unset();
+            SessionAmounts {
+                estimated_cost_cny: known
+                    .then_some(self.input + self.output + self.cache_read + self.cache_write),
+                provider_credits: None,
+                credits_partial: known,
+                estimate_partial: known,
+            }
+        })
+    }
+
+    pub(crate) fn record_request(&mut self, parts: [f64; 4], priced: bool, credits: Option<f64>) {
+        let mut amounts = self.reported();
+        if let Some(credits) = credits {
+            *amounts.provider_credits.get_or_insert(0.) += credits;
+        } else {
+            amounts.credits_partial = true;
+        }
+        if priced {
+            self.add(parts);
+            amounts.estimated_cost_cny =
+                Some(self.input + self.output + self.cache_read + self.cache_write);
+        } else {
+            amounts.estimate_partial = true;
+        }
+        self.amounts = Some(amounts);
+    }
+
     pub fn add(&mut self, parts: [f64; 4]) {
         self.input += parts[0];
         self.output += parts[1];
