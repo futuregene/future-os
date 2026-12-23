@@ -66,7 +66,9 @@ export function SessionModesComposerControl({
     return () => sub.remove();
   }, [loadComputerUse, loadPersistent]);
 
-  if (!persistentSupported && !computerUseSupported)
+  const showComputerUse = computerUseSupported && computerUse?.globalEnabled === true && computerUse?.modelSupportsImages !== false;
+
+  if (!persistentSupported && !showComputerUse)
     return null;
 
   const task = draft ? null : snapshot?.task;
@@ -163,15 +165,19 @@ export function SessionModesComposerControl({
       : pendingGlobal
         ? t("chat.computerUseHintPending")
         : t("chat.computerUseHintOff");
-  const lit = enabled || (computerUseSupported && computerUse?.enabled === true);
+  const lit = enabled || (showComputerUse && computerUseOn);
 
   return (
     <>
       <Pressable
-        accessibilityLabel={draft ? `${t("chat.persistentTitle")}: ${persistentStatus}` : t("chat.sessionModesTrigger", {
-          persistent: persistentStatus,
-          computerUse: computerUseSupported ? computerUseStatus : t("chat.computerUseUnavailable"),
-        })}
+        accessibilityLabel={draft
+          ? `${t("chat.persistentTitle")}: ${persistentStatus}`
+          : showComputerUse
+            ? t("chat.sessionModesTrigger", {
+                persistent: persistentStatus,
+                computerUse: computerUseStatus,
+              })
+            : t("chat.sessionModesTriggerPersistent", { persistent: persistentStatus })}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         disabled={disabled}
@@ -267,11 +273,11 @@ export function SessionModesComposerControl({
               </View>
             )}
 
-            {persistentSupported && computerUseSupported && (
+            {persistentSupported && showComputerUse && (
               <View style={{ backgroundColor: colors.line, height: 1 }} />
             )}
 
-            {computerUseSupported && (
+            {showComputerUse && (
               <View style={{ gap: 4 }}>
                 <Pressable
                   accessibilityLabel={computerUseOn

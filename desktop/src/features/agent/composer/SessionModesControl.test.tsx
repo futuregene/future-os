@@ -113,24 +113,20 @@ it("turns Computer Use on explicitly from the menu and keeps it open", async () 
   expect(container.querySelectorAll("button[role='switch']")).toHaveLength(2);
 });
 
-it("shows a session that is enabled while the global Computer Use switch is off", async () => {
+it("hides the Computer Use switch while the global Computer Use setting is off", async () => {
   await render({ cua: { enabled: true, globalEnabled: false, effective: false } });
-  expect(trigger().getAttribute("aria-label")).toContain("待全局开启");
+  expect(trigger().getAttribute("aria-label")).not.toContain("Computer Use");
   await openMenu();
-  const toggle = container.querySelector<HTMLButtonElement>("button[role='switch'][aria-label*='Computer Use']")!;
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
-  expect(container.textContent).toContain("待全局开启");
-  expect(container.textContent).toContain("全局 Computer Use 开关");
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
+  expect(container.textContent).not.toContain("Computer Use");
 });
 
-it("marks Computer Use inactive when the model does not accept images", async () => {
+it("hides the Computer Use switch when the model does not accept images", async () => {
   await render({ cua: { enabled: true, globalEnabled: true, effective: true, modelSupportsImages: false } });
-  expect(trigger().getAttribute("aria-label")).toContain("模型不支持图像");
+  expect(trigger().getAttribute("aria-label")).not.toContain("Computer Use");
   await openMenu();
-  const toggle = container.querySelector<HTMLButtonElement>("button[role='switch'][aria-label*='Computer Use']")!;
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
-  expect(container.textContent).toContain("模型不支持图像");
-  expect(container.textContent).toContain("切换到支持图像输入的模型");
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
+  expect(container.textContent).not.toContain("Computer Use");
 });
 
 it("keeps the persistent menu to a switch with no pause or stop-task actions", async () => {

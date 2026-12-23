@@ -58,7 +58,7 @@ async function render({
   persistent = persistentSnapshot("active", true),
   control = persistentSnapshot("paused", true),
 }: {
-  cua?: { enabled: boolean; globalEnabled: boolean; effective: boolean };
+  cua?: { enabled: boolean; globalEnabled: boolean; effective: boolean; modelSupportsImages?: boolean };
   features?: string[];
   persistent?: unknown;
   control?: unknown;
@@ -174,4 +174,19 @@ it("refreshes both modes when the menu opens and hides Computer Use on an older 
   await act(async () => trigger().click());
   expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
   expect(request.mock.calls.filter(([, command]) => command.type === "get_persistent")).toHaveLength(2);
+});
+
+it("hides remote Computer Use while the global setting is off", async () => {
+  await render({ cua: { enabled: true, globalEnabled: false, effective: false } });
+  expect(trigger().getAttribute("aria-label")).toContain("sessionModesTriggerPersistent");
+  await act(async () => trigger().click());
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
+  expect(container.textContent).not.toContain("computerUse");
+});
+
+it("hides remote Computer Use when the model does not accept images", async () => {
+  await render({ cua: { enabled: true, globalEnabled: true, effective: true, modelSupportsImages: false } });
+  await act(async () => trigger().click());
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
+  expect(container.textContent).not.toContain("computerUse");
 });

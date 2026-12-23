@@ -292,6 +292,7 @@
   "persistentAnswerSubmit": "Set goal",
   "sessionModes": "Session modes",
   "sessionModesTrigger": "Session modes: Persistent {{persistent}}, Computer Use {{computerUse}}",
+  "sessionModesTriggerPersistent": "Session modes: Persistent {{persistent}}",
   "computerUse": "Computer Use",
   "computerUseOn": "On",
   "computerUseOff": "Off",

@@ -166,6 +166,7 @@ export function SessionModesControl({
       ? (zh ? "已完成" : "complete")
       : (zh ? "未开启" : "off");
 
+  const showComputerUse = computerUse?.globalEnabled === true && computerUse?.modelSupportsImages !== false;
   const computerUseSwitchesOn = computerUse?.effective === true;
   const computerUseModelBlocked = computerUseSwitchesOn && computerUse?.modelSupportsImages === false;
   const computerUseOn = computerUseSwitchesOn && !computerUseModelBlocked;
@@ -196,14 +197,20 @@ export function SessionModesControl({
         ? (zh ? "请在设置中开启全局 Computer Use 开关后生效。" : "Turn on the global Computer Use switch in Settings to activate it.")
         : (zh ? "仅对当前会话生效，还需要全局 Computer Use 开关开启。" : "Applies to this conversation only and also needs the global Computer Use switch on.");
 
+  const triggerLabel = showComputerUse
+    ? zh
+      ? `会话模式：持续执行${persistentStatus}，Computer Use ${computerUseStatus}`
+      : `Session modes: Persistent ${persistentStatus}, Computer Use ${computerUseStatus}`
+    : zh
+      ? `会话模式：持续执行${persistentStatus}`
+      : `Session modes: Persistent ${persistentStatus}`;
+
   return (
     <span data-testid="session-modes">
       <SessionModesMenu
         disabled={disabled}
         label={zh ? "会话模式" : "Session modes"}
-        triggerLabel={zh
-          ? `会话模式：持续执行${persistentStatus}，Computer Use ${computerUseStatus}`
-          : `Session modes: Persistent ${persistentStatus}, Computer Use ${computerUseStatus}`}
+        triggerLabel={triggerLabel}
         persistent={{
           title: zh ? "持续执行" : "Persistent Mode",
           status: persistentStatus,
@@ -231,17 +238,19 @@ export function SessionModesControl({
           onResume: resumePersistent,
           onOff: () => void controlPersistent({ action: "off", expectedRevision: task?.revision }),
         }}
-        computerUse={{
-          title: "Computer Use",
-          status: computerUseStatus,
-          hint: computerUseHint,
-          enabled: computerUse?.enabled === true,
-          effective: computerUseOn,
-          busy: computerUseBusy,
-          disabled: !computerUse || disabled,
-          toggleLabel: computerUseTitle,
-          onToggle: () => void toggleComputerUse(),
-        }}
+        computerUse={showComputerUse
+          ? {
+              title: "Computer Use",
+              status: computerUseStatus,
+              hint: computerUseHint,
+              enabled: computerUse?.enabled === true,
+              effective: computerUseOn,
+              busy: computerUseBusy,
+              disabled: !computerUse || disabled,
+              toggleLabel: computerUseTitle,
+              onToggle: () => void toggleComputerUse(),
+            }
+          : undefined}
       />
     </span>
   );
