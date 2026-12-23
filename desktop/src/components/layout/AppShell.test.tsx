@@ -4269,6 +4269,65 @@ describe("app shell keyboard commands", () => {
     view.unmount();
   });
 
+  it("creates a new app in the shared apps workspace", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    const appsWorkspace: StoredWorkspace = {
+      cleanupStatus: "active",
+      createdAt: 1,
+      description: "FutureOS 应用",
+      id: "ws-apps",
+      kind: "user",
+      name: "应用",
+      path: "/tmp/apps",
+      updatedAt: 1,
+    };
+    mocks.store.threadStore = {
+      ...(mocks.store.threadStore as Record<string, unknown>),
+      workspaces: [workWorkspace, appsWorkspace],
+    };
+    // The user was working in another folder; 「创建应用」 must still target
+    // the apps workspace instead of inheriting that folder.
+    localStorage.setItem("future.newConversationTarget", JSON.stringify({ mode: "workspace", workspaceId: workWorkspace.id }));
+    const view = mount(<AppShell />);
+    act(() => rail().onChange("apps"));
+    await vi.waitFor(() => expect(children.appsView).toBeTruthy());
+    act(() => (children.appsView as { onCreateApp: () => void }).onCreateApp());
+
+    expect(children.newConversation).toMatchObject({
+      initialMode: "workspace",
+      initialWorkspaceId: appsWorkspace.id,
+    });
+    expect(rail().active).toBe("workspace");
+    expect(mocks.hooks.saveComposerDraft).toHaveBeenCalledWith("new", { text: expect.any(String) });
+    view.unmount();
+  });
+
+  it("leaves the workspace unbound when creating an app without an apps workspace", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.store.threadStore = {
+      ...(mocks.store.threadStore as Record<string, unknown>),
+      workspaces: [workWorkspace],
+    };
+    localStorage.setItem("future.newConversationTarget", JSON.stringify({ mode: "workspace", workspaceId: workWorkspace.id }));
+    const view = mount(<AppShell />);
+    act(() => rail().onChange("apps"));
+    await vi.waitFor(() => expect(children.appsView).toBeTruthy());
+    act(() => (children.appsView as { onCreateApp: () => void }).onCreateApp());
+
+    expect(children.newConversation).toMatchObject({
+      initialMode: "chat",
+      initialWorkspaceId: null,
+    });
+    expect(rail().active).toBe("chat");
+    view.unmount();
+  });
+
   it("continues only the conversation bound to the modified app", async () => {
     mocks.store.appSettings = {
       ...(mocks.store.appSettings as Record<string, unknown>),
