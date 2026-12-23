@@ -270,23 +270,77 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
 // rendezvous is global: runtime shutdown drops even an idle child immediately.
 
 tokio::task_local! {pub(crate) static SESSION: String;}
-type Checkout = oneshot::Sender<oneshot::Sender<server::Worker>>;
+type Checkout<T> = oneshot::Sender<oneshot::Sender<T>>;
 struct Pool {
     epoch: u64,
-    idle: VecDeque<(String, tokio::runtime::Id, Checkout)>,
+    idle: VecDeque<(String, tokio::runtime::Id, Checkout<server::Worker>)>,
+    spare: Option<(tokio::runtime::Id, Checkout<server::Spare>)>,
 }
 static POOL: Mutex<Pool> = Mutex::new(Pool {
     epoch: 0,
     idle: VecDeque::new(),
+    spare: None,
 });
+impl Pool {
+    fn reset(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.idle.clear();
+        self.spare = None;
+    }
+
+    fn reserve(&mut self, epoch: u64) -> Option<oneshot::Receiver<oneshot::Sender<server::Spare>>> {
+        if self.epoch != epoch || self.spare.as_ref().is_some_and(|(_, tx)| !tx.is_closed()) {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel();
+        self.spare = Some((tokio::runtime::Handle::current().id(), tx));
+        Some(rx)
+    }
+
+    fn claim(&mut self, epoch: u64) -> Option<Checkout<server::Spare>> {
+        if self.epoch != epoch {
+            return None;
+        }
+        self.spare
+            .take_if(|(runtime, _)| *runtime == tokio::runtime::Handle::current().id())
+            .map(|(_, tx)| tx)
+    }
+}
+
 pub(crate) fn reset_runtime() {
-    let mut pool = POOL.lock();
-    pool.epoch = pool.epoch.wrapping_add(1);
-    pool.idle.clear();
+    POOL.lock().reset();
 }
 
 pub(super) fn forget(session: &str) {
     POOL.lock().idle.retain(|(id, _, _)| id != session);
+}
+
+// At most one speculative child. It has never received a prompt, tools,
+// session or cache key. Only the owning runtime may hand it out, once.
+fn prewarm(epoch: u64) {
+    let Some(rx) = POOL.lock().reserve(epoch) else {
+        return;
+    };
+    tokio::spawn(async move {
+        // Dropping the rendezvous on reset cancels even an in-flight startup.
+        let warm = async {
+            let _work = crate::service::work::process_child_work();
+            timeout(Duration::from_secs(15), server::Spare::warm()).await?
+        };
+        let checkout =
+            async { Ok::<_, anyhow::Error>(timeout(Duration::from_secs(120), rx).await??) };
+        if let Ok((spare, reply)) = tokio::try_join!(warm, checkout) {
+            let _ = reply.send(spare);
+        }
+    });
+}
+
+async fn take_spare(epoch: u64) -> Option<server::Spare> {
+    let send = POOL.lock().claim(epoch)?;
+    let (tx, rx) = oneshot::channel();
+    send.send(tx).ok()?;
+    // A slow speculative startup must not hold a real request for its full deadline.
+    timeout(Duration::from_secs(3), rx).await.ok()?.ok()
 }
 
 async fn take(session: &str) -> Option<server::Worker> {
@@ -357,6 +411,7 @@ async fn dispatch(
     output: &mut Output,
     active: &mut Option<server::Worker>,
 ) -> Result<Vec<Event>> {
+    let started = std::time::Instant::now();
     let prompt = protocol::Prompt::new(&target, &request)?;
     let reused = timeout(Duration::from_secs(3), async {
         let mut worker = take(session).await?;
@@ -370,10 +425,17 @@ async fn dispatch(
     .flatten();
     let worker = active.insert(match reused {
         Some(w) => w,
-        None => server::Worker::new(&target, prompt.tools, session).await?,
+        None => server::Worker::new(&target, prompt.tools, session, epoch).await?,
     });
     ensure!(POOL.lock().epoch == epoch, "adapter disabled");
-    tracing::debug!(step = worker.steps + 1, "OpenCode provider generation");
+    if worker.steps == 0 && worker.reusable() {
+        prewarm(epoch);
+    }
+    tracing::debug!(
+        step = worker.steps + 1,
+        setup_ms = started.elapsed().as_millis(),
+        "OpenCode provider generation"
+    );
     // Attach only the locally validated model ID, not a server-supplied label.
     let data = worker
         .generate(prompt.value, output)
@@ -421,7 +483,9 @@ pub(super) async fn stream(
             _=idle=>Some(Err(anyhow::anyhow!("generation idle timeout"))),
         };
         if let Some(mut worker) = active {
+            let cleanup = std::time::Instant::now();
             worker.release(!matches!(result, Some(Ok(_)))).await;
+            tracing::debug!(cleanup_ms = cleanup.elapsed().as_millis(), "OpenCode cleanup");
             if !tx.is_closed()
                 && matches!(&result,Some(Ok(events)) if matches!(events.last(),Some(Event::Finish{..})))
             {

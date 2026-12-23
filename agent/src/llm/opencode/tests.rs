@@ -4,6 +4,40 @@ use crate::llm::schema::FinishReason;
 use crate::types::{AgentMessage, ContentBlock, FunctionDef, ToolDef, Usage};
 use serde_json::json;
 
+#[test]
+fn spare_is_exclusive_runtime_local_and_revoked_on_reset() {
+    let runtime = || tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let owner = runtime();
+    let other = runtime();
+    let _guard = owner.enter();
+    let mut pool = Pool {
+        epoch: 7,
+        idle: VecDeque::new(),
+        spare: None,
+    };
+    let mut first = pool.reserve(7).unwrap();
+    assert!(pool.reserve(7).is_none());
+    assert!(pool.claim(6).is_none());
+    {
+        let _other = other.enter();
+        assert!(pool.claim(7).is_none());
+    }
+    let claim = pool.claim(7).unwrap();
+    assert!(pool.claim(7).is_none());
+    let (tx, _rx) = oneshot::channel();
+    assert!(claim.send(tx).is_ok());
+    assert!(first.try_recv().is_ok());
+    drop(pool.reserve(7).unwrap()); // a failed warmup must not block the next
+    let mut waiting = pool.reserve(7).unwrap();
+    pool.reset();
+    assert!(matches!(
+        waiting.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert!(pool.reserve(7).is_none());
+    assert!(pool.reserve(8).is_some());
+}
+
 fn row() -> Value {
     json!({"providerID":"opencode-go","id":"demo-free","type":"chat","enabled":true,
         "name":"Demo","headers":{"private":"do not forward"},"settings":{"baseURL":"https://unused.invalid"},
