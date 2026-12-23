@@ -12,7 +12,7 @@ export interface PendingAppAction {
 
 /**
  * Confirmation for an action that changes app state. Read-only actions run
- * immediately; POST/PUT/PATCH/DELETE ask first so a palette or widget click
+ * immediately; POST/PUT/PATCH/DELETE ask first so a palette click
  * cannot silently write.
  */
 export function AppActionConfirmDialog({

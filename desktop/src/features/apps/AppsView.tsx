@@ -1,13 +1,10 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
-import type { PendingAppAction } from "./AppActionConfirmDialog";
 import type { AppDiagnosticsAdapter } from "./AppDiagnosticsDialog";
 import type { AppFrameHandle } from "./AppFrame";
-import type { AppActionCallResult, AppsSnapshot, AppSummary } from "./appsClient";
+import type { AppsSnapshot, AppSummary } from "./appsClient";
 import type { KeptAliveFrames } from "./keptAlive";
-import type { AppWidgetMap, AppWidgetOptions } from "./useAppWidgets";
-import type { WidgetSize } from "./widgetLayout";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Activity, ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -20,31 +17,23 @@ import { noteModule } from "../../lib/telemetry";
 import { useCommand } from "../keyboard/commands";
 import { useShortcutScope } from "../keyboard/scopes";
 import {
-  callRemoteAppAction,
   deleteRemoteApp,
   getRemoteAppStatus,
-  listRemoteWidgetSummaries,
   moveRemoteApp,
   setRemoteAppPinned,
   takeoverRemotePeer,
   updateRemoteAppMeta,
 } from "../remote-peer/remotePeerClient";
-import { actionNeedsConfirmation } from "./appActionConfirm";
-import { AppActionConfirmDialog } from "./AppActionConfirmDialog";
-import { AppActionResultDialog } from "./AppActionResultDialog";
 import { AppDiagnosticsDialog } from "./AppDiagnosticsDialog";
 import { AppFrame } from "./AppFrame";
 import { APP_ICONS, appIconKey } from "./appIcons";
-import { appMemoryStatus, appWidgetSummaries, callAppAction, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
+import { appMemoryStatus, matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
-import { AppWidgetCard } from "./AppWidgetCard";
 import { activateKeptAlive, forgetKeptAlive, keptAliveLimit, keptAliveSuspendMs, readKeptAliveEnvironment, underMemoryPressure } from "./keptAlive";
 import { LiteAppFrame } from "./LiteAppFrame";
 import { RemoteAppFrame } from "./RemoteAppFrame";
 import { fetchRemoteApps } from "./remoteAppsCache";
-import { useAppWidgets } from "./useAppWidgets";
-import { cycleWidgetSize, loadWidgetSizes, saveWidgetSizes, widgetSizeClass } from "./widgetLayout";
 
 const NO_KEPT_ALIVE_LIMIT = Number.POSITIVE_INFINITY;
 
@@ -203,8 +192,6 @@ function AppsViewInner({
       noteModule("apps");
   }, [active]);
   const [query, setQuery] = useState("");
-  /** Card ids currently near the viewport; null means no IntersectionObserver support. */
-  const [viewportIds, setViewportIds] = useState<Set<string> | null>(null);
   const capablePeers = useMemo(
     () => remotePeers.filter(peer => peer.features.includes("apps_v1")),
     [remotePeers],
@@ -239,9 +226,6 @@ function AppsViewInner({
   const [fullscreen, setFullscreen] = useState(false);
   /** Whether we put the window into native fullscreen (so leaving only undoes ours). */
   const enteredNativeRef = useRef(false);
-  const [widgetSizes, setWidgetSizes] = useState<Record<string, WidgetSize>>(() => loadWidgetSizes());
-  const [widgetActionResult, setWidgetActionResult] = useState<AppActionCallResult | null>(null);
-  const [pendingWidgetAction, setPendingWidgetAction] = useState<PendingAppAction | null>(null);
   const [pinBusy, setPinBusy] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   /** The app whose delete confirmation is open. */
@@ -383,75 +367,6 @@ function AppsViewInner({
     || (remotePeer?.features.includes("apps_manage_v1") ?? false);
   const canEditActive = !remoteTarget
     || (remotePeer?.features.includes("apps_edit_v1") ?? false);
-  // Only healthy, finished apps that declare a widget are asked for, and only
-  // while the list is actually on screen — for this computer and for the paired
-  // desktop whose list is showing.
-  const widgetIds = useMemo(
-    () => (active && !activeOpen
-      ? visibleActive
-          .filter(app => app.hasWidget === true && app.status === "ok" && app.draft !== true
-            && (viewportIds === null || viewportIds.has(app.id)))
-          .map(app => app.id)
-      : []),
-    [active, activeOpen, viewportIds, visibleActive],
-  );
-  const widgetOptions = useMemo<AppWidgetOptions>(
-    () => ({
-      scope: remoteTarget ?? "local",
-      fetch: remoteTarget
-        ? (ids: string[]) => listRemoteWidgetSummaries(remoteTarget, ids)
-        : appWidgetSummaries,
-    }),
-    [remoteTarget],
-  );
-  const widgetState = useAppWidgets(active && !activeOpen, active, widgetIds, widgetOptions);
-  // Only widgets whose cards are near the scroll viewport poll their summaries.
-  useEffect(() => {
-    if (!active || activeOpen || typeof IntersectionObserver === "undefined") {
-      setViewportIds(null);
-      return;
-    }
-    const root = listScrollRef.current;
-    if (!root) {
-      setViewportIds(null);
-      return;
-    }
-    setViewportIds(null);
-    const observer = new IntersectionObserver((entries) => {
-      setViewportIds((previous) => {
-        const next = new Set(previous ?? []);
-        for (const entry of entries) {
-          const id = (entry.target as HTMLElement).getAttribute("data-app-card-id");
-          if (!id)
-            continue;
-          if (entry.isIntersecting)
-            next.add(id);
-          else
-            next.delete(id);
-        }
-        return next;
-      });
-    }, { root, rootMargin: "200px" });
-    const observed = new WeakSet<HTMLElement>();
-    const observeCard = (card: HTMLElement) => {
-      if (observed.has(card))
-        return;
-      observed.add(card);
-      observer.observe(card);
-    };
-    for (const card of Array.from(root.querySelectorAll<HTMLElement>("[data-app-card-id]")))
-      observeCard(card);
-    // "Show more" appends cards after this effect ran; observe the new ones too.
-    const mutations = new MutationObserver(() => {
-      for (const card of Array.from(root.querySelectorAll<HTMLElement>("[data-app-card-id]")))
-        observeCard(card);
-    });
-    mutations.observe(root, { childList: true, subtree: true });
-    return () => {
-      mutations.disconnect();
-      observer.disconnect();
-    };
-  }, [active, activeOpen, remoteTarget, visibleActive]);
   // Stable per desktop so opening the diagnostics dialog does not refetch on
   // every render; local uses the dialog's built-in `apps_status` adapter.
   const remoteDiagnosticsAdapter = useMemo<AppDiagnosticsAdapter | undefined>(
@@ -1242,40 +1157,6 @@ function AppsViewInner({
     return steps;
   }, [activeApps.length, canEditActive, canManageActive, t]);
 
-  const resizeWidget = useCallback((id: string) => {
-    setWidgetSizes((previous) => {
-      const next = { ...previous, [id]: cycleWidgetSize(previous[id] ?? "regular") };
-      saveWidgetSizes(next);
-      return next;
-    });
-  }, []);
-  const executeWidgetAction = useCallback(async (app: AppSummary, action: NonNullable<AppSummary["actions"]>[number]) => {
-    try {
-      const result = remoteTarget
-        ? await callRemoteAppAction(remoteTarget, app.id, action.id)
-        : await callAppAction(app.id, action.id);
-      setWidgetActionResult(result);
-    }
-    catch (caught) {
-      setWidgetActionResult({
-        app: app.id,
-        action,
-        status: 0,
-        ok: false,
-        body: caught instanceof Error ? caught.message : String(caught),
-      });
-    }
-  }, [remoteTarget]);
-  const runWidgetAction = useCallback((app: AppSummary, actionId: string) => {
-    const action = app.actions?.find(entry => entry.id === actionId);
-    if (!action)
-      return;
-    if (actionNeedsConfirmation(action))
-      setPendingWidgetAction({ app: app.id, appTitle: app.title, action, run: () => void executeWidgetAction(app, action) });
-    else
-      void executeWidgetAction(app, action);
-  }, [executeWidgetAction]);
-
   const shared = {
     busy: pinBusy,
     canDrag,
@@ -1299,11 +1180,6 @@ function AppsViewInner({
       setDeleteError(null);
       setDeleteTarget(app);
     },
-    showWidgets: true,
-    widgets: widgetState.widgets,
-    widgetSizes,
-    onWidgetResize: resizeWidget,
-    onWidgetAction: (app: AppSummary, actionId: string) => void runWidgetAction(app, actionId),
     editing: edit,
     onEditStart: beginEdit,
     onEditCancel: cancelEdit,
@@ -1390,7 +1266,6 @@ function AppsViewInner({
           else {
             onReload();
           }
-          widgetState.refresh();
         }}
       >
         <RefreshCw className={cn("size-3.5", currentLoading && "animate-spin")} />
@@ -1539,14 +1414,6 @@ function AppsViewInner({
             />
           )
         : null}
-      <AppActionResultDialog
-        onClose={() => setWidgetActionResult(null)}
-        result={widgetActionResult}
-      />
-      <AppActionConfirmDialog
-        onClose={() => setPendingWidgetAction(null)}
-        pending={pendingWidgetAction}
-      />
       <AppDiagnosticsDialog
         adapter={remoteDiagnosticsAdapter}
         onClose={() => setDiagnosticsOpen(false)}
@@ -1637,11 +1504,6 @@ interface SharedSectionProps {
   canDrag: boolean;
   canEdit: boolean;
   canManage: boolean;
-  showWidgets: boolean;
-  widgets: AppWidgetMap;
-  widgetSizes: Record<string, WidgetSize>;
-  onWidgetResize: (id: string) => void;
-  onWidgetAction: (app: AppSummary, actionId: string) => void;
   guideActive?: boolean;
   dragId: string | null;
   dragApp: AppSummary | undefined;
@@ -1699,11 +1561,6 @@ function AppSection({
   canDrag,
   canEdit,
   canManage,
-  showWidgets,
-  widgets,
-  widgetSizes,
-  onWidgetResize,
-  onWidgetAction,
   dragId,
   dragApp,
   dropHint,
@@ -1805,16 +1662,13 @@ function AppSection({
           const cardDragging = dragId === app.id;
           const selected = selectedId === app.id;
           const editingThis = editing?.id === app.id;
-          const widgetSize = widgetSizes[app.id] ?? "regular";
-          const widgetCard = app.hasWidget === true && !broken && !draft;
           return (
             <div
               className={cn(
                 // A fixed width rather than a stretched grid track: three apps
                 // should read as three cards, not as a row that is 75% empty
                 // because the grid reserved a fourth column.
-                "group relative flex shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left",
-                widgetCard ? widgetSizeClass(widgetSize) : "w-76",
+                "group relative flex w-76 shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left",
                 "transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150",
                 !editingThis && "hover:border-line hover:bg-surface-subtle",
                 canDrag && !editingThis && (dragId ? "cursor-grabbing" : "cursor-grab active:cursor-grabbing"),
@@ -1827,7 +1681,6 @@ function AppSection({
               data-editing={editingThis ? "true" : undefined}
               data-flip-id={app.id}
               data-app-card-id={app.id}
-              data-widget-size={widgetCard ? widgetSize : undefined}
               data-selected={selected ? "true" : undefined}
               data-testid="app-card"
               key={app.id}
@@ -1948,17 +1801,6 @@ function AppSection({
                             : null}
                         </span>
                       </button>
-                      {showWidgets && app.hasWidget === true && !broken && !draft
-                        ? (
-                            <AppWidgetCard
-                              actions={app.actions}
-                              onResize={() => onWidgetResize(app.id)}
-                              onRunAction={actionId => onWidgetAction(app, actionId)}
-                              size={widgetSize}
-                              state={widgets[app.id]}
-                            />
-                          )
-                        : null}
                       {canManage
                         ? (
                             <>

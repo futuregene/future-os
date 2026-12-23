@@ -44,7 +44,6 @@ const {
   listRemoteGitCommits,
   listRemoteInstalledSkills,
   listRemoteModels,
-  listRemoteWidgetSummaries,
   getRemotePromptReceipt,
   listRemotePeers,
   pairRemotePeer,
@@ -1705,77 +1704,5 @@ describe("an unusable prompt receipt", () => {
       invokeMock.mockResolvedValue(answer);
       await expect(getRemotePromptReceipt("desktop_a", "cmd_1")).resolves.toBeNull();
     }
-  });
-});
-
-describe("remote app widgets", () => {
-  it("keeps the widget flag on the remote app list", async () => {
-    invokeMock.mockResolvedValue({
-      apps: [
-        { id: "system-monitor", title: "System", hasBackend: true, pinned: true, status: "ok", hasWidget: true },
-        { id: "trade-os", title: "Trade", hasBackend: false, pinned: false, status: "ok" },
-      ],
-      serverRunning: true,
-    });
-    const list = await listRemoteApps("desktop_a");
-    expect(list.apps[0]?.hasWidget).toBe(true);
-    expect(list.apps[1]?.hasWidget).toBe(false);
-    expect(lastCall().args).toEqual({
-      desktopId: "desktop_a",
-      command: { type: "list_apps" },
-      lane: "list",
-    });
-  });
-
-  it("requests one widget batch and parses summaries with per-entry errors", async () => {
-    invokeMock.mockResolvedValue([
-      {
-        appId: "system-monitor",
-        summary: {
-          appId: "system-monitor",
-          metrics: [{ label: "CPU", value: "12%" }, { label: "bad" }],
-          text: "Ready",
-          updatedAt: 1_700_000_000_000,
-          fetchedAt: 1_700_000_001_000,
-        },
-        error: null,
-      },
-      { appId: "trade-os", summary: null, error: "widget route returned 500" },
-    ]);
-    const entries = await listRemoteWidgetSummaries("desktop_a", ["system-monitor", "trade-os"]);
-    expect(lastCall().args).toEqual({
-      desktopId: "desktop_a",
-      command: {
-        type: "app_widget_summaries",
-        appRequest: { ids: ["system-monitor", "trade-os"] },
-      },
-      lane: "list",
-    });
-    expect(entries).toEqual([
-      {
-        appId: "system-monitor",
-        summary: {
-          appId: "system-monitor",
-          metrics: [{ label: "CPU", value: "12%" }],
-          text: "Ready",
-          updatedAt: 1_700_000_000_000,
-          fetchedAt: 1_700_000_001_000,
-        },
-        error: null,
-      },
-      { appId: "trade-os", summary: null, error: "widget route returned 500" },
-    ]);
-  });
-
-  it("does not send an empty batch", async () => {
-    await expect(listRemoteWidgetSummaries("desktop_a", [])).resolves.toEqual([]);
-    expect(invokeMock).not.toHaveBeenCalled();
-  });
-
-  it("throws on an unusable reply so the card can fall back", async () => {
-    invokeMock.mockResolvedValue(null);
-    await expect(listRemoteWidgetSummaries("desktop_a", ["system-monitor"]))
-      .rejects
-      .toThrow("remote widget summaries were empty");
   });
 });
