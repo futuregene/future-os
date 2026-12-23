@@ -142,6 +142,41 @@ describe("app runtime annotation picker", () => {
     expect((shadow.querySelector(".pop") as HTMLElement).style.display).toBe("none");
   });
 
+  it("keeps typing keys inside the comment box away from app shortcuts", () => {
+    const dom = mountApp();
+    sendAnnotate(dom, true);
+    const card = dom.window.document.getElementById("card")!;
+    card.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    const shadow = overlay(dom)!;
+    const input = shadow.querySelector("textarea") as HTMLTextAreaElement;
+
+    // Apps such as daily-toolkit watch keydown on document and ignore events
+    // aimed at a form control. A key from the shadow-root comment box is
+    // retargeted to the overlay host, so the app would mistake Backspace for
+    // its own shortcut and cancel the edit.
+    const seen: string[] = [];
+    dom.window.document.addEventListener("keydown", (event) => {
+      const target = event.target as Element;
+      if (typeof target.closest === "function" && target.closest("input, textarea, select, button, a, [contenteditable]"))
+        return;
+      seen.push((event as KeyboardEvent).key);
+      event.preventDefault();
+    });
+
+    for (const key of ["Backspace", "Enter", "1"]) {
+      const press = new dom.window.KeyboardEvent("keydown", {
+        key,
+        code: key,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      });
+      input.dispatchEvent(press);
+      expect(press.defaultPrevented).toBe(false);
+    }
+    expect(seen).toEqual([]);
+  });
+
   it("paints the comment box with the app's resolved theme tokens", () => {
     const dom = mountApp();
     sendAnnotate(dom, true, {
