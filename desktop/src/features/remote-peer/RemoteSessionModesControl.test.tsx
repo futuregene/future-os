@@ -103,6 +103,7 @@ it("puts Persistent Mode and Computer Use behind one icon on the remote composer
   await act(async () => trigger().click());
   expect(container.textContent).toContain("sessionModes");
   expect(container.textContent).toContain("persistentTitle");
+  expect(container.textContent).toContain("persistentTip");
   expect(container.textContent).toContain("computerUse");
   expect(container.querySelectorAll("button[role='switch']")).toHaveLength(2);
 });

@@ -286,6 +286,7 @@
   "filesTab": "文件",
   "historyTab": "历史",
   "persistentTitle": "持续执行模式",
+  "persistentTip": "开启后，助手会围绕一个目标连续做多轮，直到完成、需要你决定或达到上限。适合步骤多、需要反复验证的任务。",
   "persistentStart": "开启持续执行",
   "persistentObjective": "持续执行的目标",
   "persistentActive": "持续执行中",

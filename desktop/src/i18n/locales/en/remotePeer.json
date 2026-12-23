@@ -286,6 +286,7 @@
   "filesTab": "Files",
   "historyTab": "History",
   "persistentTitle": "Persistent Mode",
+  "persistentTip": "When on, the assistant keeps working toward one goal over multiple rounds until it's done, needs your decision, or hits a limit. Best for multi-step tasks that need repeated checks.",
   "persistentStart": "Start Persistent Mode",
   "persistentObjective": "Objective for persistent execution",
   "persistentActive": "Persistent",

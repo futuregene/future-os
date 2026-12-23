@@ -1150,8 +1150,8 @@ fn pair(key: Key) -> (&'static str, &'static str) {
         FusionParticipantRole => ("参与者 {}", "Participant {}"),
         CmdFusionLog => ("查看 Fusion 讨论进度", "Inspect Fusion discussion progress"),
         CmdPersistent => (
-            "持续执行（status / on [目标] / answer <回答> / off / pause / resume / stop / verify <命令>）",
-            "Persistent Mode (status / on [objective] / answer <text> / off / pause / resume / stop / verify <command>)",
+            "持续执行：围绕一个目标自动连续做多轮，直到完成、需要你决定或达到上限（status / on [目标] / answer <回答> / off / pause / resume / stop / verify <命令>）",
+            "Persistent Mode: keep working toward one goal over multiple rounds until done, you decide, or a limit is hit (status / on [objective] / answer <text> / off / pause / resume / stop / verify <command>)",
         ),
         PersistentUsage => (
             "用法：/persistent [status|on [目标]|answer <回答>|off|pause|resume|stop|verify <命令>]",
