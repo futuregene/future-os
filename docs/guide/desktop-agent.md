@@ -61,6 +61,18 @@ lock. Its continued existence is normal: ownership is determined by the OS lock.
 Do not delete it. Live or unclassifiable endpoints are preserved; only verified
 stale sockets can be reclaimed. Listener cleanup removes only its own endpoint.
 
+## Choosing host CLI models
+
+Enable Codex CLI and OpenCode CLI independently in Settings → Providers. Open the model selector, clear the list, check the models you want and save. A manual selection excludes newly discovered IDs. Select all (including new models) to follow the catalogue again. Rechecking, toggling the provider and restarting the Agent preserve the selection. Clients of the same host share it.
+
+Alternatively, use `future models opencode enable` and `future models opencode status`, then `future models opencode set_models opencode-go/subq-savant-1.4-free` to select one model (substitute a listed ID). `set_models` without IDs selects none; `all_models` follows the catalogue. Use `future models codex` for Codex. The corresponding TUI commands are `/opencode` and `/codex`.
+
+### OpenCode CLI
+
+The host needs OpenCode CLI v2, such as the CLI bundled with the macOS desktop app. FutureOS uses the CLI's login and imports only `opencode/` and `opencode-go/` chat models. Full model references include both prefixes, e.g. `opencode-cli/opencode-go/subq-savant-1.4-free`. A free label reflects the CLI name or catalogue rate, not account access or remaining quota. A failed request does not switch models.
+
+FutureOS sends the conversation and supported images, receives a complete reply per step, and handles tool validation, approval and execution. Standard OpenCode and contributor models use native prompts: OpenCode keeps archived sessions and inputs locally. Archiving is not deletion. Other Go models use transient generation. Catalogue estimates are not subscription charges, and output budgets are not server-enforced caps.
+
 ## Codex CLI models and attachments
 
 Enable Codex CLI in Settings → Providers to discover models for the host's signed-in account. Disabling it keeps `providers.codex-cli.models` overrides in `models.json` but removes them from the model list. Re-enabling applies overrides only to models available to the current account.

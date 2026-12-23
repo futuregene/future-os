@@ -129,6 +129,7 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "list_streaming_sessions",
     "new_session",
     "open_computer_use_settings",
+    "opencode_adapter",
     "probe_sandbox",
     "probe_thinking_level",
     "probe_windows_sandbox",
@@ -220,7 +221,7 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
             RetryPolicy::SameRequestId,
             ExecutionKind::Bounded,
         ),
-        "codex_adapter" | "sync_future_models" => {
+        "codex_adapter" | "opencode_adapter" | "sync_future_models" => {
             policy(NETWORK_TIMEOUT, RetryPolicy::Never, ExecutionKind::Bounded)
         }
         // Non-blocking catalogue refresh: it only starts a background fetch, so
@@ -397,6 +398,16 @@ mod tests {
                 command_policy(command).is_some(),
                 "missing policy for {command}"
             );
+        }
+    }
+
+    #[test]
+    fn cli_adapter_discovery_is_bounded_and_never_retried() {
+        for command in ["codex_adapter", "opencode_adapter"] {
+            let p = command_policy(command).unwrap();
+            assert_eq!(p.timeout, NETWORK_TIMEOUT);
+            assert_eq!(p.retry, RetryPolicy::Never);
+            assert_eq!(p.execution, ExecutionKind::Bounded);
         }
     }
 

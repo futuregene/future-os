@@ -41,6 +41,7 @@ const mockRemote = {
   installSkill: jest.fn(async () => {}),
   uninstallSkill: jest.fn(async () => true),
   refreshModels: jest.fn(async () => {}),
+  opencodeAdapter: jest.fn(async (_action: string, _modelIds?: string[]) => ({ enabled: false, state: "disabled", modelCount: 0 })),
   codexAdapter: jest.fn(async (_action: string) => ({ enabled: false, state: "disabled", modelCount: 0 })),
   listProviders: jest.fn(async () => providers),
   updateBuiltinProvider: jest.fn(async () => providers),
@@ -53,6 +54,8 @@ const mockRemote = {
 jest.mock("../../../remote/RemoteContext", () => ({ useRemoteControls: () => mockRemote }));
 jest.mock("../../../i18n/LanguageSettings", () => ({ LanguageSettings: () => null }));
 jest.mock("lucide-react-native", () => ({
+  Check: "Check",
+  Square: "Square",
   ArrowLeft: "ArrowLeft",
   Monitor: "Monitor",
   ChevronRight: "ChevronRight",
@@ -133,6 +136,7 @@ test("lists the desktop's built-in and custom providers, with the account provid
   await openProviders();
   expect(mockRemote.listProviders).toHaveBeenCalledTimes(1);
   expect(mockRemote.codexAdapter).not.toHaveBeenCalled();
+  expect(mockRemote.opencodeAdapter).not.toHaveBeenCalled();
   expect(link("DeepSeek").props.description).toContain("desktopSettings.providerKeySet");
   expect(link("Acme Gateway").props.description).toContain("desktopSettings.providerKeySet");
   // The sign-in provider has no editor: it renders as a plain, unpressable row.
@@ -772,7 +776,36 @@ test("the paired desktop owns Codex status and a successful change refreshes the
   expect(rendered().join(" ")).toContain("desktopSettings.codex.state.login_required");
   await act(async () => button("desktopSettings.codex.recheck").props.onPress());
   expect(rendered().join(" ")).toContain("desktopSettings.codex.state.ready");
+  expect(button("desktopSettings.adapterModels.choose")).toBeUndefined();
   await act(async () => toggle().props.onChange(false));
   expect(toggle().props.value).toBe(false);
+  expect(mockRemote.refreshModels).toHaveBeenCalledTimes(3);
+});
+
+test("an OpenCode-only host allows none, individual models, and automatic all", async () => {
+  mockRemote.capabilities.add("opencode_adapter_v1");
+  mockRemote.opencodeAdapter.mockImplementation(async () => ({
+    enabled: true, state: "ready", allModels: true, modelCount: 2,
+    models: [
+      { id: "opencode/foo-free", label: "Foo", free: true, enabled: true },
+      { id: "opencode-go/bar", label: "Bar", free: false, enabled: true },
+    ],
+  }));
+  await openProviders();
+  expect(mockRemote.codexAdapter).not.toHaveBeenCalled();
+  const press = (key: string) => act(async () => button(`desktopSettings.${key}`).props.onPress());
+  await press("adapterModels.choose");
+  expect(rendered()).toEqual(expect.arrayContaining(["desktopSettings.adapterModels.go", "desktopSettings.adapterModels.standard", "desktopSettings.adapterModels.free"]));
+  await press("adapterModels.none");
+  await press("save");
+  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("set_models", []);
+  await press("adapterModels.choose");
+  await act(async () => tree.root.findAll(node => node.props.accessibilityRole === "checkbox" && !!node.props.onPress)[0]!.props.onPress());
+  await press("save");
+  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("set_models", ["opencode/foo-free"]);
+  await press("adapterModels.choose");
+  await press("adapterModels.all");
+  await press("save");
+  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("all_models");
   expect(mockRemote.refreshModels).toHaveBeenCalledTimes(3);
 });

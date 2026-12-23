@@ -428,5 +428,25 @@ it("addresses the paired Agent for Codex and refreshes only that host’s models
   expect(invoke).toHaveBeenCalledWith("remote_peer_codex_adapter", { action: "enable", desktopId: "desktop_a" });
   expect(sent("list_models")[0]).toMatchObject({ desktopId: "desktop_a" });
   expect(panel.text()).toContain("Ready");
+  expect(panel.button("Choose models")).toBeUndefined();
+  expect(panel.text()).not.toContain("OpenCode CLI");
+  await panel.unmount();
+});
+
+it("gates OpenCode independently and sends the selected IDs to that peer", async () => {
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "remote_peer_opencode_adapter") {
+      const models = [{ id: "opencode-go/foo", label: "Foo", enabled: false, free: false }];
+      return { enabled: true, state: "ready", models, allModels: false, modelCount: 0 };
+    }
+    return args.command.type === "list_models" ? { models: [] } : hostView();
+  });
+  const panel = await mount({ peer: peer({ features: ["provider_management_v1", "opencode_adapter_v1"] }) });
+  expect(panel.text()).not.toContain("Codex CLI");
+  await act(async () => panel.button("Choose models")!.click());
+  await act(async () => panel.container.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+  await act(async () => panel.button("Save")!.click());
+  expect(invoke).toHaveBeenCalledWith("remote_peer_opencode_adapter", { desktopId: "desktop_a", action: "set_models", modelIds: ["opencode-go/foo"] });
+  expect(sent("list_models")[0]).toMatchObject({ desktopId: "desktop_a" });
   await panel.unmount();
 });

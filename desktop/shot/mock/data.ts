@@ -2015,6 +2015,8 @@ export const remotePeers: MockPeer[] = [
       "approval_tier_v1",
       "auto_approval_v1",
       "provider_management_v1",
+      "codex_adapter_v1",
+      "opencode_adapter_v1",
       "workspace_create_v1",
       "workspace_pinning_v1",
       // The host's skills go in the client's `/` menu, which is the capability

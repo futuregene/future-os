@@ -1254,7 +1254,10 @@ pub const MODELS_HELP: &str = r#"future models — list or refresh models from t
 
 Usage:
   future models [--json]           List what the agent can use right now
-  future models codex [status|enable|disable|recheck] [--json]   Manage the host Codex CLI adapter
+  future models codex|opencode [status|enable|disable|recheck] [--json]
+  future models codex|opencode set_models [ID ...] [--json]   Select only these models (no IDs = none)
+  future models codex|opencode all_models [--json]           Include all current and future models
+    Use IDs shown by status, e.g. future models opencode set_models opencode/foo-free opencode-go/foo
   future models refresh [--json]   Pull the Future platform catalogue
   future models providers [--json]           Provider + model configuration
   future models provider set <id> ...        Add or edit a provider

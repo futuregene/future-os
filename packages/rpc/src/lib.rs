@@ -19,6 +19,7 @@
 //! ([`session_errors`]).
 
 pub mod approval_assessment;
+pub mod cli_adapter;
 pub mod cli_capabilities;
 pub mod command_policy;
 pub mod connection;

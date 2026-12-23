@@ -9,6 +9,8 @@ pub(crate) struct Pricing {
     rates: crate::models::Cost,
     overrides: [bool; 4],
     codex: bool,
+    opencode_priced: bool,
+    tiers: Vec<(u64, crate::models::Cost)>,
 }
 
 impl Pricing {
@@ -16,7 +18,17 @@ impl Pricing {
         let codex = model.is_some_and(|m| {
             m.provider == crate::llm::codex::PROVIDER && m.base_url == crate::llm::codex::ENDPOINT
         });
+        let oc = model.filter(|m| {
+            m.provider == crate::llm::opencode::PROVIDER
+                && m.base_url == crate::llm::opencode::ENDPOINT
+        });
         Self {
+            opencode_priced: oc
+                .is_some_and(|m| m.compat.get("openCodePriced") == Some(&Value::Bool(true))),
+            tiers: oc
+                .and_then(|m| m.compat.get("openCodeTiers"))
+                .and_then(|t| serde_json::from_value(t.clone()).ok())
+                .unwrap_or_default(),
             model: model
                 .filter(|m| !m.provider.is_empty())
                 .map(|m| format!("{}/{}", m.provider, m.id))
@@ -35,6 +47,24 @@ impl Pricing {
             usage.cache_read_tokens.unwrap_or_default(),
             writes,
         );
+        if let Some((_, tier)) = self
+            .tiers
+            .iter()
+            .filter(|(size, _)| usage.prompt_tokens.max(0) as u64 > *size)
+            .max_by_key(|(size, _)| *size)
+        {
+            let prices = tier.parts(
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                usage.cache_read_tokens.unwrap_or_default(),
+                writes,
+            );
+            for (i, part) in amounts.iter_mut().enumerate() {
+                if !self.overrides[i] {
+                    *part = prices[i];
+                }
+            }
+        }
         if self.codex {
             let meta = metadata(usage);
             let ttl12 = meta["cacheWrite12hTokens"]
@@ -59,14 +89,15 @@ impl Pricing {
     }
 
     pub fn priced(&self) -> bool {
-        [
-            self.rates.input,
-            self.rates.output,
-            self.rates.cache_read,
-            self.rates.cache_write,
-        ]
-        .iter()
-        .any(|v| *v > 0.)
+        self.opencode_priced
+            || [
+                self.rates.input,
+                self.rates.output,
+                self.rates.cache_read,
+                self.rates.cache_write,
+            ]
+            .iter()
+            .any(|v| *v > 0.)
             || self.overrides.iter().all(|v| *v)
     }
 
@@ -88,6 +119,15 @@ impl Pricing {
         if let Some(cost) = u.credit_cost {
             row["creditCost"] = json!(cost);
             row["source"] = json!("provider");
+        }
+        // OpenCode reports USD, not platform credits. Preserve even a true zero.
+        if let Some(cost) = u
+            .provider_metadata
+            .as_ref()
+            .and_then(|m| m.get("opencode"))
+            .and_then(|v| v["providerCostUsd"].as_f64())
+        {
+            row["providerCostUsd"] = json!(cost);
         }
         if self.codex {
             // Codex's amount has no guaranteed currency. Preserve it separately;

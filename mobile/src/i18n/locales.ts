@@ -1295,6 +1295,36 @@ export const resources = {
         providers: "Providers",
         providerKey: "Provider",
         providerForm: "Custom provider",
+        opencode: {
+          title: "OpenCode CLI",
+          hint: "Use OpenCode Go and OpenCode models on the host. Shared by all clients and off by default.",
+          checked: "Checked {{time}}",
+          recheck: "Recheck",
+          saveFailed: "Could not apply the change. Check the host connection and try again.",
+          state: {
+            disabled: "Off",
+            checking: "Checking…",
+            ready: "Ready",
+            not_installed: "Install OpenCode CLI on the host, then recheck.",
+            login_required: "Sign in to OpenCode on the host, then recheck.",
+            incompatible: "Update OpenCode CLI on the host, then recheck.",
+            no_models: "OpenCode returned no models. Check the host configuration.",
+            timeout: "OpenCode timed out. Check the host’s connection and retry.",
+            failed: "Could not start OpenCode. Check the CLI on the host and retry.",
+            conflict: "Another provider uses the ID opencode-cli. Resolve the conflict on the host."
+          }
+        },
+        adapterModels: {
+          choose: "Choose models",
+          all: "All (including future models)",
+          none: "None",
+          free: "Free",
+          go: "OpenCode Go",
+          standard: "OpenCode",
+          selected: "{{selected}} of {{total}} selected",
+          auto: "New models are enabled automatically",
+          manual: "Only checked models are enabled"
+        },
         codex: {
           title: "Codex CLI",
           hint: "Use the host’s Codex login. Shared by all clients and off by default. Codex CLI determines how Ultra and Persistent work.",
@@ -2731,6 +2761,36 @@ export const resources = {
         providers: "提供商",
         providerKey: "提供商设置",
         providerForm: "自定义提供商",
+        opencode: {
+          title: "OpenCode CLI",
+          hint: "使用主机上的 OpenCode Go 和 OpenCode 模型。所有客户端共享，默认关闭。",
+          checked: "上次检查：{{time}}",
+          recheck: "重新检查",
+          saveFailed: "未能应用更改，请检查与主机的连接后重试。",
+          state: {
+            disabled: "已关闭",
+            checking: "检查中…",
+            ready: "可用",
+            not_installed: "请在主机上安装 OpenCode CLI 后重新检查。",
+            login_required: "请在主机上登录 OpenCode 后重新检查。",
+            incompatible: "请更新主机上的 OpenCode CLI 后重新检查。",
+            no_models: "OpenCode 未返回模型，请检查主机上的配置。",
+            timeout: "OpenCode 检查超时，请检查主机网络后重试。",
+            failed: "无法启动 OpenCode，请检查主机上的 CLI 后重试。",
+            conflict: "其他提供商已使用 opencode-cli 标识，请在主机上解决冲突。"
+          }
+        },
+        adapterModels: {
+          choose: "选择模型",
+          all: "全选（含新增模型）",
+          none: "全不选",
+          free: "免费",
+          go: "OpenCode Go",
+          standard: "OpenCode",
+          selected: "已选 {{selected}} / {{total}}",
+          auto: "自动启用新增模型",
+          manual: "仅启用勾选的模型"
+        },
         codex: {
           title: "Codex CLI",
           hint: "使用主机上的 Codex 账号，所有客户端共享，默认关闭。「超强」和「持续」的实际行为由 Codex CLI 决定。",

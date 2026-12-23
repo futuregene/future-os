@@ -1321,6 +1321,13 @@ impl Supervisor {
     /// advertised capability needs.
     pub fn handshake_presence(&self, pair_id: &str, bridge_instance_id: &str) -> serde_json::Value {
         let mut payload = self.presence_heartbeat_payload(pair_id, bridge_instance_id);
+        // Leave room for the OpenCode capability. An active controller has no
+        // other holder; preserve the full identity when reporting standby.
+        if let Some(fields) = payload.as_object_mut() {
+            if fields.get("holder").is_some_and(serde_json::Value::is_null) {
+                fields.remove("holder");
+            }
+        }
         if let Some(version) = payload
             .get_mut("catalogVersion")
             .and_then(serde_json::Value::as_object_mut)

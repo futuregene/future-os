@@ -1,5 +1,6 @@
 //! Tests for the auth / model / provider command handlers.
 
+use crate::models::CliAdapterExt;
 use crate::rpc::RpcCommand;
 
 use crate::rpc::commands::test_support::*;
@@ -23,7 +24,8 @@ fn codex_is_opt_in_and_disable_invalidates_a_pending_check_without_losing_settin
     assert!(!path.exists());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, r#"{"extra":42,"defaultModel":"codex-cli/test"}"#).unwrap();
-    crate::config::providers::set_codex_enabled(true).unwrap();
+    crate::config::providers::patch_adapter_setting("codexAdapterEnabled", Some(true.into()))
+        .unwrap();
     assert!(
         crate::config::load_settings(&path)
             .unwrap()
@@ -50,7 +52,7 @@ fn codex_is_opt_in_and_disable_invalidates_a_pending_check_without_losing_settin
 
 #[test]
 fn codex_recheck_keeps_the_live_catalog_until_publication_and_disable_wins() {
-    use super::providers::codex_adapter_with;
+    use super::providers::cli_adapter_with;
     use crate::llm::codex;
     let _serial = codex::TEST_POOL.blocking_lock();
     let epoch = codex::runtime_generation();
@@ -80,10 +82,12 @@ fn codex_recheck_keeps_the_live_catalog_until_publication_and_disable_wins() {
         .model_registry
         .write()
         .replace_codex_models(vec![model("before")]);
-    let result = codex_adapter_with(&state, "1", "recheck", || {
+    let mut recheck = make_cmd("codex_adapter");
+    recheck.message = "recheck".into();
+    let result = cli_adapter_with(&state, "1", &recheck, |_| {
         assert_eq!(lookup("before").unwrap().context_window, 828_400);
         assert!(lookup("after").is_none());
-        let concurrent = codex_adapter_with(&state, "2", "recheck", || panic!("duplicate probe"));
+        let concurrent = cli_adapter_with(&state, "2", &recheck, |_| panic!("duplicate probe"));
         assert_eq!(parse_response(&concurrent)["data"]["state"], "checking");
         Ok((ready(), vec![model("after")]))
     });
@@ -91,8 +95,10 @@ fn codex_recheck_keeps_the_live_catalog_until_publication_and_disable_wins() {
     assert!(lookup("before").is_none());
     assert!(lookup("after").is_some());
     assert_eq!(codex::runtime_generation(), epoch);
-    let result = codex_adapter_with(&state, "3", "recheck", || {
-        super::providers::codex_adapter(&state, "4", "disable");
+    let result = cli_adapter_with(&state, "3", &recheck, |_| {
+        let mut disable = make_cmd("codex_adapter");
+        disable.message = "disable".into();
+        super::providers::cli_adapter(&state, "4", &disable);
         assert!(lookup("after").is_none());
         Ok((ready(), vec![model("late")]))
     });
@@ -101,17 +107,221 @@ fn codex_recheck_keeps_the_live_catalog_until_publication_and_disable_wins() {
     assert_ne!(codex::runtime_generation(), epoch);
 }
 
+fn adapter_cmd(command: &str, action: &str, ids: &[&str]) -> RpcCommand {
+    let mut cmd = make_cmd(command);
+    cmd.message = action.into();
+    // The protobuf repeated field arrives as Some([]) even for other actions.
+    cmd.enabled_models = Some(ids.iter().map(|id| (*id).to_owned()).collect());
+    cmd
+}
+
+fn fake_discovery(
+    adapter: crate::models::CliAdapter,
+    ids: &[&str],
+) -> (crate::llm::codex::Status, Vec<crate::models::Model>) {
+    let models = ids
+        .iter()
+        .map(|&id| crate::models::Model {
+            provider: adapter.provider().into(),
+            base_url: adapter.endpoint().into(),
+            api: "openai-responses".into(),
+            id: id.into(),
+            name: format!("Label: {id}"),
+            cost: crate::models::Cost {
+                input: if id == "zero" { 0.0 } else { 1.0 },
+                ..Default::default()
+            },
+            output: vec!["text".into()],
+            context_window: 64_000,
+            ..Default::default()
+        })
+        .collect();
+    (
+        crate::llm::codex::Status::checked("ready", Some("1.2.3".into())),
+        models,
+    )
+}
+
 #[test]
-fn codex_thinking_probe_cannot_start_a_disabled_adapter() {
+fn cli_selection_filters_requests_and_lists_without_losing_discovery_or_overrides() {
+    use super::providers::cli_adapter_with;
+    use serde_json::json;
+    let home = TestHome::new();
+    let path = home.models_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json!({"providers": {
+        "opencode-cli": {"models":[{"id":"opencode/foo-free","contextWindow":123456}, {"id":"opencode-go/foo","name":"Configured Go"}]},
+        "other": {"models":[{"id":"opencode-cli/opencode-go/foo"}]}
+    }}).to_string()).unwrap();
+    let state = make_app_state();
+    let oc = "opencode_adapter";
+    let codex = "codex_adapter";
+    let action = |provider, action, ids: &[&str]| {
+        parse_response(&handle_command_internal(
+            &state,
+            adapter_cmd(provider, action, ids),
+        ))
+    };
+    let enable = |provider, ids: &[&str]| {
+        parse_response(&cli_adapter_with(
+            &state,
+            "1",
+            &adapter_cmd(provider, "enable", &[]),
+            |a| Ok(fake_discovery(a, ids)),
+        ))
+    };
+    let free = "opencode-cli/opencode/foo-free";
+    let paid = "opencode-cli/opencode-go/foo";
+    assert_eq!(action(oc, "status", &[])["data"]["enabled"], false);
+    assert_eq!(action(oc, "recheck", &[])["data"]["state"], "disabled");
+    assert!(!home.settings_path().exists());
+    assert!(!state.model_registry.read().is_model_available(paid));
+    enable(codex, &["zero", "another"]);
+    let initial = enable(oc, &["opencode/foo-free", "opencode-go/foo"]);
+    assert_eq!(initial["data"]["version"], "1.2.3");
+    assert_eq!(initial["data"]["allModels"], true);
+    assert_eq!(initial["data"]["modelCount"], 2);
+    assert_eq!(
+        action(codex, "set_models", &["zero"])["data"]["models"][0]["free"],
+        false,
+        "a missing Codex price is not a free offer"
+    );
+    let selected = action(oc, "set_models", &["opencode/foo-free"]);
+    assert_eq!(selected["data"]["modelCount"], 1);
+    assert_eq!(selected["data"]["allModels"], false);
+    assert_eq!(
+        selected["data"]["models"],
+        json!([
+            {"id":"opencode/foo-free","label":"Label: opencode/foo-free","enabled":true,"free":true},
+            {"id":"opencode-go/foo","label":"Configured Go","enabled":false,"free":false}
+        ])
+    );
+    assert_eq!(action(oc, "set_models", &[paid])["success"], false);
+    state.model_registry.write().reload();
+    {
+        let registry = state.model_registry.read();
+        let (canonical, model, key) = registry.resolve_request_target(free).unwrap();
+        assert_eq!(canonical, free);
+        assert_eq!(model.context_window, 123456);
+        assert_eq!(model.base_url, crate::llm::opencode::ENDPOINT);
+        assert!(key.is_empty());
+        for blocked in [paid, "codex-cli/another"] {
+            assert!(!registry.reference_is_stale(blocked));
+            assert!(registry.resolve_request_target(blocked).is_none());
+            assert!(registry.replacement_model(blocked).is_none());
+        }
+        assert!(registry.is_model_available("codex-cli/zero"));
+    }
+    let list = parse_response(&handle_command_internal(&state, make_cmd("list_models")));
+    let rows: Vec<_> = list["data"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["provider"] == "opencode-cli")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "opencode/foo-free");
+    for command in ["set_model", "set_default_model"] {
+        let mut cmd = make_cmd(command);
+        cmd.model_id = paid.into();
+        assert_eq!(
+            parse_response(&handle_command_internal(&state, cmd))["success"],
+            false
+        );
+    }
+    let none = action(oc, "set_models", &[]);
+    assert_eq!(none["data"]["modelCount"], 0);
+    assert_eq!(none["data"]["allModels"], false);
+    assert_eq!(none["data"]["models"].as_array().unwrap().len(), 2);
+    assert!(!state.model_registry.read().is_model_available(free));
+    assert_eq!(action(oc, "disable", &[])["data"]["enabled"], false);
+    let settings = crate::config::load_settings(&home.settings_path()).unwrap();
+    assert!(settings.codex_adapter_enabled && !settings.opencode_adapter_enabled);
+    assert_eq!(
+        settings.codex_adapter_models,
+        Some(vec!["zero".to_string()])
+    );
+    assert_eq!(settings.opencode_adapter_models, Some(vec![]));
+    assert_eq!(enable(oc, &["opencode/foo-free"])["data"]["modelCount"], 0);
+    assert_eq!(action(oc, "all_models", &[])["data"]["modelCount"], 1);
+    assert!(read_json(&home.settings_path())
+        .get("opencodeAdapterModels")
+        .is_none());
+    let rechecked = cli_adapter_with(&state, "2", &adapter_cmd(oc, "recheck", &[]), |a| {
+        Ok(fake_discovery(a, &["opencode/foo-free", "opencode/new"]))
+    });
+    assert_eq!(parse_response(&rechecked)["data"]["modelCount"], 2);
+    assert_eq!(action(codex, "status", &[])["data"]["modelCount"], 1);
+}
+
+#[test]
+fn cli_selection_during_recheck_applies_immediately_and_to_new_discoveries() {
+    use super::providers::cli_adapter_with;
+    let home = TestHome::new();
+    let state = make_app_state();
+    let oc = "opencode_adapter";
+    let cmd = |action| adapter_cmd(oc, action, &[]);
+    cli_adapter_with(&state, "1", &cmd("enable"), |a| {
+        Ok(fake_discovery(a, &["opencode/old"]))
+    });
+    let result = cli_adapter_with(&state, "2", &cmd("recheck"), |a| {
+        let change = adapter_cmd(oc, "set_models", &["opencode/new"]);
+        let reply = parse_response(&handle_command_internal(&state, change));
+        assert_eq!(reply["data"]["state"], "checking");
+        assert_eq!(reply["data"]["modelCount"], 0);
+        assert!(!state
+            .model_registry
+            .read()
+            .is_model_available("opencode-cli/opencode/old"));
+        Ok(fake_discovery(
+            a,
+            &["opencode/new", "opencode/old", "opencode/later"],
+        ))
+    });
+    assert_eq!(parse_response(&result)["data"]["modelCount"], 1);
+    let settings = crate::config::load_settings(&home.settings_path()).unwrap();
+    assert!(settings.opencode_adapter_enabled);
+    assert_eq!(
+        settings.opencode_adapter_models,
+        Some(vec!["opencode/new".to_string()])
+    );
+    let fresh = crate::rpc::ControlPlane::default();
+    let mut registry = crate::models::Registry::from_models_and_auth(vec![], "{}");
+    let adapter = crate::models::CliAdapter::OpenCode;
+    fresh.restore_adapter(
+        adapter,
+        &settings,
+        &mut registry,
+        fake_discovery(adapter, &["opencode/new", "opencode/later"]),
+    );
+    assert!(registry.is_model_available("opencode-cli/opencode/new"));
+    assert!(!registry.is_model_available("opencode-cli/opencode/later"));
+    std::fs::write(home.settings_path(), "invalid").unwrap();
+    let failed = parse_response(&handle_command_internal(&state, cmd("all_models")));
+    assert_eq!(failed["success"], false);
+    assert!(state
+        .model_registry
+        .read()
+        .is_model_available("opencode-cli/opencode/new"));
+    assert!(!state
+        .model_registry
+        .read()
+        .is_model_available("opencode-cli/opencode/later"));
+}
+
+#[test]
+fn cli_thinking_probe_cannot_start_a_disabled_adapter() {
     let _home = TestHome::new();
     let state = make_app_state();
-    let mut cmd = make_cmd("probe_thinking_level");
-    let mut spec = probe_spec(crate::llm::codex::ENDPOINT, "ultra");
-    spec.provider_id = crate::llm::codex::PROVIDER.into();
-    cmd.thinking_probe = Some(spec);
-    let reply = parse_response(&handle_command_internal(&state, cmd));
-    assert_eq!(reply["success"], false);
-    assert!(reply["error"].as_str().unwrap().contains("not ready"));
+    for adapter in crate::models::CliAdapter::ALL {
+        let mut cmd = make_cmd("probe_thinking_level");
+        let mut spec = probe_spec(adapter.endpoint(), "ultra");
+        spec.provider_id = adapter.provider().into();
+        cmd.thinking_probe = Some(spec);
+        let reply = parse_response(&handle_command_internal(&state, cmd));
+        assert_eq!(reply["success"], false);
+        assert!(reply["error"].as_str().unwrap().contains("not ready"));
+    }
 }
 
 #[test]

@@ -218,11 +218,13 @@ pub async fn list_agent_providers() -> Result<ProvidersView, crate::Error> {
 }
 
 /// Accept the same explicit actions from local Settings and paired clients.
-pub async fn codex_adapter(action: &str) -> Result<serde_json::Value, crate::Error> {
-    if !matches!(action, "status" | "enable" | "disable" | "recheck") {
-        return Err("Invalid Codex adapter action.".into());
-    }
-    crate::agent_bridge::config::codex_adapter(action).await
+pub async fn cli_adapter(
+    adapter: future_rpc::cli_adapter::CliAdapter,
+    action: &str,
+    model_ids: Option<&[String]>,
+) -> Result<serde_json::Value, crate::Error> {
+    adapter.validate(action, model_ids)?;
+    crate::agent_bridge::config::cli_adapter(adapter, action, model_ids.unwrap_or_default()).await
 }
 
 /// Re-read the config files and rebuild the view with an already-fetched

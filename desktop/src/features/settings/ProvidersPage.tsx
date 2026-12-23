@@ -9,6 +9,7 @@ import {
   codexAdapter,
   deleteCustomProvider,
   listAgentProviders,
+  opencodeAdapter,
   peekAgentProviders,
   probeThinkingLevel,
   updateBuiltinProvider,
@@ -18,7 +19,7 @@ import { errorMessage } from "../../lib/errors";
 import { emitFutureEvent, onFutureEvent } from "../../lib/futureEvents";
 import { useAsyncResource } from "../../lib/useAsyncResource";
 import { BuiltinProviderKeyDialog } from "./BuiltinProviderKeyDialog";
-import { CodexAdapterSettings } from "./CodexAdapterSettings";
+import { CliAdapterSettings } from "./CliAdapterSettings";
 import { CustomProviderDialog } from "./CustomProviderDialog";
 import { SettingsList, SettingsRow, SettingsSection } from "./SettingsPrimitives";
 
@@ -173,7 +174,8 @@ export function ProvidersPage({
       {actionError ? <p className="text-sm text-danger">{actionError}</p> : null}
       {hint ? <p className="text-sm text-ink-soft">{hint}</p> : null}
 
-      <CodexAdapterSettings request={codexAdapter} onChanged={onProvidersChanged} />
+      <CliAdapterSettings adapter="codex" request={codexAdapter} onChanged={onProvidersChanged} />
+      <CliAdapterSettings adapter="opencode" request={opencodeAdapter} onChanged={onProvidersChanged} />
       <SettingsSection title={t("providers.builtinTitle")}>
         <SettingsList>
           {visibleBuiltinProviders.map(provider => (

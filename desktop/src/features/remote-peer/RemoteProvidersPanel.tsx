@@ -1,11 +1,11 @@
-import type { BuiltinProvider, CodexAdapterAction, CustomProvider, ProvidersView } from "../../integrations/agent/providers";
+import type { BuiltinProvider, CliAdapterArgs, CustomProvider, ProvidersView } from "../../integrations/agent/providers";
 import type { CustomProviderSubmit } from "../settings/CustomProviderDialog";
 import type { RemotePeer } from "./remotePeerClient";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { BuiltinProviderKeyDialog } from "../settings/BuiltinProviderKeyDialog";
-import { CodexAdapterSettings } from "../settings/CodexAdapterSettings";
+import { CliAdapterSettings } from "../settings/CliAdapterSettings";
 import { CustomProviderDialog } from "../settings/CustomProviderDialog";
 import { SettingsList, SettingsRow, SettingsSection } from "../settings/SettingsPrimitives";
 import { forgetHostCatalogue, hostModels } from "./remoteHostCatalog";
@@ -14,6 +14,7 @@ import {
   listRemoteProviders,
   probeRemoteThinkingLevel,
   remoteCodexAdapter,
+  remoteOpencodeAdapter,
   updateRemoteBuiltinProvider,
   upsertRemoteCustomProvider,
 } from "./remotePeerClient";
@@ -50,7 +51,8 @@ export function RemoteProvidersPanel({
   const [editingBuiltin, setEditingBuiltin] = useState<BuiltinProvider | null>(null);
   const [removing, setRemoving] = useState<CustomProvider | null>(null);
 
-  const adapter = useCallback((action: CodexAdapterAction) => remoteCodexAdapter(peer.desktopId, action), [peer.desktopId]);
+  const codex = useCallback((...args: CliAdapterArgs) => remoteCodexAdapter(peer.desktopId, ...args), [peer.desktopId]);
+  const opencode = useCallback((...args: CliAdapterArgs) => remoteOpencodeAdapter(peer.desktopId, ...args), [peer.desktopId]);
   const load = useCallback(async () => {
     setError(null);
     try {
@@ -120,19 +122,20 @@ export function RemoteProvidersPanel({
       {error ? <p className="text-xs text-danger">{error}</p> : null}
       {hint ? <p className="text-xs text-ink-muted">{hint}</p> : null}
 
-      {available && peer.features.includes("codex_adapter_v1")
+      {available && (["codex", "opencode"] as const).map(adapter => peer.features.includes(`${adapter}_adapter_v1`)
         ? (
-            <CodexAdapterSettings
-              key={peer.desktopId}
+            <CliAdapterSettings
+              key={`${peer.desktopId}:${adapter}`}
+              adapter={adapter}
               desktopId={peer.desktopId}
-              request={adapter}
+              request={adapter === "codex" ? codex : opencode}
               onChanged={() => {
                 forgetHostCatalogue(peer.desktopId, "models");
                 void hostModels(peer.desktopId).catch(() => undefined);
               }}
             />
           )
-        : null}
+        : null)}
       <SettingsList>
         {custom.map(provider => (
           <SettingsRow

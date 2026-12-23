@@ -951,6 +951,35 @@ function persistentSnapshot() {
   };
 }
 
+function demoAdapter(openCode: boolean) {
+  const catalog = openCode
+    ? [
+        ["opencode-go/subq-savant-1.4-free", "OpenCode Go · SubQ Savant 1.4"],
+        ["opencode-go/glm-5.4", "OpenCode Go · GLM-5.4"],
+        ["opencode/deepseek-v4.1-flash-free", "OpenCode · DeepSeek V4.1 Flash"],
+        ["opencode/big-pickle", "OpenCode · Big Pickle"],
+      ] as const
+    : [["gpt-5.4", "GPT-5.4"], ["gpt-5.3-codex", "GPT-5.3 Codex"]] as const;
+  let enabled = false;
+  let selection: string[] | undefined;
+  return ({ action, modelIds }: { action: string; modelIds?: string[] }) => {
+    if (action === "enable" || action === "disable")
+      enabled = action === "enable";
+    if (action === "set_models" || action === "all_models")
+      selection = action === "all_models" ? undefined : modelIds;
+    const models = catalog.map(([id, label]) => ({ id, label, enabled: selection?.includes(id) ?? true, free: id.endsWith("-free") || id === "opencode/big-pickle" }));
+    return {
+      enabled,
+      state: enabled ? "ready" : "disabled",
+      version: openCode ? "2.6.7" : "0.179.0",
+      checkedAtMs: null,
+      modelCount: enabled ? models.filter(model => model.enabled).length : 0,
+      allModels: selection === undefined,
+      models,
+    };
+  };
+}
+
 const handlers: Record<string, (args: any) => unknown> = {
   get_fusion_settings: () => fusionSettings,
   update_fusion_settings: args => saveFusionSettings(args.input as FusionSettingsPatch),
@@ -1593,6 +1622,10 @@ const handlers: Record<string, (args: any) => unknown> = {
     return null;
   },
   sync_future_models: () => ({ synced: true, modelCount: models.length, revision: 42 }),
+  codex_adapter: demoAdapter(false),
+  opencode_adapter: demoAdapter(true),
+  remote_peer_codex_adapter: demoAdapter(false),
+  remote_peer_opencode_adapter: demoAdapter(true),
   list_agent_providers: () => providersView,
   upsert_custom_provider: () => providersView,
   update_builtin_provider: () => providersView,

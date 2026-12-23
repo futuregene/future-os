@@ -4,6 +4,7 @@
 
 pub(crate) mod adapters;
 pub(crate) mod codex;
+pub(crate) mod opencode;
 pub mod probe;
 #[cfg(test)]
 mod route_headers_tests;
@@ -23,6 +24,10 @@ use serde_json::Value;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+
+#[derive(Debug, thiserror::Error)]
+#[error("CLI model `{0}` is no longer available. Check the provider and model selection in Settings or choose another model.")]
+pub(crate) struct InactiveCliModel(String);
 
 const DEFAULT_CONTENT_IDLE_SECS: u64 = 300;
 pub(crate) const UPSTREAM_DISCONNECTED: &str = "[UPSTREAM_DISCONNECTED]";
@@ -247,6 +252,10 @@ impl Client {
             .read()
             .resolve_request_target(&source.canonical_model)
             .ok_or_else(|| {
+                use crate::models::{CliAdapter, CliAdapterExt};
+                if CliAdapter::for_reference(&source.canonical_model).is_some() {
+                    return InactiveCliModel(source.canonical_model.clone()).into();
+                }
                 anyhow::anyhow!(
                     "model `{}` is no longer available and no configured replacement exists",
                     source.canonical_model
@@ -753,6 +762,11 @@ impl LLMProvider for Client {
         }
         if target.route.provider_id == codex::PROVIDER && target.route.base_url == codex::ENDPOINT {
             return Ok(codex::stream(target, request));
+        }
+        if target.route.provider_id == opencode::PROVIDER
+            && target.route.base_url == opencode::ENDPOINT
+        {
+            return opencode::stream(target, request).await;
         }
         let http_client = self.http.select(target.route.skip_tls_verify);
         upload_inline_videos(http_client, &target, &mut request).await;
@@ -1313,6 +1327,19 @@ mod tests {
         assert_eq!(latest.capabilities.context_window, 32_000);
         assert!(latest.capabilities.supports_image_input);
         assert_eq!(latest.generation.max_output_tokens, Some(4_000));
+    }
+
+    #[test]
+    fn deselected_cli_models_are_not_transient_transport_errors() {
+        let registry = std::sync::Arc::new(parking_lot::RwLock::new(
+            crate::models::Registry::from_models_and_auth(vec![], "{}"),
+        ));
+        for id in ["codex-cli/model", "opencode-cli/opencode-go/model"] {
+            let client = Client::from_live_model(id.into(), registry.clone());
+            let error = client.target_for_request().unwrap_err();
+            assert!(error.is::<super::InactiveCliModel>());
+            assert!(error.to_string().contains(id));
+        }
     }
 
     #[test]

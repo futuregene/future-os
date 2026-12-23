@@ -308,6 +308,37 @@
     }
   },
   "providers": {
+    "opencode": {
+      "title": "OpenCode CLI",
+      "hint": "Use OpenCode Go and OpenCode models on the host. Shared by all clients and off by default.",
+      "checked": "Checked {{time}}",
+      "recheck": "Recheck",
+      "unavailable": "Could not read the host’s OpenCode settings. Try again.",
+      "saveFailed": "Could not apply the change. Check the host connection and try again.",
+      "state": {
+        "disabled": "Off",
+        "checking": "Checking…",
+        "ready": "Ready",
+        "not_installed": "Install OpenCode CLI on the host, then recheck.",
+        "login_required": "Sign in to OpenCode on the host, then recheck.",
+        "incompatible": "Update OpenCode CLI on the host, then recheck.",
+        "no_models": "OpenCode returned no models. Check the host configuration.",
+        "timeout": "OpenCode timed out. Check the host’s connection and retry.",
+        "failed": "Could not start OpenCode. Check the CLI on the host and retry.",
+        "conflict": "Another provider uses the ID opencode-cli. Resolve the conflict on the host."
+      }
+    },
+    "adapterModels": {
+      "choose": "Choose models",
+      "all": "All (including future models)",
+      "none": "None",
+      "free": "Free",
+      "go": "OpenCode Go",
+      "standard": "OpenCode",
+      "selected": "{{selected}} of {{total}} selected",
+      "auto": "New models are enabled automatically",
+      "manual": "Only checked models are enabled"
+    },
     "codex": {
       "title": "Codex CLI",
       "hint": "Use the host’s Codex login. Shared by all clients and off by default. Codex CLI determines how Ultra and Persistent work.",
