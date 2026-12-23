@@ -10,7 +10,7 @@ use super::{Cost, Model};
 use serde::Deserialize;
 use std::{collections::HashMap, sync::LazyLock};
 
-const CNY_PER_USD: f64 = 7.0;
+pub(crate) const CNY_PER_USD: f64 = 7.0;
 
 // The embedded file and models.json overrides use the same units and schema.
 // Model aliases are resolved before lookup, not in the accounting loop.

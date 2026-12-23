@@ -2419,9 +2419,7 @@ impl Loop {
         if cost > 0.0 {
             *self.cumulative_cost.lock() += cost;
         }
-        self.cumulative_cost_split
-            .lock()
-            .record_request(parts, pricing.priced(), u.credit_cost);
+        pricing.record_session(&mut self.cumulative_cost_split.lock(), u, parts);
     }
 }
 

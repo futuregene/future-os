@@ -301,6 +301,12 @@ pub struct SessionStatsPayload {
     pub estimated_cost_cny: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimate_partial: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_code_cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_code_partial: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

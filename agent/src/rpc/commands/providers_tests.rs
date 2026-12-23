@@ -127,9 +127,18 @@ fn fake_discovery(
             api: "openai-responses".into(),
             id: id.into(),
             name: format!("Label: {id}"),
+            compat: [(
+                "openCodeFree".into(),
+                serde_json::json!(id.ends_with("-free")),
+            )]
+            .into(),
             input: vec!["text".into(), "image".into()],
             cost: crate::models::Cost {
-                input: if id == "zero" { 0.0 } else { 1.0 },
+                input: if id == "zero" || id.ends_with("-free") {
+                    0.0
+                } else {
+                    1.0
+                },
                 ..Default::default()
             },
             output: vec!["text".into()],

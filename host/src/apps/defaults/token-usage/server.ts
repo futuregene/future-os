@@ -173,6 +173,8 @@ type Charge = Counts & {
   requestsEstimated: boolean;
   credits: number | null;
   estimatedCostCny: number | null;
+  openCodeCostUsd: number | null;
+  openCodeReports?: number;
   reasoningTokens: number | null;
 };
 
@@ -188,6 +190,9 @@ function charge(item: Row, model = UNKNOWN_MODEL): Charge {
     reasoningTokens: numberOrNull(item.reasoningTokens ?? item.reasoning_tokens),
     credits: numberOrNull(item.creditCost ?? item.credit_cost),
     estimatedCostCny: numberOrNull(item.estimatedCostCny ?? item.estimated_cost_cny),
+    // OpenCode session.cost is in USD. It may itself be a catalogue estimate,
+    // not an invoice. Never add it to the CNY estimate or platform credits.
+    openCodeCostUsd: numberOrNull(item.providerCostUsd ?? item.provider_cost_usd),
     requests: 1,
     requestsEstimated: false,
   };
@@ -221,6 +226,7 @@ function totals() {
     prompt: 0, cacheRead: 0, cacheWrite: 0, uncached: 0, completion: 0, tokens: 0,
     requests: 0, requestsEstimated: false,
     credits: null as number | null, estimatedCostCny: null as number | null, reasoningTokens: null as number | null,
+    openCodeCostUsd: null as number | null, openCodeRequests: 0, openCodeReports: 0,
     missingCredits: false, missingEstimate: false, missingReasoning: false,
   };
 }
@@ -235,6 +241,13 @@ function add(sum: ReturnType<typeof totals>, row: Charge, reasoning = row.reason
   sum.requests += row.requests;
   sum.requestsEstimated ||= row.requestsEstimated;
   // Add only known amounts, with explicit coverage. A true zero is a report.
+  if (row.model.startsWith("opencode-cli/")) {
+    sum.openCodeRequests += row.requests;
+    if (row.openCodeCostUsd != null) {
+      sum.openCodeReports += row.openCodeReports ?? 1;
+      sum.openCodeCostUsd = (sum.openCodeCostUsd ?? 0) + row.openCodeCostUsd;
+    }
+  }
   if (row.credits == null) sum.missingCredits = true;
   else sum.credits = (sum.credits ?? 0) + row.credits;
   if (row.estimatedCostCny == null) sum.missingEstimate = true;
@@ -290,10 +303,12 @@ function legacyCharges(run: Charge, events: Row[], assistants: number, metadata:
       // Multiple chunks with the same explicit request id: prefer a cache
       // breakdown and preserve a price reported on a different chunk.
       if (previous.detailed && !detailed) {
+        previous.item.openCodeCostUsd ??= item.openCodeCostUsd;
         previous.item.credits ??= item.credits;
         previous.item.estimatedCostCny ??= item.estimatedCostCny;
         continue;
       }
+      item.openCodeCostUsd ??= previous.item.openCodeCostUsd;
       item.credits ??= previous.item.credits;
       item.estimatedCostCny ??= previous.item.estimatedCostCny;
       item.reasoningTokens ??= previous.item.reasoningTokens;
@@ -316,6 +331,7 @@ function legacyCharges(run: Charge, events: Row[], assistants: number, metadata:
       if ((!sum.missingCredits || sum.credits == null)
           && (!sum.missingReasoning || sum.reasoningTokens == null || run.reasoningTokens != null)) {
         return [{ ...run, model: items[0].model, requests: items.length, credits: sum.credits,
+          openCodeCostUsd: sum.openCodeCostUsd, openCodeReports: sum.openCodeReports,
           reasoningTokens: run.reasoningTokens ?? sum.reasoningTokens, estimatedCostCny: estimate }];
       }
     }
@@ -326,6 +342,7 @@ function legacyCharges(run: Charge, events: Row[], assistants: number, metadata:
   // single such frame can be retained at run scope without inventing a split.
   if (rows.length === 1 && validBreakdown(rows[0].item) && !rows[0].item.prompt && !rows[0].item.completion) {
     run.credits = rows[0].item.credits;
+    if (rows[0].item.model === run.model) run.openCodeCostUsd = rows[0].item.openCodeCostUsd;
     run.estimatedCostCny = rows[0].item.estimatedCostCny;
   }
   run.requests = assistants;
@@ -501,7 +518,7 @@ type Overview = ReturnType<typeof summarizeRange> & { db: { path: string } };
 // across reloads when both the database and its WAL are unchanged.
 const selfDataDir = join(dirname(fileURLToPath(import.meta.url)), "data");
 const cachePath = join(selfDataDir, "usage-bundle-cache.json");
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 type Bundle = { key: string; at: number; version: number; stamp: string; views: Record<string, Overview> };
 let cached: Bundle | undefined;
 let generation = 0;

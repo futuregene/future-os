@@ -3,7 +3,13 @@ import { useTranslation } from "react-i18next";
 import { Dialog } from "../../components/ui/Dialog";
 import { formatCostCny, formatNumber, formatUsageAmount } from "../../lib/format";
 
-/** Credits and API-equivalent estimates are independent, never additive. */
+function formatUsd(value: number): string {
+  if (value > 0 && value < 0.000001)
+    return "$<0.000001";
+  return `$${value.toLocaleString("en-US", { maximumFractionDigits: 6 })}`;
+}
+
+/** Credits, API estimates and the OpenCode record are independent, never additive. */
 export function SessionUsageDialog({
   onClose,
   open,
@@ -17,6 +23,7 @@ export function SessionUsageDialog({
 }) {
   const { t, i18n } = useTranslation("agent");
   // Input includes the cached subset. Reasoning is likewise part of output.
+  const hasOpenCode = usage?.openCodeCostUsd != null || usage?.openCodePartial === true;
   const uncachedInput = usage
     ? Math.max(0, usage.inputTokens - usage.cacheReadTokens - usage.cacheWriteTokens)
     : 0;
@@ -44,20 +51,39 @@ export function SessionUsageDialog({
         ? (
             <div className="space-y-3">
               <dl className="space-y-2 text-sm text-ink">
-                <div className="flex items-baseline justify-between gap-2">
-                  <dt>{t("usage.credits")}</dt>
-                  <dd className="text-right font-medium tabular-nums" data-testid="usage-credits">
-                    {usage.providerCredits != null && usage.creditsPartial && <span className="mr-2 text-xs text-ink-muted">{t("usage.partial")}</span>}
-                    {usage.providerCredits == null ? "—" : formatUsageAmount(usage.providerCredits)}
-                  </dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <dt>{t("usage.estimate")}</dt>
-                  <dd className="text-right font-medium tabular-nums" data-testid="usage-total">
-                    {usage.estimatedCostCny != null && usage.estimatePartial && <span className="mr-2 text-xs text-ink-muted">{t("usage.partial")}</span>}
-                    {usage.estimatedCostCny == null ? "—" : formatCostCny(usage.estimatedCostCny)}
+                  <dd className="ml-auto text-right font-medium tabular-nums">
+                    <span data-testid="usage-total">
+                      {usage.estimatedCostCny != null && usage.estimatePartial && <span className="mr-2 text-xs text-ink-muted">{t("usage.partial")}</span>}
+                      {usage.estimatedCostCny == null ? "—" : formatCostCny(usage.estimatedCostCny)}
+                    </span>
+                    {usage.estimatedCostCny != null && usage.estimatedCostUsd != null && (
+                      <span className="whitespace-nowrap" data-testid="usage-usd">
+                        <span className="mx-2 text-ink-muted">/</span>
+                        {formatUsd(usage.estimatedCostUsd)}
+                      </span>
+                    )}
                   </dd>
                 </div>
+                {hasOpenCode && (
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <dt>{t("usage.openCode")}</dt>
+                    <dd className="ml-auto text-right font-medium tabular-nums" data-testid="usage-opencode">
+                      {usage.openCodeCostUsd != null && usage.openCodePartial && <span className="mr-2 text-xs text-ink-muted">{t("usage.partial")}</span>}
+                      {usage.openCodeCostUsd == null ? "—" : formatUsd(usage.openCodeCostUsd)}
+                    </dd>
+                  </div>
+                )}
+                {usage.providerCredits != null && (
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <dt>{t("usage.credits")}</dt>
+                    <dd className="ml-auto text-right font-medium tabular-nums" data-testid="usage-credits">
+                      {usage.creditsPartial && <span className="mr-2 text-xs text-ink-muted">{t("usage.partial")}</span>}
+                      {formatUsageAmount(usage.providerCredits)}
+                    </dd>
+                  </div>
+                )}
               </dl>
               <div className="overflow-x-auto rounded-lg border border-line-soft">
                 <table className="w-full text-right text-sm tabular-nums text-ink">
@@ -88,7 +114,10 @@ export function SessionUsageDialog({
                 <span>{t("usage.cacheHit", { rate: usage.inputTokens > 0 ? `${(100 * Math.min(1, usage.cacheReadTokens / usage.inputTokens)).toFixed(1)}%` : "—" })}</span>
                 {usage.reasoningTokens != null && <span>{t("usage.reasoningSubset", { value: formatNumber(usage.reasoningTokens, i18n.language) })}</span>}
               </div>
-              <p className="text-xs text-ink-muted">{t("usage.hint")}</p>
+              <p className="text-xs text-ink-muted">
+                {t("usage.hint")}
+                {hasOpenCode && ` ${t("usage.openCodeHint")}`}
+              </p>
             </div>
           )
         : <p className="text-sm text-ink-muted">{t("usage.unavailable")}</p>}

@@ -1,11 +1,11 @@
 {
   "id": "token-usage",
   "title": "Token 消耗",
-  "description": "本机会话的输入、输出、缓存命中、API 估价与平台积分",
+  "description": "本机会话的输入、输出、缓存命中、API 估价、OpenCode 美元记录与平台积分",
   "icon": "coins",
   "entry": "index.html",
   "backend": "server.ts",
-  "version": 10,
+  "version": 11,
   "widget": {
     "path": "/api/summary",
     "ttlSeconds": 60,
@@ -28,7 +28,7 @@
     {
       "id": "summary",
       "title": "读取今日用量摘要",
-      "description": "读取今天的 token、缓存、API 估价与平台积分摘要",
+      "description": "读取今天的 token、缓存、API 估价、OpenCode 美元记录与平台积分摘要",
       "method": "GET",
       "path": "/api/summary"
     }
