@@ -409,14 +409,19 @@ fn edit_schema() -> serde_json::Value {
             "path": { "type": "string" },
             "oldText": { "type": "string" },
             "newText": { "type": "string" },
+            "replaceAll": {
+                "type": "boolean",
+                "description": "Replace every match of oldText. Default false: oldText must match exactly once."
+            },
             "edits": {
                 "type": "array",
-                "description": "Array of {oldText, newText} for multi-edit mode",
+                "description": "Array of {oldText, newText, replaceAll?} for multi-edit mode. Each oldText must match once unless replaceAll is true.",
                 "items": {
                     "type": "object",
                     "properties": {
                         "oldText": { "type": "string" },
-                        "newText": { "type": "string" }
+                        "newText": { "type": "string" },
+                        "replaceAll": { "type": "boolean" }
                     },
                     "required": ["oldText", "newText"]
                 }
@@ -436,6 +441,8 @@ fn edit_handler(args: serde_json::Value) -> Pin<Box<dyn Future<Output = Result<S
             old_text: Option<String>,
             #[serde(alias = "new_text", alias = "new_string")]
             new_text: Option<String>,
+            #[serde(default, rename = "replaceAll", alias = "replace_all")]
+            replace_all: bool,
             edits: Option<Vec<EditOp>>,
         }
         let params: EditParams = serde_json::from_value(args)?;
@@ -446,6 +453,7 @@ fn edit_handler(args: serde_json::Value) -> Pin<Box<dyn Future<Output = Result<S
                 .map(|e| EditOp {
                     old_text: e.old_text,
                     new_text: e.new_text,
+                    replace_all: e.replace_all,
                 })
                 .collect()
         });
@@ -454,6 +462,7 @@ fn edit_handler(args: serde_json::Value) -> Pin<Box<dyn Future<Output = Result<S
             old_text.as_deref(),
             new_text.as_deref(),
             edits.as_deref(),
+            params.replace_all,
         )
         .await?;
         Ok(format!("Edited {}", params.path))
@@ -463,11 +472,12 @@ fn edit_handler(args: serde_json::Value) -> Pin<Box<dyn Future<Output = Result<S
 pub fn edit_tool() -> AgentTool {
     make_tool(
         "edit",
-        "Edit a file using exact text replacement. Supports multi-edit via edits array.",
+        "Edit a file using exact text replacement. oldText must match exactly once unless replaceAll is true. Supports multi-edit via edits array.",
         edit_schema(),
         edit_handler,
         vec![
-            "Include enough context for unique matching",
+            "By default oldText must match exactly once; multiple matches fail. Add surrounding context to disambiguate or set replaceAll: true.",
+            "Use LF in oldText/newText; CRLF files match read()'s LF view and untouched line endings are preserved.",
             "Emit the `path` field first, before `oldText`/`newText`/`edits`, so the target file is known while the edit streams.",
         ],
     )
@@ -906,6 +916,7 @@ async fn run_write(path: &str, content: &str) -> Result<PathBuf> {
     let path = workspace_path(path)?;
     let cwd = active_workspace()?;
     ensure_workspace_access(&cwd, &path)?;
+    let _guard = file_lock(&path).lock_owned().await;
     // parent() is always Some for a canonical workspace path; the eager
     // fallback keeps the None edge branchless (a lone if-let closing brace
     // collected a phantom zero-count coverage region here).
@@ -921,33 +932,13 @@ async fn run_edit(
     old_text: Option<&str>,
     new_text: Option<&str>,
     edits: Option<&[EditOp]>,
+    replace_all: bool,
 ) -> Result<()> {
     let path = workspace_path(path)?;
     let cwd = active_workspace()?;
     ensure_workspace_access(&cwd, &path)?;
+    let _guard = file_lock(&path).lock_owned().await;
     let current = tokio::fs::read_to_string(&path).await?;
-
-    // read() presents CRLF lines with LF separators. Match that view without
-    // rewriting untouched bytes, and preserve the file's CRLF style on insert.
-    fn replace_once(current: &str, old: &str, new: &str) -> Option<String> {
-        let crlf = current.contains("\r\n");
-        let old_crlf = old.replace("\r\n", "\n").replace('\n', "\r\n");
-        let (pos, matched) = current.find(old).map(|p| (p, old)).or_else(|| {
-            crlf.then(|| current.find(&old_crlf).map(|p| (p, old_crlf.as_str())))
-                .flatten()
-        })?;
-        let new = if crlf {
-            new.replace("\r\n", "\n").replace('\n', "\r\n")
-        } else {
-            new.to_owned()
-        };
-        Some(format!(
-            "{}{}{}",
-            &current[..pos],
-            new,
-            &current[pos + matched.len()..]
-        ))
-    }
 
     let final_content = if let Some(edits) = edits {
         // Multi-edit mode — all-or-nothing: if any edit fails to match,
@@ -955,14 +946,13 @@ async fn run_edit(
         let mut result = current.clone();
         let mut failures: Vec<String> = Vec::new();
         for (i, edit) in edits.iter().enumerate() {
-            if let Some(replaced) = replace_once(&result, &edit.old_text, &edit.new_text) {
-                result = replaced;
-            } else {
-                failures.push(format!(
-                    "edit {}: could not find \"{}\"",
+            match apply_edit(&result, &edit.old_text, &edit.new_text, edit.replace_all) {
+                Ok(replaced) => result = replaced,
+                Err(error) => failures.push(format!(
+                    "edit {}: {error} \"{}\"",
                     i + 1,
                     truncate_for_error(&edit.old_text),
-                ));
+                )),
             }
         }
         if !failures.is_empty() {
@@ -975,15 +965,8 @@ async fn run_edit(
         }
         result
     } else if let (Some(old), Some(new)) = (old_text, new_text) {
-        if let Some(replaced) = replace_once(&current, old, new) {
-            replaced
-        } else {
-            return Err(anyhow!(
-                "Edit failed: could not find the text to replace in the file. \
-                 The file may have changed since it was last read. Try reading \
-                 the file again and re-applying the edit."
-            ));
-        }
+        apply_edit(&current, old, new, replace_all)
+            .map_err(|reason| anyhow!("Edit failed: {reason}"))?
     } else {
         return Err(anyhow!(
             "Edit failed: missing required parameters. Provide either \
@@ -994,6 +977,224 @@ async fn run_edit(
 
     tokio::fs::write(path, &final_content).await?;
     Ok(())
+}
+
+/// Serialize read/prepare/write transactions for one resolved file within
+/// this host. External writers and shell commands do not take this lock.
+fn file_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    use std::{
+        collections::HashMap,
+        sync::{OnceLock, Weak},
+    };
+    static LOCKS: OnceLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let key = crate::sandbox::paths::canonicalize_lenient(path)
+        .to_string_lossy()
+        .to_lowercase();
+    let mut locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new())).lock();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
+/// Read shows `\r\n` as `\n`; map those match offsets back to the original
+/// bytes so untouched line endings stay byte-for-byte unchanged.
+fn line_feed_view(source: &str) -> (String, Vec<usize>) {
+    let mut view = String::with_capacity(source.len());
+    let mut offsets = vec![0usize];
+    let mut chars = source.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if ch == '\r' && matches!(chars.peek(), Some(&(_, '\n'))) {
+            continue;
+        }
+        view.push(ch);
+        let end = start + ch.len_utf8();
+        offsets.extend(std::iter::repeat_n(end, ch.len_utf8()));
+    }
+    debug_assert_eq!(offsets.len(), view.len() + 1);
+    (view, offsets)
+}
+
+fn apply_edit(
+    current: &str,
+    old: &str,
+    new: &str,
+    replace_all: bool,
+) -> std::result::Result<String, String> {
+    if old.is_empty() {
+        return Err("oldText must not be empty".into());
+    }
+    let search = old.replace("\r\n", "\n");
+    let replacement = new.replace("\r\n", "\n");
+    let (view, offsets) = line_feed_view(current);
+    let matches: Vec<(usize, usize)> = view
+        .match_indices(&search)
+        .map(|(start, found)| (start, start + found.len()))
+        .collect();
+    if matches.is_empty() {
+        return Err("could not find the text to replace. The file may have changed since it was last read; read it again and re-apply the edit".into());
+    }
+    if matches.len() > 1 && !replace_all {
+        return Err(format!(
+            "found {} matches for oldText, expected exactly one. Add more surrounding context to make it unique, or set replaceAll: true to replace every occurrence",
+            matches.len()
+        ));
+    }
+    let selected = if replace_all {
+        &matches[..]
+    } else {
+        &matches[..1]
+    };
+    let file_ending = dominant_line_ending(current, "\n");
+    let mut result = String::with_capacity(current.len());
+    let mut cursor = 0;
+    for &(start, end) in selected {
+        let (source_start, source_end) = (offsets[start], offsets[end]);
+        result.push_str(&current[cursor..source_start]);
+        let region = &current[source_start..source_end];
+        let fallback = dominant_line_ending(region, file_ending);
+        result.push_str(&with_region_endings(region, &replacement, fallback));
+        cursor = source_end;
+    }
+    result.push_str(&current[cursor..]);
+    Ok(result)
+}
+
+fn dominant_line_ending(text: &str, fallback: &'static str) -> &'static str {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count() - crlf;
+    if crlf == 0 {
+        if lf > 0 {
+            "\n"
+        } else {
+            fallback
+        }
+    } else if crlf == lf {
+        fallback
+    } else if crlf > lf {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+/// Keep a matched line's ending when a replacement keeps that line, preserving
+/// mixed-ending files; new or changed lines take the region's ending.
+fn with_region_endings(region: &str, replacement: &str, fallback: &'static str) -> String {
+    if !replacement.contains('\n') {
+        return replacement.to_owned();
+    }
+    if !region.contains('\n') {
+        return replacement.replace('\n', fallback);
+    }
+    let has_crlf = region.contains("\r\n");
+    let has_bare_lf = region
+        .match_indices('\n')
+        .any(|(i, _)| i == 0 || region.as_bytes()[i - 1] != b'\r');
+    if fallback == "\n" && !has_crlf {
+        return replacement.to_owned();
+    }
+    if fallback == "\r\n" && !has_bare_lf {
+        return replacement.replace('\n', "\r\n");
+    }
+    let before = split_lf_lines(region);
+    let after: Vec<&str> = replacement.split('\n').collect();
+    // Very large multi-line replacements fall back to the region's dominant
+    // ending rather than allocating a quadratic alignment table.
+    if before.len().saturating_mul(after.len()) > 1_000_000 {
+        return replacement.replace('\n', fallback);
+    }
+    let endings: Vec<&'static str> = region
+        .match_indices('\n')
+        .map(|(i, _)| {
+            if i > 0 && region.as_bytes()[i - 1] == b'\r' {
+                "\r\n"
+            } else {
+                "\n"
+            }
+        })
+        .collect();
+    let alignment = align_lines(&before, &after);
+    let mut result = String::with_capacity(replacement.len());
+    for (index, line) in after.iter().enumerate() {
+        result.push_str(line);
+        if index + 1 < after.len() {
+            let ending = alignment[index]
+                .and_then(|source| endings.get(source).copied())
+                .unwrap_or(fallback);
+            result.push_str(ending);
+        }
+    }
+    result
+}
+
+fn split_lf_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (i, ch) in text.char_indices() {
+        if ch == '\n' {
+            let end = if i > start && text.as_bytes()[i - 1] == b'\r' {
+                i - 1
+            } else {
+                i
+            };
+            lines.push(&text[start..end]);
+            start = i + 1;
+        }
+    }
+    lines.push(&text[start..]);
+    lines
+}
+
+/// For each replacement line, the matched-region line it keeps or replaces.
+fn align_lines(before: &[&str], after: &[&str]) -> Vec<Option<usize>> {
+    let width = after.len() + 1;
+    let first: Vec<&str> = before.iter().map(|line| line.trim_end()).collect();
+    let second: Vec<&str> = after.iter().map(|line| line.trim_end()).collect();
+    let mut table = vec![0u32; (before.len() + 1) * width];
+    for i in (0..before.len()).rev() {
+        for j in (0..after.len()).rev() {
+            table[i * width + j] = if first[i] == second[j] {
+                table[(i + 1) * width + j + 1] + 1
+            } else {
+                table[(i + 1) * width + j].max(table[i * width + j + 1])
+            };
+        }
+    }
+    let mut result = vec![None; after.len()];
+    let mut gap_before = Vec::new();
+    let mut gap_after = Vec::new();
+    let flush = |gap_before: &mut Vec<usize>,
+                 gap_after: &mut Vec<usize>,
+                 result: &mut Vec<Option<usize>>| {
+        for (&source, &target) in gap_before.iter().zip(gap_after.iter()) {
+            result[target] = Some(source);
+        }
+        gap_before.clear();
+        gap_after.clear();
+    };
+    let (mut i, mut j) = (0, 0);
+    while i < before.len() && j < after.len() {
+        if first[i] == second[j] {
+            flush(&mut gap_before, &mut gap_after, &mut result);
+            result[j] = Some(i);
+            i += 1;
+            j += 1;
+        } else if table[(i + 1) * width + j] >= table[i * width + j + 1] {
+            gap_before.push(i);
+            i += 1;
+        } else {
+            gap_after.push(j);
+            j += 1;
+        }
+    }
+    gap_before.extend(i..before.len());
+    gap_after.extend(j..after.len());
+    flush(&mut gap_before, &mut gap_after, &mut result);
+    result
 }
 
 /// Truncate a string for error messages — keeps the first 80 chars so the
@@ -1012,6 +1213,8 @@ struct EditOp {
     old_text: String,
     #[serde(alias = "new_text", alias = "new_string")]
     new_text: String,
+    #[serde(default, rename = "replaceAll", alias = "replace_all")]
+    replace_all: bool,
 }
 
 fn workspace_path(path: &str) -> Result<PathBuf> {
@@ -2591,7 +2794,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn edit_matches_read_crlf_view_and_batch_uses_first_occurrence() {
+    async fn edit_matches_read_crlf_view_and_requires_a_unique_match() {
         let workspace = tempfile::tempdir().unwrap();
         let file = workspace.path().join("edit.txt");
         std::fs::write(&file, "alpha\r\nbeta\r\nalpha\r\nbeta\r\n").unwrap();
@@ -2601,18 +2804,91 @@ mod tests {
             async {
                 let read = run_read("edit.txt", None, None).await.unwrap();
                 assert!(read.contains("alpha\nbeta"));
-                edit_handler(serde_json::json!({"path":"edit.txt", "edits":[{
-                    "oldText":"alpha\nbeta", "newText":"one\ntwo"
-                }]}))
-                .await
-                .unwrap();
+                let error = edit_handler(serde_json::json!({"path":"edit.txt", "oldText":"alpha\nbeta", "newText":"one\ntwo"}))
+                .await.unwrap_err().to_string();
+                assert!(error.contains("2 matches"), "{error}");
+                assert!(!file.exists() || std::fs::read_to_string(&file).unwrap() == "alpha\r\nbeta\r\nalpha\r\nbeta\r\n");
+                edit_handler(serde_json::json!({"path":"edit.txt", "oldText":"alpha\nbeta", "newText":"one\ntwo", "replaceAll":true}))
+                .await.unwrap();
             },
         )
         .await;
         assert_eq!(
             std::fs::read_to_string(file).unwrap(),
-            "one\r\ntwo\r\nalpha\r\nbeta\r\n"
+            "one\r\ntwo\r\none\r\ntwo\r\n"
         );
+    }
+
+    /// The replacement's lines should preserve the endings of the region lines they keep.
+    #[test]
+    fn region_endings_follow_the_matching_lines_not_the_whole_file() {
+        assert_eq!(
+            with_region_endings("old\r\nold\n", "new\nold", "\n"),
+            "new\r\nold"
+        );
+        assert_eq!(
+            with_region_endings("a\r\nb\n", "a\nNEW\nb", "\n"),
+            "a\r\nNEW\nb"
+        );
+        assert_eq!(dominant_line_ending("a\r\nb\n", "\n"), "\n");
+        assert_eq!(dominant_line_ending("a\r\nb", "\n"), "\r\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn edit_rejects_ambiguous_matches_and_preserves_each_regions_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mixed.txt");
+        let original = "A: flag=0\r\nB: flag=0\r\nmiddle\nend\r\n";
+        std::fs::write(&file, original).unwrap();
+        with_workspace_scope(dir.path().to_string_lossy().into_owned(), "all".into(), async {
+            let error = edit_handler(serde_json::json!({"path": "mixed.txt", "oldText": "flag=0", "newText": "flag=1"}))
+                .await.unwrap_err().to_string();
+            assert!(error.contains("2 matches") && error.contains("replaceAll"), "{error}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+            edit_handler(serde_json::json!({"path": "mixed.txt", "oldText": "flag=0", "newText": "flag=1", "replaceAll": true}))
+                .await.unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "A: flag=1\r\nB: flag=1\r\nmiddle\nend\r\n");
+            // An LF read view can span CRLF and LF regions; unchanged context keeps each ending.
+            edit_handler(serde_json::json!({"path": "mixed.txt", "oldText": "middle\nend", "newText": "middle\nEND"}))
+                .await.unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "A: flag=1\r\nB: flag=1\r\nmiddle\nEND\r\n");
+            // A partial replacement adopts its matched region's LF, not the file's CRLF.
+            edit_handler(serde_json::json!({"path": "mixed.txt", "oldText": "middle\nEND", "newText": "MIDDLE\nEND"}))
+                .await.unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "A: flag=1\r\nB: flag=1\r\nMIDDLE\nEND\r\n");
+            // A failed batch leaves the file byte-for-byte unchanged, including an ambiguous item.
+            let before = std::fs::read_to_string(&file).unwrap();
+            let error = edit_handler(serde_json::json!({"path": "mixed.txt", "edits": [
+                {"oldText": "MIDDLE", "newText": "changed"},
+                {"oldText": "flag=1", "newText": "z"}
+            ]})).await.unwrap_err().to_string();
+            assert!(error.contains("1 of 2") && error.contains("2 matches"), "{error}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        }).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_edits_do_not_lose_each_others_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("race.txt");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        let edits = (0..10).map(|_| {
+            let ws = dir.path().to_string_lossy().into_owned();
+            with_workspace_scope(ws, "all".into(), async {
+                edit_handler(
+                    serde_json::json!({"path": "race.txt", "oldText": "one", "newText": "ONE"}),
+                )
+                .await
+                .ok();
+                edit_handler(
+                    serde_json::json!({"path": "race.txt", "oldText": "two", "newText": "TWO"}),
+                )
+                .await
+                .ok();
+            })
+        });
+        futures::future::join_all(edits).await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "ONE\nTWO\n");
     }
 
     #[tokio::test]

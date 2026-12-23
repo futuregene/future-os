@@ -188,7 +188,7 @@ fn status_keeps_raw_capabilities_distinct_from_output_reserve() {
 
 #[test]
 fn transient_prompt_projects_ordered_images_not_reasoning_or_private_metadata() {
-    let (target, mut request) = fixture();
+    let (mut target, mut request) = fixture();
     for id in ["YQ==", "Yg=="] {
         request.messages.push(AgentMessage {
             role: "user".into(),
@@ -205,7 +205,20 @@ fn transient_prompt_projects_ordered_images_not_reasoning_or_private_metadata() 
     }
     let p = protocol::Prompt::new(&target, &request).unwrap();
     let text = p.value["system"].as_str().unwrap();
-    assert!(text.contains("Host policy") && text.contains("64 tokens"));
+    assert!(text.contains("Host policy"));
+    assert_eq!(p.value["options"], json!({"maxTokens": 64}));
+    assert!(!text.contains("Reply budget"));
+    target.generation.max_output_tokens = Some(crate::models::MAX_OUTPUT_TOKENS);
+    assert_eq!(
+        protocol::Prompt::new(&target, &request).unwrap().value["options"]["maxTokens"],
+        json!(crate::models::MAX_OUTPUT_TOKENS)
+    );
+    target.generation.max_output_tokens = None;
+    assert!(protocol::Prompt::new(&target, &request)
+        .unwrap()
+        .value
+        .get("options")
+        .is_none());
     assert_eq!(p.tools["fos_read"]["description"], "read file");
     assert!(!p.value.to_string().contains("futureTool"));
     assert_eq!(p.value["files"][0]["name"], "image-1.png");

@@ -101,17 +101,16 @@ impl Prompt {
         if let Some(name) = required_tool(target, request)? {
             system.push_str(&format!("\nYou must call the {} tool.", alias(name)));
         }
-        if let Some(n) = target
+        let limit = target
             .generation
             .max_output_tokens
-            .filter(|n| (1..crate::models::MAX_OUTPUT_TOKENS).contains(n))
-        {
-            system.push_str(&format!("\nReply budget: {n} tokens."));
+            .filter(|n| (1..=crate::models::MAX_OUTPUT_TOKENS).contains(n));
+        let mut value = json!({"system":system,"messages":messages,"files":files});
+        if let Some(n) = limit {
+            // Bind a protocol ceiling, not a sentence in the instruction prefix.
+            value["options"] = json!({"maxTokens": n});
         }
-        Ok(Self {
-            value: json!({"system":system,"messages":messages,"files":files}),
-            tools,
-        })
+        Ok(Self { value, tools })
     }
 }
 

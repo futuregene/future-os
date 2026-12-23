@@ -668,11 +668,13 @@ export class SyncEngine {
       if (count <= maxSessions && bytes <= maxBytes) break;
       if (lane.retryTimer) clearTimeout(lane.retryTimer);
       this.liveFlushLanes.delete(lane);
+      // Both are part of the accounted total; capture them before clearing.
+      const released = (lane.cachedBytes ?? 0) + lane.bufferedBytes;
       lane.ops = [];
       lane.bufferedBytes = 0;
       lane.replayQueue = [];
       this.lanes.delete(lane.sessionId);
-      bytes -= (lane.cachedBytes ?? 0) + lane.bufferedBytes;
+      bytes -= released;
       count--;
       evicted.push(lane.sessionId);
     }

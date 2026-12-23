@@ -45,6 +45,24 @@ test("evicting a pending lane fences its late history result", async () => {
   } finally { engine.clear(); }
 });
 
+test("byte eviction accounts for a removed lane's buffered backlog only once", async () => {
+  const engine = new SyncEngine({ requestGetState: async () => ({}), requestHistory: async () => history("prompt"), fetchReplay: jest.fn() });
+  try {
+    for (const id of ["old", "fit", "current"]) {
+      await engine.open(id);
+      await jest.advanceTimersByTimeAsync(0);
+    }
+    // Selecting current keeps the smaller fit lane within budget once old is gone.
+    engine.mutate("fit", () => history("b".repeat(12 * 1024)));
+    await jest.advanceTimersByTimeAsync(0);
+    engine.event("old", { type: "text_chunk", runId: "r", idx: 1, data: JSON.stringify({ text: "x".repeat(40000) }) });
+    expect(engine.backlogBytesFor("old")).toBeGreaterThan(0);
+    expect(engine.pruneCache("current", 8, 32768)).toEqual(["old"]);
+    expect(engine.timelineFor("fit")).not.toBeNull();
+    expect(engine.timelineFor("current")).not.toBeNull();
+  } finally { engine.clear(); }
+});
+
 test("a live burst yields to navigation and stops projecting after the session is hidden", async () => {
   let visible = "s";
   const engine = new SyncEngine({
