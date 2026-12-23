@@ -19,6 +19,7 @@ use std::collections::VecDeque;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::oneshot;
@@ -280,14 +281,40 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
     (Status::checked(state, version), models)
 }
 
-// Reuse a private process, never a CLI session. Like Codex, only a live
-// rendezvous is global: runtime shutdown drops even an idle child immediately.
+// A live transport belongs to one invocation of the run loop, not merely
+// to a conversation. Dropping the run wakes its cleanup task on every exit.
+tokio::task_local! {pub(crate) static SESSION: Arc<Run>;}
+pub(crate) struct Run {
+    session: String,
+    id: uuid::Uuid,
+}
 
-tokio::task_local! {pub(crate) static SESSION: String;}
+impl Run {
+    pub(crate) fn new(session: &str) -> Arc<Self> {
+        Arc::new(Self {
+            session: session.to_owned(),
+            id: uuid::Uuid::new_v4(),
+        })
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        POOL.lock().retire(self.id);
+    }
+}
+
+struct Idle {
+    session: String,
+    runtime: tokio::runtime::Id,
+    run: Option<uuid::Uuid>,
+    checkout: Checkout<server::Worker>,
+}
+
 type Checkout<T> = oneshot::Sender<oneshot::Sender<T>>;
 struct Pool {
     epoch: u64,
-    idle: VecDeque<(String, tokio::runtime::Id, Checkout<server::Worker>)>,
+    idle: VecDeque<Idle>,
     spare: Option<(tokio::runtime::Id, Checkout<server::Spare>)>,
 }
 static POOL: Mutex<Pool> = Mutex::new(Pool {
@@ -326,7 +353,7 @@ pub(crate) fn reset_runtime() {
 }
 
 pub(super) fn forget(session: &str) {
-    POOL.lock().idle.retain(|(id, _, _)| id != session);
+    POOL.lock().idle.retain(|entry| entry.session != session);
 }
 
 // At most one speculative child. It has never received a prompt, tools,
@@ -357,15 +384,45 @@ async fn take_spare(epoch: u64) -> Option<server::Spare> {
     timeout(Duration::from_secs(3), rx).await.ok()?.ok()
 }
 
-async fn take(session: &str) -> Option<server::Worker> {
-    let send = {
-        let mut pool = POOL.lock();
-        let pos = pool
-            .idle
-            .iter()
-            .position(|(s, r, _)| s == session && *r == tokio::runtime::Handle::current().id())?;
-        pool.idle.remove(pos)?.2
-    };
+impl Pool {
+    fn checkout(&mut self, run: &Run) -> Option<Checkout<server::Worker>> {
+        let pos = self.idle.iter().position(|e| {
+            e.session == run.session
+                && e.run.is_none_or(|id| id == run.id)
+                && e.runtime == tokio::runtime::Handle::current().id()
+        })?;
+        Some(self.idle.remove(pos)?.checkout)
+    }
+
+    fn retire(&mut self, id: uuid::Uuid) {
+        self.idle.retain(|entry| entry.run != Some(id));
+    }
+
+    fn reserve_worker(&mut self, run: &Run, epoch: u64, continuing: bool) -> Option<Pending> {
+        if run.session.is_empty() {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel::<oneshot::Sender<server::Worker>>();
+        if self.epoch != epoch {
+            return None;
+        }
+        self.idle
+            .retain(|e| e.session != run.session && !e.checkout.is_closed());
+        if self.idle.len() >= 4 {
+            self.idle.pop_front();
+        }
+        self.idle.push_back(Idle {
+            session: run.session.clone(),
+            runtime: tokio::runtime::Handle::current().id(),
+            run: continuing.then_some(run.id),
+            checkout: tx,
+        });
+        Some(rx)
+    }
+}
+
+async fn take(run: &Run) -> Option<server::Worker> {
+    let send = POOL.lock().checkout(run)?;
     let (tx, rx) = oneshot::channel();
     send.send(tx).ok()?;
     rx.await.ok()
@@ -373,25 +430,17 @@ async fn take(session: &str) -> Option<server::Worker> {
 
 type Pending = oneshot::Receiver<oneshot::Sender<server::Worker>>;
 
-// Publish a rendezvous before delivering a tool batch, never the worker
-// itself. Even an immediate next step must wait for confirmed removal.
-fn reserve_worker(session: String, epoch: u64) -> Option<Pending> {
-    if session.is_empty() {
-        return None;
-    }
-    let (tx, rx) = oneshot::channel::<oneshot::Sender<server::Worker>>();
-    let mut pool = POOL.lock();
-    if pool.epoch != epoch {
-        return None;
-    }
-    pool.idle
-        .retain(|(s, _, tx)| s != &session && !tx.is_closed());
-    if pool.idle.len() >= 4 {
-        pool.idle.pop_front();
-    }
-    pool.idle
-        .push_back((session, tokio::runtime::Handle::current().id(), tx));
-    Some(rx)
+// Keep the work guard in the caller until ownership transfers or cleanup
+// completes. A slow tool, reset, eviction or run drop retires the transport.
+async fn handoff(rx: Pending, worker: server::Worker) {
+    let mut worker = match timeout(Duration::from_secs(60), rx).await {
+        Ok(Ok(reply)) => match reply.send(worker) {
+            Ok(()) => return,
+            Err(worker) => worker,
+        },
+        _ => worker,
+    };
+    worker.release(false).await;
 }
 
 fn park(rx: Pending, worker: server::Worker) {
@@ -446,20 +495,22 @@ async fn dispatch(
 ) -> Result<Vec<Event>> {
     let started = std::time::Instant::now();
     let prompt = protocol::Prompt::new(&target, &request)?;
-    let reused = timeout(Duration::from_secs(3), async {
-        let mut worker = take(session).await?;
-        worker
-            .matches(&target, &prompt.tools)
-            .await
-            .then_some(worker)
-    })
-    .await
-    .ok()
-    .flatten();
-    let worker = active.insert(match reused {
-        Some(w) => w,
-        None => server::Worker::new(&target, prompt.tools, session, epoch).await?,
-    });
+    if let Some(worker) = active.as_mut() {
+        if !timeout(
+            Duration::from_secs(3),
+            worker.matches(&target, &prompt.tools),
+        )
+        .await
+        .unwrap_or(false)
+        {
+            worker.release(false).await;
+            *active = None;
+        }
+    }
+    let worker = match active {
+        Some(worker) => worker,
+        None => active.insert(server::Worker::new(&target, prompt.tools, session, epoch).await?),
+    };
     ensure!(POOL.lock().epoch == epoch, "adapter disabled");
     if worker.steps == 0 && worker.reusable() {
         prewarm(epoch);
@@ -491,7 +542,9 @@ pub(super) async fn stream(
     target: ResolvedModelTarget,
     request: ModelRequest,
 ) -> Result<ReceiverStream<Event>> {
-    let session = SESSION.try_with(Clone::clone).unwrap_or_default();
+    let run = SESSION
+        .try_with(Arc::clone)
+        .unwrap_or_else(|_| Run::new(""));
     let epoch = POOL.lock().epoch;
     let (tx, rx) = mpsc::channel(64);
     let (start, ready) = oneshot::channel();
@@ -516,32 +569,39 @@ pub(super) async fn stream(
                 }
             }
         };
-        // Keep the child alive across cancellation until this call's private
-        // session has been retired. Dropping a request must not strand history.
-        let mut active = None;
+        // Receive ownership outside the cancellation select. Otherwise a
+        // ready oneshot could drop a live session without retiring it.
+        let mut active = take(&run).await;
         let result = tokio::select! {
             biased;
             _=tx.closed()=>None,
-            result=dispatch(target,request,&session,epoch,&mut output,&mut active)=>Some(result),
+            result=dispatch(target,request,&run.session,epoch,&mut output,&mut active)=>Some(result),
             _=idle=>Some(Err(anyhow::anyhow!("generation idle timeout"))),
         };
         if let Some(mut worker) = active {
             match result {
                 Some(Ok(events)) if !tx.is_closed() && is_tool_batch(&events) => {
-                    let pending = reserve_worker(session, epoch);
-                    // Drop both senders as soon as delivery completes. Keep the
-                    // work guard until cleanup finishes, even on receiver drop.
+                    let pending = if worker.can_continue() {
+                        POOL.lock().reserve_worker(&run, epoch, true)
+                    } else {
+                        None
+                    };
                     drop(tx);
-                    tokio::join!(output.deliver(events), worker.release(false));
+                    drop(run);
                     if let Some(rx) = pending {
-                        park(rx, worker);
+                        tokio::join!(output.deliver(events), handoff(rx, worker));
+                    } else {
+                        tokio::join!(output.deliver(events), worker.release(false));
                     }
                     return;
                 }
                 Some(Ok(ref events)) => {
                     worker.release(false).await;
-                    if !tx.is_closed() && matches!(events.last(), Some(Event::Finish { .. })) {
-                        if let Some(rx) = reserve_worker(session, epoch) {
+                    if worker.reusable()
+                        && !tx.is_closed()
+                        && matches!(events.last(), Some(Event::Finish { .. }))
+                    {
+                        if let Some(rx) = POOL.lock().reserve_worker(&run, epoch, false) {
                             park(rx, worker);
                         }
                     }

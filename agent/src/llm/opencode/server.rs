@@ -253,6 +253,7 @@ async fn current_account(binary: &Path) -> Option<String> {
 struct Transport {
     id: String,
     nonce: String,
+    last_reply: Option<String>,
 }
 
 impl Transport {
@@ -260,6 +261,7 @@ impl Transport {
         Self {
             id: retired_id.unwrap_or_else(|| format!("ses_{}", uuid::Uuid::new_v4().simple())),
             nonce: crate::utils::generate_id(),
+            last_reply: None,
         }
     }
 
@@ -278,11 +280,26 @@ impl Transport {
                 .is_some_and(|path| same_directory(path, workspace))
     }
 
+    fn at_checkpoint(&self, messages: &Value) -> bool {
+        self.last_reply.as_ref().is_some_and(|id| {
+            messages[0]["type"] == "idle"
+                && messages[1]["type"] == "assistant"
+                && messages[1]["id"].as_str() == Some(id.as_str())
+        })
+    }
+
     fn removable(&self, info: &Value, workspace: &Path, children: &Value) -> bool {
         self.owns(info, workspace)
             && info["time"]["archived"].is_number()
             && children.as_array().is_some_and(Vec::is_empty)
     }
+}
+
+fn same_policy(info: &Value, model: &Value, permissions: &Value) -> bool {
+    info["model"]["providerID"] == model["providerID"]
+        && info["model"]["id"] == model["id"]
+        && (model["variant"].is_null() || info["model"]["variant"] == model["variant"])
+        && info["permissions"] == *permissions
 }
 
 fn same_directory(path: &str, expected: &Path) -> bool {
@@ -358,6 +375,15 @@ pub(super) struct Worker {
 impl Worker {
     pub(super) fn reusable(&self) -> bool {
         self.transport.is_none() && self.steps < 32 && self.account.is_some()
+    }
+
+    pub(super) fn can_continue(&self) -> bool {
+        self.steps < 32
+            && self.account.is_some()
+            && self
+                .transport
+                .as_ref()
+                .is_some_and(|t| t.last_reply.is_some())
     }
 
     pub(super) async fn matches(&mut self, target: &ResolvedModelTarget, tools: &Value) -> bool {
@@ -466,20 +492,45 @@ impl Worker {
         })
     }
 
-    async fn create_session(&mut self) -> Result<String> {
-        ensure!(self.transport.is_none(), "previous transport still open");
-        // Register ownership before sending. A cancelled POST can still commit.
-        let transport = self
-            .transport
-            .insert(Transport::new(self.retired_id.take()));
-        let model = &self.model;
+    fn permissions(&self) -> Result<Value> {
         let mut permissions = vec![json!({"action":"*","resource":"*","effect":"deny"})];
         // Only inert namespaced declarations are visible. No native permission
         // is ever granted; all real work passes through the FutureOS gate.
         for alias in self.tools.as_object().context("tool schema")?.keys() {
             permissions.push(json!({"action":alias,"resource":"*","effect":"ask"}));
         }
-        let permissions = Value::Array(permissions);
+        Ok(Value::Array(permissions))
+    }
+
+    // Only a live run can return this worker with a transport still attached.
+    // Recheck the actual archived session, not just the local child and account.
+    async fn session_for_step(&mut self) -> Result<String> {
+        let permissions = self.permissions()?;
+        let model = &self.model;
+        if let Some(transport) = &self.transport {
+            let route = format!("session/{}", transport.id);
+            let children = format!("session?parentID={}&limit=1", transport.id);
+            let tail = format!("{route}/message?limit=2");
+            let (info, children, messages) = tokio::try_join!(
+                self.server.call(Method::GET, &route, &Value::Null),
+                self.server.call(Method::GET, &children, &Value::Null),
+                self.server.call(Method::GET, &tail, &Value::Null),
+            )?;
+            if !transport.removable(&info, &self.dir.path().join("workspace"), &children)
+                || !same_policy(&info, model, &permissions)
+                || !transport.at_checkpoint(&messages)
+            {
+                // Do not interrupt or delete a session that someone else may
+                // have taken over while the host tool was running.
+                self.transport = None;
+                bail!("OpenCode transport changed between steps");
+            }
+            return Ok(transport.id.clone());
+        }
+        // Register ownership before sending. A cancelled POST can still commit.
+        let transport = self
+            .transport
+            .insert(Transport::new(self.retired_id.take()));
         let create = json!({"id":transport.id,"metadata":transport.metadata(),"title":"FutureOS","model":model,"permissions":permissions});
         let info = self.server.call(Method::POST, "session", &create).await?;
         let id = &transport.id;
@@ -488,10 +539,7 @@ impl Worker {
             "unverified OpenCode transport"
         );
         ensure!(
-            info["model"]["providerID"] == model["providerID"]
-                && info["model"]["id"] == model["id"]
-                && (model["variant"].is_null() || info["model"]["variant"] == model["variant"])
-                && info["permissions"] == permissions,
+            same_policy(&info, model, &permissions),
             "unexpected model, variant or permissions"
         );
         if info["time"]["archived"].is_null() {
@@ -517,7 +565,7 @@ impl Worker {
         let cleanup = async {
             let route = format!("session/{}", transport.id);
             let workspace = self.dir.path().join("workspace");
-            if interrupted {
+            if interrupted && transport.last_reply.is_none() {
                 let info = self.server.call(Method::GET, &route, &Value::Null).await?;
                 ensure!(
                     transport.owns(&info, &workspace) && info["time"]["archived"].is_number(),
@@ -616,9 +664,9 @@ impl Worker {
             self.verify_plugin().await?;
         }
         self.steps += 1;
-        // /generate does not publish deltas. Each step has a fresh archived
-        // session: only the process is reusable, not any CLI conversation.
-        let session = self.create_session().await?;
+        // /prompt publishes deltas. Only the one-shot plugin input supplies
+        // history, including on an existing run-scoped transport.
+        let session = self.session_for_step().await?;
         let route = format!("session/{session}");
         let id = format!("futureos-{}", crate::utils::generate_id());
         body["kind"] = json!("context");
@@ -639,6 +687,11 @@ impl Worker {
             prepare_ms = started.elapsed().as_millis(),
             "OpenCode transport ready"
         );
+        // Until this point cancellation concerns a completed previous step,
+        // not an in-flight inference that needs an interrupt.
+        if let Some(transport) = &mut self.transport {
+            transport.last_reply = None;
+        }
         self.server
             .call(
                 Method::POST,
@@ -689,7 +742,7 @@ impl Worker {
                 &Value::Null,
             )
             .await?;
-        let data = match native_reply(&self.model, &messages) {
+        let data = match native_reply(&self.model, current_step(&messages, &id)?) {
             Ok(data) => data,
             Err(err) => {
                 let why = err.to_string();
@@ -725,6 +778,12 @@ impl Worker {
         };
         for event in reconciled {
             output.send(event).await?;
+        }
+        if let Some(transport) = &mut self.transport {
+            transport.last_reply = data["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
         }
         Ok(data)
     }
@@ -845,12 +904,23 @@ fn provider_diagnostic(error: &Value, http: Option<u16>) -> Option<String> {
     Some(msg)
 }
 
-fn native_reply(model: &Value, messages: &Value) -> Result<Value> {
-    let mut replies = messages
-        .as_array()
-        .context("missing messages")?
+// v2 returns newest first. A previous assistant is never a fallback for
+// an empty/failed step, even when the SSE connection closed before its start.
+fn current_step<'a>(messages: &'a Value, id: &str) -> Result<&'a [Value]> {
+    let rows = messages.as_array().context("missing messages")?;
+    let boundary = rows
         .iter()
-        .filter(|m| m["type"] == "assistant");
+        .position(|m| m["type"] == "user")
+        .context("missing OpenCode request marker")?;
+    ensure!(
+        rows[boundary]["text"] == id,
+        "unexpected OpenCode request marker"
+    );
+    Ok(&rows[..boundary])
+}
+
+fn native_reply(model: &Value, messages: &[Value]) -> Result<Value> {
+    let mut replies = messages.iter().filter(|m| m["type"] == "assistant");
     let reply = replies.next().context("missing assistant reply")?;
     ensure!(
         replies.next().is_none(),
@@ -991,27 +1061,77 @@ mod tests {
     }
 
     #[test]
+    fn a_continuation_never_consumes_a_previous_reply_or_usage() {
+        let model = json!({"providerID":"opencode-go","id":"demo"});
+        let old = json!({"type":"assistant","id":"old","model":model,"finish":"stop","content":[{"type":"text","text":"old answer"}],"tokens":{"input":800}});
+        let new = json!({"type":"assistant","id":"new","model":model,"finish":"stop","content":[{"type":"text","text":"new answer"}],"tokens":{"input":50}});
+        let marker = json!({"type":"user","text":"current"});
+        let idle = json!({"type":"idle"});
+        let read = |messages: Value| native_reply(&model, current_step(&messages, "current")?);
+        let reply = read(json!([idle, new, marker, idle, old])).unwrap();
+        assert_eq!(reply["text"], "new answer");
+        assert_eq!(reply["tokens"]["input"], 50);
+        for messages in [
+            json!([idle, marker, idle, old]),
+            json!([idle, new, old, marker]),
+            json!([idle,new,{"type":"user","text":"foreign"},old,marker]),
+            json!([idle, old]),
+            Value::Null,
+        ] {
+            assert!(read(messages).is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_exact_idle_tail_and_unchanged_policy_allow_continuation() {
+        let mut transport = Transport::new(None);
+        let tail = json!([{"type":"idle"},{"type":"assistant","id":"previous"}]);
+        assert!(!transport.at_checkpoint(&tail));
+        transport.last_reply = Some("previous".into());
+        assert!(transport.at_checkpoint(&tail));
+        for changed in [
+            json!([]),
+            json!([{"type":"user"},{"type":"assistant","id":"previous"}]),
+            json!([{"type":"idle"},{"type":"assistant","id":"other"}]),
+            json!([{"type":"idle"},{"type":"user","id":"previous"}]),
+        ] {
+            assert!(!transport.at_checkpoint(&changed));
+        }
+        let model = json!({"providerID":"opencode-go","id":"demo","variant":"high"});
+        let deny = json!([{"action":"*","resource":"*","effect":"deny"}]);
+        let mut info = json!({"model":model,"permissions":deny});
+        assert!(same_policy(&info, &model, &deny));
+        for key in ["providerID", "id", "variant"] {
+            let mut changed = info.clone();
+            changed["model"][key] = json!("changed");
+            assert!(!same_policy(&changed, &model, &deny));
+        }
+        info["permissions"][0]["effect"] = json!("allow");
+        assert!(!same_policy(&info, &model, &deny));
+    }
+
+    #[test]
     fn native_messages_are_bound_to_one_response_and_exact_model() {
         let model = json!({"id":"a-free","providerID":"opencode","variant":"low"});
         let mut reply = json!({"model":model,"type":"assistant","finish":"stop","content":[{"type":"reasoning","text":"hidden"},{"type":"text","text":"yes"}],"cost":0,"tokens":{"input":12}});
-        let data = native_reply(&model, &json!([{"type":"idle"},reply,{"type":"user"}])).unwrap();
+        let data = native_reply(&model, &[json!({"type":"idle"}), reply.clone()]).unwrap();
         assert_eq!(data["text"], "yes");
         assert_eq!(data["tokens"]["input"], 12);
-        assert!(native_reply(&model, &json!([reply, reply])).is_err());
+        assert!(native_reply(&model, &[reply.clone(), reply.clone()]).is_err());
         for key in ["id", "providerID", "variant"] {
             let mut other = model.clone();
             other[key] = json!("other");
-            assert!(native_reply(&other, &json!([reply])).is_err());
+            assert!(native_reply(&other, std::slice::from_ref(&reply)).is_err());
         }
         reply["content"] = json!([{"type":"tool","name":"read"}]);
-        assert!(native_reply(&model, &json!([reply])).is_err());
+        assert!(native_reply(&model, std::slice::from_ref(&reply)).is_err());
         reply["error"] = json!({"type":"provider.auth","message":"do not echo"});
-        let error = native_reply(&model, &json!([reply]))
+        let error = native_reply(&model, std::slice::from_ref(&reply))
             .unwrap_err()
             .to_string();
         assert!(error.contains("access refused") && !error.contains("do not echo"));
         reply["error"]["type"] = json!("provider.go-active");
-        let error = native_reply(&model, &json!([reply]))
+        let error = native_reply(&model, std::slice::from_ref(&reply))
             .unwrap_err()
             .to_string();
         assert!(error.contains("Go is active") && !error.contains("do not echo"));

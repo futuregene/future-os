@@ -274,6 +274,7 @@ impl Loop {
         for message in messages.iter_mut() {
             message.ensure_journal_entry_id();
         }
+        let opencode_run = crate::llm::opencode::Run::new(&self.session_id);
         let mut viewed_images = crate::tools::view_image::RunImages::default();
         let mut active_checkpoint = self.active_checkpoint.lock().clone();
         let mut context_manager = self.context_manager.clone();
@@ -937,7 +938,7 @@ impl Loop {
             let stage_request =
                 crate::llm::codex::SESSION.scope(self.session_id.clone(), stage_request);
             let stage_request =
-                crate::llm::opencode::SESSION.scope(self.session_id.clone(), stage_request);
+                crate::llm::opencode::SESSION.scope(opencode_run.clone(), stage_request);
             let stream_result = match self
                 .await_or_interrupt(stage_request, interrupt_rx.as_mut())
                 .await
