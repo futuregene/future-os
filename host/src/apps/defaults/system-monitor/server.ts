@@ -23,6 +23,11 @@ function round(value: number, digits = 1): number {
   return Math.round(value * factor) / factor;
 }
 
+// Windows PowerShell 5.1 writes stdout in the console code page (GBK on a
+// Chinese system) unless told otherwise, while Node decodes it as UTF-8. Any
+// command that can print non-ASCII text must switch the encoding first.
+const WIN_PS_UTF8 = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ";
+
 function run(command: string, args: string[], timeout = 3000): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(command, args, { timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
@@ -606,7 +611,7 @@ function probeGpu(): Promise<GpuInfo[]> {
         const raw = await run("powershell", [
           "-NoProfile",
           "-Command",
-          "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }",
+          `${WIN_PS_UTF8}Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }`,
         ]);
         value = raw.trim().split(/\r?\n/).filter(Boolean).map(name => ({ name }));
       }
@@ -680,7 +685,7 @@ async function readWindowsDrives(): Promise<Array<{ mount: string; volume: strin
     const raw = await run("powershell", [
       "-NoProfile",
       "-Command",
-      "Get-CimInstance Win32_LogicalDisk -Filter \"DriveType=3\" | Select-Object DeviceID,VolumeName,FileSystem | ConvertTo-Json -Compress",
+      `${WIN_PS_UTF8}Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Select-Object DeviceID,VolumeName,FileSystem | ConvertTo-Json -Compress`,
     ], 5000);
     let parsed = JSON.parse(raw.trim() || "[]");
     if (!Array.isArray(parsed)) parsed = [parsed];

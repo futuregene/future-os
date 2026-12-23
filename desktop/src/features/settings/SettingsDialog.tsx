@@ -15,7 +15,6 @@ import { AboutPage } from "./AboutPage";
 import { AccountPage } from "./AccountPage";
 import { AppearancePage } from "./AppearancePage";
 import { AppsPage } from "./AppsPage";
-import { CommunityEditionSection } from "./CommunityEditionSection";
 import { ComputerUsePage } from "./ComputerUsePage";
 import { EnvironmentPage } from "./EnvironmentPage";
 import { FusionSettingsPage } from "./FusionSettingsPage";
@@ -424,17 +423,7 @@ export function SettingsDialog({
                   />
                 )
               : null}
-            {tab === "environment" && isTestBuild
-              ? (
-                  <div className="space-y-6">
-                    <EnvironmentPage />
-                    <CommunityEditionSection
-                      communityEdition={appSettings.communityEdition}
-                      onChangeCommunityEdition={value => onChangeSettings({ communityEdition: value })}
-                    />
-                  </div>
-                )
-              : null}
+            {tab === "environment" && isTestBuild ? <EnvironmentPage /> : null}
             {tab === "reset" ? <ResetPage /> : null}
           </div>
         </div>
