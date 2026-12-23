@@ -47,6 +47,7 @@ import type { MobileAttachment, PairedDesktop } from "../remote/types";
 import { useSettingsStyles } from "../features/settings/SettingsPrimitives";
 import { layout, radius, spacing } from "../theme/tokens";
 import { createThemedStyles, useTheme } from "../theme/ThemeContext";
+import { useKeyboardHeight } from "../lib/useKeyboardHeight";
 
 /** JSON that is safe to splice into a JS string passed to `injectJavaScript`. */
 function js(value: unknown): string {
@@ -713,11 +714,18 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
   const loading = !state?.ready;
   const error = state?.error ?? null;
 
+  // Android edge-to-edge: the window does not shrink for the keyboard, so the
+  // modify panel (absolutely positioned at the bottom of the frame) and the
+  // WebView's annotation popover stay underneath the keys while the reader
+  // types. Reserve the measured height on Android; iOS gets the same inset
+  // from KeyboardAvoidingView's padding.
+  const keyboardHeight = useKeyboardHeight();
+
   if (openApp) {
     const canSendModify = annotations.length > 0 || modifyDraft.trim().length > 0 || modifyAttachments.length > 0;
     return <KeyboardAvoidingView
       behavior={Platform.OS === "ios" ? "padding" : undefined}
-      style={styles.frameArea}
+      style={[styles.frameArea, keyboardHeight > 0 ? { paddingBottom: keyboardHeight } : null]}
     >
       <View style={styles.appHeader}>
         <Pressable
