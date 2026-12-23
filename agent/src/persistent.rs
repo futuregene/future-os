@@ -750,12 +750,77 @@ pub(crate) fn activate(
             .as_ref()
             .is_some_and(|t| t.objective.trim().is_empty());
     if let Some(t) = bound {
+        sync_deadline_timer(session, &t);
         emit(&session.broadcaster, sid, Some(&t));
     } else {
+        session.cancel_persistent_deadline_timer();
         emit(&session.broadcaster, sid, load(manager, sid)?.as_ref());
         anyhow::ensure!(automatic_ticket.is_none(), "persistent budget exhausted");
     }
     Ok(needs_goal)
+}
+
+/// Keep the wall-clock deadline timer aligned with the task that owns the
+/// current run. The timer only matters while a round is active; waiting rounds
+/// already cap their wake timer at the deadline.
+pub(crate) fn sync_deadline_timer(session: &crate::rpc::ServerSession, task: &Task) {
+    if task.enabled && task.phase == TaskPhase::Active {
+        if let Some(run_id) = task.current_run_id.as_deref() {
+            session.arm_persistent_deadline_timer(task.deadline_ms, task.generation, run_id);
+            return;
+        }
+    }
+    session.cancel_persistent_deadline_timer();
+}
+
+/// At the deadline, pause the task before the in-flight run is cancelled, so
+/// the terminal cancellation is recorded as a time-limit checkpoint rather
+/// than the user's Stop. Compare-and-swap retries cover a concurrent settle.
+pub(crate) fn pause_at_deadline(
+    manager: &crate::session::Manager,
+    session_id: &str,
+    generation: u64,
+    run_id: &str,
+) -> Result<Option<Task>> {
+    for _ in 0..4 {
+        let Some(mut record) = read_record(manager, session_id)? else {
+            return Ok(None);
+        };
+        let now = now_ms();
+        if record.task.generation != generation
+            || record.task.current_run_id.as_deref() != Some(run_id)
+            || !record.task.enabled
+            || record.task.phase != TaskPhase::Active
+            || now < record.task.deadline_ms
+        {
+            return Ok(None);
+        }
+        let finish = record
+            .task
+            .finish_pending
+            .then(|| record.task.finish_summary.clone());
+        record
+            .task
+            .apply(
+                Control::Pause {
+                    reason: "time_limit".into(),
+                },
+                now,
+            )
+            .map_err(anyhow::Error::msg)?;
+        // A candidate already staged by this round stays valid evidence at the
+        // deadline; Pause normally clears it for an interactive pause.
+        if let Some(summary) = finish {
+            record.task.finish_pending = true;
+            record.task.finish_summary = summary;
+        }
+        match write_record(manager, session_id, &record) {
+            Ok(()) => return Ok(Some(record.task)),
+            Err(error) if error.to_string().contains("conflict:") => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 /// Called on the input preparation worker, outside the session command lock.
@@ -1030,12 +1095,17 @@ fn plan_after_run(
     };
     // Stopping the conversation's run ends Persistent Mode too. The user's
     // ordinary Stop button is the only stop control; leaving the switch on
-    // would silently start another round.
+    // would silently start another round. A deadline pause cancels its own
+    // in-flight run and must keep the resumable time-limit checkpoint.
+    let paused_for_time_limit = record.task.phase == TaskPhase::Paused
+        && record.task.pause_reason.as_deref() == Some("time_limit");
     if status == "cancelled" {
-        record
-            .task
-            .apply(Control::Stop, now)
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        if !paused_for_time_limit {
+            record
+                .task
+                .apply(Control::Stop, now)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        }
         return Ok(Some(base(record, None, delta)));
     }
     // An armed task waiting for the user's answer has no goal to continue.
@@ -1048,45 +1118,73 @@ fn plan_after_run(
         return Ok(Some(base(record, None, delta)));
     }
     if record.task.enabled
-        && record.task.phase == TaskPhase::Active
+        && (record.task.phase == TaskPhase::Active || paused_for_time_limit)
         && lean_verified(&record.task)
         && status == "completed"
     {
         let command = record.task.verification.clone().unwrap_or_default();
-        let (passed, detail) = run_verification_sync(workspace, &command);
-        if passed {
-            record.task.progress = "Operator verification passed".into();
-            record.task.evidence_refs = vec![format!("verify: {command} (exit 0)")];
-            record.task.phase = TaskPhase::Done;
-            record.task.enabled = false;
-            record.task.finish_pending = false;
-            record.task.pending_ticket = false;
-            record.task.ticket_id = None;
-            record.task.wake_at_ms = None;
-            record.task.wake_condition = None;
-            record.task.revision = record.task.revision.saturating_add(1);
-            record.task.generation = record.task.generation.saturating_add(1);
-            record.task.generation_revision = record.task.revision;
-            return Ok(Some(base(record, None, delta)));
+        match run_verification_sync(workspace, &command) {
+            VerificationOutcome::Passed(label) => {
+                record.task.progress = "Operator verification passed".into();
+                record.task.evidence_refs = vec![format!("verify: {command} ({label})")];
+                record.task.phase = TaskPhase::Done;
+                record.task.enabled = false;
+                record.task.finish_pending = false;
+                record.task.pending_ticket = false;
+                record.task.ticket_id = None;
+                record.task.wake_at_ms = None;
+                record.task.wake_condition = None;
+                record.task.revision = record.task.revision.saturating_add(1);
+                record.task.generation = record.task.generation.saturating_add(1);
+                record.task.generation_revision = record.task.revision;
+                return Ok(Some(base(record, None, delta)));
+            }
+            VerificationOutcome::Failed(detail) => {
+                record
+                    .task
+                    .apply(
+                        Control::UpdateProgress {
+                            summary: format!("Verification failed: {detail}"),
+                            evidence_refs: vec![format!("verify: {command} => {detail}")],
+                            artifact_fingerprint: None,
+                        },
+                        now,
+                    )
+                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            }
+            VerificationOutcome::Unavailable { reason, detail } => {
+                record
+                    .task
+                    .apply(
+                        Control::UpdateProgress {
+                            summary: format!("Verification unavailable: {detail}"),
+                            evidence_refs: vec![format!("verify: {command} => {detail}")],
+                            artifact_fingerprint: None,
+                        },
+                        now,
+                    )
+                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                record
+                    .task
+                    .apply(
+                        Control::Pause {
+                            reason: reason.to_string(),
+                        },
+                        now,
+                    )
+                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                return Ok(Some(base(record, None, delta)));
+            }
         }
-        record
-            .task
-            .apply(
-                Control::UpdateProgress {
-                    summary: format!("Verification failed: {detail}"),
-                    evidence_refs: vec![format!("verify: {command} => {detail}")],
-                    artifact_fingerprint: None,
-                },
-                now,
-            )
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     }
     // Finish is two-phase: the tool stages a verified candidate, but the task
     // becomes Done only after this run's final response and terminal commit.
     if record.task.finish_pending {
         if matches!(status, "completed")
             && record.task.enabled
-            && matches!(record.task.phase, TaskPhase::Active | TaskPhase::Waiting)
+            && (matches!(record.task.phase, TaskPhase::Active | TaskPhase::Waiting)
+                || (record.task.phase == TaskPhase::Paused
+                    && record.task.pause_reason.as_deref() == Some("time_limit")))
         {
             record.task.phase = TaskPhase::Done;
             record.task.enabled = false;
@@ -1681,6 +1779,7 @@ pub(crate) fn handle_control_with(
             clarification: start_clarification,
         },
     )?;
+    sync_deadline_timer(session, &task);
     let idle_and_ready = session.runtime.snapshot().is_none()
         && task.current_run_id.is_none()
         && !task.pending_ticket;
@@ -1776,10 +1875,32 @@ fn definition_handler(
 }
 
 // Separate named handlers keep the fn-pointer ToolHandler contract.
+const VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Exit-code failures feed the next round. A check that could not run or timed
+/// out has no verdict about the work, so the task pauses instead of continuing.
+#[derive(Debug, PartialEq, Eq)]
+enum VerificationOutcome {
+    Passed(String),
+    Failed(String),
+    Unavailable {
+        reason: &'static str,
+        detail: String,
+    },
+}
+
 /// Bounded synchronous operator check for the verified bootstrap. Output goes
 /// to a temporary file so a verbose command cannot fill a pipe and block; a
 /// failure still returns the tail as diagnostics for the next model round.
-fn run_verification_sync(cwd: &str, command: &str) -> (bool, String) {
+fn run_verification_sync(cwd: &str, command: &str) -> VerificationOutcome {
+    run_verification_sync_with_timeout(cwd, command, VERIFICATION_TIMEOUT)
+}
+
+fn run_verification_sync_with_timeout(
+    cwd: &str,
+    command: &str,
+    timeout: std::time::Duration,
+) -> VerificationOutcome {
     use std::process::{Command, Stdio};
     let log = std::env::temp_dir().join(format!(
         "future-persistent-verify-{}.log",
@@ -1792,20 +1913,20 @@ fn run_verification_sync(cwd: &str, command: &str) -> (bool, String) {
     {
         Ok(file) => file,
         Err(error) => {
-            return (
-                false,
-                format!("verification log could not be created: {error}"),
-            )
+            return VerificationOutcome::Unavailable {
+                reason: "verification_unavailable",
+                detail: format!("verification log could not be created: {error}"),
+            }
         }
     };
     let stderr = match std::fs::OpenOptions::new().append(true).open(&log) {
         Ok(file) => file,
         Err(error) => {
             let _ = std::fs::remove_file(&log);
-            return (
-                false,
-                format!("verification log could not be opened: {error}"),
-            );
+            return VerificationOutcome::Unavailable {
+                reason: "verification_unavailable",
+                detail: format!("verification log could not be opened: {error}"),
+            };
         }
     };
     let mut cmd = if cfg!(windows) {
@@ -1825,13 +1946,13 @@ fn run_verification_sync(cwd: &str, command: &str) -> (bool, String) {
         Ok(child) => child,
         Err(error) => {
             let _ = std::fs::remove_file(&log);
-            return (
-                false,
-                format!("verification command could not run: {error}"),
-            );
+            return VerificationOutcome::Unavailable {
+                reason: "verification_unavailable",
+                detail: format!("verification command could not run: {error}"),
+            };
         }
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let deadline = std::time::Instant::now() + timeout;
     let outcome = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status.code()),
@@ -1841,17 +1962,28 @@ fn run_verification_sync(cwd: &str, command: &str) -> (bool, String) {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break Err("verification command timed out after 120s".to_string());
+                break Err((
+                    "verification_timeout",
+                    format!(
+                        "verification command timed out after {}s",
+                        timeout.as_secs().max(1)
+                    ),
+                ));
             }
-            Err(error) => break Err(format!("verification wait failed: {error}")),
+            Err(error) => {
+                break Err((
+                    "verification_unavailable",
+                    format!("verification wait failed: {error}"),
+                ))
+            }
         }
     };
     let tail = verification_tail(&log);
     let _ = std::fs::remove_file(&log);
     match outcome {
-        Ok(code) if code == Some(0) => (true, verification_exit_label(code)),
-        Ok(code) => (false, verification_exit_detail(code, &tail)),
-        Err(detail) => (false, detail),
+        Ok(code) if code == Some(0) => VerificationOutcome::Passed(verification_exit_label(code)),
+        Ok(code) => VerificationOutcome::Failed(verification_exit_detail(code, &tail)),
+        Err((reason, detail)) => VerificationOutcome::Unavailable { reason, detail },
     }
 }
 
@@ -1942,7 +2074,7 @@ fn finish_invoke(
             process.current_dir(&scope.workspace).kill_on_drop(true);
             let output =
                 tokio::time::timeout(std::time::Duration::from_secs(120), process.output()).await;
-            let (ok, detail) = match output {
+            let outcome = match output {
                 Ok(Ok(out)) => {
                     let text = format!(
                         "{}{}",
@@ -1957,44 +2089,91 @@ fn finish_invoke(
                         .chars()
                         .rev()
                         .collect();
-                    (
-                        out.status.success(),
-                        verification_exit_detail(out.status.code(), &tail),
-                    )
+                    if out.status.success() {
+                        VerificationOutcome::Passed(verification_exit_label(out.status.code()))
+                    } else {
+                        VerificationOutcome::Failed(verification_exit_detail(
+                            out.status.code(),
+                            &tail,
+                        ))
+                    }
                 }
-                Ok(Err(error)) => (
-                    false,
-                    format!("verification command could not run: {error}"),
-                ),
-                Err(_) => (
-                    false,
-                    "verification command timed out after 120s".to_string(),
-                ),
+                Ok(Err(error)) => VerificationOutcome::Unavailable {
+                    reason: "verification_unavailable",
+                    detail: format!("verification command could not run: {error}"),
+                },
+                Err(_) => VerificationOutcome::Unavailable {
+                    reason: "verification_timeout",
+                    detail: format!(
+                        "verification command timed out after {}s",
+                        VERIFICATION_TIMEOUT.as_secs()
+                    ),
+                },
             };
-            if !ok {
-                let evidence = vec![format!(
-                    "verify: {command} => {}",
-                    detail.chars().take(500).collect::<String>()
-                )];
-                record
-                    .task
-                    .apply(
-                        Control::UpdateProgress {
-                            summary: format!("Verification failed: {detail}"),
-                            evidence_refs: evidence,
-                            artifact_fingerprint: None,
-                        },
-                        now_ms(),
-                    )
-                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-                write_record(&scope.manager, &scope.session_id, &record)?;
-                emit(&scope.broadcaster, &scope.session_id, Some(&record.task));
-                return Ok(
-                    json!({"accepted": false, "verification": "failed", "detail": detail})
-                        .to_string(),
-                );
+            match outcome {
+                VerificationOutcome::Passed(label) => {
+                    refs.push(format!("verify: {command} ({label})"))
+                }
+                VerificationOutcome::Failed(detail) => {
+                    let evidence = vec![format!(
+                        "verify: {command} => {}",
+                        detail.chars().take(500).collect::<String>()
+                    )];
+                    record
+                        .task
+                        .apply(
+                            Control::UpdateProgress {
+                                summary: format!("Verification failed: {detail}"),
+                                evidence_refs: evidence,
+                                artifact_fingerprint: None,
+                            },
+                            now_ms(),
+                        )
+                        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                    write_record(&scope.manager, &scope.session_id, &record)?;
+                    emit(&scope.broadcaster, &scope.session_id, Some(&record.task));
+                    return Ok(
+                        json!({"accepted": false, "verification": "failed", "detail": detail})
+                            .to_string(),
+                    );
+                }
+                VerificationOutcome::Unavailable { reason, detail } => {
+                    let evidence = vec![format!(
+                        "verify: {command} => {}",
+                        detail.chars().take(500).collect::<String>()
+                    )];
+                    let now = now_ms();
+                    record
+                        .task
+                        .apply(
+                            Control::UpdateProgress {
+                                summary: format!("Verification unavailable: {detail}"),
+                                evidence_refs: evidence,
+                                artifact_fingerprint: None,
+                            },
+                            now,
+                        )
+                        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                    record
+                        .task
+                        .apply(
+                            Control::Pause {
+                                reason: reason.to_string(),
+                            },
+                            now,
+                        )
+                        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                    write_record(&scope.manager, &scope.session_id, &record)?;
+                    emit(&scope.broadcaster, &scope.session_id, Some(&record.task));
+                    return Ok(json!({
+                        "accepted": false,
+                        "verification": "paused",
+                        "reason": reason,
+                        "detail": detail
+                    })
+                    .to_string());
+                }
             }
-            refs.push(format!("verify: {command} (exit 0)"));
         }
         let (current, _) = load_scoped(&scope, true)?;
         if current.task.revision != record.task.revision
@@ -2941,6 +3120,205 @@ mod tests {
         assert_eq!(verification_exit_detail(Some(1), "  "), "exit 1");
         assert_eq!(verification_exit_detail(Some(2), "boom\n"), "exit 2: boom");
         assert_eq!(verification_exit_detail(None, ""), "terminated by signal");
+    }
+
+    #[test]
+    fn verification_timeout_and_spawn_failure_are_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let sleep_cmd = if cfg!(windows) {
+            "ping -n 5 127.0.0.1 >nul"
+        } else {
+            "sleep 5"
+        };
+        let timed = run_verification_sync_with_timeout(
+            dir.path().to_str().unwrap(),
+            sleep_cmd,
+            std::time::Duration::from_millis(300),
+        );
+        assert!(
+            matches!(
+                timed,
+                VerificationOutcome::Unavailable {
+                    reason: "verification_timeout",
+                    ..
+                }
+            ),
+            "{timed:?}"
+        );
+        let missing = dir.path().join("missing-workspace");
+        let unavailable = run_verification_sync_with_timeout(
+            missing.to_str().unwrap(),
+            "exit 0",
+            std::time::Duration::from_secs(5),
+        );
+        assert!(
+            matches!(
+                unavailable,
+                VerificationOutcome::Unavailable {
+                    reason: "verification_unavailable",
+                    ..
+                }
+            ),
+            "{unavailable:?}"
+        );
+    }
+
+    #[test]
+    fn unavailable_verification_pauses_after_operator_check() {
+        let mut task = Task::new(
+            "verify-unavailable".into(),
+            "fix tests".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.verification = Some("exit 0".into());
+        task.rounds = 1;
+        task.current_run_id = Some("r1".into());
+        let (dir, mut session) = session_fixture(task, "completed");
+        let missing = dir.path().join("missing-workspace");
+        session.cwd = missing.to_string_lossy().into_owned();
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec.phase, TaskPhase::Paused);
+        assert_eq!(
+            rec.pause_reason.as_deref(),
+            Some("verification_unavailable")
+        );
+        assert!(rec.progress.starts_with("Verification unavailable:"));
+        assert!(!rec.pending_ticket);
+    }
+
+    #[test]
+    fn deadline_pause_cancels_round_and_keeps_time_limit_checkpoint() {
+        let mut task = Task::new(
+            "deadline".into(),
+            "long task".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r1".into());
+        task.deadline_ms = now_ms().saturating_sub(1);
+        let generation = task.generation;
+        let (_dir, mut session) = session_fixture(task, "cancelled");
+        assert!(
+            pause_at_deadline(&session.session_manager, "s", generation + 1, "r1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            pause_at_deadline(&session.session_manager, "s", generation, "other")
+                .unwrap()
+                .is_none()
+        );
+        let paused = pause_at_deadline(&session.session_manager, "s", generation, "r1")
+            .unwrap()
+            .expect("deadline must pause the active round");
+        assert_eq!(paused.phase, TaskPhase::Paused);
+        assert_eq!(paused.pause_reason.as_deref(), Some("time_limit"));
+        assert!(
+            pause_at_deadline(&session.session_manager, "s", generation, "r1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec.phase, TaskPhase::Paused);
+        assert_eq!(rec.pause_reason.as_deref(), Some("time_limit"));
+        assert_eq!(rec.current_run_id, None);
+    }
+
+    #[test]
+    fn staged_finish_survives_time_limit_and_completes_after_terminal() {
+        let mut task = Task::new(
+            "deadline-finish".into(),
+            "long task".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r1".into());
+        task.deadline_ms = now_ms().saturating_sub(1);
+        task.finish_pending = true;
+        task.finish_summary = Some("verified".into());
+        let generation = task.generation;
+        let (_dir, mut session) = session_fixture(task, "completed");
+        let paused = pause_at_deadline(&session.session_manager, "s", generation, "r1")
+            .unwrap()
+            .unwrap();
+        assert!(paused.finish_pending);
+        assert_eq!(paused.finish_summary.as_deref(), Some("verified"));
+        assert!(matches!(
+            after_run(&mut session, "r1").unwrap(),
+            AfterRun::Idle
+        ));
+        let rec = read_record(&session.session_manager, "s")
+            .unwrap()
+            .unwrap()
+            .task;
+        assert_eq!(rec.phase, TaskPhase::Done);
+        assert!(!rec.enabled);
+    }
+
+    #[tokio::test]
+    async fn finish_verification_unavailable_pauses_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("missing-workspace");
+        let manager = Arc::new(crate::session::Manager::new(dir.path().join("sessions")));
+        manager.storage().unwrap().replace("s", vec![]).unwrap();
+        let mut task = Task::new(
+            "finish-paused".into(),
+            "goal".into(),
+            "u".into(),
+            now_ms(),
+            PersistentLimits::default(),
+        );
+        task.current_run_id = Some("r".into());
+        task.verification = Some("exit 0".into());
+        write_record(
+            &manager,
+            "s",
+            &Record {
+                expected_json: None,
+                task,
+                owner_boot: boot_id(),
+                cost_baseline_micros: 0,
+            },
+        )
+        .unwrap();
+        let out = with_tool_context(
+            manager.clone(),
+            "s".into(),
+            "r".into(),
+            Arc::new(crate::rpc::SseBroadcaster::new()),
+            workspace,
+            finish_invoke(json!({"summary":"done"})),
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("\"accepted\":false"));
+        assert!(out.contains("\"verification\":\"paused\""));
+        let rec = read_record(&manager, "s").unwrap().unwrap();
+        assert_eq!(rec.task.phase, TaskPhase::Paused);
+        assert_eq!(
+            rec.task.pause_reason.as_deref(),
+            Some("verification_unavailable")
+        );
+        assert!(rec.task.progress.starts_with("Verification unavailable:"));
+        assert!(!rec.task.finish_pending);
     }
 
     #[tokio::test]

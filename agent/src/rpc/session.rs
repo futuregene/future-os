@@ -58,6 +58,9 @@ async fn scheduler_wake_worker(
             SchedulerWake::PersistentWake(generation) => {
                 session.write().on_persistent_wake(generation);
             }
+            SchedulerWake::PersistentDeadline { generation, run_id } => {
+                session.write().on_persistent_deadline(generation, &run_id);
+            }
         }
         schedule_idle_history_release(std::sync::Arc::downgrade(&session));
     }
@@ -213,6 +216,7 @@ pub struct ServerSession {
     /// from making a session reusable before the matching task actually exits.
     pub runtime: Arc<crate::runtime::SessionRuntime>,
     persistent_timer: parking_lot::Mutex<Option<tokio::task::AbortHandle>>,
+    persistent_deadline_timer: parking_lot::Mutex<Option<tokio::task::AbortHandle>>,
     /// One recovery transaction per fault, including concurrent abort readers.
     fault_recovery: parking_lot::Mutex<()>,
     /// Process-local queued-run state. It deliberately resets when the Agent
@@ -524,6 +528,7 @@ impl ServerSession {
             is_streaming,
             runtime,
             persistent_timer: parking_lot::Mutex::new(None),
+            persistent_deadline_timer: parking_lot::Mutex::new(None),
             fault_recovery: parking_lot::Mutex::new(()),
             scheduler,
             scheduled_snapshots: HashMap::new(),
@@ -681,7 +686,34 @@ impl ServerSession {
         *self.persistent_timer.lock() = Some(task.abort_handle());
     }
 
+    pub(crate) fn cancel_persistent_deadline_timer(&self) {
+        if let Some(handle) = self.persistent_deadline_timer.lock().take() {
+            handle.abort();
+        }
+    }
+
+    pub(crate) fn arm_persistent_deadline_timer(
+        &self,
+        until_ms: i64,
+        generation: u64,
+        run_id: &str,
+    ) {
+        self.cancel_persistent_deadline_timer();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let runtime = self.runtime.clone();
+        let run_id = run_id.to_owned();
+        let task = handle.spawn(async move {
+            let delay = (until_ms - crate::persistent::now_ms()).max(0) as u64;
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            runtime.notify_persistent_deadline(generation, run_id);
+        });
+        *self.persistent_deadline_timer.lock() = Some(task.abort_handle());
+    }
+
     fn advance_persistent_after_run(&mut self, run_id: &str) {
+        self.cancel_persistent_deadline_timer();
         let outcome = match crate::persistent::after_run(self, run_id) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -765,6 +797,29 @@ impl ServerSession {
             crate::runtime::BusyPolicy::EnqueueIfBusy,
         )?;
         Ok(())
+    }
+
+    fn on_persistent_deadline(&mut self, generation: u64, run_id: &str) {
+        self.cancel_persistent_deadline_timer();
+        match crate::persistent::pause_at_deadline(
+            &self.session_manager,
+            &self.session_id,
+            generation,
+            run_id,
+        ) {
+            Ok(Some(task)) => {
+                crate::persistent::emit_for_session(
+                    &self.broadcaster,
+                    &self.session_id,
+                    Some(&task),
+                );
+                if let Err(error) = self.abort_run(Some(run_id)) {
+                    tracing::warn!(%error, run_id, "deadline run cancellation failed");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, run_id, "persistent deadline pause failed"),
+        }
     }
 
     fn on_persistent_wake(&mut self, generation: u64) {
