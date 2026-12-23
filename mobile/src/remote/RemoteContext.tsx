@@ -632,6 +632,7 @@ const NO_MANAGEMENT = {
   updateAppMeta: noop as never,
   setAppPinned: noop as never,
   moveApp: noop as never,
+  deleteApp: noop as never,
   prepareAppModify: noop as never,
 };
 
