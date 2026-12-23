@@ -697,6 +697,8 @@ fn model_entry_from_proto(model: &proto::ModelEntry) -> crate::payloads_ext::Mod
         label: model.label.clone(),
         provider: model.provider.clone(),
         supports_images: model.supports_images,
+        supports_audio: model.supports_audio,
+        supports_video: model.supports_video,
         reasoning: model.reasoning,
         thinking_level: model.thinking_level.clone(),
         thinking_levels: model.thinking_levels.clone(),

@@ -224,23 +224,23 @@ test("the same menu toggles the conversation Computer Use opt-in", async () => {
   act(() => tree.unmount());
 });
 
-test("an enabled conversation stays checked while the global Computer Use switch is off", async () => {
+test("hides Computer Use while the global switch is off", async () => {
   const tree = await render(controls(jest.fn(async () => snapshot({})), jest.fn(), {
     cua: { enabled: true, globalEnabled: false, effective: false },
   }));
-  openMenu(tree);
-  const toggle = tree.root.findAll(item => item.props.accessibilityRole === "switch" && item.props.accessibilityLabel.startsWith("chat.computerUse"))[0]!;
-  expect(toggle.props["aria-checked"]).toBe(true);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseGlobalOff")).toBe(true);
+  expect(tree.root.findAll(item => item.props.accessibilityLabel === "chat.sessionModesTriggerPersistent" && typeof item.props.onPress === "function")).toHaveLength(1);
+  act(() => press(tree, "chat.sessionModesTriggerPersistent").props.onPress());
+  expect(tree.root.findAll(item => item.props.accessibilityRole === "switch" && item.props.accessibilityLabel.startsWith("chat.computerUse"))).toHaveLength(0);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseTitle")).toBe(false);
   act(() => tree.unmount());
 });
 
-test("explains that a model without image input blocks Computer Use", async () => {
+test("hides Computer Use when the model does not accept images", async () => {
   const tree = await render(controls(jest.fn(async () => snapshot({})), jest.fn(), {
     cua: { enabled: true, globalEnabled: true, effective: true, modelSupportsImages: false },
   }));
-  openMenu(tree);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseModelNeedsImages")).toBe(true);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseHintModel")).toBe(true);
+  act(() => press(tree, "chat.sessionModesTriggerPersistent").props.onPress());
+  expect(tree.root.findAll(item => item.props.accessibilityRole === "switch" && item.props.accessibilityLabel.startsWith("chat.computerUse"))).toHaveLength(0);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseTitle")).toBe(false);
   act(() => tree.unmount());
 });

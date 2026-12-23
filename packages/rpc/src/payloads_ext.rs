@@ -114,6 +114,10 @@ pub struct ModelEntryPayload {
     pub provider: String,
     pub supports_images: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_video: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<bool>,
     pub thinking_level: String,
     /// The levels this model offers, in display order. Always non-empty for a
@@ -403,6 +407,8 @@ mod tests {
                 label: "Model 1".to_string(),
                 provider: "future".to_string(),
                 supports_images: true,
+                supports_audio: None,
+                supports_video: None,
                 reasoning: Some(false),
                 thinking_level: "default".to_string(),
                 thinking_levels: Vec::new(),
@@ -439,6 +445,8 @@ mod tests {
                 label: "Model 1".to_string(),
                 provider: "custom".to_string(),
                 supports_images: false,
+                supports_audio: None,
+                supports_video: None,
                 reasoning: Some(true),
                 thinking_level: "default".to_string(),
                 thinking_levels: vec![

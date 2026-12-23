@@ -25,6 +25,8 @@ struct Model {
     label: String,
     provider: String,
     supports_images: bool,
+    supports_audio: bool,
+    supports_video: bool,
     /// The levels the model offers, as declared by the agent: `default` first
     /// (it means "send no thinking parameter"), then wire values sent verbatim.
     /// Empty for an agent that predates the field.
@@ -62,7 +64,7 @@ fn is_default_model(model: &Model, default_model: &str) -> bool {
 }
 
 /// JSON row — field order matches the TS object literal `{id, label,
-/// contextWindow, supportsImages, thinkingLevels, isDefault}` (serde structs
+/// contextWindow, supportsImages, supportsAudio, supportsVideo, thinkingLevels, isDefault}` (serde structs
 /// serialize fields in declaration order; `serde_json::Map` would sort).
 #[derive(serde::Serialize)]
 struct ModelRowJson {
@@ -72,6 +74,10 @@ struct ModelRowJson {
     context_window: i64,
     #[serde(rename = "supportsImages")]
     supports_images: bool,
+    #[serde(rename = "supportsAudio")]
+    supports_audio: bool,
+    #[serde(rename = "supportsVideo")]
+    supports_video: bool,
     #[serde(rename = "thinkingLevels")]
     thinking_levels: Vec<String>,
     #[serde(rename = "isDefault")]
@@ -214,6 +220,8 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
                             .get("supportsImages")
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
+                        supports_audio: m["supportsAudio"].as_bool().unwrap_or(false),
+                        supports_video: m["supportsVideo"].as_bool().unwrap_or(false),
                         thinking_levels: m
                             .get("thinkingLevels")
                             .and_then(Value::as_array)
@@ -257,6 +265,8 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
                     label: m.label.clone(),
                     context_window: m.context_window,
                     supports_images: m.supports_images,
+                    supports_audio: m.supports_audio,
+                    supports_video: m.supports_video,
                     thinking_levels: m.thinking_levels.clone(),
                     is_default: is_default_model(m, &default_model),
                 })
@@ -289,6 +299,8 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
         for m in provider_models {
             let is_default = is_default_model(m, &default_model);
             let ctx_win = human_context_window(m.context_window);
+            let audio = if m.supports_audio { "  audio" } else { "" };
+            let video = if m.supports_video { "  video" } else { "" };
             let img = if m.supports_images { "  image" } else { "" };
             // The implicit `default` is not a capability: a model that declares
             // nothing else gets no segment at all.
@@ -302,7 +314,7 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
             // `m.id.padEnd(28)` / `ctxWin.padStart(5)` — min-width padding,
             // never truncation.
             out.log(&format!(
-                "  Model: {:<28} ctx:{:>5}{img}{thinking}{def}",
+                "  Model: {:<28} ctx:{:>5}{img}{audio}{video}{thinking}{def}",
                 m.id, ctx_win
             ));
         }
@@ -558,7 +570,7 @@ mod tests {
         let agent = crate::test_server::MockAgent::respond(
             "list_models",
             "{\"models\":[\
-                {\"id\":\"k3\",\"label\":\"Kimi K3\",\"provider\":\"future\",\"supportsImages\":true,\"thinkingLevel\":\"default\",\"thinkingLevels\":[\"default\",\"off\",\"low\",\"high\",\"max\"],\"contextWindow\":262144},\
+                {\"id\":\"k3\",\"label\":\"Kimi K3\",\"provider\":\"future\",\"supportsImages\":true,\"supportsAudio\":true,\"supportsVideo\":false,\"thinkingLevel\":\"default\",\"thinkingLevels\":[\"default\",\"off\",\"low\",\"high\",\"max\"],\"contextWindow\":262144},\
                 {\"id\":\"k2\",\"label\":\"Kimi K2\",\"provider\":\"future\",\"contextWindow\":131072},\
                 {\"id\":\"gpt-5\",\"label\":\"GPT-5\",\"provider\":\"openai\",\"supportsImages\":false,\"thinkingLevel\":\"default\",\"thinkingLevels\":[\"default\"],\"contextWindow\":400000}\
             ],\"defaultModel\":\"k3\",\"catalogueFetchedAt\":42}",
@@ -585,7 +597,7 @@ mod tests {
         // Padding, context window humanization, flags, default marker.
         assert!(stdout.contains("Model: k3"), "stdout: {stdout}");
         assert!(stdout.contains("ctx: 262K"), "stdout: {stdout}");
-        assert!(stdout.contains("  image"), "stdout: {stdout}");
+        assert!(stdout.contains("  image  audio"), "stdout: {stdout}");
         // The declared levels, with the implicit default left out.
         assert!(
             stdout.contains("  thinking:off,low,high,max"),
@@ -617,6 +629,8 @@ mod tests {
         assert_eq!(future_rows[1]["isDefault"], true);
         assert_eq!(future_rows[1]["contextWindow"], 262144);
         assert_eq!(future_rows[1]["supportsImages"], true);
+        assert_eq!(future_rows[1]["supportsAudio"], true);
+        assert_eq!(future_rows[1]["supportsVideo"], false);
         assert_eq!(
             future_rows[1]["thinkingLevels"],
             json!(["default", "off", "low", "high", "max"])

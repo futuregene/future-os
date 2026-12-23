@@ -61,6 +61,14 @@ lock. Its continued existence is normal: ownership is determined by the OS lock.
 Do not delete it. Live or unclassifiable endpoints are preserved; only verified
 stale sockets can be reclaimed. Listener cleanup removes only its own endpoint.
 
+## Codex CLI models and attachments
+
+Enable Codex CLI in Settings → Providers to discover models for the host's signed-in account. Disabling it keeps `providers.codex-cli.models` overrides in `models.json` but removes them from the model list. Re-enabling applies overrides only to models available to the current account.
+
+- `contextWindow` is the usable context. The Agent converts it using the model's reported percentage for this Codex thread only, without editing global settings. `maxTokens` reserves context space. Smaller budgets also guide the model's reply length. Codex CLI does not enforce a hard output cap; actual usage can exceed this budget.
+- `supportsAudio` and `supportsVideo` in `future models --json` describe direct inputs. Only Codex models that advertise audio receive inline audio. Models supporting original image detail can receive images up to 6,000 pixels on the long edge and 10 megapixels, subject to file and encoded size limits.
+- Videos are passed by path. For visual questions, a vision model can sample frames using local FFmpeg when the session permits `shell` and `view_image`. Samples may miss brief actions and do not establish what was audible.
+
 ## Exit, restart and updates
 
 - Exiting an embedded owner stops every client's active, queued and approval

@@ -648,6 +648,8 @@ fn model_entry_to_proto(model: &crate::payloads_ext::ModelEntryPayload) -> proto
         label: model.label.clone(),
         provider: model.provider.clone(),
         supports_images: model.supports_images,
+        supports_audio: model.supports_audio,
+        supports_video: model.supports_video,
         reasoning: model.reasoning,
         thinking_level: model.thinking_level.clone(),
         thinking_levels: model.thinking_levels.clone(),

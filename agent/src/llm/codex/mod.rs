@@ -244,14 +244,16 @@ fn model_with_cache(row: &Value, cache: &discovery::Windows) -> Option<Model> {
         .as_str()
         .filter(|v| levels.iter().any(|l| l == v));
     let mut input = vec!["text".into()];
-    if row["inputModalities"]
-        .as_array()
-        .is_some_and(|m| m.iter().any(|k| k == "image"))
-    {
-        input.push("image".into());
+    if let Some(modalities) = row["inputModalities"].as_array() {
+        for kind in ["image", "audio"] {
+            if modalities.iter().any(|m| m == kind) {
+                input.push(kind.into());
+            }
+        }
     }
     let (fallback, max_tokens) = default_limits(id);
-    let codex_window = discovery::window(row, id, cache.get(id).copied().unwrap_or_default());
+    let cached = cache.get(id).copied().unwrap_or_default();
+    let codex_window = discovery::window(row, id, cached);
     Some(Model {
         id: id.into(),
         name: format!(
@@ -272,6 +274,10 @@ fn model_with_cache(row: &Value, cache: &discovery::Windows) -> Option<Model> {
         output: vec!["text".into()],
         context_window: codex_window.map_or(fallback, CodexWindow::effective),
         codex_window: codex_window.unwrap_or_default(),
+        supports_image_detail_original: row["supportsImageDetailOriginal"]
+            .as_bool()
+            .or(cached.original_image)
+            .unwrap_or(false),
         max_tokens,
         ..Default::default()
     })
@@ -313,7 +319,15 @@ async fn run(
 ) -> Result<()> {
     let mut history = Vec::new();
     for message in &request.messages {
-        super::adapters::openai_responses::lower_message(message, &mut history)?;
+        super::adapters::openai_responses::lower_message_with_detail(
+            message,
+            &mut history,
+            if target.capabilities.original_image {
+                "original"
+            } else {
+                "auto"
+            },
+        )?;
     }
     // Reasoning metadata from a different account/provider is not portable.
     history.retain(|item| item["type"] != "reasoning");
@@ -381,6 +395,22 @@ async fn run(
     lease.inject(thread, history, effort, request, tx).await
 }
 
+fn has_video_attachment(request: &ModelRequest) -> bool {
+    request
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .and_then(|m| m.metadata.as_ref()?.get("attachments")?.as_array())
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                let kind = item["kind"].as_str().unwrap_or("file");
+                crate::utils::attachment_media_kind(kind, item["path"].as_str().unwrap_or_default())
+                    == "video"
+            })
+        })
+}
+
 fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result<Value> {
     let tools: Vec<_> = request
         .tools
@@ -393,6 +423,21 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
         })
         .collect();
     let mut developer = "Use only the tools provided by FutureOS.".to_string();
+    // app-server has no hard max_output_tokens field. Guide the model rather
+    // than truncating streamed tool arguments or misreporting billed usage.
+    if let Some(budget) = target
+        .generation
+        .max_output_tokens
+        .filter(|n| (1..crate::models::MAX_OUTPUT_TOKENS).contains(n))
+    {
+        developer.push_str(&format!(" Keep the visible reply within {budget} tokens. If the request exceeds that budget, give a concise partial result and say what remains. Never truncate tool arguments."));
+    }
+    if target.capabilities.supports_image_input && has_video_attachment(request) {
+        let has = |name: &str| request.tools.iter().any(|t| t.function.name == name);
+        if has("shell") && has("view_image") {
+            developer.push_str(" Video attachments are paths, not native video. When the user requests visual analysis, use shell with local FFmpeg to sample up to 8 scaled frames across the requested interval in chronological order, then inspect the contact sheet with view_image. Use a fresh temporary output, treat paths as literal data, respect approvals and do not upload or install anything. Describe the sampling and its limits; do not infer sound from frames. If unavailable, explain the limitation.");
+        }
+    }
     if let Some(name) = super::schema::required_tool(target, request)? {
         developer.push_str(&format!(" You must call the {name} tool."));
     }

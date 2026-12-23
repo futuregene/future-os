@@ -599,7 +599,7 @@ const FUTURE_AV_INPUT_MODELS: &[&str] = &["gpt-6.3-astra"];
 /// Whether audio and video attachments are sent as inline media blocks for
 /// this model.
 ///
-/// Only the Future platform's Astra is wired end-to-end for them (`input_audio`
+/// Only the Future platform's Astra is wired end-to-end for both (`input_audio`
 /// / `video_url`, and a `/files` upload for video). The built-in catalogue
 /// declares `audio`/`video` on hundreds of third-party models, but those keep
 /// the path-manifest projection — an inline block is not something every
@@ -866,6 +866,7 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
         output,
         context_window,
         codex_window: Default::default(),
+        supports_image_detail_original: false,
         max_tokens,
         cost: Cost {
             input: cost_input,
