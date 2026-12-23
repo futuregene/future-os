@@ -494,6 +494,24 @@ struct ReconnectProgress {
     refusals: usize,
     refused: Option<String>,
     log: ReconnectLog,
+    /// When a closed retry window's quiet cooldown ends, so a replacement loop
+    /// inherits the remaining wait instead of starting its own immediately
+    /// (2026-12-24: the one-minute liveness backstop replaced the supervisor
+    /// during cooldown, and each replacement inherited an exhausted attempt
+    /// count, logged another `attempt=368` line and slept cooldown again).
+    cooldown_until: Option<tokio::time::Instant>,
+}
+
+/// The wait a supervisor starts with: the rest of a retired loop's cooldown,
+/// or the ordinary delay for its inherited attempt count.
+fn reconnect_start_delay(
+    progress: &ReconnectProgress,
+    now: tokio::time::Instant,
+) -> std::time::Duration {
+    match progress.cooldown_until {
+        Some(until) => until.saturating_duration_since(now),
+        None => reconnect_delay(progress.attempt),
+    }
 }
 
 /// How the command path asks a host's running supervisor for an attempt.
@@ -571,12 +589,16 @@ impl ReconnectLog {
     /// of this run: the next failure prints in full again, so each retry window
     /// starts with its own copy of the error rather than inheriting a count from
     /// minutes ago.
+    ///
+    /// A close with nothing folded reports nothing and leaves the run open: no
+    /// count was said, so the same failure must still fold into the line that
+    /// already printed instead of being printed again.
     fn close(&mut self, desktop_id: &str) -> Option<String> {
-        let last = self.last.take()?;
         let folded = std::mem::take(&mut self.folded);
         if folded == 0 {
             return None;
         }
+        let last = self.last.take()?;
         Some(format!(
             "remote_peer: {desktop_id} still failing {folded} further attempts: {last}"
         ))
@@ -2729,6 +2751,7 @@ impl Client {
             // Resume a previous generation's progress for this host, so a
             // replacement loop continues the same backoff and folded failure run.
             let progress = client.reconnect_progress(&desktop_id).await;
+            let mut wait = reconnect_start_delay(&progress, tokio::time::Instant::now());
             let mut attempt = progress.attempt;
             // Refusals after a renewal have their own ladder and their own count:
             // a credential verdict is not a network failure, and must not spend
@@ -2746,7 +2769,7 @@ impl Client {
             let mut refused: Option<String> = progress.refused;
             // One window's worth of failures, folded: see [`ReconnectLog`].
             let mut log = progress.log;
-            let mut wait = reconnect_delay(attempt);
+            let mut cooldown_until: Option<tokio::time::Instant> = None;
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
@@ -2868,6 +2891,7 @@ impl Client {
                                     refusals,
                                     refused: refused.clone(),
                                     log: log.clone(),
+                                    cooldown_until,
                                 },
                             )
                             .await;
@@ -2911,6 +2935,7 @@ impl Client {
                                         refusals,
                                         refused: refused.clone(),
                                         log: log.clone(),
+                                        cooldown_until,
                                     },
                                 )
                                 .await;
@@ -2933,6 +2958,13 @@ impl Client {
                     if let Some(line) = log.close(&desktop_id) {
                         future_remote_protocol::remote_log!("{line}");
                     }
+                    // Start a fresh window and record the cooldown *before*
+                    // sleeping: a replacement loop aborted during the sleep
+                    // must inherit both, or it sees an exhausted count (every
+                    // attempt closes a window again), logs in full and grows
+                    // the count without bound.
+                    attempt = 0;
+                    cooldown_until = Some(tokio::time::Instant::now() + delay_unit() * 300);
                     client
                         .store_reconnect_progress(
                             &desktop_id,
@@ -2941,6 +2973,7 @@ impl Client {
                                 refusals,
                                 refused: refused.clone(),
                                 log: log.clone(),
+                                cooldown_until,
                             },
                         )
                         .await;
@@ -2951,14 +2984,14 @@ impl Client {
                 signal
                     .attempt
                     .send_modify(|value| *value = value.wrapping_add(1));
-                if window_closed {
+                if let Some(until) = cooldown_until {
                     // Network outages are not crash loops. Keep one cancellable
                     // owner asleep, then retry; never resend business commands.
                     tokio::select! {
-                        _ = tokio::time::sleep(delay_unit() * 300) => {}
+                        _ = tokio::time::sleep_until(until) => {}
                         _ = signal.wake.notified() => {}
                     }
-                    attempt = 0;
+                    cooldown_until = None;
                 }
                 wait = reconnect_delay(attempt);
                 client
@@ -2969,6 +3002,7 @@ impl Client {
                             refusals,
                             refused: refused.clone(),
                             log: log.clone(),
+                            cooldown_until,
                         },
                     )
                     .await;
@@ -4232,6 +4266,33 @@ mod tests {
         assert!(log.close("desk").is_none());
         assert_eq!(log.note("desk", "no responders").len(), 1);
         assert!(log.close("desk").is_none(), "nothing was folded");
+        // Nothing was said, so the run stays open and the identical failure is
+        // still counted instead of printed again (2026-12-24: an exhausted
+        // window closed an unfolded run on every attempt, so each repeat
+        // reprinted in full while `attempt` climbed to 368).
+        assert!(
+            log.note("desk", "no responders").is_empty(),
+            "a close with nothing folded must not forget the run it printed"
+        );
+    }
+    /// A replacement supervisor inherits the cooldown a closed window is still
+    /// serving instead of starting its own wait from attempt zero.
+    #[test]
+    fn a_replacement_supervisor_waits_out_the_inherited_cooldown() {
+        let now = tokio::time::Instant::now();
+        let progress = ReconnectProgress {
+            attempt: 0,
+            cooldown_until: Some(now + delay_unit() * 300),
+            ..Default::default()
+        };
+        assert_eq!(reconnect_start_delay(&progress, now), delay_unit() * 300);
+        let ordinary = ReconnectProgress::default();
+        let wait = reconnect_start_delay(&ordinary, now).as_secs_f64();
+        let unit = delay_unit().as_secs_f64();
+        assert!(
+            wait >= unit * 0.8 && wait <= unit * 1.2,
+            "without a cooldown the ordinary backoff stands: {wait}"
+        );
     }
     /// The rotation deadline is the grant's own expiry, not a fixed cadence.
     ///
