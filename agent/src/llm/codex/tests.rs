@@ -121,7 +121,15 @@ fn starts_only_with_host_tools_and_passes_effort_verbatim() {
     assert_eq!(start["ephemeral"], true);
     assert_eq!(start["isolatedDynamicTools"], true);
     assert_eq!(start["environments"], json!([]));
-    assert_eq!(start["baseInstructions"], "Host rules");
+    assert_eq!(start["baseInstructions"], "");
+    assert_eq!(start["developerInstructions"], "Host rules");
+    assert_eq!(start["allowProviderModelFallback"], false);
+    let mut blank = request();
+    blank.system_prompt.clear();
+    blank.tools.clear();
+    let empty = thread_params(&target, &blank).unwrap();
+    assert_eq!(empty["developerInstructions"], "");
+    assert_eq!(empty["baseInstructions"], "");
     assert_eq!(start["dynamicTools"][0]["name"], "read");
     assert_eq!(turn_params("t", "persistent")["effort"], "persistent");
     assert_eq!(turn_params("t", "ultra")["effort"], "ultra");

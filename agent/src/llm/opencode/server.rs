@@ -30,11 +30,12 @@ fn address(line: &str) -> Result<String> {
 }
 
 impl Server {
-    async fn start(path: &Path, cwd: &Path) -> Result<Self> {
+    async fn start(path: &Path, cwd: &Path, requests: &Path) -> Result<Self> {
         let password = crate::utils::generate_id();
         let mut child = command(path)
             .current_dir(cwd)
             .args(["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"])
+            .env("FUTUREOS_REQUEST_DIR", requests)
             .env("OPENCODE_SERVER_USERNAME", "opencode")
             .env("OPENCODE_SERVER_PASSWORD", &password)
             .stdin(Stdio::piped())
@@ -132,15 +133,17 @@ fn model_ref(target: &ResolvedModelTarget) -> Result<Value> {
     Ok(model)
 }
 
-pub(super) fn native_prompt(id: &str) -> bool {
+const PLUGIN_PATH: &str = ".opencode/plugins/futureos-provider";
+
+fn native_prompt(id: &str) -> bool {
     id.starts_with("opencode/") || id.ends_with("-contributor") || id.ends_with("-contributor-free")
 }
 
 pub(super) struct Worker {
     server: Server,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     model: Value,
-    route: Option<String>,
+    session: Option<String>,
     native: bool,
 }
 impl Worker {
@@ -150,12 +153,25 @@ impl Worker {
     pub(super) async fn new(target: &ResolvedModelTarget) -> Result<Self> {
         let path = super::executable().context("install OpenCode CLI v2 on the host")?;
         let model = model_ref(target)?;
-        // No project plugins, workspace files or local tools are needed to run a
-        // generation. Only the FutureOS-approved inline file data crosses over.
-        let dir = tempfile::tempdir()?;
-        let server = timeout(Duration::from_secs(15), Server::start(&path, dir.path()))
-            .await
-            .context("private server startup timed out")??;
+        // No global plugin installation or project config. Only the child can
+        // see this overlay. The private spool is outside its work directory.
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.prefix("futureos-provider-").tempdir()?;
+        let cwd = dir.path().join("workspace");
+        let plugin = cwd.join(PLUGIN_PATH);
+        tokio::fs::create_dir_all(&plugin).await?;
+        tokio::fs::write(plugin.join("index.js"), include_str!("provider.js")).await?;
+        let server = timeout(
+            Duration::from_secs(15),
+            Server::start(&path, &cwd, dir.path()),
+        )
+        .await
+        .context("private server startup timed out")??;
 
         // OpenCode publishes the unauthenticated model list before the Go
         // catalogue. Wait for the exact route *before* issuing any inference.
@@ -183,19 +199,17 @@ impl Worker {
         let native = native_prompt(&target.model_id);
         Ok(Self {
             server,
-            _dir: dir,
+            dir,
             model,
-            route: None,
+            session: None,
             native,
         })
     }
 
     async fn create_session(&self) -> Result<String> {
         let model = &self.model;
-        // Native prompts must request approval for every action. This private
-        // server has no approver: we never grant a native permission.
-        let permissions =
-            json!([{"action":"*","resource":"*","effect":if self.native {"ask"}else{"deny"}}]);
+        // The generate route also advertises tools when permissions are ask.
+        let permissions = json!([{"action":"*","resource":"*","effect":"deny"}]);
         let create = json!({"title":"FutureOS","model":model,"permissions":permissions});
         let info = self.server.call(Method::POST, "session", &create).await?;
         let id = info["id"]
@@ -223,31 +237,75 @@ impl Worker {
                 )
                 .await?;
         }
-        Ok(format!("session/{id}"))
+        Ok(id.to_owned())
     }
-    pub(super) async fn generate(&mut self, body: &Value) -> Result<Value> {
-        if !self.native {
-            if self.route.is_none() {
-                self.route = Some(format!("{}/generate", self.create_session().await?));
+
+    async fn verify_plugin(&self) -> Result<()> {
+        let root = self.dir.path();
+        let dir = root.join("workspace").join(PLUGIN_PATH);
+        // On a cold start the built-in model list can precede local plugin
+        // registration. Never submit anything until setup and registration agree.
+        let ready = async {
+            loop {
+                let plugins = self
+                    .server
+                    .call(Method::GET, "plugin", &Value::Null)
+                    .await?;
+                if root.join("ready").is_file() && active_plugin(&plugins, &dir) {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
             }
-            return self
-                .server
+        };
+        timeout(Duration::from_secs(10), ready)
+            .await
+            .context("provider isolation unavailable; check OpenCode CLI plugin support")??;
+        Ok(())
+    }
+
+    pub(super) async fn generate(&mut self, mut body: Value) -> Result<Value> {
+        // Only a one-shot handle and the supplied attachments enter the CLI prompt. Never fall
+        // back to ordinary agent prompts, even for Free/contributor offers.
+        self.verify_plugin().await?;
+        if self.native || self.session.is_none() {
+            self.session = Some(self.create_session().await?);
+        }
+        let session = self.session.as_deref().context("missing session")?;
+        let route = format!("session/{session}");
+        let id = format!("futureos-{}", crate::utils::generate_id());
+        body["kind"] = json!(if self.native { "context" } else { "generate" });
+        body["model"] = self.model.clone();
+        body["session"] = json!(session);
+        let files = body["files"].take();
+        let root = self.dir.path();
+        let input = root.join(&id);
+        let receipt = root.join(format!("{id}.used"));
+        tokio::fs::write(&input, serde_json::to_vec(&body)?).await?;
+        drop(body);
+        let data = if self.native {
+            self.native_reply_for(&route, &id, files).await?
+        } else {
+            self.server
                 .call(
                     Method::POST,
-                    self.route.as_deref().context("missing session")?,
-                    body,
+                    &format!("{route}/generate"),
+                    &json!({"prompt":id,"files":files}),
                 )
-                .await;
-        }
-        // The CLI stores native prompts, unlike /generate. Each call gets its
-        // own archived session: a full replay must not duplicate previous turns.
-        let route = self.create_session().await?;
-        let text = body["prompt"].as_str().context("missing prompt")?;
+                .await?
+        };
+        ensure!(
+            receipt.is_file() && !input.try_exists()?,
+            "OpenCode did not confirm provider-only dispatch"
+        );
+        Ok(data)
+    }
+
+    async fn native_reply_for(&self, route: &str, id: &str, files: Value) -> Result<Value> {
         self.server
             .call(
                 Method::POST,
                 &format!("{route}/prompt"),
-                &json!({"text":text,"files":body["files"]}),
+                &json!({"text":id,"files":files}),
             )
             .await?;
         let wait = format!("experimental/{route}/wait");
@@ -277,6 +335,25 @@ impl Worker {
             .await?;
         native_reply(&self.model, &messages)
     }
+}
+
+fn active_plugin(plugins: &Value, dir: &Path) -> bool {
+    let Some(entries) = plugins.as_array() else {
+        return false;
+    };
+    let mut matching = entries.iter().filter(|p| p["id"] == "futureos-provider");
+    let Some(plugin) = matching.next() else {
+        return false;
+    };
+    matching.next().is_none()
+        && plugin["features"]["server"] == true
+        && plugin["state"]["status"] == "active"
+        && plugin["source"]["type"] == "local"
+        && plugin["source"]["path"].as_str().is_some_and(|p| {
+            Path::new(p).is_absolute()
+                && std::fs::canonicalize(p)
+                    .is_ok_and(|path| dir.canonicalize().is_ok_and(|d| d == path))
+        })
 }
 
 fn native_reply(model: &Value, messages: &Value) -> Result<Value> {
@@ -331,6 +408,23 @@ fn native_reply(model: &Value, messages: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_our_active_local_hook_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let plugin = json!({"id":"futureos-provider","source":{"type":"local","path":dir.path()},"features":{"server":true},"state":{"status":"active"}});
+        assert!(active_plugin(&json!([plugin]), dir.path()));
+        assert!(!active_plugin(&json!([plugin]), other.path()));
+        for list in [json!([]), json!([plugin, plugin]), Value::Null] {
+            assert!(!active_plugin(&list, dir.path()));
+        }
+        for key in ["id", "source", "features", "state"] {
+            let mut changed = plugin.clone();
+            changed[key] = Value::Null;
+            assert!(!active_plugin(&json!([changed]), dir.path()));
+        }
+    }
+
     #[test]
     fn native_messages_are_bound_to_one_response_and_exact_model() {
         let model = json!({"id":"a-free","providerID":"opencode","variant":"low"});

@@ -467,7 +467,9 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
             })
         })
         .collect();
-    let mut developer = "Use only the tools provided by FutureOS.".to_string();
+    // In isolated mode Codex lowers nonempty base instructions twice. Supply
+    // exactly one developer message and explicitly suppress both CLI defaults.
+    let mut developer = request.system_prompt.clone();
     // app-server has no hard max_output_tokens field. Guide the model rather
     // than truncating streamed tool arguments or misreporting billed usage.
     if let Some(budget) = target
@@ -486,16 +488,11 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
     if let Some(name) = super::schema::required_tool(target, request)? {
         developer.push_str(&format!(" You must call the {name} tool."));
     }
-    let instructions = if request.system_prompt.is_empty() {
-        "You are a helpful assistant."
-    } else {
-        &request.system_prompt
-    };
     let mut params = json!({
         "ephemeral": true, "isolatedDynamicTools": true, "environments": [],
         "experimentalRawEvents": true,
         "model": target.model_id, "dynamicTools": tools,
-        "baseInstructions": instructions, "developerInstructions": developer
+        "baseInstructions": "", "developerInstructions": developer, "allowProviderModelFallback": false
     });
     if target.model_id.starts_with("gpt-") {
         // Scope the override to this ephemeral thread, not the user's Codex config.

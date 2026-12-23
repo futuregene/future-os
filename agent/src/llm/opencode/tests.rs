@@ -84,11 +84,20 @@ fn transient_prompt_projects_ordered_images_not_reasoning_or_private_metadata() 
         });
     }
     let p = protocol::Prompt::new(&target, &request).unwrap();
-    let text = p.value["prompt"].as_str().unwrap();
-    assert!(text.contains("Host policy") && text.contains("64 tokens") && text.contains(&p.marker));
-    assert!(text.find("image-1.png").unwrap() < text.find("image-2.png").unwrap());
-    assert!(!text.contains("private") && !text.contains("base64"));
+    let text = p.value["system"].as_str().unwrap();
+    assert!(text.contains("Host policy") && text.contains("64 tokens"));
+    assert!(p.value["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains(&p.marker));
+    assert_eq!(p.value["files"][0]["name"], "image-1.png");
+    assert_eq!(
+        p.value["messages"][0]["content"][2],
+        json!({"type":"image","index":1})
+    );
     assert_eq!(p.value["files"][1]["uri"], "data:image/png;base64,Yg==");
+    assert!(!text.contains("private") && !text.contains("base64"));
+    assert!(!p.value.to_string().contains("private"));
     request.messages[0].content = vec![ContentBlock::image("file:///outside")];
     assert!(protocol::Prompt::new(&target, &request).is_err());
 }
@@ -113,6 +122,12 @@ fn only_a_complete_current_frame_may_request_an_allowed_tool() {
             .iter()
             .any(|e| matches!(e, Event::ToolInputStart { .. } | Event::ToolInputEnd { .. })));
     }
+    assert!(matches!(
+        protocol::decode(&target, &request, "marker", &response("<｜DSML｜ calls>"))
+            .unwrap()
+            .last(),
+        Some(Event::Error { .. })
+    ));
     target.generation.required_tool = Some("read".into());
     assert!(matches!(
         protocol::decode(&target, &request, "marker", &response("no"))
@@ -195,4 +210,27 @@ fn native_tool_wrappers_are_not_parsed_as_nested_actions() {
     request.tools.clear();
     let events = protocol::decode(&target, &request, "current", &response(&wrapped)).unwrap();
     assert!(matches!(&events[1],Event::TextDelta{text,..} if text==&wrapped));
+}
+
+#[test]
+fn both_routes_preserve_only_the_host_instructions_and_transcript() {
+    let (mut target, mut request) = fixture();
+    request.tools.clear();
+    target.generation.max_output_tokens = None;
+    request.messages.push(AgentMessage {
+        role: "user".into(),
+        content: vec![ContentBlock::text("actual question")],
+        ..Default::default()
+    });
+    for id in ["opencode/demo-free", "opencode-go/demo"] {
+        target.model_id = id.into();
+        for prompt in ["", "Host rules"] {
+            request.system_prompt = prompt.into();
+            let p = protocol::Prompt::new(&target, &request).unwrap();
+            assert_eq!(
+                p.value,
+                json!({"system":prompt,"files":[],"messages":[{"role":"user","content":[{"type":"text","text":"actual question"}]}]})
+            );
+        }
+    }
 }

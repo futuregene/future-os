@@ -269,7 +269,7 @@ pub(super) async fn stream(
             Some(w) if w.matches(&target) => w,
             _ => server::Worker::new(&target).await?,
         };
-        let data = worker.generate(&prompt.value).await?;
+        let data = worker.generate(prompt.value).await?;
         let events = protocol::decode(&target, &request, &prompt.marker, &data)?;
         if events.last().is_some_and(|e| {
             matches!(
