@@ -38,10 +38,12 @@ export function ComputerUseSettingsPage() {
   const [expanded, setExpanded] = useState(false);
   const [pending, setPending] = useState(false);
   const [actionFailed, setActionFailed] = useState(false);
+  const [permissionFailed, setPermissionFailed] = useState(false);
 
   async function run(work: () => Promise<ComputerUseStatus>) {
     setPending(true);
     setActionFailed(false);
+    setPermissionFailed(false);
     try {
       await work();
     }
@@ -66,7 +68,22 @@ export function ComputerUseSettingsPage() {
         && updated.helperInstalled
         && (!updated.permissions.screenRecording || !updated.permissions.accessibility)
       ) {
-        return requestComputerUsePermissions();
+        // The helper has to be running to ask the OS for permissions.
+        // Starting it failed: the switch is saved, only the prompt cannot run.
+        if (!updated.running) {
+          setPermissionFailed(true);
+          return updated;
+        }
+        try {
+          return await requestComputerUsePermissions();
+        }
+        catch {
+          // The switch itself was saved. Only the OS permission prompt could
+          // not run, so say that instead of claiming the save could not be
+          // confirmed.
+          setPermissionFailed(true);
+          return updated;
+        }
       }
       return updated;
     });
@@ -91,6 +108,7 @@ export function ComputerUseSettingsPage() {
         onChange={next => change(next)}
       />
       {actionFailed ? <Text accessibilityRole="alert" style={settingsStyles.error}>{t("desktopSettings.saveFailed")}</Text> : null}
+      {permissionFailed ? <Text accessibilityRole="alert" style={settingsStyles.error}>{t("desktopSettings.computerUsePermissionRequestFailed")}</Text> : null}
       {status?.enabled && permissionsRequired && (!permissions.screenRecording || !permissions.accessibility) ? <Text style={settingsStyles.description}>{t("desktopSettings.computerUseEnabledHint")}</Text> : null}
       <ResourceStatus loading={resource.loading} failed={resource.failed} onReload={() => void resource.reload()} />
     </SettingsSection>

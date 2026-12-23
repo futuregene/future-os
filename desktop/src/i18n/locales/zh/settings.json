@@ -640,6 +640,7 @@
     "prerequisiteMissing": "缺失",
     "prerequisiteOptionalMissing": "可选，未找到",
     "error": "电脑操作设置没有生效：{{message}}",
+    "permissionRequestFailed": "电脑操作开关已保存，但未能弹出系统权限提示：{{message}}",
     "platformUnsupported": {
       "title": "当前平台尚未提供后端",
       "description": "当前平台没有可用的 Computer Use 辅助服务后端。"

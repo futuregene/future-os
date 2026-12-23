@@ -31,7 +31,23 @@ xcrun swiftc -O -swift-version 5 \
   -framework ScreenCaptureKit \
   "$SRC" -o "$APP/Contents/MacOS/FutureOSComputerUse"
 
-IDENTITY="${FUTURE_CODESIGN_IDENTITY:--}"
+IDENTITY="${FUTURE_CODESIGN_IDENTITY:-}"
+if [[ -z "$IDENTITY" ]]; then
+  IDENTITIES=()
+  while IFS= read -r identity; do
+    [[ -n "$identity" ]] && IDENTITIES[${#IDENTITIES[@]}]="$identity"
+  done < <(security find-identity -v -p codesigning 2>/dev/null \
+    | awk -F'"' '/Developer ID Application:/ { print $2 }')
+  if [[ ${#IDENTITIES[@]} -eq 1 ]]; then
+    IDENTITY="${IDENTITIES[0]}"
+  else
+    IDENTITY="-"
+  fi
+fi
+if [[ "$IDENTITY" == "-" ]]; then
+  echo "  note: ad-hoc signing resets macOS Screen Recording / Accessibility grants on rebuild." >&2
+  echo "        Set FUTURE_CODESIGN_IDENTITY=\"Developer ID Application: ...\" for a stable TCC identity." >&2
+fi
 echo "  signing $APP_NAME ($IDENTITY)"
 codesign --force --deep --sign "$IDENTITY" --identifier "com.futureos.computer-use" "$APP" >/dev/null
 codesign --verify --deep --strict "$APP"
