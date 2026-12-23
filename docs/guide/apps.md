@@ -7,8 +7,8 @@ opens an app in the main column; the agent creates and validates them with
 `future app`. There is no build step, no packaging and no registration.
 
 **Apps are on by default.** A fresh install shows the entry and installs the
-`future-app` skill plus five starter apps (System resources, Token usage,
-Minesweeper, Daily toolkit, Quick reference); turning them off in Settings → Apps hides the
+`future-app` skill plus four starter apps (System resources, Token usage,
+Minesweeper, Daily toolkit); turning them off in Settings → Apps hides the
 entry, stops the service and removes the skill from the agent's skill
 directory.
 
@@ -96,8 +96,8 @@ JavaScript). The field is optional, so ordinary HTML/JS apps are unchanged:
 
 ```json
 {
-  "id": "quick-reference",
-  "title": "Quick reference",
+  "id": "reading-board",
+  "title": "Reading board",
   "icon": "book",
   "version": 1,
   "lite": {
@@ -383,7 +383,7 @@ runs this setup; turning the switch on in Settings → Apps after it was off:
    differ, so an upgrade replacing the skill text replaces the old copy) and
    refreshes the agent's skill cache, so the Skills page and the model see it
    immediately;
-2. writes the five starter apps (`system-monitor`, `token-usage`, `minesweeper`, `daily-toolkit`, `quick-reference`) — only the
+2. writes the four starter apps (`system-monitor`, `token-usage`, `minesweeper`, `daily-toolkit`) — only the
    directories that do not exist yet, so a starter app the user or agent
    edited is kept. Existing starters record source fingerprints in
    `data/.future-default-state.json`: when a bundled version is newer, an
@@ -413,12 +413,10 @@ so the agent never offers an app the user cannot open.
 
 ### Bundled starter apps
 
-The five starter apps ship with the features other apps are expected to copy:
+The four starter apps ship with the features other apps are expected to copy:
 
-- `quick-reference` is a static lite app with only `app.json`: it exercises
-  every read-only component type (`text`, `metric`, `list`, `table`, `bar`,
-  `line`) and needs no `index.html`, script or backend.
-
+- `system-monitor` sets a card `widget` (see below) and a `refresh` action — a
+  polling backend with CPU/memory/GPU/disk/network cards.
 - `token-usage` sets `"isolate": true`, so its heavy 30-day SQLite scan runs in
   a per-app worker thread without stalling other apps; its `/overview` route
   keeps the shared route cache (`cacheMs`/`staleMs`), and `/__health` reports
@@ -441,7 +439,7 @@ The five starter apps ship with the features other apps are expected to copy:
   `GET /api/summary` route (`cpu`, `memory`, `gpu`, `disk` and the `at`
   timestamp), so its desktop card shows live usage without opening the app.
 - Their bundled versions are bumped (`system-monitor` 6, `token-usage` 7,
-  `minesweeper` 3, `daily-toolkit` 2, `quick-reference` 1), so existing
+  `minesweeper` 3, `daily-toolkit` 2), so existing
   installs refresh the bundled
   files in place while keeping `data/` and user-added files.
 
@@ -1132,10 +1130,10 @@ agent the numbers, not a reason to edit the app. Apps without a backend
 - Starter apps: `host/src/apps/defaults/mod.rs` and
   `host/src/apps/defaults_contract.test.mjs` cover bundled versions, manifest
   actions against backend routes, the `system-monitor` widget declaration, the lifecycle/render-budget adoption of
-  `daily-toolkit` and `minesweeper`, the static lite `quick-reference`
-  declaration, and a live `token-usage` run in its
+  `daily-toolkit` and `minesweeper`, the live `token-usage` run in its
   isolated worker with a SQLite fixture (health, route cache hit/miss and a
-  cache-bypassing `POST /api/refresh`). `workspace_app_query.test.mjs` covers
+  cache-bypassing `POST /api/refresh`), and a guard that only the four full
+  starter apps ship (`quick-reference` is not one). `workspace_app_query.test.mjs` covers
   `createLifecycle` state restore, hide/pagehide persistence and `createPoller`.
 - Screenshots: `scripts/screenshots/scenarios.d/apps.json` captures the entry,
   the list and all three example apps against the real app service.
