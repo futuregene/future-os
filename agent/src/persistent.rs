@@ -1849,10 +1849,29 @@ fn run_verification_sync(cwd: &str, command: &str) -> (bool, String) {
     let tail = verification_tail(&log);
     let _ = std::fs::remove_file(&log);
     match outcome {
-        Ok(code) if code == Some(0) => (true, format!("exit {code:?}")),
-        Ok(code) if tail.is_empty() => (false, format!("exit {code:?}")),
-        Ok(code) => (false, format!("exit {code:?}: {tail}")),
+        Ok(code) if code == Some(0) => (true, verification_exit_label(code)),
+        Ok(code) => (false, verification_exit_detail(code, &tail)),
         Err(detail) => (false, detail),
+    }
+}
+
+/// Plain exit status for verification diagnostics. `ExitStatus::code()` is an
+/// `Option<i32>`; formatting it with `Debug` would leak `Some(1)` into the
+/// next round's prompt and the task's progress text.
+fn verification_exit_label(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("exit {code}"),
+        None => "terminated by signal".to_string(),
+    }
+}
+
+fn verification_exit_detail(code: Option<i32>, tail: &str) -> String {
+    let label = verification_exit_label(code);
+    let tail = tail.trim_end();
+    if tail.is_empty() {
+        label
+    } else {
+        format!("{label}: {tail}")
     }
 }
 
@@ -1930,19 +1949,17 @@ fn finish_invoke(
                         String::from_utf8_lossy(&out.stdout),
                         String::from_utf8_lossy(&out.stderr)
                     );
+                    let tail: String = text
+                        .chars()
+                        .rev()
+                        .take(1200)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect();
                     (
                         out.status.success(),
-                        format!(
-                            "exit {:?}: {}",
-                            out.status.code(),
-                            text.chars()
-                                .rev()
-                                .take(1200)
-                                .collect::<String>()
-                                .chars()
-                                .rev()
-                                .collect::<String>()
-                        ),
+                        verification_exit_detail(out.status.code(), &tail),
                     )
                 }
                 Ok(Err(error)) => (
@@ -2917,6 +2934,15 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("future"));
     }
 
+    #[test]
+    fn verification_exit_detail_is_plain_text() {
+        assert_eq!(verification_exit_label(Some(0)), "exit 0");
+        assert_eq!(verification_exit_label(None), "terminated by signal");
+        assert_eq!(verification_exit_detail(Some(1), "  "), "exit 1");
+        assert_eq!(verification_exit_detail(Some(2), "boom\n"), "exit 2: boom");
+        assert_eq!(verification_exit_detail(None, ""), "terminated by signal");
+    }
+
     #[tokio::test]
     async fn utf8_verification_failure_is_bounded_and_does_not_panic() {
         let dir = tempfile::tempdir().unwrap();
@@ -2965,6 +2991,9 @@ mod tests {
         let rec = read_record(&manager, "s").unwrap().unwrap();
         assert_eq!(rec.task.phase, TaskPhase::Active);
         assert!(rec.task.progress.contains("失败"));
+        assert!(rec.task.progress.starts_with("Verification failed: exit 3"));
+        assert!(!rec.task.progress.contains("Some("));
+        assert!(!out.contains("Some("));
     }
 
     struct IdleProvider;
@@ -3111,6 +3140,8 @@ mod tests {
         };
         assert!(prompt.contains("Verification failed"));
         assert!(prompt.contains("verification-visible-diagnostic"));
+        assert!(prompt.contains("exit 1"));
+        assert!(!prompt.contains("Some("));
         let rec = read_record(&session.session_manager, "s").unwrap().unwrap();
         assert!(rec.task.enabled && rec.task.pending_ticket);
         assert_eq!(rec.task.rounds, 1);
