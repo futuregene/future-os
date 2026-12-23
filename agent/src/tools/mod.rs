@@ -297,12 +297,12 @@ pub fn shell_tool() -> AgentTool {
     // command on this platform — it is the model's only reliable signal for
     // generating syntax that will parse (see sandbox::shell_invocation).
     #[cfg(not(target_os = "windows"))]
-    let description = "Execute a shell command in the current working directory. Commands are interpreted by the host shell identified in the system prompt. Use this for exploration and command-line programs. For ordinary file creation or edits, prefer write/edit tools, but shell redirection and heredocs may be used when they are the better fit. Returns process facts for this command and each execution attempt, with merged stdout/stderr. Execution metadata is for internal diagnosis; normally report only the task outcome and useful verification to the user. Total retained output is bounded to 500000 bytes.";
+    let description = "Execute a shell command in the current working directory. Commands are interpreted by the host shell identified in the system prompt. Use this for exploration and command-line programs. For ordinary file changes prefer write/edit when available, unless the user requests a script or redirection is a better fit. Returns process facts for this command and each execution attempt, with merged stdout/stderr. Execution metadata is for internal diagnosis; normally report only the task outcome and useful verification to the user. Total retained output is bounded to 500000 bytes.";
     // Version-neutral on Windows: the precise interpreter (pwsh 7 vs Windows
     // PowerShell 5.1) and its chaining rules live in the host-platform section
     // of the system prompt (prompt::os_hint), resolved at runtime.
     #[cfg(target_os = "windows")]
-    let description = "Execute a shell command in the current working directory. Commands are interpreted by PowerShell — use PowerShell syntax: environment variables as $env:VAR (never %VAR%), single quotes for literal strings, and see the host-platform note for command chaining. To run an executable whose path contains spaces, use the call operator: & \"C:\\Program Files\\app\\tool.exe\" args. Use this for exploration and command-line programs. For ordinary file creation or edits, prefer write/edit tools. Returns process facts for this command and each execution attempt, with merged stdout/stderr. Execution metadata is for internal diagnosis; normally report only the task outcome and useful verification to the user. Total retained output is bounded to 500000 bytes.";
+    let description = "Execute a shell command in the current working directory. Commands are interpreted by PowerShell — use PowerShell syntax: environment variables as $env:VAR (never %VAR%), single quotes for literal strings, and see the host-platform note for command chaining. To run an executable whose path contains spaces, use the call operator: & \"C:\\Program Files\\app\\tool.exe\" args. Use this for exploration and command-line programs. For ordinary file changes prefer write/edit when available, unless the user requests a script or redirection is a better fit. Returns process facts for this command and each execution attempt, with merged stdout/stderr. Execution metadata is for internal diagnosis; normally report only the task outcome and useful verification to the user. Total retained output is bounded to 500000 bytes.";
 
     let guidelines = shell::guidelines();
 
@@ -393,10 +393,7 @@ pub fn write_tool() -> AgentTool {
         "Write content to a file, creating or overwriting. Prefer this for ordinary user-requested file saves.",
         write_schema(),
         write_handler,
-        vec![
-            "When asked to create, save, or overwrite a normal file, prefer this write tool.",
-            "Emit the `path` field first, before `content`, so the target file is known while the content streams.",
-        ],
+        vec!["Emit the `path` field first, before `content`, so the target file is known while the content streams."],
     )
 }
 

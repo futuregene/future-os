@@ -439,6 +439,9 @@ fn build_dynamic_tool_guidelines(tool_names: &[&str]) -> Vec<String> {
         if tool_names.contains(&"read") {
             guidelines.push("Prefer the read tool for known file contents; use shell when command-line processing is useful.".to_string());
         }
+        if tool_names.contains(&"write") && tool_names.contains(&"edit") {
+            guidelines.push("For ordinary file changes prefer write to create or replace a file and edit for targeted changes, unless the user requests a script or a shell command is a better fit.".to_string());
+        }
     }
 
     guidelines
@@ -518,8 +521,8 @@ fn build_sessions_section(is_subsession: bool) -> String {
         // own `--cwd` or it works in a scratch directory.
         parts.push(
             "Work can also be handed to another conversation of your own — a sub-session, which the \
-             user may also call a subagent, a sub-agent, or 子会话 / 子agent / 子代理; treat those \
-             words as asking for one."
+             user may also call a subagent, a sub-agent, or 子会话 / 子agent / 子代理. Honor an \
+             explicit delegation request; a mention alone is not a request."
                 .to_string(),
         );
         parts.push(
@@ -551,10 +554,11 @@ fn build_sessions_section(is_subsession: bool) -> String {
              ```sh\n\
              future run --no-wait --session <child> \"<prompt>\"\n\
              ```\n\n\
-             The ack returns at once and the run continues. `future session wait <child> --timeout \
-             4m` prints its answer when it ends, and exits non-zero when the run ends without one, \
-             which is the child failing, not an empty answer. Appending behind it, --steer, and the \
-             provenance/intent requirement are the same as for a referenced conversation."
+             Use the run id from the ack: `future session wait <child> --run <run-id> --timeout 4m` \
+             (set the shell timeout above 240s). It prints the answer and exits non-zero when the run ends without one, \
+             which is the child failing, not an empty answer. A wait timeout is different: check status \
+             and approvals before waiting again; do not resubmit the task. The same provenance and \
+             steering rules apply as for a referenced conversation."
                 .to_string(),
         );
         parts.push(
@@ -573,7 +577,7 @@ fn build_sessions_section(is_subsession: bool) -> String {
                 .to_string(),
         );
         parts.push(
-            "Hand your own model, thinking level and tool access down with the work: `--model <the \
+            "To use your own model and thinking level, pass `--model <the \
              Current model your environment block reports> --thinking <the Thinking level it \
              reports>` on that `run` (they are recorded on the child, so its later runs keep them); \
              a child otherwise starts on the agent's default model and `default` thinking rather \
@@ -597,9 +601,9 @@ fn build_sessions_section(is_subsession: bool) -> String {
                 .to_string(),
         );
         parts.push(
-            "Delegate only when the work is genuinely independent or long enough that its tool \
+            "For discretionary delegation, choose independent work or a task long enough that its tool \
              chatter would otherwise fill this conversation: the child is a full run on the user's \
-             credits, so do not spawn one to answer something you could read yourself, and a child \
+             credits, so avoid delegating a simple lookup. Remember that a child \
              cannot start its own child."
                 .to_string(),
         );
@@ -958,6 +962,8 @@ mod tests {
         });
         assert!(with.contains("# Computer Use"));
         assert!(with.contains("integer pixels"));
+        assert!(with.contains("pass `includeImage: false`"));
+        assert!(!with.contains("`target` and `includeImage`"));
     }
 
     #[test]
@@ -1202,6 +1208,36 @@ mod tests {
     }
 
     #[test]
+    fn prompt_limits_shell_advice_to_sessions_that_can_follow_it() {
+        let render = |tools| {
+            build_prompt(&PromptOptions {
+                tools,
+                ..Default::default()
+            })
+        };
+        let read_only = render(vec![crate::tools::read_tool()]);
+        assert!(read_only.contains("After denial, do not retry"));
+        assert!(!read_only.contains("additional_permissions"));
+        assert!(!read_only.contains("run.pid"));
+        let shell = render(vec![crate::tools::shell_tool()]);
+        assert_eq!(shell.matches("shell.additional_permissions").count(), 1);
+        assert!(shell.contains("Inspect partial results before retrying"));
+        assert!(shell.contains("Bound every wait"));
+        assert!(!shell.contains("until !"));
+        assert!(shell.contains(if cfg!(windows) {
+            "$n -le 12"
+        } else {
+            "\"$n\" -lt 12"
+        }));
+        assert!(!shell.contains("prefer write to create"));
+        let coding = render(crate::tools::coding_tools());
+        assert!(coding.contains("prefer write to create"));
+        assert!(coding.contains("confirmed final path"));
+        assert!(coding.contains("fails before the fix and passes afterward"));
+        assert!(coding.contains("Do not turn unspecified behavior into a requirement"));
+    }
+
+    #[test]
     fn prompt_routes_tool_rules_separately_and_preserves_override_layers() {
         let shell = crate::tools::shell_tool();
         let rule = shell.guidelines[0].clone();
@@ -1344,6 +1380,8 @@ mod tests {
         assert!(prompt.contains("→ `mode: multi`"));
         assert!(prompt.contains("`single` is what an omitted line means"));
         assert!(prompt.contains("the rows must be independent"));
+        assert!(prompt.contains("not a prerequisite"));
+        assert!(prompt.contains("正文只剩一个图位"));
         assert!(prompt.contains("is one job written twice"));
         assert!(prompt.contains("There is no third mode"));
         // A worked multi card, not just the word: the only example used to be a
@@ -1619,7 +1657,9 @@ mod tests {
         // than something the wording depends on.
         assert!(prompt.contains("future run --no-wait --session <child> \"<prompt>\""));
         assert!(!prompt.contains("form above"));
-        assert!(prompt.contains("future session wait <child>"));
+        assert!(prompt.contains("future session wait <child> --run <run-id> --timeout 4m"));
+        assert!(prompt.contains("shell timeout above 240s"));
+        assert!(prompt.contains("A wait timeout is different"));
         // Observing a child is named, not left to be inferred from the reference
         // paragraph: after a --no-wait dispatch these are the only two windows
         // into a run that is still going, and "same as for a referenced
