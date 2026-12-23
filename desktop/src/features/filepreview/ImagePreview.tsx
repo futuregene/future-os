@@ -14,7 +14,7 @@ import {
   fitScale,
   MAX_SCALE,
   MIN_SCALE,
-  resetZoom,
+  openingScale,
   zoomAtAnchor,
 } from "./imageZoom";
 import { PreviewNotice } from "./PreviewNotice";
@@ -44,8 +44,8 @@ export interface ImageNavigation {
 }
 
 /**
- * Renders a local image, shrunk to fit the overlay when larger and never
- * upscaled past its own pixels (`fitScale`). Bytes come through the backend
+ * Fit the whole image to the window, enlarging small pictures up to 2x.
+ * Bytes come through the backend
  * through a path-validated Tauri asset URL (25MB cap), so paths outside the
  * workspace still preview without copying or Base64-encoding their bytes.
  *
@@ -99,7 +99,13 @@ export function ImagePreview({
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerSize, setContainerSize] = useState<Size>({ width: 0, height: 0 });
   const [naturalSize, setNaturalSize] = useState<Size>({ width: 0, height: 0 });
-  const [zoom, setZoom] = useState<ZoomState>(resetZoom);
+  // null follows the available space on resize; explicit zoom stays manual.
+  const [manualZoom, setManualZoom] = useState<ZoomState | null>(null);
+  const opening = openingScale(containerSize, naturalSize);
+  const zoom = manualZoom ?? { scale: opening, x: 0, y: 0 };
+  const setZoom = useCallback((update: (previous: ZoomState) => ZoomState) => {
+    setManualZoom(previous => update(previous ?? { scale: opening, x: 0, y: 0 }));
+  }, [opening]);
   const [isDragging, setIsDragging] = useState(false);
   const dragStartRef = useRef<{ x: number; y: number; originX: number; originY: number } | null>(null);
   const hasPannedRef = useRef(false);
@@ -108,7 +114,7 @@ export function ImagePreview({
   // stepping to the next picture always starts from "fit" rather than carrying
   // the previous one's pan.
   useEffect(() => {
-    setZoom(resetZoom());
+    setManualZoom(null);
   }, [path, src]);
 
   // Observe container size so the zoom math stays correct across resizes.
@@ -147,7 +153,7 @@ export function ImagePreview({
 
   // Re-clamp translation when the container or image size changes.
   useEffect(() => {
-    setZoom(prev => ({
+    setManualZoom(prev => prev && ({
       ...prev,
       x: clampTranslation(prev.x, prev.scale, containerSize.width, naturalSize.width * fit),
       y: clampTranslation(prev.y, prev.scale, containerSize.height, naturalSize.height * fit),
@@ -173,14 +179,14 @@ export function ImagePreview({
       const nextScale = clampScale(prev.scale * (1 + delta));
       return zoomAtAnchor(containerSize, naturalSize, prev, anchor, nextScale);
     });
-  }, [containerSize, naturalSize]);
+  }, [containerSize, naturalSize, setZoom]);
 
   /** Zoom to an absolute target (a scale relative to "fit") about the centre. */
   const zoomTo = useCallback((target: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
     const anchor = rect ? { x: rect.width / 2, y: rect.height / 2 } : { x: 0, y: 0 };
     setZoom(prev => zoomAtAnchor(containerSize, naturalSize, prev, anchor, target));
-  }, [containerSize, naturalSize]);
+  }, [containerSize, naturalSize, setZoom]);
 
   /**
    * Step the zoom by `factor` about the centre. Functional so two clicks inside
@@ -191,23 +197,23 @@ export function ImagePreview({
     const rect = containerRef.current?.getBoundingClientRect();
     const anchor = rect ? { x: rect.width / 2, y: rect.height / 2 } : { x: 0, y: 0 };
     setZoom(prev => zoomAtAnchor(containerSize, naturalSize, prev, anchor, prev.scale * factor));
-  }, [containerSize, naturalSize]);
+  }, [containerSize, naturalSize, setZoom]);
 
   const handleDoubleClick = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect)
       return;
     const anchor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    setZoom((prev) => {
-      // Toggle between "fit" and "actual size" (100% of the natural pixels).
-      const target = prev.scale > MIN_SCALE ? MIN_SCALE : 1 / fit;
-      return zoomAtAnchor(containerSize, naturalSize, prev, anchor, target);
-    });
-  }, [containerSize, naturalSize, fit]);
+    if (zoom.scale !== opening) {
+      setManualZoom(null);
+      return;
+    }
+    setZoom(prev => zoomAtAnchor(containerSize, naturalSize, prev, anchor, 1 / fit));
+  }, [containerSize, naturalSize, fit, opening, setZoom, zoom.scale]);
 
   const handleMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     // Only left clicks initiate a pan; ignore if the user clicked a control.
-    if (event.button !== 0 || event.defaultPrevented)
+    if (event.button !== 0 || event.defaultPrevented || zoom.scale <= opening)
       return;
     event.preventDefault();
     setIsDragging(true);
@@ -218,7 +224,7 @@ export function ImagePreview({
       originX: zoom.x,
       originY: zoom.y,
     };
-  }, [zoom.x, zoom.y]);
+  }, [opening, zoom.scale, zoom.x, zoom.y]);
 
   const handleMouseMove = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     const start = dragStartRef.current;
@@ -234,7 +240,7 @@ export function ImagePreview({
       x: clampTranslation(start.originX + dx, prev.scale, containerSize.width, naturalSize.width * fit),
       y: clampTranslation(start.originY + dy, prev.scale, containerSize.height, naturalSize.height * fit),
     }));
-  }, [isDragging, containerSize, naturalSize, fit]);
+  }, [isDragging, containerSize, naturalSize, fit, setZoom]);
 
   const handleMouseUp = useCallback(() => {
     setIsDragging(false);
@@ -285,7 +291,7 @@ export function ImagePreview({
           surface so rapid button presses never also toggle fit / actual size. */}
       <div
         ref={containerRef}
-        className="relative z-10 flex max-h-full max-w-full flex-col items-center justify-center outline-none"
+        className="pointer-events-none fixed inset-3 z-10 flex flex-col items-center justify-center outline-none"
         onDoubleClick={handleDoubleClick}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
@@ -302,10 +308,10 @@ export function ImagePreview({
                 alt={name}
                 aria-hidden={!gate.showContent || failed}
                 className={cn(
-                  "max-h-[calc(100vh-4rem)] max-w-[calc(100vw-4rem)] select-none rounded-md object-contain shadow-panel",
+                  "pointer-events-auto max-h-full max-w-full select-none rounded-md object-contain shadow-panel",
                   imageLoadedClass,
                   isDragging && "cursor-grabbing",
-                  !isDragging && zoom.scale > MIN_SCALE && "cursor-grab",
+                  !isDragging && zoom.scale > opening && "cursor-grab",
                 )}
                 onContextMenu={menu.open}
                 onError={() => setFailedSrc(readySrc)}
@@ -317,7 +323,7 @@ export function ImagePreview({
                   });
                 }}
                 src={readySrc}
-                title={zoom.scale > MIN_SCALE ? t("filePreview.panHint") : t("filePreview.zoomHint")}
+                title={zoom.scale > opening ? t("filePreview.panHint") : t("filePreview.zoomHint")}
                 style={{
                   transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`,
                   transformOrigin: "center center",
@@ -331,7 +337,7 @@ export function ImagePreview({
             <PreviewControls
               navigation={navigation}
               onActualSize={() => zoomTo(1 / fit)}
-              onFit={() => setZoom(resetZoom())}
+              onFit={() => setManualZoom(null)}
               onZoomIn={() => zoomBy(1.25)}
               onZoomOut={() => zoomBy(1 / 1.25)}
               fit={fit}

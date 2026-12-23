@@ -194,7 +194,13 @@ function ImageLightbox({ images, index: initialIndex, onClose }: OpenPreview & {
           : null}
         <img
           alt={current.alt}
-          className="relative max-h-[calc(100vh-4rem)] max-w-[calc(100vw-4rem)] rounded-md object-contain shadow-panel"
+          key={current.src}
+          className="relative max-h-[calc(100vh-1.5rem)] max-w-[calc(100vw-1.5rem)] shrink-0 rounded-md object-contain shadow-panel"
+          onLoad={({ currentTarget: image }) => {
+            // Size the element, not just its content, so blank margins still dismiss.
+            if (image.naturalHeight)
+              image.style.width = `min(${2 * image.naturalWidth}px, (100vh - 1.5rem) * ${image.naturalWidth / image.naturalHeight})`;
+          }}
           onContextMenu={current.sourcePath ? menu.open : undefined}
           onError={onClose}
           src={current.src}

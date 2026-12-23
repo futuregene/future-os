@@ -219,6 +219,30 @@ describe("imagePreview zoom and pan", () => {
     expect(translation(view.image)).toEqual({ x: 0, y: 0 });
   });
 
+  it("opens small pictures enlarged, follows window changes and still allows 1:1", async () => {
+    box = { width: 1200, height: 900 };
+    const view = await mountReady();
+    expect(shownScale(view.container)).toBe(150);
+    expect(view.image.style.transform).toContain("scale(1.5)");
+    box = { width: 1600, height: 1200 };
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(shownScale(view.container)).toBe(200);
+    act(() => button(view.container, "Actual size 1:1").click());
+    expect(shownScale(view.container)).toBe(100);
+    expect(button(view.container, "Zoom out").disabled).toBe(true);
+    act(() => button(view.container, "Fit to window").click());
+    expect(shownScale(view.container)).toBe(200);
+    for (const expected of [100, 200]) {
+      act(() => {
+        view.image.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      });
+      expect(shownScale(view.container)).toBe(expected);
+      expect(translation(view.image)).toEqual({ x: 0, y: 0 });
+    }
+  });
+
   it("toggles between fit and actual size on a double click", async () => {
     const view = await mountReady();
     const surface = overlay(view.container);
