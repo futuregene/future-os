@@ -691,6 +691,11 @@ pub struct ModelEntry {
     /// Absent on older agents; clients must not invent a capacity when missing.
     #[prost(int32, optional, tag = "14")]
     pub max_tokens: ::core::option::Option<i32>,
+    /// Native attachment inputs, not tool-based fallbacks. Absent on older agents.
+    #[prost(bool, optional, tag = "15")]
+    pub supports_audio: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "16")]
+    pub supports_video: ::core::option::Option<bool>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct BuiltinProvider {

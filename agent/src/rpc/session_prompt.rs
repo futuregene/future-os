@@ -1116,7 +1116,8 @@ impl ServerSession {
             attachments,
             model_modalities,
             &|path| {
-                let image = crate::utils::image_data_url_for_model(path);
+                let image =
+                    crate::utils::attachment_image_url(path, model_modalities.original_image);
                 if preserve_user_images {
                     // Freeze the encoding used by the parent, even if the
                     // original file is replaced before Fusion is invoked.

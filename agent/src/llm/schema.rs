@@ -768,6 +768,7 @@ fn is_effort_level(level: &str) -> bool {
 pub struct ModelCapabilities {
     pub supports_text_input: bool,
     pub supports_image_input: bool,
+    pub original_image: bool,
     pub supports_audio_input: bool,
     pub supports_video_input: bool,
     pub supports_tools: bool,
@@ -968,7 +969,7 @@ impl ResolvedModelTarget {
             }
             ProtocolConfig::AnthropicMessages(_) => {}
         }
-        let inline_av = crate::models::accepts_inline_audio_video(&model.provider, &model.id);
+        let media = model.input_modalities();
         Ok(Self {
             model_id: model.id.clone(),
             route: ProviderRoute {
@@ -986,12 +987,10 @@ impl ResolvedModelTarget {
             protocol,
             capabilities: ModelCapabilities {
                 supports_text_input: model.input.iter().any(|kind| kind == "text"),
-                supports_image_input: model.input.iter().any(|kind| kind == "image"),
-                // Inline audio/video is limited to the models the catalogue
-                // override names (Future's Astra); other models declaring
-                // audio/video keep the path-manifest projection.
-                supports_audio_input: inline_av && model.input.iter().any(|kind| kind == "audio"),
-                supports_video_input: inline_av && model.input.iter().any(|kind| kind == "video"),
+                supports_image_input: media.image,
+                original_image: media.original_image,
+                supports_audio_input: media.audio,
+                supports_video_input: media.video,
                 supports_tools: true,
                 supports_parallel_tools: true,
                 reasoning: ReasoningCapabilities {

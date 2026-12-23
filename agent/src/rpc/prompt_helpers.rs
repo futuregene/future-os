@@ -440,8 +440,9 @@ pub(super) fn build_user_message_with_model_context(
                         "type": "audio_url",
                         "audio_url": {"url": url}
                     }));
+                    continue;
                 }
-                continue;
+                // Preserve the path for oversized or unreadable attachments.
             }
             "video" if supports.video => {
                 if let Some(url) = crate::utils::video_data_url_for_model(&att.path) {
@@ -819,6 +820,7 @@ mod tests {
             },
         ];
         let supports = crate::types::InputModalities {
+            original_image: false,
             image: false,
             audio: true,
             video: true,
@@ -840,6 +842,18 @@ mod tests {
             &msg.content[2],
             crate::types::ContentBlock::Video { .. }
         ));
+
+        // A failed inline read must not silently discard the attachment.
+        std::fs::remove_file(&audio).unwrap();
+        let missing = build_user_message_with_model_context(
+            "listen",
+            "",
+            &[],
+            &attachments[..1],
+            supports,
+            &|_| None,
+        );
+        assert!(missing.text().contains("clip.mp3"));
 
         // Without audio/video support both degrade to the path manifest.
         let msg = build_user_message_with_model_context(

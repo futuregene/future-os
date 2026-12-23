@@ -359,3 +359,79 @@ fn reload_picks_up_and_clears_codex_models_json_limits() {
     assert_eq!(reverted.max_tokens, crate::models::MAX_OUTPUT_TOKENS);
     assert_eq!(reverted.base_url, ENDPOINT);
 }
+
+#[test]
+fn cli_media_and_overrides_follow_the_live_catalog() {
+    let home = crate::test_support::TestHome::new();
+    write_codex_models(&home, json!([{"id":"gpt-test","contextWindow":600000}]));
+    let mut registry = Registry::new();
+    let id = "codex-cli/gpt-test";
+    let row = json!({"model":"gpt-test","inputModalities":["text","image","audio","video"]});
+    let cached = discovery::windows(
+        &json!({"client_version":"v","models":[{"slug":"gpt-test","supports_image_detail_original":true}]}),
+        "v",
+    );
+    let discovered = model_with_cache(&row, &cached).unwrap();
+    registry.replace_codex_models(vec![discovered.clone()]);
+    let media = registry.request_model_input_modalities(id);
+    assert!(media.audio && media.image && media.original_image && !media.video);
+    let m = registry.resolve(id).unwrap();
+    let target = ResolvedModelTarget::from_model(&m, String::new(), None, None).unwrap();
+    assert!(target.capabilities.supports_audio_input && target.capabilities.original_image);
+    assert!(!target.capabilities.supports_video_input);
+    let new = model_with_cache(&json!({"model":"gpt-test","inputModalities":["text","image"],"supportsImageDetailOriginal":false}),&cached).unwrap();
+    registry.replace_codex_models(vec![new]);
+    let media = registry.request_model_input_modalities(id);
+    assert!(media.image && !media.audio && !media.original_image);
+    registry.replace_codex_models(vec![]);
+    assert!(registry.resolve(id).is_none());
+    assert!(registry.resolve("gpt-test").is_none());
+    assert!(registry.default_for_provider(PROVIDER).is_none());
+    assert!(!registry.all_models().iter().any(|m| m.provider == PROVIDER));
+    assert!(!registry.reference_is_stale(id));
+    registry.replace_codex_models(vec![discovered]);
+    assert_eq!(registry.resolve(id).unwrap().context_window, 600000);
+    assert!(registry.request_model_accepts_audio(id));
+    write_codex_models(
+        &home,
+        json!([{"id":"gpt-test","modalities":["text","video"]}]),
+    );
+    registry.reload();
+    let restricted = registry.request_model_input_modalities(id);
+    assert!(!restricted.audio && !restricted.image && !restricted.video);
+}
+
+#[test]
+fn codex_budget_is_advisory_and_video_uses_only_available_tools() {
+    let m = discovered_gpt_astra();
+    let target = ResolvedModelTarget::from_model(&m, String::new(), None, Some(64)).unwrap();
+    let mut r = request();
+    r.messages.push(crate::types::AgentMessage {
+        role: "user".into(),
+        metadata: Some(
+            json!({"attachments":[{"kind":"file","path":"abc.mp4"}]})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+        ..Default::default()
+    });
+    let start = thread_params(&target, &r).unwrap();
+    let instructions = start["developerInstructions"].as_str().unwrap();
+    assert!(instructions.contains("64 tokens") && !instructions.contains("FFmpeg"));
+    for name in ["shell", "view_image"] {
+        let mut tool = r.tools[0].clone();
+        tool.function.name = name.into();
+        r.tools.push(tool);
+    }
+    let start = thread_params(&target, &r).unwrap();
+    let instructions = start["developerInstructions"].as_str().unwrap();
+    assert!(instructions.contains("FFmpeg") && !instructions.contains("abc.mp4"));
+    r.messages.clear();
+    assert!(
+        !thread_params(&target, &r).unwrap()["developerInstructions"]
+            .as_str()
+            .unwrap()
+            .contains("FFmpeg")
+    );
+}

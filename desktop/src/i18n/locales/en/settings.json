@@ -143,6 +143,10 @@
     "title": "Completion bell",
     "description": "Play a sound and attract the window's attention when an agent finishes"
   },
+  "tray": {
+    "show": "Show FutureOS",
+    "quit": "Quit FutureOS"
+  },
   "quit": {
     "title": "Quit FutureOS?",
     "confirm": "Force quit",

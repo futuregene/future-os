@@ -895,7 +895,7 @@ let globalComputerUseEnabled = new URLSearchParams(window.location.search).get("
 let persistentActive = new URLSearchParams(window.location.search).get("persistent") === "active";
 
 function sessionComputerUseState() {
-  const globalEnabled = true;
+  const globalEnabled = globalComputerUseEnabled;
   return {
     enabled: sessionComputerUseEnabled,
     globalEnabled,

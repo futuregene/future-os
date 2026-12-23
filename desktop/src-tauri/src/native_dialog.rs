@@ -69,6 +69,9 @@ static ZH: LazyLock<serde_json::Value> = LazyLock::new(|| {
         .expect("bundled Chinese settings translations must be valid JSON")
 });
 
+#[cfg(test)]
+const TRAY_KEYS: [&str; 2] = ["show", "quit"];
+
 /// Every string the quit confirmation asks for. The test below walks this list,
 /// so a key that never made it into one catalogue fails before a user sees it.
 #[cfg(test)]
@@ -94,6 +97,34 @@ fn quit_string(locale: Locale, key: &str) -> String {
         .as_str()
         .unwrap_or_else(|| panic!("native quit dialog string `quit.{key}` is missing"))
         .to_owned()
+}
+
+/// Menu labels for the Windows tray icon in one language.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrayLabels {
+    pub show: String,
+    pub quit: String,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn tray_string(locale: Locale, key: &str) -> String {
+    let catalog = match locale {
+        Locale::Zh => &*ZH,
+        Locale::En => &*EN,
+    };
+    catalog["tray"][key]
+        .as_str()
+        .unwrap_or_else(|| panic!("native tray string `tray.{key}` is missing"))
+        .to_owned()
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn tray_labels(locale: Locale) -> TrayLabels {
+    TrayLabels {
+        show: tray_string(locale, "show"),
+        quit: tray_string(locale, "quit"),
+    }
 }
 
 /// What the quit decision counted, as the confirmation has to say it.
@@ -154,6 +185,21 @@ pub(crate) fn quit_confirmation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_tray_string_is_translated_in_both_languages() {
+        for key in TRAY_KEYS {
+            let english = tray_string(Locale::En, key);
+            let chinese = tray_string(Locale::Zh, key);
+            assert!(!english.is_empty(), "tray.{key} has no English text");
+            assert!(!chinese.is_empty(), "tray.{key} has no Chinese text");
+            assert_ne!(chinese, english, "tray.{key} was not translated");
+        }
+        assert_eq!(tray_labels(Locale::En).show, "Show FutureOS");
+        assert_eq!(tray_labels(Locale::Zh).show, "显示 FutureOS");
+        assert_eq!(tray_labels(Locale::En).quit, "Quit FutureOS");
+        assert_eq!(tray_labels(Locale::Zh).quit, "退出 FutureOS");
+    }
 
     #[test]
     fn every_quit_string_is_translated_in_both_languages() {

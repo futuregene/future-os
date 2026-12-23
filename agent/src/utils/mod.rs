@@ -164,10 +164,18 @@ pub fn image_data_url_for_model(path: &str) -> Option<String> {
 /// Like [`image_data_url_for_model`], also returning the source image's pixel
 /// dimensions so a caller can reason about crop coordinates.
 pub fn image_data_url_for_model_sized(path: &str) -> Option<ModelImage> {
+    load_model_image(path, false)
+}
+
+pub(crate) fn attachment_image_url(path: &str, original: bool) -> Option<String> {
+    load_model_image(path, original).map(|image| image.data_url)
+}
+
+fn load_model_image(path: &str, original: bool) -> Option<ModelImage> {
     if std::fs::metadata(path).ok()?.len() > MAX_IMAGE_SOURCE_BYTES as u64 {
         return None;
     }
-    model_image_data_url(&std::fs::read(path).ok()?)
+    encode_model_image(&std::fs::read(path).ok()?, original)
 }
 
 // ── Audio / video attachments ────────────────────────────────────────────
@@ -342,10 +350,16 @@ pub(crate) fn normalize_inline_model_image(url: &str) -> Option<String> {
 }
 
 fn model_image_data_url(bytes: &[u8]) -> Option<ModelImage> {
+    encode_model_image(bytes, false)
+}
+
+fn encode_model_image(bytes: &[u8], original: bool) -> Option<ModelImage> {
     use base64::Engine as _;
     use sha2::Digest as _;
 
-    const MAX_DIM: u32 = 2000;
+    // Retain high-detail screenshots within the same input and payload byte
+    // budgets. Avoid turning a very compressible bitmap into unbounded tokens.
+    let max_dim = if original { 6000 } else { 2000 };
     const MAX_BASE64_BYTES: usize = 5 * 1024 * 1024;
 
     let data_url = |mime: &str, bytes: &[u8]| {
@@ -363,7 +377,12 @@ fn model_image_data_url(bytes: &[u8]) -> Option<ModelImage> {
     // The URL cache avoids repeated full decode + base64 work, but correctness
     // must not depend on filesystem timestamp granularity. Hashing the bytes we
     // actually read also closes the metadata/read replacement race.
-    let key = <[u8; 32]>::from(sha2::Sha256::digest(bytes));
+    let key = <[u8; 32]>::from(
+        sha2::Sha256::new()
+            .chain_update([u8::from(original)])
+            .chain_update(bytes)
+            .finalize(),
+    );
     if let Some(url) = cached_image_url(&key) {
         return Some(url);
     }
@@ -383,10 +402,16 @@ fn model_image_data_url(bytes: &[u8]) -> Option<ModelImage> {
     let format = reader.format()?;
     let img = reader.decode().ok()?;
     let (width, height) = (img.width(), img.height());
+    let pixels = f64::from(width) * f64::from(height);
+    let max_dim = if original && pixels > 10_000_000.0 {
+        max_dim.min((f64::from(width.max(height)) * (10_000_000.0 / pixels).sqrt()) as u32)
+    } else {
+        max_dim
+    };
 
     // Small enough already: send the original bytes, keeping the source format
     // (e.g. PNG transparency) instead of forcing a JPEG re-encode.
-    if width <= MAX_DIM && height <= MAX_DIM && fits_base64(bytes.len()) {
+    if width <= max_dim && height <= max_dim && fits_base64(bytes.len()) {
         let image = ModelImage {
             data_url: data_url(format.to_mime_type(), bytes),
             width,
@@ -399,8 +424,8 @@ fn model_image_data_url(bytes: &[u8]) -> Option<ModelImage> {
 
     // Downscale to fit MAX_DIM (aspect-preserving), then JPEG-compress at
     // decreasing quality until the payload fits.
-    let scaled = if width > MAX_DIM || height > MAX_DIM {
-        img.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Lanczos3)
+    let scaled = if width > max_dim || height > max_dim {
+        img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3)
     } else {
         img
     };
@@ -681,6 +706,21 @@ mod image_prep_tests {
             .unwrap();
         let url = image_data_url_for_model(path.to_str().unwrap()).unwrap();
         assert!(url.starts_with("data:image/bmp;base64,"));
+    }
+
+    #[test]
+    fn original_detail_has_a_separate_cache_and_preserves_wide_screenshots() {
+        let p = write_png("wide", 3200, 40);
+        let path = p.to_str().unwrap();
+        let standard = super::attachment_image_url(path, false).unwrap();
+        let original = super::attachment_image_url(path, true).unwrap();
+        assert!(standard.starts_with("data:image/jpeg;"));
+        assert_eq!(super::split_base64_data_url(&original).unwrap().1, {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(std::fs::read(&p).unwrap())
+        });
+        assert_eq!(super::attachment_image_url(path, false).unwrap(), standard);
+        std::fs::remove_file(p).unwrap();
     }
 
     #[test]

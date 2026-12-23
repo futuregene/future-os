@@ -1263,9 +1263,9 @@ Usage:
   future models model remove <provider>/<model>     Remove one model
   future models probe <provider>/<model> ... Detect the accepted thinking levels
 
-  --json    Machine-readable output. For the listing it is an array with id,
-            label, provider, contextWindow, supportsImages, thinkingLevels and
-            isDefault; `thinkingLevels` is the model's declared list (always
+  --json    The listing groups models by provider. Rows include id, label,
+            contextWindow, supportsImages, supportsAudio, supportsVideo,
+            thinkingLevels and isDefault. `thinkingLevels` is the declared list (always
             starting with "default", the provider default) and is empty for a
             model that declares none. For the settings commands below it is the
             provider view; for `probe`, the verdict report.
@@ -1300,7 +1300,8 @@ Settings (needs a running agent; the Agent is the only writer):
   output, text input, no prices). Unnamed settings keep their value.
     --name <name>              Display name
     --context-window <tokens>  Total context window
-    --max-tokens <tokens>      Maximum output tokens (not above the window)
+    --max-tokens <tokens>      Output budget (not above the window). Codex CLI
+                               treats this as guidance, not a hard limit.
     --images | --text-only     Image input on or off
     --thinking-levels <a,b,c>  Replace the declared wire levels; the implicit
                                default level is never stored

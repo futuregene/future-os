@@ -4,10 +4,13 @@
 //! so the tray icon is how the window is restored — left click or the "Show
 //! FutureOS" menu item — and the context menu's "Quit FutureOS" is the explicit
 //! exit path (guarded by the same running-work confirmation as ⌘Q on macOS).
+//! Labels follow the window's resolved UI language (see `native_dialog`).
 
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use std::sync::{Mutex, PoisonError};
+
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{App, AppHandle, Runtime};
+use tauri::{App, AppHandle, Runtime, Wry};
 
 /// Id of the tray icon in Tauri's tray registry.
 pub const TRAY_ID: &str = "futureos-tray";
@@ -17,6 +20,16 @@ pub const MENU_SHOW: &str = "tray-show";
 pub const MENU_QUIT: &str = "tray-quit";
 
 const APP_NAME: &str = "FutureOS";
+
+/// The tray menu items, kept so a language change can retitle the open menu
+/// without rebuilding the tray icon.
+#[derive(Clone)]
+struct TrayMenuItems {
+    show: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
+}
+
+static MENU_ITEMS: Mutex<Option<TrayMenuItems>> = Mutex::new(None);
 
 /// What one tray menu item id does, split from the menu callback so the routing
 /// table is testable without a live tray.
@@ -73,13 +86,35 @@ fn restores_window_on_click(button: MouseButton, button_state: MouseButtonState)
     button == MouseButton::Left && button_state == MouseButtonState::Up
 }
 
+/// Retitle the tray menu for the language the window is now showing.
+///
+/// The tray is created before the webview loads, so its first labels are
+/// English until the window registers a language through `set_ui_language`.
+pub fn sync_language(locale: crate::native_dialog::Locale) {
+    let items = {
+        let guard = MENU_ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.clone()
+    };
+    let Some(items) = items else {
+        return;
+    };
+    let labels = crate::native_dialog::tray_labels(locale);
+    if let Err(error) = items.show.set_text(&labels.show) {
+        tracing::warn!(event = "tray", error = %error, "tray show item could not be retitled");
+    }
+    if let Err(error) = items.quit.set_text(&labels.quit) {
+        tracing::warn!(event = "tray", error = %error, "tray quit item could not be retitled");
+    }
+}
+
 /// Create the FutureOS tray icon and its context menu on the running app.
 ///
 /// Tauri's resource table owns the returned icon (its `register` clones it into
 /// the table), so dropping the handle does not remove the tray icon.
-pub fn create<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
-    let show = MenuItemBuilder::with_id(MENU_SHOW, format!("Show {APP_NAME}")).build(app)?;
-    let quit = MenuItemBuilder::with_id(MENU_QUIT, format!("Quit {APP_NAME}")).build(app)?;
+pub fn create(app: &App<Wry>) -> tauri::Result<()> {
+    let labels = crate::native_dialog::tray_labels(crate::native_dialog::locale());
+    let show = MenuItemBuilder::with_id(MENU_SHOW, &labels.show).build(app)?;
+    let quit = MenuItemBuilder::with_id(MENU_QUIT, &labels.quit).build(app)?;
     let menu = MenuBuilder::new(app)
         .item(&show)
         .separator()
@@ -96,6 +131,7 @@ pub fn create<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
         builder = builder.icon(icon);
     }
     builder.build(app)?;
+    *MENU_ITEMS.lock().unwrap_or_else(PoisonError::into_inner) = Some(TrayMenuItems { show, quit });
     Ok(())
 }
 
