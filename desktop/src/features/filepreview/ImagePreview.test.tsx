@@ -400,6 +400,57 @@ describe("imagePreview zoom and pan", () => {
     expect(translation(view.image)).toEqual({ x: 0, y: 0 });
   });
 
+  it("keeps rapid toolbar clicks separate from the picture's double-click and pan gestures", async () => {
+    const view = await mountReady();
+    const control = (label: string) => button(view.container, label);
+    const twice = (label: string) => {
+      const target = control(label);
+      act(() => target.click());
+      act(() => target.click());
+      act(() => {
+        target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+      });
+    };
+    expect(control("Zoom out").disabled).toBe(true);
+    twice("Zoom in");
+    expect(shownScale(view.container)).toBe(78);
+    twice("Zoom out");
+    expect(shownScale(view.container)).toBe(50);
+    expect(control("Zoom out").disabled).toBe(true);
+    twice("Actual size 1:1");
+    expect(shownScale(view.container)).toBe(100);
+    const bar = control("Zoom out").parentElement!;
+    act(() => {
+      bar.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      bar.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -200 }));
+    });
+    expect(view.image.classList.contains("cursor-grabbing")).toBe(false);
+    expect(shownScale(view.container)).toBe(100);
+    twice("Fit to window");
+    expect(shownScale(view.container)).toBe(50);
+    act(() => {
+      bar.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(shownScale(view.container)).toBe(50);
+  });
+
+  it("stops at both limits and re-enables the opposite button", async () => {
+    const view = await mountReady();
+    const plus = button(view.container, "Zoom in");
+    const minus = button(view.container, "Zoom out");
+    for (const [target, opposite, limit] of [[plus, minus, 600], [minus, plus, 50]] as const) {
+      act(() => {
+        for (let n = 0; n < 25; n++)
+          target.click();
+      });
+      expect(shownScale(view.container)).toBe(limit);
+      expect(target.disabled).toBe(true);
+      expect(opposite.disabled).toBe(false);
+      act(() => target.click());
+      expect(shownScale(view.container)).toBe(limit);
+    }
+  });
+
   it("jumps to actual size from the controls", async () => {
     const view = await mountReady();
 
