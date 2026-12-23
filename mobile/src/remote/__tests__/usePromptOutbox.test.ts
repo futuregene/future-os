@@ -652,6 +652,35 @@ describe("usePromptOutbox sendMessage", () => {
     await act(async () => h.renderer.unmount());
   });
 
+  it("places a programmatic send in the workspace it names before the draft state renders", async () => {
+    const requestRetry = jest.fn(async () => ({ data: ack() }));
+    // The closure still carries the pre-render draft: no draft, chat mode.
+    const h = await mountSend({ draft: false, draftMode: "chat", draftWorkspaceId: "", requestRetry });
+    h.selectedRef.current = "";
+    await act(async () => h.result.sendMessage(
+      "ship it", [], undefined, { mode: "workspace", workspaceId: "ws-apps" },
+    ));
+    expect(h.requestRetry).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "", mode: "workspace", workspaceId: "ws-apps" }),
+      "",
+    );
+    await act(async () => h.renderer.unmount());
+  });
+
+  it("keeps an explicit chat send out of a workspace the stale draft still names", async () => {
+    const requestRetry = jest.fn(async () => ({ data: ack() }));
+    const h = await mountSend({ draft: true, draftMode: "workspace", draftWorkspaceId: "ws-stale", requestRetry });
+    h.selectedRef.current = "";
+    await act(async () => h.result.sendMessage(
+      "ship it", [], undefined, { mode: "chat" },
+    ));
+    const request = h.requestRetry.mock.calls[0]![0] as Record<string, unknown>;
+    expect(request.sessionId).toBe("");
+    expect(request).not.toHaveProperty("mode");
+    expect(request).not.toHaveProperty("workspaceId");
+    await act(async () => h.renderer.unmount());
+  });
+
   it("does not silently downgrade a persistent draft after a host change", async () => {
     const h = await mountSend({ draftPersistent: true, persistentPromptSupported: false });
     h.selectedRef.current = "";
