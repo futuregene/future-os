@@ -129,7 +129,10 @@ fn open_code_history_reconciles_model_switches_missing_values_and_replays() {
     let mut c = json!({"requestId":"c","model":"opencode-cli/opencode-go/demo","inputTokens":1,"outputTokens":1});
     let sum = |items: &[serde_json::Value]| open_code_subtotal(items, 31, 7);
     assert_eq!(sum(&[a.clone(), b.clone()]), None);
-    assert_eq!(sum(&[a.clone(), b.clone(), c.clone()]), Some((Some(0.), true)));
+    assert_eq!(
+        sum(&[a.clone(), b.clone(), c.clone()]),
+        Some((Some(0.), true))
+    );
     c["providerCostUsd"] = json!(0.25);
     let replay = [a.clone(), b.clone(), c.clone(), c.clone()];
     assert_eq!(sum(&replay), Some((Some(0.25), false)));

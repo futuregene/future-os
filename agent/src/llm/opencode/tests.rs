@@ -6,7 +6,11 @@ use serde_json::json;
 
 #[test]
 fn spare_is_exclusive_runtime_local_and_revoked_on_reset() {
-    let runtime = || tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    };
     let owner = runtime();
     let other = runtime();
     let _guard = owner.enter();

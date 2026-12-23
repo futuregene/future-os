@@ -136,7 +136,8 @@ impl Server {
             );
             bytes.extend_from_slice(&chunk);
         }
-        let mut value: Value = serde_json::from_slice(&bytes).context("invalid OpenCode response")?;
+        let mut value: Value =
+            serde_json::from_slice(&bytes).context("invalid OpenCode response")?;
         if !status.is_success() {
             // Upstream errors can contain authorization headers or raw input.
             let reason = value["message"]
@@ -630,10 +631,8 @@ impl Worker {
         drop(body);
         // Both must succeed before the only billable POST. The event feed
         // does not consume the payload, so its handshake need not wait for I/O.
-        let (written, response) = tokio::join!(
-            tokio::fs::write(&input, payload),
-            self.server.subscribe()
-        );
+        let (written, response) =
+            tokio::join!(tokio::fs::write(&input, payload), self.server.subscribe());
         written?;
         let mut response = response?;
         tracing::debug!(

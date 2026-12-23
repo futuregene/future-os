@@ -106,10 +106,7 @@ impl Pricing {
         if !self.model.starts_with("opencode-cli/") {
             return None;
         }
-        usage
-            .provider_metadata
-            .as_ref()?
-            .get("opencode")?["providerCostUsd"]
+        usage.provider_metadata.as_ref()?.get("opencode")?["providerCostUsd"]
             .as_f64()
             .filter(|amount| amount.is_finite() && *amount >= 0.)
     }
