@@ -292,6 +292,7 @@
   "persistentAnswerSubmit": "确定目标",
   "sessionModes": "会话模式",
   "sessionModesTrigger": "会话模式：持续执行{{persistent}}，Computer Use {{computerUse}}",
+  "sessionModesTriggerPersistent": "会话模式：持续执行{{persistent}}",
   "computerUse": "Computer Use",
   "computerUseOn": "已开启",
   "computerUseOff": "已关闭",
