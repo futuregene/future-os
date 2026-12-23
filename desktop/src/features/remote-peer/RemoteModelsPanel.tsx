@@ -1,5 +1,5 @@
 import type { RemoteModelInfo, RemotePeer } from "./remotePeerClient";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "../../components/ui/Badge";
@@ -8,6 +8,7 @@ import { Switch } from "../../components/ui/Switch";
 import { TextInput } from "../../components/ui/TextInput";
 import { errorMessage } from "../../lib/errors";
 import { useCliModels } from "../settings/useCliModels";
+import { peerBadgeText } from "./peerIcons";
 import { listRemoteSettingsModels, remoteModelReference } from "./remotePeerClient";
 
 /**
@@ -111,15 +112,32 @@ export function RemoteModelsPanel({
 
   const rowsDisabled = !available || loading;
 
+  const allFolded = groups.every(group => !group.visible);
+
   return (
     <div className="space-y-4">
-      <p className="text-xs leading-5 text-ink-muted">{t("modelsHiddenHint")}</p>
-      <TextInput
-        aria-label={t("modelsSearch")}
-        onChange={event => setQuery(event.target.value)}
-        placeholder={t("modelsSearch")}
-        value={query}
-      />
+      <p className="text-xs leading-5 text-ink-soft">{t("modelsHiddenHint", { name: peerBadgeText(peer, peer.desktopId) })}</p>
+      <div className="flex items-center gap-3">
+        <div className="relative min-w-0 flex-1">
+          <Search aria-hidden className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted" />
+          <TextInput
+            aria-label={t("modelsSettingsSearch")}
+            className="pl-9"
+            onChange={event => setQuery(event.target.value)}
+            placeholder={t("modelsSettingsSearch")}
+            type="search"
+            value={query}
+          />
+        </div>
+        <Button
+          disabled={searching || !groups.length}
+          onClick={() => setFolded(new Set(allFolded ? [] : groups.map(group => group.id)))}
+          size="sm"
+          variant="ghost"
+        >
+          {t(allFolded && !searching ? "review:expandAll" : "review:collapseAll")}
+        </Button>
+      </div>
 
       {notices}
       {error
@@ -136,21 +154,22 @@ export function RemoteModelsPanel({
       {loading ? <p className="text-xs text-ink-muted">{t("modelsLoading")}</p> : null}
 
       {!loading && !error && groups.length === 0
-        ? <p className="text-xs text-ink-muted">{t("modelsEmpty")}</p>
+        ? <p className="text-xs text-ink-muted">{t(searching ? "noMatchingModels" : "modelsEmpty")}</p>
         : null}
 
       <div className="space-y-3">
         {groups.map((group) => {
           const adapter = adapters.get(group.id);
-          const title = adapter?.title ?? group.id;
+          const title = adapter?.title ?? (group.id || t("models"));
           const disabled = rowsDisabled || adapter?.disabled;
           const isVisible = (model: RemoteModelInfo) => adapter?.byId.get(model.id)?.enabled ?? !hiddenSet.has(remoteModelReference(model));
           const hiddenInGroup = group.models.filter(model => !isVisible(model));
           return (
-            <div className="rounded-lg border border-line-soft bg-surface" key={group.id}>
-              <div className="flex items-center gap-3 px-4 py-3">
+            <div className="overflow-hidden rounded-lg border border-line-soft bg-surface" key={group.id}>
+              <div className="flex items-center gap-3 bg-surface-subtle px-4 py-2.5">
                 <button
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  aria-expanded={group.visible}
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
                   disabled={searching}
                   onClick={() => toggleFolded(group.id)}
                   type="button"
@@ -158,9 +177,9 @@ export function RemoteModelsPanel({
                   {group.visible
                     ? <ChevronDown aria-hidden className="size-3.5 shrink-0 text-ink-muted" />
                     : <ChevronRight aria-hidden className="size-3.5 shrink-0 text-ink-muted" />}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-ink">
-                      {title || t("models")}
+                  <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
+                    <span className="truncate text-sm font-semibold text-ink">
+                      {title}
                     </span>
                     <span className="block text-xs text-ink-muted">
                       {hiddenInGroup.length > 0
@@ -175,8 +194,8 @@ export function RemoteModelsPanel({
                 <Switch
                   checked={hiddenInGroup.length === 0}
                   disabled={disabled}
-                  mixed={!!adapter && hiddenInGroup.length > 0 && hiddenInGroup.length < group.models.length}
-                  label={t("modelsToggleProvider", { name: title })}
+                  mixed={hiddenInGroup.length > 0 && hiddenInGroup.length < group.models.length}
+                  label={t(searching ? "modelsToggleMatches" : "modelsToggleProvider", { name: title })}
                   onChange={visible => adapter ? adapter.setVisible(group.models, visible, !searching) : setVisibility(group.models, visible)}
                 />
               </div>
@@ -186,12 +205,12 @@ export function RemoteModelsPanel({
                       {group.models.map((model) => {
                         const reference = remoteModelReference(model);
                         return (
-                          <div className="flex items-center gap-3 py-2.5" key={reference}>
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate text-sm text-ink">{model.label || model.id}</div>
+                          <div className="flex items-center gap-3 py-2 pl-5" key={reference}>
+                            <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
+                              <div className="truncate text-sm text-ink" title={model.label || model.id}>{model.label || model.id}</div>
                               {/* The reference, not the id: with two providers
                                   holding an id, only the reference names which. */}
-                              <div className="truncate text-xs text-ink-muted">{reference}</div>
+                              {reference !== (model.label || model.id) && <div className="truncate text-xs text-ink-muted" title={reference}>{reference}</div>}
                             </div>
                             {adapter?.byId.get(model.id)?.free && <Badge tone="success">{t("settings:models.free")}</Badge>}
                             <Switch

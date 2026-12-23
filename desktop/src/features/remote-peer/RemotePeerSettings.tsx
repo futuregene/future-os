@@ -233,12 +233,34 @@ export function RemotePeerSettings({
   };
 
   if (page !== "root") {
+    const modelSettings = page === "providers" || page === "models";
     return (
       <>
         <SettingsPage
           backLabel={t("backToSettings")}
           onBack={() => guard.api.confirm(() => setPage("root"))}
-          title={SUB_PAGES[page].title}
+          key={page}
+          title={modelSettings && providersSupported
+            ? (
+                <span className="flex items-center gap-3">
+                  <span className="inline-flex shrink-0 gap-1 rounded-lg bg-surface-subtle p-0.5">
+                    {(["providers", "models"] as const).map(section => (
+                      <button
+                        aria-pressed={page === section}
+                        className="rounded-md px-3 py-1 text-xs font-medium text-ink-soft hover:text-ink aria-pressed:bg-surface aria-pressed:text-ink aria-pressed:shadow-xs"
+                        disabled={!available}
+                        key={section}
+                        onClick={() => setPage(section)}
+                        type="button"
+                      >
+                        {SUB_PAGES[section].title}
+                      </button>
+                    ))}
+                  </span>
+                  <span className="truncate text-xs font-normal text-ink-muted">{machine}</span>
+                </span>
+              )
+            : SUB_PAGES[page].title}
         >
           {error ? <p className="text-xs text-danger">{error}</p> : null}
           {!available ? <p className="text-xs text-ink-muted">{t("settingsOfflineHint")}</p> : null}
@@ -366,6 +388,19 @@ export function RemotePeerSettings({
             onClick={() => setPage("computerUse")}
             title={t("computerUse")}
           />
+          {/* Only offered by a host that advertises it, like the panel itself:
+              the command would be refused otherwise. */}
+          {providersSupported
+            ? (
+                <SettingsLinkRow
+                  ariaLabel={`${t("providersRemoteSection")} · ${machine}`}
+                  description={t("providersRemoteHint")}
+                  disabled={!available}
+                  onClick={() => setPage("providers")}
+                  title={t("providersRemoteSection")}
+                />
+              )
+            : null}
           <SettingsLinkRow
             ariaLabel={`${t("models")} · ${machine}`}
             description={t("modelsHint")}
@@ -381,19 +416,6 @@ export function RemotePeerSettings({
             onClick={() => setPage("skills")}
             title={t("skills")}
           />
-          {/* Only offered by a host that advertises it, like the panel itself:
-              the command would be refused otherwise. */}
-          {providersSupported
-            ? (
-                <SettingsLinkRow
-                  ariaLabel={`${t("providersRemoteSection")} · ${machine}`}
-                  description={t("providersRemoteHint")}
-                  disabled={!available}
-                  onClick={() => setPage("providers")}
-                  title={t("providersRemoteSection")}
-                />
-              )
-            : null}
           {peer.features.includes("workspace_create_v1")
             ? (
                 <SettingsLinkRow

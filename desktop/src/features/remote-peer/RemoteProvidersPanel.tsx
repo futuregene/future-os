@@ -1,6 +1,7 @@
 import type { BuiltinProvider, CliAdapterArgs, CustomProvider, ProvidersView } from "../../integrations/agent/providers";
 import type { CustomProviderSubmit } from "../settings/CustomProviderDialog";
 import type { RemotePeer } from "./remotePeerClient";
+import { KeyRound, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -8,6 +9,7 @@ import { BuiltinProviderKeyDialog } from "../settings/BuiltinProviderKeyDialog";
 import { CliAdapterSettings } from "../settings/CliAdapterSettings";
 import { CustomProviderDialog } from "../settings/CustomProviderDialog";
 import { SettingsList, SettingsRow, SettingsSection } from "../settings/SettingsPrimitives";
+import { peerBadgeText } from "./peerIcons";
 import { forgetHostCatalogue, hostModels } from "./remoteHostCatalog";
 import {
   deleteRemoteCustomProvider,
@@ -67,14 +69,17 @@ export function RemoteProvidersPanel({
     void load();
   }, [load]);
 
-  async function write(run: () => Promise<ProvidersView>): Promise<void> {
+  async function write(run: () => Promise<ProvidersView>): Promise<boolean> {
     setBusy(true);
+    setHint(null);
     setError(null);
     try {
       setView(await run());
+      return true;
     }
     catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+      return false;
     }
     finally {
       setBusy(false);
@@ -97,13 +102,15 @@ export function RemoteProvidersPanel({
     provider: BuiltinProvider,
     payload: { apiKey?: string | null; baseUrl?: string },
   ) {
-    await write(() => updateRemoteBuiltinProvider(peer.desktopId, {
+    const saved = await write(() => updateRemoteBuiltinProvider(peer.desktopId, {
       apiKey: payload.apiKey,
       baseUrl: payload.baseUrl,
       id: provider.id,
       updateApiKey: payload.apiKey !== undefined,
     }));
     setEditingBuiltin(null);
+    if (!saved)
+      return;
     setHint(payload.apiKey === null
       ? tSettings("providers.keyCleared", { provider: provider.name })
       : tSettings("providers.keySaved", { provider: provider.name }));
@@ -117,84 +124,140 @@ export function RemoteProvidersPanel({
   const custom = view?.custom ?? [];
   const builtin = view?.builtin ?? [];
 
+  const machine = peerBadgeText(peer, peer.desktopId);
+  const adapters = (["codex", "opencode"] as const).filter(adapter => available && peer.features.includes(`${adapter}_adapter_v1`));
+  const disabled = !available || busy;
+
+  function providerTitle(provider: CustomProvider | BuiltinProvider) {
+    const count = "models" in provider ? provider.models.length : provider.modelCount;
+    const status = "requiresBaseUrl" in provider && provider.requiresBaseUrl
+      ? t("providersBaseUrlNeeded")
+      : tSettings(provider.hasApiKey ? "providers.hasApiKey" : "providers.noApiKey");
+    return (
+      <span className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5">
+        <span className="min-w-0 flex-auto truncate" title={provider.name}>{provider.name}</span>
+        <span className="flex flex-wrap gap-x-4 text-xs font-normal text-ink-muted">
+          <span className="w-20 tabular-nums">{tSettings("providers.modelsCount", { count })}</span>
+          <span className="w-28 text-ink-soft">{provider.id === "future" ? t("providersManaged") : status}</span>
+        </span>
+      </span>
+    );
+  }
+
   return (
-    <SettingsSection description={t("providersRemoteHint")} title={t("providersRemoteSection")}>
-      {error ? <p className="text-xs text-danger">{error}</p> : null}
-      {hint ? <p className="text-xs text-ink-muted">{hint}</p> : null}
+    <div className="space-y-5">
+      <p className="flex items-center gap-2 text-xs leading-5 text-ink-soft">
+        <KeyRound aria-hidden className="size-3.5 shrink-0" />
+        {t("providersKeyPrivacy", { name: machine })}
+      </p>
+      {error && <p className="text-xs text-danger" role="alert">{error}</p>}
+      {hint && <p className="text-xs text-ink-muted" role="status">{hint}</p>}
+      {!view && !error && <p className="text-xs text-ink-muted">{tSettings("providers.loading")}</p>}
 
-      {available && (["codex", "opencode"] as const).map(adapter => peer.features.includes(`${adapter}_adapter_v1`)
-        ? (
-            <CliAdapterSettings
-              key={`${peer.desktopId}:${adapter}`}
-              adapter={adapter}
-              desktopId={peer.desktopId}
-              request={adapter === "codex" ? codex : opencode}
-              onChanged={() => {
-                forgetHostCatalogue(peer.desktopId, "models");
-                void hostModels(peer.desktopId).catch(() => undefined);
+      {view && (
+        <SettingsSection
+          title={t("providersCustom")}
+          action={(
+            <Button
+              disabled={disabled}
+              onClick={() => {
+                setEditing(null);
+                setDialogOpen(true);
               }}
-            />
-          )
-        : null)}
-      <SettingsList>
-        {custom.map(provider => (
-          <SettingsRow
-            description={tSettings("providers.modelsCount", { count: provider.models.length })}
-            key={provider.id}
-            title={provider.name}
-          >
-            <div className="flex items-center gap-2">
-              <Button
-                disabled={!available || busy}
-                onClick={() => {
-                  setEditing(provider);
-                  setDialogOpen(true);
-                }}
-                size="sm"
-                variant="ghost"
-              >
-                {tSettings("providers.edit")}
-              </Button>
-              <Button disabled={!available || busy} onClick={() => setRemoving(provider)} size="sm" variant="danger-soft">
-                {tSettings("providers.remove")}
-              </Button>
-            </div>
-          </SettingsRow>
-        ))}
-        <SettingsRow title={custom.length === 0 ? tSettings("providers.noCustom") : tSettings("providers.customTitle")}>
-          <Button
-            disabled={!available || busy}
-            onClick={() => {
-              setEditing(null);
-              setDialogOpen(true);
-            }}
-            size="sm"
-          >
-            {tSettings("providers.addCustom")}
-          </Button>
-        </SettingsRow>
+              size="sm"
+            >
+              {t("providersAdd")}
+            </Button>
+          )}
+        >
+          {custom.length === 0 && <p className="text-xs text-ink-muted">{t("providersNone")}</p>}
+          {custom.length > 0 && (
+            <SettingsList>
+              {custom.map(provider => removing?.id === provider.id
+                ? (
+                    <SettingsRow
+                      compact
+                      key={provider.id}
+                      title={<span className="wrap-anywhere">{t("providersRemoveConfirm", { host: machine, name: provider.name })}</span>}
+                    >
+                      <Button disabled={busy} onClick={() => setRemoving(null)} size="xs" variant="ghost">
+                        {tSettings("providers.cancel")}
+                      </Button>
+                      <Button disabled={disabled} onClick={() => void removeCustom(provider)} size="xs" variant="danger-soft">
+                        {tSettings("providers.confirmRemove")}
+                      </Button>
+                    </SettingsRow>
+                  )
+                : (
+                    <SettingsRow compact key={provider.id} title={providerTitle(provider)}>
+                      <div className="flex w-28 justify-end gap-1">
+                        <Button
+                          disabled={disabled}
+                          onClick={() => {
+                            setEditing(provider);
+                            setDialogOpen(true);
+                          }}
+                          size="xs"
+                          variant="ghost"
+                        >
+                          {tSettings("providers.edit")}
+                        </Button>
+                        <Button
+                          aria-label={`${tSettings("providers.remove")} · ${provider.name}`}
+                          className="text-ink-muted hover:text-danger"
+                          disabled={disabled}
+                          onClick={() => setRemoving(provider)}
+                          size="xs"
+                          title={tSettings("providers.remove")}
+                          variant="ghost"
+                        >
+                          <Trash2 aria-hidden className="size-3.5" />
+                          <span className="sr-only">{tSettings("providers.remove")}</span>
+                        </Button>
+                      </div>
+                    </SettingsRow>
+                  ))}
+            </SettingsList>
+          )}
+        </SettingsSection>
+      )}
 
-        {builtin.map(provider => (
-          <SettingsRow
-            description={provider.requiresBaseUrl
-              ? t("providersBaseUrlNeeded", { count: provider.modelCount })
-              : `${tSettings("providers.modelsCount", { count: provider.modelCount })} · ${
-                provider.hasApiKey ? tSettings("providers.hasApiKey") : tSettings("providers.noApiKey")}`}
-            key={provider.id}
-            title={provider.name}
-          >
-            {/* The account provider is signed in from that computer, and the host
-                refuses to edit it — so it is shown, not offered. */}
-            {provider.id === "future"
-              ? <span className="text-xs text-ink-muted">{t("providersManaged")}</span>
-              : (
-                  <Button disabled={!available || busy} onClick={() => setEditingBuiltin(provider)} size="sm" variant="ghost">
-                    {provider.hasApiKey ? t("providersChangeKey") : tSettings("providers.set")}
-                  </Button>
-                )}
-          </SettingsRow>
-        ))}
-      </SettingsList>
+      {adapters.length > 0 && (
+        <SettingsSection title={t("providersCli")}>
+          <SettingsList>
+            {adapters.map(adapter => (
+              <CliAdapterSettings
+                key={`${peer.desktopId}:${adapter}`}
+                adapter={adapter}
+                desktopId={peer.desktopId}
+                request={adapter === "codex" ? codex : opencode}
+                onChanged={() => {
+                  forgetHostCatalogue(peer.desktopId, "models");
+                  void hostModels(peer.desktopId).catch(() => undefined);
+                }}
+              />
+            ))}
+          </SettingsList>
+        </SettingsSection>
+      )}
+
+      {builtin.length > 0 && (
+        <SettingsSection title={t("providersBuiltin")}>
+          <SettingsList>
+            {builtin.map(provider => (
+              <SettingsRow compact key={provider.id} title={providerTitle(provider)}>
+                <div className="flex min-h-7 w-28 justify-end">
+                  {provider.id !== "future" && (
+                    <Button disabled={disabled} onClick={() => setEditingBuiltin(provider)} size="xs" variant="ghost">
+                      {provider.hasApiKey ? t("providersChangeKey") : tSettings("providers.set")}
+                    </Button>
+                  )}
+                </div>
+              </SettingsRow>
+            ))}
+          </SettingsList>
+        </SettingsSection>
+      )}
 
       <CustomProviderDialog
         existing={[...builtin, ...custom].map(provider => ({ id: provider.id, name: provider.name }))}
@@ -216,7 +279,7 @@ export function RemoteProvidersPanel({
       {editingBuiltin
         ? (
             <BuiltinProviderKeyDialog
-              description={t("providersKeyOnHost", { name: peer.name || peer.desktopId })}
+              description={t("providersKeyOnHost", { name: machine })}
               onClose={() => setEditingBuiltin(null)}
               onSubmit={payload => submitBuiltin(editingBuiltin, payload)}
               open
@@ -224,24 +287,6 @@ export function RemoteProvidersPanel({
             />
           )
         : null}
-
-      {removing
-        ? (
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-line-soft bg-surface px-4 py-3">
-              <span className="text-sm text-ink">
-                {t("providersRemoveConfirm", { name: removing.name })}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button onClick={() => setRemoving(null)} size="sm" variant="ghost">
-                  {tSettings("providers.cancel")}
-                </Button>
-                <Button disabled={busy} onClick={() => void removeCustom(removing)} size="sm" variant="danger-soft">
-                  {tSettings("providers.confirmRemove")}
-                </Button>
-              </div>
-            </div>
-          )
-        : null}
-    </SettingsSection>
+    </div>
   );
 }
