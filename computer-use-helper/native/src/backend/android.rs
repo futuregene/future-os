@@ -1,6 +1,5 @@
 use crate::backend::android_service::{
     select_android_route, AndroidRoute, AndroidServiceClient, AndroidServiceEndpoint,
-    ANDROID_SERVICE_DEFAULT_PORT,
 };
 use crate::backend::{
     ax_line, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo,
@@ -88,9 +87,7 @@ impl AndroidBackend {
             // running the bounded ping fails once and we stay on the shell
             // (screencap/uiautomator/input) route.
             service: Some(AndroidServiceClient::new(
-                AndroidServiceEndpoint::from_env().unwrap_or_else(|| {
-                    AndroidServiceEndpoint::new("127.0.0.1", ANDROID_SERVICE_DEFAULT_PORT)
-                }),
+                AndroidServiceEndpoint::from_env_or_loopback(),
             )),
             service_reachable: None,
             service_rotation: None,
@@ -2123,11 +2120,7 @@ fn adb_keyboard_connected() -> bool {
     run_android_command("dumpsys", &["input_method"])
         .map(|out| {
             let text = String::from_utf8_lossy(&out.stdout);
-            text.lines().any(|line| {
-                line.contains("mCurId=")
-                    && line.contains("com.android.adbkeyboard")
-                    && line.contains("mHaveConnection=true")
-            })
+            crate::backend::android_service::adb_keyboard_active(&text)
         })
         .unwrap_or(false)
 }
