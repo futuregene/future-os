@@ -99,6 +99,7 @@ it("keeps both execution modes behind one compact icon menu", async () => {
   expect(container.textContent).toContain("持续执行");
   expect(container.textContent).toContain("Computer Use");
   expect(container.textContent).toContain("开启后，助手会围绕一个目标连续做多轮");
+  expect(container.textContent).toContain("开启后，助手可以查看屏幕并操作鼠标和键盘来完成任务");
 });
 
 it("turns Computer Use on explicitly from the menu and keeps it open", async () => {

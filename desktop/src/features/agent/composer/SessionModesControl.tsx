@@ -178,7 +178,9 @@ export function SessionModesControl({
     : computerUseOn
       ? (zh ? "此会话已启用 Computer Use；点击关闭" : "Computer Use is enabled for this session; click to turn off")
       : (zh ? "为此会话开启 Computer Use" : "Turn on Computer Use for this session");
-  const computerUseHint = zh ? "仅对当前会话生效。" : "Applies to this conversation only.";
+  const computerUseHint = zh
+    ? "开启后，助手可以查看屏幕并操作鼠标和键盘来完成任务；仅对当前会话生效。"
+    : "When on, the assistant can view the screen and control the mouse and keyboard to complete tasks. Applies to this conversation only.";
 
   const triggerLabel = showComputerUse
     ? zh

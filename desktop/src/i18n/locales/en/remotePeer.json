@@ -313,7 +313,7 @@
   "computerUseOn": "On",
   "computerUseOff": "Off",
   "computerUseUnavailable": "Unavailable",
-  "computerUseHint": "Applies to this conversation only.",
+  "computerUseHint": "When on, the assistant can view the screen and control the mouse and keyboard to complete tasks. Applies to this conversation only.",
   "computerUseToggleOn": "Computer Use is enabled for this conversation; click to turn off",
   "computerUseToggleOff": "Turn on Computer Use for this conversation"
 }

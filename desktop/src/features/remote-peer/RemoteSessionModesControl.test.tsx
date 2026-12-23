@@ -105,6 +105,7 @@ it("puts Persistent Mode and Computer Use behind one icon on the remote composer
   expect(container.textContent).toContain("persistentTitle");
   expect(container.textContent).toContain("persistentTip");
   expect(container.textContent).toContain("computerUse");
+  expect(container.textContent).toContain("computerUseHint");
   expect(container.querySelectorAll("button[role='switch']")).toHaveLength(2);
 });
 
