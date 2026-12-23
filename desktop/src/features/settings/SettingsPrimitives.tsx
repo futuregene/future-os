@@ -119,11 +119,13 @@ export function SettingsList({ children }: { children: ReactNode }) {
 
 export function SettingsRow({
   children,
+  compact,
   description,
   stacked,
   title,
 }: {
   children?: ReactNode;
+  compact?: boolean;
   description?: ReactNode;
   /**
    * Put the control **below** the label instead of beside it.
@@ -139,7 +141,7 @@ export function SettingsRow({
   title: ReactNode;
 }) {
   return (
-    <div className={cn("flex gap-4 px-4 py-3.5", stacked ? "flex-col" : "items-center")}>
+    <div className={cn("flex gap-4 px-4", compact ? "py-2" : "py-3.5", stacked ? "flex-col" : "items-center")}>
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium text-ink">{title}</div>
         {description ? <div className="mt-0.5 text-xs leading-5 text-ink-muted">{description}</div> : null}

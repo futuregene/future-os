@@ -198,12 +198,12 @@ it("writes the whole group from its own switch", async () => {
   await view.unmount();
 });
 
-/** A provider whose models are all hidden reads as hidden, and shows the count. */
+/** A provider with some models hidden reports a mixed state, like a CLI provider. */
 it("reports how many of a group's models are hidden", async () => {
   const view = await mount({ hidden: ["openai/o3"] });
 
   expect(view.text()).toContain("1 hidden");
-  expect(view.switchFor("Toggle every model under openai")!.getAttribute("aria-checked")).toBe("false");
+  expect(view.switchFor("Toggle every model under openai")!.getAttribute("aria-checked")).toBe("mixed");
   await view.unmount();
 });
 
@@ -220,6 +220,21 @@ it("filters the list as the user types", async () => {
   // Clearing the search restores what was folded away.
   await view.search("");
   expect(view.text()).toContain("openai");
+  await view.unmount();
+});
+
+it("keeps folds across a search and limits bulk changes to matches", async () => {
+  const view = await mount();
+  await act(async () => view.foldFor("Collapse all")!.click());
+  expect(view.switchFor("Opus")).toBeNull();
+  await view.search("GPT-5");
+  expect(view.switchFor("GPT-5")).not.toBeNull();
+  await act(async () => view.switchFor("Toggle matching models under openai")!.click());
+  expect(view.onChangeHidden).toHaveBeenCalledWith(["openai/gpt-5"]);
+  await view.search("");
+  expect(view.switchFor("GPT-5")).toBeNull();
+  await act(async () => view.foldFor("Expand all")!.click());
+  expect(view.switchFor("Opus")).not.toBeNull();
   await view.unmount();
 });
 

@@ -153,8 +153,8 @@ it("shows the account provider without offering to edit it", async () => {
   expect(panel.text()).toContain("Signed in on that computer");
   // The row for it carries no action of its own, while another built-in that
   // holds a key does.
-  const rows = [...panel.container.querySelectorAll("div")];
-  const futureRow = rows.find(row => row.textContent === "Future" || row.textContent?.startsWith("FutureSigned"))!;
+  const builtins = [...panel.container.querySelectorAll("h3")].find(node => node.textContent === "Built-in providers")!.closest("section")!;
+  const futureRow = [...builtins.querySelectorAll("div")].find(row => row.textContent?.startsWith("Future") && !row.textContent.includes("OpenAI"))!;
   expect(futureRow.querySelector("button")).toBeNull();
   expect(panel.button("Change key")).toBeTruthy();
   await panel.unmount();
@@ -350,7 +350,8 @@ it("removes a custom provider after confirming", async () => {
   await act(async () => panel.button("Remove")!.click());
   await settle();
 
-  expect(panel.text()).toContain("Remove this provider from");
+  expect(panel.text()).toContain("Remove “Mine” from Studio iMac?");
+  expect(panel.button("Remove?")!.closest("section")!.querySelector("h3")!.textContent).toBe("Custom providers");
   await act(async () => panel.button("Remove?")!.click());
   await settle();
 
@@ -400,6 +401,7 @@ it("surfaces a refused write", async () => {
   await settle();
 
   expect(panel.text()).toContain("invalid api key");
+  expect(panel.container.querySelector("[role=\"status\"]")).toBeNull();
   await panel.unmount();
 });
 
