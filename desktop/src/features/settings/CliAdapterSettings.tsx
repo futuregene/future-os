@@ -4,7 +4,7 @@ import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { HelpTip } from "../../components/ui/HelpTip";
 import { formatDateTime } from "../../lib/date";
-import { SettingsList, SettingsRow, Switch } from "./SettingsPrimitives";
+import { SettingsRow, Switch } from "./SettingsPrimitives";
 import { useCliAdapter } from "./useCliAdapter";
 
 /** One host-owned switch, whether this page addresses our Agent or a paired one. */
@@ -26,27 +26,21 @@ export function CliAdapterSettings({ adapter, desktopId, request, onChanged }: {
       ].filter(Boolean).join(" · ")
     : null;
 
-  // The remote page groups supported adapters in a single list.
-  const grouped = desktopId !== undefined;
-  const row = (
+  return (
     <SettingsRow
-      compact={grouped}
+      compact
       title={(
         <span className="flex flex-wrap items-center gap-2">
           {t(`providers.${adapter}.title`)}
           {!error && !diagnostic ? <Badge tone={state === "ready" ? "success" : "neutral"}>{message}</Badge> : null}
-          {grouped && (
-            <HelpTip label={t("remotePeer:providersCliHelp", { name: t(`providers.${adapter}.title`) })}>
-              {t(`providers.${adapter}.hint`)}
-              {details && <span className="mt-1 block">{details}</span>}
-            </HelpTip>
-          )}
+          <HelpTip label={t("providers.cliHelp", { name: t(`providers.${adapter}.title`) })}>
+            {t(`providers.${adapter}.hint`)}
+            {details && <span className="mt-1 block">{details}</span>}
+          </HelpTip>
         </span>
       )}
-      description={(!grouped || diagnostic || error || failed) && (
+      description={(diagnostic || error || failed) && (
         <div aria-live="polite">
-          {!grouped && <p>{t(`providers.${adapter}.hint`)}</p>}
-          {!grouped && details ? <p>{details}</p> : null}
           {diagnostic && !error ? <p className="text-danger">{message}</p> : null}
           {error || failed ? <p className="text-danger">{t(error ? `providers.${adapter}.unavailable` : `providers.${adapter}.saveFailed`)}</p> : null}
         </div>
@@ -69,5 +63,4 @@ export function CliAdapterSettings({ adapter, desktopId, request, onChanged }: {
       </div>
     </SettingsRow>
   );
-  return grouped ? row : <SettingsList>{row}</SettingsList>;
 }

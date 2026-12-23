@@ -55,6 +55,9 @@ async function mount(props: { available?: boolean } = {}) {
   await settle();
   return {
     container,
+    tab: async (market: boolean) => {
+      await act(async () => container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")[market ? 1 : 0]!.click());
+    },
     button: (label: string) => [...container.querySelectorAll("button")]
       .find(node => node.textContent === label),
     buttons: (label: string) => [...container.querySelectorAll("button")]
@@ -97,10 +100,11 @@ it("offers an install only for what the host does not already have", async () =>
 
   const view = await mount();
 
+  expect(view.button("Remove")).toBeTruthy();
+  expect(view.button("Install")).toBeUndefined();
+  await view.tab(true);
   expect(view.buttons("Install")).toHaveLength(1);
-  const ids = [...view.container.querySelectorAll("button")]
-    .map(node => node.textContent);
-  expect(ids).toContain("Remove");
+  expect(view.button("Remove")).toBeUndefined();
   await view.unmount();
 });
 
@@ -110,6 +114,7 @@ it("installs the catalogue's own latest version", async () => {
   ]);
   const view = await mount();
 
+  await view.tab(true);
   await act(async () => view.button("Install")!.click());
   await settle();
 
@@ -140,6 +145,8 @@ it("keeps the installed list when the catalogue fails", async () => {
 
   expect(view.text()).toContain("Alpha");
   expect(view.text()).not.toContain("agent_unavailable");
+  await view.tab(true);
+  expect(view.text()).toContain("marketplace is unavailable");
   await view.unmount();
 });
 
@@ -166,6 +173,7 @@ it("disables the controls when the host is not reachable", async () => {
   const view = await mount({ available: false });
 
   expect(view.button("Remove")!.disabled).toBe(true);
+  await view.tab(true);
   expect(view.button("Install")!.disabled).toBe(true);
   await view.unmount();
 });
@@ -180,7 +188,9 @@ it("holds the other controls while a change is in flight", async () => {
   }));
 
   const view = await mount();
+  await view.tab(true);
   await act(async () => view.button("Install")!.click());
+  await view.tab(false);
   expect(view.button("Remove")!.disabled).toBe(true);
 
   await act(async () => {
@@ -246,4 +256,19 @@ it("translates an installed row from the host's catalogue", async () => {
   finally {
     await i18n.changeLanguage("en");
   }
+});
+
+it("filters by description and keeps the query when switching lists", async () => {
+  installed.mockResolvedValue([{ id: "a", name: "Alpha", description: "Search literature" }]);
+  catalogue.mockResolvedValue([{ id: "b", name: "Beta", description: "Write slides" }]);
+  const view = await mount();
+  const input = view.container.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "SLIDES");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(view.text()).toContain("No matching skills");
+  await view.tab(true);
+  expect(view.text()).toContain("Beta");
+  await view.unmount();
 });

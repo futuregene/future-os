@@ -223,7 +223,7 @@ export function RemoteProvidersPanel({
       )}
 
       {adapters.length > 0 && (
-        <SettingsSection title={t("providersCli")}>
+        <SettingsSection title={tSettings("providers.cliTitle")}>
           <SettingsList>
             {adapters.map(adapter => (
               <CliAdapterSettings

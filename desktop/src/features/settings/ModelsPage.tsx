@@ -3,13 +3,14 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "../../components/ui/Badge";
 import { Select } from "../../components/ui/Select";
-import { TextInput } from "../../components/ui/TextInput";
 import { defaultModelOption, isModelVisible, localizedModelDescription, modelKey } from "../../integrations/agent/agentClient";
 import { requestModelCatalogRefresh } from "../../integrations/agent/modelCatalogRefresh";
 import { useProviderNames } from "../../integrations/agent/useProviderNames";
 import { invokeCommand } from "../../integrations/tauri/invoke";
-import { SettingsList, SettingsRow, SettingsSection, Switch } from "./SettingsPrimitives";
+import { ModelGroup } from "./ModelGroup";
+import { SettingsList, SettingsRow, Switch } from "./SettingsPrimitives";
 import { useCliModels } from "./useCliModels";
+import { useModelGroups } from "./useModelGroups";
 
 /** The two lists that decide which models the picker offers. */
 export interface ModelVisibilityPatch {
@@ -169,12 +170,15 @@ export function ModelsPage({
     onChangeVisibility({ hiddenModels: stillHidden, enabledModels: nextEnabled });
   }
 
+  const { groupProps, toolbar } = useModelGroups(groups.map(([id]) => id), query, setQuery);
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-3">
       {defaultOptions.length > 0
         ? (
             <SettingsList>
               <SettingsRow
+                compact
                 title={t("models.defaultModel.title")}
                 description={t("models.defaultModel.hint")}
               >
@@ -186,7 +190,7 @@ export function ModelsPage({
                     onChange={event => void changeDefaultModel(event.target.value)}
                     size="sm"
                     value={selectedDefault}
-                    wrapperClassName="min-w-56"
+                    wrapperClassName="w-56 max-w-[38vw]"
                   >
                     {selectedDefault
                       ? null
@@ -207,13 +211,8 @@ export function ModelsPage({
             </SettingsList>
           )
         : null}
-      <p className="text-sm text-ink-muted">{t("models.pickerHint")}</p>
-      <TextInput
-        onChange={event => setQuery(event.target.value)}
-        placeholder={t("models.searchPlaceholder")}
-        value={query}
-      />
-
+      <p className="text-xs text-ink-soft">{t("models.pickerHint")}</p>
+      {toolbar}
       {notices}
       {catalogue.length === 0
         ? <p className="text-sm text-ink-muted">{t("models.noModels")}</p>
@@ -228,12 +227,15 @@ export function ModelsPage({
         // caught on 2026-11-18 (omlx: Qwen3.8 on, Qwen3.6 off).
         const mixed = visibleCount > 0 && visibleCount < models.length;
         return (
-          <SettingsSection
+          <ModelGroup
             key={provider}
+            {...groupProps(provider)}
+            count={models.length}
+            hidden={models.length - visibleCount}
             title={providerLabel(provider)}
-            description={adapter?.hint}
+            hint={adapter?.hint}
             action={(
-              <div className="pr-4" data-testid="provider-visibility-switch">
+              <div className="flex" data-testid="provider-visibility-switch">
                 <Switch
                   checked={visibleCount === models.length}
                   disabled={adapter?.disabled}
@@ -244,47 +246,28 @@ export function ModelsPage({
               </div>
             )}
           >
-            <SettingsList>
-              {models.map((model) => {
-                // Curated platform blurb in the active UI language; trimmed so
-                // whitespace-only counts as empty (handled by the helper).
-                const description = localizedModelDescription(model, i18n.language);
-                return (
-                  <SettingsRow
-                    key={modelKey(model)}
-                    title={adapter?.byId.get(model.id)?.free
-                      ? (
-                          <span className="flex items-center gap-2">
-                            {model.label}
-                            <Badge tone="success">{t("models.free")}</Badge>
-                          </span>
-                        )
-                      : model.label}
-                    // Muted sub-text: the curated platform description (clamped to
-                    // three lines, omitted entirely when empty) stacked above the
-                    // input modality, e.g. "Text" or "Text Image". A one-line
-                    // description yields a three-line row; with no description the
-                    // row collapses to the two-line title + modality layout.
-                    description={(
-                      <>
-                        {description
-                          ? <div className="line-clamp-3 wrap-break-word">{description}</div>
-                          : null}
-                        <div>{modelSubtitle(model)}</div>
-                      </>
-                    )}
-                  >
-                    <Switch
-                      checked={isVisible(model)}
-                      disabled={adapter?.disabled}
-                      label={model.label}
-                      onChange={visible => adapter ? adapter.setVisible([model], visible, false) : changeModels([model], visible)}
-                    />
-                  </SettingsRow>
-                );
-              })}
-            </SettingsList>
-          </SettingsSection>
+            {models.map((model) => {
+              const description = localizedModelDescription(model, i18n.language);
+              return (
+                <div className="flex items-center gap-3 py-2 pl-5" key={modelKey(model)}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-baseline gap-x-3">
+                      <span className="truncate text-sm text-ink" title={model.label}>{model.label}</span>
+                      <div className="text-xs wrap-anywhere text-ink-muted">{modelSubtitle(model)}</div>
+                    </div>
+                    {description && <div className="line-clamp-3 text-xs leading-5 wrap-anywhere text-ink-soft">{description}</div>}
+                  </div>
+                  {adapter?.byId.get(model.id)?.free && <Badge tone="success">{t("models.free")}</Badge>}
+                  <Switch
+                    checked={isVisible(model)}
+                    disabled={adapter?.disabled}
+                    label={model.label}
+                    onChange={visible => adapter ? adapter.setVisible([model], visible, false) : changeModels([model], visible)}
+                  />
+                </div>
+              );
+            })}
+          </ModelGroup>
         );
       })}
 

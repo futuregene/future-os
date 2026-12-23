@@ -1,6 +1,7 @@
 import type { ApprovalTier } from "../../integrations/storage/appSettings";
 import type { ComputerUseRequest, ComputerUseStatus } from "../settings/ComputerUsePage";
 import type { RemoteApprovalSettings, RemotePeer } from "./remotePeerClient";
+import { Blocks, Boxes, CalendarClock, Folder, KeyRound, MessagesSquare } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Select } from "../../components/ui/Select";
@@ -260,7 +261,12 @@ export function RemotePeerSettings({
                   <span className="truncate text-xs font-normal text-ink-muted">{machine}</span>
                 </span>
               )
-            : SUB_PAGES[page].title}
+            : (
+                <span className="flex items-baseline gap-3">
+                  {SUB_PAGES[page].title}
+                  <span className="truncate text-xs font-normal text-ink-muted">{machine}</span>
+                </span>
+              )}
         >
           {error ? <p className="text-xs text-danger">{error}</p> : null}
           {!available ? <p className="text-xs text-ink-muted">{t("settingsOfflineHint")}</p> : null}
@@ -268,6 +274,22 @@ export function RemotePeerSettings({
         </SettingsPage>
         {guard.dialog}
       </>
+    );
+  }
+
+  function link(section: "providers" | "models" | "fusion" | "skills" | "workspaces" | "tasks", Icon: typeof Blocks, description: string, disabled = false) {
+    const title = section === "tasks" ? t("tasks") : SUB_PAGES[section].title;
+    return (
+      <div className="flex overflow-hidden rounded-lg border border-line-soft">
+        <SettingsLinkRow
+          ariaLabel={`${title} · ${machine}`}
+          description={description}
+          disabled={!available || disabled}
+          icon={<Icon aria-hidden className="size-4 shrink-0 text-ink-soft" />}
+          onClick={() => section === "tasks" ? onOpenTasks() : setPage(section)}
+          title={title}
+        />
+      </div>
     );
   }
 
@@ -281,12 +303,77 @@ export function RemotePeerSettings({
       {error ? <p className="text-xs text-danger">{error}</p> : null}
       {!available ? <p className="text-xs text-ink-muted">{t("settingsOfflineHint")}</p> : null}
 
-      <SettingsSection
-        description={t("settingsAutomationHint")}
-        title={t("settingsAutomation")}
-      >
+      <SettingsSection title={t("settingsTools")} description={t("settingsHostContentHint")}>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2">
+          {providersSupported && link("providers", KeyRound, t("providersRemoteHint"))}
+          {link("models", Boxes, t("modelsHint"))}
+          {link("fusion", MessagesSquare, t("fusionHint"), !peer.features.includes("fusion_settings_v1"))}
+          {link("skills", Blocks, t("skillsHint"))}
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title={t("settingsWork")}>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2">
+          {peer.features.includes("workspace_create_v1") && link("workspaces", Folder, t("workspacesHint"))}
+          {link("tasks", CalendarClock, t("tasksHint"))}
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title={t("settingsAccess")}>
         <SettingsList>
-          <SettingsRow description={t("settingAutoUpgradeSkillsHint")} title={t("settingAutoUpgradeSkills")}>
+          {supportsApprovalTier && approval && (
+            <>
+              <SettingsRow
+                compact
+                description={t(`approvalTierDescription.${approval.approvalTier}`, {
+                  defaultValue: t("approvalTierDescription.default"),
+                })}
+                title={t("approvalTier")}
+              >
+                <Select
+                  aria-label={t("approvalTier")}
+                  disabled={!available || busy}
+                  onChange={event => void setApprovalTier(event.target.value as ApprovalTier)}
+                  size="sm"
+                  value={approval.approvalTier}
+                  wrapperClassName="w-40"
+                >
+                  <option value="manual">{t("approvalTierLabel.manual")}</option>
+                  <option disabled={!approval.sandboxAvailable} value="sandbox">
+                    {t(approval.sandboxAvailable ? "approvalTierLabel.sandbox" : "approvalTierLabel.sandboxUnavailable")}
+                  </option>
+                  <option disabled={!approval.sandboxAvailable || !supportsAutoApproval} value="auto">
+                    {t(supportsAutoApproval ? "approvalTierLabel.auto" : "approvalTierLabel.autoUnsupported")}
+                  </option>
+                  <option value="off">{t("approvalTierLabel.off")}</option>
+                </Select>
+              </SettingsRow>
+              {approval.sandboxAvailable && approval.sandboxCode === "available_write_only"
+                ? <SettingsRow title={t("approvalTierLabel.sandbox")} description={t("approvalTierUpgrade")} />
+                : null}
+            </>
+          )}
+          <SettingsLinkRow
+            ariaLabel={`${t("computerUse")} · ${machine}`}
+            description={t(computerUseSettingsSupported ? "computerUseSettingsHint" : "computerUseSettingsUnsupported")}
+            disabled={!available || !computerUseSettingsSupported}
+            onClick={() => setPage("computerUse")}
+            title={t("computerUse")}
+          />
+          <SettingsRow compact description={t("settingAutoConnectHint")} title={t("settingAutoConnect")}>
+            <Switch
+              checked={setting("autoConnectRemote", false)}
+              disabled={!available || busy}
+              label={t("settingAutoConnect")}
+              onChange={value => void update({ autoConnectRemote: value })}
+            />
+          </SettingsRow>
+        </SettingsList>
+      </SettingsSection>
+
+      <SettingsSection title={t("settingsAutomation")}>
+        <SettingsList>
+          <SettingsRow compact description={t("settingAutoUpgradeSkillsHint")} title={t("settingAutoUpgradeSkills")}>
             <Switch
               checked={setting("autoUpgradeSkills", false)}
               disabled={!available || busy}
@@ -294,7 +381,7 @@ export function RemotePeerSettings({
               onChange={value => void update({ autoUpgradeSkills: value })}
             />
           </SettingsRow>
-          <SettingsRow description={t("settingAutoTitleHint")} title={t("settingAutoTitle")}>
+          <SettingsRow compact description={t("settingAutoTitleHint")} title={t("settingAutoTitle")}>
             <Switch
               checked={setting("autoTitleFirstTurn", false)}
               disabled={!available || busy}
@@ -302,7 +389,7 @@ export function RemotePeerSettings({
               onChange={value => void update({ autoTitleFirstTurn: value })}
             />
           </SettingsRow>
-          <SettingsRow description={t("settingSkillRecommendHint")} title={t("settingSkillRecommend")}>
+          <SettingsRow compact description={t("settingSkillRecommendHint")} title={t("settingSkillRecommend")}>
             <Switch
               checked={setting("skillRecommend", false)}
               disabled={!available || busy}
@@ -314,7 +401,7 @@ export function RemotePeerSettings({
               decides both that machine's prompt (whether its agent is told the
               fence) and whether its replies draw a card — so it has to be
               settable on a machine with no screen of its own. */}
-          <SettingsRow description={t("settingChoiceCardsHint")} title={t("settingChoiceCards")}>
+          <SettingsRow compact description={t("settingChoiceCardsHint")} title={t("settingChoiceCards")}>
             <Switch
               checked={setting("choiceCards", true)}
               disabled={!available || busy}
@@ -322,121 +409,6 @@ export function RemotePeerSettings({
               onChange={value => void update({ choiceCards: value })}
             />
           </SettingsRow>
-          <SettingsRow description={t("settingAutoConnectHint")} title={t("settingAutoConnect")}>
-            <Switch
-              checked={setting("autoConnectRemote", false)}
-              disabled={!available || busy}
-              label={t("settingAutoConnect")}
-              onChange={value => void update({ autoConnectRemote: value })}
-            />
-          </SettingsRow>
-        </SettingsList>
-      </SettingsSection>
-
-      {/* The host's approval mode. It sits here rather than in the app's own
-          Settings dialog because it is the *other* machine's mode: this machine
-          has its own, and the two are genuinely different answers. */}
-      {supportsApprovalTier && approval
-        ? (
-            <SettingsSection description={t("approvalHint")} title={t("approvalSection")}>
-              <SettingsList>
-                <SettingsRow
-                  description={t(`approvalTierDescription.${approval.approvalTier}`, {
-                    defaultValue: t("approvalTierDescription.default"),
-                  })}
-                  title={t("approvalTier")}
-                >
-                  <Select
-                    aria-label={t("approvalTier")}
-                    disabled={!available || busy}
-                    onChange={event => void setApprovalTier(event.target.value as ApprovalTier)}
-                    size="sm"
-                    value={approval.approvalTier}
-                    wrapperClassName="w-40"
-                  >
-                    <option value="manual">{t("approvalTierLabel.manual")}</option>
-                    <option disabled={!approval.sandboxAvailable} value="sandbox">
-                      {t(approval.sandboxAvailable ? "approvalTierLabel.sandbox" : "approvalTierLabel.sandboxUnavailable")}
-                    </option>
-                    <option disabled={!approval.sandboxAvailable || !supportsAutoApproval} value="auto">
-                      {t(supportsAutoApproval ? "approvalTierLabel.auto" : "approvalTierLabel.autoUnsupported")}
-                    </option>
-                    <option value="off">{t("approvalTierLabel.off")}</option>
-                  </Select>
-                </SettingsRow>
-                {approval.sandboxAvailable && approval.sandboxCode === "available_write_only"
-                  ? <SettingsRow title={t("approvalTierLabel.sandbox")} description={t("approvalTierUpgrade")} />
-                  : null}
-              </SettingsList>
-            </SettingsSection>
-          )
-        : null}
-
-      {/* The long sections, as links. Each is a list a machine's own settings
-          page shows in full; rendered inline they pushed everything below them
-          off the screen. The rows say what is behind them, and stay visible
-          but disabled when the host cannot serve them: a user who paired an
-          older build should see that the capability exists. */}
-      <SettingsSection description={t("settingsHostContentHint")} title={t("settingsHostContent")}>
-        <SettingsList>
-          <SettingsLinkRow
-            ariaLabel={`${t("computerUse")} · ${machine}`}
-            description={computerUseSettingsSupported
-              ? t("computerUseSettingsHint")
-              : t("computerUseSettingsUnsupported")}
-            disabled={!available || !computerUseSettingsSupported}
-            onClick={() => setPage("computerUse")}
-            title={t("computerUse")}
-          />
-          {/* Only offered by a host that advertises it, like the panel itself:
-              the command would be refused otherwise. */}
-          {providersSupported
-            ? (
-                <SettingsLinkRow
-                  ariaLabel={`${t("providersRemoteSection")} · ${machine}`}
-                  description={t("providersRemoteHint")}
-                  disabled={!available}
-                  onClick={() => setPage("providers")}
-                  title={t("providersRemoteSection")}
-                />
-              )
-            : null}
-          <SettingsLinkRow
-            ariaLabel={`${t("models")} · ${machine}`}
-            description={t("modelsHint")}
-            disabled={!available}
-            onClick={() => setPage("models")}
-            title={t("models")}
-          />
-          <SettingsLinkRow ariaLabel={`Fusion · ${machine}`} title="Fusion" description={t("fusionHint")} disabled={!available || !peer.features.includes("fusion_settings_v1")} onClick={() => setPage("fusion")} />
-          <SettingsLinkRow
-            ariaLabel={`${t("skills")} · ${machine}`}
-            description={t("skillsHint")}
-            disabled={!available}
-            onClick={() => setPage("skills")}
-            title={t("skills")}
-          />
-          {peer.features.includes("workspace_create_v1")
-            ? (
-                <SettingsLinkRow
-                  ariaLabel={`${t("workspacesTitle")} · ${machine}`}
-                  description={t("workspacesHint")}
-                  disabled={!available}
-                  onClick={() => setPage("workspaces")}
-                  title={t("workspacesTitle")}
-                />
-              )
-            : null}
-          {/* Tasks keep their own editor, which needs the whole column — so this
-              row hands off to the caller, which shows it as a page like this
-              one rather than inside it. */}
-          <SettingsLinkRow
-            ariaLabel={`${t("tasks")} · ${machine}`}
-            description={t("tasksHint")}
-            disabled={!available}
-            onClick={onOpenTasks}
-            title={t("tasks")}
-          />
         </SettingsList>
       </SettingsSection>
     </SettingsPage>
