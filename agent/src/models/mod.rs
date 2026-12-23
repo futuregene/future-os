@@ -1301,8 +1301,6 @@ fn merge_cli_config(configured: &mut Model, discovered: &Model) {
     };
     if !configured.codex_window.explicit {
         configured.context_window = discovered.context_window;
-    } else if discovered.provider == opencode::PROVIDER {
-        configured.context_window = configured.context_window.min(discovered.context_window);
     }
     if configured.max_tokens <= 0 {
         configured.max_tokens = discovered.max_tokens;

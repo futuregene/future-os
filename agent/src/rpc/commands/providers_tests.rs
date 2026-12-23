@@ -193,8 +193,10 @@ fn cli_selection_filters_requests_and_lists_without_losing_discovery_or_override
     assert_eq!(
         selected["data"]["models"],
         json!([
-            {"id":"opencode/foo-free","label":"Label: opencode/foo-free","enabled":true,"free":true,"supportsImages":true,"supportsAudio":false,"supportsVideo":false},
-            {"id":"opencode-go/foo","label":"Configured Go","enabled":false,"free":false,"supportsImages":true,"supportsAudio":false,"supportsVideo":false}
+            {"id":"opencode/foo-free","label":"Label: opencode/foo-free","enabled":true,"free":true,"supportsImages":true,"supportsAudio":false,"supportsVideo":false,
+             "contextWindow":123456,"inputLimit":null,"outputLimit":null,"outputReserve":16384},
+            {"id":"opencode-go/foo","label":"Configured Go","enabled":false,"free":false,"supportsImages":true,"supportsAudio":false,"supportsVideo":false,
+             "contextWindow":64000,"inputLimit":null,"outputLimit":null,"outputReserve":16000}
         ])
     );
     assert_eq!(action(oc, "set_models", &[paid])["success"], false);
