@@ -1,6 +1,7 @@
 //! OpenCode v2 CLI. Only the CLI handles provider credentials. FutureOS owns
 //! history, tool execution, permission checks and accounting. Never invoke the
 //! interactive agent, --auto or an unqualified/default model.
+mod events;
 mod protocol;
 mod server;
 #[cfg(test)]
@@ -12,12 +13,15 @@ use super::{
 };
 use crate::models::{Cost, Model};
 use anyhow::{ensure, Context, Result};
+use parking_lot::Mutex;
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
+use tokio::sync::oneshot;
 use tokio::{io::AsyncReadExt, process::Command, sync::mpsc, time::timeout};
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -187,37 +191,50 @@ fn model(row: &Value) -> Option<Model> {
     })
 }
 
-async fn catalog(path: &Path) -> Result<Vec<Model>> {
-    // The background service may initially return an empty or unfiltered
-    // catalogue. The CLI's own model list is the authority for availability.
-    let ids = String::from_utf8(output(path, &["models"], 1024 * 1024).await?)?;
-    let ids: std::collections::HashSet<_> = ids
+async fn catalog_snapshot(path: &Path) -> Result<(Vec<Model>, bool)> {
+    let (list, metadata) = tokio::try_join!(
+        output(path, &["models"], 1024 * 1024),
+        output(path, &["api", "GET", "/api/model"], 16 * 1024 * 1024)
+    )?;
+    let ids: std::collections::HashSet<_> = std::str::from_utf8(&list)?
         .lines()
         .map(str::trim)
         .filter(|id| id.starts_with("opencode/") || id.starts_with("opencode-go/"))
         .collect();
-    if ids.is_empty() {
-        return Ok(vec![]);
-    }
-    for attempt in 0..5 {
-        let result: Value = serde_json::from_slice(
-            &output(path, &["api", "GET", "/api/model"], 16 * 1024 * 1024).await?,
-        )?;
-        let mut rows: Vec<_> = result["data"]
-            .as_array()
-            .context("missing OpenCode v2 models")?
-            .iter()
-            .filter_map(model)
-            .filter(|m| ids.contains(m.id.as_str()))
-            .collect();
-        rows.sort_by(|a, b| a.id.cmp(&b.id));
-        rows.dedup_by(|a, b| a.id == b.id);
-        if rows.len() == ids.len() || attempt == 4 {
-            return Ok(rows);
+    let result: Value = serde_json::from_slice(&metadata)?;
+    let mut rows: Vec<_> = result["data"]
+        .as_array()
+        .context("missing OpenCode v2 models")?
+        .iter()
+        .filter_map(model)
+        .filter(|m| ids.contains(m.id.as_str()))
+        .collect();
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    rows.dedup_by(|a, b| a.id == b.id);
+    let complete = rows.len() == ids.len() && rows.iter().any(|m| m.id.starts_with("opencode-go/"));
+    Ok((rows, complete))
+}
+
+async fn catalog(path: &Path) -> Result<Vec<Model>> {
+    // During cold start *both* sources can briefly agree on the public-only
+    // catalogue. Refresh both rather than filtering against the first list
+    // forever. A normal public-only install remains valid after the grace period.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    let (mut rows, mut complete) = catalog_snapshot(path).await?;
+    for delay in [350, 700, 1400] {
+        if complete {
+            break;
         }
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        let next = async {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            catalog_snapshot(path).await
+        };
+        match tokio::time::timeout_at(deadline, next).await {
+            Ok(Ok(snapshot)) => (rows, complete) = snapshot,
+            _ => break,
+        }
     }
-    unreachable!()
+    Ok(rows)
 }
 
 pub(crate) async fn discover() -> (Status, Vec<Model>) {
@@ -247,54 +264,175 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
     (Status::checked(state, version), models)
 }
 
-// Only share the CLI child for steps of the same FutureOS run. A new run,
-// model/variant switch, cancellation or failure drops the private server.
-#[derive(Clone, Default)]
-pub(crate) struct Run(std::sync::Arc<tokio::sync::Mutex<Option<server::Worker>>>);
-tokio::task_local! {pub(crate) static RUN: Run;}
+// Reuse a private process, never a CLI session. Like Codex, only a live
+// rendezvous is global: runtime shutdown drops even an idle child immediately.
+
+tokio::task_local! {pub(crate) static SESSION: String;}
+type Checkout = oneshot::Sender<oneshot::Sender<server::Worker>>;
+struct Pool {
+    epoch: u64,
+    idle: VecDeque<(String, tokio::runtime::Id, Checkout)>,
+}
+static POOL: Mutex<Pool> = Mutex::new(Pool {
+    epoch: 0,
+    idle: VecDeque::new(),
+});
+pub(crate) fn reset_runtime() {
+    let mut pool = POOL.lock();
+    pool.epoch = pool.epoch.wrapping_add(1);
+    pool.idle.clear();
+}
+
+async fn take(session: &str) -> Option<server::Worker> {
+    let send = {
+        let mut pool = POOL.lock();
+        let pos = pool
+            .idle
+            .iter()
+            .position(|(s, r, _)| s == session && *r == tokio::runtime::Handle::current().id())?;
+        pool.idle.remove(pos)?.2
+    };
+    let (tx, rx) = oneshot::channel();
+    send.send(tx).ok()?;
+    rx.await.ok()
+}
+
+fn park(session: String, epoch: u64, worker: server::Worker) {
+    if session.is_empty() || !worker.reusable() {
+        return;
+    }
+    let (tx, rx) = oneshot::channel::<oneshot::Sender<server::Worker>>();
+    let mut pool = POOL.lock();
+    if pool.epoch != epoch {
+        return;
+    }
+    pool.idle
+        .retain(|(s, _, tx)| s != &session && !tx.is_closed());
+    if pool.idle.len() >= 4 {
+        pool.idle.pop_front();
+    }
+    pool.idle
+        .push_back((session, tokio::runtime::Handle::current().id(), tx));
+    tokio::spawn(async move {
+        if let Ok(Ok(reply)) = timeout(Duration::from_secs(600), rx).await {
+            let _ = reply.send(worker);
+        }
+    });
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("OpenCode: {0}")]
 pub(crate) struct RequestError(String);
 
+struct Output {
+    tx: mpsc::Sender<Event>,
+    start: Option<oneshot::Sender<Result<(), RequestError>>>,
+    progress: tokio::sync::watch::Sender<tokio::time::Instant>,
+}
+impl Output {
+    async fn send(&mut self, event: Event) -> Result<()> {
+        if let Some(start) = self.start.take() {
+            let _ = start.send(Ok(()));
+        }
+        self.tx
+            .send(event)
+            .await
+            .map_err(|_| anyhow::anyhow!("receiver closed"))?;
+        self.progress.send_replace(tokio::time::Instant::now());
+        Ok(())
+    }
+}
+
+async fn dispatch(
+    target: ResolvedModelTarget,
+    request: ModelRequest,
+    session: String,
+    epoch: u64,
+    output: &mut Output,
+) -> Result<()> {
+    let prompt = protocol::Prompt::new(&target, &request)?;
+    let reused = timeout(Duration::from_secs(3), async {
+        let mut worker = take(&session).await?;
+        worker
+            .matches(&target, &prompt.tools)
+            .await
+            .then_some(worker)
+    })
+    .await
+    .ok()
+    .flatten();
+    let mut worker = match reused {
+        Some(w) => w,
+        None => server::Worker::new(&target, prompt.tools).await?,
+    };
+    ensure!(POOL.lock().epoch == epoch, "adapter disabled");
+    tracing::debug!(step = worker.steps + 1, "OpenCode provider generation");
+    let data = worker.generate(prompt.value, output).await?;
+    let events = protocol::finish(&target, &request, &data)?;
+    if events
+        .last()
+        .is_some_and(|e| matches!(e, Event::Finish { .. }))
+    {
+        park(session, epoch, worker);
+    }
+    for event in events {
+        output.send(event).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn stream(
     target: ResolvedModelTarget,
     request: ModelRequest,
 ) -> Result<ReceiverStream<Event>> {
-    let run = RUN.try_with(Clone::clone).unwrap_or_default();
-    let generate = async {
-        let prompt = protocol::Prompt::new(&target, &request)?;
-        let cached = run.0.lock().await.take();
-        let mut worker = match cached {
-            Some(w) if w.matches(&target) => w,
-            _ => server::Worker::new(&target).await?,
+    let session = SESSION.try_with(Clone::clone).unwrap_or_default();
+    let epoch = POOL.lock().epoch;
+    let (tx, rx) = mpsc::channel(64);
+    let (start, ready) = oneshot::channel();
+    let (progress, mut changed) = tokio::sync::watch::channel(tokio::time::Instant::now());
+    let work = crate::service::work::process_child_work();
+    tokio::spawn(async move {
+        let _work = work;
+        let mut output = Output {
+            tx: tx.clone(),
+            start: Some(start),
+            progress,
         };
-        let data = worker.generate(prompt.value).await?;
-        let events = protocol::decode(&target, &request, &prompt.marker, &data)?;
-        if events.last().is_some_and(|e| {
-            matches!(
-                e,
-                Event::Finish {
-                    reason: super::schema::FinishReason::ToolCalls,
-                    ..
+        let idle = async {
+            let duration = Duration::from_secs(super::llm_idle_timeout_secs());
+            loop {
+                let last = *changed.borrow_and_update();
+                if tokio::time::timeout_at(last + duration, changed.changed())
+                    .await
+                    .is_err()
+                {
+                    break;
                 }
-            )
-        }) {
-            *run.0.lock().await = Some(worker);
+            }
+        };
+        let result = tokio::select! {
+            biased;
+            _=tx.closed()=>return,
+            result=dispatch(target,request,session,epoch,&mut output)=>result,
+            _=idle=>Err(anyhow::anyhow!("generation idle timeout")),
+        };
+        if let Err(e) = result {
+            let error = RequestError(e.to_string());
+            if let Some(start) = output.start.take() {
+                let _ = start.send(Err(error));
+            } else {
+                let _ = tx
+                    .send(Event::Error {
+                        message: error.to_string(),
+                    })
+                    .await;
+            }
         }
-        Ok::<_, anyhow::Error>(events)
-    };
-    let events = timeout(
-        Duration::from_secs(super::llm_idle_timeout_secs()),
-        generate,
-    )
-    .await
-    .map_err(|_| RequestError("generation timed out".into()))?
-    .map_err(|e| RequestError(e.to_string()))?;
-    let (tx, rx) = mpsc::channel(events.len().max(1));
-    for event in events {
-        tx.try_send(event)
-            .map_err(|_| anyhow::anyhow!("OpenCode event delivery failed"))?;
-    }
+    });
+    // Preserve actionable quota/login errors before the first delta. Never
+    // replay an inference simply because the event feed was interrupted.
+    ready
+        .await
+        .map_err(|_| RequestError("generation stopped".into()))??;
     Ok(ReceiverStream::new(rx))
 }

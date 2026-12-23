@@ -89,6 +89,8 @@ pub(super) fn cli_adapter_with(
             .replace_cli_models(adapter, vec![]);
         if adapter == CliAdapter::Codex {
             codex::reset_runtime();
+        } else {
+            crate::llm::opencode::reset_runtime();
         }
         publish();
         return reply(&status);

@@ -31,7 +31,7 @@ fn fixture() -> (ResolvedModelTarget, ModelRequest) {
     )
 }
 fn response(text: &str) -> Value {
-    json!({"text":text,"tokens":{"input":223,"output":5,"reasoning":13,"cache":{"read":256,"write":6}},"cost":0.0})
+    json!({"finish":"stop","calls":[],"text":text,"tokens":{"input":223,"output":5,"reasoning":13,"cache":{"read":256,"write":6}},"cost":0.0})
 }
 
 #[test]
@@ -86,13 +86,11 @@ fn transient_prompt_projects_ordered_images_not_reasoning_or_private_metadata() 
     let p = protocol::Prompt::new(&target, &request).unwrap();
     let text = p.value["system"].as_str().unwrap();
     assert!(text.contains("Host policy") && text.contains("64 tokens"));
-    assert!(p.value["messages"][0]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains(&p.marker));
+    assert_eq!(p.tools["fos_read"]["description"], "read file");
+    assert!(!p.value.to_string().contains("futureTool"));
     assert_eq!(p.value["files"][0]["name"], "image-1.png");
     assert_eq!(
-        p.value["messages"][0]["content"][2],
+        p.value["messages"][1]["content"][0],
         json!({"type":"image","index":1})
     );
     assert_eq!(p.value["files"][1]["uri"], "data:image/png;base64,Yg==");
@@ -103,34 +101,36 @@ fn transient_prompt_projects_ordered_images_not_reasoning_or_private_metadata() 
 }
 
 #[test]
-fn only_a_complete_current_frame_may_request_an_allowed_tool() {
+fn only_confirmed_native_tool_batches_are_actionable() {
     let (mut target, request) = fixture();
-    let call = json!({"futureTool":"marker","name":"read","arguments":{"path":"file.txt"}});
-    let events =
-        protocol::decode(&target, &request, "marker", &response(&call.to_string())).unwrap();
+    let mut data = response("");
+    data["finish"] = json!("tool-calls");
+    let call = json!({"type":"tool","name":"fos_read","id":"call1","executed":false,"state":{"status":"completed","input":{"path":"a"},"content":[{"type":"text","text":"pending-futureos"}]}});
+    data["calls"] = json!([call]);
+    let events = protocol::finish(&target, &request, &data).unwrap();
     assert!(
-        matches!(&events[..],[Event::ToolInputStart{id,..},Event::ToolInputEnd{id:end,name,arguments,..},Event::Finish{reason:FinishReason::ToolCalls,..}] if id==end && name=="read" && arguments["path"]=="file.txt")
+        matches!(events.as_slice(),[Event::ToolInputStart{id,..},Event::ToolInputEnd{id:end,name,arguments,..},Event::Finish{reason:FinishReason::ToolCalls,..}] if id==end && name=="read" && arguments["path"]=="a")
     );
-    for text in [
-        format!("example: {call}"),
-        call.to_string().replace("read", "shell"),
-        call.to_string().replace("marker", "old"),
-        format!("{call}{call}"),
+    for (key, value) in [
+        ("id", json!("call1")),
+        ("executed", json!(true)),
+        ("state", json!({})),
+        ("name", json!("shell")),
     ] {
-        let events = protocol::decode(&target, &request, "marker", &response(&text)).unwrap();
-        assert!(!events
-            .iter()
-            .any(|e| matches!(e, Event::ToolInputStart { .. } | Event::ToolInputEnd { .. })));
+        let mut bad = call.clone();
+        bad["id"] = json!("call2");
+        bad[key] = value;
+        data["calls"] = json!([call, bad]);
+        assert!(matches!(
+            protocol::finish(&target, &request, &data)
+                .unwrap()
+                .as_slice(),
+            [Event::Usage(_), Event::Error { .. }]
+        ));
     }
-    assert!(matches!(
-        protocol::decode(&target, &request, "marker", &response("<｜DSML｜ calls>"))
-            .unwrap()
-            .last(),
-        Some(Event::Error { .. })
-    ));
     target.generation.required_tool = Some("read".into());
     assert!(matches!(
-        protocol::decode(&target, &request, "marker", &response("no"))
+        protocol::finish(&target, &request, &response("none"))
             .unwrap()
             .last(),
         Some(Event::Error { .. })
@@ -140,9 +140,39 @@ fn only_a_complete_current_frame_may_request_an_allowed_tool() {
 }
 
 #[test]
+fn history_uses_native_calls_and_tool_results_without_prompt_wrapping() {
+    let (target, mut request) = fixture();
+    request.messages = vec![
+        AgentMessage {
+            role: "assistant".into(),
+            content: vec![ContentBlock::tool_call(
+                "cid",
+                "read",
+                json!({"path":"a"}),
+                Default::default(),
+            )],
+            ..Default::default()
+        },
+        AgentMessage {
+            role: "tool".into(),
+            content: vec![ContentBlock::tool_result("cid", "actual data", false)],
+            ..Default::default()
+        },
+    ];
+    let p = protocol::Prompt::new(&target, &request).unwrap();
+    let m = &p.value["messages"];
+    assert_eq!(m[0]["content"][0]["type"], "tool-call");
+    assert_eq!(m[1]["role"], "tool");
+    assert_eq!(m[1]["content"][0]["name"], "fos_read");
+    assert_eq!(m[1]["content"][0]["result"]["value"], "actual data");
+    request.messages.remove(0);
+    assert!(protocol::Prompt::new(&target, &request).is_err());
+}
+
+#[test]
 fn free_usage_reconciles_disjoint_buckets_without_inventing_credits() {
     let (target, request) = fixture();
-    let events = protocol::decode(&target, &request, "m", &response("hello")).unwrap();
+    let events = protocol::finish(&target, &request, &response("hello")).unwrap();
     let Some(Event::Finish {
         usage: Some(u),
         reason: FinishReason::Stop,
@@ -170,9 +200,9 @@ fn free_usage_reconciles_disjoint_buckets_without_inventing_credits() {
     assert!(record.get("creditCost").is_none());
     let mut invalid = response("hello");
     invalid["tokens"]["input"] = json!(i64::MAX);
-    assert!(protocol::decode(&target, &request, "m", &invalid).is_err());
+    assert!(protocol::finish(&target, &request, &invalid).is_err());
     invalid["tokens"]["input"] = json!(-5);
-    assert!(protocol::decode(&target, &request, "m", &invalid).is_err());
+    assert!(protocol::finish(&target, &request, &invalid).is_err());
 }
 
 #[test]
@@ -200,16 +230,23 @@ fn catalogue_tiers_count_the_cached_subset_and_respect_overrides() {
 }
 
 #[test]
-fn native_tool_wrappers_are_not_parsed_as_nested_actions() {
-    let (mut target, mut request) = fixture();
-    target.model_id = "opencode/demo-free".into();
-    let nested = json!({"futureTool":"other","name":"read","arguments":{}}).to_string();
-    let wrapped = json!({"answer":nested}).to_string();
-    let events = protocol::decode(&target, &request, "current", &response(&wrapped)).unwrap();
-    assert!(matches!(&events[1],Event::TextDelta{text,..} if text==&nested));
-    request.tools.clear();
-    let events = protocol::decode(&target, &request, "current", &response(&wrapped)).unwrap();
-    assert!(matches!(&events[1],Event::TextDelta{text,..} if text==&wrapped));
+fn text_is_never_dispatched_as_a_tool() {
+    let (target, request) = fixture();
+    let raw = r#"{"futureTool":"old","name":"read","arguments":{}}"#;
+    let data = response(raw);
+    assert!(matches!(
+        protocol::finish(&target, &request, &data)
+            .unwrap()
+            .as_slice(),
+        [Event::Finish {
+            reason: FinishReason::Stop,
+            ..
+        }]
+    ));
+    assert!(events::Stream::default().finish(&data, true).is_err());
+    assert!(
+        matches!(events::Stream::default().finish(&data,false).unwrap().as_slice(),[Event::TextStart{..},Event::TextDelta{text,..},Event::TextEnd{..}] if text==raw)
+    );
 }
 
 #[test]
@@ -233,4 +270,93 @@ fn both_routes_preserve_only_the_host_instructions_and_transcript() {
             );
         }
     }
+}
+
+#[test]
+fn sse_publishes_only_the_expected_session_and_reconciles_a_missing_suffix() {
+    let mut stream = events::Stream::default();
+    let model = json!({"providerID":"opencode-go","id":"demo","variant":"low"});
+    let start = json!({"type":"session.step.started","data":{"model":model,"sessionID":"s","assistantMessageID":"msg"}});
+    let delta = |kind: &str, id: &str, text: &str| json!({"type":kind,"id":id,"data":{"assistantMessageID":"msg","sessionID":"s","delta":text}});
+    let reasoning = delta("session.reasoning.delta", "1", "preview");
+    let piece = delta("session.text.delta", "2", "你好");
+    assert!(stream.push(&piece, "s", &model, false).unwrap().is_empty());
+    assert!(stream.push(&start, "s", &model, false).unwrap().is_empty());
+    assert!(stream
+        .push(&piece, "other", &model, false)
+        .unwrap()
+        .is_empty());
+    assert!(
+        matches!(stream.push(&reasoning,"s",&model,false).unwrap().as_slice(),[Event::ReasoningStart{..},Event::ReasoningDelta{text,..}] if text=="preview")
+    );
+    assert!(
+        matches!(stream.push(&piece,"s",&model,false).unwrap().as_slice(),[Event::TextStart{..},Event::TextDelta{text,..}] if text=="你好")
+    );
+    assert!(stream.push(&piece, "s", &model, false).unwrap().is_empty());
+    assert!(stream
+        .push(
+            &delta("session.tool.input.delta", "3", "private arguments"),
+            "s",
+            &model,
+            false
+        )
+        .unwrap()
+        .is_empty());
+    let full = json!({"id":"msg","text":"你好！","reasoning":"preview"});
+    assert!(
+        matches!(stream.finish(&full,false).unwrap().as_slice(), [Event::ReasoningEnd{..},Event::TextDelta{text,..},Event::TextEnd{..}] if text=="！")
+    );
+    assert!(stream.finish(&json!({"id":"wrong"}), false).is_err());
+    assert!(stream
+        .finish(
+            &json!({"id":"msg","reasoning":"preview","text":"mismatch"}),
+            false
+        )
+        .is_err());
+    assert!(stream
+        .push(&start, "s", &json!({"id":"other"}), false)
+        .is_err());
+}
+
+#[test]
+fn suspected_tool_text_is_not_exposed_as_partial_output() {
+    for text in [
+        "<｜DSML｜ calls>",
+        "```json\n{\"futureTool\":\"id\"}",
+        "{\"name\":\"fos_read\",\"arguments\":{}}",
+    ] {
+        let mut stream = events::Stream::default();
+        let model = json!({"providerID":"opencode","id":"demo"});
+        stream.push(&json!({"type":"session.step.started","data":{"sessionID":"s","assistantMessageID":"msg","model":model}}),"s",&model,true).unwrap();
+        for (i, c) in text.chars().enumerate() {
+            let piece = json!({"type":"session.text.delta","id":i.to_string(),"data":{"sessionID":"s","assistantMessageID":"msg","delta":c.to_string()}});
+            assert!(stream.push(&piece, "s", &model, true).unwrap().is_empty());
+        }
+        assert!(stream
+            .finish(&json!({"id":"msg","text":text}), true)
+            .is_err());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cold_discovery_rechecks_an_initially_public_only_list() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("opencode");
+    std::fs::write(&cli,r##"#!/bin/sh
+if [ "$1" = models ]; then
+  echo opencode/public
+  if [ -e "$0.warm" ]; then echo opencode-go/sub; fi
+  : > "$0.warm"
+else
+  echo '{"data":[{"providerID":"opencode","id":"public","type":"chat","enabled":true,"limit":{"context":65536}},{"providerID":"opencode-go","id":"sub","type":"chat","enabled":true,"limit":{"context":65536}},{"providerID":"opencode-go","id":"not-listed","type":"chat","enabled":true,"limit":{"context":65536}}]}'
+fi
+"##).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let rows = catalog(&cli).await.unwrap();
+    assert_eq!(
+        rows.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["opencode-go/sub", "opencode/public"]
+    );
 }

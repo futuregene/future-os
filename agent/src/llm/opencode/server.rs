@@ -1,6 +1,6 @@
 //! A private, authenticated OpenCode child, never the user's unauthenticated
 //! HTTP endpoint. The CLI keeps its own login. No prompt or API key in argv.
-use super::{command, ResolvedModelTarget};
+use super::{command, events, Output, ResolvedModelTarget};
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
@@ -70,6 +70,35 @@ impl Server {
         })
     }
 
+    async fn subscribe(&self) -> Result<reqwest::Response> {
+        let response = self
+            .http
+            .get(format!("{}/event", self.url))
+            .basic_auth("opencode", Some(&self.password))
+            .header("accept", "text/event-stream")
+            .send()
+            .await?;
+        ensure!(
+            response.status().is_success()
+                && response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.starts_with("text/event-stream")),
+            "OpenCode SSE unavailable"
+        );
+        Ok(response)
+    }
+
+    async fn identity(&self) -> Option<String> {
+        identity(
+            &self
+                .call(Method::GET, "integration", &Value::Null)
+                .await
+                .ok()?,
+        )
+    }
+
     async fn call(&self, method: Method, path: &str, body: &Value) -> Result<Value> {
         let req = self
             .http
@@ -135,22 +164,69 @@ fn model_ref(target: &ResolvedModelTarget) -> Result<Value> {
 
 const PLUGIN_PATH: &str = ".opencode/plugins/futureos-provider";
 
-fn native_prompt(id: &str) -> bool {
-    id.starts_with("opencode/") || id.ends_with("-contributor") || id.ends_with("-contributor-free")
+// Public integration metadata only. Do not read credentials. Ambiguous
+// identity (multiple accounts or environment overrides) rules out reuse.
+fn identity(value: &Value) -> Option<String> {
+    let mut ids = value
+        .as_array()?
+        .iter()
+        .filter(|i| matches!(i["id"].as_str(), Some("opencode" | "opencode-go")))
+        .filter_map(|i| i["connections"].as_array())
+        .flatten();
+    let item = ids.next()?;
+    if ids.next().is_some() || item["type"] != "credential" || !item["status"].is_null() {
+        return None;
+    }
+    item["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
 }
 
 pub(super) struct Worker {
     server: Server,
     dir: tempfile::TempDir,
     model: Value,
-    session: Option<String>,
-    native: bool,
+    tools: Value,
+    account: Option<String>,
+    binary: std::path::PathBuf,
+    modified: Option<std::time::SystemTime>,
+    pub(super) steps: usize,
 }
 impl Worker {
-    pub(super) fn matches(&self, target: &ResolvedModelTarget) -> bool {
-        model_ref(target).is_ok_and(|model| self.model == model)
+    pub(super) fn reusable(&self) -> bool {
+        self.steps < 32 && self.account.is_some()
     }
-    pub(super) async fn new(target: &ResolvedModelTarget) -> Result<Self> {
+
+    pub(super) async fn matches(&mut self, target: &ResolvedModelTarget, tools: &Value) -> bool {
+        if self.tools != *tools
+            || !model_ref(target).is_ok_and(|m| m == self.model)
+            || !matches!(self.server._child.try_wait(), Ok(None))
+            || super::executable().as_ref() != Some(&self.binary)
+            || self.modified.is_none()
+            || self.modified != self.binary.metadata().and_then(|m| m.modified()).ok()
+        {
+            return false;
+        }
+        let Some(account) = &self.account else {
+            return false;
+        };
+        let Ok(bytes) = super::output(
+            &self.binary,
+            &["api", "GET", "/api/integration"],
+            4 * 1024 * 1024,
+        )
+        .await
+        else {
+            return false;
+        };
+        let Ok(snapshot) = serde_json::from_slice::<Value>(&bytes) else {
+            return false;
+        };
+        identity(&snapshot["data"]).as_ref() == Some(account)
+            && self.server.identity().await.as_ref() == Some(account)
+    }
+    pub(super) async fn new(target: &ResolvedModelTarget, tools: Value) -> Result<Self> {
         let path = super::executable().context("install OpenCode CLI v2 on the host")?;
         let model = model_ref(target)?;
         // No global plugin installation or project config. Only the child can
@@ -166,6 +242,7 @@ impl Worker {
         let plugin = cwd.join(PLUGIN_PATH);
         tokio::fs::create_dir_all(&plugin).await?;
         tokio::fs::write(plugin.join("index.js"), include_str!("provider.js")).await?;
+        tokio::fs::write(dir.path().join("tools.json"), serde_json::to_vec(&tools)?).await?;
         let server = timeout(
             Duration::from_secs(15),
             Server::start(&path, &cwd, dir.path()),
@@ -194,22 +271,28 @@ impl Worker {
         timeout(Duration::from_secs(12), ready)
             .await
             .context("model unavailable; check OpenCode login and model access")??;
-        // Standard OpenCode and contributor offers use the CLI's native prompt
-        // workflow. Go supports a cheaper transient generation without history.
-        let native = native_prompt(&target.model_id);
+        let modified = path.metadata().and_then(|m| m.modified()).ok();
         Ok(Self {
             server,
             dir,
             model,
-            session: None,
-            native,
+            tools,
+            binary: path,
+            modified,
+            account: None,
+            steps: 0,
         })
     }
 
     async fn create_session(&self) -> Result<String> {
         let model = &self.model;
-        // The generate route also advertises tools when permissions are ask.
-        let permissions = json!([{"action":"*","resource":"*","effect":"deny"}]);
+        let mut permissions = vec![json!({"action":"*","resource":"*","effect":"deny"})];
+        // Only inert namespaced declarations are visible. No native permission
+        // is ever granted; all real work passes through the FutureOS gate.
+        for alias in self.tools.as_object().context("tool schema")?.keys() {
+            permissions.push(json!({"action":alias,"resource":"*","effect":"ask"}));
+        }
+        let permissions = Value::Array(permissions);
         let create = json!({"title":"FutureOS","model":model,"permissions":permissions});
         let info = self.server.call(Method::POST, "session", &create).await?;
         let id = info["id"]
@@ -263,44 +346,26 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) async fn generate(&mut self, mut body: Value) -> Result<Value> {
-        // Only a one-shot handle and the supplied attachments enter the CLI prompt. Never fall
-        // back to ordinary agent prompts, even for Free/contributor offers.
+    pub(super) async fn generate(&mut self, mut body: Value, output: &mut Output) -> Result<Value> {
         self.verify_plugin().await?;
-        if self.native || self.session.is_none() {
-            self.session = Some(self.create_session().await?);
+        if self.steps == 0 {
+            self.account = self.server.identity().await;
         }
-        let session = self.session.as_deref().context("missing session")?;
+        self.steps += 1;
+        // /generate does not publish deltas. Each step has a fresh archived
+        // session: only the process is reusable, not any CLI conversation.
+        let session = self.create_session().await?;
         let route = format!("session/{session}");
         let id = format!("futureos-{}", crate::utils::generate_id());
-        body["kind"] = json!(if self.native { "context" } else { "generate" });
+        body["kind"] = json!("context");
         body["model"] = self.model.clone();
         body["session"] = json!(session);
         let files = body["files"].take();
-        let root = self.dir.path();
-        let input = root.join(&id);
-        let receipt = root.join(format!("{id}.used"));
+        let input = self.dir.path().join(&id);
+        let receipt = self.dir.path().join(format!("{id}.used"));
         tokio::fs::write(&input, serde_json::to_vec(&body)?).await?;
         drop(body);
-        let data = if self.native {
-            self.native_reply_for(&route, &id, files).await?
-        } else {
-            self.server
-                .call(
-                    Method::POST,
-                    &format!("{route}/generate"),
-                    &json!({"prompt":id,"files":files}),
-                )
-                .await?
-        };
-        ensure!(
-            receipt.is_file() && !input.try_exists()?,
-            "OpenCode did not confirm provider-only dispatch"
-        );
-        Ok(data)
-    }
-
-    async fn native_reply_for(&self, route: &str, id: &str, files: Value) -> Result<Value> {
+        let mut response = self.server.subscribe().await?;
         self.server
             .call(
                 Method::POST,
@@ -309,22 +374,40 @@ impl Worker {
             )
             .await?;
         let wait = format!("experimental/{route}/wait");
-        let pending = format!("{route}/permission");
+        let guard = self.tools.as_object().is_some_and(|m| !m.is_empty());
+        let mut stream = events::Stream::default();
         let complete = self.server.call(Method::POST, &wait, &Value::Null);
         tokio::pin!(complete);
+        let mut decoder = crate::llm::sse::SseDecoder::default();
+        // Race only reads, not downstream sends. Once counted as delivered,
+        // a delta must not be cancelled when /wait wins under backpressure.
         loop {
-            tokio::select! {
-                result = &mut complete => {
-                    result?;
-                    break;
+            let chunk = tokio::select! {
+                result=&mut complete=>{result?; break;}
+                chunk=response.chunk()=>chunk,
+            };
+            let Ok(Some(bytes)) = chunk else {
+                // A lost feed must not resubmit an already billed generation.
+                complete.await?;
+                break;
+            };
+            for frame in decoder.push(&bytes)? {
+                let event: Value =
+                    serde_json::from_str(&frame.data).context("invalid OpenCode event")?;
+                let deltas = stream.push(&event, &session, &self.model, guard)?;
+                if !deltas.is_empty() {
+                    ensure!(receipt.is_file(), "missing provider isolation receipt");
                 }
-                _ = tokio::time::sleep(Duration::from_millis(400)) => {
-                    let requests = self.server.call(Method::GET, &pending, &Value::Null).await?;
-                    ensure!(requests.as_array().is_some_and(Vec::is_empty),
-                        "native tool refused; use FutureOS tools only");
+                for delta in deltas {
+                    output.send(delta).await?;
                 }
             }
         }
+        ensure!(
+            receipt.is_file() && !input.try_exists()?,
+            "OpenCode did not confirm provider-only dispatch"
+        );
+        tokio::fs::remove_file(receipt).await?;
         let messages = self
             .server
             .call(
@@ -333,7 +416,21 @@ impl Worker {
                 &Value::Null,
             )
             .await?;
-        native_reply(&self.model, &messages)
+        let data = native_reply(&self.model, &messages)?;
+        let reconciled = match stream.finish(&data, guard) {
+            Ok(events) => events,
+            Err(error) => {
+                // A rejected wrapper or inconsistent suffix still consumed tokens.
+                output
+                    .send(super::Event::Usage(super::protocol::usage(&data)?))
+                    .await?;
+                return Err(error);
+            }
+        };
+        for event in reconciled {
+            output.send(event).await?;
+        }
+        Ok(data)
     }
 }
 
@@ -388,26 +485,52 @@ fn native_reply(model: &Value, messages: &Value) -> Result<Value> {
         _ => (),
     }
     ensure!(
-        reply["finish"] == "stop" && reply["error"].is_null(),
+        matches!(
+            reply["finish"].as_str(),
+            Some("stop" | "tool-calls" | "length")
+        ) && reply["error"].is_null(),
         "generation did not finish; check model access and quota"
     );
     let mut text = String::new();
+    let mut reasoning = String::new();
+    let mut calls = Vec::new();
     for item in reply["content"]
         .as_array()
         .context("missing assistant content")?
     {
         match item["type"].as_str() {
             Some("text") => text.push_str(item["text"].as_str().context("missing assistant text")?),
-            Some("reasoning") => (),
+            Some("reasoning") => reasoning.push_str(item["text"].as_str().unwrap_or_default()),
+            Some("tool") if reply["finish"] == "tool-calls" => calls.push(item),
             _ => bail!("unexpected OpenCode action"),
         }
     }
-    Ok(json!({"text":text,"tokens":reply["tokens"],"cost":reply["cost"]}))
+    Ok(
+        json!({"id":reply["id"],"text":text,"reasoning":reasoning,"calls":calls,"finish":reply["finish"],"tokens":reply["tokens"],"cost":reply["cost"]}),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reusable_workers_require_one_unambiguous_account() {
+        let item = json!({"type":"credential","id":"connection"});
+        let meta = |rows: Value| json!([{"id":"opencode","connections":rows},{"id":"opencode-go","connections":[]}]);
+        assert_eq!(
+            identity(&meta(json!([item]))).as_deref(),
+            Some("connection")
+        );
+        for rows in [
+            json!([]),
+            json!([item, item]),
+            json!([{"type":"env"}]),
+            json!([{"type":"credential","id":"connection","status":{"status":"needs_auth"}}]),
+        ] {
+            assert!(identity(&meta(rows)).is_none());
+        }
+    }
+
     #[test]
     fn only_our_active_local_hook_is_accepted() {
         let dir = tempfile::tempdir().unwrap();
