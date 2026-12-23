@@ -187,11 +187,14 @@ export function ComputerUseSettings({
       void load();
   }, [disabled, load]);
 
-  const run = useCallback(async (work: () => Promise<ComputerUseStatus>) => {
+  const run = useCallback(async (work: (onSaved: (status: ComputerUseStatus) => void) => Promise<ComputerUseStatus>) => {
     setBusy(true);
     setError(null);
     try {
-      setStatus(await work());
+      // A write that already saved passes its fresh status through onSaved,
+      // so a later step (the OS permission prompt) failing cannot hide the
+      // saved switch state.
+      setStatus(await work(status => setStatus(status)));
     }
     catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -237,8 +240,9 @@ export function ComputerUseSettings({
               disabled={controlsDisabled}
               label={t("computerUse.title")}
               onChange={(next) => {
-                void run(async () => {
+                void run(async (onSaved) => {
                   const updated = await request.setEnabled(next);
+                  onSaved(updated);
                   // Other open surfaces (notably the composer's per-session
                   // control) must reflect whether the master switch still
                   // makes their opt-in effective.
@@ -255,7 +259,20 @@ export function ComputerUseSettings({
                     && updated.helperInstalled
                     && (!updated.permissions.screenRecording || !updated.permissions.accessibility)
                   ) {
-                    return request.requestPermissions();
+                    // Asking the OS for permissions needs the helper running.
+                    // The switch is already saved; a failed prompt is a
+                    // separate result, not a failed save.
+                    if (!updated.running) {
+                      setError(t("computerUse.permissionRequestFailed", { message: updated.error ?? t("computerUse.notRunning") }));
+                      return updated;
+                    }
+                    try {
+                      return await request.requestPermissions();
+                    }
+                    catch (cause) {
+                      setError(t("computerUse.permissionRequestFailed", { message: cause instanceof Error ? cause.message : String(cause) }));
+                      return updated;
+                    }
                   }
                   return updated;
                 });
