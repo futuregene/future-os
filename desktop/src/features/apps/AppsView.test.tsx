@@ -1135,6 +1135,71 @@ describe("opening a app", () => {
     }
   });
 
+  it("reloads automatically when returning after an update lands while the app view is hidden", async () => {
+    const onSendModify = vi.fn();
+    let commits = [{ sha: "oldsha", subject: "Old version", date: "2026-01-01" }];
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "apps_open")
+        return SESSION_URL;
+      if (command === "apps_history")
+        return commits;
+      return undefined;
+    });
+    view(snapshot(APPS), { onSendModify });
+    await click(openButton("System monitor"));
+    const opensBefore = invokeCommand.mock.calls.filter(([command]) => command === "apps_open").length;
+
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
+    typeTextarea("Make the cards larger");
+    await click(buttonByText(container, "Send to agent"));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Another section covers the kept-alive app while the agent commits.
+    view(snapshot(APPS), { onSendModify, active: false });
+    commits = [
+      { sha: "newsha", subject: "Make cards larger", date: "2026-01-02" },
+      { sha: "oldsha", subject: "Old version", date: "2026-01-01" },
+    ];
+    view(snapshot(APPS), { onSendModify, active: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-testid='app-update-banner']")).toBeNull();
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(opensBefore + 1);
+  });
+
+  it("reloads a kept-alive app when its files changed while another section covered it", async () => {
+    let commits = [{ sha: "oldsha", subject: "Old version", date: "2026-01-01" }];
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "apps_open")
+        return SESSION_URL;
+      if (command === "apps_history")
+        return commits;
+      return undefined;
+    });
+    view(snapshot(APPS));
+    await click(openButton("System monitor"));
+    const opensBefore = invokeCommand.mock.calls.filter(([command]) => command === "apps_open").length;
+
+    view(snapshot(APPS), { active: false });
+    commits = [
+      { sha: "newsha", subject: "Changed elsewhere", date: "2026-01-02" },
+      { sha: "oldsha", subject: "Old version", date: "2026-01-01" },
+    ];
+    view(snapshot(APPS), { active: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_open")).toHaveLength(opensBefore + 1);
+  });
+
   it("sends the app's resolved theme tokens with the annotate message", async () => {
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty("--color-surface", "#102030");
@@ -1327,7 +1392,8 @@ describe("app history and rollback", () => {
       commit: COMMITS[1]!.sha,
       apply: true,
     });
-    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_history")).toHaveLength(2);
+    expect(invokeCommand.mock.calls.filter(([command, args]) => command === "apps_history"
+      && (args as { limit?: number } | undefined)?.limit === undefined)).toHaveLength(2);
     expect(appFrame().getAttribute("src")).toContain("__token=fresh");
     expect(container.querySelector("[data-testid='app-history-success']")?.textContent).toContain("aaaaaaa");
   });
