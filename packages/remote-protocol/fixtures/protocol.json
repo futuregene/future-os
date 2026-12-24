@@ -292,6 +292,20 @@
       }
     },
     {
+      "id": "protocol.command.agy-selection",
+      "kind": "command",
+      "input": {
+        "type": "agy_adapter",
+        "action": "set_models",
+        "modelIds": ["gemini"]
+      },
+      "expected": {
+        "type": "agy_adapter",
+        "action": "set_models",
+        "modelIds": ["gemini"]
+      }
+    },
+    {
       "id": "protocol.command.codex-none",
       "kind": "command",
       "input": {
@@ -410,6 +424,7 @@
         "bridgeInstanceId": "bridge_fixture",
         "presence": {
           "online": true,
+          "pairId": "pair_fixture",
           "bridgeInstanceId": "bridge_fixture",
           "futurePresenceField": 42
         }
@@ -444,6 +459,7 @@
           "provider_management_v1",
           "codex_adapter_v1",
           "opencode_adapter_v1",
+          "agy_adapter_v1",
           "fork_v1",
           "tasks_v1",
           "task_deps_v1",

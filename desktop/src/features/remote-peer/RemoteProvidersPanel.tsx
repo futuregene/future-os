@@ -1,4 +1,4 @@
-import type { BuiltinProvider, CliAdapterArgs, CustomProvider, ProvidersView } from "../../integrations/agent/providers";
+import type { BuiltinProvider, CustomProvider, ProvidersView } from "../../integrations/agent/providers";
 import type { CustomProviderSubmit } from "../settings/CustomProviderDialog";
 import type { RemotePeer } from "./remotePeerClient";
 import { KeyRound, Trash2 } from "lucide-react";
@@ -9,14 +9,13 @@ import { BuiltinProviderKeyDialog } from "../settings/BuiltinProviderKeyDialog";
 import { CliAdapterSettings } from "../settings/CliAdapterSettings";
 import { CustomProviderDialog } from "../settings/CustomProviderDialog";
 import { SettingsList, SettingsRow, SettingsSection } from "../settings/SettingsPrimitives";
+import { CLI_ADAPTERS } from "../settings/useCliAdapter";
 import { peerBadgeText } from "./peerIcons";
 import { forgetHostCatalogue, hostModels } from "./remoteHostCatalog";
 import {
   deleteRemoteCustomProvider,
   listRemoteProviders,
   probeRemoteThinkingLevel,
-  remoteCodexAdapter,
-  remoteOpencodeAdapter,
   updateRemoteBuiltinProvider,
   upsertRemoteCustomProvider,
 } from "./remotePeerClient";
@@ -53,8 +52,6 @@ export function RemoteProvidersPanel({
   const [editingBuiltin, setEditingBuiltin] = useState<BuiltinProvider | null>(null);
   const [removing, setRemoving] = useState<CustomProvider | null>(null);
 
-  const codex = useCallback((...args: CliAdapterArgs) => remoteCodexAdapter(peer.desktopId, ...args), [peer.desktopId]);
-  const opencode = useCallback((...args: CliAdapterArgs) => remoteOpencodeAdapter(peer.desktopId, ...args), [peer.desktopId]);
   const load = useCallback(async () => {
     setError(null);
     try {
@@ -125,7 +122,7 @@ export function RemoteProvidersPanel({
   const builtin = view?.builtin ?? [];
 
   const machine = peerBadgeText(peer, peer.desktopId);
-  const adapters = (["codex", "opencode"] as const).filter(adapter => available && peer.features.includes(`${adapter}_adapter_v1`));
+  const adapters = CLI_ADAPTERS.filter(adapter => available && peer.features.includes(`${adapter}_adapter_v1`));
   const disabled = !available || busy;
 
   function providerTitle(provider: CustomProvider | BuiltinProvider) {
@@ -230,7 +227,6 @@ export function RemoteProvidersPanel({
                 key={`${peer.desktopId}:${adapter}`}
                 adapter={adapter}
                 desktopId={peer.desktopId}
-                request={adapter === "codex" ? codex : opencode}
                 onChanged={() => {
                   forgetHostCatalogue(peer.desktopId, "models");
                   void hostModels(peer.desktopId).catch(() => undefined);

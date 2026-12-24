@@ -73,6 +73,14 @@ FutureOS owns conversation history. Neither adapter resumes your existing CLI ch
 
 `future models opencode status --json` and `future models codex status --json` separate `contextWindow` (combined window), `inputLimit` / `outputLimit` (independent provider caps, `null` when not advertised) and `outputReserve` (Agent budget). Admission and automatic compaction use the lower of the independent input cap and the window minus the reserve, less a safety margin. The reserve is not subtracted twice.
 
+### Antigravity CLI (`agy-cli`)
+
+Install [Antigravity CLI](https://antigravity.google/docs/install?tab=cli) 1.6.3 or newer (1.x) on the host. Sign in with `agy` and check `agy models`. The desktop app alone is not the CLI. Enable it in Providers or via `future models agy enable`. Use `future models agy status --json` and `future models agy set_models <id>` or `/agy` in the TUI. Select the exact local ID including effort, for example `gemini-4-neon-high` if listed. The runtime reference is `agy-cli/<id>`. No separate effort override or fallback to another model.
+
+Each step starts a fresh headless turn in a private directory. FutureOS sends its transcript through stdin after checking the model, custom agent and strict mode. The agent excludes default prompt components; agy can still attach time, model metadata and internal task management, and retain local history under the CLI account. Do not enable this adapter if your policy prohibits such records. No existing native chat is resumed or deleted. The CLI's own login, billing route and local configuration apply. No new API key is stored by FutureOS.
+
+`stream-json` currently accepts only text. Host tools use validated, single-use text requests, not agy shell/file access. Only the final turn usage is counted. Cached input is added back; thinking is already included in output. No price is assumed. `agy models` lists IDs and labels, not independent token limits. FutureOS budgets 512,000 tokens for Neon and Helium and conservatively defaults other windows to 128,000. Use `models.json` for verified per-ID overrides. Output reserve is a soft budget, not a native hard cap.
+
 ### OpenCode CLI
 
 Compare the full model ID and workspace when diagnosing a free model. `provider.free-limit` concerns this route, not necessarily the entire account. `provider.go-active` asks you to select a Go model explicitly; `provider.auth` indicates access was refused. Rate and Go limits can include a retry delay in seconds. OpenCode deliberately jitters Free retry hints, so they are not reset times and do not lock a model. When possible, Free and Go refusals suggest a zero-priced model from the other group. Enable it in Settings → Models and select it explicitly. No automatic replay, model switch, raw error bodies or headers.

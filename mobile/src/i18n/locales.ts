@@ -1315,6 +1315,25 @@ export const resources = {
         providers: "Providers",
         providerKey: "Provider",
         providerForm: "Custom provider",
+        agy: {
+          title: "Antigravity CLI",
+          hint: "Install agy on the host and sign in. Text input only. The CLI adds time and model metadata and may save conversation history on the host. This setting is shared by all clients and is off by default.",
+          checked: "Checked {{time}}",
+          recheck: "Recheck",
+          saveFailed: "Could not apply the change. Check the host connection and try again.",
+          state: {
+            disabled: "Off",
+            checking: "Checking…",
+            ready: "Ready",
+            not_installed: "Install Antigravity CLI (agy) on the host, sign in, then recheck.",
+            login_required: "Sign in to Antigravity CLI (agy) on the host, then recheck.",
+            incompatible: "Update Antigravity CLI on the host, then recheck.",
+            no_models: "Antigravity returned no models. Check the host configuration.",
+            timeout: "Antigravity timed out. Check the host’s connection and retry.",
+            failed: "Could not start Antigravity. Check the CLI on the host and retry.",
+            conflict: "Another provider uses the ID agy-cli. Resolve the conflict on the host."
+          }
+        },
         opencode: {
           title: "OpenCode CLI",
           hint: "Use OpenCode Go and OpenCode models on the host. Shared by all clients and off by default.",
@@ -2796,6 +2815,25 @@ export const resources = {
         providers: "提供商",
         providerKey: "提供商设置",
         providerForm: "自定义提供商",
+        agy: {
+          title: "Antigravity CLI",
+          hint: "请在主机上安装 agy 并登录。仅支持文本输入。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。此设置由所有客户端共享，默认关闭。",
+          checked: "上次检查：{{time}}",
+          recheck: "重新检查",
+          saveFailed: "未能应用更改，请检查与主机的连接后重试。",
+          state: {
+            disabled: "已关闭",
+            checking: "检查中…",
+            ready: "可用",
+            not_installed: "请在主机上安装 Antigravity CLI（agy）并登录，然后重新检查。",
+            login_required: "请在主机上登录 Antigravity CLI（agy）后重新检查。",
+            incompatible: "请更新主机上的 Antigravity CLI 后重新检查。",
+            no_models: "Antigravity 未返回模型，请检查主机上的配置。",
+            timeout: "Antigravity 检查超时，请检查主机网络后重试。",
+            failed: "无法启动 Antigravity，请检查主机上的 CLI 后重试。",
+            conflict: "其他提供商已使用 agy-cli 标识，请在主机上解决冲突。"
+          }
+        },
         opencode: {
           title: "OpenCode CLI",
           hint: "使用主机上的 OpenCode Go 和 OpenCode 模型。所有客户端共享，默认关闭。",

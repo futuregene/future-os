@@ -372,6 +372,7 @@ pub enum Key {
     EffortPersistent,
     CmdCodex,
     CmdOpenCode,
+    CmdAgy,
     AdapterAllModels,
     AdapterSelectedModels,
     AdapterFree,
@@ -381,6 +382,7 @@ pub enum Key {
     AdapterMissing,
     CodexLogin,
     OpenCodeLogin,
+    AgyLogin,
     AdapterIncompatible,
     AdapterEmpty,
     AdapterConflict,
@@ -864,6 +866,7 @@ fn pair(key: Key) -> (&'static str, &'static str) {
         EffortPersistent => ("持续执行", "Persistent"),
         CmdCodex => ("管理 Codex CLI 转接器", "Manage the Codex CLI adapter"),
         CmdOpenCode => ("管理 OpenCode CLI 转接器", "Manage the OpenCode CLI adapter"),
+        CmdAgy => ("管理 Antigravity CLI 转接器", "Manage the Antigravity CLI adapter"),
         AdapterAllModels => ("全部模型（包括后续新增的模型）", "All models, including future discoveries"),
         AdapterSelectedModels => ("仅选中的模型", "Selected models only"),
         AdapterFree => ("免费", "free"),
@@ -873,6 +876,7 @@ fn pair(key: Key) -> (&'static str, &'static str) {
         AdapterMissing => ("主机未安装 {} CLI", "{} CLI not installed on host"),
         CodexLogin => ("请在主机上运行 codex login", "Run codex login on the host"),
         OpenCodeLogin => ("请在主机上运行 opencode auth login", "Run opencode auth login on the host"),
+        AgyLogin => ("请在主机上登录 Antigravity CLI（agy）", "Sign in to Antigravity CLI (agy) on the host"),
         AdapterIncompatible => ("协议不兼容，请更新 {} CLI", "Incompatible protocol; update {} CLI"),
         AdapterEmpty => ("没有可用模型", "No models available"),
         AdapterConflict => ("提供商名称 {}-cli 已被占用", "Provider name {}-cli is in use"),
@@ -1643,7 +1647,7 @@ mod tests {
     /// Every key, in the order [`pair`] lists them. Kept beside the match so a
     /// new key is an obvious addition in two places rather than a silent gap in
     /// the tests above.
-    const ALL_KEYS: [Key; 407] = {
+    const ALL_KEYS: [Key; 409] = {
         use Key::*;
         [
             TabTodo,
@@ -1743,6 +1747,7 @@ mod tests {
             EffortPersistent,
             CmdCodex,
             CmdOpenCode,
+            CmdAgy,
             AdapterAllModels,
             AdapterSelectedModels,
             AdapterFree,
@@ -1752,6 +1757,7 @@ mod tests {
             AdapterMissing,
             CodexLogin,
             OpenCodeLogin,
+            AgyLogin,
             AdapterIncompatible,
             AdapterEmpty,
             AdapterConflict,

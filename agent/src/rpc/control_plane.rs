@@ -12,6 +12,7 @@ pub struct ControlPlane {
     streaming: parking_lot::RwLock<std::collections::HashMap<String, std::sync::Weak<AtomicBool>>>,
     pub(crate) codex: parking_lot::Mutex<Status>,
     opencode: parking_lot::Mutex<Status>,
+    agy: parking_lot::Mutex<Status>,
     pub(crate) provider_command_lock: std::sync::Mutex<()>,
 }
 impl Default for ControlPlane {
@@ -22,6 +23,7 @@ impl Default for ControlPlane {
             streaming: Default::default(),
             codex: Default::default(),
             opencode: Default::default(),
+            agy: Default::default(),
             provider_command_lock: std::sync::Mutex::new(()),
         }
     }
@@ -31,6 +33,7 @@ impl ControlPlane {
         match adapter {
             CliAdapter::Codex => &self.codex,
             CliAdapter::OpenCode => &self.opencode,
+            CliAdapter::Agy => &self.agy,
         }
     }
 
@@ -46,6 +49,7 @@ impl ControlPlane {
         status.selection = match adapter {
             CliAdapter::Codex => settings.codex_adapter_models.clone(),
             CliAdapter::OpenCode => settings.opencode_adapter_models.clone(),
+            CliAdapter::Agy => settings.agy_adapter_models.clone(),
         };
         status.install(adapter, registry, models);
         *self.adapter(adapter).lock() = status;

@@ -1506,6 +1506,10 @@ export function remoteOpencodeAdapter(desktopId: string, ...args: CliAdapterArgs
   return invokeCommand<CliAdapterStatus>("remote_peer_opencode_adapter", { desktopId, ...cliAdapterPayload(args) });
 }
 
+export function remoteAgyAdapter(desktopId: string, ...args: CliAdapterArgs) {
+  return invokeCommand<CliAdapterStatus>("remote_agy_adapter", { desktopId, ...cliAdapterPayload(args) });
+}
+
 /**
  * Ask that host whether one thinking level works for the provider its user is
  * editing.

@@ -301,7 +301,7 @@
       "default": "",
       "x-ts-type": "\"status\" | \"enable\" | \"disable\" | \"recheck\" | \"set_models\" | \"all_models\"",
       "type": "string",
-      "description": "codex_adapter or opencode_adapter: require the corresponding host feature and, for selection, a status with models. all_models includes future discoveries."
+      "description": "codex_adapter, opencode_adapter or agy_adapter: require the corresponding host feature and, for selection, a status with models. all_models includes future discoveries."
     },
     "modelIds": {
       "x-rust-name": "model_ids",

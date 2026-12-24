@@ -137,6 +137,7 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
     let adapter = match non_flags.first().map(|arg| arg.as_str()) {
         Some("codex") => Some(CliAdapter::Codex),
         Some("opencode") => Some(CliAdapter::OpenCode),
+        Some("agy") => Some(CliAdapter::Agy),
         _ => None,
     };
     if let Some(adapter) = adapter {
@@ -629,6 +630,32 @@ mod tests {
         assert!(sent[2].enabled_models.is_empty());
         assert_eq!(sent[3].message, "all_models");
         assert!(sent[3].enabled_models.is_empty());
+    }
+
+    #[tokio::test]
+    async fn agy_lists_the_catalogue_and_selects_local_ids_only() {
+        let _guard = crate::test_env::lock_env().await;
+        let agent = crate::test_server::MockAgent::respond(
+            "agy_adapter",
+            r#"{"state":"ready","modelCount":1,"allModels":true,"models":[{"id":"gemini","label":"Gemini","enabled":true}]}"#,
+        );
+        let addr = crate::test_server::spawn_mock(agent.clone()).await;
+        let _env = crate::test_env::EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from(addr),
+        )]);
+        let (out, cap) = Output::memory();
+        models(&["agy".into()], &out).await.unwrap();
+        let text = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("[x] gemini  Gemini"));
+        let select = |id: &str| ["agy".into(), "set_models".into(), id.to_owned()];
+        models(&select("gemini"), &out).await.unwrap();
+        assert!(models(&select("agy-cli/gemini"), &out).await.is_err());
+        let sent = agent.seen_of("agy_adapter");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].message, "status");
+        assert_eq!(sent[1].message, "set_models");
+        assert_eq!(sent[1].enabled_models, ["gemini"]);
     }
 
     /// Mock agent serving two providers' worth of models.

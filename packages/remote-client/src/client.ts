@@ -1880,6 +1880,9 @@ export class RemoteClient {
             confirmation.presence.bridgeInstanceId !== confirmation.bridgeInstanceId || !confirmation.features?.includes("e2ee_v2")) {
           throw new Error("pairing_confirmation_mismatch");
         }
+        // A compact handshake carries the pair ID only in the verified envelope.
+        // Callbacks still receive the same Presence shape as ordinary heartbeats.
+        confirmation.presence.pairId ??= confirmation.pairId;
         if (this.stopped || (this.candidateConnection !== connection && this.connection !== connection)) throw new Error("not_connected");
         if (bundle.secret) {
           const credentials = { ...this.credentials, secureBundle: JSON.stringify({ identity: bundle.identity, desktopKey: bundle.desktopKey }) };

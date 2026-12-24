@@ -133,6 +133,7 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         | "delete_custom_provider"
         | "codex_adapter"
         | "opencode_adapter"
+        | "agy_adapter"
         | "probe_thinking_level" => Route::Providers,
         // The embedded terminal, driven by a paired desktop. Deliberately not in
         // `needs_content_capability`: a shell is not conversation content, and
@@ -376,6 +377,7 @@ mod tests {
         "cancel_queued_run",
         "codex_adapter",
         "opencode_adapter",
+        "agy_adapter",
         "compact_context",
         "continue_run",
         "create_task",

@@ -65,6 +65,14 @@ pub async fn opencode_adapter(
     agent_providers::cli_adapter(CliAdapter::OpenCode, &action, model_ids.as_deref()).await
 }
 
+#[tauri::command]
+pub async fn agy_adapter(
+    action: String,
+    model_ids: Option<Vec<String>>,
+) -> Result<serde_json::Value, crate::AppError> {
+    agent_providers::cli_adapter(CliAdapter::Agy, &action, model_ids.as_deref()).await
+}
+
 /// Detect which thinking levels the provider in the editor accepts. One level
 /// per call: the GUI probes the implicit `default` first (which proves the
 /// endpoint, key and model id), then each candidate level.
@@ -93,6 +101,7 @@ mod tests {
                 delete_custom_provider,
                 codex_adapter,
                 opencode_adapter,
+                agy_adapter,
                 probe_thinking_level
             ],
             &[
@@ -103,6 +112,7 @@ mod tests {
                 "delete_custom_provider",
                 "codex_adapter",
                 "opencode_adapter",
+                "agy_adapter",
                 "probe_thinking_level",
             ],
         );
@@ -196,6 +206,18 @@ mod tests {
         let sent = agent.last_full_request("opencode_adapter").unwrap();
         assert_eq!(sent.message, "set_models");
         assert_eq!(sent.enabled_models, ids);
+
+        assert!(agy_adapter("set_models".into(), None).await.is_err());
+        agent.script("agy_adapter", true, snapshot.clone(), "");
+        assert_eq!(
+            agy_adapter("set_models".into(), Some(vec![]))
+                .await
+                .unwrap(),
+            snapshot
+        );
+        let sent = agent.last_full_request("agy_adapter").unwrap();
+        assert_eq!(sent.message, "set_models");
+        assert!(sent.enabled_models.is_empty());
 
         // thinking-level detection: one level per call, against the form the
         // editor holds (nothing is saved before a probe).

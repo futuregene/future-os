@@ -5,7 +5,7 @@ import { Pressable, ScrollView, Text, View } from "react-native";
 import { Button } from "../../components/Button";
 import { useTheme } from "../../theme/ThemeContext";
 import { useRemoteControls } from "../../remote/RemoteContext";
-import { useCliAdapter, type CliAdapter } from "./useCliAdapter";
+import { CLI_ADAPTERS, useCliAdapter, type CliAdapter } from "./useCliAdapter";
 import type { RemoteBuiltinProvider, RemoteCustomProvider } from "../../remote/types";
 import { ResourceStatus, SettingsGroup, SettingsLink, SettingsSection, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
 import { useDesktopResource } from "./useDesktopResource";
@@ -42,7 +42,7 @@ export function ProvidersSettingsPage({ onOpenBuiltin, onOpenCustom }: {
   const [showAllBuiltin, setShowAllBuiltin] = useState(false);
   const supported = remote.capabilities?.has("provider_management_v1") ?? false;
   const enabled = remote.desktopOnline && supported;
-  const adapters = (["codex", "opencode"] as const).filter(adapter => remote.capabilities?.has(`${adapter}_adapter_v1`));
+  const adapters = CLI_ADAPTERS.filter(adapter => remote.capabilities?.has(`${adapter}_adapter_v1`));
   const resource = useDesktopResource(remote.listProviders, remote.desktopSettingsRevision, enabled && remote.desktopReadable);
   const builtin = orderBuiltin(resource.data?.builtin ?? []);
   const custom = resource.data?.custom ?? [];

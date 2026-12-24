@@ -197,6 +197,7 @@ fn check_adapter_feature(payload: &Value, features: &[String]) -> Result<(), cra
     let required = match payload.get("type").and_then(Value::as_str) {
         Some("codex_adapter") => "codex_adapter_v1",
         Some("opencode_adapter") => "opencode_adapter_v1",
+        Some("agy_adapter") => "agy_adapter_v1",
         _ => return Ok(()),
     };
     if !features.iter().any(|flag| flag == required) {
@@ -1091,10 +1092,18 @@ impl Confirmed {
         if !features.iter().any(|feature| feature == "e2ee_v2") {
             return Err(invalid());
         }
+        // The compact confirmation carries the pair ID once, in the verified
+        // envelope. Expose the same presence shape as a regular heartbeat.
+        let mut presence = confirmation.get("presence").cloned().unwrap_or(Value::Null);
+        if let Some(fields) = presence.as_object_mut() {
+            fields
+                .entry("pairId")
+                .or_insert_with(|| Value::from(pair_id));
+        }
         Ok(Self {
             bridge_instance_id,
             features,
-            presence: confirmation.get("presence").cloned().unwrap_or(Value::Null),
+            presence,
         })
     }
 }
@@ -1697,6 +1706,15 @@ mod tests {
         assert!(check_adapter_feature(&opencode, &old).is_err());
         check_adapter_feature(&opencode, &["opencode_adapter_v1".into()]).unwrap();
         assert!(!retryable_for_features(&opencode, &old));
+
+        let agy = json!({"type":"agy_adapter", "action":"set_models", "modelIds":["gemini"]});
+        let mut previous = old.to_vec();
+        previous.push("opencode_adapter_v1".into());
+        assert!(check_adapter_feature(&agy, &previous).is_err());
+        let supported = ["agy_adapter_v1".into()];
+        check_adapter_feature(&agy, &supported).unwrap();
+        assert!(check_adapter_feature(&opencode, &supported).is_err());
+        assert!(!retryable_for_features(&agy, &supported));
     }
 
     #[test]
@@ -2012,6 +2030,7 @@ mod tests {
         assert_eq!(confirmed.bridge_instance_id, "bridge-1");
         assert_eq!(confirmed.features, vec!["e2ee_v2".to_string()]);
         assert_eq!(confirmed.presence["agentAvailable"], json!(true));
+        assert_eq!(confirmed.presence["pairId"], "pair_1");
     }
 
     /// Every case here is a protocol fault no real host produces, so handing the

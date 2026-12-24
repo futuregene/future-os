@@ -7,10 +7,8 @@ import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { syncFutureModels } from "../../integrations/agent/agentClient";
 import {
-  codexAdapter,
   deleteCustomProvider,
   listAgentProviders,
-  opencodeAdapter,
   peekAgentProviders,
   probeThinkingLevel,
   updateBuiltinProvider,
@@ -23,6 +21,7 @@ import { BuiltinProviderKeyDialog } from "./BuiltinProviderKeyDialog";
 import { CliAdapterSettings } from "./CliAdapterSettings";
 import { CustomProviderDialog } from "./CustomProviderDialog";
 import { SettingsList, SettingsRow, SettingsSection } from "./SettingsPrimitives";
+import { CLI_ADAPTERS } from "./useCliAdapter";
 
 const DEFAULT_BUILTIN_PROVIDER_IDS = [
   "future",
@@ -253,8 +252,9 @@ export function ProvidersPage({
 
       <SettingsSection title={t("providers.cliTitle")}>
         <SettingsList>
-          <CliAdapterSettings adapter="codex" request={codexAdapter} onChanged={onProvidersChanged} />
-          <CliAdapterSettings adapter="opencode" request={opencodeAdapter} onChanged={onProvidersChanged} />
+          {CLI_ADAPTERS.map(adapter => (
+            <CliAdapterSettings key={adapter} adapter={adapter} onChanged={onProvidersChanged} />
+          ))}
         </SettingsList>
       </SettingsSection>
 

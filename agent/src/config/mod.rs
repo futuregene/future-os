@@ -95,11 +95,15 @@ pub struct Settings {
     pub codex_adapter_enabled: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opencode_adapter_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agy_adapter_enabled: bool,
     /// Absent selects current and future discoveries; an explicit [] selects none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_adapter_models: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_adapter_models: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_adapter_models: Option<Vec<String>>,
     /// Whether a run whose model reply hits the output limit keeps writing
     /// inside the same run instead of ending `incomplete`.
     ///
@@ -247,8 +251,10 @@ impl Default for Settings {
             max_turns: 0,
             codex_adapter_enabled: false,
             opencode_adapter_enabled: false,
+            agy_adapter_enabled: false,
             codex_adapter_models: None,
             opencode_adapter_models: None,
+            agy_adapter_models: None,
             default_permission_level: default_permission_level(),
             default_model: String::new(),
             output_continuation: default_output_continuation(),

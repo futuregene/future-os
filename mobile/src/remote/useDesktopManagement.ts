@@ -243,6 +243,8 @@ export function useDesktopManagement(
       request<CliAdapterStatus>({ type: "codex_adapter", action, ...(action === "set_models" && { modelIds }) }, true),
     opencodeAdapter: (...[action, modelIds]: CliAdapterArgs) =>
       request<CliAdapterStatus>({ type: "opencode_adapter", action, ...(action === "set_models" && { modelIds }) }, true),
+    agyAdapter: (...[action, modelIds]: CliAdapterArgs) =>
+      request<CliAdapterStatus>({ type: "agy_adapter", action, ...(action === "set_models" && { modelIds }) }, true),
     getComputerUseStatus: () => request<ComputerUseStatus>({ type: "get_computer_use_status" }),
     setComputerUseEnabled: (enabled: boolean) =>
       request<ComputerUseStatus>({ type: "set_computer_use_enabled", enabled }, true),

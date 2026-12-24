@@ -991,13 +991,14 @@ test("edits the name, the model and the thinking level", async () => {
   }));
 });
 
-test("the host CLI selection takes precedence over stale task model visibility", async () => {
-  mockRemote.capabilities.add("opencode_adapter_v1");
-  models.push({ provider: "opencode-cli", id: "opencode-go/demo", label: "Demo" });
-  settings = { ...settings, hiddenModels: ["opencode-cli/opencode-go/demo"] };
+test.each(["opencode", "agy"])("the host %s selection takes precedence over stale task model visibility", async adapter => {
+  mockRemote.capabilities.add(`${adapter}_adapter_v1`);
+  const id = adapter === "agy" ? "gemini-4-neon-high" : "opencode-go/demo";
+  models.push({ provider: `${adapter}-cli`, id, label: "Demo" });
+  settings = { ...settings, hiddenModels: [`${adapter}-cli/${id}`] };
   await remount();
   await openTask();
-  expect(chip("Demo · opencode-cli")).toBeTruthy();
+  expect(chip(`Demo · ${adapter}-cli`)).toBeTruthy();
 });
 
 test("offers only the enabled models, and keeps a disabled one selectable", async () => {

@@ -9,6 +9,7 @@ import { ProvidersPage } from "./ProvidersPage";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mocks = vi.hoisted(() => ({
+  agyAdapter: vi.fn(),
   codexAdapter: vi.fn(),
   opencodeAdapter: vi.fn(),
   deleteCustomProvider: vi.fn(),
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../integrations/agent/providers", () => ({
+  agyAdapter: mocks.agyAdapter,
   codexAdapter: mocks.codexAdapter,
   opencodeAdapter: mocks.opencodeAdapter,
   deleteCustomProvider: mocks.deleteCustomProvider,
@@ -112,6 +114,7 @@ const roots: { root: ReturnType<typeof createRoot>; container: HTMLElement }[] =
 
 beforeEach(() => {
   for (const key of Object.keys(mocks) as (keyof typeof mocks)[]) mocks[key].mockReset();
+  mocks.agyAdapter.mockResolvedValue({ state: "disabled", enabled: false });
   mocks.opencodeAdapter.mockResolvedValue({ state: "disabled", enabled: false });
   mocks.codexAdapter.mockResolvedValue({ state: "disabled", enabled: false });
   mocks.peekAgentProviders.mockReturnValue(VIEW);
@@ -625,6 +628,21 @@ it("keeps an enabled but signed-out adapter switchable, rechecks and refreshes t
   await act(async () => toggle.click());
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(changed).toHaveBeenCalledTimes(3);
+});
+
+it("explains Antigravity's text-only input, metadata and history, then enables only agy", async () => {
+  const container = await renderPage();
+  await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='About Antigravity CLI']")!.click());
+  expect(document.body.textContent).toContain("Install agy");
+  expect(document.body.textContent).toContain("Text input only");
+  expect(document.body.textContent).toContain("time and model metadata");
+  expect(document.body.textContent).toContain("may save conversation history on the host");
+  mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
+  await act(async () => container.querySelector<HTMLButtonElement>("[role=switch][aria-label='Antigravity CLI']")!.click());
+  expect(mocks.agyAdapter.mock.calls).toEqual([["status"], ["enable"], ["status"]]);
+  expect(container.textContent).toContain("Sign in to Antigravity CLI");
+  expect(mocks.codexAdapter.mock.calls).toEqual([["status"]]);
+  expect(mocks.opencodeAdapter.mock.calls).toEqual([["status"]]);
 });
 
 it("reports a rejected adapter read without leaking the host error or enabling a blind write", async () => {

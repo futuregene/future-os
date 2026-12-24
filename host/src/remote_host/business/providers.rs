@@ -41,17 +41,9 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
         "delete_custom_provider" => {
             reply_view(sink, delete_custom_provider(cmd.provider_id.clone()).await).await;
         }
-        "codex_adapter" | "opencode_adapter" => {
-            let adapter = if cmd.cmd_type == "codex_adapter" {
-                CliAdapter::Codex
-            } else {
-                CliAdapter::OpenCode
-            };
-            match cli_adapter(adapter, &cmd.action, cmd.model_ids.as_deref()).await {
-                Ok(data) => reply(sink, true, data, None).await,
-                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
-            }
-        }
+        "codex_adapter" => reply_adapter(sink, cmd, CliAdapter::Codex).await,
+        "opencode_adapter" => reply_adapter(sink, cmd, CliAdapter::OpenCode).await,
+        "agy_adapter" => reply_adapter(sink, cmd, CliAdapter::Agy).await,
         // One level of a provider the peer is still editing: nothing is saved,
         // and a refused level is a *reply* (`ok: false`) rather than an error.
         // The caller treats a failed reply as "stop detecting" and an `ok: false`
@@ -83,6 +75,13 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
 /// is authoritative for both clients.
 fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|_| "The provider payload could not be read.".to_string())
+}
+
+async fn reply_adapter(sink: &dyn ReplySink, cmd: &IncomingCmd, adapter: CliAdapter) {
+    match cli_adapter(adapter, &cmd.action, cmd.model_ids.as_deref()).await {
+        Ok(data) => reply(sink, true, data, None).await,
+        Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+    }
 }
 
 async fn reply_view(sink: &dyn ReplySink, result: Result<ProvidersView, crate::Error>) {

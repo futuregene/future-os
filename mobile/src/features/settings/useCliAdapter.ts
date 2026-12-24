@@ -3,13 +3,14 @@ import { useRemoteControls } from "../../remote/RemoteContext";
 import type { CliAdapterArgs } from "../../remote/useDesktopManagement";
 import { useDesktopResource } from "./useDesktopResource";
 
-export type CliAdapter = "codex" | "opencode";
+export const CLI_ADAPTERS = ["codex", "opencode", "agy"] as const;
+export type CliAdapter = typeof CLI_ADAPTERS[number];
 
 /** Both settings pages use the paired desktop's adapter, never the current chat's. */
 export function useCliAdapter(adapter: CliAdapter) {
   const remote = useRemoteControls();
   const supported = remote.capabilities?.has(`${adapter}_adapter_v1`) ?? false;
-  const request = adapter === "codex" ? remote.codexAdapter : remote.opencodeAdapter;
+  const request = remote[`${adapter}Adapter`];
   const load = useCallback(() => request("status"), [request]);
   const resource = useDesktopResource(load, remote.desktopSettingsRevision, supported && remote.desktopReadable);
   const { data, failed, reload } = resource;

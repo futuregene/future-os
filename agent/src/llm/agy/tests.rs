@@ -1,0 +1,144 @@
+use super::*;
+use crate::{
+    agent::Pricing,
+    llm::schema::FinishReason,
+    types::{AgentMessage, ContentBlock, FunctionDef, ToolDef},
+};
+use protocol::{Prompt, Reply};
+
+fn fixture() -> (ResolvedModelTarget, ModelRequest) {
+    let m = catalogue("gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)").remove(0);
+    (
+        ResolvedModelTarget::from_model(&m, String::new(), None, Some(64)).unwrap(),
+        ModelRequest {
+            model: m.id,
+            system_prompt: "policy\n# More\nkeep".into(),
+            messages: vec![AgentMessage::new_user("user", json!("hello"))],
+            tools: vec![ToolDef {
+                tool_type: "function".into(),
+                function: FunctionDef {
+                    name: "read".into(),
+                    description: "read file".into(),
+                    parameters: json!({"type":"object"}),
+                },
+            }],
+        },
+    )
+}
+fn result(text: &str) -> Value {
+    json!({"num_turns":1,"status":"SUCCESS","response":text,"usage":{"input_tokens":40,"output_tokens":8,"cache_read_tokens":60,"thinking_tokens":3,"total_tokens":48}})
+}
+#[test]
+fn exact_native_ids_no_invented_prices_or_modalities() {
+    let rows=catalogue("gemini-4-neon-high\tNeon (High)\r\ngemini-4-neon-high\tduplicate\n--resume\tbad\n../id\tbad\nnew\tFuture\nwarning");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "gemini-4-neon-high");
+    assert_eq!(rows[0].context_window, 512_000);
+    assert_eq!(rows[1].input, ["text"]);
+    assert!(!Pricing::new("", Some(&rows[0])).priced());
+    assert_eq!(rows[1].declared_output_limit, None);
+}
+#[test]
+fn check_handshake_before_sending_history() {
+    let hello = json!({"event":"init","conversation_id":"a","init":{"model":"m","agent":"name","permission_mode":"strict"}});
+    assert_eq!(protocol::check_init(&hello, "m", "name").unwrap(), "a");
+    for field in ["model", "agent", "permission_mode"] {
+        let mut wrong = hello.clone();
+        wrong["init"][field] = json!("other");
+        assert!(protocol::check_init(&wrong, "m", "name").is_err());
+    }
+}
+#[test]
+fn one_system_section_and_no_reasoning_or_image_payloads() {
+    let (target, mut request) = fixture();
+    request.messages[0]
+        .content
+        .push(ContentBlock::reasoning("private", Default::default()));
+    let p = Prompt::new(&target, &request).unwrap();
+    assert_eq!(p.input.lines().count(), 1);
+    assert!(p.input.contains("hello"));
+    assert!(!p.input.contains("policy"));
+    assert!(!p.input.contains("private"));
+    let agent = p.agent("name");
+    assert!(agent.contains("excludeDefaultComponents: true\ntools: []"));
+    assert!(agent.contains("policy\n## More"));
+    request.messages[0].content.push(ContentBlock::Image {
+        image_url: Default::default(),
+    });
+    assert!(Prompt::new(&target, &request).is_err());
+}
+#[test]
+fn no_double_counted_reasoning_or_stream_tail() {
+    let (t, r) = fixture();
+    let mut reply = Reply::default();
+    let prompt = Prompt::new(&t, &r).unwrap();
+    let step = json!({"step_type":"agent_response","text_delta":"HEL","usage":{"total_tokens":1}});
+    assert_eq!(reply.step(&step, true).unwrap().len(), 2);
+    let events = reply.finish(&result("HELLO"), &prompt).unwrap();
+    assert!(matches!(&events[0],Event::TextDelta{text,..} if text=="LO"));
+    let Event::Finish {
+        usage: Some(u),
+        reason: FinishReason::Stop,
+    } = events.last().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (u.prompt_tokens, u.completion_tokens, u.total_tokens),
+        (100, 8, 108)
+    );
+    assert_eq!(
+        (u.cache_read_tokens, u.reasoning_tokens),
+        (Some(60), Some(3))
+    );
+}
+#[test]
+fn request_scoped_tool_is_never_shown_and_must_be_complete() {
+    let (t, r) = fixture();
+    let mut reply = Reply::default();
+    let prompt = Prompt::new(&t, &r).unwrap();
+    let input: Value = serde_json::from_str(&prompt.input).unwrap();
+    let payload: Value =
+        serde_json::from_str(input["message"]["content"].as_str().unwrap()).unwrap();
+    let frame = format!(
+        "FUTURE_TOOL {}",
+        json!({"ticket":payload["requestTicket"],"name":"read","arguments":{"path":"demo"}})
+    );
+    for chunk in ["FUT", &frame[3..]] {
+        assert!(reply
+            .step(
+                &json!({"step_type":"agent_response","text_delta":chunk}),
+                true
+            )
+            .unwrap()
+            .is_empty());
+    }
+    let done = reply.finish(&result(&frame), &prompt).unwrap();
+    assert!(
+        matches!(&done[..],[Event::ToolInputStart{..},Event::ToolInputEnd{name,..},Event::Finish{reason:FinishReason::ToolCalls,..}] if name=="read")
+    );
+    assert!(reply
+        .finish(&result(&frame), &Prompt::new(&t, &r).unwrap())
+        .is_err());
+    assert!(reply
+        .finish(&result(&frame.replace("read", "shell")), &prompt)
+        .is_err());
+    assert!(reply.step(&json!({"step_type":"tool"}), true).is_err());
+}
+#[test]
+fn error_redaction_incomplete_turns_and_bad_usage() {
+    let (t, r) = fixture();
+    let p = Prompt::new(&t, &r).unwrap();
+    for (key, value) in [
+        ("status", json!("ERROR")),
+        ("num_turns", json!(2)),
+        ("usage", json!({})),
+        ("finished_reason", json!("error")),
+    ] {
+        let mut v = result("bad");
+        v[key] = value;
+        v["error"] = json!("HTTP 429 secret-prompt");
+        let err = Reply::default().finish(&v, &p).unwrap_err().to_string();
+        assert!(!err.contains("secret-prompt"));
+    }
+}

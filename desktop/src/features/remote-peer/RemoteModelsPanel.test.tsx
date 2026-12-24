@@ -96,23 +96,26 @@ beforeEach(() => {
   ]);
 });
 
-it("edits only the paired adapter and refreshes that host's picker, even when no CLI rows were enabled", async () => {
+it.each([
+  ["opencode", "OpenCode CLI", "remote_peer_opencode_adapter", "opencode-go/foo"],
+  ["agy", "Antigravity CLI", "remote_agy_adapter", "gemini-4-neon-high"],
+])("edits only the paired %s adapter and refreshes that host's picker, even when no CLI rows were enabled", async (adapter, title, commandName, id) => {
   let enabled = false;
   invoke.mockImplementation(async (command, args) => {
-    if (command === "remote_peer_opencode_adapter") {
+    if (command === commandName) {
       if (args.action === "set_models")
         enabled = true;
-      return { enabled: true, state: "ready", models: [{ id: "opencode-go/foo", label: "Foo", enabled, free: true }] };
+      return { enabled: true, state: "ready", models: [{ id, label: "Foo", enabled, free: adapter === "opencode" }] };
     }
     return { models: [] };
   });
-  const view = await mount({ features: ["opencode_adapter_v1"] });
-  expect(invoke.mock.calls).toEqual([["remote_peer_opencode_adapter", { desktopId: "desktop_a", action: "status" }]]);
-  await view.search("OpenCode CLI");
-  expect(view.text()).toContain("opencode-cli/opencode-go/foo");
+  const view = await mount({ features: [`${adapter}_adapter_v1`] });
+  expect(invoke.mock.calls).toEqual([[commandName, { desktopId: "desktop_a", action: "status" }]]);
+  await view.search(title);
+  expect(view.text()).toContain(`${adapter}-cli/${id}`);
   expect(view.switchFor("Foo")!.getAttribute("aria-checked")).toBe("false");
   await act(async () => view.switchFor("Foo")!.click());
-  expect(invoke).toHaveBeenCalledWith("remote_peer_opencode_adapter", { desktopId: "desktop_a", action: "set_models", modelIds: ["opencode-go/foo"] });
+  expect(invoke).toHaveBeenCalledWith(commandName, { desktopId: "desktop_a", action: "set_models", modelIds: [id] });
   expect(invoke.mock.calls.some(([, args]) => args.desktopId === "desktop_a" && args.command?.type === "list_models")).toBe(true);
   expect(view.onChangeHidden).not.toHaveBeenCalled();
   expect(view.switchFor("Foo")!.getAttribute("aria-checked")).toBe("true");
