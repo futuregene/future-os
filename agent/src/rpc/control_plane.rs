@@ -1,5 +1,6 @@
 //! Control-plane events and revision belong to one Agent service instance.
 use super::{SseBroadcaster, SseEvent};
+use crate::{llm::codex::Status, models::CliAdapter};
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, Ordering},
     Arc,
@@ -9,7 +10,9 @@ pub struct ControlPlane {
     broadcaster: Arc<SseBroadcaster>,
     revision: AtomicI64,
     streaming: parking_lot::RwLock<std::collections::HashMap<String, std::sync::Weak<AtomicBool>>>,
-    pub(crate) codex: parking_lot::Mutex<crate::llm::codex::Status>,
+    pub(crate) codex: parking_lot::Mutex<Status>,
+    opencode: parking_lot::Mutex<Status>,
+    agy: parking_lot::Mutex<Status>,
     pub(crate) provider_command_lock: std::sync::Mutex<()>,
 }
 impl Default for ControlPlane {
@@ -19,11 +22,39 @@ impl Default for ControlPlane {
             revision: AtomicI64::new(0),
             streaming: Default::default(),
             codex: Default::default(),
+            opencode: Default::default(),
+            agy: Default::default(),
             provider_command_lock: std::sync::Mutex::new(()),
         }
     }
 }
 impl ControlPlane {
+    pub(crate) fn adapter(&self, adapter: CliAdapter) -> &parking_lot::Mutex<Status> {
+        match adapter {
+            CliAdapter::Codex => &self.codex,
+            CliAdapter::OpenCode => &self.opencode,
+            CliAdapter::Agy => &self.agy,
+        }
+    }
+
+    /// Seed both the live snapshot and the saved selection on startup. A
+    /// disabled adapter has no discoveries but still owns its selection.
+    pub(crate) fn restore_adapter(
+        &self,
+        adapter: CliAdapter,
+        settings: &crate::Settings,
+        registry: &mut crate::models::Registry,
+        (mut status, models): (Status, Vec<crate::models::Model>),
+    ) {
+        status.selection = match adapter {
+            CliAdapter::Codex => settings.codex_adapter_models.clone(),
+            CliAdapter::OpenCode => settings.opencode_adapter_models.clone(),
+            CliAdapter::Agy => settings.agy_adapter_models.clone(),
+        };
+        status.install(adapter, registry, models);
+        *self.adapter(adapter).lock() = status;
+    }
+
     /// Keep list reads independent of a session command holding its write lock.
     pub(crate) fn register_streaming(&self, id: &str, flag: &Arc<AtomicBool>) {
         let mut flags = self.streaming.write();

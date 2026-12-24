@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { upsertUserMessage, userMessageFromEvent } from "./userMessage";
+import { entriesToMessages } from "./projection";
 import type { AgentMessage } from "./model";
 
 function user(id: string, runId?: string): AgentMessage {
@@ -129,5 +130,76 @@ describe("upsertUserMessage", () => {
     const live = assistant("stream_r1", "r1");
     const after = upsertUserMessage([user("u0", "r0"), older, fragment, live], user("u1", "r1"));
     expect(after.map((message) => message.id)).toEqual(["u0", "a0", "u1", "stream_r1"]);
+  });
+});
+
+describe("persistent automatic rounds", () => {
+  it("carries the round number from a live event", () => {
+    const message = userMessageFromEvent({
+      entry_id: "e9",
+      persistent_auto_round: 3,
+      run_id: "r9",
+      text: "<persistent_round>…",
+    });
+    expect(message).toMatchObject({ persistentAutoRound: 3, role: "user" });
+  });
+
+  it("projects the round from a persisted entry's metadata", () => {
+    const [message] = entriesToMessages([{
+      blocks: [{ kind: "text", text: "<persistent_round>…" }],
+      createdAtMs: 1_700_000_000_000,
+      id: "e9",
+      kind: "user",
+      metadata: { persistentAutoRound: 4 },
+      role: "user",
+    }]);
+    expect(message).toMatchObject({ persistentAutoRound: 4, role: "user" });
+    // A plain human prompt carries no round marker.
+    const [plain] = entriesToMessages([{
+      blocks: [{ kind: "text", text: "hi" }],
+      createdAtMs: 1_700_000_000_000,
+      id: "e10",
+      kind: "user",
+      role: "user",
+    }]);
+    expect(plain?.persistentAutoRound).toBeUndefined();
+  });
+});
+
+describe("persistent automatic rounds — legacy entries", () => {
+  it("derives the round from an entry written before the metadata marker existed", () => {
+    const [message] = entriesToMessages([{
+      blocks: [{
+        kind: "text",
+        text: "<persistent_round>\nPersistent Mode is active for this session. Objective: fix it\nRound 5/8; progress:\n(1/10)\n</persistent_round>",
+      }],
+      createdAtMs: 1_700_000_000_000,
+      id: "e11",
+      kind: "user",
+      role: "user",
+    }]);
+    expect(message).toMatchObject({ persistentAutoRound: 5, role: "user" });
+  });
+
+  it("leaves a human prompt that mentions the envelope alone", () => {
+    const [message] = entriesToMessages([{
+      blocks: [{ kind: "text", text: "why does <persistent_round> appear in my chat?" }],
+      createdAtMs: 1_700_000_000_000,
+      id: "e12",
+      kind: "user",
+      role: "user",
+    }]);
+    expect(message?.persistentAutoRound).toBeUndefined();
+  });
+});
+
+describe("persistent automatic rounds — live events from an older agent", () => {
+  it("derives the round from the prompt text when no marker rides the event", () => {
+    const message = userMessageFromEvent({
+      entry_id: "e13",
+      run_id: "r13",
+      text: "<persistent_round>\nPersistent Mode is active for this session. Objective: x\nRound 2/8; progress:\n(none yet)\n</persistent_round>",
+    });
+    expect(message).toMatchObject({ persistentAutoRound: 2, role: "user" });
   });
 });

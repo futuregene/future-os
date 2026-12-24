@@ -28,6 +28,12 @@ beforeEach(() => {
 });
 
 describe("model visibility", () => {
+  it("does not let old hidden keys veto the adapters' current allowlists", () => {
+    const cli = [model("gpt", "codex-cli"), model("opencode-go/foo", "opencode-cli"), model("gemini", "agy-cli")];
+    const hiddenModels = ["codex-cli/gpt", "opencode-cli/opencode-go/foo", "agy-cli/gemini", "acme/house-model"];
+    expect(visibleModelOptions([...cli, MINE], { ...NONE, hiddenModels })).toEqual(cli);
+  });
+
   it("keeps a user model visible without any recommendation or opt-in", () => {
     expect(isModelVisible(MINE, NONE)).toBe(true);
   });

@@ -137,6 +137,11 @@ main { flex: 1; min-height: 0; }
   margin-bottom: 14px;
 }
 
+#oc-card[hidden] { display: none; }
+@media (min-width: 981px) {
+  .kpis:has(#oc-card:not([hidden])) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
 .columns {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr);
@@ -261,9 +266,9 @@ main { flex: 1; min-height: 0; }
   body { padding: 14px; }
   .kpis { gap: 8px; }
   .kpi { padding: 12px; }
-  .kpi:last-child { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 12px; }
-  .kpi:last-child .metric { margin: 0; }
-  .kpi:last-child .value { font-size: 16px; }
+  .kpis:has(#oc-card[hidden]) .kpi:last-child { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 12px; }
+  .kpis:has(#oc-card[hidden]) .kpi:last-child .metric { margin: 0; }
+  .kpis:has(#oc-card[hidden]) .kpi:last-child .value { font-size: 16px; }
   .segmented button, .ghost { min-height: 40px; }
 }
 

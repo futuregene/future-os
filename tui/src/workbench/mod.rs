@@ -4573,15 +4573,15 @@ fn floor_char_boundary(text: &str, at: usize) -> usize {
 /// will not find. A row here is the only door spelled where they are already
 /// typing.
 ///
-/// **The order is a name order, not a rank.** These seventeen are a list a reader
+/// **The order is a name order, not a rank.** These commands are a list a reader
 /// reads *for a name they already have in mind* (`/fork`, `/export`), and an
 /// alphabetical column is the only order that answers "where is it?" without
 /// being memorised — the surface's other ordering rules ("most used first",
 /// "what the next message runs with") describe sets that fit on one line, not
-/// seventeen rows. A consequence worth naming: `enter` on an empty query runs the
-/// first row by name (`/approval`), so the top of this list is a letter and not
-/// a recommendation.
-pub const COMMANDS: [(&str, Key); 19] = [
+/// a full menu. A consequence worth naming: `enter` on an empty query runs the
+/// first row by name, so the top of this list is a letter and not a recommendation.
+pub const COMMANDS: [(&str, Key); 21] = [
+    ("/agy", Key::CmdAgy),
     ("/approval", Key::CmdApproval),
     ("/codex", Key::CmdCodex),
     ("/compact", Key::CmdCompact),
@@ -4593,6 +4593,7 @@ pub const COMMANDS: [(&str, Key); 19] = [
     ("/fusion-log", Key::CmdFusionLog),
     ("/fusion-settings", Key::CmdFusionSettings),
     ("/mouse", Key::CmdMouse),
+    ("/opencode", Key::CmdOpenCode),
     ("/persistent", Key::CmdPersistent),
     ("/pin", Key::CmdPin),
     ("/queue", Key::CmdQueue),
@@ -11778,14 +11779,17 @@ mod tests {
         let shot = dir.path().join("shot.png");
         std::fs::write(&shot, b"\x89PNG\r\n\x1a\n").unwrap();
 
-        let messages = crate::session_rows::rows_to_messages(&[serde_json::json!({
-            "id": "u1",
-            "role": "user",
-            "blocks": [{"kind": "text", "text": "look at this"}],
-            "metadata": {"attachments": [
-                {"kind": "image", "path": shot.to_string_lossy(), "name": "shot.png"},
-            ]},
-        })]);
+        let messages = crate::session_rows::rows_to_messages(
+            &[serde_json::json!({
+                "id": "u1",
+                "role": "user",
+                "blocks": [{"kind": "text", "text": "look at this"}],
+                "metadata": {"attachments": [
+                    {"kind": "image", "path": shot.to_string_lossy(), "name": "shot.png"},
+                ]},
+            })],
+            Language::En,
+        );
         let width = layout::chat_inner(120);
         let mut chat = crate::components::chat_area::ChatArea::new(width, None);
         for message in messages {

@@ -2124,6 +2124,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum 0.8.9",
  "base32",
  "base64 0.23.1",
  "boa_engine",

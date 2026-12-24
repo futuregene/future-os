@@ -2,6 +2,8 @@
 export interface TranscriptMessage {
   id: string;
   role: "assistant" | "system" | "tool" | "user";
+  /** An automatic Persistent Mode continuation — a divider, not the reader's prompt. */
+  persistentAutoRound?: number;
 }
 
 /**
@@ -23,7 +25,7 @@ export type MessageIndex = number;
 export function questionIndices(messages: readonly TranscriptMessage[]): MessageIndex[] {
   const indices: MessageIndex[] = [];
   messages.forEach((message, index) => {
-    if (message.role === "user")
+    if (message.role === "user" && !message.persistentAutoRound)
       indices.push(index);
   });
   return indices;

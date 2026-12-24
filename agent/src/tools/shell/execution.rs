@@ -463,18 +463,6 @@ async fn spawn_shell_impl(
     }
     #[cfg(not(windows))]
     let _ = approved_capability;
-    // Unix: wrap in a subshell to merge stderr into stdout, preserving the
-    // original interleaving order that separate pipes lose. Internal
-    // redirections in the user's command are respected inside the subshell;
-    // only the subshell's own stderr (empty after the merge) goes to /dev/null.
-    #[cfg(not(windows))]
-    let merged_cmd = format!("( {} ) 2>&1", command);
-    // Windows: `( … ) 2>&1` is a bash-ism — PowerShell's `( … )` rejects
-    // multi-statement commands. The PowerShell wrapper built by
-    // `sandbox::shell_invocation` does the stderr merge and exit-code capture
-    // itself, so the command passes through unmodified.
-    #[cfg(windows)]
-    let merged_cmd = command.to_string();
     // Preparation can scan a large workspace before a child exists. Let Abort
     // cancel that scan as well as the process execution below.
     let interrupt_flag = TOOL_SCOPE
@@ -486,13 +474,14 @@ async fn spawn_shell_impl(
     #[cfg(target_os = "linux")]
     let preparation = {
         let sandbox = sandbox.clone();
+        let command = command.to_owned();
         let cwd = cwd.clone();
         let cancelled = interrupt_flag.clone();
         let deadline = Instant::now() + duration(timeout_secs);
         let child_work = crate::service::work::process_child_work();
         let worker = tokio::task::spawn_blocking(move || {
             let _child_work = child_work;
-            sandbox.prepare_shell_for_cwd_with_cancel(&merged_cmd, escalated, &cwd, &|| {
+            sandbox.prepare_shell_for_cwd_with_cancel(&command, escalated, &cwd, &|| {
                 cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline
             })
         });
@@ -510,7 +499,7 @@ async fn spawn_shell_impl(
         }
     };
     #[cfg(not(target_os = "linux"))]
-    let preparation = sandbox.prepare_shell_for_cwd(&merged_cmd, escalated, &cwd);
+    let preparation = sandbox.prepare_shell_for_cwd(command, escalated, &cwd);
     let prepared =
         preparation.map_err(|error| anyhow!("Failed to initialize OS sandbox: {error}"))?;
     if interrupt_flag.load(Ordering::Relaxed) {
@@ -546,17 +535,18 @@ async fn spawn_shell_impl(
     // same directory are discoverable by shell commands. (map + discard: a
     // lone if-let closing brace here collected a phantom zero-count region.)
     let _ = path_with_own_dir(std::env::current_exe()).map(|path| child.env("PATH", path));
-    child.stdout(std::process::Stdio::piped());
-    // Plain Unix shells merge in the subshell. Linux sandbox helpers instead
-    // dup stderr to stdout before exec (PreparedShell::into_command), preserving
-    // initialization errors emitted before that subshell even exists.
-    // Windows: PowerShell's own failures (a parse error in the
-    // -Command string never executes the 2>&1 merge) surface only on the
-    // process's stderr — capture it so those errors aren't silently dropped.
-    #[cfg(not(windows))]
-    child.stderr(std::process::Stdio::null());
+    // Merge at the file descriptors, not by rewriting the script. This keeps
+    // heredoc delimiters intact and captures even pre-execution parse errors.
+    #[cfg(unix)]
+    let mut stdout = {
+        let (reader, writer) = std::io::pipe()?;
+        child.stdout(writer.try_clone()?).stderr(writer);
+        tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())?
+    };
     #[cfg(windows)]
-    child.stderr(std::process::Stdio::piped());
+    child
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     child.kill_on_drop(true);
     // Run the shell as the leader of its own process group so abort/timeout can kill
     // the whole tree. kill_on_drop alone only SIGKILLs the shell itself, leaving
@@ -568,6 +558,8 @@ async fn spawn_shell_impl(
     let mut spawned = child
         .spawn()
         .map_err(|e| anyhow!("Failed to run shell command: {}", e))?;
+    // Command retains the parent copies of both writers until dropped.
+    drop(child);
     mark_started();
     #[cfg(unix)]
     let pgid = spawned.id().map(|id| id as i32);
@@ -585,6 +577,7 @@ async fn spawn_shell_impl(
     #[cfg(windows)]
     let mut stderr_output = Vec::new();
     // Read stdout incrementally — on timeout we keep whatever was captured.
+    #[cfg(windows)]
     let mut stdout = spawned
         .stdout
         .take()

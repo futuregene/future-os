@@ -107,6 +107,8 @@
     "time": "时间",
     "saving": "保存中…",
     "weekdayRequired": "请至少选择每周运行的某一天。",
+    "positiveInteger": "{{field}}必须是正整数。",
+    "numberRange": "{{field}}请填写 1 至 {{max}} 之间的整数。",
     "timeRequired": "请选择运行时间。",
     "day": "每月几号",
     "shortMonthHint": "没有该日期的月份自动顺延到当月最后一天。",

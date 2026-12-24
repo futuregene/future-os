@@ -7,9 +7,9 @@ import { ModelsPage } from "./ModelsPage";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const mocks = vi.hoisted(() => ({ listAgentProviders: vi.fn() }));
+const mocks = vi.hoisted(() => ({ listAgentProviders: vi.fn(), codexAdapter: vi.fn(), opencodeAdapter: vi.fn(), agyAdapter: vi.fn() }));
 
-vi.mock("../../integrations/agent/providers", () => ({ listAgentProviders: mocks.listAgentProviders }));
+vi.mock("../../integrations/agent/providers", () => mocks);
 
 // Opening this page is a "show me the catalogue" moment, so it asks the agent
 // for a background refresh. Pinned here so the wiring cannot be dropped
@@ -64,6 +64,9 @@ const TWO_MODEL_PROVIDER = [
 const roots: { root: ReturnType<typeof createRoot>; container: HTMLElement }[] = [];
 
 beforeEach(() => {
+  mocks.codexAdapter.mockReset().mockResolvedValue({ enabled: false, state: "disabled" });
+  mocks.opencodeAdapter.mockReset().mockResolvedValue({ enabled: false, state: "disabled" });
+  mocks.agyAdapter.mockReset().mockResolvedValue({ enabled: false, state: "disabled" });
   mocks.listAgentProviders.mockReset();
   mocks.listAgentProviders.mockResolvedValue(PROVIDERS_VIEW);
   refreshMocks.requestModelCatalogRefresh.mockReset();
@@ -113,7 +116,7 @@ function switches(container: HTMLElement) {
 }
 
 function sectionTitles(container: HTMLElement) {
-  return [...container.querySelectorAll("h3")].map(node => node.textContent);
+  return [...container.querySelectorAll("h3 button[aria-expanded]")].map(node => node.getAttribute("aria-label"));
 }
 
 function type(container: HTMLElement, value: string) {
@@ -123,6 +126,94 @@ function type(container: HTMLElement, value: string) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+describe("host CLI models", () => {
+  const rows = [
+    { id: "opencode-go/bar-free", label: "Foo", free: true, supportsImages: true, supportsAudio: true, supportsVideo: true },
+    { id: "opencode-go/bar", label: "Bar", free: false },
+  ];
+
+  it("replaces picker rows with the host catalogue and preserves an explicit selection across searches", async () => {
+    let selection: string[] | undefined = [rows[1]!.id];
+    mocks.opencodeAdapter.mockImplementation(async (action, ids) => {
+      if (action === "all_models" || action === "set_models")
+        selection = ids;
+      return {
+        enabled: true,
+        state: "ready",
+        allModels: !selection,
+        models: rows.map(row => ({ ...row, enabled: selection?.includes(row.id) ?? true })),
+      };
+    });
+    const onChangeVisibility = vi.fn();
+    const onModelsChanged = vi.fn();
+    const container = await renderPage({
+      hiddenModels: ["opencode-cli/opencode-go/bar"],
+      modelOptions: [model({ provider: "opencode-cli", id: "opencode-go/bar", label: "Bar" }), model({ provider: "codex-cli", id: "stale" })],
+      onChangeVisibility,
+      onModelsChanged,
+    });
+    const toggle = (label: string) => switches(container).find(node => node.getAttribute("aria-label") === label)!;
+    const click = (label: string) => act(async () => toggle(label).click());
+    expect(sectionTitles(container)).toEqual(["OpenCode CLI"]);
+    expect(switches(container)).toHaveLength(3);
+    expect(toggle("OpenCode CLI").getAttribute("aria-checked")).toBe("mixed");
+    expect(toggle("Bar").getAttribute("aria-checked")).toBe("true");
+    expect(toggle("Foo").getAttribute("aria-checked")).toBe("false");
+    expect(container.textContent).toContain("Free");
+    expect(container.textContent).toContain("opencode-go/bar-free · Text Image Audio Video");
+    expect(container.querySelector("option[value='opencode-cli/opencode-go/bar-free']")).toBeNull();
+    type(container, "bar-free");
+    await click("OpenCode CLI");
+    expect(mocks.opencodeAdapter).toHaveBeenCalledWith("set_models", [rows[0]!.id, rows[1]!.id]);
+    expect(toggle("Foo").getAttribute("aria-checked")).toBe("true");
+    type(container, "");
+    await click("OpenCode CLI");
+    expect(mocks.opencodeAdapter).toHaveBeenCalledWith("set_models", []);
+    await click("OpenCode CLI");
+    expect(mocks.opencodeAdapter).toHaveBeenCalledWith("all_models");
+    expect(container.textContent).toContain("New models are enabled automatically");
+    await click("Bar");
+    expect(mocks.opencodeAdapter).toHaveBeenCalledWith("set_models", [rows[0]!.id]);
+    expect(onModelsChanged).toHaveBeenCalledTimes(4);
+    expect(onChangeVisibility).not.toHaveBeenCalled();
+    expect(mocks.codexAdapter.mock.calls).toEqual([["status"]]);
+  });
+
+  it("keeps Antigravity selection independent when another adapter has the same model ID", async () => {
+    mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "ready", models: [
+      { id: "shared", label: "Gemini", enabled: false, supportsImages: true, supportsAudio: true, supportsVideo: true },
+      { id: "other", label: "Flash", enabled: true, supportsImages: true },
+    ] });
+    mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready", models: [{ id: "shared", label: "Other", enabled: true }] });
+    const onChangeVisibility = vi.fn();
+    const container = await renderPage({ modelOptions: [model({ provider: "agy-cli", id: "other", supportsVideo: true })], onChangeVisibility });
+    expect(sectionTitles(container)).toContain("Antigravity CLI");
+    expect(switches(container)).toHaveLength(5);
+    expect(container.querySelector("[title='Gemini']")?.nextElementSibling?.textContent).toBe("shared · Text Image Audio MP4 video");
+    expect(container.querySelector("[title='Flash']")?.nextElementSibling?.textContent).toBe("other · Text Image");
+    expect(container.querySelector("[title='Other']")?.nextElementSibling?.textContent).toBe("shared · Text");
+    await act(async () => switches(container).find(node => node.getAttribute("aria-label") === "Gemini")!.click());
+    expect(mocks.agyAdapter).toHaveBeenCalledWith("set_models", ["shared", "other"]);
+    expect(mocks.opencodeAdapter.mock.calls).toEqual([["status"]]);
+    expect(onChangeVisibility).not.toHaveBeenCalled();
+  });
+
+  it("can enable the last disabled model without opting into future models, and reconciles a failed write", async () => {
+    mocks.codexAdapter.mockResolvedValue({ enabled: true, state: "ready", models: [{ id: "gpt", label: "GPT", enabled: false }] });
+    mocks.opencodeAdapter.mockRejectedValueOnce(new Error("private details"));
+    const container = await renderPage({ modelOptions: [] });
+    expect(container.textContent).not.toContain("private details");
+    expect(container.textContent).toContain("Could not read");
+    expect(switches(container)).toHaveLength(2);
+    mocks.codexAdapter.mockRejectedValueOnce(new Error("private details"));
+    await act(async () => switches(container)[1]!.click());
+    expect(mocks.codexAdapter.mock.calls).toEqual([["status"], ["set_models", ["gpt"]], ["status"]]);
+    expect(container.textContent).toContain("Could not apply");
+    expect(container.textContent).not.toContain("private details");
+    expect(switches(container)[1]!.getAttribute("aria-checked")).toBe("false");
+  });
+});
 
 describe("modelsPage default model", () => {
   it("shows the agent's effective default model as the one dropdown", async () => {
@@ -240,6 +331,19 @@ describe("modelsPage layout", () => {
 
     expect(container.textContent).toContain("No models loaded from the Agent");
     expect(sectionTitles(container)).toEqual([]);
+  });
+
+  it("restores collapsed groups after a search without changing model visibility", async () => {
+    const container = await renderPage();
+    const collapse = [...container.querySelectorAll("button")].find(node => node.textContent === "Collapse all")!;
+    act(() => collapse.click());
+    expect(switches(container)).toHaveLength(3);
+    type(container, "gpt");
+    expect(switches(container).some(node => node.ariaLabel === "GPT-5")).toBe(true);
+    type(container, "");
+    expect(switches(container)).toHaveLength(3);
+    act(() => collapse.click());
+    expect(switches(container).some(node => node.ariaLabel === "GPT-5")).toBe(true);
   });
 
   it("shows the no-match state when a search filters everything out", async () => {

@@ -1,6 +1,6 @@
 import type { RemotePeer } from "./remotePeerClient";
 import { ChevronLeft } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { TasksView } from "../tasks/TasksView";
@@ -39,7 +39,7 @@ export function RemoteTasksView({
   const [models, setModels] = useState<ReturnType<typeof remoteAgentModelOptions>>([]);
   const [error, setError] = useState<string | null>(null);
 
-  const backend = remoteTaskBackend(peer.desktopId);
+  const backend = useMemo(() => remoteTaskBackend(peer.desktopId), [peer.desktopId]);
 
   const loadModels = useCallback(async () => {
     setError(null);
@@ -100,6 +100,7 @@ export function RemoteTasksView({
           reported in the bar above rather than thrown into the editor. */}
       <div className="min-h-0 flex-1">
         <TasksView
+          key={peer.desktopId}
           backend={backend}
           leftPanelExpanded={leftPanelExpanded}
           modelOptions={models}

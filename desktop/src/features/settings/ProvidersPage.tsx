@@ -1,12 +1,12 @@
 import type { FutureSessionStatus } from "../../components/layout/hooks/useFutureAccount";
 import type { BuiltinProvider, CustomProvider, ProvidersView } from "../../integrations/agent/providers";
+import { Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { syncFutureModels } from "../../integrations/agent/agentClient";
 import {
-  codexAdapter,
   deleteCustomProvider,
   listAgentProviders,
   peekAgentProviders,
@@ -18,9 +18,10 @@ import { errorMessage } from "../../lib/errors";
 import { emitFutureEvent, onFutureEvent } from "../../lib/futureEvents";
 import { useAsyncResource } from "../../lib/useAsyncResource";
 import { BuiltinProviderKeyDialog } from "./BuiltinProviderKeyDialog";
-import { CodexAdapterSettings } from "./CodexAdapterSettings";
+import { CliAdapterSettings } from "./CliAdapterSettings";
 import { CustomProviderDialog } from "./CustomProviderDialog";
 import { SettingsList, SettingsRow, SettingsSection } from "./SettingsPrimitives";
+import { CLI_ADAPTERS } from "./useCliAdapter";
 
 const DEFAULT_BUILTIN_PROVIDER_IDS = [
   "future",
@@ -173,14 +174,102 @@ export function ProvidersPage({
       {actionError ? <p className="text-sm text-danger">{actionError}</p> : null}
       {hint ? <p className="text-sm text-ink-soft">{hint}</p> : null}
 
-      <CodexAdapterSettings request={codexAdapter} onChanged={onProvidersChanged} />
+      <SettingsSection
+        title={t("providers.customTitle")}
+        action={(
+          <Button
+            onClick={() => {
+              setEditing(null);
+              setDialogOpen(true);
+            }}
+            size="sm"
+            variant="secondary"
+          >
+            {t("providers.addCustom")}
+          </Button>
+        )}
+      >
+        {providers && providers.custom.length > 0
+          ? (
+              <SettingsList>
+                {providers.custom.map(provider => (
+                  <SettingsRow
+                    compact
+                    key={provider.id}
+                    title={(
+                      <div className="flex flex-wrap items-baseline gap-x-3">
+                        <span className="truncate" title={provider.name}>{provider.name}</span>
+                        <span className="min-w-0 flex-auto truncate text-xs font-normal text-ink-muted" title={provider.baseUrl}>{provider.baseUrl}</span>
+                        <span className="shrink-0 text-xs font-normal whitespace-nowrap text-ink-muted">
+                          {t("providers.modelsCount", { count: provider.models.length })}
+                        </span>
+                      </div>
+                    )}
+                  >
+                    {confirmingDelete === provider.id
+                      ? (
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-ink-muted">{t("providers.confirmRemove")}</span>
+                            <Button onClick={() => void handleDelete(provider.id)} size="sm" variant="danger">
+                              {t("providers.remove")}
+                            </Button>
+                            <Button onClick={() => setConfirmingDelete(null)} size="sm" variant="secondary">
+                              {t("providers.cancel")}
+                            </Button>
+                          </div>
+                        )
+                      : (
+                          <div className="flex items-center gap-2">
+                            <Button
+                              onClick={() => {
+                                setEditing(provider);
+                                setDialogOpen(true);
+                              }}
+                              size="xs"
+                              variant="ghost"
+                            >
+                              {t("providers.edit")}
+                            </Button>
+                            <Button
+                              aria-label={`${t("providers.remove")} · ${provider.name}`}
+                              title={t("providers.remove")}
+                              className="text-ink-muted hover:text-danger"
+                              onClick={() => setConfirmingDelete(provider.id)}
+                              size="xs"
+                              variant="ghost"
+                            >
+                              <Trash2 aria-hidden className="size-3.5" />
+                              <span className="sr-only">{t("providers.remove")}</span>
+                            </Button>
+                          </div>
+                        )}
+                  </SettingsRow>
+                ))}
+              </SettingsList>
+            )
+          : <p className="text-sm text-ink-muted">{t("providers.noCustom")}</p>}
+      </SettingsSection>
+
+      <SettingsSection title={t("providers.cliTitle")}>
+        <SettingsList>
+          {CLI_ADAPTERS.map(adapter => (
+            <CliAdapterSettings key={adapter} adapter={adapter} onChanged={onProvidersChanged} />
+          ))}
+        </SettingsList>
+      </SettingsSection>
+
       <SettingsSection title={t("providers.builtinTitle")}>
         <SettingsList>
           {visibleBuiltinProviders.map(provider => (
             <SettingsRow
+              compact
               key={provider.id}
-              title={provider.name}
-              description={t("providers.builtinModelsCount", { count: provider.modelCount })}
+              title={(
+                <span className="flex flex-wrap items-baseline gap-x-3">
+                  <span className="truncate" title={provider.name}>{provider.name}</span>
+                  <span className="text-xs font-normal text-ink-muted">{t("providers.builtinModelsCount", { count: provider.modelCount })}</span>
+                </span>
+              )}
             >
               {provider.id === "future" && !communityEdition
                 ? (
@@ -247,78 +336,6 @@ export function ProvidersPage({
               </Button>
             )
           : null}
-      </SettingsSection>
-
-      <SettingsSection
-        title={t("providers.customTitle")}
-        action={(
-          <Button
-            onClick={() => {
-              setEditing(null);
-              setDialogOpen(true);
-            }}
-            size="sm"
-            variant="secondary"
-          >
-            {t("providers.addCustom")}
-          </Button>
-        )}
-      >
-        {providers && providers.custom.length > 0
-          ? (
-              <SettingsList>
-                {providers.custom.map(provider => (
-                  <SettingsRow
-                    key={provider.id}
-                    title={provider.name}
-                    description={(
-                      <div className="flex items-baseline gap-2">
-                        <span className="truncate">{provider.baseUrl}</span>
-                        <span className="shrink-0 whitespace-nowrap">
-                          {t("providers.modelsCount", { count: provider.models.length })}
-                        </span>
-                      </div>
-                    )}
-                  >
-                    {confirmingDelete === provider.id
-                      ? (
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs text-ink-muted">{t("providers.confirmRemove")}</span>
-                            <Button onClick={() => void handleDelete(provider.id)} size="sm" variant="danger">
-                              {t("providers.remove")}
-                            </Button>
-                            <Button onClick={() => setConfirmingDelete(null)} size="sm" variant="secondary">
-                              {t("providers.cancel")}
-                            </Button>
-                          </div>
-                        )
-                      : (
-                          <div className="flex items-center gap-2">
-                            <Button
-                              onClick={() => {
-                                setEditing(provider);
-                                setDialogOpen(true);
-                              }}
-                              size="sm"
-                              variant="secondary"
-                            >
-                              {t("providers.edit")}
-                            </Button>
-                            <Button
-                              className="text-ink-soft hover:text-danger"
-                              onClick={() => setConfirmingDelete(provider.id)}
-                              size="sm"
-                              variant="secondary"
-                            >
-                              {t("providers.remove")}
-                            </Button>
-                          </div>
-                        )}
-                  </SettingsRow>
-                ))}
-              </SettingsList>
-            )
-          : <p className="text-sm text-ink-muted">{t("providers.noCustom")}</p>}
       </SettingsSection>
 
       <CustomProviderDialog

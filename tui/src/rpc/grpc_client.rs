@@ -1168,11 +1168,17 @@ impl GrpcClient {
         Ok(())
     }
 
-    pub async fn codex_adapter(&self, action: &str) -> Result<Value, String> {
+    pub async fn cli_adapter(
+        &self,
+        adapter: future_rpc::cli_adapter::CliAdapter,
+        action: &str,
+        enabled_models: Vec<String>,
+    ) -> Result<Value, String> {
         self.call(
-            "codex_adapter",
+            adapter.command(),
             RpcCommand {
                 message: action.into(),
+                enabled_models,
                 ..Default::default()
             },
         )
@@ -2888,6 +2894,9 @@ pub(crate) mod tests {
                                 cost: 1.5,
                                 estimated_cost_cny: Some(1.5),
                                 estimate_partial: Some(false),
+                                estimated_cost_usd: None,
+                                open_code_cost_usd: None,
+                                open_code_partial: None,
                                 provider_credits: Some(0.),
                                 credits_partial: Some(true),
                             },

@@ -274,6 +274,7 @@ impl Loop {
         for message in messages.iter_mut() {
             message.ensure_journal_entry_id();
         }
+        let opencode_run = crate::llm::opencode::Run::new(&self.session_id);
         let mut viewed_images = crate::tools::view_image::RunImages::default();
         let mut active_checkpoint = self.active_checkpoint.lock().clone();
         let mut context_manager = self.context_manager.clone();
@@ -452,6 +453,7 @@ impl Loop {
                 })
                 .unwrap_or_else(|| super::request_usage::Pricing::new(model_ref, None));
             let mut output_reserve = 0;
+            let mut provider_input_limit = None;
             if let (Some(registry), Some(manager)) =
                 (&self.model_registry, context_manager.as_mut())
             {
@@ -459,6 +461,7 @@ impl Loop {
                     registry.read().resolve_request_target(model_ref)
                 {
                     output_reserve = crate::models::effective_max_tokens(&model);
+                    provider_input_limit = model.declared_input_limit;
                     manager.context_window = model.context_window.max(1);
                     let (reserve_tokens, keep_recent_tokens) =
                         crate::compaction::context_token_budgets(manager.context_window);
@@ -511,6 +514,7 @@ impl Loop {
             // committing a checkpoint could not push the next request past admission; with
             // the guidance gone there is nothing to reserve and nothing to keep in step.
             let budget_system = request_system_prompt.as_str();
+            projected.usage.provider_input_limit = provider_input_limit;
             crate::compaction::set_request_budget(
                 &mut projected,
                 budget_system,
@@ -933,6 +937,10 @@ impl Loop {
             // must never take over a conversation's pending Codex tool calls.
             let stage_request =
                 crate::llm::codex::SESSION.scope(self.session_id.clone(), stage_request);
+            let stage_request =
+                crate::llm::agy::SESSION.scope(self.session_id.clone(), stage_request);
+            let stage_request =
+                crate::llm::opencode::SESSION.scope(opencode_run.clone(), stage_request);
             let stream_result = match self
                 .await_or_interrupt(stage_request, interrupt_rx.as_mut())
                 .await
@@ -946,7 +954,12 @@ impl Loop {
             let mut rx = match stream_result {
                 Ok(rx) => rx,
                 Err(last_error) => {
-                    if last_error.to_string().contains("[FUSION_STAGE_TIMEOUT]") {
+                    // A transient generation may already have consumed quota. Do not replay it.
+                    if last_error.is::<crate::llm::InactiveCliModel>()
+                        || last_error.is::<crate::llm::opencode::RequestError>()
+                        || last_error.is::<crate::llm::agy::RequestError>()
+                        || last_error.to_string().contains("[FUSION_STAGE_TIMEOUT]")
+                    {
                         return Err(last_error);
                     }
                     if self.config.max_retries > 0
@@ -957,8 +970,13 @@ impl Loop {
                         // only runs BEFORE a turn (based on last turn's token
                         // count), so it can't help on the first call.
                         let err_msg = format!("{last_error}");
-                        if is_retryable_size_error(&err_msg) {
-                            self.remember_provider_context_rejection(&err_msg);
+                        let local_replay = last_error.is::<crate::llm::agy::ReplayLimit>();
+                        if is_retryable_size_error(&err_msg) || local_replay {
+                            // A byte ceiling on cold history is not evidence of
+                            // a smaller model window. Keep the warm token limit.
+                            if !local_replay {
+                                self.remember_provider_context_rejection(&err_msg);
+                            }
                             if let Some(checkpoint_id) = provider_limit_checkpoint_id.as_deref() {
                                 return Err(anyhow!(
                                     "context was compacted but the provider still rejected it after checkpoint {checkpoint_id}; refusing repeated compaction for the same model step"
@@ -1007,6 +1025,7 @@ impl Loop {
                                 None,
                                 manager.context_window.max(1) as u64,
                             );
+                            projected.usage.provider_input_limit = provider_input_limit;
                             crate::compaction::set_request_budget(
                                 &mut projected,
                                 budget_system,
@@ -1033,7 +1052,9 @@ impl Loop {
                                 Some(&emit_provider_limit_started),
                                 ctx.compaction_journal.as_ref(),
                                 &provider_limit_operation_id,
-                                Some(self.provider.as_ref()),
+                                // Oversized AGY history cannot be sent to a second
+                                // summarizer either. Build local, journaled evidence.
+                                (!local_replay).then_some(self.provider.as_ref()),
                                 Some(compaction_system_prompt),
                                 &tool_defs,
                                 Some(&record_summary_usage),
@@ -1111,6 +1132,11 @@ impl Loop {
                                     return Err(anyhow!(error));
                                 }
                             }
+                        }
+                        if local_replay {
+                            // No provider request or rate limit to back off from.
+                            retry_attempt += 1;
+                            continue;
                         }
                         // Don't burn a retry (and its backoff) if the user
                         // already asked to stop.
@@ -2409,9 +2435,7 @@ impl Loop {
         if cost > 0.0 {
             *self.cumulative_cost.lock() += cost;
         }
-        self.cumulative_cost_split
-            .lock()
-            .record_request(parts, pricing.priced(), u.credit_cost);
+        pricing.record_session(&mut self.cumulative_cost_split.lock(), u, parts);
     }
 }
 

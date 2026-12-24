@@ -1,0 +1,29 @@
+{
+  "prompt": "请读取当前目录的 SPEC.md，按要求修复 solution.py，只修改这一个文件。不要联网、安装依赖或访问目录外的文件。可在本目录自行验证。完成后只回复 DONE。",
+  "tasks": {
+    "ranges": {
+      "SPEC.md": "free(lo, hi, busy) returns a sorted list of (start,end) tuples describing the maximal FREE half-open intervals of positive length in [lo,hi). busy is an unsorted list of half-open integer endpoint pairs. Ignore empty or reversed intervals. Values may be negative or very large. Return [] for an empty or reversed window. Do not iterate over the coordinate space.\nUse Python 3. Standard library only. No I/O, no mutation of arguments. Preserve the public API.\n",
+      "solution.py": "def free(lo, hi, busy):\n    result = []\n    for start, end in sorted(busy):\n        if start > lo:\n            result.append((lo, start))\n        lo = end\n    if lo < hi:\n        result.append((lo, hi))\n    return result\n"
+    },
+    "split": {
+      "SPEC.md": "fields(s) -> list[str]. Split on unescaped | outside double quotes; retain empty fields (including an empty input). Double quotes toggle quoting anywhere and are removed; adjacent quoted and unquoted chunks concatenate. Inside AND outside quotes a backslash before |, double quote or backslash consumes the next character literally instead of applying its normal meaning. All other backslashes, including a trailing one, are retained literally. Do not trim spaces. An unmatched quote raises ValueError.\nUse Python 3. Standard library only. No I/O, no mutation of arguments. Preserve the public API.\n",
+      "solution.py": "def fields(s):\n    return [p.strip().strip('\"') for p in s.split('|')]\n"
+    },
+    "ledger": {
+      "SPEC.md": "balances(events, at) returns {account: sum of amounts} as of integer cutoff at (inclusive). Each event is (time, txid, account, amount); amount=None means cancellation. Among events with time <= at, keep just the most recent record per txid across ALL accounts, breaking same-time ties by LAST input position. A cancellation removes that txid; a later live record can restore it. Include accounts whose active records net to zero; omit accounts with no active record. Unsorted input, integer amounts. Must be linear time in event count.\nUse Python 3. Standard library only. No I/O, no mutation of arguments. Preserve the public API.\n",
+      "solution.py": "def balances(events, at):\n    totals = {}\n    for time, txid, who, amount in events:\n        if time < at and amount:\n            totals[who] = totals.get(who, 0) + amount\n    return totals\n"
+    },
+    "graph": {
+      "SPEC.md": "plan(deps, targets) returns a list of unique task names (strings) needed for targets, including targets. deps maps task name to a list of direct prerequisites; missing keys are leaves. Among ALL topological orders of this reachable subgraph choose the lexicographically smallest list (Python string order). Duplicate edges and targets are possible. Raise ValueError on any REACHABLE cycle; unrelated cycles must be ignored. Handle chains of 5,000 nodes without changing recursion settings. Aim for O((V+E) log V).\nUse Python 3. Standard library only. No I/O, no mutation of arguments. Preserve the public API.\n",
+      "solution.py": "def plan(deps, targets):\n    out = []\n    for t in targets:\n        out.extend(deps.get(t, []))\n        out.append(t)\n    return out\n"
+    },
+    "bucket": {
+      "SPEC.md": "allow(log, limit, width) -> list[bool] in ORIGINAL input order. log contains (integer timestamp, user) pairs, possibly unsorted. Process in ascending timestamp order, ties by original position. For each event accept iff that user has fewer than limit previously accepted events in (timestamp - width, timestamp], counting earlier ties but NOT the current event. Rejections consume no capacity. limit >= 0, width > 0. Aim for O(n log n).\nUse Python 3. Standard library only. No I/O, no mutation of arguments. Preserve the public API.\n",
+      "solution.py": "def allow(log, limit, width):\n    return [i < limit for i in range(len(log))]\n"
+    },
+    "rounding": {
+      "SPEC.md": "allocate(total, weights) -> list of integers, one per weight. total is a signed integer; weights is a list of nonnegative integers. Apportion abs(total) proportionally using floors then give remaining units to largest fractional remainders, ties to lower indices. Finally apply total's sign. Never allocate to zero weights. If sum(weights)==0 (including empty input), return all zeros of the same length if total==0; otherwise raise ValueError. Use exact arithmetic even beyond 2**80; no loop proportional to abs(total).\nUse Python 3. Standard library only. No I/O, no mutation of arguments. Preserve the public API.\n",
+      "solution.py": "def allocate(total, weights):\n    return [round(total * w / sum(weights)) for w in weights]\n"
+    }
+  }
+}

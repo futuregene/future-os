@@ -3,7 +3,9 @@
 //! Uses reqwest for HTTP + SSE streaming, matching Go's OpenAI SDK behavior.
 
 pub(crate) mod adapters;
+pub(crate) mod agy;
 pub(crate) mod codex;
+pub(crate) mod opencode;
 pub mod probe;
 #[cfg(test)]
 mod route_headers_tests;
@@ -23,6 +25,18 @@ use serde_json::Value;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+
+#[derive(Debug, thiserror::Error)]
+#[error("CLI model `{0}` is no longer available. Check the provider and model selection in Settings or choose another model.")]
+pub(crate) struct InactiveCliModel(String);
+
+/// Release only this conversation's idle transports. Active requests own
+/// their leases exclusively; another session must never be interrupted.
+pub(crate) fn forget_cli_session(session: &str) {
+    codex::forget(session);
+    opencode::forget(session);
+    agy::forget(session);
+}
 
 const DEFAULT_CONTENT_IDLE_SECS: u64 = 300;
 pub(crate) const UPSTREAM_DISCONNECTED: &str = "[UPSTREAM_DISCONNECTED]";
@@ -248,6 +262,10 @@ impl Client {
             .read()
             .resolve_request_target(&source.canonical_model)
             .ok_or_else(|| {
+                use crate::models::{CliAdapter, CliAdapterExt};
+                if CliAdapter::for_reference(&source.canonical_model).is_some() {
+                    return InactiveCliModel(source.canonical_model.clone()).into();
+                }
                 anyhow::anyhow!(
                     "model `{}` is no longer available and no configured replacement exists",
                     source.canonical_model
@@ -467,9 +485,7 @@ impl Client {
 
 /// Project attachment-backed media (image/audio/video) into the request for the
 /// target model's declared input modalities:
-/// - supported: re-hydrate blocks from attachment paths when the message does
-///   not already carry one (durable history strips base64 to keep the journal
-///   small);
+/// - supported: only legacy path-backed inputs may hydrate missing blocks;
 /// - unsupported: strip any block of that modality so a model switch never
 ///   sends media the upstream rejects.
 fn project_media_inputs(request: &mut schema::ModelRequest, caps: &schema::ModelCapabilities) {
@@ -519,11 +535,16 @@ fn project_media_inputs(request: &mut schema::ModelRequest, caps: &schema::Model
                 .retain(|block| !matches!(block, ContentBlock::Image { .. }));
         }
 
+        let frozen_av = message
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m.contains_key(crate::types::AgentMessage::FROZEN_AV_KEY));
         if caps.supports_audio_input {
-            if !message
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::Audio { .. }))
+            if !frozen_av
+                && !message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Audio { .. }))
             {
                 for (kind, path) in &attachments {
                     if kind != "audio" {
@@ -541,10 +562,11 @@ fn project_media_inputs(request: &mut schema::ModelRequest, caps: &schema::Model
         }
 
         if caps.supports_video_input {
-            if !message
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::Video { .. }))
+            if !frozen_av
+                && !message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Video { .. }))
             {
                 for (kind, path) in &attachments {
                     if kind != "video" {
@@ -754,6 +776,14 @@ impl LLMProvider for Client {
         }
         if target.route.provider_id == codex::PROVIDER && target.route.base_url == codex::ENDPOINT {
             return Ok(codex::stream(target, request));
+        }
+        if target.route.provider_id == agy::PROVIDER && target.route.base_url == agy::ENDPOINT {
+            return agy::stream(target, request).await;
+        }
+        if target.route.provider_id == opencode::PROVIDER
+            && target.route.base_url == opencode::ENDPOINT
+        {
+            return opencode::stream(target, request).await;
         }
         let http_client = self.http.select(target.route.skip_tls_verify);
         upload_inline_videos(http_client, &target, &mut request).await;
@@ -1324,6 +1354,23 @@ mod tests {
         assert_eq!(latest.capabilities.context_window, 32_000);
         assert!(latest.capabilities.supports_image_input);
         assert_eq!(latest.generation.max_output_tokens, Some(4_000));
+    }
+
+    #[test]
+    fn deselected_cli_models_are_not_transient_transport_errors() {
+        let registry = std::sync::Arc::new(parking_lot::RwLock::new(
+            crate::models::Registry::from_models_and_auth(vec![], "{}"),
+        ));
+        for id in [
+            "agy-cli/model",
+            "codex-cli/model",
+            "opencode-cli/opencode-go/model",
+        ] {
+            let client = Client::from_live_model(id.into(), registry.clone());
+            let error = client.target_for_request().unwrap_err();
+            assert!(error.is::<super::InactiveCliModel>());
+            assert!(error.to_string().contains(id));
+        }
     }
 
     #[test]
@@ -4060,6 +4107,51 @@ mod tests {
             .collect()
             .await;
         assert_eq!(server.requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn switching_models_does_not_read_new_bytes_for_path_only_media() {
+        use crate::types::{AgentMessage, InputModalities};
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("clip.mp3");
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&audio, b"new audio").unwrap();
+        std::fs::write(&video, b"new video").unwrap();
+        let mut request = canonical_request();
+        let meta = request.messages[0]
+            .metadata
+            .get_or_insert_with(Default::default);
+        meta.insert(
+            "attachments".into(),
+            serde_json::json!([
+                {"kind":"file", "path":audio}, {"kind":"video", "path":video}
+            ]),
+        );
+        meta.insert(AgentMessage::FROZEN_AV_KEY.into(), true.into());
+        let entry = crate::session::agent_message_to_entry(&request.messages[0]);
+        request.messages = crate::session::entries_to_agent_messages(
+            &[entry],
+            InputModalities {
+                audio: true,
+                video: true,
+                ..Default::default()
+            },
+        );
+        let caps = schema::ModelCapabilities {
+            supports_audio_input: true,
+            supports_video_input: true,
+            ..Default::default()
+        };
+        project_media_inputs(&mut request, &caps);
+        assert_eq!(request.messages[0].content.len(), 1);
+        // Legacy path-only input remains readable.
+        request.messages[0]
+            .metadata
+            .as_mut()
+            .unwrap()
+            .remove(AgentMessage::FROZEN_AV_KEY);
+        project_media_inputs(&mut request, &caps);
+        assert_eq!(request.messages[0].content.len(), 3);
     }
 
     #[tokio::test]

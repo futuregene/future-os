@@ -291,7 +291,12 @@
     "windowOverrun": "over this window's quota"
   },
   "models": {
-    "searchPlaceholder": "Search models…",
+    "searchPlaceholder": "Search models or providers",
+    "countHidden_one": "{{count}} model · {{hidden}} hidden",
+    "countHidden_other": "{{count}} models · {{hidden}} hidden",
+    "free": "Free",
+    "cliAuto": "New models are enabled automatically",
+    "cliManual": "New models are off by default",
     "pickerHint": "Turn a model on and it appears in the picker.",
     "defaultModel": {
       "title": "Default model",
@@ -304,13 +309,72 @@
       "text": "Text",
       "image": "Image",
       "audio": "Audio",
-      "video": "Video"
+      "video": "Video",
+      "mp4": "MP4 video"
     }
   },
   "providers": {
+    "agy": {
+      "title": "Antigravity CLI",
+      "hint": "Install agy on the host and sign in. Verified Gemini models accept images, audio and MP4 video. Check Models for the inputs your host supports. FutureOS controls tool approval. To prevent extra charges, ACP requires Use AI Credits to be off in agy /config. Privacy: In ACP mode, the CLI may automatically send your input, including media, to a separate model to generate a title. Estimates exclude these title requests. The CLI adds time and model metadata and may save conversation history on the host. Shared by all clients and off by default.",
+      "setup": {
+        "local": "Sign in to Antigravity CLI on this computer. Google will open in your browser. Models refresh after sign-in.",
+        "paired": "Run the command in a terminal on the paired computer, complete sign-in there, then select Recheck here.",
+        "signIn": "Sign in with Google",
+        "waiting": "Waiting for Google…",
+        "fallback": "Sign-in was not confirmed. Run agy login in a terminal on this computer, then select Recheck.",
+        "guide": "Installation guide",
+        "copy": "Copy command"
+      },
+      "checked": "Checked {{time}}",
+      "recheck": "Recheck",
+      "unavailable": "Could not read the host’s Antigravity settings. Try again.",
+      "saveFailed": "Could not apply the change. Check the host connection and try again.",
+      "state": {
+        "disabled": "Off",
+        "checking": "Checking…",
+        "ready": "Ready",
+        "not_installed": "Install Antigravity CLI (agy) on the host, sign in, then recheck.",
+        "login_required": "Sign in to Antigravity CLI (agy) on the host, then recheck.",
+        "incompatible": "Update Antigravity CLI on the host, then recheck.",
+        "no_models": "Antigravity returned no models. Check the host configuration.",
+        "timeout": "Antigravity timed out. Check the host’s connection and retry.",
+        "failed": "Could not start Antigravity. Check the CLI on the host and retry.",
+        "conflict": "Another provider uses the ID agy-cli. Resolve the conflict on the host."
+      }
+    },
+    "opencode": {
+      "title": "OpenCode CLI",
+      "hint": "Use OpenCode Go models on the host. Shared by all clients and off by default.",
+      "setup": {
+        "local": "Connect your account in OpenCode, or run the command below in a terminal and select Recheck."
+      },
+      "checked": "Checked {{time}}",
+      "recheck": "Recheck",
+      "unavailable": "Could not read the host’s OpenCode settings. Try again.",
+      "saveFailed": "Could not apply the change. Check the host connection and try again.",
+      "state": {
+        "disabled": "Off",
+        "checking": "Checking…",
+        "ready": "Ready",
+        "not_installed": "Install OpenCode CLI on the host, then recheck.",
+        "login_required": "Sign in to OpenCode on the host, then recheck.",
+        "incompatible": "Update OpenCode CLI on the host, then recheck.",
+        "no_models": "OpenCode returned no models. Check the host configuration.",
+        "timeout": "OpenCode timed out. Check the host’s connection and retry.",
+        "failed": "Could not start OpenCode. Check the CLI on the host and retry.",
+        "conflict": "Another provider uses the ID opencode-cli. Resolve the conflict on the host."
+      }
+    },
     "codex": {
       "title": "Codex CLI",
       "hint": "Use the host’s Codex login. Shared by all clients and off by default. Codex CLI determines how Ultra and Persistent work.",
+      "setup": {
+        "local": "Sign in to Codex in your browser. Models refresh after sign-in.",
+        "signIn": "Sign in to Codex",
+        "waiting": "Waiting for Codex…",
+        "fallback": "Sign-in was not confirmed. Run codex login on this computer, then select Recheck."
+      },
       "checked": "Checked {{time}}",
       "recheck": "Recheck",
       "unavailable": "Could not read the host’s Codex settings. Try again.",
@@ -329,6 +393,8 @@
       }
     },
     "loading": "Loading providers…",
+    "cliTitle": "Host CLI tools",
+    "cliHelp": "About {{name}}",
     "builtinTitle": "Built-in",
     "customTitle": "Custom",
     "addCustom": "+ Add custom provider",
@@ -597,9 +663,12 @@
   },
   "computerUse": {
     "title": "Computer Use",
-    "description": "Let the assistant view the screen and control the mouse and keyboard. Off by default; while off no helper starts and the tools and system prompt stay exactly as they are.",
-    "enabledNote": "Global master switch: a conversation also needs its own Computer Use switch beside Persistent Mode in the composer. Only then do models with image input get the computer tool and its system-prompt section. The first control of an app asks for your approval.",
+    "description": "Let the assistant see the screen and control the mouse and keyboard. The helper stays off when disabled.",
+    "enabledNote": "Also enable Computer Use in the conversation and choose a model that accepts images. You’ll be asked before first controlling each app.",
     "loading": "Reading status…",
+    "advanced": "Advanced diagnostics",
+    "checksPassed": "Required checks passed",
+    "checksFailed": "Needs attention",
     "prerequisitesTitle": "Prerequisites",
     "prerequisitesDescription": "Checked before the helper runs: platform, helper installation and version, system permissions, runtime tools, and the optional future CLI.",
     "prerequisitePlatform": "Platform",
@@ -614,6 +683,7 @@
     "prerequisiteMissing": "Missing",
     "prerequisiteOptionalMissing": "Optional, not found",
     "error": "The Computer Use setting did not take effect: {{message}}",
+    "permissionRequestFailed": "The Computer Use switch was saved, but the system permission prompt did not run: {{message}}",
     "platformUnsupported": {
       "title": "Not available on this platform yet",
       "description": "No Computer Use helper backend is available on this platform."

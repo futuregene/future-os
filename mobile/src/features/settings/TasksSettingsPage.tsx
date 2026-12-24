@@ -856,8 +856,14 @@ function TaskForm({
   // Only the models the user has enabled (Settings → Models), like the
   // composer — plus the task's own model when it has since been disabled, so
   // editing another field cannot silently rewrite it.
+  // OpenCode marked the introduction of host allowlists for Codex and
+  // OpenCode. Antigravity advertises its own selection capability.
+  const cliSelection = remote.capabilities?.has("opencode_adapter_v1");
+  const agySelection = remote.capabilities?.has("agy_adapter_v1");
   const enabledModels = (models.data ?? []).filter(
-    model => !(settings?.hiddenModels ?? []).includes(modelReference(model)),
+    model => (cliSelection && (model.provider === "codex-cli" || model.provider === "opencode-cli"))
+      || (agySelection && model.provider === "agy-cli")
+      || !(settings?.hiddenModels ?? []).includes(modelReference(model)),
   );
   const pinnedModel = draft.modelId && !enabledModels.some(model => modelKey(model) === draft.modelId)
     ? draft.modelId

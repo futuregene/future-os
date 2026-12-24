@@ -72,10 +72,6 @@ pub const DEFAULT_APPS: &[DefaultApp] = &[
             ("style.css", include_str!("daily-toolkit/style.css")),
         ],
     },
-    DefaultApp {
-        id: "quick-reference",
-        files: &[("app.json", include_str!("quick-reference/app.json"))],
-    },
 ];
 
 const STATE_FILE: &str = ".future-default-state.json";
@@ -342,30 +338,7 @@ mod tests {
         for app in DEFAULT_APPS {
             let manifest =
                 manifest::load(&root, app.id).unwrap_or_else(|error| panic!("{}: {error}", app.id));
-            if app.id == "quick-reference" {
-                let lite = manifest
-                    .lite
-                    .as_ref()
-                    .expect("quick-reference is a lite app");
-                assert!(manifest.backend.is_none());
-                let kinds: Vec<&str> = lite
-                    .components
-                    .iter()
-                    .map(|component| match component {
-                        crate::apps::LiteComponent::Metric { .. } => "metric",
-                        crate::apps::LiteComponent::Text { .. } => "text",
-                        crate::apps::LiteComponent::List { .. } => "list",
-                        crate::apps::LiteComponent::Table { .. } => "table",
-                        crate::apps::LiteComponent::Bar { .. } => "bar",
-                        crate::apps::LiteComponent::Line { .. } => "line",
-                    })
-                    .collect();
-                for kind in ["metric", "text", "list", "table", "bar", "line"] {
-                    assert!(kinds.contains(&kind), "quick-reference shows {kind}");
-                }
-            } else {
-                assert!(manifest.backend.is_some(), "{} has a backend", app.id);
-            }
+            assert!(manifest.backend.is_some(), "{} has a backend", app.id);
             assert!(manifest::app_dir(&root, app.id).join("data").is_dir());
         }
         // Each HTML starter ships both editable source and its self-contained entry.

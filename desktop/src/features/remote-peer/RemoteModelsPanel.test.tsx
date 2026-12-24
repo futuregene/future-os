@@ -14,6 +14,8 @@ import { RemoteModelsPanel } from "./RemoteModelsPanel";
  * (turning a provider off must not save only the rows currently rendered).
  */
 
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("../../integrations/tauri/invoke", () => ({ invokeCommand: invoke }));
 const listRemoteSettingsModels = vi.fn<(desktopId: string) => Promise<unknown[]>>();
 vi.mock("./remotePeerClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./remotePeerClient")>();
@@ -38,7 +40,7 @@ const peer: RemotePeer = {
   pairId: "pair_1",
 };
 
-async function mount(props: { hidden?: string[]; online?: boolean } = {}) {
+async function mount(props: { hidden?: string[]; online?: boolean; features?: string[] } = {}) {
   const onChangeHidden = vi.fn();
   const container = document.createElement("div");
   document.body.append(container);
@@ -49,7 +51,7 @@ async function mount(props: { hidden?: string[]; online?: boolean } = {}) {
         available={props.online ?? true}
         hidden={props.hidden ?? []}
         onChangeHidden={onChangeHidden}
-        peer={peer}
+        peer={{ ...peer, features: props.features ?? [], connected: props.online ?? true }}
       />,
     );
   });
@@ -84,6 +86,7 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   document.body.innerHTML = "";
+  invoke.mockReset();
   listRemoteSettingsModels.mockReset().mockResolvedValue([
     { id: "gpt-5", label: "GPT-5", provider: "openai" },
     { id: "o3", provider: "openai" },
@@ -91,6 +94,49 @@ beforeEach(() => {
     // A model with no provider: its reference is the bare id.
     { id: "local-llama" },
   ]);
+});
+
+it.each([
+  ["opencode", "OpenCode CLI", "remote_peer_opencode_adapter", "opencode-go/foo"],
+  ["agy", "Antigravity CLI", "remote_agy_adapter", "gemini-4-neon-high"],
+])("edits only the paired %s adapter and refreshes that host's picker, even when no CLI rows were enabled", async (adapter, title, commandName, id) => {
+  let enabled = false;
+  invoke.mockImplementation(async (command, args) => {
+    if (command === commandName) {
+      if (args.action === "set_models")
+        enabled = true;
+      return { enabled: true, state: "ready", models: [{ id, label: "Foo", enabled, free: adapter === "opencode", supportsAudio: true, supportsVideo: true }] };
+    }
+    return { models: [] };
+  });
+  const view = await mount({ features: [`${adapter}_adapter_v1`] });
+  expect(invoke.mock.calls).toEqual([[commandName, { desktopId: "desktop_a", action: "status" }]]);
+  await view.search(title);
+  expect(view.text()).toContain(`${adapter}-cli/${id}`);
+  if (adapter === "agy")
+    expect(view.text()).toContain("Text Audio MP4 video");
+  expect(view.switchFor("Foo")!.getAttribute("aria-checked")).toBe("false");
+  await act(async () => view.switchFor("Foo")!.click());
+  expect(invoke).toHaveBeenCalledWith(commandName, { desktopId: "desktop_a", action: "set_models", modelIds: [id] });
+  expect(invoke.mock.calls.some(([, args]) => args.desktopId === "desktop_a" && args.command?.type === "list_models")).toBe(true);
+  expect(view.onChangeHidden).not.toHaveBeenCalled();
+  expect(view.switchFor("Foo")!.getAttribute("aria-checked")).toBe("true");
+  await view.unmount();
+});
+
+it("retains ordinary switches on hosts without a model-selection capability", async () => {
+  listRemoteSettingsModels.mockResolvedValue([{ provider: "codex-cli", id: "gpt", label: "GPT" }]);
+  const legacy = await mount();
+  expect(invoke).not.toHaveBeenCalled();
+  await act(async () => legacy.switchFor("GPT")!.click());
+  expect(legacy.onChangeHidden).toHaveBeenCalledWith(["codex-cli/gpt"]);
+  await legacy.unmount();
+
+  invoke.mockResolvedValue({ enabled: true, state: "ready", modelCount: 1 });
+  const countOnly = await mount({ features: ["codex_adapter_v1"] });
+  await act(async () => countOnly.switchFor("GPT")!.click());
+  expect(countOnly.onChangeHidden).toHaveBeenCalledWith(["codex-cli/gpt"]);
+  await countOnly.unmount();
 });
 
 it("groups the host's models by provider, and counts them", async () => {
@@ -157,12 +203,12 @@ it("writes the whole group from its own switch", async () => {
   await view.unmount();
 });
 
-/** A provider whose models are all hidden reads as hidden, and shows the count. */
+/** A provider with some models hidden reports a mixed state, like a CLI provider. */
 it("reports how many of a group's models are hidden", async () => {
   const view = await mount({ hidden: ["openai/o3"] });
 
   expect(view.text()).toContain("1 hidden");
-  expect(view.switchFor("Toggle every model under openai")!.getAttribute("aria-checked")).toBe("false");
+  expect(view.switchFor("Toggle every model under openai")!.getAttribute("aria-checked")).toBe("mixed");
   await view.unmount();
 });
 
@@ -179,6 +225,21 @@ it("filters the list as the user types", async () => {
   // Clearing the search restores what was folded away.
   await view.search("");
   expect(view.text()).toContain("openai");
+  await view.unmount();
+});
+
+it("keeps folds across a search and limits bulk changes to matches", async () => {
+  const view = await mount();
+  await act(async () => view.foldFor("Collapse all")!.click());
+  expect(view.switchFor("Opus")).toBeNull();
+  await view.search("GPT-5");
+  expect(view.switchFor("GPT-5")).not.toBeNull();
+  await act(async () => view.switchFor("Toggle matching models under openai")!.click());
+  expect(view.onChangeHidden).toHaveBeenCalledWith(["openai/gpt-5"]);
+  await view.search("");
+  expect(view.switchFor("GPT-5")).toBeNull();
+  await act(async () => view.foldFor("Expand all")!.click());
+  expect(view.switchFor("Opus")).not.toBeNull();
   await view.unmount();
 });
 

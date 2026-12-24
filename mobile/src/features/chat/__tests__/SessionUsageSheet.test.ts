@@ -70,29 +70,48 @@ function updateUsage(next: ComponentProps<typeof SessionUsageSheet>["usage"]) {
 
 const totals = () => {
   const rendered = texts();
-  return rendered.slice(rendered.indexOf("chat.usageCredits"), rendered.indexOf("chat.usageHint"));
+  return rendered.slice(rendered.indexOf("chat.usageApiEstimate"), rendered.indexOf("chat.usageHint"));
 };
 
 test("separates Future credits from the CNY estimate without using the legacy mixed total", () => {
   expect(texts()).toContain("chat.usageCostEstimate");
-  expect(totals()).toEqual(["chat.usageCredits", "12.3456", "chat.usageApiEstimate", "¥1.2345"]);
+  expect(totals()).toEqual(["chat.usageApiEstimate", "¥1.2345", "chat.usageCredits", "12.3456"]);
   expect(texts().join(" ")).not.toContain("98.76");
+});
+
+test("keeps both estimates, the OpenCode record and credits separate, including zero and unknown", () => {
+  updateUsage({ ...usage, estimatedCostUsd: 1.2345 / 7, openCodeCostUsd: 0.00732 });
+  expect(totals()).toEqual(["chat.usageApiEstimate", "¥1.2345", "/ ", "$0.176357", "chat.usageOpenCode", "$0.00732", "chat.usageCredits", "12.3456"]);
+  updateUsage({ ...usage, providerCredits: undefined, openCodeCostUsd: 0, openCodePartial: true, estimatedCostUsd: 0.00000002 });
+  expect(totals()).toContain("$<0.000001");
+  expect(totals().slice(-3)).toEqual(["chat.usageOpenCode", "chat.usagePartial", "$0"]);
+  expect(texts()).not.toContain("chat.usageCredits");
+  updateUsage({ ...usage, providerCredits: undefined, openCodePartial: true });
+  expect(totals().slice(-2)).toEqual(["chat.usageOpenCode", "chat.usageUnknown"]);
+});
+
+test("marks an agy-only estimate in both currencies when the host excludes title calls", () => {
+  const estimate = { ...usage, providerCredits: undefined, estimatedCostUsd: 1.2345 / 7 };
+  updateUsage({ ...estimate, estimatePartial: true });
+  expect(totals()).toEqual(["chat.usageApiEstimate", "chat.usagePartial", "¥1.2345", "/ ", "$0.176357"]);
+  updateUsage({ ...estimate, estimatePartial: false });
+  expect(totals()).toEqual(["chat.usageApiEstimate", "¥1.2345", "/ ", "$0.176357"]);
 });
 
 test("marks only the partial figure, including reported zero", () => {
   updateUsage({ ...usage, providerCredits: 0, creditsPartial: true });
-  expect(totals()).toEqual(["chat.usageCredits", "chat.usagePartial", "0", "chat.usageApiEstimate", "¥1.2345"]);
+  expect(totals()).toEqual(["chat.usageApiEstimate", "¥1.2345", "chat.usageCredits", "chat.usagePartial", "0"]);
   updateUsage({
     ...usage, providerCredits: undefined, estimatedCostCny: 0, estimatePartial: true,
     costInputCny: 0, costOutputCny: 0, costCacheReadCny: 0, costCacheWriteCny: 0,
   });
-  expect(totals()).toEqual(["chat.usageCredits", "chat.usageUnknown", "chat.usageApiEstimate", "chat.usagePartial", "¥0"]);
+  expect(totals()).toEqual(["chat.usageApiEstimate", "chat.usagePartial", "¥0"]);
   expect(texts().filter(value => value === "¥0")).toHaveLength(5);
 });
 
 test("does not invent either total for legacy state", () => {
   updateUsage({ ...usage, providerCredits: undefined, estimatedCostCny: undefined });
-  expect(totals()).toEqual(["chat.usageCredits", "chat.usageUnknown", "chat.usageApiEstimate", "chat.usageUnknown"]);
+  expect(totals()).toEqual(["chat.usageApiEstimate", "chat.usageUnknown"]);
   expect(texts().join(" ")).not.toContain("98.76");
   expect(texts()).toContain("¥0.75");
   expect(texts()).toContain(count(750_000));
@@ -120,7 +139,7 @@ test("reports credits without inventing CNY amounts when the API estimate is unk
   });
   expect(texts().filter(value => value === "—")).toHaveLength(4);
   expect(texts().join(" ")).not.toContain("¥");
-  expect(totals()).toEqual(["chat.usageCredits", "12.3456", "chat.usageApiEstimate", "chat.usageUnknown"]);
+  expect(totals()).toEqual(["chat.usageApiEstimate", "chat.usageUnknown", "chat.usageCredits", "12.3456"]);
 });
 
 test("reports missing usage instead of an empty table", () => {

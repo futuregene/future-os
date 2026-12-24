@@ -291,7 +291,11 @@
     "windowOverrun": "已超出本窗口额度"
   },
   "models": {
-    "searchPlaceholder": "搜索模型…",
+    "searchPlaceholder": "搜索模型或提供方",
+    "countHidden": "{{count}} 个模型 · 已隐藏 {{hidden}} 个",
+    "free": "免费",
+    "cliAuto": "自动启用新增模型",
+    "cliManual": "新增模型默认关闭",
     "pickerHint": "开启后该模型出现在选择器中。",
     "defaultModel": {
       "title": "默认模型",
@@ -304,13 +308,72 @@
       "text": "文本",
       "image": "图片",
       "audio": "音频",
-      "video": "视频"
+      "video": "视频",
+      "mp4": "MP4 视频"
     }
   },
   "providers": {
+    "agy": {
+      "title": "Antigravity CLI",
+      "hint": "请在主机上安装 agy 并登录。已验证的 Gemini 模型支持图片、音频和 MP4 视频，具体以主机在「模型」中列出的输入类型为准。工具调用由 FutureOS 审批。为避免消耗套餐外积分，使用 ACP 前请在 agy /config 中关闭 Use AI Credits。隐私提醒：在 ACP 模式下，CLI 可能会自动将你的输入（包括媒体附件）另发给其他模型生成标题。费用估算不含这些标题请求。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。所有客户端共享此设置，默认关闭。",
+      "setup": {
+        "local": "请登录本机的 Antigravity CLI。在浏览器完成 Google 授权后，模型列表会自动刷新。",
+        "paired": "请在配对电脑的终端运行下方命令，完成登录后回到这里点「重新检查」。",
+        "signIn": "使用 Google 登录",
+        "waiting": "等待 Google 授权…",
+        "fallback": "未确认登录。请在本机终端运行 agy login，完成授权后点「重新检查」。",
+        "guide": "安装指南",
+        "copy": "复制命令"
+      },
+      "checked": "上次检查：{{time}}",
+      "recheck": "重新检查",
+      "unavailable": "无法读取主机的 Antigravity 设置，请重试。",
+      "saveFailed": "未能应用更改，请检查与主机的连接后重试。",
+      "state": {
+        "disabled": "已关闭",
+        "checking": "检查中…",
+        "ready": "可用",
+        "not_installed": "请在主机上安装 Antigravity CLI（agy）并登录，然后重新检查。",
+        "login_required": "请在主机上登录 Antigravity CLI（agy）后重新检查。",
+        "incompatible": "请更新主机上的 Antigravity CLI 后重新检查。",
+        "no_models": "Antigravity 未返回模型，请检查主机上的配置。",
+        "timeout": "Antigravity 检查超时，请检查主机网络后重试。",
+        "failed": "无法启动 Antigravity，请检查主机上的 CLI 后重试。",
+        "conflict": "其他提供商已使用 agy-cli 标识，请在主机上解决冲突。"
+      }
+    },
+    "opencode": {
+      "title": "OpenCode CLI",
+      "hint": "使用主机上的 OpenCode Go 模型。所有客户端共享，默认关闭。",
+      "setup": {
+        "local": "请在 OpenCode 应用中连接账号，或在终端运行下方命令，完成后点「重新检查」。"
+      },
+      "checked": "上次检查：{{time}}",
+      "recheck": "重新检查",
+      "unavailable": "无法读取主机的 OpenCode 设置，请重试。",
+      "saveFailed": "未能应用更改，请检查与主机的连接后重试。",
+      "state": {
+        "disabled": "已关闭",
+        "checking": "检查中…",
+        "ready": "可用",
+        "not_installed": "请在主机上安装 OpenCode CLI 后重新检查。",
+        "login_required": "请在主机上登录 OpenCode 后重新检查。",
+        "incompatible": "请更新主机上的 OpenCode CLI 后重新检查。",
+        "no_models": "OpenCode 未返回模型，请检查主机上的配置。",
+        "timeout": "OpenCode 检查超时，请检查主机网络后重试。",
+        "failed": "无法启动 OpenCode，请检查主机上的 CLI 后重试。",
+        "conflict": "其他提供商已使用 opencode-cli 标识，请在主机上解决冲突。"
+      }
+    },
     "codex": {
       "title": "Codex CLI",
       "hint": "使用主机上的 Codex 账号，所有客户端共享，默认关闭。「超强」和「持续」的实际行为由 Codex CLI 决定。",
+      "setup": {
+        "local": "请在浏览器中登录 Codex，完成后自动刷新模型列表。",
+        "signIn": "登录 Codex",
+        "waiting": "等待 Codex 授权…",
+        "fallback": "未确认登录。请在本机终端运行 codex login，完成后点「重新检查」。"
+      },
       "checked": "上次检查：{{time}}",
       "recheck": "重新检查",
       "unavailable": "无法读取主机的 Codex 设置，请重试。",
@@ -329,6 +392,8 @@
       }
     },
     "loading": "加载提供商…",
+    "cliTitle": "主机命令行工具",
+    "cliHelp": "{{name}} 使用说明",
     "builtinTitle": "内置",
     "customTitle": "自定义",
     "addCustom": "+ 添加自定义提供商",
@@ -594,9 +659,12 @@
   },
   "computerUse": {
     "title": "电脑操作",
-    "description": "允许助手查看屏幕并控制鼠标和键盘。默认关闭；关闭时不会启动辅助服务，工具和系统提示词与现在完全一致。",
-    "enabledNote": "全局总开关：还需在会话输入框的持续执行模式旁开启该会话的 Computer Use，支持图像输入的模型才会获得 computer 工具和 Computer Use 提示词；首次控制某个应用前会请求你的批准。",
+    "description": "允许助手查看屏幕并控制鼠标和键盘。关闭时不会启动辅助服务。",
+    "enabledNote": "还需在会话中开启电脑操作，并选择支持图片的模型。首次操作某个应用前会请求批准。",
     "loading": "正在读取状态…",
+    "advanced": "高级诊断",
+    "checksPassed": "必要条件已满足",
+    "checksFailed": "需要处理",
     "prerequisitesTitle": "前置条件",
     "prerequisitesDescription": "运行前检查：平台、辅助服务安装与版本、系统权限、运行环境与工具，以及可选的 future CLI。",
     "prerequisitePlatform": "平台支持",
@@ -611,6 +679,7 @@
     "prerequisiteMissing": "缺失",
     "prerequisiteOptionalMissing": "可选，未找到",
     "error": "电脑操作设置没有生效：{{message}}",
+    "permissionRequestFailed": "电脑操作开关已保存，但未能弹出系统权限提示：{{message}}",
     "platformUnsupported": {
       "title": "当前平台尚未提供后端",
       "description": "当前平台没有可用的 Computer Use 辅助服务后端。"

@@ -129,6 +129,7 @@ test("one icon opens a menu containing both execution modes", async () => {
   openMenu(tree);
   expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.sessionModesTitle")).toBe(true);
   expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentTitle")).toBe(true);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentHint")).toBe(true);
   expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseTitle")).toBe(true);
   act(() => tree.unmount());
 });

@@ -231,9 +231,9 @@ export function SessionModesComposerControl({
                     <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface }} />
                   </View>
                 </Pressable>
-                {draft && (
-                  <Text style={{ color: colors.inkMuted, fontSize: 12 }}>{t("chat.persistentDraftHint")}</Text>
-                )}
+                <Text style={{ color: colors.inkMuted, fontSize: 12 }}>
+                  {t(draft ? "chat.persistentDraftHint" : "chat.persistentHint")}
+                </Text>
                 {taskShowing && (
                   <>
                     {task?.objective ? <Text style={{ color: colors.ink }}>{task.objective}</Text> : null}

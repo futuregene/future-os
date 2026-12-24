@@ -14,6 +14,8 @@ mod apps;
 #[cfg(feature = "gui")]
 mod artifacts;
 #[cfg(feature = "gui")]
+mod cli_login;
+#[cfg(feature = "gui")]
 mod debug;
 mod files;
 #[cfg(feature = "gui")]
@@ -62,6 +64,8 @@ pub use self::approvals::*;
 pub use self::apps::*;
 #[cfg(feature = "gui")]
 pub use self::artifacts::*;
+#[cfg(feature = "gui")]
+pub use self::cli_login::*;
 #[cfg(feature = "gui")]
 pub use self::debug::*;
 #[cfg(feature = "gui")]

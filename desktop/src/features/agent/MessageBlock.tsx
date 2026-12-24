@@ -128,6 +128,10 @@ function MessageBlockImpl({
     };
   }, [message.runId, message.status, onResolveReasoning, reasoningIndex]);
   const isUser = message.role === "user";
+  // An automatic Persistent Mode continuation is a real user-role prompt for
+  // the model, but the reader never wrote it: draw a divider naming the round
+  // instead of a user bubble carrying the harness's own `<persistent_round>`.
+  const persistentAutoRound = isUser ? message.persistentAutoRound : undefined;
   // A server-folded reply carries the work behind it as counts and an ordinal
   // range, and that summary stays available while the run is still streaming:
   // the bounded first paint only carries the run's tail, so the record's fold is
@@ -233,6 +237,17 @@ function MessageBlockImpl({
     || copyControl !== null
     || (onFork !== undefined && message.status !== "streaming")
     || hasReplyMeta(message);
+
+  // An automatic Persistent Mode continuation draws as a divider, not a user bubble.
+  if (persistentAutoRound) {
+    return (
+      <article className="flex justify-center">
+        <div className="min-w-0 w-full max-w-3xl" data-message-id={dataMessageId}>
+          <StatusDivider label={t("message.persistentAutoRound", { round: persistentAutoRound })} />
+        </div>
+      </article>
+    );
+  }
 
   // A reloaded compaction marker is a message carrying only a compaction
   // segment: render just the divider (no author header / bubble), matching the

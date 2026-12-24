@@ -61,6 +61,72 @@ lock. Its continued existence is normal: ownership is determined by the OS lock.
 Do not delete it. Live or unclassifiable endpoints are preserved; only verified
 stale sockets can be reclaimed. Listener cleanup removes only its own endpoint.
 
+## Choosing host CLI models
+
+Enable Codex CLI or OpenCode CLI in Settings → Providers. In Settings → Models, search and toggle individual models. Manual selections exclude new IDs. Turn the entire unfiltered group on to follow the catalogue again. With a search filter, bulk changes affect matching rows only. Rechecking, toggling the provider and restarting the Agent preserve the selection. Clients of the same host share it.
+
+Both CLIs supply inference only. FutureOS supplies instructions, history and the tool contract, handles approvals and executes tools. Codex must confirm the ephemeral thread is isolated from its own instructions and tools. OpenCode requires the temporary plugin below. Neither adapter falls back to its CLI's default agent when isolation is unavailable.
+
+Alternatively, use `future models opencode enable` and `future models opencode status`, then `future models opencode set_models opencode-go/subq-savant-1.4-free` to select one model (substitute a listed ID). `set_models` without IDs selects none; `all_models` follows the catalogue. Use `future models codex` for Codex. The corresponding TUI commands are `/opencode` and `/codex`.
+
+FutureOS owns conversation history. Neither adapter resumes your existing CLI chats or relies on CLI history to restore a conversation. Codex reuses an isolated ephemeral thread only for a matching prefix and configuration; otherwise it rebuilds from FutureOS. OpenCode can keep a private transport session across tool calls within one run, never across user requests. A model change, applied history reset, session deletion or orderly Agent shutdown releases the affected idle CLI workers without resetting other conversations.
+
+`future models opencode status --json` and `future models codex status --json` separate `contextWindow` (combined window), `inputLimit` / `outputLimit` (independent provider caps, `null` when not advertised) and `outputReserve` (Agent budget). Admission and automatic compaction use the lower of the independent input cap and the window minus the reserve, less a safety margin. The reserve is not subtracted twice.
+
+### Antigravity CLI (`agy-cli`)
+
+Install [Antigravity CLI](https://antigravity.google/docs/install?tab=cli) 1.6.3 or newer (1.x) on the host. Sign in with `agy` and check `agy models`. The desktop app alone is not the CLI. Enable it in Providers or via `future models agy enable`. Use `future models agy status --json` and `future models agy set_models <id>` or `/agy` in the TUI. Select the exact local ID including effort, for example `gemini-4-neon-high` if listed. The runtime reference is `agy-cli/<id>`. No separate effort override or fallback to another model.
+
+FutureOS owns the transcript. An exact append reuses an isolated agy worker and sends only new messages and media. Changing model, tool schema, instructions or prior content invalidates that prefix. Up to four workers stay idle for five minutes (15 for large transcripts, evicting smaller ones first). Recheck after switching CLI accounts. A provider recheck retires idle workers without interrupting active generation. Process reuse is not a cache hit: measure `cacheReadTokens / inputTokens` on the final usage, weighting by input tokens. The request ledger distinguishes `agyContinued`, `agyFragments` and observed `agyNativeCompaction`.
+
+When retiring a worker, FutureOS requests cancellation of an active turn and sends `session/close` if ACP advertises it. A timeout falls back to terminating the worker. Closing a session is not deletion. The host waits for the process to exit and uses `agy conversations clean` only for the exact new UUID corroborated by that process's startup log and a one-match dry run. It never sweeps the catalogue or resumes personal chats. An abrupt kill, missing ownership evidence or cleanup failure can leave local records. This is not remote deletion or secure erasure.
+
+[Plan usage](https://antigravity.google/docs/cli/commands/usage/): enabling or rechecking reuses the `agy usage --json` probe without inference. `future models agy status --json` exposes the last check as `agyQuota`. Only recognized groups, `remainingFraction` and optional `resetAtMs` are returned. `reported` means at least one limit was readable, not that all groups are present. `api_key` means the route does not support plan quotas. `unavailable` means missing or unrecognized data, not a zero balance. The field can be absent while disabled or signed out. Quotas are distinct from API estimates and cache hits.
+
+For tools and media, [ACP](https://antigravity.google/docs/ide/extensions/acp/) cannot rely solely on command-line overrides. Before each ACP request the host checks `useG1Credits` in `~/.gemini/antigravity-cli/settings.json` (off by default if omitted). If it is on or cannot be verified, the request is refused. Check **Use AI Credits** in the native `/config` panel. FutureOS does not edit the preference. This does not waive API key or Cloud project charges.
+
+Inline media limits are 20 MiB per file and 30 MiB per ACP prompt, measured before base64 encoding. Continuations count new media only; rebuilds count every attachment retransmitted. These limits do not guarantee that a prompt fits the active context. When available, `agyContextUsed` and `agyContextWindow` record native occupancy and capacity per request, not cumulative input, cache hits or the automatic compaction threshold.
+
+Plain text without tools uses `stream-json` and accounts for cumulative usage differences. ACP sends the transcript as embedded context. For media on a new worker a neutral local control step precedes the attachments. **The CLI may still use another model to generate a title, and local or provider records may persist.** Title usage is not included in the main estimate. Avoid the adapter if this is unsuitable.
+
+Before sending history, the host verifies the isolated agent. A temporary loopback MCP endpoint publishes schemas only; FutureOS cancels native execution, validates the batch and handles tool permissions and execution. Recognized Gemini variants support images, WAV/MP3 and MP4. Supported audio and video attachments are snapshotted on acceptance. Ordinary PDFs are not automatically uploaded.
+
+To send native PDFs, select an image-capable AGY model, attach PDF files to the current message, and start it with `/agy-pdf`, for example `/agy-pdf Compare these reports`. This authorizes the current task to send those PDFs to the model. Paths in chat text never authorize uploads. Snapshots are run-local, not stored in FutureOS history. Reattach and authorize again for later requests. Cancel and resend rather than editing queued PDF submissions. The CLI may still keep its own records. When ACP provides a public reasoning summary, it streams separately from the answer. Token counts alone never generate a summary.
+
+Provider settings show connection status and sign-in guidance, not quota percentages. Use `agy usage` or the optional Antigravity usage app to check limits. Login state is checked at discovery and before requests. An observed account change stops reuse and requires a recheck. Successful logins without a stable identifier do not share workers across turns. Different keys on the same API route cannot be distinguished.
+
+Optional local price overlay: `~/.future/agent/agy-prices.json` (relative to `FUTURE_HOME` if set). Model resolution checks at five-second intervals without network access. Supply all USD rates per million tokens for each known base model. Tiered models also require a `long` object with the same fields, without changing the threshold. Missing or invalid entries fall back to the bundled snapshot. User CNY overrides still win and past estimates remain unchanged.
+
+```json
+{"unit":"USD/1M_tokens","models":{"gemini-4-neon":{"base":{"inputUsd":3,"outputUsd":15,"cachedUsd":0.15}}}}
+```
+
+`agy` 1.6.3 can truncate one assembled text block around 192,000 bytes. Large inputs use numbered UTF-8 fragments up to 156,000 bytes each. A private workspace `PreInvocation` hook stops intermediate steps before generation; each has to be acknowledged. No transcript is executed or promoted to system instructions. Staging cannot guarantee an arbitrary replay size: the native client can evict earlier material before the first real usage measurement. The adapter bounds the new serialized payload to 560,000 bytes on ACP (less media overhead), 1,120,000 on plain text. A cold replay with tool history may trigger one local evidence compaction. If it still cannot fit, split the input or compact the session. The adapter does not quietly omit earlier turns.
+
+Gemini API variants advertise 1,048,576 tokens, not a guarantee of verbatim history. Native compaction may start much earlier. On high-pressure ACP continuations FutureOS also includes the latest user question or its head and tail in the visible request so that native summaries do not refer only to an embedded filename. Other routes start at 512,000 for Neon/Helium or 128,000 otherwise until ACP reports the actual window, respecting a smaller configured limit. Output reserve remains a soft budget: 32,768 for Carbon/Argon, 65,535 for 3.1 Pro and 65,536 for other catalogued Gemini variants. Discovery does not perform inference.
+
+API estimates use the Google price snapshot from [models.dev](https://models.dev/api.json) in `agent/src/models/builtin/agy-usd.json` (USD per million tokens, converted at the shared rate). Gemini 3.1 Pro uses the long tariff above 200,000 input tokens including cache. Cached reads are counted once and thinking is already included in output. Per-rate CNY overrides take precedence, even at zero. Unknown rates stay unknown; estimates are not subscription charges.
+
+### OpenCode CLI
+
+The host needs OpenCode CLI v2, such as the CLI bundled with the macOS desktop app. FutureOS uses the CLI's login and imports only the paid `opencode-go/` group. The public `opencode/` free models are not listed and cannot be selected: FutureOS replaces the CLI's system prompt, which the public free route rejects. Full model references include the `opencode-go/` prefix, e.g. `opencode-cli/opencode-go/subq-savant-1.4-free`. Free pricing inside the Go group still requires explicit zero input, output, cache read and cache write rates for the base price and every tier. It does not guarantee access or remaining allowance.
+
+`provider.go-active` asks you to select a Go model explicitly; `provider.go-limit` means the Go plan allowance is reached; `provider.auth` indicates access was refused. Rate and Go limits can include a retry delay in seconds. Refusals never replay, switch models, or forward raw error bodies and headers. No automatic replay or model switch.
+
+The Token Usage app keeps the OpenCode session amount in USD separate from FutureOS's API estimate in CNY and platform credits. OpenCode uses the endpoint's reported amount (including zero) when available and may otherwise estimate from its catalogue. Missing amounts are not zeros. None of these numbers is a subscription invoice.
+
+FutureOS loads an OpenCode v2 plugin in a private child workspace without changing global settings. Go uses `/prompt` and subscribes to `/event` for text and any public reasoning deltas. Reasoning token counts alone do not yield a reasoning transcript. If the event feed closes early, the final message supplies missing text without resubmission. Usage is counted once from that message. Catalogue estimates are not subscription charges; output budgets are not server-enforced caps.
+
+The plugin consumes a one-shot request file and replaces the CLI context with FutureOS instructions and structured history. Built-in tools are disabled. The `fos_` tool aliases are inert: FutureOS validates, approves and executes calls. The same FutureOS conversation can reuse a private process with matching account, model, variant and tools (up to four idle workers, ten-minute timeout). Process reuse does not guarantee a provider cache hit.
+
+Selecting an available `opencode-cli` model can prewarm one private server if no clean process is idle. Prewarming queries integration metadata in an empty directory, without creating a session or requesting a generation. An unused spare expires after two minutes. Another conversation can borrow a process only after confirmed session removal and CLI and account checks. It gets a fresh private directory, plugin, tools, cache hint and transport ID, never the previous conversation's messages or connection. Each process serves only one conversation at a time and up to eight private workspaces.
+
+On Responses routes, the plugin can preserve OpenCode's own protocol items for incremental requests within the same live transport. This requires matching message IDs and tool calls, including their arguments. If the history does not match, the plugin leaves the FutureOS replay intact. OpenCode decides whether a delta is possible. No additional provider or API key is needed.
+
+For routes supporting `prompt_cache_key`, FutureOS scopes the cache hint to the host conversation, account, standard or Go route, model and reasoning variant instead of the disposable session ID. It orders tool names and schema object keys consistently without reordering messages or arrays. An ambiguous account, unsupported model or explicit model cache key leaves the default intact. The hint contains no conversation text. It neither extends retention nor issues warm-up requests. Cache hit rate is cached input tokens divided by total input tokens; first turns, compaction and upstream routing affect the result.
+
+The private OpenCode process uses the CLI's existing login. Each temporary session is archived first. After a validated tool batch, the same run can reuse its connection for up to 60 seconds while tools execute. The adapter rechecks the account, CLI, model, tools, permissions, ownership and last completed message before continuing. Each request still replaces the entire model context and has a fresh one-shot marker. The connection is retired on timeout, eviction or after 32 steps at most. On completion, failure or cancellation, FutureOS attempts to remove just its own transport session using the CLI API. It checks the random ID, independent ownership marker, temporary directory, archive state and absence of children. It never sweeps old archives. Only after a post-deletion lookup returns 404 may the same exclusive worker for that conversation recycle the random transport ID. The new session must echo a fresh ownership marker. No prior session or marker is resumed. A crash, timeout or failed ownership check may leave records behind. Session removal is not secure erasure and does not affect upstream retention.
+
 ## Codex CLI models and attachments
 
 Enable Codex CLI in Settings → Providers to discover models for the host's signed-in account. Disabling it keeps `providers.codex-cli.models` overrides in `models.json` but removes them from the model list. Re-enabling applies overrides only to models available to the current account.
@@ -68,6 +134,16 @@ Enable Codex CLI in Settings → Providers to discover models for the host's sig
 - `contextWindow` is the usable context. The Agent converts it using the model's reported percentage for this Codex thread only, without editing global settings. `maxTokens` reserves context space. Smaller budgets also guide the model's reply length. Codex CLI does not enforce a hard output cap; actual usage can exceed this budget.
 - `supportsAudio` and `supportsVideo` in `future models --json` describe direct inputs. Only Codex models that advertise audio receive inline audio. Models supporting original image detail can receive images up to 6,000 pixels on the long edge and 10 megapixels, subject to file and encoded size limits.
 - Videos are passed by path. For visual questions, a vision model can sample frames using local FFmpeg when the session permits `shell` and `view_image`. Samples may miss brief actions and do not establish what was audible.
+
+### Updating Codex estimates
+
+The [bundled GPT price list](../../agent/src/models/builtin/gpt-usd.json) supplies defaults. To update a model without rebuilding, merge a `pricingUsd` row into its entry under `providers.codex-cli.models` in `~/.future/agent/models.json`, then reload models or restart the Agent. Do not replace the whole file. Example entry:
+
+```json
+{"id":"gpt-6-luna","pricingUsd":{"input":0.1,"output":0.5,"cacheRead":0.01,"cacheWrite":0.125,"cacheWrite12h":0.25,"longContext":{"after":272000,"input":2,"output":1.5},"fast":2,"flex":0.5}}
+```
+
+The row replaces the whole tariff. The first four fields are required USD prices per million tokens; `cacheWrite12h` defaults to the short write rate `cacheWrite`. Above `longContext.after` total input tokens per request (including cache), multiply input and cache prices by `input` and output by `output`. Optional `fast`, `ultrafast`, `flex` multipliers default to 1. Invalid rows fall back to bundled rates. Existing `cost` fields are final CNY overrides, including zero. Updates do not reprice in-flight or historical requests or change subscription charges.
 
 ## Exit, restart and updates
 

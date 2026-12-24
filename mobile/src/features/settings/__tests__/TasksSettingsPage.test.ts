@@ -991,6 +991,16 @@ test("edits the name, the model and the thinking level", async () => {
   }));
 });
 
+test.each(["opencode", "agy"])("the host %s selection takes precedence over stale task model visibility", async adapter => {
+  mockRemote.capabilities.add(`${adapter}_adapter_v1`);
+  const id = adapter === "agy" ? "gemini-4-neon-high" : "opencode-go/demo";
+  models.push({ provider: `${adapter}-cli`, id, label: "Demo" });
+  settings = { ...settings, hiddenModels: [`${adapter}-cli/${id}`] };
+  await remount();
+  await openTask();
+  expect(chip(`Demo · ${adapter}-cli`)).toBeTruthy();
+});
+
 test("offers only the enabled models, and keeps a disabled one selectable", async () => {
   settings = { ...settings, hiddenModels: ["openai/gpt-5"] };
   detail = taskDetail({ modelId: "openai/gpt-5" });

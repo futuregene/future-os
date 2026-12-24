@@ -42,7 +42,7 @@ export function newestReplyIndex(messages: readonly AgentMessage[]): number {
     const message = messages[index];
     if (!message)
       continue;
-    if (message.role === "user")
+    if (message.role === "user" && !message.persistentAutoRound)
       return -1;
     if (isReplyRow(message))
       return index;

@@ -299,9 +299,18 @@
       "x-rust-name": "action",
       "x-rust-type": "String",
       "default": "",
-      "x-ts-type": "\"status\" | \"enable\" | \"disable\" | \"recheck\"",
+      "x-ts-type": "\"status\" | \"enable\" | \"disable\" | \"recheck\" | \"set_models\" | \"all_models\"",
       "type": "string",
-      "description": "codex_adapter: read or change the host Agent's Codex CLI adapter (codex_adapter_v1)."
+      "description": "codex_adapter, opencode_adapter or agy_adapter: require the corresponding host feature and, for selection, a status with models. all_models includes future discoveries."
+    },
+    "modelIds": {
+      "x-rust-name": "model_ids",
+      "x-rust-type": "Option<Vec<String>>",
+      "default": null,
+      "x-ts-type": "string[]",
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Required only for set_models: adapter-local IDs without the outer provider prefix. An empty list enables none."
     },
     "probe": {
       "x-rust-name": "probe",

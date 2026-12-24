@@ -9,6 +9,9 @@ export interface AgentSessionUsage {
   providerCredits?: number;
   creditsPartial?: boolean;
   estimatedCostCny?: number;
+  estimatedCostUsd?: number;
+  openCodeCostUsd?: number;
+  openCodePartial?: boolean;
   estimatePartial?: boolean;
   /** Per-category API estimates, never a split of provider credits. */
   costInputCny?: number;
@@ -33,6 +36,9 @@ export function parseSessionUsage(value: unknown): AgentSessionUsage | undefined
     providerCredits: amount(usage.providerCredits),
     creditsPartial: typeof usage.creditsPartial === "boolean" ? usage.creditsPartial : undefined,
     estimatedCostCny: amount(usage.estimatedCostCny),
+    estimatedCostUsd: amount(usage.estimatedCostUsd),
+    openCodeCostUsd: amount(usage.openCodeCostUsd),
+    openCodePartial: typeof usage.openCodePartial === "boolean" ? usage.openCodePartial : undefined,
     estimatePartial: typeof usage.estimatePartial === "boolean" ? usage.estimatePartial : undefined,
     costInputCny: amount(usage.costInputCny),
     costOutputCny: amount(usage.costOutputCny),

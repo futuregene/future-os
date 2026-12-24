@@ -27,6 +27,7 @@ future-http = { path = "../packages/http" }
 future-fd = { path = "../packages/fd" }
 future-computer-use-helper = { path = "../computer-use-helper/native" }
 tokio.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 parking_lot.workspace = true
 crossbeam-channel = "0.5"
 serde.workspace = true

@@ -487,6 +487,7 @@ fn delete_sessions(
                 .and_then(|data| data["databaseId"].as_str());
             for session_id in ready {
                 state.sessions.write().remove(&session_id);
+                crate::llm::forget_cli_session(&session_id);
                 if let Ok(store) = future_fusion::Store::existing(&crate::utils::future_home()) {
                     if let Err(error) = store.purge_parent(&session_id) {
                         tracing::error!("Fusion retention cleanup failed: {error:#}");

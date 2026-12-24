@@ -893,6 +893,12 @@ pub struct SessionStatsResponse {
     pub estimated_cost_cny: ::core::option::Option<f64>,
     #[prost(bool, optional, tag = "13")]
     pub estimate_partial: ::core::option::Option<bool>,
+    #[prost(double, optional, tag = "14")]
+    pub estimated_cost_usd: ::core::option::Option<f64>,
+    #[prost(double, optional, tag = "15")]
+    pub open_code_cost_usd: ::core::option::Option<f64>,
+    #[prost(bool, optional, tag = "16")]
+    pub open_code_partial: ::core::option::Option<bool>,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct StatsTokens {
@@ -1331,6 +1337,12 @@ pub struct SessionUsage {
     pub estimated_cost_cny: ::core::option::Option<f64>,
     #[prost(bool, optional, tag = "14")]
     pub estimate_partial: ::core::option::Option<bool>,
+    #[prost(double, optional, tag = "15")]
+    pub estimated_cost_usd: ::core::option::Option<f64>,
+    #[prost(double, optional, tag = "16")]
+    pub open_code_cost_usd: ::core::option::Option<f64>,
+    #[prost(bool, optional, tag = "17")]
+    pub open_code_partial: ::core::option::Option<bool>,
 }
 /// ── get_state sub-objects ───────────────────────────────────────────────────
 /// These typed sub-messages map to the canonical camelCase JSON contract.

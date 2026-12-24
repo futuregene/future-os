@@ -7,6 +7,7 @@
 //! status where it meant the other.
 
 use crate::remote_peer::{runtime, PeerEvent, PeerSummary};
+use future_rpc::cli_adapter::CliAdapter;
 use serde_json::Value;
 use tauri::Emitter as _;
 
@@ -175,19 +176,52 @@ pub async fn remote_peer_request<R: tauri::Runtime>(
     runtime::request(&desktop_id, command, lane.as_deref().unwrap_or("list")).await
 }
 
-/// Enabling or rechecking may wait for Codex discovery on the paired host.
-#[tauri::command]
-pub async fn remote_peer_codex_adapter(
-    desktop_id: String,
-    action: String,
+/// Enabling or rechecking may wait for CLI discovery on the paired host.
+async fn remote_adapter(
+    desktop_id: &str,
+    adapter: CliAdapter,
+    action: &str,
+    model_ids: Option<Vec<String>>,
 ) -> Result<Value, crate::AppError> {
+    adapter.validate(action, model_ids.as_deref())?;
+    let mut command = serde_json::json!({ "type": adapter.command(), "action": action });
+    if let Some(ids) = model_ids {
+        command["modelIds"] = serde_json::json!(ids);
+    }
     runtime::request_within(
-        &desktop_id,
-        serde_json::json!({ "type": "codex_adapter", "action": action }),
+        desktop_id,
+        command,
         "list",
         std::time::Duration::from_secs(40),
     )
     .await
+}
+
+#[tauri::command]
+pub async fn remote_peer_codex_adapter(
+    desktop_id: String,
+    action: String,
+    model_ids: Option<Vec<String>>,
+) -> Result<Value, crate::AppError> {
+    remote_adapter(&desktop_id, CliAdapter::Codex, &action, model_ids).await
+}
+
+#[tauri::command]
+pub async fn remote_peer_opencode_adapter(
+    desktop_id: String,
+    action: String,
+    model_ids: Option<Vec<String>>,
+) -> Result<Value, crate::AppError> {
+    remote_adapter(&desktop_id, CliAdapter::OpenCode, &action, model_ids).await
+}
+
+#[tauri::command]
+pub async fn remote_agy_adapter(
+    desktop_id: String,
+    action: String,
+    model_ids: Option<Vec<String>>,
+) -> Result<Value, crate::AppError> {
+    remote_adapter(&desktop_id, CliAdapter::Agy, &action, model_ids).await
 }
 
 /// Ask a host whether one thinking level works for the provider its user is
@@ -430,6 +464,8 @@ mod tests {
                 remote_peer_preview_file,
                 remote_peer_upload_file,
                 remote_peer_codex_adapter,
+                remote_peer_opencode_adapter,
+                remote_agy_adapter,
                 remote_peer_request,
             ],
             &[
@@ -459,7 +495,15 @@ mod tests {
                 ("remote_peer_workspaces", serde_json::json!({})),
                 (
                     "remote_peer_codex_adapter",
-                    serde_json::json!({ "desktopId": "d" }),
+                    serde_json::json!({ "desktopId": "d", "action": "set_models", "modelIds": 1 }),
+                ),
+                (
+                    "remote_peer_opencode_adapter",
+                    serde_json::json!({ "desktopId": "d", "action": "set_models", "modelIds": [1] }),
+                ),
+                (
+                    "remote_agy_adapter",
+                    serde_json::json!({ "desktopId": "d", "action": "set_models", "modelIds": [1] }),
                 ),
                 (
                     "remote_peer_list_files",
@@ -737,7 +781,7 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn codex_adapter_returns_the_paired_agents_snapshot() {
+    async fn cli_adapters_return_the_paired_agents_snapshot() {
         let _lock = crate::remote::test_support::mock_agent_lock();
         let (_home, fx) = start("peer-cmd-codex").await;
         let agent = crate::remote::test_support::ensure_mock_agent();
@@ -747,8 +791,32 @@ mod tests {
             "modelCount": 2, "checkedAtMs": 1234,
         });
         agent.script("codex_adapter", true, snapshot.clone(), "");
-        let result = remote_peer_codex_adapter(desktop_id, "recheck".into()).await;
+        let result = remote_peer_codex_adapter(desktop_id.clone(), "recheck".into(), None).await;
+        let ids = vec![
+            "opencode-go/bar-free".to_string(),
+            "opencode-go/foo".to_string(),
+        ];
+        agent.script("opencode_adapter", true, snapshot.clone(), "");
+        let selection = remote_peer_opencode_adapter(
+            desktop_id.clone(),
+            "set_models".into(),
+            Some(ids.clone()),
+        )
+        .await;
+        agent.script("agy_adapter", true, snapshot.clone(), "");
+        let agy =
+            remote_agy_adapter(desktop_id, "set_models".into(), Some(vec!["gemini".into()])).await;
         teardown(&fx.pair_id).await;
+
+        assert_eq!(agy.expect("remote Antigravity model selection"), snapshot);
+        let selected = agent.last_full_request("agy_adapter").unwrap();
+        assert_eq!(selected.message, "set_models");
+        assert_eq!(selected.enabled_models, ["gemini"]);
+
+        assert_eq!(selection.expect("remote model selection"), snapshot);
+        let selected = agent.last_full_request("opencode_adapter").unwrap();
+        assert_eq!(selected.message, "set_models");
+        assert_eq!(selected.enabled_models, ids);
 
         assert_eq!(result.expect("remote recheck"), snapshot);
         let sent = agent.last_full_request("codex_adapter").unwrap();

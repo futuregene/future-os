@@ -278,6 +278,47 @@
       }
     },
     {
+      "id": "protocol.command.opencode-selection",
+      "kind": "command",
+      "input": {
+        "type": "opencode_adapter",
+        "action": "set_models",
+        "modelIds": ["opencode-go/bar-free", "opencode-go/foo"]
+      },
+      "expected": {
+        "type": "opencode_adapter",
+        "action": "set_models",
+        "modelIds": ["opencode-go/bar-free", "opencode-go/foo"]
+      }
+    },
+    {
+      "id": "protocol.command.agy-selection",
+      "kind": "command",
+      "input": {
+        "type": "agy_adapter",
+        "action": "set_models",
+        "modelIds": ["gemini"]
+      },
+      "expected": {
+        "type": "agy_adapter",
+        "action": "set_models",
+        "modelIds": ["gemini"]
+      }
+    },
+    {
+      "id": "protocol.command.codex-none",
+      "kind": "command",
+      "input": {
+        "type": "codex_adapter",
+        "action": "set_models",
+        "modelIds": []
+      },
+      "expected": {
+        "action": "set_models",
+        "modelIds": []
+      }
+    },
+    {
       "id": "protocol.command.nullable-cursors",
       "kind": "command",
       "input": {
@@ -383,6 +424,7 @@
         "bridgeInstanceId": "bridge_fixture",
         "presence": {
           "online": true,
+          "pairId": "pair_fixture",
           "bridgeInstanceId": "bridge_fixture",
           "futurePresenceField": 42
         }
@@ -416,6 +458,8 @@
           "computer_use_settings_v1",
           "provider_management_v1",
           "codex_adapter_v1",
+          "opencode_adapter_v1",
+          "agy_adapter_v1",
           "fork_v1",
           "tasks_v1",
           "task_deps_v1",

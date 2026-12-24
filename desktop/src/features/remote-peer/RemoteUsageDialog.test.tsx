@@ -20,7 +20,7 @@ vi.mock("./remotePeerClient", () => ({
 
 beforeEach(() => {
   request.mockReset().mockResolvedValue({
-    usage: { inputTokens: 1_200, outputTokens: 340, cacheReadTokens: 100, providerCredits: 0, estimatedCostCny: 1.25, estimatePartial: true, costInputCny: 0.7, costOutputCny: 0.5, costCacheReadCny: 0.05, costCacheWriteCny: 0 },
+    usage: { inputTokens: 1_200, outputTokens: 340, cacheReadTokens: 100, providerCredits: 0, estimatedCostCny: 1.25, estimatedCostUsd: 0.178571, openCodeCostUsd: 0, openCodePartial: true, estimatePartial: true, costInputCny: 0.7, costOutputCny: 0.5, costCacheReadCny: 0.05, costCacheWriteCny: 0 },
   });
 });
 
@@ -52,6 +52,21 @@ it("shows the host's usage for this conversation", async () => {
   expect(view.container.textContent).toMatch(/input/i);
   expect(view.container.querySelector("[data-testid=usage-credits]")?.textContent).toBe("0");
   expect(view.container.querySelector("[data-testid=usage-total]")?.textContent).toBe("Some requests only¥1.25");
+  expect(view.container.querySelector("[data-testid=usage-usd]")?.textContent).toContain("$0.178571");
+  expect(view.container.querySelector("[data-testid=usage-opencode]")?.textContent).toBe("Some requests only$0");
+  await view.unmount();
+});
+
+it("marks an agy-only estimate and its breakdown as partial when the host excludes title calls", async () => {
+  request.mockResolvedValue({
+    model: "agy-cli/gemini-4-neon-high",
+    usage: { estimatedCostCny: 0.14, estimatedCostUsd: 0.02, estimatePartial: true, costInputCny: 0.14 },
+  });
+  const view = await mount();
+  expect(view.container.querySelector("[data-testid=usage-total]")?.textContent).toBe("Some requests only¥0.14");
+  expect(view.container.querySelector("[data-testid=usage-usd]")?.textContent).toContain("$0.02");
+  expect(view.container.querySelector("thead")?.textContent).toContain("Some requests only");
+  expect(view.container.querySelector("[data-testid=usage-credits], [data-testid=usage-opencode]")).toBeNull();
   await view.unmount();
 });
 
@@ -60,7 +75,9 @@ it("keeps legacy category estimates but never gives a mixed total a unit", async
   const view = await mount();
   expect(view.container.textContent).toContain("¥0.75");
   expect(view.container.textContent).not.toContain("123.45");
-  expect(view.container.querySelector("[data-testid=usage-credits]")?.textContent).toBe("—");
+  expect(view.container.querySelector("[data-testid=usage-credits]")).toBeNull();
+  expect(view.container.querySelector("[data-testid=usage-usd]")).toBeNull();
+  expect(view.container.querySelector("[data-testid=usage-opencode]")).toBeNull();
   expect(view.container.querySelector("[data-testid=usage-total]")?.textContent).toBe("—");
   await view.unmount();
 });

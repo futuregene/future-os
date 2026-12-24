@@ -257,12 +257,18 @@ impl StandaloneCompaction {
         // post-checkpoint addition to keep in step, so both simply send the session's prompt.
         let budget_system = budget_system.as_str();
         let summary_system_prompt = budget_system.to_string();
-        let max_output = self
+        let (max_output, input_limit) = self
             .model_registry
             .read()
             .resolve(&self.model)
-            .map(|model| crate::models::effective_max_tokens(&model))
-            .unwrap_or(0);
+            .map(|model| {
+                (
+                    crate::models::effective_max_tokens(&model),
+                    model.declared_input_limit,
+                )
+            })
+            .unwrap_or_default();
+        prompt.usage.provider_input_limit = input_limit;
         crate::compaction::set_request_budget(&mut prompt, budget_system, &tool_defs, max_output);
         let journal = (!self.ephemeral).then(|| crate::compaction::CompactionJournal::new(
             self.session_manager.clone(), self.persistence.clone(), self.session_id.clone(),
@@ -311,11 +317,7 @@ impl StandaloneCompaction {
                 if cost > 0.0 {
                     *cumulative_cost.lock() += cost;
                 }
-                cumulative_cost_split.lock().record_request(
-                    parts,
-                    pricing.priced(),
-                    reported.credit_cost,
-                );
+                pricing.record_session(&mut cumulative_cost_split.lock(), reported, parts);
                 *usage.lock() = Some(reported.clone());
             }
         };

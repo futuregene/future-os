@@ -2,12 +2,12 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-#[cfg(test)]
-use super::prompt_helpers::build_user_message;
 use super::prompt_helpers::{
-    approve_tool_path_if_present, build_user_message_with_model_context, prepare_session_tool_call,
+    approve_tool_path_if_present, build_frozen_user_message, prepare_session_tool_call,
     run_event_to_sse_for_storage,
 };
+#[cfg(test)]
+use super::prompt_helpers::{build_user_message, build_user_message_with_model_context};
 use super::ServerSession;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ScheduledPromptPayload {
@@ -43,10 +43,10 @@ struct ScheduledSettingsSnapshot {
 }
 
 mod image_snapshots;
-use image_snapshots::FrozenImages;
+use image_snapshots::FrozenMedia;
 
 pub(super) struct AcceptedRunSnapshot {
-    frozen_images: FrozenImages,
+    frozen_media: FrozenMedia,
     pub(super) automatic_persistent: bool,
     run_loop: crate::agent::Loop,
     settings: ScheduledSettingsSnapshot,
@@ -484,16 +484,16 @@ impl ServerSession {
             .independent_copy();
         // A transport retry returns the original acceptance even after the
         // source file has disappeared. Never re-snapshot it on replay.
-        let frozen_images = if self.scheduler.knows_request(client_request_id) {
-            FrozenImages::default()
+        let frozen_media = if self.scheduler.knows_request(client_request_id) {
+            FrozenMedia::default()
         } else {
-            self.freeze_images(attachments, &settings.model)?
+            self.freeze_media(attachments, &settings.model, prompt)?
         };
         let payload = serde_json::to_value(ScheduledPromptPayload {
             message: prompt.message.to_string(),
             model_context: prompt.model_context.to_string(),
             images: images.to_vec(),
-            // Display paths stay intact. Only images have a separately owned snapshot.
+            // Display paths stay intact. Media snapshots live outside the scheduler JSON.
             attachments: attachments.to_vec(),
             // The card's answer travels with the acceptance. Whatever the
             // message says is still what a run sends (the sentence is built on
@@ -502,6 +502,16 @@ impl ServerSession {
             choice: prompt.choice.cloned(),
             settings: settings.clone(),
         })?;
+        // Keep an explicitly authorized PDF in its own queue row. Follow-ups
+        // must neither acquire its authorization nor replace the selected model.
+        let busy_policy = if busy_policy.coalesces()
+            && settings.model.starts_with("agy-cli/")
+            && image_snapshots::pdf_command(prompt.message)
+        {
+            crate::runtime::BusyPolicy::EnqueueIfBusy
+        } else {
+            busy_policy
+        };
         let durable_payload = payload.clone();
         let queue_only = self.runtime.snapshot().is_some()
             || self.runtime.has_owned_task()
@@ -566,7 +576,7 @@ impl ServerSession {
         let queue_only = queue_only || compacting;
         if queue_only && !self.ephemeral {
             let mut message =
-                frozen_images.message(prompt, images, attachments, Default::default());
+                frozen_media.message(prompt, images, attachments, FrozenMedia::RECEIPT_INPUTS);
             let metadata = message.metadata.get_or_insert_with(serde_json::Map::new);
             metadata.insert("run_id".into(), ack.run_id.clone().into());
             metadata.insert("client_request_id".into(), client_request_id.into());
@@ -607,7 +617,7 @@ impl ServerSession {
         self.scheduled_snapshots.insert(
             ack.run_id.clone(),
             AcceptedRunSnapshot {
-                frozen_images,
+                frozen_media,
                 run_loop,
                 settings,
                 automatic_persistent: prompt.automatic_persistent,
@@ -716,7 +726,19 @@ impl ServerSession {
             .scheduled_snapshots
             .get(run_id)
             .ok_or_else(|| crate::runtime::RunQueueError::RunNotQueued(run_id.to_owned()))?;
-        let added = self.freeze_images(&attachments, &snapshot.settings.model)?;
+        // An edit cannot silently authorize the old row's attachments, or
+        // retain an upload after the user removed the opt-in command.
+        let adding_pdf = snapshot.settings.model.starts_with("agy-cli/")
+            && image_snapshots::pdf_command(message);
+        anyhow::ensure!(
+            snapshot.frozen_media.pdfs.is_empty() && !adding_pdf,
+            "Cancel and resend /agy-pdf with the intended attachments instead of editing a queued upload"
+        );
+        let added = self.freeze_media(
+            &attachments,
+            &snapshot.settings.model,
+            PromptText::user_only(message),
+        )?;
         let appended: Vec<serde_json::Value> = attachments
             .iter()
             .map(|attachment| serde_json::to_value(attachment).unwrap_or(serde_json::Value::Null))
@@ -728,16 +750,16 @@ impl ServerSession {
             .scheduled_snapshots
             .get_mut(run_id)
             .expect("checked before editing");
-        snapshot.frozen_images.append(added);
+        snapshot.frozen_media.append(added);
         if self.ephemeral {
             return Ok(());
         }
         let payload: ScheduledPromptPayload = serde_json::from_value(edited.payload)?;
-        let mut user = snapshot.frozen_images.message(
+        let mut user = snapshot.frozen_media.message(
             PromptText::new(&payload.message, &payload.model_context),
             &payload.images,
             &payload.attachments,
-            Default::default(),
+            FrozenMedia::RECEIPT_INPUTS,
         );
         let metadata = user.metadata.get_or_insert_with(serde_json::Map::new);
         metadata.insert("run_id".into(), edited.run_id.clone().into());
@@ -857,8 +879,12 @@ impl ServerSession {
                     .scheduled_snapshots
                     .remove(&trailing.run_id)
                     .ok_or_else(missing)?;
-                snapshot.frozen_images.append(next.frozen_images);
-                next.frozen_images = snapshot.frozen_images;
+                anyhow::ensure!(
+                    snapshot.frozen_media.pdfs.is_empty() && next.frozen_media.pdfs.is_empty(),
+                    "Send /agy-pdf separately; coalescing could change the authorized model or attachments"
+                );
+                snapshot.frozen_media.append(next.frozen_media);
+                next.frozen_media = snapshot.frozen_media;
                 snapshot = next;
             }
             // Keep the payload's own copy of the effective settings consistent, so a
@@ -1047,9 +1073,9 @@ impl ServerSession {
         // A cold handle may have loaded neither history nor its checkpoint.
         // Both are no-ops on the normal hot path.
         self.ensure_checkpoint_loaded()?;
-        let frozen_images;
+        let mut frozen_media;
         let (verbose, mut run_loop) = if let Some(snapshot) = accepted_snapshot {
-            frozen_images = snapshot.frozen_images;
+            frozen_media = snapshot.frozen_media;
             let mut run_loop = snapshot.run_loop;
             run_loop.tools = self.apply_model_tool_gate(effective_tools.clone(), &run_loop.tools);
             self.swap_token_counters_into_loop(&mut run_loop);
@@ -1065,7 +1091,7 @@ impl ServerSession {
             run_loop.config.system_prompt = system_prompt.clone();
             (run_loop.verbose, run_loop)
         } else {
-            frozen_images = self.freeze_images(attachments, &run_model)?;
+            frozen_media = self.freeze_media(attachments, &run_model, prompt)?;
             let mut shared = self
                 .agent_loop
                 .try_write()
@@ -1132,11 +1158,12 @@ impl ServerSession {
             future_fusion::UserImages::default()
         };
         if preserve_user_images {
-            frozen_images.add_candidates(&mut user_images);
+            frozen_media.add_candidates(&mut user_images);
         }
         let mut user_message =
-            Some(frozen_images.message(prompt, images, attachments, model_modalities));
-        drop(frozen_images);
+            Some(frozen_media.message(prompt, images, attachments, model_modalities));
+        let pdf_files = std::mem::take(&mut frozen_media.pdfs);
+        drop(frozen_media);
 
         // NOTE: No content-based dedup here. Idempotency for transport-level
         // retries is enforced atomically by SessionRuntime::begin.
@@ -1235,6 +1262,9 @@ impl ServerSession {
         // in-memory messages, so identity injected only at the entry layer
         // would be lost there. Assistant and tool entries inherit the run id
         // at save time (see save_closure/user_msg_cb).
+        let auto_round = automatic_persistent
+            .then(|| crate::persistent::auto_round_number(prompt.message))
+            .flatten();
         if let Some(user_message) = user_message.as_mut() {
             let metadata = user_message
                 .metadata
@@ -1243,6 +1273,15 @@ impl ServerSession {
                 "run_id".to_string(),
                 serde_json::Value::String(run_lease.run_id.clone()),
             );
+            // An automatic continuation is a real prompt for the model but not
+            // something the reader wrote; display projections draw it as an
+            // "Auto-continued · round N" divider instead of a user bubble.
+            if let Some(round) = auto_round {
+                metadata.insert(
+                    crate::persistent::AUTO_ROUND_META_KEY.to_string(),
+                    serde_json::Value::from(round),
+                );
+            }
             // Audit trail for a coalesced turn: the queued requests whose
             // content this run absorbed, in queue order. Their own runs were
             // never started (each answered terminal/`merged`), so this is what
@@ -1319,16 +1358,18 @@ impl ServerSession {
         // agent-injected attachment manifest, which observers would render as
         // a bogus extra bubble.
         if let Some(user_entry_id) = user_entry_id.as_deref() {
-            self.broadcaster.broadcast(crate::rpc::SseEvent::new(
-                "user_message",
-                serde_json::json!({
-                    "text": user_display_text,
-                    "entry_id": user_entry_id,
-                    "run_id": run_lease.run_id,
-                    "created_at_ms": chrono::Utc::now().timestamp_millis(),
-                    "attachments": user_attachments,
-                }),
-            ));
+            let mut event = serde_json::json!({
+                "text": user_display_text,
+                "entry_id": user_entry_id,
+                "run_id": run_lease.run_id,
+                "created_at_ms": chrono::Utc::now().timestamp_millis(),
+                "attachments": user_attachments,
+            });
+            if let Some(round) = auto_round {
+                event["persistent_auto_round"] = round.into();
+            }
+            self.broadcaster
+                .broadcast(crate::rpc::SseEvent::new("user_message", event));
         }
 
         // Clone shared state for the background task
@@ -1986,6 +2027,14 @@ impl ServerSession {
         let persistent_session_id = session_id.clone();
         let persistent_run_id = run_lease.run_id.clone();
         let persistent_broadcaster = broadcaster.clone();
+        let pdfs = (!pdf_files.is_empty()).then(|| {
+            Arc::new(crate::llm::agy::protocol::PdfBatch {
+                session: session_id.clone(),
+                entry: user_entry_id.unwrap_or_default(),
+                model: run_model.trim_start_matches("agy-cli/").to_owned(),
+                files: pdf_files,
+            })
+        });
         let run_task = async move {
             // Anchors for per-reply metadata written at the save site: wall-clock
             // start and the session-cumulative output-token count before this
@@ -2050,24 +2099,24 @@ impl ServerSession {
                         }
                         let be = broadcaster.clone();
                         let segmented = be.uses_segmented_storage();
-                        run_loop
-                            .run_streaming_with_messages(
-                                initial_messages,
-                                &stream_ctx,
-                                |_| {},
-                                move |event| {
-                                    if let Some(event) =
-                                        run_event_to_sse_for_storage(event, segmented)
-                                    {
-                                        if segmented {
-                                            be.broadcast_deferred(event);
-                                        } else {
-                                            be.broadcast(event);
-                                        }
+                        let inference = run_loop.run_streaming_with_messages(
+                            initial_messages,
+                            &stream_ctx,
+                            |_| {},
+                            move |event| {
+                                if let Some(event) = run_event_to_sse_for_storage(event, segmented)
+                                {
+                                    if segmented {
+                                        be.broadcast_deferred(event);
+                                    } else {
+                                        be.broadcast(event);
                                     }
-                                },
-                                Some(interrupt_rx),
-                            )
+                                }
+                            },
+                            Some(interrupt_rx),
+                        );
+                        crate::llm::agy::protocol::PDFS
+                            .scope(pdfs, inference)
                             .await
                             .map(|(_, final_messages)| final_messages)
                     },

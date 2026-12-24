@@ -677,7 +677,10 @@ discarded if longer, so prefer terse bullets and keep the identifiers rather tha
     // the input fit rather than left out of it.
     let reserved = crate::compaction::budget::request_fixed_tokens(system_prompt, tools)
         .saturating_add(estimate_text_tokens(&instruction));
-    if summary_input_budget(manager, max_output, reserved) == 0 {
+    let room = manager
+        .input_room(max_output, plan.usage.provider_input_limit)
+        .saturating_sub(reserved);
+    if room == 0 {
         return Err(SummaryCallError::Other(format!(
             "the summary request does not fit this model window: {reserved} tokens of fixed context, {max_output} of output and the runtime margin leave no input room"
         )));
@@ -686,7 +689,7 @@ discarded if longer, so prefer terse bullets and keep the identifiers rather tha
         provider,
         &manager.model,
         system_prompt,
-        fit_messages(live, manager, max_output, reserved),
+        fit_messages(live, room),
         instruction,
         tools.to_vec(),
         interrupted,
@@ -702,41 +705,9 @@ discarded if longer, so prefer terse bullets and keep the identifiers rather tha
     Ok(text.trim().to_string())
 }
 
-/// Input room the summary request has left: the model window minus what that request asks
-/// the provider to generate, the runtime margin, and the fixed context the request itself
-/// carries. The last part matters after a downshift: on a 1M session moved to a 262K
-/// window, a 40K system prompt and tool set is 15% of the window, and counting only the
-/// messages sent a request the provider rejected, quietly turning every such compaction
-/// into evidence-only.
-pub(super) fn summary_input_budget(
-    manager: &ContextManager,
-    max_output: u64,
-    reserved: u64,
-) -> u64 {
-    let window = manager.context_window.max(1) as u64;
-    let margin = 2_048_u64.min(window / 16);
-    window
-        .saturating_sub(max_output)
-        .saturating_sub(margin)
-        .saturating_sub(reserved)
-}
-
-/// Keep the live conversation inside the window while preserving both ends.
-///
-/// Compaction fires because the context is nearly full, so the summary request
-/// starts with almost no headroom. Dropping from the middle preserves the protected
-/// originals at the head (which the summary must not lose) and the current work at
-/// the tail, and only when the whole thing genuinely does not fit. `reserved` is the
-/// part of the request that is not in `messages` (system prompt, tools, instruction):
-/// it is subtracted here rather than ignored, because a smaller model after a downshift
-/// can make it a large share of the window.
-fn fit_messages(
-    messages: Vec<AgentMessage>,
-    manager: &ContextManager,
-    max_output: u64,
-    reserved: u64,
-) -> Vec<AgentMessage> {
-    let budget = summary_input_budget(manager, max_output, reserved);
+/// Keep the live messages inside the remaining input room after accounting for
+/// the fixed context (system, tools, instruction) and the summary's own output.
+fn fit_messages(messages: Vec<AgentMessage>, budget: u64) -> Vec<AgentMessage> {
     let cost = |messages: &[AgentMessage]| {
         messages
             .iter()

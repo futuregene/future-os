@@ -60,14 +60,34 @@ describe("computerUsePage", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(container.textContent).not.toContain("System permissions");
 
-    invokeCommand.mockResolvedValueOnce(status({ enabled: true }));
-    invokeCommand.mockResolvedValueOnce(status({ enabled: true }));
+    // Turning the switch on starts the helper; the reply says it is running,
+    // so the page goes on to ask for the missing OS permissions.
+    invokeCommand.mockResolvedValueOnce(status({ enabled: true, running: true }));
+    invokeCommand.mockResolvedValueOnce(status({ enabled: true, running: true }));
     act(() => toggle.click());
     await flush();
     expect(invokeCommand).toHaveBeenNthCalledWith(2, "set_computer_use_enabled", { enabled: true });
     expect(invokeCommand).toHaveBeenLastCalledWith("request_computer_use_permissions");
     expect(container.textContent).toContain("System permissions");
     expect(container.textContent).toContain("Not granted");
+  });
+
+  it("keeps the switch saved and explains a permission prompt that could not run", async () => {
+    invokeCommand.mockResolvedValueOnce(status());
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    const toggle = container.querySelector<HTMLButtonElement>("button[role=\"switch\"]")!;
+    invokeCommand.mockResolvedValueOnce(status({
+      enabled: true,
+      running: false,
+      error: "could not launch Computer Use helper: nobody is signed in at this Mac's screen",
+    }));
+    act(() => toggle.click());
+    await flush();
+    expect(invokeCommand).toHaveBeenNthCalledWith(2, "set_computer_use_enabled", { enabled: true });
+    expect(invokeCommand).not.toHaveBeenCalledWith("request_computer_use_permissions");
+    expect(container.textContent).toContain("The Computer Use switch was saved");
+    expect(container.textContent).toContain("nobody is signed in");
   });
 
   it("reports missing permissions and opens the permission pane", async () => {
@@ -117,6 +137,12 @@ describe("computerUsePage", () => {
     }));
     act(() => root.render(<ComputerUsePage />));
     await flush();
+    const diagnostics = container.querySelector("details")!;
+    expect(diagnostics.open).toBe(false);
+    expect(container.textContent).toContain("Needs attention");
+    expect([...container.querySelectorAll("div")].some(node => node.textContent === "Helper installed · helper not installed" && !node.closest("details"))).toBe(true);
+    act(() => diagnostics.querySelector("summary")!.click());
+    expect(diagnostics.open).toBe(true);
     expect(container.textContent).toContain("Prerequisites");
     expect(container.textContent).toContain("Helper installed");
     expect(container.textContent).toContain("helper not installed");

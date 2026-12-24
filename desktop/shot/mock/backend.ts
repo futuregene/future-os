@@ -16,6 +16,7 @@ import fusionFixture from "../../../scripts/screenshots/fixtures/fusion.json";
 import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot, appsStatus } from "./apps";
 import {
   appSettings,
+  autoRoundEntries,
   availableSkills,
   buildInfo,
   compactResumeEntries,
@@ -79,10 +80,17 @@ const PAGED_CURSOR = "1|demo-page-2|";
 const log = (...args: unknown[]) => console.log("[mock]", ...args);
 
 let fusionSettings = initialFusionSettings();
-function settingsModels() {
+const localAdapters = { "codex-cli": demoAdapter("codex"), "opencode-cli": demoAdapter("opencode"), "agy-cli": demoAdapter("agy") };
+const remoteAdapters = { "codex-cli": demoAdapter("codex"), "opencode-cli": demoAdapter("opencode"), "agy-cli": demoAdapter("agy") };
+
+function settingsModels(remote = false) {
   const params = new URLSearchParams(window.location.search);
   const base = params.has("fusionSettings") ? [...models, ...fusionSettingsModels.filter(model => !models.some(entry => entry.id === model.id && entry.provider === model.provider))] : models;
-  return params.has("manyModels") ? [...base, ...manyModels] : base;
+  const cli = Object.entries(remote ? remoteAdapters : localAdapters).flatMap(([provider, adapter]) => {
+    const status = adapter({ action: "status" });
+    return status.enabled ? status.models.filter(model => model.enabled).map(model => ({ ...model, provider, reasoning: provider !== "agy-cli" })) : [];
+  });
+  return [...base, ...cli, ...(params.has("manyModels") ? manyModels : [])];
 }
 function saveFusionSettings(patch: FusionSettingsPatch) {
   fusionSettings = applyFusionSettings(fusionSettings, patch);
@@ -674,6 +682,13 @@ export function entriesForThread(threadId: string): MockEntry[] {
   ) {
     return compactResumeEntries;
   }
+  // `?autoRound=1`: a Persistent Mode conversation with an automatic round.
+  if (
+    typeof window !== "undefined"
+    && new URLSearchParams(window.location.search).get("autoRound") === "1"
+  ) {
+    return autoRoundEntries;
+  }
   return entriesByThread[threadId] ?? [];
 }
 
@@ -948,6 +963,48 @@ function persistentSnapshot() {
       spentMicros: 120000,
       limits: { maxRounds: 20, maxDurationMs: 3_600_000 },
     },
+  };
+}
+
+function demoAdapter(adapter: "codex" | "opencode" | "agy") {
+  const catalog = {
+    codex: [["gpt-5.4", "GPT-5.4"], ["gpt-5.3-codex", "GPT-5.3 Codex"]],
+    opencode: [
+      ["opencode-go/subq-savant-1.4-free", "OpenCode Go · SubQ Savant 1.4"],
+      ["opencode-go/glm-5.4", "OpenCode Go · GLM-5.4"],
+    ],
+    agy: [
+      ["gemini-4-neon-high", "Antigravity · Gemini 4 Neon (High)"],
+      ["gemini-4-neon-low", "Antigravity · Gemini 4 Neon (Low)"],
+    ],
+  } as const;
+  const params = new URLSearchParams(window.location.search);
+  const initial = params.get(adapter) ?? (params.has("cliModels") ? "first" : null);
+  let enabled = initial !== null;
+  let selection: string[] | undefined = initial === "first" ? [catalog[adapter][0][0]] : undefined;
+  return ({ action, modelIds }: { action: string; modelIds?: string[] }) => {
+    if (action === "enable" || action === "disable")
+      enabled = action === "enable";
+    if (action === "set_models" || action === "all_models")
+      selection = action === "all_models" ? undefined : modelIds;
+    const models = catalog[adapter].map(([id, label]) => ({
+      id,
+      label,
+      supportsImages: adapter === "codex" || adapter === "agy",
+      supportsAudio: adapter === "agy",
+      supportsVideo: adapter === "agy",
+      enabled: selection?.includes(id) ?? true,
+      free: id.endsWith("-free"),
+    }));
+    return {
+      enabled,
+      state: enabled ? "ready" : "disabled",
+      version: { codex: "0.179.0", opencode: "2.6.7", agy: "1.6.3" }[adapter],
+      checkedAtMs: null,
+      modelCount: enabled ? models.filter(model => model.enabled).length : 0,
+      allModels: selection === undefined,
+      models,
+    };
   };
 }
 
@@ -1593,6 +1650,12 @@ const handlers: Record<string, (args: any) => unknown> = {
     return null;
   },
   sync_future_models: () => ({ synced: true, modelCount: models.length, revision: 42 }),
+  codex_adapter: localAdapters["codex-cli"],
+  opencode_adapter: localAdapters["opencode-cli"],
+  agy_adapter: localAdapters["agy-cli"],
+  remote_peer_codex_adapter: remoteAdapters["codex-cli"],
+  remote_peer_opencode_adapter: remoteAdapters["opencode-cli"],
+  remote_agy_adapter: remoteAdapters["agy-cli"],
   list_agent_providers: () => providersView,
   upsert_custom_provider: () => providersView,
   update_builtin_provider: () => providersView,
@@ -1648,6 +1711,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   install_skill: () => null,
   uninstall_skill: () => true,
   refresh_skills: () => null,
+  sync_skills: () => ({ installed: [], upgraded: [], skipped: [], failed: [] }),
   bootstrap_builtin_skills: () => null,
 
   // ── Skill recommendation (PRD "技能推荐") ─────────────────────────────
@@ -1814,6 +1878,9 @@ const handlers: Record<string, (args: any) => unknown> = {
       case "request_computer_use_permissions":
       case "open_computer_use_settings":
         return globalComputerUseStatus();
+      // Recent clients ask for a folded page first. The demo has no
+      // server-folded exchanges and returns its inline entries in either case.
+      case "get_session_entries_folded":
       case "get_session_entries":
         return {
           entries: sessionEntries(String(command.sessionId)),
@@ -1911,12 +1978,12 @@ const handlers: Record<string, (args: any) => unknown> = {
           // mapped rather than reused: a client that seeded a draft from this
           // field would look right here and run at high effort against a real
           // machine (see `useRemoteConversationSettings`).
-          models: settingsModels()
+          models: settingsModels(true)
             .filter(model => !hiddenModelKeys().includes(`${model.provider}/${model.id}`))
             .map(model => ({ ...model, thinkingLevel: model.reasoning === false ? "off" : "high" })),
         });
       case "list_settings_models":
-        return { models: settingsModels() };
+        return { models: settingsModels(true) };
       case "get_desktop_settings":
         return { ...settings };
       case "update_desktop_settings": {

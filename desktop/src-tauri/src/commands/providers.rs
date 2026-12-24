@@ -7,6 +7,7 @@
 //! follow-up refresh is needed at this layer.
 
 use crate::agent_providers;
+use future_rpc::cli_adapter::CliAdapter;
 
 #[tauri::command]
 pub async fn list_agent_providers() -> Result<agent_providers::ProvidersView, crate::AppError> {
@@ -49,8 +50,27 @@ pub async fn delete_custom_provider(
 }
 
 #[tauri::command]
-pub async fn codex_adapter(action: String) -> Result<serde_json::Value, crate::AppError> {
-    agent_providers::codex_adapter(&action).await
+pub async fn codex_adapter(
+    action: String,
+    model_ids: Option<Vec<String>>,
+) -> Result<serde_json::Value, crate::AppError> {
+    agent_providers::cli_adapter(CliAdapter::Codex, &action, model_ids.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn opencode_adapter(
+    action: String,
+    model_ids: Option<Vec<String>>,
+) -> Result<serde_json::Value, crate::AppError> {
+    agent_providers::cli_adapter(CliAdapter::OpenCode, &action, model_ids.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn agy_adapter(
+    action: String,
+    model_ids: Option<Vec<String>>,
+) -> Result<serde_json::Value, crate::AppError> {
+    agent_providers::cli_adapter(CliAdapter::Agy, &action, model_ids.as_deref()).await
 }
 
 /// Detect which thinking levels the provider in the editor accepts. One level
@@ -80,6 +100,8 @@ mod tests {
                 set_builtin_provider_base_url,
                 delete_custom_provider,
                 codex_adapter,
+                opencode_adapter,
+                agy_adapter,
                 probe_thinking_level
             ],
             &[
@@ -89,6 +111,8 @@ mod tests {
                 "set_builtin_provider_base_url",
                 "delete_custom_provider",
                 "codex_adapter",
+                "opencode_adapter",
+                "agy_adapter",
                 "probe_thinking_level",
             ],
         );
@@ -159,10 +183,41 @@ mod tests {
             "modelCount": 0, "checkedAtMs": null,
         });
         agent.script("codex_adapter", true, snapshot.clone(), "");
-        assert_eq!(codex_adapter("status".into()).await.unwrap(), snapshot);
+        assert_eq!(
+            codex_adapter("status".into(), None).await.unwrap(),
+            snapshot
+        );
         let sent = agent.last_full_request("codex_adapter").unwrap();
         assert_eq!(sent.message, "status");
         assert!(sent.session_id.is_empty());
+
+        assert!(codex_adapter("set_models".into(), None).await.is_err());
+        assert!(opencode_adapter("enable".into(), Some(vec![]))
+            .await
+            .is_err());
+        agent.script("opencode_adapter", true, snapshot.clone(), "");
+        let ids = vec!["opencode-go/bar-free".to_string()];
+        assert_eq!(
+            opencode_adapter("set_models".into(), Some(ids.clone()))
+                .await
+                .unwrap(),
+            snapshot
+        );
+        let sent = agent.last_full_request("opencode_adapter").unwrap();
+        assert_eq!(sent.message, "set_models");
+        assert_eq!(sent.enabled_models, ids);
+
+        assert!(agy_adapter("set_models".into(), None).await.is_err());
+        agent.script("agy_adapter", true, snapshot.clone(), "");
+        assert_eq!(
+            agy_adapter("set_models".into(), Some(vec![]))
+                .await
+                .unwrap(),
+            snapshot
+        );
+        let sent = agent.last_full_request("agy_adapter").unwrap();
+        assert_eq!(sent.message, "set_models");
+        assert!(sent.enabled_models.is_empty());
 
         // thinking-level detection: one level per call, against the form the
         // editor holds (nothing is saved before a probe).
