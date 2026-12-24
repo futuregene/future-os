@@ -121,9 +121,8 @@ function CliAdapterSettings({ adapter }: { adapter: CliAdapter }) {
   const [expanded, setExpanded] = useState(false);
   const title = t(`desktopSettings.${adapter}.title`);
   const diagnostic = !["disabled", "checking", "ready"].includes(state);
-  const guest = adapter === "opencode" && state === "ready" && data?.loginSuggested;
   const setup = data?.enabled && !failed
-    && (guest || state === "login_required" || state === "not_installed" || state === "incompatible");
+    && (state === "login_required" || state === "not_installed" || state === "incompatible");
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return <View>
     <View style={styles.cliLine}>
@@ -143,7 +142,7 @@ function CliAdapterSettings({ adapter }: { adapter: CliAdapter }) {
     {setup || expanded || diagnostic || failed || loading || saveFailed ? <View style={styles.cliInfo}>
       {expanded ? <Text style={styles.description}>{t(`desktopSettings.${adapter}.hint`)}</Text> : null}
       {expanded && details ? <Text style={styles.description}>{details}</Text> : null}
-      {setup ? <CliSetup adapter={adapter} key={state} state={guest ? "guest" : state} /> : diagnostic && !failed ? <Text accessibilityRole="alert" style={styles.error}>{message}</Text> : null}
+      {setup ? <CliSetup adapter={adapter} key={state} state={state} /> : diagnostic && !failed ? <Text accessibilityRole="alert" style={styles.error}>{message}</Text> : null}
       {saveFailed ? <Text accessibilityRole="alert" style={styles.error}>{t(`desktopSettings.${adapter}.saveFailed`)}</Text> : null}
       <ResourceStatus loading={loading} failed={failed} onReload={() => void reload()} />
     </View> : null}
@@ -160,8 +159,8 @@ function CliSetup({ state, adapter }: { state: string; adapter: CliAdapter }) {
     agy: "https://antigravity.google/docs/install?tab=cli",
   }[adapter];
   const command = { codex: "codex login", opencode: "opencode auth login opencode", agy: "agy login" }[adapter];
-  const login = state === "login_required" || state === "guest";
-  const help = state === "guest" ? "desktopSettings.opencode.guest" : login && adapter === "agy"
+  const login = state === "login_required";
+  const help = login && adapter === "agy"
     ? "desktopSettings.agy.setup.paired" : `desktopSettings.${adapter}.state.${state}`;
   async function copy() {
     try {

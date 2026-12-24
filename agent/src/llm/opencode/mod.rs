@@ -120,12 +120,12 @@ fn zero_priced(prices: &[Value]) -> bool {
         })
 }
 
+// Only the paid OpenCode Go group is imported. The unauthenticated public
+// `opencode/` free models cannot be driven through FutureOS's replaced system
+// prompt, so they are excluded from discovery and selection entirely.
 fn model(row: &Value) -> Option<Model> {
     let provider = row["providerID"].as_str()?;
-    if row["type"] != "chat"
-        || row["enabled"] != true
-        || !matches!(provider, "opencode" | "opencode-go")
-    {
+    if row["type"] != "chat" || row["enabled"] != true || provider != "opencode-go" {
         return None;
     }
     let slug = row["id"].as_str()?;
@@ -160,11 +160,7 @@ fn model(row: &Value) -> Option<Model> {
         .as_str()
         .filter(|s| !s.is_empty())
         .unwrap_or(slug);
-    let family = if provider == "opencode-go" {
-        "OpenCode Go"
-    } else {
-        "OpenCode"
-    };
+    let family = "OpenCode Go";
     let prices = row["cost"].as_array();
     let price = prices
         .and_then(|rows| rows.iter().find(|v| v["tier"].is_null()))
@@ -216,7 +212,7 @@ async fn catalog_snapshot(path: &Path) -> Result<(Vec<Model>, bool)> {
     let ids: std::collections::HashSet<_> = std::str::from_utf8(&list)?
         .lines()
         .map(str::trim)
-        .filter(|id| id.starts_with("opencode/") || id.starts_with("opencode-go/"))
+        .filter(|id| id.starts_with("opencode-go/"))
         .collect();
     let result: Value = serde_json::from_slice(&metadata)?;
     let mut rows: Vec<_> = result["data"]
@@ -228,7 +224,9 @@ async fn catalog_snapshot(path: &Path) -> Result<(Vec<Model>, bool)> {
         .collect();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     rows.dedup_by(|a, b| a.id == b.id);
-    let complete = rows.len() == ids.len() && rows.iter().any(|m| m.id.starts_with("opencode-go/"));
+    // A list with no Go models is not yet a complete Go catalogue: retry a
+    // public-only cold start the same way the old public list was retried.
+    let complete = !rows.is_empty() && rows.len() == ids.len();
     Ok((rows, complete))
 }
 
@@ -295,7 +293,7 @@ async fn connection(path: &Path) -> Option<bool> {
 
 fn checked_catalog(
     version: Option<String>,
-    mut rows: Vec<Model>,
+    rows: Vec<Model>,
     connected: Option<bool>,
 ) -> (Status, Vec<Model>) {
     if connected.is_none() {
@@ -303,23 +301,13 @@ fn checked_catalog(
         // even if a previous account's catalogue is still loaded by the CLI.
         return (Status::checked("failed", version), Vec::new());
     }
-    if connected == Some(false) {
-        // Only visibly public zero-priced entries remain usable as a guest.
-        rows.retain(|m| {
-            m.id.starts_with("opencode/")
-                && m.compat.get("openCodeFree") == Some(&Value::Bool(true))
-        });
-        if rows.is_empty() {
-            return (Status::checked("login_required", version), rows);
-        }
-        let mut status = Status::checked("ready", version);
-        status.login_suggested = true;
-        return (status, rows);
-    }
-    let state = if rows.is_empty() {
-        "no_models"
-    } else {
+    let state = if !rows.is_empty() {
         "ready"
+    } else if connected == Some(false) {
+        // No Go models and no login: nothing to import, ask to connect.
+        "login_required"
+    } else {
+        "no_models"
     };
     (Status::checked(state, version), rows)
 }

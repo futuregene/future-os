@@ -861,15 +861,15 @@ test("Antigravity uses its own provider switch and model selection without OpenC
 
 test("OpenCode selection lives only in Models, including disabled rows and raw slash IDs", async () => {
   mockRemote.capabilities.add("opencode_adapter_v1");
-  let selected: string[] | undefined = ["opencode/foo-free"];
+  let selected: string[] | undefined = ["opencode-go/bar-free"];
   mockRemote.opencodeAdapter.mockImplementation(async (action, ids) => {
     if (action === "set_models") selected = ids;
     if (action === "all_models") selected = undefined;
     return {
       enabled: true, state: "ready", allModels: !selected, modelCount: selected?.length ?? 2,
       models: [
-        { id: "opencode/foo-free", label: "Foo", free: true, enabled: selected?.includes("opencode/foo-free") ?? true },
-        { id: "opencode-go/bar", label: "Bar", free: false, enabled: selected?.includes("opencode-go/bar") ?? true },
+        { id: "opencode-go/bar-free", label: "Foo", free: true, enabled: selected?.includes("opencode-go/bar-free") ?? true },
+        { id: "opencode-go/glm-5.4", label: "Bar", free: false, enabled: selected?.includes("opencode-go/glm-5.4") ?? true },
       ],
     };
   });
@@ -878,19 +878,19 @@ test("OpenCode selection lives only in Models, including disabled rows and raw s
   expect(rendered()).not.toContain("Foo");
   expect(button("desktopSettings.opencode.recheck")).toBeDefined();
   await act(async () => back().props.onPress());
-  mockRemote.listSettingsModels.mockResolvedValueOnce([{ provider: "opencode-cli", id: "opencode/foo-free", label: "Foo" }]);
+  mockRemote.listSettingsModels.mockResolvedValueOnce([{ provider: "opencode-cli", id: "opencode-go/bar-free", label: "Foo" }]);
   await openModels();
   expect(mockRemote.codexAdapter).not.toHaveBeenCalled();
   expect(tree.root.findAllByType(SettingsSwitch).map(row => [row.props.label, row.props.value]))
     .toEqual([["Foo", true], ["Bar", false]]);
   expect(modelSwitch("Foo").props.description).toContain("desktopSettings.adapterModels.free");
-  await type("desktopSettings.searchModels", "opencode-go");
+  await type("desktopSettings.searchModels", "glm");
   expect(modelSwitch("Foo")).toBeUndefined();
   await act(async () => bulkSwitch("opencode").props.onValueChange(true));
-  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("set_models", ["opencode/foo-free", "opencode-go/bar"]);
+  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("set_models", ["opencode-go/bar-free", "opencode-go/glm-5.4"]);
   await type("desktopSettings.searchModels", "");
   await act(async () => modelSwitch("Foo").props.onChange(false));
-  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("set_models", ["opencode-go/bar"]);
+  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("set_models", ["opencode-go/glm-5.4"]);
   await act(async () => modelSwitch("Bar").props.onChange(false));
   expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("set_models", []);
   expect(modelSwitch("Bar").props.value).toBe(false);
@@ -982,9 +982,9 @@ test("AGY instructions target the paired desktop and disappear after a successfu
 
 test("OpenCode prompts to connect on the paired computer and hides the command on recheck", async () => {
   mockRemote.capabilities.add("opencode_adapter_v1");
-  mockRemote.opencodeAdapter.mockImplementation(async () => ({ enabled: true, state: "ready", loginSuggested: true, modelCount: 1 }));
+  mockRemote.opencodeAdapter.mockImplementation(async () => ({ enabled: true, state: "login_required", modelCount: 0 }));
   await openProviders();
-  expect(rendered()).toContain("desktopSettings.opencode.guest");
+  expect(rendered()).toContain("desktopSettings.opencode.state.login_required");
   expect(rendered()).toContain("opencode auth login opencode");
   mockRemote.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready", modelCount: 3 });
   await act(async () => button("desktopSettings.opencode.recheck").props.onPress());

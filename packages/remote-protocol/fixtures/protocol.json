@@ -283,12 +283,12 @@
       "input": {
         "type": "opencode_adapter",
         "action": "set_models",
-        "modelIds": ["opencode/foo-free", "opencode-go/foo"]
+        "modelIds": ["opencode-go/bar-free", "opencode-go/foo"]
       },
       "expected": {
         "type": "opencode_adapter",
         "action": "set_models",
-        "modelIds": ["opencode/foo-free", "opencode-go/foo"]
+        "modelIds": ["opencode-go/bar-free", "opencode-go/foo"]
       }
     },
     {

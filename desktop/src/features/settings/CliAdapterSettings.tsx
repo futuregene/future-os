@@ -21,9 +21,8 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
   const { data, error, pending, failed, reload, change } = useCliAdapter(adapter, desktopId, onChanged);
   const state = pending || !data ? "checking" : data.state;
   const diagnostic = !["checking", "disabled", "ready"].includes(state);
-  const guest = adapter === "opencode" && state === "ready" && data?.loginSuggested;
   const setup = data?.enabled && !error
-    && (guest || state === "login_required" || state === "not_installed" || state === "incompatible");
+    && (state === "login_required" || state === "not_installed" || state === "incompatible");
   const message = t(`providers.${adapter}.state.${state}`, { defaultValue: t(`providers.${adapter}.state.failed`) });
   const details = data?.enabled && state !== "checking" && !error
     ? [
@@ -53,7 +52,7 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
                   adapter={adapter}
                   key={`${desktopId ?? "local"}:${state}`}
                   remote={desktopId !== undefined}
-                  state={guest ? "guest" : state}
+                  state={state}
                   onDone={() => {
                     reload();
                     onChanged?.();
@@ -89,18 +88,16 @@ function CliSetup({ adapter, remote, state, onDone }: { adapter: CliAdapter; rem
   const { copy, copiedKey } = useCopyState();
   const [waiting, setWaiting] = useState(false);
   const [failed, setFailed] = useState(false);
-  const login = state === "login_required" || state === "guest";
+  const login = state === "login_required";
   const command = { codex: "codex login", opencode: "opencode auth login opencode", agy: "agy login" }[adapter];
   const install = {
     codex: "https://developers.openai.com/codex/cli/",
     opencode: "https://opencode.ai/docs/",
     agy: "https://antigravity.google/docs/install?tab=cli",
   }[adapter];
-  const help = state === "guest"
-    ? "providers.opencode.setup.guest"
-    : login
-      ? remote ? "providers.agy.setup.paired" : `providers.${adapter}.setup.local`
-      : `providers.${adapter}.state.${state}`;
+  const help = login
+    ? remote ? "providers.agy.setup.paired" : `providers.${adapter}.setup.local`
+    : `providers.${adapter}.state.${state}`;
 
   async function start() {
     setFailed(false);

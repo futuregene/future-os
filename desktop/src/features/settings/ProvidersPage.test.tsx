@@ -687,7 +687,7 @@ it("reports a rejected adapter read without leaking the host error or enabling a
 
 it("keeps model controls off Providers even when OpenCode has discovered models", async () => {
   const models = [
-    { id: "opencode/foo-free", label: "Foo", enabled: false, free: true },
+    { id: "opencode-go/bar-free", label: "Foo", enabled: false, free: true },
     { id: "opencode-go/bar", label: "Bar", enabled: true, free: false },
   ];
   mocks.opencodeAdapter.mockResolvedValue({ state: "ready", enabled: true, modelCount: 1, models, allModels: false });
@@ -746,10 +746,10 @@ it("starts Codex login only on request, then refreshes the local model list", as
   expect(container.textContent).not.toContain("codex login");
 });
 
-it.each(["ready", "login_required"])("guides OpenCode setup (%s) without invoking a different login", async (state) => {
-  mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state, loginSuggested: state === "ready" });
+it("guides OpenCode setup while signed out without invoking a different login", async () => {
+  mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
   const container = await renderPage();
-  expect(container.textContent).toContain(state === "ready" ? "Only public models" : "Connect your account in OpenCode");
+  expect(container.textContent).toContain("Connect your account in OpenCode");
   await act(async () => button(container, "opencode auth login opencodeCopy command")!.click());
   expect(mocks.copyText).toHaveBeenCalledWith("opencode auth login opencode");
   expect(mocks.signInCodex).not.toHaveBeenCalled();
@@ -758,3 +758,4 @@ it.each(["ready", "login_required"])("guides OpenCode setup (%s) without invokin
   await act(async () => button(container, "Recheck")!.click());
   expect(container.textContent).not.toContain("opencode auth login");
 });
+

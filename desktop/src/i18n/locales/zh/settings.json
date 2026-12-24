@@ -344,9 +344,8 @@
     },
     "opencode": {
       "title": "OpenCode CLI",
-      "hint": "使用主机上的 OpenCode Go 和 OpenCode 模型。所有客户端共享，默认关闭。",
+      "hint": "使用主机上的 OpenCode Go 模型。所有客户端共享，默认关闭。",
       "setup": {
-        "guest": "仅发现公开模型。如需使用 Go，请在主机上连接 OpenCode 账号，再点「重新检查」。",
         "local": "请在 OpenCode 应用中连接账号，或在终端运行下方命令，完成后点「重新检查」。"
       },
       "checked": "上次检查：{{time}}",

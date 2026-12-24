@@ -11474,7 +11474,7 @@ mod tests {
     async fn opencode_lists_filtered_ids_and_validates_actions() {
         let (mut live, seen) = live_and_seen(&[
             ("get_state", r#"{"sessionId":"s1"}"#),
-            ("opencode_adapter", r#"{"state":"ready","modelCount":1,"allModels":false,"models":[{"id":"opencode/foo-free","label":"Foo","enabled":true,"free":true},{"id":"opencode-go/foo","label":"Go","enabled":false,"free":false}]}"#),
+            ("opencode_adapter", r#"{"state":"ready","modelCount":1,"allModels":false,"models":[{"id":"opencode-go/bar-free","label":"Foo","enabled":true,"free":true},{"id":"opencode-go/foo","label":"Go","enabled":false,"free":false}]}"#),
             ("list_models", r#"{"models":[]}"#),
         ]).await;
         seen.lock().unwrap().clear();
@@ -11482,13 +11482,14 @@ mod tests {
         let notice = live.notice.as_deref().unwrap();
         assert!(notice.contains("OpenCode") && notice.contains("set_models"));
         let text = &live.chat.last_message().unwrap().content;
-        assert!(text.contains("[x] opencode/foo-free") && text.contains("[ ] opencode-go/foo"));
+        assert!(text.contains("[x] opencode-go/bar-free") && text.contains("[ ] opencode-go/foo"));
         for command in [
-            "/opencode set_models opencode/foo-free",
+            "/opencode set_models opencode-go/bar-free",
             "/opencode set_models",
             "/opencode all_models",
             "/opencode all_models extra",
             "/opencode set_models codex-cli/test",
+            "/opencode set_models opencode/foo-free",
         ] {
             live.command(command).await;
         }
