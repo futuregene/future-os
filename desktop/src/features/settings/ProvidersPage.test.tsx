@@ -758,4 +758,3 @@ it("guides OpenCode setup while signed out without invoking a different login", 
   await act(async () => button(container, "Recheck")!.click());
   expect(container.textContent).not.toContain("opencode auth login");
 });
-
