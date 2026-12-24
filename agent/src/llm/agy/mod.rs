@@ -1,9 +1,10 @@
 //! Bounded Antigravity CLI continuations, never --continue or native chat restore.
+mod account;
 mod acp;
 mod catalog;
 pub(crate) use catalog::calibrated;
 mod owned;
-mod protocol;
+pub(crate) mod protocol;
 mod quota;
 mod session;
 mod stage;
@@ -125,6 +126,7 @@ async fn bounded(reader: impl tokio::io::AsyncRead + Unpin, max: u64) -> Result<
     Ok(v)
 }
 async fn inspect(
+    generation: u64,
     path: &Path,
     version: &mut Option<String>,
     quota: &mut quota::Snapshot,
@@ -159,6 +161,9 @@ async fn inspect(
     }
     *quota = quota::probe(path, cwd.path()).await;
     let rows = catalogue(std::str::from_utf8(&out)?, quota.api());
+    if !rows.is_empty() && !account::bind(generation, path, cwd.path(), quota.api()).await {
+        return Ok(("login_required", vec![]));
+    }
     Ok((
         if !rows.is_empty() {
             "ready"
@@ -178,7 +183,7 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
     let mut quota = quota::Snapshot::default();
     let (state, models) = match timeout(
         Duration::from_secs(15),
-        inspect(&path, &mut version, &mut quota),
+        inspect(account::begin(), &path, &mut version, &mut quota),
     )
     .await
     {
@@ -243,7 +248,7 @@ pub(super) async fn stream(
     let (start, ready) = oneshot::channel();
     let work = crate::service::work::process_child_work();
     let session = SESSION.try_with(Clone::clone).unwrap_or_default();
-    tokio::spawn(async move {
+    tokio::spawn(protocol::inherit_pdfs(async move {
         let _work = work;
         let mut output = Output {
             tx: tx.clone(),
@@ -269,7 +274,7 @@ pub(super) async fn stream(
                     .await;
             }
         }
-    });
+    }));
     timeout(Duration::from_secs(super::llm_idle_timeout_secs()), ready)
         .await
         .map_err(|_| RequestError("no response before timeout".into()))?

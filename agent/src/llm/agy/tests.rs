@@ -284,6 +284,78 @@ fn agy_media_requires_supported_inline_formats() {
     }
 }
 
+#[tokio::test]
+async fn pdfs_require_the_live_main_request_and_exact_admitted_entry() {
+    use protocol::{inherit_pdfs, PdfBatch, PdfSnapshot, PDFS};
+    use std::sync::Arc;
+    static BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let (t, mut r) = fixture();
+    let mut user = AgentMessage::new_user("user", json!("/agy-pdf compare"));
+    let entry = user.ensure_journal_entry_id();
+    user.metadata.as_mut().unwrap().insert(
+        "attachments".into(),
+        json!([{"kind":"file","path":"/missing.pdf"}]),
+    );
+    r.messages.push(user);
+    // A transcript (including the exact original metadata) is never consent.
+    assert!(Prompt::new(&t, &r).unwrap().images.is_empty());
+    let batch = Arc::new(PdfBatch {
+        session: "active".into(),
+        entry,
+        model: t.model_id.clone(),
+        files: vec![PdfSnapshot {
+            bytes: b"%PDF-1.7\nsecret".to_vec(),
+            _permit: BUDGET.try_acquire().unwrap(),
+        }],
+    });
+    let main_request = {
+        let t = t.clone();
+        let mut r = r.clone();
+        async move {
+            let p = Prompt::new(&t, &r).unwrap();
+            assert_eq!(p.images.len(), 1);
+            assert_eq!(p.media_sizes, [15]);
+            assert_eq!(
+                p.images[0],
+                json!({"type":"resource","resource":{
+                    "mimeType":"application/pdf", "uri":"file:///futureos-0.pdf",
+                    "blob":"JVBERi0xLjcKc2VjcmV0"
+                }})
+            );
+            assert_eq!(
+                p.history[1]["content"][1],
+                json!({"kind":"pdf","attachment":1})
+            );
+            assert!(!p.input_from(0).contains("JVBER"));
+            assert!(!p.input_from(0).contains("secret"));
+            assert!(acp::check_prompt(&[30 * 1024 * 1024 - 14, p.media_sizes[0]]).is_err());
+            let mut wrong = t.clone();
+            wrong.model_id.push_str("-wrong");
+            assert!(Prompt::new(&wrong, &r).is_err());
+            r.messages[1].metadata = None;
+            assert!(Prompt::new(&t, &r).is_err());
+        }
+    };
+    PDFS.scope(Some(batch), async {
+        for session in ["", "unrelated"] {
+            SESSION
+                .scope(session.into(), async {
+                    inherit_pdfs(async { assert!(Prompt::new(&t, &r).unwrap().images.is_empty()) })
+                        .await;
+                })
+                .await;
+        }
+        SESSION
+            .scope("active".into(), async {
+                tokio::spawn(inherit_pdfs(main_request)).await.unwrap();
+            })
+            .await;
+    })
+    .await;
+    assert!(Prompt::new(&t, &r).unwrap().images.is_empty());
+    assert!(acp::pdf(b"not a PDF", 0, &mut vec![]).is_err());
+}
+
 #[test]
 fn native_summary_anchor_only_carries_the_hot_user_request() {
     let (t, mut r) = fixture();
@@ -300,4 +372,18 @@ fn native_summary_anchor_only_carries_the_hot_user_request() {
     p.history[0]["content"][0]["text"] = json!(format!("begin{}end", "汉".repeat(4000)));
     let label = acp::anchor(&p, true);
     assert!(label.contains("begin") && label.contains("end") && label.len() < 6100);
+}
+
+#[test]
+fn window_calibration_changes_only_the_current_output_reserve() {
+    let (mut t, r) = fixture();
+    t.generation.max_output_tokens = Some(32_000);
+    let initial = Prompt::new(&t, &r).unwrap();
+    t.generation.max_output_tokens = Some(32_768);
+    let next = Prompt::new(&t, &r).unwrap();
+    assert_eq!(initial.agent("stable"), next.agent("stable"));
+    for (prompt, n) in [(initial, 32000), (next, 32768)] {
+        let body: Value = serde_json::from_str(&prompt.input_from(0)).unwrap();
+        assert_eq!(body["responseBudgetTokens"], n);
+    }
 }

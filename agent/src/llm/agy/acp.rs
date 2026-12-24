@@ -58,8 +58,8 @@ pub(super) fn check_credits(path: &Path) -> Result<()> {
 }
 
 // ACP limits refer to the original files, not base64 or the conversation lifetime.
-const FILE_LIMIT: usize = 20 * 1024 * 1024;
-const PROMPT_LIMIT: usize = 30 * 1024 * 1024;
+pub(super) const FILE_LIMIT: usize = 20 * 1024 * 1024;
+pub(super) const PROMPT_LIMIT: usize = 30 * 1024 * 1024;
 fn decoded_size(data: &str) -> Result<usize> {
     ensure!(
         data.len() <= FILE_LIMIT.div_ceil(3) * 4,
@@ -80,6 +80,16 @@ pub(super) fn check_prompt(sizes: &[usize]) -> Result<()> {
         remaining = remaining.checked_sub(*size).context("agy inline attachments exceed 30 MiB per prompt; split the attachments or remove older media before rebuilding")?;
     }
     Ok(())
+}
+
+pub(super) fn pdf(bytes: &[u8], index: usize, sizes: &mut Vec<usize>) -> Result<Value> {
+    ensure!(bytes.len() <= FILE_LIMIT, "agy PDF exceeds 20 MiB");
+    ensure!(bytes.starts_with(b"%PDF-"), "invalid agy PDF snapshot");
+    sizes.push(bytes.len());
+    Ok(json!({"type":"resource","resource":{
+        "uri":format!("file:///futureos-{index}.pdf"),"mimeType":"application/pdf",
+        "blob":STANDARD.encode(bytes)
+    }}))
 }
 
 pub(super) fn image(url: &str, sizes: &mut Vec<usize>) -> Result<Value> {
@@ -244,6 +254,44 @@ impl Pipe {
                 "unexpected activity before prompt"
             );
         }
+    }
+}
+
+// Only the public text block in an ACP thought notification is displayable.
+// Never deserialize provider steps, signatures or _meta into the reply/history.
+#[derive(Default)]
+struct Summary {
+    id: Option<String>,
+    bytes: usize,
+}
+impl Summary {
+    fn update(&mut self, update: &Value) -> Result<Vec<Event>> {
+        let content = &update["content"];
+        if update["sessionUpdate"] != "agent_thought_chunk" || content["type"] != "text" {
+            return Ok(vec![]);
+        }
+        let Some(text) = content["text"].as_str().filter(|s| !s.is_empty()) else {
+            return Ok(vec![]);
+        };
+        self.bytes += text.len();
+        ensure!(self.bytes <= super::MAX_FRAME, "agy summary too long");
+        let mut events = vec![];
+        let id = self.id.get_or_insert_with(|| {
+            let id = crate::utils::generate_id();
+            events.push(Event::ReasoningStart { id: id.clone() });
+            id
+        });
+        events.push(Event::ReasoningDelta {
+            id: id.clone(),
+            text: text.into(),
+        });
+        Ok(events)
+    }
+    fn end(&mut self) -> Option<Event> {
+        self.id.take().map(|id| Event::ReasoningEnd {
+            id,
+            provider_metadata: Default::default(),
+        })
     }
 }
 
@@ -496,6 +544,12 @@ impl Client {
         out: &mut Output,
     ) -> Result<(Vec<Event>, String)> {
         for item in &p.images[media..] {
+            // session::run must first stage a data-free control prompt, as the
+            // first ACP submission can be mirrored to a native title model.
+            ensure!(
+                turn > 1 || item["resource"]["mimeType"] != "application/pdf",
+                "refusing to send a PDF in a title-generating prompt"
+            );
             let cap = match item["type"].as_str() {
                 Some("audio") => "audio",
                 Some("image") => "image",
@@ -527,6 +581,7 @@ impl Client {
         )
         .await?;
         let mut reply = Reply::default();
+        let mut summary = Summary::default();
         let mut batch = Batch::default();
         let mut size = None;
         let mut current_used = None;
@@ -536,6 +591,9 @@ impl Client {
             let v = pipe.next(id).await?;
             if let Some(r) = v.get("result") {
                 pipe.active = false;
+                if let Some(end) = summary.end() {
+                    out.send(end).await?;
+                }
                 if let Some(message) = executor_error {
                     // The CLI sometimes sends an executor failure as a text
                     // update and then an empty end_turn, not a JSON-RPC error.
@@ -600,7 +658,18 @@ impl Client {
             }
             let u = &v["params"]["update"];
             match u["sessionUpdate"].as_str() {
+                Some("agent_thought_chunk") => {
+                    if executor_error.is_none() && batch.calls.is_empty() {
+                        for event in summary.update(u)? {
+                            out.send(event).await?;
+                        }
+                    }
+                }
                 Some("agent_message_chunk") => {
+                    if let Some(end) = summary.end() {
+                        out.send(end).await?;
+                    }
+                    ensure!(u["content"]["type"] == "text", "expected ACP text block");
                     let delta = u["content"]["text"]
                         .as_str()
                         .context("expected text chunk")?;
@@ -634,10 +703,7 @@ impl Client {
                     }
                 }
                 Some(
-                    "agent_thought_chunk"
-                    | "available_commands_update"
-                    | "config_option_update"
-                    | "session_info_update",
+                    "available_commands_update" | "config_option_update" | "session_info_update",
                 ) => (),
                 _ => bail!("unexpected ACP event"),
             }
@@ -649,6 +715,45 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn summary_only_streams_public_acp_text_on_a_separate_id() {
+        let mut summary = Summary::default();
+        for content in [
+            json!({"type":"reasoning","text":"private"}),
+            json!({"type":"text","signature":"private"}),
+            json!({"type":"text","text":""}),
+            json!({"text":"private"}),
+        ] {
+            let update = json!({"sessionUpdate":"agent_thought_chunk", "content":content});
+            assert!(summary.update(&update).unwrap().is_empty());
+        }
+        assert!(summary.end().is_none());
+        let chunk = |text: &str| {
+            json!({"sessionUpdate":"agent_thought_chunk",
+            "content":{"type":"text","text":text,"thoughtSignature":"private","_meta":{"text":"private"}},
+            "_meta":{"antigravity":{"reasoning":"private"}}})
+        };
+        let first = summary.update(&chunk("Checking")).unwrap();
+        let [Event::ReasoningStart { id }, Event::ReasoningDelta { id: other, text }] =
+            first.as_slice()
+        else {
+            panic!()
+        };
+        assert_eq!(id, other);
+        assert_eq!(text, "Checking");
+        assert!(
+            matches!(summary.update(&chunk(" limits")).unwrap().as_slice(),
+            [Event::ReasoningDelta{id: next,text}] if next==id && text==" limits")
+        );
+        assert!(
+            matches!(summary.end(),Some(Event::ReasoningEnd{id:end,provider_metadata}) if end==*id && provider_metadata.is_empty())
+        );
+        assert!(summary.end().is_none());
+        let mut reply = Reply::default();
+        assert!(matches!(reply.delta("answer",false).unwrap().as_slice(),
+            [Event::TextStart{id: answer},Event::TextDelta{..}] if answer!=id));
+        assert_eq!(reply.text, "answer");
+    }
     #[test]
     fn credits_default_off_and_recheck_fail_closed_without_echoing_settings() {
         let dir = tempfile::tempdir().unwrap();
