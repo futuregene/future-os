@@ -457,6 +457,10 @@ pub(crate) fn handle_abort_retry(
     RpcResponse::ok(id, "abort_retry", serde_json::json!({}))
 }
 
+// Persistent Mode is shelved: no client entry can start it and no run may
+// continue automatically. The adapter and its RPC handlers stay compiled for
+// tests and a restore, but the dispatcher no longer exposes the commands.
+#[cfg(test)]
 pub(crate) fn handle_persistent_get(
     session: &Arc<parking_lot::RwLock<ServerSession>>,
     id: &str,
@@ -468,6 +472,7 @@ pub(crate) fn handle_persistent_get(
     }
 }
 
+#[cfg(test)]
 fn persistent_control_failure(id: &str, error: &anyhow::Error) -> String {
     let message = error.to_string();
     RpcResponse::build_fail_code(
@@ -483,6 +488,7 @@ fn persistent_control_failure(id: &str, error: &anyhow::Error) -> String {
     )
 }
 
+#[cfg(test)]
 enum StartPreparation {
     /// The requestId was already answered; return its stored response.
     Replay(serde_json::Value),
@@ -493,6 +499,7 @@ enum StartPreparation {
 /// Prepare an automatic objective outside the session lock: read the
 /// conversation and pending clarification, ask the model for a concrete goal
 /// or one clarifying question, then let the normal control path commit it.
+#[cfg(test)]
 fn prepare_generated_start(
     session: &Arc<parking_lot::RwLock<ServerSession>>,
     payload: &serde_json::Value,
@@ -563,6 +570,7 @@ fn prepare_generated_start(
     Ok(StartPreparation::Generated(generated))
 }
 
+#[cfg(test)]
 pub(crate) fn handle_persistent_control(
     session: &Arc<parking_lot::RwLock<ServerSession>>,
     cmd: &RpcCommand,

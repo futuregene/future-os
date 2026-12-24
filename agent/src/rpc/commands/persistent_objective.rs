@@ -1,6 +1,8 @@
 //! Propose one Persistent Mode objective from the current conversation, or ask
 //! the user a short clarifying question when the goal is not clear enough.
 //! This is a side query: it never runs the agent loop or mutates the session.
+//! Shelved together with Persistent Mode; kept compiled for a restore.
+#![allow(dead_code)]
 
 use anyhow::{bail, Context, Result};
 use std::sync::Arc;
