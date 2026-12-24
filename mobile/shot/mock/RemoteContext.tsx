@@ -784,8 +784,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       for (const [provider, adapter] of [["codex-cli", codexAdapter], ["opencode-cli", opencodeAdapter], ["agy-cli", agyAdapter]] as const) {
         const status = await adapter("status");
         if (status.enabled) {
-          for (const { id, label, enabled } of status.models)
-            if (enabled) rows.push({ provider, id, label });
+          for (const { id, label, enabled, supportsImages } of status.models)
+            if (enabled) rows.push({ provider, id, label, supportsImages });
         }
       }
       return rows;
@@ -1013,7 +1013,7 @@ function demoAdapter(adapter: "codex" | "opencode" | "agy") {
       enabled = action === "enable";
     if (action === "set_models" || action === "all_models")
       selection = action === "all_models" ? undefined : modelIds;
-    const models = catalog[adapter].map(([id, label]) => ({ id, label, supportsImages: adapter === "codex", enabled: selection?.includes(id) ?? true, free: id.endsWith("-free") || id === "opencode/big-pickle" }));
+    const models = catalog[adapter].map(([id, label]) => ({ id, label, supportsImages: adapter === "codex" || adapter === "agy", enabled: selection?.includes(id) ?? true, free: id.endsWith("-free") || id === "opencode/big-pickle" }));
     return {
       enabled,
       state: enabled ? "ready" : "disabled",

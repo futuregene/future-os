@@ -1317,7 +1317,7 @@ export const resources = {
         providerForm: "Custom provider",
         agy: {
           title: "Antigravity CLI",
-          hint: "Install agy on the host and sign in. Text input only. The CLI adds time and model metadata and may save conversation history on the host. This setting is shared by all clients and is off by default.",
+          hint: "Install agy on the host and sign in. Gemini accepts images. FutureOS controls tool approval. Privacy: In ACP mode, the CLI may automatically send your input, including images, to a separate model to generate a title. The CLI adds time and model metadata and may save conversation history on the host. Shared by all clients and off by default.",
           checked: "Checked {{time}}",
           recheck: "Recheck",
           saveFailed: "Could not apply the change. Check the host connection and try again.",
@@ -2817,7 +2817,7 @@ export const resources = {
         providerForm: "自定义提供商",
         agy: {
           title: "Antigravity CLI",
-          hint: "请在主机上安装 agy 并登录。仅支持文本输入。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。此设置由所有客户端共享，默认关闭。",
+          hint: "请在主机上安装 agy 并登录。Gemini 支持图片输入，工具调用由 FutureOS 审批。隐私提醒：在 ACP 模式下，CLI 可能会自动将你的输入（包括图片）发送给另一个模型来生成标题。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。此设置由所有客户端共享，默认关闭。",
           checked: "上次检查：{{time}}",
           recheck: "重新检查",
           saveFailed: "未能应用更改，请检查与主机的连接后重试。",

@@ -313,9 +313,11 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
     renderItem={({ item, index, section }) => <View style={[styles.model, index === section.data.length - 1 && styles.lastModel]}>
       <SettingsSwitch compact
         label={item.label || item.id}
-        description={item.free
-          ? `${item.id} · ${t("desktopSettings.adapterModels.free")}`
-          : localizedModelDescription(item, i18n.language) ?? item.id}
+        description={item.adapter === "agy" && item.supportsImages
+          ? `${item.id} · ${t("desktopSettings.modelSupportsImages")}`
+          : item.free
+            ? `${item.id} · ${t("desktopSettings.adapterModels.free")}`
+            : localizedModelDescription(item, i18n.language) ?? item.id}
         value={isVisible(item)}
         disabled={rowsDisabled(item)}
         onChange={visible => setVisibility([item], visible)} />

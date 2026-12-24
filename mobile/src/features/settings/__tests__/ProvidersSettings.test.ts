@@ -801,10 +801,12 @@ test("Antigravity uses its own provider switch and model selection without OpenC
     if (action === "set_models") selected = ids!;
     return {
       enabled, state: enabled ? "ready" : "disabled", modelCount: selected.length,
-      models: [{ id: "gemini-4-neon-high", label: "Gemini", enabled: selected.includes("gemini-4-neon-high"), free: false }],
+      models: [{ id: "gemini-4-neon-high", label: "Gemini", enabled: selected.includes("gemini-4-neon-high"), supportsImages: true, free: false }],
     };
   });
   await openProviders();
+  await act(async () => pressable("desktopSettings.showDetails: desktopSettings.agy.title").props.onPress());
+  expect(rendered()).toContain("desktopSettings.agy.hint");
   await act(async () => modelSwitch("desktopSettings.agy.title").props.onChange(true));
   expect(mockRemote.agyAdapter).toHaveBeenCalledWith("enable");
   expect(button("desktopSettings.agy.recheck")).toBeDefined();
@@ -814,6 +816,7 @@ test("Antigravity uses its own provider switch and model selection without OpenC
   await openModels();
   expect(tree.root.findAllByType(SettingsSwitch)).toHaveLength(1);
   expect(modelSwitch("Gemini").props.value).toBe(false);
+  expect(modelSwitch("Gemini").props.description).toBe("gemini-4-neon-high · desktopSettings.modelSupportsImages");
   await act(async () => modelSwitch("Gemini").props.onChange(true));
   expect(mockRemote.agyAdapter).toHaveBeenCalledWith("set_models", ["gemini-4-neon-high"]);
   expect(modelSwitch("Gemini").props.value).toBe(true);
