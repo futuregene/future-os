@@ -426,11 +426,17 @@ impl RunClient {
             .await
     }
 
-    pub async fn codex_adapter(&self, action: &str) -> Result<Value, String> {
+    pub async fn cli_adapter(
+        &self,
+        adapter: future_rpc::cli_adapter::CliAdapter,
+        action: &str,
+        enabled_models: Vec<String>,
+    ) -> Result<Value, String> {
         self.execute_command(
-            "codex_adapter",
+            adapter.command(),
             RpcCommand {
                 message: action.into(),
+                enabled_models,
                 ..Default::default()
             },
             None,

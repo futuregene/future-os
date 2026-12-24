@@ -105,6 +105,9 @@ export function messageToItems(message: AgentMessage): TimelineItem[] {
         text,
         ...(message.createdAt ? { createdAt: message.createdAt } : {}),
         ...(message.sourceEntryId ? { sourceEntryId: message.sourceEntryId } : {}),
+        ...(message.persistentAutoRound != null
+          ? { persistentAutoRound: message.persistentAutoRound }
+          : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       },
     ];
@@ -800,6 +803,9 @@ function applyEvent(state: TimelineState, event: StreamEvent, batch?: {
         // phone happened to receive the mirror.
         ...(canonical?.createdAt ? { createdAt: canonical.createdAt } : {}),
         ...(canonical?.sourceEntryId ? { sourceEntryId: canonical.sourceEntryId } : {}),
+        ...(canonical?.persistentAutoRound != null
+          ? { persistentAutoRound: canonical.persistentAutoRound }
+          : {}),
         ...(canonical?.attachments?.length
           ? { attachments: canonical.attachments.map(toHistoryAttachment) }
           : {}),

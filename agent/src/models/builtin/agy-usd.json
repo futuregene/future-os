@@ -1,0 +1,64 @@
+{
+  "gemini-4-neon": {
+    "context": 1048576,
+    "output": 65536,
+    "inputUsd": 3,
+    "outputUsd": 15,
+    "cachedUsd": 0.15
+  },
+  "gemini-4-carbon": {
+    "context": 1048576,
+    "output": 32768,
+    "inputUsd": 4,
+    "outputUsd": 20,
+    "cachedUsd": 0.2
+  },
+  "gemini-4-hydrogen": {
+    "context": 1048576,
+    "output": 65536,
+    "inputUsd": 1.5,
+    "outputUsd": 7.5,
+    "cachedUsd": 0.075
+  },
+  "gemini-4-argon": {
+    "context": 1048576,
+    "output": 32768,
+    "inputUsd": 4,
+    "outputUsd": 20,
+    "cachedUsd": 0.2
+  },
+  "gemini-3.8-flash": {
+    "context": 1048576,
+    "output": 65536,
+    "inputUsd": 1.5,
+    "outputUsd": 7.5,
+    "cachedUsd": 0.15
+  },
+  "gemini-3.7-flash": {
+    "context": 1048576,
+    "output": 65536,
+    "inputUsd": 1.5,
+    "outputUsd": 7.5,
+    "cachedUsd": 0.15
+  },
+  "gemini-3.6-flash": {
+    "context": 1048576,
+    "output": 65536,
+    "inputUsd": 1.5,
+    "outputUsd": 7.5,
+    "cachedUsd": 0.15
+  },
+  "gemini-3.1-pro": {
+    "context": 1048576,
+    "output": 65535,
+    "inputUsd": 2,
+    "outputUsd": 12,
+    "cachedUsd": 0.2,
+    "long": {
+      "above": 200000,
+      "inputUsd": 4,
+      "outputUsd": 18,
+      "cachedUsd": 0.4
+    }
+  }
+}

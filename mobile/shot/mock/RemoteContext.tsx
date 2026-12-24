@@ -41,6 +41,7 @@ import type { RemoteTaskDetail, RemoteTaskRow, RemoteTaskRun } from "../../src/r
 import { applyStreamEvents, timelineFromEntries } from "@future-os/remote-client/projection";
 import { leanRenderMode, leanRenderTimeline, leanTargetForToolCall } from "./leanRender";
 import {
+  autoRoundEntries,
   choiceAnsweredEntries,
   choiceCardEntries,
   compactResumeEntries,
@@ -286,8 +287,10 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   const [workspacePins, setWorkspacePins] = useState<Record<string, boolean>>({});
   const [usageOverride, setUsageOverride] = useState<RemoteSessionUsage | null>(null);
   const [fusionSettings, setFusionSettings] = useState(initialFusionSettings);
+  const codexAdapter = useMemo(() => demoAdapter("codex"), []);
+  const opencodeAdapter = useMemo(() => demoAdapter("opencode"), []);
+  const agyAdapter = useMemo(() => demoAdapter("agy"), []);
   const [providers, setProviders] = useState(demoProviders);
-  const codexEnabled = useRef(new URLSearchParams(window.location.search).has("codex"));
   /**
    * The paired desktop's tasks.
    *
@@ -412,6 +415,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       ? parserEntries
       : search.get("compactHistory") === "1"
         ? compactResumeEntries
+        : search.get("autoRound") === "1"
+          ? autoRoundEntries
         : search.get("multiTurn") === "1"
           ? olderLoaded
             ? [...multiTurnOlderEntries, ...multiTurnEntries]
@@ -659,7 +664,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     setModel: async (value: string) => setModelId(value),
     setThinkingLevel: async (value: string) => setThinkingLevel(value),
     // The amount in the top bar, refreshed by every state read in the app.
-    sessionUsage: usageOverride ?? (selectedSessionId === "sess_chat_pvalue" ? demoUnpricedSessionUsage : demoSessionUsage),
+    sessionUsage: selectedSessionId === "sess_chat_pvalue" ? demoUnpricedSessionUsage : (usageOverride ?? demoSessionUsage),
     approvalTier: "off",
     sandboxAvailable: true,
     busy: false,
@@ -675,6 +680,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       "skill_management_v1",
       "provider_management_v1",
       "codex_adapter_v1",
+      "opencode_adapter_v1",
+      "agy_adapter_v1",
       "workspace_pinning_v1",
       "compaction_v1",
       "fusion_v1",
@@ -719,7 +726,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     // would — the top bar and the sheet share this state, so a capture shows
     // both moving to the refreshed amount.
     refreshSessionUsage: async () => {
-      setUsageOverride(demoRefreshedSessionUsage);
+      if (selectedSessionId !== "sess_chat_pvalue") setUsageOverride(demoRefreshedSessionUsage);
     },
     newConversation,
     // Creating on a machine that was named outright. The harness holds one
@@ -770,15 +777,26 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       setDesktopSettings(current => ({ ...current, ...patch }));
       return { ...desktopSettings, ...patch };
     },
-    listSettingsModels: async (): Promise<RemoteModel[]> => new URLSearchParams(window.location.search).has("fusionSettings") ? [...demoModels, ...fusionSettingsModels] : demoModels,
+    listSettingsModels: async (): Promise<RemoteModel[]> => {
+      // Like the host, the ordinary catalogue contains only allowed CLI rows.
+      const rows: RemoteModel[] = [...demoModels];
+      if (new URLSearchParams(window.location.search).has("fusionSettings")) rows.push(...fusionSettingsModels);
+      for (const [provider, adapter] of [["codex-cli", codexAdapter], ["opencode-cli", opencodeAdapter], ["agy-cli", agyAdapter]] as const) {
+        const status = await adapter("status");
+        if (status.enabled) {
+          for (const { id, label, enabled, supportsImages } of status.models)
+            if (enabled) rows.push({ provider, id, label, supportsImages });
+        }
+      }
+      return rows;
+    },
     // Providers and models, as the desktop reports them. Mutations are applied
     // locally so the harness shows the same list a real write would produce.
-    codexAdapter: async (action: string) => {
-      if (action === "enable" || action === "disable") codexEnabled.current = action === "enable";
-      return codexEnabled.current
-        ? { enabled: true, state: "ready", version: "0.179.0", modelCount: 6, checkedAtMs: BOOT_TIME }
-        : { enabled: false, state: "disabled", version: null, modelCount: 0, checkedAtMs: null };
-    },
+    activeDesktopId: desktopId,
+    refreshModels: async () => {},
+    codexAdapter,
+    opencodeAdapter,
+    agyAdapter,
     listProviders: async () => providers,
     updateBuiltinProvider: async (provider: any) => {
       setProviders(current => ({
@@ -971,3 +989,45 @@ export function useRemote(): any {
 }
 
 export type { MobileAttachment };
+
+function demoAdapter(adapter: "codex" | "opencode" | "agy") {
+  const catalog = {
+    codex: [["gpt-5.4", "GPT-5.4"], ["gpt-5.3-codex", "GPT-5.3 Codex"]],
+    opencode: [
+      ["opencode-go/subq-savant-1.4-free", "OpenCode Go · SubQ Savant 1.4"],
+      ["opencode-go/glm-5.4", "OpenCode Go · GLM-5.4"],
+    ],
+    agy: [
+      ["gemini-4-neon-high", "Antigravity · Gemini 4 Neon (High)"],
+      ["gemini-4-neon-low", "Antigravity · Gemini 4 Neon (Low)"],
+    ],
+  } as const;
+  const params = new URLSearchParams(window.location.search);
+  const initial = params.get(adapter) ?? (params.has("cliModels") ? "first" : null);
+  let enabled = initial !== null;
+  let selection: string[] | undefined = initial === "first" ? [catalog[adapter][0][0]] : undefined;
+  return async (action: string, modelIds?: string[]) => {
+    if (action === "enable" || action === "disable")
+      enabled = action === "enable";
+    if (action === "set_models" || action === "all_models")
+      selection = action === "all_models" ? undefined : modelIds;
+    const models = catalog[adapter].map(([id, label]) => ({
+      id,
+      label,
+      supportsImages: adapter === "codex" || adapter === "agy",
+      supportsAudio: adapter === "agy",
+      supportsVideo: adapter === "agy",
+      enabled: selection?.includes(id) ?? true,
+      free: id.endsWith("-free"),
+    }));
+    return {
+      enabled,
+      state: enabled ? "ready" : "disabled",
+      version: { codex: "0.179.0", opencode: "2.6.7", agy: "1.6.3" }[adapter],
+      checkedAtMs: null,
+      modelCount: enabled ? models.filter(model => model.enabled).length : 0,
+      allModels: selection === undefined,
+      models,
+    };
+  };
+}

@@ -41,7 +41,7 @@ import { ShortcutCheatSheet } from "../../features/palette/ShortcutCheatSheet";
 import { DeviceChoiceDialog } from "../../features/remote-peer/DeviceChoiceDialog";
 import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
 import { peerBadgeText } from "../../features/remote-peer/peerIcons";
-import { peerDrivable, peerStatus } from "../../features/remote-peer/peerStatus";
+import { peerDrivable, peerHolderName, peerStatus } from "../../features/remote-peer/peerStatus";
 import { RemoteComposer } from "../../features/remote-peer/RemoteComposer";
 import { saveRemoteComposerDraft } from "../../features/remote-peer/remoteComposerDraft";
 import { rememberRemoteIdentities, remoteConversationIdentity } from "../../features/remote-peer/remoteConversationIdentity";
@@ -594,6 +594,9 @@ function ReadyAppShell({
     }
   }, [activeThread?.id, activeThread?.agentSessionId]);
 
+  // Unopened folders have not populated the rail yet. Fetch recents on demand.
+  useEffect(() => onFutureEvent("session-mentions-requested", () => ensureScope("recent")), [ensureScope]);
+
   // Conversations the composer's `#` menu offers: the rail's order, minus the
   // conversation being composed in (referencing yourself would be a no-op). On
   // the new-chat screen nothing is being composed *in* — the thread does not
@@ -1066,9 +1069,12 @@ function ReadyAppShell({
       ? (
           <RemoteTerminalPanel
             desktopId={terminalTarget.desktopId}
+            held={activeRemotePeer?.control === "standby"}
+            holderName={activeRemotePeer ? peerHolderName(activeRemotePeer) : null}
             hostLabel={activeRemotePeer
               ? peerBadgeText(activeRemotePeer, terminalTarget.desktopId)
               : terminalTarget.desktopId}
+            onTakeControl={() => takeOverRemotePeer(terminalTarget.desktopId)}
             panel={terminalPanel}
             sessionId={terminalTarget.sessionId}
           />

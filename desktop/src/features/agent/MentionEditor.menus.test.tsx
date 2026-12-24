@@ -7,6 +7,7 @@ import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_EDITOR_ATTR } from "../../lib/editableTarget";
+import { onFutureEvent } from "../../lib/futureEvents";
 import { MentionEditor } from "./MentionEditor";
 
 /**
@@ -575,6 +576,24 @@ describe("mentionEditor # session menu", () => {
   function sessionWorkspaces() {
     return menuRows().map(row => row.querySelector("[data-session-workspace]")?.textContent ?? null);
   }
+
+  it("requests recents once when # opens before the rail has loaded any suggestions", () => {
+    const request = vi.fn();
+    const unsubscribe = onFutureEvent("session-mentions-requested", request);
+    try {
+      render({ sessions: [] });
+      editor = container.querySelector<HTMLDivElement>("[role=textbox]")!;
+      type("#");
+      type("#flaky");
+      expect(request).toHaveBeenCalledTimes(1);
+      type("plain");
+      type("#");
+      expect(request).toHaveBeenCalledTimes(2);
+    }
+    finally {
+      unsubscribe();
+    }
+  });
 
   it("draws one recency-ordered list, naming each conversation's workspace", () => {
     render({ sessions: SESSIONS });

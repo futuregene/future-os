@@ -6664,7 +6664,10 @@ mod tests {
             {"id": "h-t", "role": "tool", "blocks": [{"kind": "tool_result", "toolCallId": "c-old", "text": "old body"}]},
             {"id": "h-a1", "role": "assistant", "blocks": [{"kind": "text", "text": "Older answer."}]}
         ]);
-        crate::session_rows::rows_to_messages(rows.as_array().unwrap())
+        crate::session_rows::rows_to_messages(
+            rows.as_array().unwrap(),
+            crate::workbench::i18n::Language::En,
+        )
     }
 
     /// The reading level applies to the *whole* transcript, not to whatever
@@ -6958,6 +6961,7 @@ mod tests {
         chat.render(W);
         chat.prepend_messages(crate::session_rows::rows_to_messages(
             rows.as_array().unwrap(),
+            crate::workbench::i18n::Language::En,
         ));
         let lines = compact_lines(&mut chat);
         assert!(
@@ -6981,7 +6985,10 @@ mod tests {
             {"id": "s-ok", "role": "tool", "blocks": [{"kind": "tool_result", "toolCallId": "c-1", "text": "fine"}]},
             {"id": "s-bad", "role": "tool", "blocks": [{"kind": "tool_result", "toolCallId": "c-2", "text": "broke", "isError": true}]}
         ]);
-        let messages = crate::session_rows::rows_to_messages(rows.as_array().unwrap());
+        let messages = crate::session_rows::rows_to_messages(
+            rows.as_array().unwrap(),
+            crate::workbench::i18n::Language::En,
+        );
         for message in &messages {
             if message.role == ChatRole::Tool {
                 assert!(

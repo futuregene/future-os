@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import type { ComputerUseStatus } from "../../../remote/types";
+import { Button } from "../../../components/Button";
 import { ComputerUseSettingsPage } from "../ComputerUseSettingsPage";
 
 jest.mock("lucide-react-native", () => ({ ChevronRight: () => null }));
@@ -37,7 +38,9 @@ const mockRemote = {
   desktopSettingsRevision: 0,
   getComputerUseStatus: jest.fn(async () => snapshot),
   setComputerUseEnabled: jest.fn(async (enabled: boolean) => {
-    snapshot = { ...snapshot, enabled };
+    // Turning the switch on starts the helper; the status reply says whether
+    // it came up.
+    snapshot = { ...snapshot, enabled, running: snapshot.running || enabled };
     return snapshot;
   }),
   requestComputerUsePermissions: jest.fn(async () => snapshot),
@@ -108,7 +111,80 @@ describe("ComputerUseSettingsPage", () => {
     expect(strings()).toContain("desktopSettings.computerUsePermissionsTitle");
     expect(strings()).toContain("desktopSettings.computerUseNotGranted");
     expect(strings()).toContain("desktopSettings.computerUseHelper");
-    expect(strings()).toContain("desktopSettings.computerUseNotRunning");
+    expect(strings()).toContain("desktopSettings.computerUseRunningValue · v1.0.0");
+  });
+
+  test("turning it on while the helper cannot start keeps the saved switch and does not claim the save failed", async () => {
+    mockRemote.setComputerUseEnabled.mockImplementationOnce(async (enabled: boolean) => {
+      snapshot = {
+        ...snapshot,
+        enabled,
+        running: false,
+        error: "could not launch Computer Use helper: nobody is signed in at this Mac's screen",
+      };
+      return snapshot;
+    });
+    const toggle = switchFor("desktopSettings.computerUse")!;
+    await act(async () => {
+      toggle.props.onValueChange(true);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(mockRemote.setComputerUseEnabled).toHaveBeenCalledWith(true);
+    // The helper is not running, so there is nothing to ask for permissions.
+    expect(mockRemote.requestComputerUsePermissions).not.toHaveBeenCalled();
+    expect(switchFor("desktopSettings.computerUse")!.props.value).toBe(true);
+    expect(strings()).not.toContain("desktopSettings.saveFailed");
+    expect(strings()).toContain("desktopSettings.computerUsePermissionRequestFailed");
+    expect(strings().some(text => text.includes("nobody is signed in"))).toBe(true);
+  });
+
+  test("a failed permission prompt after a saved switch is not reported as a failed save", async () => {
+    mockRemote.setComputerUseEnabled.mockImplementationOnce(async (enabled: boolean) => {
+      snapshot = { ...snapshot, enabled, running: true };
+      return snapshot;
+    });
+    mockRemote.requestComputerUsePermissions.mockRejectedValueOnce(new Error("helper did not start"));
+    const toggle = switchFor("desktopSettings.computerUse")!;
+    await act(async () => {
+      toggle.props.onValueChange(true);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(mockRemote.setComputerUseEnabled).toHaveBeenCalledWith(true);
+    expect(mockRemote.requestComputerUsePermissions).toHaveBeenCalledTimes(1);
+    expect(switchFor("desktopSettings.computerUse")!.props.value).toBe(true);
+    expect(strings()).not.toContain("desktopSettings.saveFailed");
+    expect(strings()).toContain("desktopSettings.computerUsePermissionRequestFailed");
+  });
+
+  test("a still-running helper with unreadable permission flags still asks for permissions", async () => {
+    mockRemote.setComputerUseEnabled.mockImplementationOnce(async (enabled: boolean) => {
+      snapshot = { ...snapshot, enabled, running: true };
+      return snapshot;
+    });
+    const toggle = switchFor("desktopSettings.computerUse")!;
+    await act(async () => {
+      toggle.props.onValueChange(true);
+      await Promise.resolve();
+    });
+    await flush();
+    expect(mockRemote.requestComputerUsePermissions).toHaveBeenCalledTimes(1);
+    expect(strings()).not.toContain("desktopSettings.computerUsePermissionRequestFailed");
+  });
+
+  test("a real save failure still reports that the save could not be confirmed", async () => {
+    mockRemote.setComputerUseEnabled.mockRejectedValueOnce(new Error("desktop offline"));
+    const toggle = switchFor("desktopSettings.computerUse")!;
+    await act(async () => {
+      toggle.props.onValueChange(true);
+      await Promise.resolve();
+    });
+    await flush();
+    expect(strings()).toContain("desktopSettings.saveFailed");
+    expect(strings()).not.toContain("desktopSettings.computerUsePermissionRequestFailed");
   });
 
   test("shows unsupported platforms without offering another switch action", async () => {
@@ -141,6 +217,9 @@ describe("ComputerUseSettingsPage", () => {
     expect(strings()).toContain("desktopSettings.computerUsePrerequisiteHelper");
     expect(strings()).toContain("helper not installed");
     expect(strings()).toContain("desktopSettings.computerUsePrerequisiteMissing");
+    expect(strings()).not.toContain("desktopSettings.computerUsePrerequisiteFutureCli");
+    const expand = tree!.root.findAllByType(Button).find(button => button.props.label === "desktopSettings.advancedChecks")!;
+    act(() => expand.props.onPress());
     expect(strings()).toContain("desktopSettings.computerUsePrerequisiteFutureCli");
     expect(strings()).toContain("desktopSettings.computerUsePrerequisiteOptionalMissing");
   });

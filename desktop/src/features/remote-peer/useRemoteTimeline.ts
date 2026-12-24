@@ -1200,7 +1200,21 @@ function entryFromEvent(payload: unknown, type: string): RemoteEntry | null {
   }
   if (type === "user_message") {
     const text = readString(data, "text") ?? readString(data, "content");
-    return text ? { ...base, kind: type, role: "user", blocks: [{ kind: "text", text }] } : null;
+    const autoPatch = typeof data === "object" && data !== null
+      ? data as Record<string, unknown>
+      : null;
+    const autoRound = typeof autoPatch?.persistent_auto_round === "number" && autoPatch.persistent_auto_round > 0
+      ? autoPatch.persistent_auto_round
+      : undefined;
+    return text
+      ? {
+          ...base,
+          kind: type,
+          role: "user",
+          blocks: [{ kind: "text", text }],
+          ...(autoRound !== undefined ? { metadata: { persistentAutoRound: autoRound } } : {}),
+        }
+      : null;
   }
   return null;
 }

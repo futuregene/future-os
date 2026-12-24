@@ -719,6 +719,85 @@ async fn a_replacement_supervisor_inherits_the_attempt_and_folded_log() {
     client.shutdown(Duration::from_secs(1)).await.unwrap();
 }
 
+/// A supervisor replaced while its closed window is serving its cooldown must
+/// inherit both the fresh attempt window and the remaining cooldown.
+///
+/// The 2026-12-24 desktop log had `remote_peer: reconnect attempt for
+/// desktop_… failed (attempt=N superseded=false)` every 60 s with N climbing
+/// from 170 to 368 over ~7.5 h. The one-minute liveness backstop calls an
+/// explicit connect, which replaces the supervisor. The replacement inherited
+/// the stored `attempt == budget` (persisted before the cooldown sleep), so
+/// every attempt closed a window again, `close()` forgot the last message even
+/// with nothing folded, and the same failure reprinted in full while the count
+/// grew without bound.
+#[tokio::test]
+async fn a_supervisor_replaced_during_cooldown_keeps_attempts_bounded_and_folded() {
+    let desktop = "desktop_cooldown_replace";
+    captured_logs();
+    let relay = closing_relay().await;
+    let host = Arc::new(MemoryHost::default());
+    let mut peer = offline_creds(desktop);
+    peer.nats_url = relay.url.clone();
+    host.upsert(peer).unwrap();
+    let client = Client::new(host);
+    let error = client
+        .connect(desktop)
+        .await
+        .expect_err("the host is offline");
+    assert!(
+        matches!(error, crate::Error::RemoteTransport(_)),
+        "{error:?}"
+    );
+    let budget = crate::runtime::reconnect_attempt_budget();
+    wait_for_logs(
+        desktop,
+        "the retry window never reported its folded run",
+        |lines| lines.iter().any(|line| line.contains("still failing")),
+    )
+    .await;
+    // Let the post-window progress write (attempt reset + cooldown) land.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let failures_before = logs_for(desktop)
+        .iter()
+        .filter(|line| line.contains("reconnect attempt for"))
+        .count();
+
+    // The liveness backstop: an explicit connect that replaces the supervisor.
+    // Several times, well inside the test build's 300 ms cooldown.
+    for _ in 0..3 {
+        let error = client
+            .connect(desktop)
+            .await
+            .expect_err("the host is still offline");
+        assert!(
+            matches!(error, crate::Error::RemoteTransport(_)),
+            "{error:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    let lines = logs_for(desktop);
+    let failures = lines
+        .iter()
+        .filter(|line| line.contains("reconnect attempt for"))
+        .count();
+    assert_eq!(
+        failures, failures_before,
+        "replacing during cooldown must not print another attempt: {lines:?}"
+    );
+    let progress = client.reconnect_progress(desktop).await;
+    assert!(
+        progress.attempt < budget,
+        "a replacement inherits a fresh window, not exhausted attempt {} (budget {budget})",
+        progress.attempt
+    );
+    assert!(
+        progress.cooldown_until.is_some(),
+        "the replacement inherits the running cooldown"
+    );
+    client.shutdown(Duration::from_secs(1)).await.unwrap();
+}
+
 #[tokio::test]
 async fn connecting_an_unknown_host_is_an_error_not_an_invention() {
     let host = Arc::new(MemoryHost::default());

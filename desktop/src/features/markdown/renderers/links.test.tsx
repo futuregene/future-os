@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { RemoteAttachmentProvider } from "../../remote-peer/RemoteAttachmentOrigin";
 import { PreviewMarkdownContext } from "../PreviewMarkdownContext";
 import { FileLink } from "./FileLink";
 import { LinkContextMenu } from "./LinkContextMenu";
@@ -420,6 +421,79 @@ describe("fileLink", () => {
     click(container.querySelector("a")!);
     expect(openPreview).not.toHaveBeenCalled();
     expect(invokeMock).toHaveBeenCalledWith("open_path", { path: "/w/paper.pdf" });
+    cleanup();
+  });
+});
+
+describe("fileLink (remote)", () => {
+  const remote: StoredFile = { path: "/host/shots/a.png", name: "a.png", insideWorkspace: false, relativePath: null };
+  const remoteDoc: StoredFile = { path: "/host/docs/doc.md", name: "doc.md", insideWorkspace: false, relativePath: null };
+
+  async function flush() {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+  }
+
+  function mountRemote(file: StoredFile) {
+    return mount(
+      <RemoteAttachmentProvider value={{ desktopId: "desk", sessionId: "sess" }}>
+        <FileLink file={file}>查看</FileLink>
+      </RemoteAttachmentProvider>,
+    );
+  }
+
+  it("fetches the host file on click and previews the fetched copy in-app", async () => {
+    invokeMock.mockImplementation((cmd) => {
+      if (cmd === "remote_peer_preview_file")
+        return Promise.resolve({ name: "doc.md", path: "/cache/doc.md" });
+      return Promise.resolve(null);
+    });
+    const { container, cleanup } = mountRemote(remoteDoc);
+    click(container.querySelector("a")!);
+    await flush();
+    expect(invokeMock).toHaveBeenCalledWith("remote_peer_preview_file", {
+      desktopId: "desk",
+      name: "doc.md",
+      path: "/host/docs/doc.md",
+      sessionId: "sess",
+    });
+    expect(document.querySelector(".fixed.inset-0")).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    cleanup();
+  });
+
+  it("fetches a non-previewable remote file and opens the fetched copy with the OS handler", async () => {
+    invokeMock.mockImplementation((cmd) => {
+      if (cmd === "remote_peer_preview_file")
+        return Promise.resolve({ name: "archive.zip", path: "/cache/archive.zip" });
+      return Promise.resolve(null);
+    });
+    const zip: StoredFile = { path: "/host/archive.zip", name: "archive.zip", insideWorkspace: false, relativePath: null };
+    const { container, cleanup } = mountRemote(zip);
+    click(container.querySelector("a")!);
+    await flush();
+    expect(invokeMock).toHaveBeenCalledWith("open_path", { path: "/cache/archive.zip" });
+    cleanup();
+  });
+
+  it("toasts when the host file cannot be fetched", async () => {
+    invokeMock.mockImplementation((cmd) => {
+      if (cmd === "remote_peer_preview_file")
+        return Promise.reject(new Error("unreachable"));
+      return Promise.resolve(null);
+    });
+    const events: CustomEvent[] = [];
+    const listener = (e: Event) => events.push(e as CustomEvent);
+    window.addEventListener("futureos:toast", listener);
+    const { container, cleanup } = mountRemote(remote);
+    click(container.querySelector("a")!);
+    await flush();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.detail.tone).toBe("error");
+    window.removeEventListener("futureos:toast", listener);
     cleanup();
   });
 });

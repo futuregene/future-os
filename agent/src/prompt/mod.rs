@@ -93,11 +93,13 @@ pub fn build_prompt(opts: &PromptOptions) -> String {
              future-you could not re-derive quickly; skip in-progress work, task \
              status, activity lists and fix narratives. Write the detail to the topic \
              file, then add ONE index line (or a [user] entry for a short fact); \
-             update existing entries first. Verify entries older than ~7 days and \
-             refresh their date; for stale entries delete both the index line and \
-             topic file and tell the user in one line. If the index is full, evict \
-             oldest-date first. Write only to FUTURE.md / .future/memory/ — never \
-             CLAUDE.md, AGENTS.md or GEMINI.md.",
+             update existing entries first. When you use an entry older than ~7 days, \
+             verify it and refresh its date if still true; delete only entries you \
+             have confirmed are no longer valid, not merely old ones, and tell the \
+             user in one line. If the index is full, evict oldest-date first. Store \
+             workspace memory only in FUTURE.md / .future/memory/. Do not use \
+             CLAUDE.md, AGENTS.md or GEMINI.md as memory files; edit them only when \
+             the user asks to change project instructions.",
         );
         if !opts.memory_content.is_empty() {
             part.push_str("\n\n");
@@ -439,6 +441,9 @@ fn build_dynamic_tool_guidelines(tool_names: &[&str]) -> Vec<String> {
         if tool_names.contains(&"read") {
             guidelines.push("Prefer the read tool for known file contents; use shell when command-line processing is useful.".to_string());
         }
+        if tool_names.contains(&"write") && tool_names.contains(&"edit") {
+            guidelines.push("For ordinary file changes prefer write to create or replace a file and edit for targeted changes, unless the user requests a script or a shell command is a better fit.".to_string());
+        }
     }
 
     guidelines
@@ -518,8 +523,8 @@ fn build_sessions_section(is_subsession: bool) -> String {
         // own `--cwd` or it works in a scratch directory.
         parts.push(
             "Work can also be handed to another conversation of your own — a sub-session, which the \
-             user may also call a subagent, a sub-agent, or 子会话 / 子agent / 子代理; treat those \
-             words as asking for one."
+             user may also call a subagent, a sub-agent, or 子会话 / 子agent / 子代理. Honor an \
+             explicit delegation request; a mention alone is not a request."
                 .to_string(),
         );
         parts.push(
@@ -551,10 +556,11 @@ fn build_sessions_section(is_subsession: bool) -> String {
              ```sh\n\
              future run --no-wait --session <child> \"<prompt>\"\n\
              ```\n\n\
-             The ack returns at once and the run continues. `future session wait <child> --timeout \
-             4m` prints its answer when it ends, and exits non-zero when the run ends without one, \
-             which is the child failing, not an empty answer. Appending behind it, --steer, and the \
-             provenance/intent requirement are the same as for a referenced conversation."
+             Use the run id from the ack: `future session wait <child> --run <run-id> --timeout <duration>` \
+             (allow the shell call to outlast that wait). It prints the answer and exits non-zero when the run ends without one, \
+             which is the child failing, not an empty answer. If the wait times out, check status \
+             and approvals before waiting again; do not resubmit the task. The same provenance and \
+             steering rules apply as for a referenced conversation."
                 .to_string(),
         );
         parts.push(
@@ -573,7 +579,7 @@ fn build_sessions_section(is_subsession: bool) -> String {
                 .to_string(),
         );
         parts.push(
-            "Hand your own model, thinking level and tool access down with the work: `--model <the \
+            "To use your own model and thinking level, pass `--model <the \
              Current model your environment block reports> --thinking <the Thinking level it \
              reports>` on that `run` (they are recorded on the child, so its later runs keep them); \
              a child otherwise starts on the agent's default model and `default` thinking rather \
@@ -597,21 +603,21 @@ fn build_sessions_section(is_subsession: bool) -> String {
                 .to_string(),
         );
         parts.push(
-            "Delegate only when the work is genuinely independent or long enough that its tool \
+            "For discretionary delegation, choose independent work or a task long enough that its tool \
              chatter would otherwise fill this conversation: the child is a full run on the user's \
-             credits, so do not spawn one to answer something you could read yourself, and a child \
-             cannot start its own child."
+             credits, so avoid delegating a simple lookup. A child cannot start its own child."
                 .to_string(),
         );
         parts.push(
-            "Keep at most three in flight, launched first and awaited one at a time, because a \
-             blocking wait per spawn serializes the work and loses the point of delegating."
+            "Avoid launching many blocking waits at once: start independent children first, then \
+             collect their answers. A blocking wait per spawn serializes the work and loses the point \
+             of delegating."
                 .to_string(),
         );
         parts.push(
-            "Never end your turn with one still running — wait for it, or abort it and say so — \
-             unless you gave it this session's id to report back to, and then say in your reply \
-             that it is still going."
+            "Do not leave a running child uncollected and unannounced: wait for it, abort it and say \
+             so, or give it this session's id to report back and say in your reply that it is still \
+             going."
                 .to_string(),
         );
     }
@@ -673,10 +679,8 @@ fn build_sessions_section(is_subsession: bool) -> String {
     );
     parts.push(
         "When the payload is long or non-ASCII, write it to a file and pass it as \
-         `--message-file <path>` — the CLI reads the file itself and sends its bytes as the \
-         message, unchanged — instead of reading it into a shell variable first: on Windows \
-         PowerShell 5.1 `Get-Content` decodes a BOM-less UTF-8 file with the ANSI code page, and \
-         the mojibake is what lands in the other conversation."
+         `--message-file <path>` — the CLI reads the file itself and sends its bytes \
+         unchanged — instead of embedding it in a shell variable."
             .to_string(),
     );
     parts.push(
@@ -767,7 +771,9 @@ fn format_skills_section(skills: &[&Skill]) -> String {
     let roots = skill_scope_roots();
     sb.push_str(&format!(
         "Skill directories, by the `scope` their `<location>` names: app = {}, shared = {}. \
-         A `<location>` without a scope is already an absolute path.\n",
+         When creating a custom skill, use app scope by default unless the user requests \
+         another scope; each skill lives in <name>/SKILL.md. A `<location>` without a scope \
+         is already an absolute path.\n",
         roots[0].1, roots[1].1
     ));
     sb.push('\n');
@@ -844,23 +850,6 @@ fn os_hint() -> String {
 /// testable from any host (`std::env::consts::OS` is a compile-time constant —
 /// without injection the other arms are dead code on the test host).
 fn os_hint_for(os: &str, shell: &str, legacy_bash: bool, supports_chaining: bool) -> String {
-    let app = crate::skills::APP_SKILLS_DIR;
-    let shared = crate::skills::AGENTS_SKILLS_DIR;
-    let skills_hint = format!(
-        "Skill discovery checks app scope {app} before shared scope {shared}. \
-        When creating a custom skill, use app scope by default unless the user requests \
-        another scope. Resolve the home directory and platform-appropriate separators; \
-        each skill lives in <name>/SKILL.md."
-    );
-    let example = if os == "windows" {
-        format!(
-            "$env:USERPROFILE\\{}my-skill\\SKILL.md",
-            app.trim_start_matches("~/").replace('/', "\\")
-        )
-    } else {
-        format!("{app}my-skill/SKILL.md")
-    };
-
     match os {
         "macos" => {
             // Name the shell actually resolved at runtime ($SHELL — often zsh on
@@ -876,8 +865,7 @@ fn os_hint_for(os: &str, shell: &str, legacy_bash: bool, supports_chaining: bool
             format!(
                 "Host platform: macOS. Shell commands are interpreted by {shell} \
                  (POSIX shell syntax); macOS command-line tools (BSD variants) apply.\
-                 {legacy_note} \
-                 {skills_hint} (Example: {example})"
+                 {legacy_note}"
             )
         }
         "windows" => {
@@ -899,8 +887,7 @@ fn os_hint_for(os: &str, shell: &str, legacy_bash: bool, supports_chaining: bool
                  {shell}. Use PowerShell syntax for the command wrapper: \
                  {chaining}, environment variables as $env:VAR (never %VAR%), \
                  and Windows paths. External programs and scripts may use \
-                 their own syntax. \
-                 {skills_hint} (Example: {example})"
+                 their own syntax."
             )
         }
         "linux" => {
@@ -913,11 +900,10 @@ fn os_hint_for(os: &str, shell: &str, legacy_bash: bool, supports_chaining: bool
             };
             format!(
                 "Host platform: Linux. Shell commands are interpreted by {shell} \
-                 (POSIX shell syntax).{legacy_note} \
-                 {skills_hint} (Example: {example})"
+                 (POSIX shell syntax).{legacy_note}"
             )
         }
-        other => format!("Host platform: {other}. {skills_hint}"),
+        other => format!("Host platform: {other}."),
     }
 }
 
@@ -926,19 +912,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn custom_skill_default_scope_matches_discovery_on_every_platform() {
+    fn skill_scope_and_creation_rules_live_in_the_skills_section() {
         for os in ["macos", "linux", "windows", "other"] {
             let hint = os_hint_for(os, "test-shell", false, true);
-            assert!(hint.contains(crate::skills::APP_SKILLS_DIR));
-            assert!(hint.contains(crate::skills::AGENTS_SKILLS_DIR));
-            assert!(hint.contains("use app scope by default"));
-            assert!(!hint.contains("Example: ~/.agents/skills"));
-            assert!(!hint.contains("Example: $env:USERPROFILE\\.agents"));
+            assert!(!hint.contains(crate::skills::APP_SKILLS_DIR));
+            assert!(!hint.contains(crate::skills::AGENTS_SKILLS_DIR));
+            assert!(!hint.contains("use app scope by default"));
+            assert!(!hint.contains("my-skill/SKILL.md"));
         }
-        assert!(os_hint_for("windows", "pwsh", false, true)
-            .contains("$env:USERPROFILE\\.future\\agent\\skills\\my-skill\\SKILL.md"));
-        assert!(os_hint_for("linux", "bash", false, true)
-            .contains("Example: ~/.future/agent/skills/my-skill/SKILL.md"));
     }
 
     #[test]
@@ -958,6 +939,10 @@ mod tests {
         });
         assert!(with.contains("# Computer Use"));
         assert!(with.contains("integer pixels"));
+        assert!(with.contains("pass `includeImage: false`"));
+        assert!(!with.contains("`target` and `includeImage`"));
+        assert!(with.contains("Tool or application approval does not cover sensitive or destructive actions inside an app"));
+        assert!(!with.contains("Stop and ask for passwords, payments, 2FA, system permission dialogs or destructive confirmations."));
     }
 
     #[test]
@@ -1202,6 +1187,37 @@ mod tests {
     }
 
     #[test]
+    fn prompt_limits_shell_advice_to_sessions_that_can_follow_it() {
+        let render = |tools| {
+            build_prompt(&PromptOptions {
+                tools,
+                ..Default::default()
+            })
+        };
+        let read_only = render(vec![crate::tools::read_tool()]);
+        assert!(read_only.contains("After denial, do not retry"));
+        assert!(!read_only.contains("additional_permissions"));
+        assert!(!read_only.contains("run.pid"));
+        let shell = render(vec![crate::tools::shell_tool()]);
+        assert_eq!(shell.matches("shell.additional_permissions").count(), 1);
+        assert!(shell.contains("Inspect partial results before retrying"));
+        assert!(shell.contains("Bound every wait"));
+        assert!(shell.contains("the field schema defines path, scope and target limits"));
+        assert!(!shell.contains("until !"));
+        assert!(shell.contains(if cfg!(windows) {
+            "$n -le 12"
+        } else {
+            "\"$n\" -lt 12"
+        }));
+        assert!(!shell.contains("prefer write to create"));
+        let coding = render(crate::tools::coding_tools());
+        assert!(coding.contains("prefer write to create"));
+        assert!(coding.contains("confirmed final path"));
+        assert!(coding.contains("fails before the fix and passes afterward"));
+        assert!(coding.contains("Do not turn unspecified behavior into a requirement"));
+    }
+
+    #[test]
     fn prompt_routes_tool_rules_separately_and_preserves_override_layers() {
         let shell = crate::tools::shell_tool();
         let rule = shell.guidelines[0].clone();
@@ -1280,6 +1296,8 @@ mod tests {
         assert!(prompt.contains("`context:` — 1–3 sentences"));
         assert!(prompt.contains("mode: multi\ncontext: "));
         assert!(prompt.contains("answer from the card alone"));
+        assert!(prompt.contains("Keep each line under ~100 characters"));
+        assert!(prompt.contains("Repeat the line only if a second paragraph"));
         // The budget is the *phone's* visible four lines, not a round number: the
         // card is at its narrowest at 350pt, and a context longer than what fits
         // there folds behind a button on the surface the reader is most likely
@@ -1310,7 +1328,10 @@ mod tests {
         // typesetting detail of a section that is reflowed to stay inside its
         // line budget, not something the model's behaviour depends on.
         let flat = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(flat.contains("Repeat the line if a second paragraph"));
+        assert!(flat.contains("Repeat the line only if a second paragraph"));
+        assert!(flat.contains("use the approval flow when the host provides it"));
+        assert!(flat.contains("Computer Use passwords, payments, 2FA"));
+        assert!(flat.contains("need an explicit question, not a card"));
 
         // The parser's tolerances, stated where the model writes them: a card
         // outside 2–6 rows is dropped whole, so the reply loses its question.
@@ -1319,8 +1340,9 @@ mod tests {
         // lands), and the sentence has to name the bound the reader actually
         // sees rather than the one the model was asked to stay inside.
         assert!(prompt.contains("choices are 2–4"));
-        assert!(prompt.contains("fewer than 2 or more than 6 is not drawn as a card"));
-        assert!(prompt.contains("Count the `option:` rows"));
+        let flat = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("a block with fewer than 2 or more than 6 is not drawn as a card"));
+        assert!(!prompt.contains("Count the `option:` rows"));
         // An id the parser rejects (`CHOICE_OPTION_ID`) takes its row with it.
         assert!(prompt.contains("[a-z0-9-]` only (no spaces)"));
         // Row order is a recommendation the reader acts on, in both modes. The
@@ -1344,6 +1366,8 @@ mod tests {
         assert!(prompt.contains("→ `mode: multi`"));
         assert!(prompt.contains("`single` is what an omitted line means"));
         assert!(prompt.contains("the rows must be independent"));
+        assert!(prompt.contains("not a prerequisite"));
+        assert!(prompt.contains("正文只剩一个图位"));
         assert!(prompt.contains("is one job written twice"));
         assert!(prompt.contains("There is no third mode"));
         // A worked multi card, not just the word: the only example used to be a
@@ -1590,13 +1614,16 @@ mod tests {
         // The three failure modes: a child with no shared history, a turn that
         // ends while a child runs, and a wait per spawn that serializes it.
         assert!(prompt.contains("cannot see this conversation"));
-        assert!(prompt.contains("Never end your turn with one still running"));
+        assert!(prompt.contains("Do not leave a running child uncollected and unannounced"));
+        assert!(prompt.contains("wait for it, abort it and say"));
+        assert!(prompt.contains("say in your reply that it is still"));
+        assert!(!prompt.contains("Never end your turn with one still running"));
         // Ending a turn with a child still running is the one failure mode with
         // an escape: a wait the shell tool cannot hold (600s cap), handed to the
         // child as an address to report back to. The address is this session's
         // own id, so a parent that offers it does not need to know the child's.
         assert!(prompt.contains("future run --session <this-session-id>`"));
-        assert!(prompt.contains("unless you gave it this session's id to report back to"));
+        assert!(prompt.contains("give it this session's id to report back"));
         assert!(prompt.contains("spends credits, so it is for answers"));
         // The model and thinking level are the parent's to hand down — a fresh
         // session resolves from the global default, so a child that is not told
@@ -1612,14 +1639,18 @@ mod tests {
         // can never widen access beyond the parent's own level.
         assert!(prompt.contains("the child inherits the level you are running with"));
         assert!(prompt.contains("more access than its parent"));
-        assert!(prompt.contains("at most three in flight"));
+        assert!(!prompt.contains("at most three in flight"));
+        assert!(prompt.contains("Avoid launching many blocking waits at once"));
         // It names its own commands instead of pointing at "the form above",
         // so the delegation paragraph is complete wherever the reference
         // paragraph sits — the ordering is then a readability choice rather
         // than something the wording depends on.
         assert!(prompt.contains("future run --no-wait --session <child> \"<prompt>\""));
         assert!(!prompt.contains("form above"));
-        assert!(prompt.contains("future session wait <child>"));
+        assert!(prompt.contains("future session wait <child> --run <run-id> --timeout <duration>"));
+        assert!(prompt.contains("allow the shell call to outlast that wait"));
+        assert!(prompt.contains("If the wait times out"));
+        assert!(!prompt.contains("shell timeout above 240s"));
         // Observing a child is named, not left to be inferred from the reference
         // paragraph: after a --no-wait dispatch these are the only two windows
         // into a run that is still going, and "same as for a referenced
@@ -1631,7 +1662,7 @@ mod tests {
         // reason and must not drift into one another.
         assert!(!prompt.contains("future session status --session"));
         // A child cannot delegate again: the model must not promise otherwise.
-        assert!(prompt.contains("a child cannot start its own child"));
+        assert!(prompt.contains("A child cannot start its own child"));
         // Delegation leads: the active half comes before the passive one, and
         // this pins it so a later edit cannot reverse it by accident.
         let delegation = prompt.find("Work can also be handed to").unwrap();
@@ -1788,6 +1819,8 @@ mod tests {
         assert!(xml.contains("<available_skills>"));
         assert!(xml.contains("my-skill"));
         assert!(xml.contains("Does things"));
+        assert!(xml.contains("use app scope by default"));
+        assert!(xml.contains("each skill lives in <name>/SKILL.md"));
     }
 
     #[test]

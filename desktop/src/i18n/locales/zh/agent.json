@@ -114,7 +114,9 @@
     "reasoningSubset": "输出含 {{value}} 个推理 Token",
     "unavailable": "本会话尚无用量记录。",
     "credits": "平台上报的积分消耗",
-    "estimate": "API 等价估算（人民币）",
+    "estimate": "API 等价估算",
+    "openCode": "OpenCode 记录（美元）",
+    "openCodeHint": "OpenCode 记录可能包含估价，不与 API 估价相加。",
     "partial": "仅部分请求",
     "hint": "API 估价不代表实际扣款或剩余额度。「—」表示暂无数据，不是零。"
   },
@@ -456,6 +458,7 @@
     "compactionFailed": "上下文压缩失败",
     "manualCompactionFailed": "你发起的上下文压缩失败",
     "compacted": "上下文已压缩",
+    "persistentAutoRound": "自动继续 · 第 {{round}} 轮",
     "manuallyCompacted": "你手动压缩了此对话的上下文",
     "compactedTokens": "上下文已压缩 · {{formattedCount}} tokens",
     "compactedTokensDelta": "上下文已压缩 · {{before}} → {{after}} tokens（预估）",

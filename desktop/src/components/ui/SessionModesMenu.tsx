@@ -22,6 +22,8 @@ export interface PersistentModeView {
   pauseReason?: string;
   /** Shown while an armed task has an empty objective. */
   hint?: string;
+  /** Short explanation of what Persistent Mode does. */
+  tip?: string;
   startLabel: string;
   resumeLabel: string;
   offLabel: string;
@@ -168,6 +170,7 @@ export function SessionModesMenu({
             onToggle: () => run(enabled ? persistent.onOff : persistent.resumable ? persistent.onResume : persistent.onStart),
           }}
         />
+        {persistent.tip && <div className="px-3 pb-2 text-xs leading-4 text-ink-muted">{persistent.tip}</div>}
         {details}
       </div>
       {computerUse && (

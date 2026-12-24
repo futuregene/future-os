@@ -388,7 +388,7 @@ fn sort_picker_models(models: &mut [Value], entitled_models: &[String]) {
 
 /// Whether a catalogue model belongs in the picker a paired device shows.
 ///
-/// Mirrors the desktop's `isModelVisible`: an explicit "off" wins; a model the
+/// Like `isModelVisible`, respect host CLI selections; otherwise an explicit off wins. A model the
 /// user configured themselves is listed unless turned off; a platform model is
 /// listed when it is the account's default, when the catalogue recommends it,
 /// when the user turned it on, or when their plan pays for it.
@@ -402,6 +402,14 @@ fn picker_visible(
     enabled_models: &[String],
     entitled_models: &[String],
 ) -> bool {
+    // The Agent already filters these catalogues. Legacy visibility settings
+    // must not hide a model just re-enabled on another client.
+    if matches!(
+        model["provider"].as_str(),
+        Some("codex-cli" | "opencode-cli" | "agy-cli")
+    ) {
+        return true;
+    }
     let key = model_key(model);
     if hidden_models.iter().any(|hidden| hidden == &key) {
         return false;
@@ -614,6 +622,18 @@ mod tests {
         let visible =
             |model: serde_json::Value| picker_visible(&model, &hidden, &enabled, &entitled);
 
+        for (provider, id) in [
+            ("codex-cli", "gpt"),
+            ("opencode-cli", "opencode-go/demo"),
+            ("agy-cli", "gemini"),
+        ] {
+            assert!(picker_visible(
+                &json!({"provider":provider,"id":id}),
+                &[format!("{provider}/{id}")],
+                &[],
+                &[]
+            ));
+        }
         // The account's default and a recommended model are listed as they are.
         assert!(visible(
             json!({ "id": "kimi-k3.1-pro", "provider": "future", "isDefault": true })

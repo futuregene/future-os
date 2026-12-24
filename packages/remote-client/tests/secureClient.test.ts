@@ -220,7 +220,7 @@ test("a queued encrypted event burst yields before all records have decoded", as
 
 test("pairs, persists the bound identity without the invitation secret, encrypts commands and file chunks", async () => {
   const f = fixture();
-  await f.pair();
+  await expect(f.pair()).resolves.toMatchObject({ presence: { pairId: f.creds.pairId } });
   expect(JSON.parse(f.internal.credentials.secureBundle!).secret).toBeUndefined();
   expect(f.callbacks.onCredentials).toHaveBeenCalledTimes(1);
   await expect(f.client.request({ type: "list_sessions" })).resolves.toMatchObject({ data: { ok: true } });

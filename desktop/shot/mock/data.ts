@@ -440,8 +440,18 @@ export const refreshedSessionUsage = {
   providerCredits: 8.25,
   creditsPartial: true,
   estimatedCostCny: 1.3904,
+  estimatedCostUsd: 1.3904 / 7,
+  openCodeCostUsd: 0.00732,
+  openCodePartial: false,
   estimatePartial: false,
   costCny: 1.3904,
+  // ACP title requests are outside the main model's reported estimate.
+  ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).has("agyUsage") && {
+    estimatePartial: true,
+    providerCredits: undefined,
+    openCodeCostUsd: undefined,
+    openCodePartial: undefined,
+  }),
   costInputCny: 0.8736,
   costOutputCny: 0.2372,
   costCacheReadCny: 0.1751,
@@ -996,6 +1006,7 @@ export const entriesByThread: Record<string, MockEntry[]> = {
   th_review: mainEntries,
   th_fig: figureEntries,
   ...(requestedThread() === PARSER_THREAD_ID ? { [PARSER_THREAD_ID]: parserEntries() } : {}),
+  ...(requestedThread() === PARSER_THREAD_ID ? { [PARSER_THREAD_ID]: parserEntries() } : {}),
   ...(requestedThread() === CHOICE_THREAD_ID
     // `?choiceAnswer=1` adds the prompt that answered the card (§5.2.3); without
     // it the thread is the card's own, which is what the card captures frame.
@@ -1106,6 +1117,72 @@ export const compactResumeEntries: MockEntry[] = [
 ];
 
 // ─── Runs / tools (Runs panel + right context rail) ──────────────────────
+
+/**
+ * `?autoRound=1`: a Persistent Mode conversation with one automatic
+ * continuation round. The round's prompt is a user-role entry (the model sees a
+ * real prompt) carrying `metadata.persistentAutoRound`; captures prove it draws
+ * as an "Auto-continued · round N" divider rather than a user bubble full of the
+ * harness's own `<persistent_round>` text.
+ */
+export const autoRoundEntries: MockEntry[] = [
+  {
+    id: "ar1",
+    kind: "message",
+    role: "user",
+    createdAtMs: now - 12 * minute,
+    runId: "run_auto_1",
+    blocks: [{
+      kind: "text",
+      text: "持续执行：把这个模板引擎的边界测试补齐，直到全部通过。",
+    }],
+  },
+  {
+    id: "ar2",
+    kind: "message",
+    role: "assistant",
+    createdAtMs: now - 11 * minute,
+    runId: "run_auto_1",
+    usage: { inputTokens: 12_400, outputTokens: 860 },
+    run: { status: "completed", durationMs: 48_000 },
+    blocks: [
+      { kind: "tool_call", toolCallId: "ar_tc_1", name: "shell", arguments: { command: "python -m pytest -q" } },
+      { kind: "text", text: "第一轮跑完了：可见测试通过，但隐藏验收里还有 2 项边界失败（字面量索引和嵌套未闭合块的行号）。下一轮我会针对这两项修。" },
+    ],
+  },
+  {
+    id: "ar3",
+    kind: "tool",
+    role: "tool",
+    createdAtMs: now - 11 * minute,
+    runId: "run_auto_1",
+    blocks: [{ kind: "tool_result", toolCallId: "ar_tc_1" }],
+  },
+  {
+    id: "ar4",
+    kind: "message",
+    role: "user",
+    createdAtMs: now - 10 * minute,
+    runId: "run_auto_2",
+    blocks: [{
+      kind: "text",
+      text: "<persistent_round>\nPersistent Mode is active for this session. Objective: …\nRound 2/8; progress:\n…\n</persistent_round>",
+    }],
+    metadata: { persistentAutoRound: 2 },
+  },
+  {
+    id: "ar5",
+    kind: "message",
+    role: "assistant",
+    createdAtMs: now - 9 * minute,
+    runId: "run_auto_2",
+    usage: { inputTokens: 13_100, outputTokens: 720 },
+    run: { status: "completed", durationMs: 39_000 },
+    blocks: [
+      { kind: "text", text: "第二轮修好了这两项边界：字面量索引改走属性解析分支，未闭合块的错误归因到最外层 `if`。隐藏验收 91 项全部通过。" },
+    ],
+  },
+];
 
 export const runs = [
   ...(requestedThread() === PARSER_THREAD_ID ? parserRuns : []),
@@ -2015,6 +2092,9 @@ export const remotePeers: MockPeer[] = [
       "approval_tier_v1",
       "auto_approval_v1",
       "provider_management_v1",
+      "codex_adapter_v1",
+      "opencode_adapter_v1",
+      "agy_adapter_v1",
       "workspace_create_v1",
       "workspace_pinning_v1",
       // The host's skills go in the client's `/` menu, which is the capability

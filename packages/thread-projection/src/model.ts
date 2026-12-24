@@ -174,6 +174,13 @@ export interface AgentMessage {
   modelId?: string | null;
   /** Epoch ms anchor for the live elapsed timer while streaming. */
   runStartedAt?: number | null;
+  /**
+   * The Persistent Mode round this prompt opened automatically. Set on the
+   * user-role entry that carries an automatic continuation; renderers draw it
+   * as an "Auto-continued · round N" divider instead of a bubble the reader
+   * wrote.
+   */
+  persistentAutoRound?: number;
   /** Final model run duration (ms), set once the run settles. */
   durationMs?: number | null;
   /** Tokens this reply generated (summed completion tokens across the run). */

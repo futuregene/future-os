@@ -123,8 +123,11 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         return providers::cmd_delete_provider(state, id, &cmd);
     }
 
-    if cmd_type == "codex_adapter" {
-        return providers::codex_adapter(state, id, &cmd.message);
+    if matches!(
+        cmd_type.as_str(),
+        "codex_adapter" | "opencode_adapter" | "agy_adapter"
+    ) {
+        return providers::cli_adapter(state, id, &cmd);
     }
     // One ad-hoc provider round trip for the custom-provider editor's
     // thinking-level detection. Sessionless: it touches no stored config and

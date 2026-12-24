@@ -184,14 +184,14 @@ export function mobileExecutionPresentation(input: MobileExecutionInput): Mobile
     statusTitleKey = "chat.executionLoading";
   else if (freshness === "error")
     statusTitleKey = "chat.executionError";
-  else if (freshness === "syncing")
-    statusTitleKey = "chat.executionSyncing";
   else if (run === "partial")
     statusTitleKey = "chat.executionPartial";
   else if (run === "failed")
     statusTitleKey = "chat.executionFailed";
   else if (run === "stopped")
     statusTitleKey = "chat.executionStopped";
+  else if (freshness === "syncing")
+    statusTitleKey = "chat.executionSyncing";
   else if (freshness === "caughtUp")
     statusTitleKey = "chat.executionCaughtUp";
 
@@ -206,9 +206,10 @@ export function mobileExecutionPresentation(input: MobileExecutionInput): Mobile
       ? "detailsOnly"
       : "none";
 
+  // ChatTimeline already floats sync/retry progress over the transcript. A
+  // second banner in the dock would move the messages on every background read.
   const showStatus = connection !== "connected"
     || freshness === "preview"
-    || freshness === "syncing"
     || freshness === "error"
     || run !== "idle"
     || stopFailed;

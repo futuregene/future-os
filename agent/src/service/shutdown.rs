@@ -325,6 +325,8 @@ impl AgentHandle {
                 session.cancel_all_queued_runs(crate::runtime::QueuedCancellationReason::Cancelled);
             cancelled_queues.push(cancelled);
         }
+        // Release idle AGY leases before waiting for their bounded cleanup work.
+        crate::llm::agy::reset();
         if !self.wait("runs and native background work", || {
             // A run admitted before the boundary can register an approval
             // while it unwinds. Release late registrations as well.
@@ -388,6 +390,7 @@ impl AgentHandle {
         *self.shutdown.stage.lock() = "session writers";
         for session in &sessions {
             let session = session.read();
+            crate::llm::forget_cli_session(&session.session_id);
             session.stop_scheduler();
             session.runtime.stop_cancellation_timer();
             if let Some(active) = session.runtime.snapshot() {

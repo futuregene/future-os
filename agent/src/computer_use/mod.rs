@@ -6,6 +6,9 @@
 //! ships it enabled; keep this gate in sync with the settings/CLI/RPC entries.
 
 use anyhow::{anyhow, Context, Result};
+use future_computer_use_helper::backend::android_service::{
+    ANDROID_SERVICE_DEFAULT_PORT, ANDROID_SERVICE_ENV,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -790,19 +793,64 @@ fn request_with_launch_via(
     ))
 }
 
+fn configure_helper_launch_env(
+    command: &mut std::process::Command,
+    android: bool,
+    configured_service: Option<&str>,
+) {
+    if android {
+        let endpoint = configured_service
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("127.0.0.1:{ANDROID_SERVICE_DEFAULT_PORT}"));
+        command.env(ANDROID_SERVICE_ENV, endpoint);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn console_owner_means_login(owner_uid: u32) -> bool {
+    owner_uid != 0
+}
+
+/// Whether this Mac has a user signed in at its own screen. When the login
+/// window is showing, `/dev/console` is owned by root; a GUI launch from a
+/// background session (SSH, tmux, launchd) cannot start the helper until
+/// someone signs in on the Mac.
+#[cfg(target_os = "macos")]
+fn macos_screen_login_present() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/dev/console")
+        .map(|metadata| console_owner_means_login(metadata.uid()))
+        .unwrap_or(false)
+}
+
 fn launch_helper(helper: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         if helper.is_file() {
             // A direct executable path (tests / development) can be spawned
             // with the current environment, including FUTURE_HOME overrides.
-            std::process::Command::new(helper)
+            let mut command = std::process::Command::new(helper);
+            command
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            configure_helper_launch_env(
+                &mut command,
+                cfg!(target_os = "android"),
+                std::env::var(ANDROID_SERVICE_ENV).ok().as_deref(),
+            );
+            command
                 .spawn()
                 .with_context(|| format!("start Computer Use helper {}", helper.display()))?;
             return Ok(());
+        }
+        if !macos_screen_login_present() {
+            return Err(anyhow!(
+                "could not launch Computer Use helper at {}: nobody is signed in at this Mac's screen (the login window is showing). Sign in on the Mac, then retry.",
+                helper.display()
+            ));
         }
         // Launch through LaunchServices so the helper keeps its own TCC
         // identity instead of inheriting the agent's/terminal's responsibility.
@@ -820,15 +868,21 @@ fn launch_helper(helper: &Path) -> Result<()> {
                 }
             }
         }
-        let status = command
+        let output = command
             .arg(helper)
-            .status()
+            .output()
             .with_context(|| format!("launch Computer Use helper {}", helper.display()))?;
-        if !status.success() {
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let suffix = if detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {detail}")
+            };
             return Err(anyhow!(
-                "could not launch Computer Use helper at {} (open exited with {})",
+                "could not launch Computer Use helper at {} (open exited with {}){suffix}",
                 helper.display(),
-                status
+                output.status
             ));
         }
         Ok(())
@@ -841,6 +895,11 @@ fn launch_helper(helper: &Path) -> Result<()> {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        configure_helper_launch_env(
+            &mut command,
+            cfg!(target_os = "android"),
+            std::env::var(ANDROID_SERVICE_ENV).ok().as_deref(),
+        );
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1111,10 +1170,14 @@ fn build_prerequisites(input: &PrerequisiteInput) -> Vec<ComputerUsePrerequisite
     };
     checks.push(ComputerUsePrerequisite {
         id: "permissions".into(),
-        ok: missing_permissions.is_empty(),
+        // Permission flags come from the running helper; before it runs they
+        // are unknown, not "missing".
+        ok: !input.permissions_required || !input.running || missing_permissions.is_empty(),
         required: input.permissions_required,
         detail: if !input.permissions_required {
             "not required on this platform".into()
+        } else if !input.running {
+            "not checked: helper is not running".into()
         } else if missing_permissions.is_empty() {
             "screenRecording, accessibility granted".into()
         } else {
@@ -1229,7 +1292,11 @@ pub fn status(launch: bool) -> ComputerUseStatus {
             }
         }
         Err(error) => {
-            status.error = Some(error.to_string());
+            // Passive status (the switch is off, so the helper is expected to
+            // be stopped) must not present "connection refused" as a fault.
+            if launch {
+                status.error = Some(error.to_string());
+            }
         }
     }
     status.prerequisites = collect_prerequisites(&status);
@@ -1498,6 +1565,49 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
+    fn helper_launch_injects_android_companion_service_env() {
+        let env_of = |command: &std::process::Command| -> HashMap<
+            std::ffi::OsString,
+            Option<std::ffi::OsString>,
+        > {
+            command
+                .get_envs()
+                .map(|(key, value)| (key.to_os_string(), value.map(|v| v.to_os_string())))
+                .collect()
+        };
+        let service_env = |command: &std::process::Command| -> Option<std::ffi::OsString> {
+            env_of(command)
+                .get(std::ffi::OsStr::new(ANDROID_SERVICE_ENV))
+                .cloned()
+                .flatten()
+        };
+
+        let mut android_default = std::process::Command::new("helper");
+        configure_helper_launch_env(&mut android_default, true, None);
+        assert_eq!(
+            service_env(&android_default),
+            Some("127.0.0.1:17331".into()),
+            "Android helper launch must point at the loopback companion service"
+        );
+
+        let mut android_explicit = std::process::Command::new("helper");
+        configure_helper_launch_env(&mut android_explicit, true, Some("10.0.0.2:9999"));
+        assert_eq!(
+            service_env(&android_explicit),
+            Some("10.0.0.2:9999".into()),
+            "an explicit endpoint must be preserved"
+        );
+
+        let mut other_platform = std::process::Command::new("helper");
+        configure_helper_launch_env(&mut other_platform, false, None);
+        assert_eq!(
+            service_env(&other_platform),
+            None,
+            "non-Android launches must not gain the Android env var"
+        );
+    }
+
+    #[test]
     fn computer_use_is_available_in_this_build() {
         assert!(std::hint::black_box(super::AVAILABLE));
         assert!(super::platform_supported());
@@ -1528,6 +1638,12 @@ mod tests {
     }
 
     #[test]
+    fn console_login_probe_treats_root_owner_as_login_window() {
+        assert!(!console_owner_means_login(0));
+        assert!(console_owner_means_login(501));
+    }
+
+    #[test]
     fn prerequisites_report_required_and_optional_gaps() {
         let input = PrerequisiteInput {
             os: "macos",
@@ -1554,8 +1670,12 @@ mod tests {
         assert!(!check("platform").detail.is_empty());
         assert!(!check("helper").ok && check("helper").required);
         assert!(!check("helper_running").ok && !check("helper_running").required);
-        assert!(!check("permissions").ok && check("permissions").required);
-        assert!(check("permissions").detail.contains("screenRecording"));
+        assert!(check("permissions").ok && check("permissions").required);
+        assert!(
+            check("permissions").detail.contains("not checked"),
+            "{}",
+            check("permissions").detail
+        );
         assert!(!check("environment").ok && check("environment").required);
         assert!(!check("future_cli").ok && !check("future_cli").required);
 
@@ -1582,6 +1702,32 @@ mod tests {
             checks.iter().all(|check| check.ok),
             "ready prerequisites should all pass: {checks:?}"
         );
+    }
+
+    #[test]
+    fn prerequisites_report_missing_permissions_only_while_helper_runs() {
+        let input = PrerequisiteInput {
+            os: "macos",
+            platform_supported: true,
+            helper_installed: true,
+            helper_path: "/installed/helper".into(),
+            running: true,
+            helper_version: "1.5.1".into(),
+            installed_helper_version: Some("1.5.1".into()),
+            permissions_required: true,
+            permissions: ComputerUsePermissions::default(),
+            environment_ok: true,
+            environment_detail: "ok".into(),
+            future_cli: None,
+        };
+        let checks = build_prerequisites(&input);
+        let permissions = checks
+            .iter()
+            .find(|check| check.id == "permissions")
+            .expect("permissions check");
+        assert!(!permissions.ok && permissions.required);
+        assert!(permissions.detail.contains("screenRecording"));
+        assert!(permissions.detail.contains("accessibility"));
     }
 
     #[test]

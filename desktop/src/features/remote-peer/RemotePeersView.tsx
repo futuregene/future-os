@@ -447,9 +447,9 @@ function PeerRow({
 
   return (
     <>
-      <div className="flex items-center gap-3 rounded-lg border border-line-soft p-4" data-testid="peer-row">
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line-soft px-4 py-3" data-testid="peer-row">
         <span data-testid="peer-icon"><PeerIconChip id={peer.icon} variant="row" /></span>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-[1_1_12rem]">
           <div className="flex items-center gap-2">
             <span className="truncate text-sm font-medium text-ink">
               {peerBadgeText(peer, peer.desktopId)}
@@ -501,7 +501,7 @@ function PeerRow({
               )
             : null}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           {/* Control comes back without a reconnection, and a machine in standby
               is the one thing this page exists for: its conversations are
               missing from the list until someone takes it. Offered before

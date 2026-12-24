@@ -4,18 +4,57 @@ import { invokeCommand } from "../tauri/invoke";
 /** The FutureOS builtin provider id — its key backs the signed-in account. */
 export const FUTURE_PROVIDER_ID = "future";
 
-export type CodexAdapterAction = "status" | "enable" | "disable" | "recheck";
+export type CliAdapterArgs
+  = [action: "status" | "enable" | "disable" | "recheck" | "all_models"]
+    | [action: "set_models", modelIds: string[]];
 
-export interface CodexAdapterStatus {
+export interface CliAdapterModel {
+  id: string;
+  label: string;
+  enabled: boolean;
+  free: boolean;
+  supportsImages?: boolean;
+  supportsAudio?: boolean;
+  supportsVideo?: boolean;
+}
+
+export interface CliAdapterStatus {
+  agyQuota?: {
+    state: "reported" | "unavailable" | "api_key";
+    limits?: { group: string; remainingFraction: number; resetAtMs?: number }[];
+  };
   enabled: boolean;
   state: string;
   version: string | null;
   modelCount: number;
   checkedAtMs: number | null;
+  models?: CliAdapterModel[];
+  allModels?: boolean;
 }
 
-export function codexAdapter(action: CodexAdapterAction) {
-  return invokeCommand<CodexAdapterStatus>("codex_adapter", { action });
+export function cliAdapterPayload([action, modelIds]: CliAdapterArgs) {
+  return action === "set_models" ? { action, modelIds } : { action };
+}
+
+export function codexAdapter(...args: CliAdapterArgs) {
+  return invokeCommand<CliAdapterStatus>("codex_adapter", cliAdapterPayload(args));
+}
+
+export function opencodeAdapter(...args: CliAdapterArgs) {
+  return invokeCommand<CliAdapterStatus>("opencode_adapter", cliAdapterPayload(args));
+}
+
+export function agyAdapter(...args: CliAdapterArgs) {
+  return invokeCommand<CliAdapterStatus>("agy_adapter", cliAdapterPayload(args));
+}
+
+/** Only the local desktop can initiate browser authorization. No auth data crosses IPC. */
+export function signInCodex() {
+  return invokeCommand<boolean>("sign_in_codex");
+}
+
+export function signInAgy() {
+  return invokeCommand<boolean>("sign_in_agy");
 }
 
 export interface BuiltinProvider {

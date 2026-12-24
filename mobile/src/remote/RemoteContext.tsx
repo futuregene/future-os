@@ -615,6 +615,8 @@ const NO_MANAGEMENT = {
   skillRecoToday: noop as never,
   recordSkillReco: noop as never,
   codexAdapter: noop as never,
+  opencodeAdapter: noop as never,
+  agyAdapter: noop as never,
   getComputerUseStatus: noop as never,
   setComputerUseEnabled: noop as never,
   requestComputerUsePermissions: noop as never,

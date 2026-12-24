@@ -682,6 +682,8 @@ mod bridge_tests {
                 "computer_use_settings_v1",
                 "provider_management_v1",
                 "codex_adapter_v1",
+                "opencode_adapter_v1",
+                "agy_adapter_v1",
                 "fork_v1",
                 "tasks_v1",
                 "task_deps_v1",
@@ -2788,7 +2790,7 @@ mod bridge_tests {
     }
 
     #[tokio::test]
-    async fn codex_adapter_forwards_only_explicit_actions_and_returns_the_agent_snapshot() {
+    async fn cli_adapters_forward_only_explicit_actions_and_return_the_agent_snapshot() {
         let _lock = mock_agent_lock();
         let (_home, bridge) = active_bridge("cmd-codex-adapter").await;
         let agent = ensure_mock_agent();
@@ -2797,6 +2799,8 @@ mod bridge_tests {
         for command in [
             json!({"type": "codex_adapter"}),
             json!({"type": "codex_adapter", "action": "toggle"}),
+            json!({"type": "codex_adapter", "action": "set_models"}),
+            json!({"type": "codex_adapter", "action": "all_models", "modelIds": []}),
         ] {
             let reply = bridge.call(command).await;
             assert_eq!(reply["success"], false, "{reply}");
@@ -2804,7 +2808,7 @@ mod bridge_tests {
         }
         assert!(agent.last_full_request("codex_adapter").is_none());
 
-        for action in ["status", "enable", "recheck", "disable"] {
+        for action in ["status", "enable", "recheck", "disable", "all_models"] {
             let enabled = action != "disable";
             let snapshot = json!({
                 "enabled": enabled, "state": if enabled { "not_installed" } else { "disabled" },
@@ -2819,6 +2823,46 @@ mod bridge_tests {
             let sent = agent.last_full_request("codex_adapter").unwrap();
             assert_eq!(sent.message, action);
             assert!(sent.session_id.is_empty());
+        }
+
+        for command in [
+            json!({"type":"opencode_adapter", "action":"set_models", "modelIds":["opencode-cli/opencode-go/foo"]}),
+            json!({"type":"opencode_adapter", "action":"status", "modelIds":["opencode-go/foo"]}),
+            json!({"type":"agy_adapter", "action":"set_models", "modelIds":["agy-cli/gemini"]}),
+            json!({"type":"agy_adapter", "action":"set_models"}),
+        ] {
+            let reply = bridge.call(command).await;
+            assert_eq!(reply["success"], false, "{reply}");
+        }
+        assert!(agent.last_full_request("opencode_adapter").is_none());
+        assert!(agent.last_full_request("agy_adapter").is_none());
+
+        for (command, ids, hidden) in [
+            ("codex_adapter", vec![], "gpt-5"),
+            ("agy_adapter", vec!["gemini"], "gemini-flash"),
+            (
+                "opencode_adapter",
+                vec!["opencode-go/bar-free"],
+                "opencode-go/foo",
+            ),
+        ] {
+            let mut models =
+                vec![json!({"id":hidden, "label":"Hidden", "enabled":false, "free":false})];
+            if let Some(id) = ids.first() {
+                models.push(json!({"id":id, "label":"Free", "enabled":true, "free":true}));
+            }
+            let snapshot = json!({
+                "enabled": true, "state": "ready", "modelCount": ids.len(), "allModels": false,
+                "models": models,
+            });
+            agent.script(command, true, snapshot.clone(), "");
+            let reply = bridge
+                .call(json!({"type":command, "action":"set_models", "modelIds":ids}))
+                .await;
+            assert_eq!(reply["data"], snapshot);
+            let sent = agent.last_full_request(command).unwrap();
+            assert_eq!(sent.message, "set_models");
+            assert_eq!(sent.enabled_models, ids);
         }
 
         agent.script("codex_adapter", false, Value::Null, "agent refused");

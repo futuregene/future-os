@@ -10,6 +10,7 @@ const HOMEPAGE_URL = "https://www.future-os.cn";
 const GITHUB_URL = "https://github.com/futuregene/future-os";
 const GITHUB_LABEL = "github.com/futuregene/future-os";
 const OPEN_SOURCE = "Tauri, React, Tokio, Serde, SQLite, etc.";
+const SHOW_TELEMETRY_SETTING = false;
 
 function ExternalLink({ label, url }: { label: string; url: string }) {
   return (
@@ -70,17 +71,19 @@ export function AboutPage({
         </p>
       </SettingsSection>
 
-      <SettingsList>
-        <SettingsRow
-          title={t("about.telemetry")}
-          description={t("about.telemetryDescription")}
-        >
-          <Switch
-            checked={telemetryEnabled}
-            onChange={value => void onChangeTelemetryEnabled?.(value)}
-          />
-        </SettingsRow>
-      </SettingsList>
+      {SHOW_TELEMETRY_SETTING && (
+        <SettingsList>
+          <SettingsRow
+            title={t("about.telemetry")}
+            description={t("about.telemetryDescription")}
+          >
+            <Switch
+              checked={telemetryEnabled}
+              onChange={value => void onChangeTelemetryEnabled?.(value)}
+            />
+          </SettingsRow>
+        </SettingsList>
+      )}
     </div>
   );
 }

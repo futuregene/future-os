@@ -119,6 +119,17 @@ export function reconcileTabs(stored: TerminalTabsState, live: readonly Terminal
   return { active, all };
 }
 
+export interface TerminalTabsOptions {
+  /**
+   * Whether the host may be asked anything.
+   *
+   * A paired machine in standby refuses every business command with
+   * `superseded`, so listing or creating before control returns would paint a
+   * refusal over a panel that is merely waiting.
+   */
+  enabled?: boolean;
+}
+
 /**
  * The tab controller for one conversation, on whichever machine owns it.
  *
@@ -130,7 +141,9 @@ export function reconcileTabs(stored: TerminalTabsState, live: readonly Terminal
 export function useTerminalTabs(
   threadId: string | null,
   api: TerminalApi = localTerminalApi,
+  options: TerminalTabsOptions = {},
 ): TerminalTabsController {
+  const enabled = options.enabled !== false;
   const [state, setState] = useState<TerminalTabsState>(() => (threadId ? loadTabsState(threadId) : { all: [] }));
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -159,6 +172,14 @@ export function useTerminalTabs(
   useEffect(() => {
     if (!threadId)
       return;
+    if (!enabled) {
+      // Wait for control before asking; a stale refusal or a ready flag from
+      // the previous state would let the panel act on an answer it no longer
+      // has.
+      setReady(false);
+      setError(null);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
@@ -186,8 +207,8 @@ export function useTerminalTabs(
     };
     // `api` is part of the identity: switching to another host's conversation
     // must reconcile against *that* host, not leave the previous one's shells
-    // on screen.
-  }, [threadId, api]);
+    // on screen. `enabled` re-reads once control returns to this device.
+  }, [threadId, api, enabled]);
 
   const update = useCallback((mutate: (previous: TerminalTabsState) => TerminalTabsState) => {
     const next = mutate(stateRef.current);
@@ -200,7 +221,7 @@ export function useTerminalTabs(
 
   const create = useCallback(async () => {
     const thread = threadRef.current;
-    if (!thread || creatingRef.current)
+    if (!thread || creatingRef.current || !enabled)
       return;
     creatingRef.current = true;
     setCreating(true);
@@ -225,7 +246,7 @@ export function useTerminalTabs(
       creatingRef.current = false;
       setCreating(false);
     }
-  }, [update, api]);
+  }, [update, api, enabled]);
 
   const retry = useCallback(() => create(), [create]);
 
@@ -250,7 +271,7 @@ export function useTerminalTabs(
 
   const restart = useCallback(async (id: string) => {
     const thread = threadRef.current;
-    if (!thread)
+    if (!thread || !enabled)
       return;
     const previous = stateRef.current;
     const tab = previous.all.find(entry => entry.id === id);
@@ -277,7 +298,7 @@ export function useTerminalTabs(
         : new TerminalApiError("REQUEST_FAILED", cause instanceof Error ? cause.message : String(cause), 0);
       setCreateError(apiError);
     }
-  }, [update, api]);
+  }, [update, api, enabled]);
 
   const setActive = useCallback((id: string) => {
     update(current => ({ ...current, active: id }));

@@ -1,7 +1,7 @@
 import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import type {
-  CodexAdapterAction,
-  CodexAdapterStatus,
+  CliAdapterArgs,
+  CliAdapterStatus,
   ProvidersView,
   ThinkingLevelProbeInput,
   ThinkingLevelProbeOutcome,
@@ -16,6 +16,7 @@ import type {
 } from "../apps/appsClient";
 import type { GitCommitDetail, GitGraphListing } from "../git-history/types";
 import type { RemoteCatalog, RemoteSessionRow, RemoteWorkspaceRow } from "./mergeConversations";
+import { cliAdapterPayload } from "../../integrations/agent/providers";
 import { requestNativeRead } from "../../integrations/storage/historyTransfer";
 import { invokeCommand } from "../../integrations/tauri/invoke";
 import { parseLiteApp } from "../apps/appsClient";
@@ -1497,8 +1498,16 @@ export async function listRemoteProviders(desktopId: string): Promise<ProvidersV
   return await requestRemotePeer<ProvidersView>(desktopId, { type: "list_providers" }, "list");
 }
 
-export function remoteCodexAdapter(desktopId: string, action: CodexAdapterAction) {
-  return invokeCommand<CodexAdapterStatus>("remote_peer_codex_adapter", { desktopId, action });
+export function remoteCodexAdapter(desktopId: string, ...args: CliAdapterArgs) {
+  return invokeCommand<CliAdapterStatus>("remote_peer_codex_adapter", { desktopId, ...cliAdapterPayload(args) });
+}
+
+export function remoteOpencodeAdapter(desktopId: string, ...args: CliAdapterArgs) {
+  return invokeCommand<CliAdapterStatus>("remote_peer_opencode_adapter", { desktopId, ...cliAdapterPayload(args) });
+}
+
+export function remoteAgyAdapter(desktopId: string, ...args: CliAdapterArgs) {
+  return invokeCommand<CliAdapterStatus>("remote_agy_adapter", { desktopId, ...cliAdapterPayload(args) });
 }
 
 /**

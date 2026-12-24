@@ -57,8 +57,10 @@ export interface RemoteCommand {
   messageHash?: string;
   /** Provider configuration: one whole provider write (see `list_providers` in `remote_host::business`). */
   provider?: CustomProviderUpsert | BuiltinProviderUpdate;
-  /** codex_adapter: read or change the host Agent's Codex CLI adapter (codex_adapter_v1). */
-  action?: "status" | "enable" | "disable" | "recheck";
+  /** codex_adapter, opencode_adapter or agy_adapter: require the corresponding host feature and, for selection, a status with models. all_models includes future discoveries. */
+  action?: "status" | "enable" | "disable" | "recheck" | "set_models" | "all_models";
+  /** Required only for set_models: adapter-local IDs without the outer provider prefix. An empty list enables none. */
+  modelIds?: string[];
   /** probe_thinking_level: one thinking-level probe of the provider the client is editing (`ThinkingLevelProbeInput`). The host asks its Agent, which builds the same request a real call would; nothing is saved. */
   probe?: ThinkingLevelProbeInput;
   /** set_approval_tier */

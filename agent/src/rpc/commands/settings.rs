@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::models::CliAdapterExt;
 use crate::rpc::{AppState, RpcCommand, RpcResponse, ServerSession, SseEvent};
 
 /// What a probe answers when its own result cannot be serialized. One line, so the
@@ -84,26 +85,12 @@ pub(crate) fn handle_get_computer_use_status(id: &str) -> String {
 }
 
 pub(crate) fn handle_set_computer_use_enabled(cmd: &RpcCommand, id: &str) -> String {
-    let settings_path = std::path::PathBuf::from(crate::models::settings_path());
-    let mut settings = match crate::config::load_settings(&settings_path) {
-        Ok(settings) => settings,
-        Err(error) => {
-            return RpcResponse::build_fail(
-                id,
-                "set_computer_use_enabled",
-                &format!("failed to load settings: {error}"),
-            )
-        }
-    };
-    settings.computer_use = Some(crate::config::ComputerUseSettings {
-        enabled: cmd.enabled,
-    });
-    if let Err(error) = settings.save(&settings_path) {
-        return RpcResponse::build_fail(
-            id,
-            "set_computer_use_enabled",
-            &format!("failed to save settings: {error}"),
-        );
+    if let Err(error) = crate::config::providers::update_settings(|settings| {
+        settings.computer_use = Some(crate::config::ComputerUseSettings {
+            enabled: cmd.enabled,
+        });
+    }) {
+        return RpcResponse::build_fail(id, "set_computer_use_enabled", &error);
     }
     let value = if cmd.enabled {
         crate::computer_use::status_json()
@@ -212,22 +199,26 @@ pub(crate) fn handle_set_model(
         let model_id = cmd.model_id.clone();
         // Reject explicit switches, but still let a restored session retain its
         // recorded identity while the adapter is disabled or checking.
-        if model_id
-            .split_once('/')
-            .is_some_and(|(p, _)| p == crate::llm::codex::PROVIDER)
+        if crate::models::CliAdapter::for_reference(&model_id).is_some()
             && !sess.model_registry.read().is_model_available(&model_id)
         {
             return RpcResponse::build_fail(
                 id,
                 "set_model",
-                "Codex adapter is not ready for this model",
+                "CLI adapter is not ready for this model",
             );
         }
         let level_before = sess.thinking_level.clone();
-        (sess.set_model(&model_id), model_id, level_before)
+        let changed = sess.model != model_id;
+        let result = sess.set_model(&model_id);
+        if changed && result.is_ok() {
+            crate::llm::agy::forget(&sess.session_id);
+        }
+        (result, model_id, level_before)
     };
     match result {
         Ok(()) => {
+            crate::llm::opencode::on_model_selected(&model_id);
             let thinking_level = {
                 let sess = session.read();
                 sess.broadcaster.broadcast(SseEvent::new(
@@ -316,6 +307,8 @@ pub(crate) fn handle_cycle_model(
     if let Err(e) = session.write().set_model(next_model) {
         return RpcResponse::build_fail(id, "cycle_model", &e.to_string());
     }
+    crate::llm::agy::forget(&session.read().session_id);
+    crate::llm::opencode::on_model_selected(next_model);
     let sess = session.read();
     sess.broadcaster.broadcast(SseEvent::new(
         "model_changed",

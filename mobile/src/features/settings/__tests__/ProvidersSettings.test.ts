@@ -1,13 +1,20 @@
+import * as Clipboard from "expo-clipboard";
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { Text, TextInput } from "react-native";
+import { Switch, Text, TextInput } from "react-native";
 import { Button } from "../../../components/Button";
 import { SettingsLink, SettingsSection, SettingsSwitch } from "../SettingsPrimitives";
 import { SettingsScreen } from "../SettingsScreen";
 import { ActionMenu } from "../../../components/ActionMenu";
-import type { ProvidersView } from "../../../remote/types";
+import type { ProvidersView, RemoteModel } from "../../../remote/types";
 
 let providers: ProvidersView;
+const desktopSettings = {
+  autoTitleFirstTurn: true,
+  autoUpgradeSkills: true,
+  autoConnectRemote: false,
+  hiddenModels: [] as string[],
+};
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -27,20 +34,17 @@ const mockRemote = {
   skillsRevision: 0,
   approvalTier: "manual",
   sandboxAvailable: true,
-  getDesktopSettings: jest.fn(async () => ({
-    autoTitleFirstTurn: true,
-    autoUpgradeSkills: true,
-    autoConnectRemote: false,
-    hiddenModels: [],
-  })),
+  getDesktopSettings: jest.fn(async () => desktopSettings),
   updateDesktopSettings: jest.fn(async () => providers),
   setApprovalTier: jest.fn(async () => {}),
-  listSettingsModels: jest.fn(async () => []),
+  listSettingsModels: jest.fn(async (): Promise<RemoteModel[]> => []),
   listInstalledSkills: jest.fn(async () => []),
   listAvailableSkills: jest.fn(async () => []),
   installSkill: jest.fn(async () => {}),
   uninstallSkill: jest.fn(async () => true),
   refreshModels: jest.fn(async () => {}),
+  agyAdapter: jest.fn(async (_action: string, _modelIds?: string[]) => ({ enabled: false, state: "disabled", modelCount: 0 })),
+  opencodeAdapter: jest.fn(async (_action: string, _modelIds?: string[]) => ({ enabled: false, state: "disabled", modelCount: 0 })),
   codexAdapter: jest.fn(async (_action: string) => ({ enabled: false, state: "disabled", modelCount: 0 })),
   listProviders: jest.fn(async () => providers),
   updateBuiltinProvider: jest.fn(async () => providers),
@@ -53,6 +57,9 @@ const mockRemote = {
 jest.mock("../../../remote/RemoteContext", () => ({ useRemoteControls: () => mockRemote }));
 jest.mock("../../../i18n/LanguageSettings", () => ({ LanguageSettings: () => null }));
 jest.mock("lucide-react-native", () => ({
+  Check: "Check",
+  Square: "Square",
+  Archive: "Archive", Blocks: "Blocks", Boxes: "Boxes", CalendarClock: "CalendarClock", KeyRound: "KeyRound", MessageSquare: "MessageSquare", MessagesSquare: "MessagesSquare", ShieldCheck: "ShieldCheck",
   ArrowLeft: "ArrowLeft",
   Monitor: "Monitor",
   ChevronRight: "ChevronRight",
@@ -65,7 +72,10 @@ jest.mock("lucide-react-native", () => ({
 jest.mock("react-native-safe-area-context", () => ({ SafeAreaView: "SafeAreaView", useSafeAreaInsets: () => ({ top: 24, bottom: 34, left: 0, right: 0 }) }));
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: Record<string, unknown>) => (options?.name ? `${key}: ${options.name}` : key),
+    t: (key: string, options?: Record<string, unknown>) => {
+      const value = options?.name ?? options?.percent ?? options?.time;
+      return value ? `${key}: ${value}` : key;
+    },
     i18n: { language: "en" },
   }),
 }));
@@ -109,6 +119,7 @@ async function openProviders() {
 beforeEach(async () => {
   jest.clearAllMocks();
   mockRemote.desktopOnline = true;
+  mockRemote.desktopSettingsRevision = 0;
   mockRemote.capabilities = new Set(["desktop_settings_v1", "skill_management_v1", "provider_management_v1"]);
   providers = {
     builtin: [
@@ -132,7 +143,9 @@ afterEach(() => act(() => tree.unmount()));
 test("lists the desktop's built-in and custom providers, with the account provider read-only", async () => {
   await openProviders();
   expect(mockRemote.listProviders).toHaveBeenCalledTimes(1);
+  expect(mockRemote.agyAdapter).not.toHaveBeenCalled();
   expect(mockRemote.codexAdapter).not.toHaveBeenCalled();
+  expect(mockRemote.opencodeAdapter).not.toHaveBeenCalled();
   expect(link("DeepSeek").props.description).toContain("desktopSettings.providerKeySet");
   expect(link("Acme Gateway").props.description).toContain("desktopSettings.providerKeySet");
   // The sign-in provider has no editor: it renders as a plain, unpressable row.
@@ -686,12 +699,12 @@ test("an older desktop hides the provider pages and an offline one disables them
   expect(mockRemote.listProviders).not.toHaveBeenCalled();
 });
 
-test("provider pages keep the settings back stack and the desktop scope banner", async () => {
+test("provider editors keep the desktop name in their header and pop one level", async () => {
   await openProviders();
   expect(rendered()).toContain("desktopSettings.boundDesktop: Work computer");
   await act(async () => link("Acme Gateway").props.onPress());
-  // The editor is a deeper level: no scope banner, and back pops one level.
-  expect(rendered()).not.toContain("desktopSettings.boundDesktop: Work computer");
+  expect(rendered()).toContain("desktopSettings.providerForm");
+  expect(rendered()).toContain("desktopSettings.boundDesktop: Work computer");
   await act(async () => { back().props.onPress(); await Promise.resolve(); });
   expect(link("Acme Gateway")).toBeDefined();
   expect(props.onClose).not.toHaveBeenCalled();
@@ -770,9 +783,210 @@ test("the paired desktop owns Codex status and a successful change refreshes the
   await act(async () => toggle().props.onChange(true));
   expect(toggle().props.value).toBe(true);
   expect(rendered().join(" ")).toContain("desktopSettings.codex.state.login_required");
+  expect(rendered()).toContain("codex login");
   await act(async () => button("desktopSettings.codex.recheck").props.onPress());
   expect(rendered().join(" ")).toContain("desktopSettings.codex.state.ready");
+  expect(button("desktopSettings.adapterModels.choose")).toBeUndefined();
   await act(async () => toggle().props.onChange(false));
   expect(toggle().props.value).toBe(false);
   expect(mockRemote.refreshModels).toHaveBeenCalledTimes(3);
+});
+
+const modelSwitch = (label: string) => tree.root.findAllByType(SettingsSwitch).find(node => node.props.label === label)!;
+const bulkSwitch = (adapter: string) => tree.root.findAllByType(Switch)
+  .find(node => node.props.accessibilityLabel === `desktopSettings.toggleProvider: desktopSettings.${adapter}.title`)!;
+const openModels = () => act(async () => link("desktopSettings.models").props.onPress());
+
+test("Antigravity keeps quota details out of the provider row even after recheck", async () => {
+  mockRemote.capabilities.add("agy_adapter_v1");
+  const ready = { enabled: true, state: "ready", modelCount: 2 };
+  const limits = [
+    { group: "gemini", remainingFraction: 0, resetAtMs: Date.now() + 60_000 },
+    { group: "claude", remainingFraction: 0.75, resetAtMs: Date.now() - 1000 },
+  ];
+  mockRemote.agyAdapter.mockImplementation(async () => ({ ...ready, agyQuota: { state: "reported", limits } }));
+  await openProviders();
+  expect(rendered().join(" ")).not.toMatch(/desktopSettings\.agy\.quota|0%/);
+  expect(rendered().join(" ")).not.toContain("75%");
+  for (const state of ["api_key", "unavailable"]) {
+    mockRemote.agyAdapter.mockImplementation(async () => ({ ...ready, agyQuota: { state } }));
+    await act(async () => button("desktopSettings.agy.recheck").props.onPress());
+    expect(mockRemote.agyAdapter).toHaveBeenCalledWith("recheck");
+    expect(rendered().join(" ")).not.toContain("desktopSettings.agy.quota");
+    expect(rendered().join(" ")).not.toContain("0%");
+  }
+  mockRemote.agyAdapter.mockImplementation(async () => ({ enabled: false, state: "disabled", modelCount: 0, agyQuota: { state: "reported", limits } }));
+  await act(async () => modelSwitch("desktopSettings.agy.title").props.onChange(false));
+  expect(rendered().join(" ")).not.toContain("desktopSettings.agy.quota");
+});
+
+test("Antigravity uses its own provider switch and model selection without OpenCode support", async () => {
+  mockRemote.capabilities.add("agy_adapter_v1");
+  let enabled = false;
+  let selected: string[] = [];
+  mockRemote.agyAdapter.mockImplementation(async (action, ids) => {
+    if (action === "enable") enabled = true;
+    if (action === "set_models") selected = ids!;
+    return {
+      enabled, state: enabled ? "ready" : "disabled", modelCount: selected.length,
+      models: [
+        { id: "gemini-4-neon-high", label: "Gemini", enabled: selected.includes("gemini-4-neon-high"), supportsImages: true, supportsAudio: true, supportsVideo: true, free: false },
+        { id: "legacy", label: "Legacy", enabled: false, supportsImages: true, free: false },
+        { id: "audio", label: "Audio", enabled: false, supportsAudio: true, free: false },
+      ],
+    };
+  });
+  await openProviders();
+  await act(async () => pressable("desktopSettings.showDetails: desktopSettings.agy.title").props.onPress());
+  expect(rendered()).toContain("desktopSettings.agy.hint");
+  await act(async () => modelSwitch("desktopSettings.agy.title").props.onChange(true));
+  expect(mockRemote.agyAdapter).toHaveBeenCalledWith("enable");
+  expect(button("desktopSettings.agy.recheck")).toBeDefined();
+  expect(rendered()).not.toContain("Gemini");
+  await act(async () => back().props.onPress());
+  mockRemote.listSettingsModels.mockResolvedValueOnce([{ provider: "agy-cli", id: "legacy", supportsVideo: true }]);
+  await openModels();
+  expect(tree.root.findAllByType(SettingsSwitch)).toHaveLength(3);
+  expect(modelSwitch("Gemini").props.value).toBe(false);
+  expect(modelSwitch("Gemini").props.description).toBe("gemini-4-neon-high · desktopSettings.adapterModels.images desktopSettings.adapterModels.audio desktopSettings.adapterModels.mp4");
+  expect(modelSwitch("Legacy").props.description).toBe("legacy · desktopSettings.adapterModels.images");
+  expect(modelSwitch("Audio").props.description).toBe("audio · desktopSettings.adapterModels.audio");
+  await act(async () => modelSwitch("Gemini").props.onChange(true));
+  expect(mockRemote.agyAdapter).toHaveBeenCalledWith("set_models", ["gemini-4-neon-high"]);
+  expect(modelSwitch("Gemini").props.value).toBe(true);
+  expect(mockRemote.codexAdapter).not.toHaveBeenCalled();
+  expect(mockRemote.opencodeAdapter).not.toHaveBeenCalled();
+  expect(mockRemote.updateDesktopSettings).not.toHaveBeenCalled();
+});
+
+test("OpenCode selection lives only in Models, including disabled rows and raw slash IDs", async () => {
+  mockRemote.capabilities.add("opencode_adapter_v1");
+  let selected: string[] | undefined = ["opencode-go/bar-free"];
+  mockRemote.opencodeAdapter.mockImplementation(async (action, ids) => {
+    if (action === "set_models") selected = ids;
+    if (action === "all_models") selected = undefined;
+    return {
+      enabled: true, state: "ready", allModels: !selected, modelCount: selected?.length ?? 2,
+      models: [
+        { id: "opencode-go/bar-free", label: "Foo", free: true, enabled: selected?.includes("opencode-go/bar-free") ?? true },
+        { id: "opencode-go/glm-5.4", label: "Bar", free: false, enabled: selected?.includes("opencode-go/glm-5.4") ?? true },
+      ],
+    };
+  });
+  await openProviders();
+  expect(button("desktopSettings.adapterModels.choose")).toBeUndefined();
+  expect(rendered()).not.toContain("Foo");
+  expect(button("desktopSettings.opencode.recheck")).toBeDefined();
+  await act(async () => back().props.onPress());
+  mockRemote.listSettingsModels.mockResolvedValueOnce([{ provider: "opencode-cli", id: "opencode-go/bar-free", label: "Foo" }]);
+  await openModels();
+  expect(mockRemote.codexAdapter).not.toHaveBeenCalled();
+  expect(tree.root.findAllByType(SettingsSwitch).map(row => [row.props.label, row.props.value]))
+    .toEqual([["Foo", true], ["Bar", false]]);
+  expect(modelSwitch("Foo").props.description).toContain("desktopSettings.adapterModels.free");
+  await type("desktopSettings.searchModels", "glm");
+  expect(modelSwitch("Foo")).toBeUndefined();
+  await act(async () => bulkSwitch("opencode").props.onValueChange(true));
+  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("set_models", ["opencode-go/bar-free", "opencode-go/glm-5.4"]);
+  await type("desktopSettings.searchModels", "");
+  await act(async () => modelSwitch("Foo").props.onChange(false));
+  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("set_models", ["opencode-go/glm-5.4"]);
+  await act(async () => modelSwitch("Bar").props.onChange(false));
+  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("set_models", []);
+  expect(modelSwitch("Bar").props.value).toBe(false);
+  await act(async () => bulkSwitch("opencode").props.onValueChange(true));
+  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("all_models");
+  expect(bulkSwitch("opencode").props.value).toBe(true);
+  await act(async () => bulkSwitch("opencode").props.onValueChange(false));
+  expect(selected).toEqual([]);
+  expect(mockRemote.refreshModels).toHaveBeenCalledTimes(5);
+  expect(mockRemote.updateDesktopSettings).not.toHaveBeenCalled();
+});
+
+test("CLI status wins over stale visibility and disabled adapters never leak into Models", async () => {
+  mockRemote.capabilities.add("codex_adapter_v1");
+  mockRemote.capabilities.add("opencode_adapter_v1");
+  mockRemote.opencodeAdapter.mockResolvedValueOnce({ enabled: false, state: "disabled", modelCount: 0 });
+  const status = {
+    enabled: true, state: "ready", modelCount: 1,
+    models: [{ id: "shared", label: "Codex model", enabled: true, free: false, supportsImages: true }],
+  };
+  mockRemote.codexAdapter.mockResolvedValue(status);
+  mockRemote.getDesktopSettings.mockResolvedValueOnce({ ...desktopSettings, hiddenModels: ["codex-cli/shared"] });
+  mockRemote.desktopSettingsRevision++;
+  await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
+  mockRemote.listSettingsModels.mockResolvedValueOnce([
+    { provider: "opencode-cli", id: "shared" }, { provider: "codex-cli", id: "shared" },
+    { provider: "acme", id: "shared", label: "Ordinary" },
+  ]);
+  await openModels();
+  expect(mockRemote.opencodeAdapter).toHaveBeenCalledWith("status");
+  expect(mockRemote.codexAdapter).toHaveBeenCalledWith("status");
+  expect(tree.root.findAllByType(SettingsSwitch)).toHaveLength(2);
+  expect(modelSwitch("Codex model").props.value).toBe(true);
+  expect(modelSwitch("Ordinary").props.value).toBe(true);
+  expect(bulkSwitch("opencode")).toBeUndefined();
+  mockRemote.codexAdapter.mockRejectedValueOnce(new Error("refused"));
+  await act(async () => modelSwitch("Codex model").props.onChange(false));
+  expect(mockRemote.codexAdapter).toHaveBeenCalledWith("set_models", []);
+  expect(modelSwitch("Codex model").props.value).toBe(true);
+  expect(rendered()).toContain("desktopSettings.codex.saveFailed");
+  expect(mockRemote.updateDesktopSettings).not.toHaveBeenCalled();
+});
+
+test("legacy hosts keep catalogue switches when adapter selection is unavailable", async () => {
+  mockRemote.capabilities.add("codex_adapter_v1");
+  mockRemote.codexAdapter.mockResolvedValueOnce({ enabled: true, state: "ready", modelCount: 1 });
+  mockRemote.listSettingsModels.mockResolvedValueOnce([
+    { provider: "codex-cli", id: "old" }, { provider: "opencode-cli", id: "ordinary" },
+  ]);
+  await openModels();
+  expect(mockRemote.opencodeAdapter).not.toHaveBeenCalled();
+  expect(modelSwitch("ordinary")).toBeDefined();
+  await act(async () => modelSwitch("old").props.onChange(false));
+  expect(mockRemote.updateDesktopSettings).toHaveBeenCalledWith({ hiddenModels: ["codex-cli/old"] });
+});
+
+test("a failed adapter read can be retried without exposing ordinary switches for CLI rows", async () => {
+  mockRemote.capabilities.add("codex_adapter_v1");
+  const status = {
+    enabled: true, state: "ready", modelCount: 0,
+    models: [{ id: "gpt", label: "GPT", enabled: false, free: false }],
+  };
+  mockRemote.codexAdapter.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(status);
+  mockRemote.listSettingsModels.mockResolvedValueOnce([
+    { provider: "codex-cli", id: "gpt", label: "GPT" }, { provider: "acme", id: "ordinary" },
+  ]);
+  await openModels();
+  expect(modelSwitch("GPT")).toBeUndefined();
+  expect(modelSwitch("ordinary").props.disabled).toBe(false);
+  await act(async () => button("common.retry").props.onPress());
+  expect(modelSwitch("GPT").props.value).toBe(false);
+  expect(mockRemote.listSettingsModels).toHaveBeenCalledTimes(1);
+});
+
+test("AGY instructions target the paired desktop and disappear after a successful recheck", async () => {
+  mockRemote.capabilities.add("agy_adapter_v1");
+  mockRemote.agyAdapter.mockResolvedValue({ enabled: true, state: "login_required", modelCount: 0 });
+  await openProviders();
+  expect(rendered()).toContain("desktopSettings.agy.setup.paired");
+  expect(rendered()).toContain("agy login");
+  const copied = jest.spyOn(Clipboard, "setStringAsync").mockResolvedValue(true);
+  await act(async () => button("desktopSettings.agy.setup.copy").props.onPress());
+  expect(copied).toHaveBeenCalledWith("agy login");
+  copied.mockRestore();
+  mockRemote.agyAdapter.mockResolvedValue({ enabled: true, state: "ready", modelCount: 1 });
+  await act(async () => button("desktopSettings.agy.recheck").props.onPress());
+  expect(rendered()).not.toContain("agy login");
+});
+
+test("OpenCode prompts to connect on the paired computer and hides the command on recheck", async () => {
+  mockRemote.capabilities.add("opencode_adapter_v1");
+  mockRemote.opencodeAdapter.mockImplementation(async () => ({ enabled: true, state: "login_required", modelCount: 0 }));
+  await openProviders();
+  expect(rendered()).toContain("desktopSettings.opencode.state.login_required");
+  expect(rendered()).toContain("opencode auth login opencode");
+  mockRemote.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready", modelCount: 3 });
+  await act(async () => button("desktopSettings.opencode.recheck").props.onPress());
+  expect(rendered()).not.toContain("opencode auth login opencode");
 });

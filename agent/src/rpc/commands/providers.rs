@@ -1,56 +1,129 @@
 //! Sessionless provider / auth / model-registry command handlers.
 
+use crate::llm::codex;
+use crate::models::{CliAdapter, CliAdapterExt, Model};
 use crate::rpc::{AppState, RpcCommand, RpcResponse};
 use future_rpc::payloads_ext::{SkillCandidatePayload, SuggestSkillPayload};
 
 /// Keep status reads and disable responsive while a CLI is slow. Only the
 /// generation which started a check may publish its models.
-pub(crate) fn codex_adapter(state: &AppState, id: &str, action: &str) -> String {
-    use crate::llm::codex;
-    const COMMAND: &str = "codex_adapter";
+pub(crate) fn cli_adapter(state: &AppState, id: &str, cmd: &RpcCommand) -> String {
+    cli_adapter_with(state, id, cmd, |adapter| {
+        // This handler runs on a blocking RPC worker. No registry or provider
+        // lock spans the compatibility probe.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map(|runtime| runtime.block_on(adapter.discover()))
+    })
+}
+
+pub(super) fn cli_adapter_with(
+    state: &AppState,
+    id: &str,
+    cmd: &RpcCommand,
+    discover: impl FnOnce(CliAdapter) -> std::io::Result<(codex::Status, Vec<Model>)>,
+) -> String {
+    use crate::config::providers::patch_adapter_setting;
+    let command = cmd.cmd_type.as_str();
+    let (adapter, switch, models_key) = match command {
+        "codex_adapter" => (
+            CliAdapter::Codex,
+            "codexAdapterEnabled",
+            "codexAdapterModels",
+        ),
+        "agy_adapter" => (CliAdapter::Agy, "agyAdapterEnabled", "agyAdapterModels"),
+        "opencode_adapter" => (
+            CliAdapter::OpenCode,
+            "opencodeAdapterEnabled",
+            "opencodeAdapterModels",
+        ),
+        _ => return RpcResponse::build_fail(id, command, "invalid CLI adapter"),
+    };
+    let action = cmd.message.as_str();
     let control = &state.control_plane;
-    let mut status = control.codex.lock();
-    let reply = |s: &codex::Status| RpcResponse::ok(id, COMMAND, serde_json::json!(s));
+    let mut status = control.adapter(adapter).lock();
+    let reply =
+        |s: &codex::Status| RpcResponse::ok(id, command, s.payload(&state.model_registry.read()));
+    let publish =
+        || control.publish_provider_config_changed(adapter.provider(), command, false, true);
+    // Proto repeated fields also arrive as Some([]) for actions without IDs.
+    let ids = cmd
+        .enabled_models
+        .as_deref()
+        .filter(|ids| action == "set_models" || !ids.is_empty());
+    if let Err(error) = adapter.validate(action, ids) {
+        return RpcResponse::build_fail(id, command, &error);
+    }
     match action {
         "status" => return reply(&status),
         "recheck" if !status.enabled => return reply(&status),
         "enable" | "recheck" if status.state == "checking" => return reply(&status),
+        "set_models" | "all_models" => {
+            if let Err(error) =
+                patch_adapter_setting(models_key, ids.map(|ids| serde_json::json!(ids)))
+            {
+                return RpcResponse::build_fail(id, command, &error);
+            }
+            if adapter == CliAdapter::Agy {
+                crate::llm::agy::reset();
+            }
+            status.selection = ids.map(<[String]>::to_vec);
+            status.apply_selection(adapter, &mut state.model_registry.write());
+            publish();
+            return reply(&status);
+        }
         "enable" | "disable" => {
-            if let Err(error) = crate::config::providers::set_codex_enabled(action == "enable") {
-                return RpcResponse::build_fail(id, COMMAND, &error);
+            if let Err(error) = patch_adapter_setting(switch, Some((action == "enable").into())) {
+                return RpcResponse::build_fail(id, command, &error);
             }
         }
         "recheck" => (),
-        _ => return RpcResponse::build_fail(id, COMMAND, "invalid Codex adapter action"),
+        _ => return RpcResponse::build_fail(id, command, "invalid CLI adapter action"),
     }
     let generation = status.generation.wrapping_add(1);
-    *status = codex::Status::default();
-    status.generation = generation;
-    state.model_registry.write().replace_codex_models(vec![]);
-    codex::reset_runtime();
     if action == "disable" {
-        control.publish_provider_config_changed(codex::PROVIDER, COMMAND, false, true);
+        let selection = status.selection.take();
+        *status = codex::Status::default();
+        status.generation = generation;
+        status.selection = selection;
+        state
+            .model_registry
+            .write()
+            .replace_cli_models(adapter, vec![]);
+        if adapter == CliAdapter::Codex {
+            codex::reset_runtime();
+        } else if adapter == CliAdapter::OpenCode {
+            crate::llm::opencode::reset_runtime();
+        } else if adapter == CliAdapter::Agy {
+            crate::llm::agy::reset();
+        }
+        publish();
         return reply(&status);
     }
+    // A catalogue refresh is not a runtime reset. Keep the previous snapshot
+    // selectable until install swaps it under the registry write lock. Leases
+    // still validate the CLI, configuration and account on every checkout.
+    status.generation = generation;
     status.enabled = true;
     status.state = "checking";
     drop(status);
-    // This synchronous handler runs on a blocking RPC worker, like the
-    // provider thinking probe. No registry or provider lock spans I/O.
-    let result = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map(|runtime| runtime.block_on(codex::discover()));
-    let mut status = control.codex.lock();
+    let result = discover(adapter);
+    let mut status = control.adapter(adapter).lock();
     if status.generation == generation {
-        if let Ok((mut checked, models)) = result {
-            checked.generation = generation;
-            checked.install(&mut state.model_registry.write(), models);
-            *status = checked;
-        } else {
-            status.state = "failed";
+        let (mut checked, models) =
+            result.unwrap_or_else(|_| (codex::Status::checked("failed", None), vec![]));
+        if adapter == CliAdapter::Agy {
+            // Recheck can follow an account switch. Retire idle leases without
+            // interrupting any inference that already owns a transport.
+            crate::llm::agy::reset();
         }
-        control.publish_provider_config_changed(codex::PROVIDER, COMMAND, false, true);
+        checked.generation = generation;
+        // A selection made during this check applies to both snapshots.
+        checked.selection = status.selection.take();
+        checked.install(adapter, &mut state.model_registry.write(), models);
+        *status = checked;
+        publish();
     }
     reply(&status)
 }
@@ -137,7 +210,7 @@ pub(crate) fn handle_set_default_model(state: &AppState, cmd: &RpcCommand, id: &
         .read()
         .all_models()
         .iter()
-        .any(|m| format!("{}/{}", m.provider, m.id) == model_id || m.id == model_id);
+        .any(|m| m.matches_reference(&model_id));
     if !exists {
         return RpcResponse::build_fail(
             id,
@@ -145,25 +218,10 @@ pub(crate) fn handle_set_default_model(state: &AppState, cmd: &RpcCommand, id: &
             &format!("model `{model_id}` is not in the catalog"),
         );
     }
-    let _adapter = state.control_plane.codex.lock(); // Serialize settings read/modify/write with enable and disable.
-    let settings_path = std::path::PathBuf::from(crate::models::settings_path());
-    let mut settings = match crate::config::load_settings(&settings_path) {
-        Ok(s) => s,
-        Err(e) => {
-            return RpcResponse::build_fail(
-                id,
-                "set_default_model",
-                &format!("failed to load settings: {e}"),
-            );
-        }
-    };
-    settings.default_model = model_id.clone();
-    if let Err(e) = settings.save(&settings_path) {
-        return RpcResponse::build_fail(
-            id,
-            "set_default_model",
-            &format!("failed to save settings: {e}"),
-        );
+    if let Err(error) =
+        crate::config::providers::update_settings(|s| s.default_model.clone_from(&model_id))
+    {
+        return RpcResponse::build_fail(id, "set_default_model", &error);
     }
     state.model_registry.write().reload();
     RpcResponse::ok(
@@ -709,25 +767,24 @@ pub(crate) fn cmd_probe_thinking_level(state: &AppState, id: &str, cmd: &RpcComm
             "thinking_probe needs api and base_url for a model that is not configured yet",
         );
     }
-    if spec.base_url.trim() == crate::llm::codex::ENDPOINT
-        && !state
-            .model_registry
-            .read()
-            .resolve_for_request(&format!(
+    if let Some(adapter) = CliAdapter::ALL
+        .into_iter()
+        .find(|a| a.endpoint() == spec.base_url.trim() || a.provider() == spec.provider_id.trim())
+    {
+        if spec.provider_id.trim() != adapter.provider()
+            || spec.base_url.trim() != adapter.endpoint()
+            || !state.model_registry.read().is_model_available(&format!(
                 "{}/{}",
-                spec.provider_id.trim(),
+                adapter.provider(),
                 spec.model_id.trim()
             ))
-            .is_some_and(|(model, _)| {
-                model.provider == crate::llm::codex::PROVIDER
-                    && model.base_url == crate::llm::codex::ENDPOINT
-            })
-    {
-        return RpcResponse::build_fail(
-            id,
-            "probe_thinking_level",
-            "Codex adapter is not ready for this model",
-        );
+        {
+            return RpcResponse::build_fail(
+                id,
+                "probe_thinking_level",
+                "CLI adapter is not ready for this model",
+            );
+        }
     }
     let model = crate::llm::probe::probe_model(&spec, inherited.as_ref());
     // An empty key means "the key this provider already has": the editor's key

@@ -198,6 +198,7 @@ pub(crate) fn handle_reset_session_history(
     };
 
     if outcome.applied {
+        crate::llm::forget_cli_session(&session_id);
         #[cfg(test)]
         {
             // Id-gated so unrelated resets never consume the hook.

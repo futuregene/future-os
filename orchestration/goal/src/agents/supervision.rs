@@ -7,10 +7,29 @@ use crate::{
 };
 use anyhow::Result;
 use fs2::FileExt;
-use std::{collections::HashSet, fs::File, time::Duration};
+use std::{
+    collections::HashSet,
+    fs::File,
+    time::{Duration, Instant},
+};
 
 const TICK: Duration = Duration::from_secs(2);
 const MAX_BATCH_NOTES: usize = 32;
+
+/// How long a starting watcher retries a contended `watch.lock` before it
+/// concludes that a live watcher owns the loop.
+///
+/// `ensure_watchdog`'s readiness probe takes the same lock exclusively for an
+/// instant, over and over, while the watchdog it just spawned starts. A child
+/// that collides with one of those probes must not mistake it for a running
+/// watcher and return `Ok(())` before it ever watches — that is how a freshly
+/// spawned watchdog vanished (exit code 0, seen on Windows where process start
+/// and each probe are slow). A real watcher holds the lock for its whole
+/// lifetime, so contention that outlasts this window still means "another
+/// watcher owns the loop".
+const WATCH_LOCK_CONTENTION_GRACE: Duration = Duration::from_millis(500);
+/// Poll interval while waiting out that transient contention.
+const WATCH_LOCK_RETRY: Duration = Duration::from_millis(5);
 
 fn lock_file(store: &Store, goal: &str, suffix: &str) -> Result<File> {
     // IDs are not paths (also safe for legacy/user-selected goal IDs).
@@ -528,14 +547,28 @@ pub fn record_dead_holders(store: &mut Store, goal_id: &str) -> Result<()> {
 /// host restart (no claim of surviving power loss without an OS service).
 pub async fn watch(store: &mut Store, goal_id: &str, once: bool) -> Result<()> {
     let lock = lock_file(store, goal_id, "watch.lock")?;
-    match lock.try_lock_exclusive() {
-        Ok(()) => {}
-        // Another watcher owns the loop.
-        Err(error) if lock_is_contended(&error) => return Ok(()),
-        // No lock support here: watching without mutual exclusion still delivers
-        // the notes, and standing down would deliver none — the failure mode the
-        // tree already has a name for ("a goal with no watcher and no report").
-        Err(error) => announce_lockless(&store.root_path(), &error),
+    let contention_deadline = Instant::now() + WATCH_LOCK_CONTENTION_GRACE;
+    loop {
+        match lock.try_lock_exclusive() {
+            Ok(()) => break,
+            // Another watcher may own the loop — or this may be a transient
+            // readiness probe from the process that just spawned us. Retry
+            // briefly so a probe cannot make a new watcher stand down.
+            Err(error) if lock_is_contended(&error) => {
+                if Instant::now() >= contention_deadline {
+                    return Ok(());
+                }
+                tokio::time::sleep(WATCH_LOCK_RETRY).await;
+            }
+            // No lock support here: watching without mutual exclusion still
+            // delivers the notes, and standing down would deliver none — the
+            // failure mode the tree already has a name for ("a goal with no
+            // watcher and no report").
+            Err(error) => {
+                announce_lockless(&store.root_path(), &error);
+                break;
+            }
+        }
     }
     loop {
         let Some(goal) = store.replay(goal_id)? else {

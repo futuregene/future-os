@@ -528,7 +528,7 @@ export function useThreadStore(): ThreadStore {
       setScopes(previous => ({
         ...previous,
         [scope]: {
-          started: previous[scope]?.started ?? true,
+          started: cursor !== null || (previous[scope]?.loadedRoots ?? 0) > 0,
           loadedRoots: previous[scope]?.loadedRoots ?? 0,
           nextCursor: cursor,
           totalRoots: previous[scope]?.totalRoots ?? 0,

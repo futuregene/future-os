@@ -13,6 +13,7 @@
 //! every conversation on one authoritative configuration revision.
 
 use crate::Error as AppError;
+use future_rpc::cli_adapter::CliAdapter;
 use future_rpc::proto::{AuthUpdate, RpcCommand};
 
 use super::client::{base_command, connect_agent, map_rpc_error, RpcResponseExt};
@@ -187,21 +188,29 @@ pub async fn upsert_provider(config: future_rpc::proto::ProviderUpsert) -> Resul
 }
 
 /// The Agent owns both the adapter preference and the discovery snapshot.
-/// All four actions return that snapshot, not the full provider catalogue.
-pub(crate) async fn codex_adapter(action: &str) -> Result<serde_json::Value, AppError> {
+/// All actions return that snapshot, not the full provider catalogue.
+pub(crate) async fn cli_adapter(
+    adapter: CliAdapter,
+    action: &str,
+    model_ids: &[String],
+) -> Result<serde_json::Value, AppError> {
+    let name = adapter.name();
     let mut client = connect_agent().await?;
     let response = client
         .execute_command(RpcCommand {
             message: action.to_owned(),
-            ..base_command("codex_adapter", String::new())
+            enabled_models: model_ids.to_vec(),
+            ..base_command(adapter.command(), String::new())
         })
         .await
-        .map_err(|status| map_rpc_error("Codex adapter request failed", status))?
+        .map_err(|status| map_rpc_error(&format!("{name} adapter request failed"), status))?
         .into_inner()
-        .ok_or_rpc_error("Future Agent rejected the Codex adapter request.")?;
+        .ok_or_rpc_error(&format!(
+            "Future Agent rejected the {name} adapter request."
+        ))?;
     let data = future_rpc::decode::response_data(&response);
     if !data.is_object() {
-        return Err("Invalid Codex adapter response.".into());
+        return Err(format!("Invalid {name} adapter response.").into());
     }
     Ok(data)
 }
@@ -507,14 +516,18 @@ mod tests {
     async fn codex_adapter_reports_invalid_data_and_transport_failures() {
         let mock = mock_agent();
         mock.push_data("codex_adapter", serde_json::Value::Null);
-        let error = codex_adapter("status").await.unwrap_err();
+        let error = cli_adapter(CliAdapter::Codex, "status", &[])
+            .await
+            .unwrap_err();
         assert_eq!(error.to_string(), "Invalid Codex adapter response.");
 
         mock.push(
             "codex_adapter",
             Reply::Status(tonic::Code::Unavailable, "connection reset"),
         );
-        let error = codex_adapter("enable").await.unwrap_err();
+        let error = cli_adapter(CliAdapter::Codex, "enable", &[])
+            .await
+            .unwrap_err();
         assert_eq!(
             error.to_string(),
             "Codex adapter request failed: connection reset"
