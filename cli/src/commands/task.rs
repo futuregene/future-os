@@ -3279,12 +3279,19 @@ mod tests {
         )
         .unwrap();
 
+        // A past one-shot correctly has no next_due_at. Keep the fixture in the future.
+        let tomorrow = chrono::Local::now()
+            .date_naive()
+            .succ_opt()
+            .unwrap()
+            .to_string();
+        let at = format!("{tomorrow} 09:00");
         for (values, mode, field, expect) in [
             (
-                vec!["t", "--at", "2026-12-24 09:00"],
+                vec!["t", "--at", at.as_str()],
                 "once",
                 "date",
-                "2026-12-24",
+                tomorrow.as_str(),
             ),
             (
                 vec!["t", "--every", "2h"],
