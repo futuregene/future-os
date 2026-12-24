@@ -430,6 +430,12 @@ pub(super) fn anchor(p: &Prompt, pressure: bool) -> String {
     )
 }
 
+// Multiple updates can also be ordinary tool planning. Only report a native
+// summary when active context actually shrank from the preceding turn.
+fn compacted(previous: u64, current: Option<u64>, total: i64, updates: usize) -> bool {
+    updates > 1 && current.is_some_and(|used| used > 0 && used < previous && used < total as u64)
+}
+
 pub(super) struct Client {
     pub child: super::owned::Owned,
     title_pending: bool,
@@ -584,6 +590,7 @@ impl Client {
         let mut summary = Summary::default();
         let mut batch = Batch::default();
         let mut size = None;
+        let previous_used = self.used;
         let mut current_used = None;
         let mut updates = 0;
         let mut executor_error = None;
@@ -624,7 +631,7 @@ impl Client {
                         info["contextUsed"] = json!(used);
                     }
                 }
-                if updates > 1 && self.used > 0 && self.used < counts.total_tokens as u64 {
+                if compacted(previous_used, current_used, counts.total_tokens, updates) {
                     // agy includes its internal summary call in turnUsage. This
                     // is a new cache baseline, not a full prefix hit.
                     counts
@@ -789,6 +796,14 @@ mod tests {
         assert!(check_prompt(&sizes[1..3]).is_ok());
         assert!(check_prompt(&sizes[..3]).is_err());
         assert!(check_prompt(&sizes[1..]).is_err());
+    }
+    #[test]
+    fn multiple_native_planning_steps_are_not_a_summary() {
+        assert!(!compacted(0, Some(1925), 3731, 2));
+        assert!(!compacted(1925, Some(2490), 4857, 2));
+        assert!(!compacted(260008, None, 2016, 2));
+        assert!(!compacted(260008, Some(1008), 1008, 1));
+        assert!(compacted(260008, Some(1008), 2016, 2));
     }
     #[test]
     fn require_this_process_to_load_the_custom_agent() {

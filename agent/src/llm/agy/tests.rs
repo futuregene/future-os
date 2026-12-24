@@ -387,3 +387,13 @@ fn window_calibration_changes_only_the_current_output_reserve() {
         assert_eq!(body["responseBudgetTokens"], n);
     }
 }
+
+#[test]
+fn subscription_helium_is_visual_without_a_fabricated_rate() {
+    let raw = "gemini-helium-low\tHelium\ngemini-helium-future\tUnknown";
+    let rows = catalogue(raw, false);
+    assert!(rows[0].input_modalities().image);
+    assert!(!Pricing::new("", Some(&rows[0])).priced());
+    assert!(!rows[1].input_modalities().image);
+    assert!(!catalogue(raw, true)[0].input_modalities().image);
+}
