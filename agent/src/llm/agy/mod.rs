@@ -144,10 +144,14 @@ async fn inspect(
         .arg("models")
         .stderr(Stdio::piped())
         .spawn()?;
-    let (out, err) = tokio::try_join!(
-        bounded(child.stdout.take().context("models")?, 1024 * 1024),
-        bounded(child.stderr.take().context("diagnostics")?, 65536)
-    )?;
+    // Each command refreshes from the network on subscription accounts. Read
+    // the catalogue and the optional usage snapshot within one discovery budget.
+    let out = child.stdout.take().context("models")?;
+    let err = child.stderr.take().context("diagnostics")?;
+    let (out, err, snapshot) =
+        tokio::try_join!(bounded(out, 1024 * 1024), bounded(err, 65536), async {
+            Ok(quota::probe(path, cwd.path(), Duration::from_secs(11)).await)
+        },)?;
     if !child.wait().await?.success() {
         let state = if String::from_utf8_lossy(&err)
             .to_ascii_lowercase()
@@ -159,7 +163,7 @@ async fn inspect(
         };
         return Ok((state, vec![]));
     }
-    *quota = quota::probe(path, cwd.path()).await;
+    *quota = snapshot;
     let rows = catalogue(std::str::from_utf8(&out)?, quota.api());
     if !rows.is_empty() && !account::bind(generation, path, cwd.path(), quota.api()).await {
         return Ok(("login_required", vec![]));
