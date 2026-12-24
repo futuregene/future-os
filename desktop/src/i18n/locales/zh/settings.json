@@ -714,6 +714,8 @@
     "degradation": "降级",
     "degradationNone": "无",
     "lastRequest": "最近一次请求",
-    "refresh": "刷新"
+    "refresh": "刷新",
+    "dragHintTitle": "不知道添加哪个应用？",
+    "dragHint": "点「打开系统设置」后，屏幕上会浮出一个带 FutureOS Computer Use 图标的小面板：把图标拖进权限列表即可添加正确的应用（也可以点列表下方的 ＋ 手动选择它）。"
   }
 }

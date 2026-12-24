@@ -670,15 +670,6 @@ describe("forkConversation", () => {
 });
 
 describe("newConversation", () => {
-  it("never carries a draft's persistent opt-in into a new conversation", async () => {
-    const h = await mountController({ models: [] });
-    await act(async () => current(h).newConversation());
-    act(() => current(h).setDraftPersistent(true));
-    expect(current(h).draftPersistent).toBe(true);
-    await act(async () => current(h).newConversation("workspace", "ws-1"));
-    expect(current(h).draftPersistent).toBe(false);
-  });
-
   it("reuses the last model when it still exists", async () => {
     mockedLoadLastModel.mockResolvedValue("openai/gpt-4");
     const h = await mountController({ models: [model("gpt-4", "openai")] });

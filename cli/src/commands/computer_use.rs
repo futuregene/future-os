@@ -373,6 +373,15 @@ pub async fn computer_use(
                 out.log("No OS permission settings are required on this platform.");
             } else {
                 out.log(&format!("Opened permission settings for {pane}"));
+                if response
+                    .get("dragPanel")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false)
+                {
+                    out.log(
+                        "Drag the FutureOS Computer Use icon from the floating panel into the permissions list, or click + under the list and choose it.",
+                    );
+                }
             }
             Ok(())
         }

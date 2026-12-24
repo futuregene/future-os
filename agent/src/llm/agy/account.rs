@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, process::Stdio, sync::LazyLock, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Identity {
+pub(super) enum Identity {
     // The CLI can confirm this route, not the identity of a particular key.
     Api,
     Login([u8; 32]),
@@ -147,15 +147,26 @@ pub(super) fn begin() -> u64 {
     STATE.lock().begin()
 }
 
-pub(super) async fn bind(generation: u64, path: &Path, cwd: &Path, api: bool) -> Result<bool> {
+/// Install the binding from a login probe already started alongside model and
+/// usage discovery. Each CLI call may hit the network; probing serially could
+/// exceed the discovery budget. `api` is only known after the usage probe.
+pub(super) fn bind_probed(
+    generation: u64,
+    probed: Result<Option<Identity>>,
+    api: bool,
+) -> Result<bool> {
     let identity = if api {
         Identity::Api
-    } else if let Some(id) = login(path, cwd).await? {
+    } else if let Some(id) = probed? {
         id
     } else {
         return Ok(false);
     };
     Ok(STATE.lock().install(generation, identity))
+}
+
+pub(super) async fn probe(path: &Path, cwd: &Path) -> Result<Option<Identity>> {
+    login(path, cwd).await
 }
 
 impl Binding {
@@ -209,6 +220,25 @@ mod tests {
         assert!(!b.reusable());
         assert!(state.check(b, Some(Identity::Unidentified)));
         assert!(!state.check(b, Some(Identity::Api)));
+    }
+    #[test]
+    fn probed_binding_uses_the_parallel_login_result_and_keeps_api_route() {
+        let gen = begin();
+        assert!(!bind_probed(gen, Ok(None), false).unwrap());
+        assert!(STATE.lock().bound.is_none());
+
+        let gen = begin();
+        assert!(bind_probed(gen, Ok(Some(Identity::Login([7; 32]))), false).unwrap());
+        assert!(STATE.lock().bound.unwrap().identity == Identity::Login([7; 32]));
+
+        // The API-key route wins over whatever the login probe returned.
+        let gen = begin();
+        assert!(bind_probed(gen, Ok(None), true).unwrap());
+        assert!(STATE.lock().bound.unwrap().identity == Identity::Api);
+
+        // A failed probe surfaces its error instead of looking like sign-out.
+        let gen = begin();
+        assert!(bind_probed(gen, Err(anyhow::anyhow!("retry")), false).is_err());
     }
     #[test]
     fn change_is_sticky_until_new_discovery_and_old_checks_cannot_replace_it() {

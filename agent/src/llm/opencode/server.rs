@@ -1,6 +1,7 @@
 //! A private, authenticated OpenCode child, never the user's unauthenticated
 //! HTTP endpoint. The CLI keeps its own login. No prompt or API key in argv.
 use super::{command, events, Output, ResolvedModelTarget};
+use crate::llm::schema::FinishReason;
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
@@ -477,9 +478,7 @@ impl Worker {
         let warm = server.is_some();
         let mut server = match server {
             Some(server) => server,
-            None => timeout(Duration::from_secs(15), Server::start(&path))
-                .await
-                .context("private server startup timed out")??,
+            None => start_with_retry(Duration::from_secs(15), || Server::start(&path)).await?,
         };
         server.locations += 1;
         tracing::debug!(
@@ -678,7 +677,11 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) async fn generate(&mut self, mut body: Value, output: &mut Output) -> Result<Value> {
+    pub(super) async fn generate(
+        &mut self,
+        mut body: Value,
+        output: &mut Output,
+    ) -> Result<NativeReply> {
         let started = std::time::Instant::now();
         if self.steps == 0 {
             let (verified, child) = tokio::join!(self.verify_plugin(), self.identity());
@@ -777,7 +780,14 @@ impl Worker {
                 &Value::Null,
             )
             .await?;
-        let data = native_reply(&self.model, current_step(&messages, &id)?)?;
+        let reply = native_reply(&self.model, current_step(&messages, &id)?)?;
+        let NativeReply::Complete(data) = reply else {
+            // Do not reconcile unconfirmed content or checkpoint this transport.
+            for event in stream.end_prefix() {
+                output.send(event).await?;
+            }
+            return Ok(reply);
+        };
         let reconciled = match stream.finish(&data, guard) {
             Ok(events) => events,
             Err(error) => {
@@ -797,7 +807,24 @@ impl Worker {
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned);
         }
-        Ok(data)
+        Ok(NativeReply::Complete(data))
+    }
+}
+
+async fn start_with_retry<T, F>(budget: Duration, mut start: impl FnMut() -> F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    match timeout(budget, start()).await {
+        Ok(result) => result,
+        Err(_) => {
+            // The timed-out child is dropped with the startup future. No
+            // prompt or session has been submitted on either connection.
+            tracing::debug!("retrying OpenCode private server startup once");
+            timeout(budget, start())
+                .await
+                .context("private server startup timed out")?
+        }
     }
 }
 
@@ -909,9 +936,28 @@ fn current_step<'a>(messages: &'a Value, id: &str) -> Result<&'a [Value]> {
     Ok(&rows[..boundary])
 }
 
-fn native_reply(model: &Value, messages: &[Value]) -> Result<Value> {
+#[derive(Debug)]
+pub(super) enum NativeReply {
+    Complete(Value),
+    Unfinished(FinishReason),
+}
+
+fn native_reply(model: &Value, messages: &[Value]) -> Result<NativeReply> {
+    let interrupted = messages
+        .iter()
+        .find(|m| m["type"] == "idle")
+        .is_some_and(|m| m["outcome"] == "interrupted");
+    let unfinished = |interrupted| {
+        Ok(NativeReply::Unfinished(if interrupted {
+            FinishReason::Cancelled
+        } else {
+            FinishReason::Incomplete
+        }))
+    };
     let mut replies = messages.iter().filter(|m| m["type"] == "assistant");
-    let reply = replies.next().context("missing assistant reply")?;
+    let Some(reply) = replies.next() else {
+        return unfinished(interrupted);
+    };
     ensure!(
         replies.next().is_none(),
         "unexpected additional OpenCode steps"
@@ -925,13 +971,17 @@ fn native_reply(model: &Value, messages: &[Value]) -> Result<Value> {
     if let Some(message) = provider_diagnostic(&reply["error"], None) {
         bail!("{message}")
     }
-    ensure!(
-        matches!(
+    if interrupted || reply["error"]["type"] == "aborted" {
+        return unfinished(true);
+    }
+    if !reply["error"].is_null()
+        || !matches!(
             reply["finish"].as_str(),
             Some("stop" | "tool-calls" | "length")
-        ) && reply["error"].is_null(),
-        "generation did not finish; check model access and quota"
-    );
+        )
+    {
+        return unfinished(false);
+    }
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut calls = Vec::new();
@@ -946,9 +996,9 @@ fn native_reply(model: &Value, messages: &[Value]) -> Result<Value> {
             _ => bail!("unexpected OpenCode action"),
         }
     }
-    Ok(
+    Ok(NativeReply::Complete(
         json!({"id":reply["id"],"text":text,"reasoning":reasoning,"calls":calls,"finish":reply["finish"],"tokens":reply["tokens"],"cost":reply["cost"]}),
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -1070,11 +1120,17 @@ mod tests {
         let marker = json!({"type":"user","text":"current"});
         let idle = json!({"type":"idle"});
         let read = |messages: Value| native_reply(&model, current_step(&messages, "current")?);
-        let reply = read(json!([idle, new, marker, idle, old])).unwrap();
+        let NativeReply::Complete(reply) = read(json!([idle, new, marker, idle, old])).unwrap()
+        else {
+            panic!("current response should be complete");
+        };
         assert_eq!(reply["text"], "new answer");
         assert_eq!(reply["tokens"]["input"], 50);
+        assert!(matches!(
+            read(json!([idle, marker, {"type":"idle","outcome":"interrupted"}, old])).unwrap(),
+            NativeReply::Unfinished(FinishReason::Incomplete)
+        ));
         for messages in [
-            json!([idle, marker, idle, old]),
             json!([idle, new, old, marker]),
             json!([idle,new,{"type":"user","text":"foreign"},old,marker]),
             json!([idle, old]),
@@ -1116,7 +1172,11 @@ mod tests {
     fn native_messages_are_bound_to_one_response_and_exact_model() {
         let model = json!({"id":"a-free","providerID":"opencode","variant":"low"});
         let mut reply = json!({"model":model,"type":"assistant","finish":"stop","content":[{"type":"reasoning","text":"hidden"},{"type":"text","text":"yes"}],"cost":0,"tokens":{"input":12}});
-        let data = native_reply(&model, &[json!({"type":"idle"}), reply.clone()]).unwrap();
+        let NativeReply::Complete(data) =
+            native_reply(&model, &[json!({"type":"idle"}), reply.clone()]).unwrap()
+        else {
+            panic!("matching response should be complete");
+        };
         assert_eq!(data["text"], "yes");
         assert_eq!(data["tokens"]["input"], 12);
         assert!(native_reply(&model, &[reply.clone(), reply.clone()]).is_err());
@@ -1138,6 +1198,83 @@ mod tests {
             .to_string();
         assert!(error.contains("Go is active") && !error.contains("do not echo"));
     }
+    #[test]
+    fn confirmed_interrupt_does_not_publish_tools_or_guess_quota() {
+        let model = json!({"providerID":"opencode-go","id":"demo"});
+        let mut reply = json!({"type":"assistant","id":"step","model":model,
+            "content":[{"type":"tool","name":"read"}],"finish":"tool-calls","error":{"type":"aborted"}});
+        assert!(matches!(
+            native_reply(&model, &[reply.clone()]).unwrap(),
+            NativeReply::Unfinished(FinishReason::Cancelled)
+        ));
+        reply["error"] = Value::Null;
+        let idle = json!({"type":"idle","outcome":"interrupted"});
+        assert!(matches!(
+            native_reply(&model, &[idle.clone(), reply.clone()]).unwrap(),
+            NativeReply::Unfinished(FinishReason::Cancelled)
+        ));
+        assert!(matches!(
+            native_reply(&model, std::slice::from_ref(&idle)).unwrap(),
+            NativeReply::Unfinished(FinishReason::Cancelled)
+        ));
+        reply["finish"] = Value::Null;
+        assert!(matches!(
+            native_reply(&model, &[reply.clone()]).unwrap(),
+            NativeReply::Unfinished(FinishReason::Incomplete)
+        ));
+        reply["error"] = json!({"type":"provider.auth","message":"private"});
+        let error = native_reply(&model, &[idle, reply])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("access refused") && !error.contains("private"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cold_start_retries_once_only_on_timeout() {
+        let mut attempts = 0;
+        let result = start_with_retry(Duration::from_millis(1), || {
+            attempts += 1;
+            let first = attempts == 1;
+            async move {
+                if first {
+                    std::future::pending().await
+                } else {
+                    Ok("ready")
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, "ready");
+        assert_eq!(attempts, 2);
+
+        let mut attempts = 0;
+        let error = start_with_retry::<(), _>(Duration::from_millis(1), || {
+            attempts += 1;
+            std::future::pending()
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(attempts, 2);
+        assert_eq!(error.to_string(), "private server startup timed out");
+
+        let mut attempts = 0;
+        let error = start_with_retry::<(), _>(Duration::from_secs(1), || {
+            attempts += 1;
+            async { bail!("private server did not require authentication") }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert_eq!(
+            error.to_string(),
+            "private server did not require authentication"
+        );
+    }
+
     #[test]
     fn quota_diagnostics_are_route_specific_and_redacted() {
         let mut error = json!({"type":"provider.free-limit", "statusCode":429,"retryAfterSeconds":60,

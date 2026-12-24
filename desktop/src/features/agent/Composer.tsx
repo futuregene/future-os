@@ -258,7 +258,8 @@ interface ComposerProps {
    * Absent everywhere else: there, a send during a run is simply not a send, and no
    * message is taken away from the reader.
    */
-  persistentSessionId?: string;
+  /** The agent session whose Computer Use switch the modes control shows. */
+  sessionId?: string;
   onQueue?: (payload: ComposerSendPayload) => boolean;
   /**
    * This conversation's send queue — the other answer to "a send while the run is
@@ -318,7 +319,7 @@ function ComposerImpl({
   onEmptySubmit,
   triggers = true,
   controls = "full",
-  persistentSessionId,
+  sessionId,
   onQueue,
   onEnqueue,
   queueCount = 0,
@@ -1200,8 +1201,8 @@ function ComposerImpl({
                 futureSessionStatus={futureSessionStatus}
                 subscriptionActive={subscriptionActive}
                 onChangeApprovalTier={onChangeApprovalTier}
-                sessionModes={persistentSessionId
-                  ? <SessionModesControl sessionId={persistentSessionId} disabled={disabled} />
+                sessionModes={sessionId
+                  ? <SessionModesControl sessionId={sessionId} disabled={disabled} />
                   : undefined}
                 sending={sending}
                 onAbort={onAbort}

@@ -915,10 +915,12 @@ impl ServerSession {
             Ok(lease) => lease,
             Err(error) => {
                 if !self.ephemeral {
-                    if let Err(cleanup_error) =
-                        crate::persistent::activation_failed(self, &request.run_id)
-                    {
-                        tracing::error!(%cleanup_error,"could not release failed persistent activation");
+                    if crate::persistent::ENABLED {
+                        if let Err(cleanup_error) =
+                            crate::persistent::activation_failed(self, &request.run_id)
+                        {
+                            tracing::error!(%cleanup_error,"could not release failed persistent activation");
+                        }
                     }
                     if let Err(storage_error) = self
                         .session_manager
@@ -1218,20 +1220,24 @@ impl ServerSession {
                 return Err(anyhow::anyhow!("injected post-start failure"));
             }
         }
-        let resolve_goal = if let Some(request) = scheduled.filter(|_| !self.ephemeral) {
-            match crate::persistent::activate(
-                self,
-                &run_lease.run_id,
-                prompt.message,
-                automatic_persistent.then_some(request.client_request_id.as_str()),
-            ) {
-                Ok(resolve) => resolve,
-                Err(error) => {
-                    let _ = self.runtime.begin_finalizing(&run_lease);
-                    let _ = self.runtime.finish(&run_lease);
-                    let _ = self.scheduler.finish_active(&run_lease.run_id);
-                    return Err(error);
+        let resolve_goal = if crate::persistent::ENABLED {
+            if let Some(request) = scheduled.filter(|_| !self.ephemeral) {
+                match crate::persistent::activate(
+                    self,
+                    &run_lease.run_id,
+                    prompt.message,
+                    automatic_persistent.then_some(request.client_request_id.as_str()),
+                ) {
+                    Ok(resolve) => resolve,
+                    Err(error) => {
+                        let _ = self.runtime.begin_finalizing(&run_lease);
+                        let _ = self.runtime.finish(&run_lease);
+                        let _ = self.scheduler.finish_active(&run_lease.run_id);
+                        return Err(error);
+                    }
                 }
+            } else {
+                false
             }
         } else {
             false
@@ -1549,7 +1555,8 @@ impl ServerSession {
             run_loop.config.system_prompt = run_loop.system_prompt.clone();
         }
 
-        if !fusion_inner {
+        // Persistent Mode is shelved; tools are not injected.
+        if crate::persistent::ENABLED && !fusion_inner {
             run_loop.tools.retain(|tool| {
                 !matches!(
                     tool.def.function.name.as_str(),
@@ -1715,7 +1722,7 @@ impl ServerSession {
         let persistent_credit_run = persistent_prompt_run.clone();
         let persistent_credits = self.cumulative_cost.clone();
         let dynamic_system_prompt: Option<crate::agent::DynamicSystemPromptCallback> =
-            (!fusion_inner).then(|| {
+            (crate::persistent::ENABLED && !fusion_inner).then(|| {
                 Arc::new(move || {
                     crate::persistent::active_context(
                         &persistent_prompt_manager,
@@ -1728,18 +1735,19 @@ impl ServerSession {
                     .unwrap_or_default()
                 }) as crate::agent::DynamicSystemPromptCallback
             });
-        let tool_filter: Option<crate::agent::ToolFilterCallback> = (!fusion_inner).then(|| {
-            Arc::new(move || {
-                crate::persistent::hidden_tools(
-                    &persistent_tools_manager,
-                    &persistent_tools_session,
-                    &persistent_tools_run,
-                )
-                .unwrap_or_default()
-            }) as crate::agent::ToolFilterCallback
-        });
-        let before_model_request: Option<crate::agent::ModelPreflightCallback> = (!fusion_inner)
-            .then(|| {
+        let tool_filter: Option<crate::agent::ToolFilterCallback> =
+            (crate::persistent::ENABLED && !fusion_inner).then(|| {
+                Arc::new(move || {
+                    crate::persistent::hidden_tools(
+                        &persistent_tools_manager,
+                        &persistent_tools_session,
+                        &persistent_tools_run,
+                    )
+                    .unwrap_or_default()
+                }) as crate::agent::ToolFilterCallback
+            });
+        let before_model_request: Option<crate::agent::ModelPreflightCallback> =
+            (crate::persistent::ENABLED && !fusion_inner).then(|| {
                 Arc::new(move |reserve_micros: u64| {
                     let cost = (*persistent_credits.lock() * 1_000_000.0).round().max(0.0) as i64;
                     crate::persistent::preflight(
@@ -2302,14 +2310,18 @@ impl ServerSession {
                     session_name
                 };
                 let total_cost = *cumulative_cost.lock();
-                let persistent_write = crate::persistent::prepare_terminal(
-                    &session_manager,
-                    &session_id,
-                    &session_cwd,
-                    &commit_run_id,
-                    terminal_state,
-                    (total_cost * 1_000_000.0).round().max(0.0) as i64,
-                )?;
+                let persistent_write = if crate::persistent::ENABLED {
+                    crate::persistent::prepare_terminal(
+                        &session_manager,
+                        &session_id,
+                        &session_cwd,
+                        &commit_run_id,
+                        terminal_state,
+                        (total_cost * 1_000_000.0).round().max(0.0) as i64,
+                    )?
+                } else {
+                    None
+                };
                 let mut info = serde_json::json!({
                     "tokens_in": tokens_in.load(Ordering::Relaxed),
                     "tokens_out": tokens_out.load(Ordering::Relaxed),
