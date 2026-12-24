@@ -10,6 +10,7 @@ import { ProvidersPage } from "./ProvidersPage";
 
 const mocks = vi.hoisted(() => ({
   codexAdapter: vi.fn(),
+  opencodeAdapter: vi.fn(),
   deleteCustomProvider: vi.fn(),
   listAgentProviders: vi.fn(),
   logoutFutureProvider: vi.fn(),
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../integrations/agent/providers", () => ({
   codexAdapter: mocks.codexAdapter,
+  opencodeAdapter: mocks.opencodeAdapter,
   deleteCustomProvider: mocks.deleteCustomProvider,
   listAgentProviders: mocks.listAgentProviders,
   logoutFutureProvider: mocks.logoutFutureProvider,
@@ -110,6 +112,7 @@ const roots: { root: ReturnType<typeof createRoot>; container: HTMLElement }[] =
 
 beforeEach(() => {
   for (const key of Object.keys(mocks) as (keyof typeof mocks)[]) mocks[key].mockReset();
+  mocks.opencodeAdapter.mockResolvedValue({ state: "disabled", enabled: false });
   mocks.codexAdapter.mockResolvedValue({ state: "disabled", enabled: false });
   mocks.peekAgentProviders.mockReturnValue(VIEW);
   mocks.listAgentProviders.mockResolvedValue(VIEW);
@@ -616,7 +619,9 @@ it("keeps an enabled but signed-out adapter switchable, rechecks and refreshes t
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(container.textContent).toContain("codex login");
   await act(async () => button(container, "Recheck")!.click());
-  expect(container.textContent).toContain("0.179.0 · 2 models");
+  await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='About Codex CLI']")!.click());
+  expect(document.body.textContent).toContain("0.179.0");
+  expect(button(container, "Choose models")).toBeUndefined();
   await act(async () => toggle.click());
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(changed).toHaveBeenCalledTimes(3);
@@ -629,4 +634,17 @@ it("reports a rejected adapter read without leaking the host error or enabling a
   expect(container.querySelector<HTMLButtonElement>("[role=\"switch\"]")!.disabled).toBe(true);
   await act(async () => button(container, "Retry")!.click());
   expect(container.querySelector<HTMLButtonElement>("[role=\"switch\"]")!.disabled).toBe(false);
+});
+
+it("keeps model controls off Providers even when OpenCode has discovered models", async () => {
+  const models = [
+    { id: "opencode/foo-free", label: "Foo", enabled: false, free: true },
+    { id: "opencode-go/bar", label: "Bar", enabled: true, free: false },
+  ];
+  mocks.opencodeAdapter.mockResolvedValue({ state: "ready", enabled: true, modelCount: 1, models, allModels: false });
+  const container = await renderPage();
+  expect(button(container, "Choose models")).toBeUndefined();
+  expect(container.textContent).not.toContain("Foo");
+  expect(container.querySelector("input[type=checkbox]")).toBeNull();
+  expect(button(container, "Recheck")).toBeDefined();
 });

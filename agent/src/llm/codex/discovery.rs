@@ -1,22 +1,23 @@
 //! Capability checks deliberately stop before turn/start: no inference, no user history.
 use super::{executable, thread_params, Model, ModelRequest, ResolvedModelTarget, Server};
+use crate::models::{CliAdapter, CliAdapterExt, Registry};
 use crate::types::{FunctionDef, ToolDef};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 use tokio::io::AsyncReadExt;
 
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone)]
 pub(crate) struct Status {
     pub enabled: bool,
     pub state: &'static str,
     version: Option<String>,
-    model_count: usize,
     checked_at_ms: Option<i64>,
     // A disable must invalidate a check in flight, even if followed by a new enable.
-    #[serde(skip)]
     pub generation: u64,
+    // Never serialize raw discovery models (including their route and headers).
+    discovered: Vec<Model>,
+    pub(crate) selection: Option<Vec<String>>,
 }
 
 impl Default for Status {
@@ -25,7 +26,8 @@ impl Default for Status {
             enabled: false,
             state: "disabled",
             version: None,
-            model_count: 0,
+            discovered: Vec::new(),
+            selection: None,
             checked_at_ms: None,
             generation: 0,
         }
@@ -33,12 +35,82 @@ impl Default for Status {
 }
 
 impl Status {
-    pub fn install(&mut self, registry: &mut crate::models::Registry, models: Vec<Model>) {
-        self.model_count = models.len();
-        if !registry.replace_codex_models(models) {
-            self.model_count = 0;
-            self.state = "conflict";
+    pub(crate) fn checked(state: &'static str, version: Option<String>) -> Self {
+        Self {
+            enabled: true,
+            state,
+            version,
+            checked_at_ms: Some(chrono::Utc::now().timestamp_millis()),
+            ..Default::default()
         }
+    }
+
+    pub(crate) fn install(
+        &mut self,
+        adapter: CliAdapter,
+        registry: &mut Registry,
+        mut models: Vec<Model>,
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        models.retain(|m| {
+            m.provider == adapter.provider()
+                && m.base_url == adapter.endpoint()
+                && seen.insert(m.id.clone())
+        });
+        self.discovered = models;
+        self.apply_selection(adapter, registry);
+    }
+
+    pub(crate) fn apply_selection(&mut self, adapter: CliAdapter, registry: &mut Registry) {
+        let selected = self
+            .discovered
+            .iter()
+            .filter(|m| {
+                self.selection
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&m.id))
+            })
+            .cloned()
+            .collect();
+        let installed = registry.replace_cli_models(adapter, selected);
+        // Selection can change during discovery; keep duplicate probes gated.
+        if matches!(self.state, "ready" | "conflict") {
+            self.state = if installed { "ready" } else { "conflict" };
+        }
+    }
+
+    pub(crate) fn payload(&self, registry: &Registry) -> Value {
+        let mut count = 0;
+        let models: Vec<_> = self
+            .discovered
+            .iter()
+            .map(|m| {
+                let enabled = registry.live_cli_model(m).is_some();
+                count += usize::from(enabled);
+                // Never advertise unknown tariffs or a user's zero price override as free.
+                let free = m.provider == super::super::opencode::PROVIDER
+                    && m.compat.get("openCodeFree")==Some(&Value::Bool(true));
+                let configured = registry.cli_override(m);
+                let m = configured.as_ref().unwrap_or(m);
+                let media = m.input_modalities();
+                json!({
+                    "id": m.id,
+                    "label": if m.name.is_empty() { &m.id } else { &m.name },
+                    "enabled": enabled,
+                    "free": free,
+                    "contextWindow":m.context_window,
+                    "inputLimit":m.declared_input_limit,
+                    "outputLimit":m.declared_output_limit,
+                    "outputReserve":crate::models::effective_max_tokens(m),
+                    "supportsImages": media.image, "supportsAudio": media.audio, "supportsVideo": media.video,
+                })
+            })
+            .collect();
+        json!({
+            "enabled": self.enabled, "state": self.state, "version": self.version,
+            "checkedAtMs": self.checked_at_ms, "modelCount": count,
+            "allModels": self.selection.is_none(), "models": models,
+        })
     }
 }
 
@@ -242,11 +314,12 @@ mod tests {
             ..Default::default()
         };
         status.install(
+            CliAdapter::Codex,
             &mut registry,
             vec![super::super::model(&json!({"model":"test"})).unwrap()],
         );
         assert_eq!(status.state, "conflict");
-        assert_eq!(status.model_count, 0);
+        assert_eq!(status.payload(&registry)["modelCount"], 0);
         assert!(registry.resolve("codex-cli/test").is_none());
     }
 

@@ -131,6 +131,16 @@ function TimelineCardView({
   }, [item, onResolveReasoning, reasoningIndex]);
 
   if (item.kind === "message") {
+    // An automatic Persistent Mode continuation is a user-role prompt for the
+    // model, not one the reader wrote: draw the round divider instead of a
+    // user bubble carrying the harness's `<persistent_round>` text.
+    if (item.role === "user" && item.persistentAutoRound) {
+      return (
+        <StatusDivider
+          label={t("chat.persistentAutoRound", { round: item.persistentAutoRound })}
+        />
+      );
+    }
     if (item.role === "assistant") {
       // Single "time · N tokens" line, joined like the desktop MessageMeta
       // footer (which renders `parts.join(" · ")`).

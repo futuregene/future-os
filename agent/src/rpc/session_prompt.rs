@@ -1235,6 +1235,9 @@ impl ServerSession {
         // in-memory messages, so identity injected only at the entry layer
         // would be lost there. Assistant and tool entries inherit the run id
         // at save time (see save_closure/user_msg_cb).
+        let auto_round = automatic_persistent
+            .then(|| crate::persistent::auto_round_number(prompt.message))
+            .flatten();
         if let Some(user_message) = user_message.as_mut() {
             let metadata = user_message
                 .metadata
@@ -1243,6 +1246,15 @@ impl ServerSession {
                 "run_id".to_string(),
                 serde_json::Value::String(run_lease.run_id.clone()),
             );
+            // An automatic continuation is a real prompt for the model but not
+            // something the reader wrote; display projections draw it as an
+            // "Auto-continued · round N" divider instead of a user bubble.
+            if let Some(round) = auto_round {
+                metadata.insert(
+                    crate::persistent::AUTO_ROUND_META_KEY.to_string(),
+                    serde_json::Value::from(round),
+                );
+            }
             // Audit trail for a coalesced turn: the queued requests whose
             // content this run absorbed, in queue order. Their own runs were
             // never started (each answered terminal/`merged`), so this is what
@@ -1319,16 +1331,18 @@ impl ServerSession {
         // agent-injected attachment manifest, which observers would render as
         // a bogus extra bubble.
         if let Some(user_entry_id) = user_entry_id.as_deref() {
-            self.broadcaster.broadcast(crate::rpc::SseEvent::new(
-                "user_message",
-                serde_json::json!({
-                    "text": user_display_text,
-                    "entry_id": user_entry_id,
-                    "run_id": run_lease.run_id,
-                    "created_at_ms": chrono::Utc::now().timestamp_millis(),
-                    "attachments": user_attachments,
-                }),
-            ));
+            let mut event = serde_json::json!({
+                "text": user_display_text,
+                "entry_id": user_entry_id,
+                "run_id": run_lease.run_id,
+                "created_at_ms": chrono::Utc::now().timestamp_millis(),
+                "attachments": user_attachments,
+            });
+            if let Some(round) = auto_round {
+                event["persistent_auto_round"] = round.into();
+            }
+            self.broadcaster
+                .broadcast(crate::rpc::SseEvent::new("user_message", event));
         }
 
         // Clone shared state for the background task

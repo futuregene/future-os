@@ -20,6 +20,38 @@ CLI、TUI、Desktop 和 Channels 使用同一业务连接门禁。RPC 协议 2 �
 
 Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据根锁。文件保留是正常现象，占用由 OS 锁判断；不要手动删除。活跃或无法判定的端点不会被替换，只有确认陈旧的 socket 才可回收；退出时只清理当前 listener 自己创建的端点。
 
+## 选择主机上的 CLI 模型
+
+在「设置 → 提供商」分别开启 Codex CLI 和 OpenCode CLI，然后在「设置 → 模型」搜索并开关具体模型。手动选择后，新增模型默认关闭。不筛选时打开整组开关可恢复自动启用新模型；搜索时批量切换只影响匹配行。关闭提供商、重新检查或重启 Agent 后仍保留选择。连接同一主机的客户端共享这份设置。
+
+两种 CLI 只负责模型调用。FutureOS 提供系统指令、历史和工具协议，负责审批、执行工具。Codex 必须确认临时线程已隔离，不继承 Codex 内置指令或工具。OpenCode 必须加载下述临时插件；隔离不可用时不会回退到默认 Agent。
+
+也可以先用 `future models opencode enable` 和 `future models opencode status` 查看主机目录，再执行 `future models opencode set_models opencode-go/subq-savant-1.4-free` 只选一个模型（请用实际列出的 ID）。`set_models` 不带 ID 表示全不选；`all_models` 恢复全选。Codex 对应 `future models codex`。TUI 中对应 `/opencode`、`/codex`。
+
+会话历史以 FutureOS 为准。两个适配器都不接管你在 CLI 中已有的会话，也不依赖 CLI 历史恢复聊天。Codex 使用隔离的临时线程；历史前缀和配置一致时增量续接，否则从 FutureOS 上下文重建。OpenCode 可在同一次运行的多轮工具调用之间复用私有临时会话，不跨用户请求复用。切换模型、实际重置历史、删除会话或正常关闭 Agent 时，会释放对应的空闲 CLI 进程，不会重置其他会话的连接。
+
+`future models opencode status --json` 和 `future models codex status --json` 分开报告 `contextWindow`（总窗口）、`inputLimit` / `outputLimit`（上游独立上限，未声明时为 `null`）与 `outputReserve`（Agent 预留）。输入预算取「总窗口减去输出预留」和独立输入上限的较小值，再留出安全余量；自动压缩不会晚于这个阈值。独立输入上限不重复扣减输出预留。
+
+### OpenCode CLI
+
+排查免费模型时，先比较完整 ID 和工作区。`provider.free-limit` 说明本次路由受限，不等于所有免费额度耗尽。`provider.go-active` 表示上游要求手动选择 Go，`provider.auth` 表示访问被拒。普通限流和 Go 额度错误可显示上游给出的重试秒数。Free 的等待时间有随机偏移，不是额度重置时间；不会按此倒计时锁定模型。遇到 Free 或 Go 限额时，如果另一组有符合条件的零价候选，错误提示会给出完整 ID，供你在「设置 → 模型」自行开启并选择。不会自动重发、换模型或回传原始响应体和请求头。
+
+需要主机上的 OpenCode CLI v2（包括 macOS 桌面版内置的 CLI）。沿用 CLI 的登录状态，仅导入 `opencode/` 和 `opencode-go/` 两组聊天模型。完整模型名包含两层前缀，例如 `opencode-cli/opencode-go/subq-savant-1.4-free`。仅在目录基础价及所有阶梯的输入、输出、缓存读写费率均明确为零时显示免费标记。这不保证账号有权限或剩余额度。
+
+「Token 消耗」将 OpenCode 会话记录的美元金额与 FutureOS 的人民币 API 估价、平台积分分开显示，不相加。OpenCode 优先使用服务方上报的金额（包括零），否则也可能按目录估算。未记录不等于零；这些数字都不能代替订阅账单。
+
+FutureOS 在专用子进程的临时工作目录里加载 OpenCode v2 服务端插件，不改全局配置。普通版和 Go 都使用 `/prompt`，订阅 `/event` 接收正文和模型公开的推理文字。只报告推理 token 的模型不会显示推理过程。事件流意外关闭时，用最终消息补齐文本，不重复提交请求。用量只按最终消息记一次，目录估价不是订阅扣款，输出预算不是服务端硬限制。
+
+插件用一次性编号读取并移除请求文件，用 FutureOS 的指令和结构化历史替换 CLI 上下文。OpenCode 自带工具禁用；模型看见的 `fos_` 工具只是声明，实际调用由 FutureOS 校验、审批和执行。同一 FutureOS 会话在账号、模型、推理档位和工具一致时可复用后台进程（最多 4 个空闲进程，10 分钟超时）。复用进程并不保证上游缓存命中。
+
+选中可用的 `opencode-cli` 模型后，如果没有可用的空闲进程，FutureOS 可以提前启动一个私有服务。预热只在空目录查询集成信息，不创建会话，也不请求模型。未使用的备用进程两分钟后过期。确认旧临时会话已删除、CLI 和账号匹配后，其他会话才能借用该进程。新会话使用独立的临时目录、插件、工具、缓存提示和传输编号，不沿用此前的消息或连接。每个进程同一时间只服务一个会话，最多加载 8 个独立工作目录。
+
+使用 Responses 接口时，插件可在同一临时会话内保留 OpenCode 自己的协议项，以便增量发送。只有消息编号、工具调用及参数均匹配时才会保留；若历史不匹配，插件不改变 FutureOS 提供的历史。是否可以增量发送由 OpenCode 判断。无需另加提供商或 API 密钥。
+
+对支持 `prompt_cache_key` 的路由，FutureOS 使用按会话、账号、普通版或 Go、模型及推理档位区分的缓存键，而不是让缓存键跟随临时会话编号。工具名称和参数对象按稳定顺序发送，不改变消息和数组的顺序。账号不明确、模型不支持或用户已配置缓存键时，不添加该覆盖项。缓存键只是给上游的提示，不写入会话内容，也不会强制延长缓存时间或额外发请求预热。命中率按缓存读取 token 除以总输入 token 计算，首次输入、上下文压缩和上游调度都会影响结果。
+
+OpenCode 子进程使用 CLI 原有的登录状态。新建的临时会话先归档。工具调用通过校验后，适配器在工具执行期间最多保留连接 60 秒，供同一次运行继续使用。续用前再次核对账号、CLI、模型、工具、权限、归属和上一条已完成的消息。每轮仍完整替换模型上下文，并使用新的一次性请求标记。超时、被移出进程池或达到 32 步上限时释放连接。运行结束、失败或取消后，适配器会尝试通过 API 移除本次创建的会话。只处理当前请求持有的随机 ID，核对独立标记、临时目录、归档及子会话状态，不扫描或清理旧归档。只有删除后再查询返回 404，且仍在同一会话的同一个独占进程里，下一步才会沿用这个随机编号。新会话必须返回本次新生成的归属标记；不会恢复旧会话或沿用旧标记。若进程崩溃、清理超时或无法确认归属，OpenCode 仍可能保留记录。移除会话不等于安全擦除，也不影响服务端留存。
+
 ## Codex CLI 模型与附件
 
 在「设置 → 提供商」启用 Codex CLI 后，主机按当前登录账号发现模型。关闭时，`models.json` 中 `providers.codex-cli.models` 的覆盖项会保留，但不会单独出现在模型列表中。再次启用时，只对当前可用的同名模型应用覆盖项。
@@ -27,6 +59,16 @@ Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据�
 - `contextWindow` 表示有效上下文。Agent 按模型报告的比例换算，只设置本次 Codex 线程，不改全局配置。`maxTokens` 用于预留上下文；较小的预算也会作为回复长度指引发给模型。Codex CLI 不提供硬性输出上限，实际用量可能超过预算。
 - `future models --json` 中的 `supportsAudio` 和 `supportsVideo` 表示直接输入能力。音频只发给声明支持的 Codex 模型。支持原图的模型可接收长边不超过 6,000 像素、总像素不超过 1,000 万的图片，仍受文件和编码大小限制。
 - 视频按路径传递。询问画面时，若模型可看图、主机装有 FFmpeg 且会话允许 `shell` 和 `view_image`，Agent 可自行抽帧检查。抽帧可能遗漏短暂动作，不能据此判断声音。
+
+### 更新 Codex 估价
+
+默认价来自 [GPT 价格目录](../../agent/src/models/builtin/gpt-usd.json)。要在不编译的情况下更新价格，在 `~/.future/agent/models.json` 的 `providers.codex-cli.models` 数组中合并对应模型的 `pricingUsd`，不要替换整个文件。例如：
+
+```json
+{"id":"gpt-6-luna","pricingUsd":{"input":0.1,"output":0.5,"cacheRead":0.01,"cacheWrite":0.125,"cacheWrite12h":0.25,"longContext":{"after":272000,"input":2,"output":1.5},"fast":2,"flex":0.5}}
+```
+
+重载模型配置或重启 Agent 后生效。`pricingUsd` 整行替换，不补齐可选档位。前四项必填，单位为美元/百万 token，`cacheWrite` 是短期写入价；未填 `cacheWrite12h` 时沿用短期价格。单次总输入（含缓存）严格超过 `after` 后，输入和缓存乘 `input`，输出乘 `output`。速度倍率 `fast`、`ultrafast`、`flex` 可选，默认 1。无效价格行回退到内置目录；已有 `cost` 字段按人民币终价逐项优先，包括零值。更新不改历史或进行中请求的估价，也不更改订阅扣费。
 
 ## 退出、重启与升级
 

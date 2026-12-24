@@ -338,7 +338,9 @@ into it, resize it, kill it. That is deliberately wider than the agent's own
 surface — a prompt passes through approval rules, a shell does not. The gate
 that stays is *control*: `commands.rs` refuses every business command from a
 standby device before a handler sees it, so only the device the user handed the
-machine to can open or type into a shell.
+machine to can open or type into a shell. The standby side says so in the panel
+and offers Take over (`RemoteStandbyNotice`) instead of sending commands the
+host will refuse with `superseded`.
 
 **A headless host is a first-class target.** `future host` installs the registry
 before it starts serving, so a server box reached from a paired desktop has real

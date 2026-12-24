@@ -4581,7 +4581,7 @@ fn floor_char_boundary(text: &str, at: usize) -> usize {
 /// seventeen rows. A consequence worth naming: `enter` on an empty query runs the
 /// first row by name (`/approval`), so the top of this list is a letter and not
 /// a recommendation.
-pub const COMMANDS: [(&str, Key); 19] = [
+pub const COMMANDS: [(&str, Key); 20] = [
     ("/approval", Key::CmdApproval),
     ("/codex", Key::CmdCodex),
     ("/compact", Key::CmdCompact),
@@ -4593,6 +4593,7 @@ pub const COMMANDS: [(&str, Key); 19] = [
     ("/fusion-log", Key::CmdFusionLog),
     ("/fusion-settings", Key::CmdFusionSettings),
     ("/mouse", Key::CmdMouse),
+    ("/opencode", Key::CmdOpenCode),
     ("/persistent", Key::CmdPersistent),
     ("/pin", Key::CmdPin),
     ("/queue", Key::CmdQueue),
@@ -11778,14 +11779,17 @@ mod tests {
         let shot = dir.path().join("shot.png");
         std::fs::write(&shot, b"\x89PNG\r\n\x1a\n").unwrap();
 
-        let messages = crate::session_rows::rows_to_messages(&[serde_json::json!({
-            "id": "u1",
-            "role": "user",
-            "blocks": [{"kind": "text", "text": "look at this"}],
-            "metadata": {"attachments": [
-                {"kind": "image", "path": shot.to_string_lossy(), "name": "shot.png"},
-            ]},
-        })]);
+        let messages = crate::session_rows::rows_to_messages(
+            &[serde_json::json!({
+                "id": "u1",
+                "role": "user",
+                "blocks": [{"kind": "text", "text": "look at this"}],
+                "metadata": {"attachments": [
+                    {"kind": "image", "path": shot.to_string_lossy(), "name": "shot.png"},
+                ]},
+            })],
+            Language::En,
+        );
         let width = layout::chat_inner(120);
         let mut chat = crate::components::chat_area::ChatArea::new(width, None);
         for message in messages {

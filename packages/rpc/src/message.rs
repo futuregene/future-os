@@ -85,6 +85,12 @@ pub struct SessionUsage {
     pub estimated_cost_cny: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimate_partial: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_code_cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_code_partial: Option<bool>,
     /// Per-category estimates from the resolved model's per-1M-token prices, so
     /// a client can show where the amount came from. All zero for a model with
     /// no prices on file — a client must then show tokens only, never a
@@ -229,6 +235,9 @@ pub fn session_metadata(value: &Value) -> Value {
         reasoning_tokens: object.remove("tokens_reasoning").and_then(|v| v.as_i64()),
         cost_cny: if split.is_null() { old_total } else { estimate }.unwrap_or_default(),
         estimated_cost_cny: estimate,
+        estimated_cost_usd: amounts["estimatedCostUsd"].as_f64(),
+        open_code_cost_usd: amounts["openCodeCostUsd"].as_f64(),
+        open_code_partial: amounts["openCodePartial"].as_bool(),
         provider_credits: amounts["providerCredits"].as_f64(),
         credits_partial: amounts["creditsPartial"].as_bool(),
         estimate_partial: amounts["estimatePartial"]

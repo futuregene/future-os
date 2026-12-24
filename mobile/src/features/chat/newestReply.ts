@@ -53,7 +53,7 @@ export function newestReplyId(items: readonly TimelineItem[]): string | null {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (!item || item.kind !== "message") continue;
-    if (item.role === "user") return null;
+    if (item.role === "user" && !item.persistentAutoRound) return null;
     if (isReplyRow(item)) return item.id;
   }
   return null;

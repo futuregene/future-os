@@ -58,6 +58,9 @@ async fn scheduler_wake_worker(
             SchedulerWake::PersistentWake(generation) => {
                 session.write().on_persistent_wake(generation);
             }
+            SchedulerWake::PersistentDeadline { generation, run_id } => {
+                session.write().on_persistent_deadline(generation, &run_id);
+            }
         }
         schedule_idle_history_release(std::sync::Arc::downgrade(&session));
     }
@@ -213,6 +216,7 @@ pub struct ServerSession {
     /// from making a session reusable before the matching task actually exits.
     pub runtime: Arc<crate::runtime::SessionRuntime>,
     persistent_timer: parking_lot::Mutex<Option<tokio::task::AbortHandle>>,
+    persistent_deadline_timer: parking_lot::Mutex<Option<tokio::task::AbortHandle>>,
     /// One recovery transaction per fault, including concurrent abort readers.
     fault_recovery: parking_lot::Mutex<()>,
     /// Process-local queued-run state. It deliberately resets when the Agent
@@ -524,6 +528,7 @@ impl ServerSession {
             is_streaming,
             runtime,
             persistent_timer: parking_lot::Mutex::new(None),
+            persistent_deadline_timer: parking_lot::Mutex::new(None),
             fault_recovery: parking_lot::Mutex::new(()),
             scheduler,
             scheduled_snapshots: HashMap::new(),
@@ -681,7 +686,34 @@ impl ServerSession {
         *self.persistent_timer.lock() = Some(task.abort_handle());
     }
 
+    pub(crate) fn cancel_persistent_deadline_timer(&self) {
+        if let Some(handle) = self.persistent_deadline_timer.lock().take() {
+            handle.abort();
+        }
+    }
+
+    pub(crate) fn arm_persistent_deadline_timer(
+        &self,
+        until_ms: i64,
+        generation: u64,
+        run_id: &str,
+    ) {
+        self.cancel_persistent_deadline_timer();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let runtime = self.runtime.clone();
+        let run_id = run_id.to_owned();
+        let task = handle.spawn(async move {
+            let delay = (until_ms - crate::persistent::now_ms()).max(0) as u64;
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            runtime.notify_persistent_deadline(generation, run_id);
+        });
+        *self.persistent_deadline_timer.lock() = Some(task.abort_handle());
+    }
+
     fn advance_persistent_after_run(&mut self, run_id: &str) {
+        self.cancel_persistent_deadline_timer();
         let outcome = match crate::persistent::after_run(self, run_id) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -765,6 +797,29 @@ impl ServerSession {
             crate::runtime::BusyPolicy::EnqueueIfBusy,
         )?;
         Ok(())
+    }
+
+    fn on_persistent_deadline(&mut self, generation: u64, run_id: &str) {
+        self.cancel_persistent_deadline_timer();
+        match crate::persistent::pause_at_deadline(
+            &self.session_manager,
+            &self.session_id,
+            generation,
+            run_id,
+        ) {
+            Ok(Some(task)) => {
+                crate::persistent::emit_for_session(
+                    &self.broadcaster,
+                    &self.session_id,
+                    Some(&task),
+                );
+                if let Err(error) = self.abort_run(Some(run_id)) {
+                    tracing::warn!(%error, run_id, "deadline run cancellation failed");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, run_id, "persistent deadline pause failed"),
+        }
     }
 
     fn on_persistent_wake(&mut self, generation: u64) {
@@ -1372,6 +1427,7 @@ impl ServerSession {
         // replace that identity from the Registry at request time.
         loop_.provider = new_provider;
         if self.model != previous_model {
+            crate::llm::forget_cli_session(&self.session_id);
             self.session_context_ceiling
                 .store(0, std::sync::atomic::Ordering::Relaxed);
         }
@@ -1834,6 +1890,15 @@ impl ServerSession {
         if let Some(estimate) = amounts.estimated_cost_cny {
             stats["estimatedCostCny"] = estimate.into();
         }
+        if let Some(usd) = amounts.estimated_cost_usd {
+            stats["estimatedCostUsd"] = usd.into();
+        }
+        if let Some(usd) = amounts.open_code_cost_usd {
+            stats["openCodeCostUsd"] = usd.into();
+        }
+        if let Some(partial) = amounts.open_code_partial {
+            stats["openCodePartial"] = partial.into();
+        }
         if let Some(credits) = amounts.provider_credits {
             stats["providerCredits"] = credits.into();
         }
@@ -2230,9 +2295,19 @@ impl ServerSession {
                     // Accumulated from the session's first request, so it covers
                     // the whole history: authoritative.
                     (Some(parts), Some(true)) => {
-                        if let Ok(split) =
+                        if let Ok(mut split) =
                             serde_json::from_value::<crate::models::CostSplit>(parts.clone())
                         {
+                            if parts["amounts"].get("openCodePartial").is_none() {
+                                if let Ok((usd, Some(partial))) =
+                                    self.session_manager.open_code_history(id)
+                                {
+                                    let mut amounts = split.reported();
+                                    amounts.open_code_cost_usd = usd;
+                                    amounts.open_code_partial = Some(partial);
+                                    split.amounts = Some(amounts);
+                                }
+                            }
                             *self.cumulative_cost_split.lock() = split;
                             self.cost_split_complete
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -3023,12 +3098,23 @@ mod tests {
         split.record_request([1., 0., 0., 0.], true, Some(0.));
         assert_eq!(split.reported().provider_credits, Some(0.));
         assert!(!split.reported().credits_partial);
+        let oc = crate::agent::Pricing::new("opencode-cli/opencode/free", None);
+        let mut usage = crate::types::Usage::default();
+        oc.record_session(&mut split, &usage, [0.; 4]);
+        usage.provider_metadata = Some(serde_json::Map::from_iter([(
+            "opencode".into(),
+            serde_json::json!({"providerCostUsd": 0.00732}),
+        )]));
+        oc.record_session(&mut split, &usage, [0.; 4]);
         split.record_request([0., 2., 0., 0.], true, None);
         split.record_request([0.; 4], false, Some(0.25));
         let info = serde_json::json!({"tokens_in":100, "total_cost":2.25, "cost_split":split, "cost_split_complete":true});
         let meta = future_rpc::message::session_metadata(&info);
         assert_eq!(meta["usage"]["providerCredits"], 0.25);
         assert_eq!(meta["usage"]["estimatedCostCny"], 3.);
+        assert_eq!(meta["usage"]["estimatedCostUsd"], 3. / 7.);
+        assert_eq!(meta["usage"]["openCodeCostUsd"], 0.00732);
+        assert_eq!(meta["usage"]["openCodePartial"], true);
         assert_eq!(meta["usage"]["costCny"], 3.);
         for (id, fields) in [
             ("mixed-amounts", info),
@@ -3057,6 +3143,9 @@ mod tests {
             if id == "mixed-amounts" {
                 assert_eq!(stats["providerCredits"], 0.25);
                 assert_eq!(stats["estimatedCostCny"], 3.);
+                assert_eq!(stats["estimatedCostUsd"], 3. / 7.);
+                assert_eq!(stats["openCodeCostUsd"], 0.00732);
+                assert_eq!(stats["openCodePartial"], true);
                 assert_eq!(stats["creditsPartial"], true);
                 assert_eq!(stats["estimatePartial"], true);
             } else {

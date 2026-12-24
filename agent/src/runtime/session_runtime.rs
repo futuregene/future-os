@@ -35,6 +35,7 @@ pub(crate) enum SchedulerWake {
     RunFinished(RunLease),
     CompactionFinished,
     PersistentWake(u64),
+    PersistentDeadline { generation: u64, run_id: String },
 }
 
 /// Authoritative per-session execution runtime.
@@ -81,6 +82,12 @@ impl SessionRuntime {
     pub(crate) fn notify_persistent_wake(&self, generation: u64) {
         if let Some(sender) = self.completion_tx.lock().as_ref() {
             let _ = sender.send(SchedulerWake::PersistentWake(generation));
+        }
+    }
+
+    pub(crate) fn notify_persistent_deadline(&self, generation: u64, run_id: String) {
+        if let Some(sender) = self.completion_tx.lock().as_ref() {
+            let _ = sender.send(SchedulerWake::PersistentDeadline { generation, run_id });
         }
     }
 

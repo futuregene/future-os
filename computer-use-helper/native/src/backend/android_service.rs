@@ -107,6 +107,21 @@ impl AndroidServiceEndpoint {
             .ok()
             .and_then(|value| Self::parse(&value))
     }
+
+    /// Resolves the companion endpoint for an on-device Android helper: an
+    /// explicit `FUTURE_CUA_ANDROID_SERVICE` wins, otherwise the companion's
+    /// loopback default is probed automatically.
+    pub fn from_env_or_loopback() -> Self {
+        Self::resolve(std::env::var(ANDROID_SERVICE_ENV).ok().as_deref())
+    }
+
+    /// Pure endpoint resolution shared by tests: blank or malformed values
+    /// fall back to the companion's loopback default.
+    pub fn resolve(configured: Option<&str>) -> Self {
+        configured
+            .and_then(Self::parse)
+            .unwrap_or_else(|| Self::new("127.0.0.1", ANDROID_SERVICE_DEFAULT_PORT))
+    }
 }
 
 impl FromStr for AndroidServiceEndpoint {
@@ -871,6 +886,19 @@ pub fn parse_tree_result(
     })
 }
 
+/// Whether `dumpsys input_method` reports ADBKeyboard as the active IME.
+///
+/// Only the active IME identifiers (`mCurId` / `mCurMethodId`) are matched.
+/// `mHaveConnection=true` is not required: some Android 16 ROMs (e.g. OnePlus
+/// PJZ110) omit that field from `dumpsys input_method` even while ADBKeyboard
+/// is the connected, active IME.
+pub fn adb_keyboard_active(dumpsys_input_method: &str) -> bool {
+    dumpsys_input_method.lines().any(|line| {
+        (line.contains("mCurId=") || line.contains("mCurMethodId="))
+            && line.contains("com.android.adbkeyboard")
+    })
+}
+
 /// Which execution path an Android operation should use. Selection is pure so
 /// the shell-fallback rule is unit-tested without a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -935,6 +963,38 @@ mod tests {
         assert_eq!(AndroidServiceEndpoint::parse(":17331"), None);
         assert_eq!(AndroidServiceEndpoint::parse("127.0.0.1:notaport"), None);
         assert_eq!(AndroidServiceEndpoint::parse("a:b:c"), None);
+        assert_eq!(
+            AndroidServiceEndpoint::resolve(None),
+            AndroidServiceEndpoint::new("127.0.0.1", ANDROID_SERVICE_DEFAULT_PORT)
+        );
+        assert_eq!(
+            AndroidServiceEndpoint::resolve(Some("10.0.0.2:9999")),
+            AndroidServiceEndpoint::new("10.0.0.2", 9999)
+        );
+        assert_eq!(
+            AndroidServiceEndpoint::resolve(Some("bad:port")),
+            AndroidServiceEndpoint::new("127.0.0.1", ANDROID_SERVICE_DEFAULT_PORT)
+        );
+    }
+
+    #[test]
+    fn detects_active_adb_keyboard_without_the_connection_flag() {
+        // OnePlus PJZ110 / Android 16 fixture: no `mHaveConnection` lines at all.
+        let android16 = "InputMethodManagerService:\n  mCurMethodId=com.android.adbkeyboard/.AdbIME\n  mCurId=com.android.adbkeyboard/.AdbIME\n";
+        assert!(!android16.contains("mHaveConnection"));
+        assert!(adb_keyboard_active(android16));
+        // Older ROMs still report the combined line with mHaveConnection=true.
+        assert!(adb_keyboard_active(
+            "  mCurId=com.android.adbkeyboard/.AdbIME mHaveConnection=true\n"
+        ));
+        // Only mCurMethodId present (another dump shape).
+        assert!(adb_keyboard_active(
+            "  mCurMethodId=com.android.adbkeyboard/.AdbIME\n"
+        ));
+        // Another IME is active even though ADBKeyboard is enabled/listed.
+        let other = "  mCurMethodId=com.oplus.wetype/.WetypeIME\n  mCurId=com.oplus.wetype/.WetypeIME\n  mEnabledInputMethodsStr=com.oplus.wetype/.WetypeIME;com.android.adbkeyboard/.AdbIME\n";
+        assert!(!adb_keyboard_active(other));
+        assert!(!adb_keyboard_active(""));
     }
 
     #[test]

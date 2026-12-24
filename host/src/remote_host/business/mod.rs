@@ -132,6 +132,7 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         | "upsert_custom_provider"
         | "delete_custom_provider"
         | "codex_adapter"
+        | "opencode_adapter"
         | "probe_thinking_level" => Route::Providers,
         // The embedded terminal, driven by a paired desktop. Deliberately not in
         // `needs_content_capability`: a shell is not conversation content, and
@@ -206,10 +207,14 @@ pub(crate) async fn execute(cmd: IncomingCmd, sink: &dyn ReplySink) {
     if needs_content_capability(&cmd.cmd_type)
         && future_remote_server::content_capability::declared() == Some(false)
     {
-        let result = crate::agent_bridge::get_session_storage_format(cmd.session_id.clone())
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|info| unsupported_format(&cmd.cmd_type, &info).map_err(str::to_owned));
+        // The preflight future is as large as a route handler; box it too so it
+        // does not inflate `execute`'s own future.
+        let result = Box::pin(crate::agent_bridge::get_session_storage_format(
+            cmd.session_id.clone(),
+        ))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|info| unsupported_format(&cmd.cmd_type, &info).map_err(str::to_owned));
         match result {
             Ok(false) => {}
             Ok(true) => {
@@ -228,18 +233,21 @@ pub(crate) async fn execute(cmd: IncomingCmd, sink: &dyn ReplySink) {
             }
         }
     }
+    // Box every handler future: left inline, all eleven are embedded in
+    // `execute`'s state machine (~38 KB), and debug-build moves of that state
+    // alone overflow a Windows test thread's stack (`0xc00000fd`).
     match route {
-        Route::Catalog => catalog::execute(&cmd, sink).await,
-        Route::History => history::execute(&cmd, sink).await,
-        Route::Transfers => transfers::execute(&cmd, sink).await,
-        Route::Prompt => prompt::execute(&cmd, sink).await,
-        Route::Compaction => compaction::execute(&cmd, sink).await,
-        Route::Settings => settings::execute(&cmd, sink).await,
-        Route::Tasks => tasks::execute(&cmd, sink).await,
-        Route::Providers => providers::execute(&cmd, sink).await,
-        Route::Terminal => terminal::execute(&cmd, sink).await,
-        Route::Git => git::execute(&cmd, sink).await,
-        Route::Apps => apps::execute(&cmd, sink).await,
+        Route::Catalog => Box::pin(catalog::execute(&cmd, sink)).await,
+        Route::History => Box::pin(history::execute(&cmd, sink)).await,
+        Route::Transfers => Box::pin(transfers::execute(&cmd, sink)).await,
+        Route::Prompt => Box::pin(prompt::execute(&cmd, sink)).await,
+        Route::Compaction => Box::pin(compaction::execute(&cmd, sink)).await,
+        Route::Settings => Box::pin(settings::execute(&cmd, sink)).await,
+        Route::Tasks => Box::pin(tasks::execute(&cmd, sink)).await,
+        Route::Providers => Box::pin(providers::execute(&cmd, sink)).await,
+        Route::Terminal => Box::pin(terminal::execute(&cmd, sink)).await,
+        Route::Git => Box::pin(git::execute(&cmd, sink)).await,
+        Route::Apps => Box::pin(apps::execute(&cmd, sink)).await,
     }
 }
 
@@ -367,6 +375,7 @@ mod tests {
         "approval_decision",
         "cancel_queued_run",
         "codex_adapter",
+        "opencode_adapter",
         "compact_context",
         "continue_run",
         "create_task",

@@ -289,12 +289,30 @@ fn read_json_object(path: &Path) -> Result<Map<String, Value>, String> {
     }
 }
 
-/// Patch only the adapter switch: the desktop owns additional settings keys.
-pub(crate) fn set_codex_enabled(enabled: bool) -> Result<(), String> {
+/// Full settings writes share the lock with single-field adapter patches.
+pub(crate) fn update_settings(update: impl FnOnce(&mut super::Settings)) -> Result<(), String> {
+    with_config_lock(|| {
+        let path = PathBuf::from(crate::models::settings_path());
+        let mut settings =
+            super::load_settings(&path).map_err(|e| format!("failed to load settings: {e}"))?;
+        update(&mut settings);
+        settings
+            .save(&path)
+            .map_err(|e| format!("failed to save settings: {e}"))
+    })
+}
+
+/// Patch one setting without losing desktop or other adapter fields.
+/// Removing the selection key restores automatic discovery; [] is not a reset.
+pub(crate) fn patch_adapter_setting(key: &str, value: Option<Value>) -> Result<(), String> {
     with_config_lock(|| {
         let path = PathBuf::from(crate::models::settings_path());
         let mut doc = read_json_object(&path)?;
-        doc.insert("codexAdapterEnabled".into(), Value::Bool(enabled));
+        if let Some(value) = value {
+            doc.insert(key.into(), value);
+        } else {
+            doc.remove(key);
+        }
         write_json_atomic(&path, &doc, true)
     })
 }

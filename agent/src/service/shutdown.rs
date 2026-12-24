@@ -388,6 +388,7 @@ impl AgentHandle {
         *self.shutdown.stage.lock() = "session writers";
         for session in &sessions {
             let session = session.read();
+            crate::llm::forget_cli_session(&session.session_id);
             session.stop_scheduler();
             session.runtime.stop_cancellation_timer();
             if let Some(active) = session.runtime.snapshot() {

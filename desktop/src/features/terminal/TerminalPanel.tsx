@@ -16,6 +16,7 @@ import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState } from 
 import { useTranslation } from "react-i18next";
 import { IconButton } from "../../components/ui/IconButton";
 import { cn } from "../../lib/cn";
+import { RemoteStandbyNotice } from "../remote-peer/RemoteStandbyNotice";
 import { remoteTerminalApi, remoteTerminalScope } from "./api";
 import { localTransport } from "./localTransport";
 import { terminalPanelLabel } from "./panelLabel";
@@ -53,6 +54,15 @@ export interface RemoteTerminalPanelProps {
   panel: TerminalPanelController;
   /** The host's name, so a tab strip never reads as this machine's. */
   hostLabel: string;
+  /**
+   * Another paired device drives the host, so every terminal command would be
+   * refused with `superseded` until this machine takes it back.
+   */
+  held?: boolean;
+  /** Who holds the host, when it said who it is. */
+  holderName?: string | null;
+  /** Ask the host to let this computer drive it again. */
+  onTakeControl?: () => Promise<unknown> | void;
 }
 
 /**
@@ -63,14 +73,32 @@ export interface RemoteTerminalPanelProps {
  * only detaches this view. The tab state is namespaced per host and session so
  * switching machines cannot adopt another conversation's tabs.
  */
-export function RemoteTerminalPanel({ desktopId, sessionId, panel, hostLabel }: RemoteTerminalPanelProps) {
+export function RemoteTerminalPanel({
+  desktopId,
+  sessionId,
+  panel,
+  hostLabel,
+  held = false,
+  holderName = null,
+  onTakeControl,
+}: RemoteTerminalPanelProps) {
   const api = useMemo<TerminalApi>(() => remoteTerminalApi(desktopId, sessionId), [desktopId, sessionId]);
   const transport = useMemo(
     () => remoteTerminalTransport(desktopId),
     [desktopId],
   );
-  const tabs = useTerminalTabs(remoteTerminalScope(desktopId, sessionId), api);
-  return <TerminalPanelShell hostLabel={hostLabel} panel={panel} tabs={tabs} transport={transport} />;
+  const tabs = useTerminalTabs(remoteTerminalScope(desktopId, sessionId), api, { enabled: !held });
+  return (
+    <TerminalPanelShell
+      held={held}
+      holderName={holderName}
+      hostLabel={hostLabel}
+      onTakeControl={onTakeControl}
+      panel={panel}
+      tabs={tabs}
+      transport={transport}
+    />
+  );
 }
 
 interface TerminalPanelShellProps {
@@ -78,6 +106,10 @@ interface TerminalPanelShellProps {
   tabs: TerminalTabsController;
   transport: TerminalTransport;
   hostLabel?: string;
+  /** The host is driven by another device: say who, and offer to take over. */
+  held?: boolean;
+  holderName?: string | null;
+  onTakeControl?: () => Promise<unknown> | void;
 }
 
 /**
@@ -97,7 +129,7 @@ interface TabConnection {
 /** Failed first-attach attempts before the panel calls the start failed. */
 const CONNECT_ATTEMPT_LIMIT = 3;
 
-function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanelShellProps) {
+function TerminalPanelShell({ panel, tabs, transport, hostLabel, held = false, holderName = null, onTakeControl }: TerminalPanelShellProps) {
   const { t } = useTranslation("terminal");
   // Transient transport notice per tab, cleared when it reconnects.
   const [notices, setNotices] = useState<Record<string, string | undefined>>({});
@@ -110,7 +142,7 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
   const activeId = tabs.activeId;
   const activeTab = tabs.activeTab;
   const exitCode = activeTab?.exitCode;
-  const showExitBar = Boolean(activeTab) && !activeTab?.missing && exitCode !== undefined && exitCode !== null;
+  const showExitBar = !held && Boolean(activeTab) && !activeTab?.missing && exitCode !== undefined && exitCode !== null;
 
   const connection = activeId ? connections[activeId] : undefined;
   // Starting, running and failed are three different pictures of the same
@@ -142,9 +174,10 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
   };
 
   // Opening the panel with no tabs starts one — the only case where the UI
-  // creates a shell without the user pressing "+".
+  // creates a shell without the user pressing "+". A held host refuses the
+  // create, so wait until control returns before asking.
   useEffect(() => {
-    if (!panel.open) {
+    if (!panel.open || held) {
       autoCreatedRef.current = false;
       return;
     }
@@ -154,7 +187,7 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
       return;
     autoCreatedRef.current = true;
     void tabs.create();
-  }, [panel, tabs]);
+  }, [panel, tabs, held]);
 
   // One drag handler for both docks: the panel is a row at the bottom and a
   // column on the right, and the pointer moves along the axis its edge faces.
@@ -247,7 +280,8 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
               </button>
               <button
                 aria-label={t("closeTab", { title: tab.title || defaultTitle(tab.titleNumber || 1) })}
-                className="rounded p-0.5 text-ink-muted opacity-0 transition-opacity hover:bg-surface-subtle hover:text-ink group-hover:opacity-100 focus-visible:opacity-100"
+                className="rounded p-0.5 text-ink-muted opacity-0 transition-opacity hover:bg-surface-subtle hover:text-ink group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-30"
+                disabled={held}
                 onClick={() => void tabs.close(tab.id)}
                 title={t("closeTab", { title: tab.title || defaultTitle(tab.titleNumber || 1) })}
                 type="button"
@@ -258,7 +292,7 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
           ))}
           <IconButton
             className="size-7 shrink-0"
-            disabled={tabs.creating || Boolean(tabs.error)}
+            disabled={held || tabs.creating || Boolean(tabs.error)}
             icon={tabs.creating ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
             label={t("newTab")}
             onClick={() => void tabs.create()}
@@ -318,7 +352,7 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col">
-        {tabs.createError
+        {!held && tabs.createError
           ? <ErrorBar tabs={tabs} />
           : null}
         {showExitBar
@@ -338,10 +372,20 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
           : null}
 
         <div className="relative min-h-0 flex-1">
-          {tabs.error
+          {held
+            ? (
+                <div
+                  className="flex h-full items-center justify-center p-4"
+                  data-component="terminal-standby"
+                >
+                  <RemoteStandbyNotice holderName={holderName} onTakeControl={onTakeControl} />
+                </div>
+              )
+            : null}
+          {!held && tabs.error
             ? <Notice tone="danger" title={t("serverUnavailable")} description={tabs.error} />
             : null}
-          {!tabs.error && activeTab?.missing
+          {!held && !tabs.error && activeTab?.missing
             ? (
                 <Notice
                   tone="warning"
@@ -359,7 +403,7 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
                 />
               )
             : null}
-          {!tabs.error && !activeTab
+          {!held && !tabs.error && !activeTab
             ? (
                 <Notice
                   tone={tabs.createError ? "warning" : "neutral"}
@@ -380,7 +424,7 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
               )
             : null}
 
-          {notices[activeId ?? ""]
+          {!held && notices[activeId ?? ""]
             ? (
                 <div className="absolute bottom-1 left-2 z-10 rounded bg-surface/90 px-2 py-0.5 text-2xs text-ink-muted">
                   {t("reconnecting")}
@@ -388,7 +432,7 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
               )
             : null}
 
-          {activeTab
+          {!held && activeTab
             ? (
                 <div className="absolute inset-0">
                   <Suspense
@@ -426,7 +470,7 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
           {/* The first attach, said out loud: a spinner instead of an empty
               screen, and a way out once attempts keep failing. Non-interactive
               so the terminal can still be clicked into while it connects. */}
-          {connecting
+          {!held && connecting
             ? (
                 <div
                   className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 text-xs text-ink-muted"
@@ -437,7 +481,7 @@ function TerminalPanelShell({ panel, tabs, transport, hostLabel }: TerminalPanel
                 </div>
               )
             : null}
-          {connectFailed && activeTab
+          {!held && connectFailed && activeTab
             ? (
                 <Notice
                   tone="danger"

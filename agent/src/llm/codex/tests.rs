@@ -121,7 +121,15 @@ fn starts_only_with_host_tools_and_passes_effort_verbatim() {
     assert_eq!(start["ephemeral"], true);
     assert_eq!(start["isolatedDynamicTools"], true);
     assert_eq!(start["environments"], json!([]));
-    assert_eq!(start["baseInstructions"], "Host rules");
+    assert_eq!(start["baseInstructions"], "");
+    assert_eq!(start["developerInstructions"], "Host rules");
+    assert_eq!(start["allowProviderModelFallback"], false);
+    let mut blank = request();
+    blank.system_prompt.clear();
+    blank.tools.clear();
+    let empty = thread_params(&target, &blank).unwrap();
+    assert_eq!(empty["developerInstructions"], "");
+    assert_eq!(empty["baseInstructions"], "");
     assert_eq!(start["dynamicTools"][0]["name"], "read");
     assert_eq!(turn_params("t", "persistent")["effort"], "persistent");
     assert_eq!(turn_params("t", "ultra")["effort"], "ultra");
@@ -232,6 +240,67 @@ fn write_codex_models(home: &crate::test_support::TestHome, models: Value) {
         json!({"providers": {"codex-cli": {"models": models}}}).to_string(),
     )
     .unwrap();
+}
+
+#[test]
+fn pricing_catalogue_reload_keeps_current_request_and_final_cny_overrides() {
+    use crate::{agent::Pricing, types::Usage};
+    let home = crate::test_support::TestHome::new();
+    let id = "gpt-6.3-astra";
+    let mut registry = Registry::new();
+    assert!(registry.replace_codex_models(vec![discovered_gpt_astra()]));
+    let price = |registry: &Registry| {
+        let (_, m, _) = registry
+            .resolve_request_target("codex-cli/gpt-6.3-astra")
+            .unwrap();
+        Pricing::new("", Some(&m))
+    };
+    let first = price(&registry);
+    let u = Usage {
+        prompt_tokens: 1000,
+        completion_tokens: 100,
+        cache_read_tokens: Some(500),
+        cache_write_tokens: Some(200),
+        provider_metadata: Some(serde_json::Map::from_iter([(
+            "codex".into(),
+            json!({"cacheWrite12hTokens":100,"serviceTier":"fast"}),
+        )])),
+        ..Default::default()
+    };
+    let original = first.parts(&u);
+    let custom = json!({"input":1,"output":2,"cacheRead":0,"cacheWrite":3,"cacheWrite12h":5,"longContext":{"after":999,"input":3,"output":4},"fast":2});
+    write_codex_models(
+        &home,
+        json!([{"id":id,"pricingUsd":custom,"cost":{"output":0.25}}]),
+    );
+    registry.reload();
+    let updated = price(&registry);
+    let expected = [
+        300. * 7. * 6. / 1e6,
+        100. * 0.25 / 1e6,
+        0.,
+        100. * (3. + 5.) * 7. * 6. / 1e6,
+    ];
+    for (got, want) in updated.parts(&u).iter().zip(expected) {
+        assert!((got - want).abs() < 1e-12);
+    }
+    assert_eq!(first.parts(&u), original);
+    for bad in [
+        json!({"input":1}),
+        json!({"input":-1,"output":1,"cacheWrite":2,"cacheRead":0}),
+        json!(null),
+    ] {
+        write_codex_models(&home, json!([{"id":id,"pricingUsd":bad}]));
+        registry.reload();
+        assert_eq!(price(&registry).parts(&u), original);
+    }
+    write_codex_models(
+        &home,
+        json!([{"id":id,"pricingUsd":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}}]),
+    );
+    registry.reload();
+    let free = price(&registry);
+    assert_eq!(free.record(&u, free.parts(&u))["estimatedCostCny"], 0.0);
 }
 
 #[test]
@@ -427,7 +496,20 @@ fn codex_budget_is_advisory_and_video_uses_only_available_tools() {
     let start = thread_params(&target, &r).unwrap();
     let instructions = start["developerInstructions"].as_str().unwrap();
     assert!(instructions.contains("FFmpeg") && !instructions.contains("abc.mp4"));
-    r.messages.clear();
+    r.messages.push(crate::types::AgentMessage {
+        role: "user".into(),
+        metadata: Some(serde_json::Map::from_iter([(
+            "viewImage".into(),
+            json!(["frame"]),
+        )])),
+        ..Default::default()
+    });
+    assert_eq!(thread_params(&target, &r).unwrap(), start);
+    r.messages.push(crate::types::AgentMessage {
+        role: "user".into(),
+        content: vec![crate::types::ContentBlock::text("next question")],
+        ..Default::default()
+    });
     assert!(
         !thread_params(&target, &r).unwrap()["developerInstructions"]
             .as_str()

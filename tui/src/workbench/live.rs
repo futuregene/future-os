@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
+use future_rpc::cli_adapter::CliAdapter;
 use future_rpc::proto::Attachment;
 use serde_json::Value;
 
@@ -79,8 +80,9 @@ struct Paging {
 /// ([`super::Workbench::surface_command`]) and this list have to account for
 /// every entry exactly once. That is the check whose absence let five entries
 /// advertise themselves and then answer `Unknown command`.
-pub const APP_COMMANDS: [&str; 22] = [
+pub const APP_COMMANDS: [&str; 23] = [
     "/codex",
+    "/opencode",
     "/fusion",
     "/persistent",
     "/fusion-log",
@@ -1161,7 +1163,7 @@ impl Live {
     }
 
     fn apply_page(&mut self, page: SessionEntriesPage, prepend: bool) {
-        let messages = crate::session_rows::rows_to_messages(&page.entries);
+        let messages = crate::session_rows::rows_to_messages(&page.entries, self.lang);
         if prepend {
             self.chat.prepend_messages(messages);
         } else {
@@ -2496,6 +2498,63 @@ impl Live {
         Some(send)
     }
 
+    async fn manage_adapter(&mut self, adapter: CliAdapter, name: &str, arg: &str) -> String {
+        let usage = format!("/{name} enable | disable | recheck");
+        let selection = "set_models [ID ...] | all_models";
+        let Ok((action, ids)) = adapter.parse_args(arg.split_whitespace()) else {
+            return usage;
+        };
+        let data = match self.client.cli_adapter(adapter, action, ids).await {
+            Ok(data) => data,
+            Err(error) => return i18n::render(self.lang, Key::WorkflowFailed, &[&error]),
+        };
+        self.refresh_models().await;
+        let label = adapter.name();
+        let login = match adapter {
+            CliAdapter::Codex => Key::CodexLogin,
+            CliAdapter::OpenCode => Key::OpenCodeLogin,
+        };
+        let state = match data["state"].as_str().unwrap_or_default() {
+            "disabled" => t(self.lang, Key::AdapterDisabled).into(),
+            "checking" => t(self.lang, Key::AdapterChecking).into(),
+            "ready" => i18n::render(self.lang, Key::AdapterReady, &[&data["modelCount"]]),
+            "not_installed" => i18n::render(self.lang, Key::AdapterMissing, &[&label]),
+            "login_required" => t(self.lang, login).into(),
+            "incompatible" => i18n::render(self.lang, Key::AdapterIncompatible, &[&label]),
+            "no_models" => t(self.lang, Key::AdapterEmpty).into(),
+            "timeout" => t(self.lang, Key::AdapterTimeout).into(),
+            "conflict" => i18n::render(self.lang, Key::AdapterConflict, &[&name]),
+            _ => t(self.lang, Key::AdapterFailed).into(),
+        };
+        let mut notice = format!("{label}: {state} · {usage}");
+        if let Some(models) = data["models"].as_array() {
+            notice.push_str(" | ");
+            notice.push_str(selection);
+            if action == "status" && !models.is_empty() {
+                let key = if data["allModels"] == true {
+                    Key::AdapterAllModels
+                } else {
+                    Key::AdapterSelectedModels
+                };
+                let mut text = format!("{label} · {}\n/{name} {selection}", t(self.lang, key));
+                for model in models {
+                    let mark = if model["enabled"] == true { "x" } else { " " };
+                    let id = model["id"].as_str().unwrap_or_default();
+                    text.push_str(&format!("\n[{mark}] {id}"));
+                    if model["free"] == true {
+                        text.push_str(&format!(" ({})", t(self.lang, Key::AdapterFree)));
+                    }
+                }
+                self.chat.add_message(ChatMessage::new(
+                    format!("adapter-view-{}", uuid::Uuid::new_v4()),
+                    ChatRole::System,
+                    &text,
+                ));
+            }
+        }
+        notice
+    }
+
     /// The `/…` commands the palette and the key bindings can run. Anything else
     /// is reported rather than silently dropped: a command that does nothing is
     /// worse than one that says it is unknown.
@@ -2508,39 +2567,13 @@ impl Live {
             .to_string();
         let arg = parts.next().unwrap_or("").trim().to_string();
         match name.as_str() {
-            "codex" => {
-                let action = if arg.is_empty() {
-                    "status"
+            "codex" | "opencode" => {
+                let adapter = if name == "codex" {
+                    CliAdapter::Codex
                 } else {
-                    arg.as_str()
+                    CliAdapter::OpenCode
                 };
-                let usage = "/codex enable | disable | recheck";
-                self.notice = Some(
-                    if !matches!(action, "enable" | "disable" | "status" | "recheck") {
-                        usage.to_owned()
-                    } else {
-                        match self.client.codex_adapter(action).await {
-                            Err(error) => i18n::render(self.lang, Key::WorkflowFailed, &[&error]),
-                            Ok(data) => {
-                                self.refresh_models().await;
-                                let key = match data["state"].as_str().unwrap_or_default() {
-                                    "disabled" => Key::CodexDisabled,
-                                    "checking" => Key::CodexChecking,
-                                    "ready" => Key::CodexReady,
-                                    "not_installed" => Key::CodexMissing,
-                                    "login_required" => Key::CodexLogin,
-                                    "incompatible" => Key::CodexIncompatible,
-                                    "no_models" => Key::CodexEmpty,
-                                    "timeout" => Key::CodexTimeout,
-                                    "conflict" => Key::CodexConflict,
-                                    _ => Key::CodexFailed,
-                                };
-                                let state = i18n::render(self.lang, key, &[&data["modelCount"]]);
-                                format!("Codex: {state} · {usage}")
-                            }
-                        }
-                    },
-                );
+                self.notice = Some(self.manage_adapter(adapter, &name, &arg).await);
             }
             "fusion" => {
                 self.fusion_enabled = self
@@ -11425,6 +11458,7 @@ mod tests {
         live.command("/codex bad").await;
         assert!(live.notice.as_deref().unwrap().contains("/codex"));
         live.command("/codex enable").await;
+        assert!(!live.notice.as_deref().unwrap().contains("set_models"));
         assert!(
             live.notice.as_deref().unwrap().contains('9'),
             "{:?}",
@@ -11433,6 +11467,33 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.iter().filter(|c| *c == "codex_adapter").count(), 1);
         assert!(seen.iter().any(|c| c == "list_models"));
+    }
+
+    #[tokio::test]
+    async fn opencode_lists_filtered_ids_and_validates_actions() {
+        let (mut live, seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("opencode_adapter", r#"{"state":"ready","modelCount":1,"allModels":false,"models":[{"id":"opencode/foo-free","label":"Foo","enabled":true,"free":true},{"id":"opencode-go/foo","label":"Go","enabled":false,"free":false}]}"#),
+            ("list_models", r#"{"models":[]}"#),
+        ]).await;
+        seen.lock().unwrap().clear();
+        live.command("/opencode").await;
+        let notice = live.notice.as_deref().unwrap();
+        assert!(notice.contains("OpenCode") && notice.contains("set_models"));
+        let text = &live.chat.last_message().unwrap().content;
+        assert!(text.contains("[x] opencode/foo-free") && text.contains("[ ] opencode-go/foo"));
+        for command in [
+            "/opencode set_models opencode/foo-free",
+            "/opencode set_models",
+            "/opencode all_models",
+            "/opencode all_models extra",
+            "/opencode set_models codex-cli/test",
+        ] {
+            live.command(command).await;
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.iter().filter(|c| *c == "opencode_adapter").count(), 4);
+        assert_eq!(seen.iter().filter(|c| *c == "list_models").count(), 4);
     }
 
     /// `/fusion-log` walks the pages the agent hands out and prints them as one

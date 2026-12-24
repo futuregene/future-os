@@ -838,6 +838,9 @@ message SessionStatsResponse {
   optional bool credits_partial = 11;
   optional double estimated_cost_cny = 12;
   optional bool estimate_partial = 13;
+  optional double estimated_cost_usd = 14;
+  optional double open_code_cost_usd = 15;
+  optional bool open_code_partial = 16;
 }
 
 message StatsTokens {
@@ -1209,6 +1212,9 @@ message SessionUsage {
   optional bool credits_partial = 12;
   optional double estimated_cost_cny = 13;
   optional bool estimate_partial = 14;
+  optional double estimated_cost_usd = 15;
+  optional double open_code_cost_usd = 16;
+  optional bool open_code_partial = 17;
 }
 
 // ── get_state sub-objects ───────────────────────────────────────────────────

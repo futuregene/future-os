@@ -5,8 +5,8 @@
 的入口后面，点开时占用主区域；Agent 用 `future app` 创建与验收。没有构建步骤，
 不需要打包，也不用注册。
 
-**应用默认开启**：全新安装即有入口，并装上 `future-app` 技能与五个默认应用
-（系统资源、Token 消耗、扫雷、常用小工具、快捷参考）；在 设置 → 应用 里关掉后入口消失、服务停止、技能从
+**应用默认开启**：全新安装即有入口，并装上 `future-app` 技能与四个默认应用
+（系统资源、Token 消耗、扫雷、常用小工具）；在 设置 → 应用 里关掉后入口消失、服务停止、技能从
 Agent 的技能目录移除。
 
 定下其余一切的那个决定是：**所有应用共用一个服务**，跑在一个回环端口上，一个应用
@@ -73,8 +73,8 @@ http://127.0.0.1:<临时端口>/__apps/*         应用监督器控制面
 
 ```json
 {
-  "id": "quick-reference",
-  "title": "快捷参考",
+  "id": "reading-board",
+  "title": "阅读看板",
   "icon": "book",
   "version": 1,
   "lite": {
@@ -292,7 +292,7 @@ hit|stale|miss|refresh`，请求头 `x-app-refresh: 1` 强制刷新。`token-usa
 API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview 346ms (miss)`，
 之后 `0ms (hit)`），在 `future app logs` 里能看到；`future app check` 会打印入口
 与首次后端的耗时（毫秒），`future app bench <id>` 则在不打扰运行中服务的前提下，为
-列表、打开和每个 GET 路由记录可重复的冷/热基线。五个默认应用就是范例：`system-monitor` 从 `ioreg` 读 GPU
+列表、打开和每个 GET 路由记录可重复的冷/热基线。四个默认应用就是范例：`system-monitor` 从 `ioreg` 读 GPU
 动态数据（约 20 ms），慢的 `system_profiler` 放后台刷新；`token-usage` 在导入时做一次
 30 天 SQLite 扫描（单飞，第一次 `/overview` 共用）并从它派生各时间范围，路由层和
 `localStorage` 各缓存一层。后续刷新先核对已覆盖历史的内容摘要，只有纯追加的新记录
@@ -307,7 +307,7 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
 1. 安装 `future-app` 技能到 `~/.future/skills/future-app/SKILL.md`（内容相同就不
    重写；升级改了技能正文会替换旧的），并刷新 Agent 的技能缓存，所以技能页与模型
    立刻看得到；
-2. 写入五个默认应用（`system-monitor`、`token-usage`、`minesweeper`、`daily-toolkit`、`quick-reference`），只写目录不存在的那些——
+2. 写入四个默认应用（`system-monitor`、`token-usage`、`minesweeper`、`daily-toolkit`），只写目录不存在的那些——
    用户或 Agent 改过的默认应用不会被覆盖；它们随二进制内嵌，离线也能装。已有默认
    应用在 `data/.future-default-state.json` 记录源码指纹：内置版本更新时，未改过的
    源码原地刷新（保留 `data/` 和额外文件），源码被修改或回滚过的应用保留用户版本并
@@ -323,10 +323,7 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
 
 ### 内嵌默认应用
 
-五个默认应用展示了其他应用应接入的能力：
-
-- `quick-reference` 是只带 `app.json` 的静态 lite 应用：演示全部只读组件类型
-  （`text`、`metric`、`list`、`table`、`bar`、`line`），不需要 `index.html`、脚本或后端。
+四个默认应用展示了其他应用应接入的能力：
 
 - `token-usage` 设置 `"isolate": true`，重型的 30 天 SQLite 扫描跑在独立 worker
   线程里，不会拖住其他应用；`/overview` 继续使用共享路由缓存
@@ -347,7 +344,7 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
   `widget`（`cpu`、`memory`、`gpu`、`disk` 与 `at` 时间），桌面端的列表卡片不打开应用
   也能显示实时占用。
 - 内嵌版本号已提升（`system-monitor` 6、`token-usage` 7、`minesweeper` 3、
-  `daily-toolkit` 2、`quick-reference` 1），已有安装会在原位刷新内嵌文件，同时保留 `data/` 与用户新增
+  `daily-toolkit` 2），已有安装会在原位刷新内嵌文件，同时保留 `data/` 与用户新增
   文件。
 
 开关只跟随设置：入口显示与否看开关，不看在盘的应用数量——开启后即使一个应用都没有，
@@ -801,10 +798,10 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
   不等待缓存清理，以及点卡片仍能打开应用。
 - 默认应用：`host/src/apps/defaults/mod.rs` 与
   `host/src/apps/defaults_contract.test.mjs` 覆盖内嵌版本、清单动作与后端路由的
-  对应、`daily-toolkit` 与 `minesweeper` 对生命周期与渲染预算的接入、静态 lite
-  默认应用 `quick-reference`，以及用
+  对应、`daily-toolkit` 与 `minesweeper` 对生命周期与渲染预算的接入、只装四个
+  完整默认应用（`quick-reference` 不再是默认应用），以及用
   SQLite 夹具在隔离 worker 中实际运行 `token-usage`（健康检查、路由缓存命中/
   未命中、绕过缓存的 `POST /api/refresh`）。`workspace_app_query.test.mjs` 覆盖
   `createLifecycle` 的状态恢复、隐藏与 pagehide 持久化和 `createPoller`。
 - 截图：`scripts/screenshots/scenarios.d/apps.json` 对着真实应用服务拍入口、列表
-  与五个默认应用。
+  与四个默认应用。

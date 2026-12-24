@@ -1689,6 +1689,56 @@ describe("useSessionCatalog", () => {
    * the gate has not authenticated is dropped whole: applying half of it would
    * put rows from another epoch on screen.
    */
+  test("a burst of unrelated deltas cannot undo a completed run before React renders", () => {
+    render();
+    const version = (revision: number) => ({ epoch: "E", revision });
+    act(() => {
+      result.current.setCatalogEpoch("E");
+      result.current.applySessionSnapshot([{ ...session("a", "running"), streaming: true }], version(1));
+    });
+    act(() => {
+      result.current.applySessionDelta({ full: false, removed: [], rows: [session("a", "completed")], version: version(2) });
+      result.current.applySessionActivity([{ sessionId: "a", lastMessageAt: 9000 }], version(3));
+      result.current.applySessionDelta({ full: false, removed: [], rows: [session("b", "running")], version: version(4) });
+    });
+    expect(result.current.sessions.find(row => row.sessionId === "a")).toMatchObject({
+      status: "completed", streaming: false, lastMessageAt: 9000,
+    });
+    expect(onFinished).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["activity", "delta"])("a later %s cannot hide a missed completion from the heartbeat", async kind => {
+    render();
+    const version = { epoch: "E", revision: 3 };
+    act(() => {
+      result.current.setCatalogEpoch("E");
+      result.current.applySessionSnapshot([{ ...session("a", "running"), streaming: true }], { ...version, revision: 1 });
+    });
+    request.mockResolvedValue({ data: { sessions: [session("a", "completed")], version } });
+    await act(async () => {
+      if (kind === "activity") result.current.applySessionActivity([{ sessionId: "b", lastMessageAt: 9000 }], version);
+      else result.current.applySessionDelta({ full: false, removed: [], rows: [session("b")], version });
+      result.current.noteCatalogRevisions({ epoch: "E", sessions: 3 });
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(result.current.sessions[0]).toMatchObject({ status: "completed", streaming: false });
+  });
+
+  test("a foreground read repairs a stale row at the same revision, unlike a duplicate push", async () => {
+    render();
+    const version = { epoch: "E", revision: 5 };
+    const finished = [session("a", "completed")];
+    act(() => {
+      result.current.setCatalogEpoch("E");
+      result.current.applySessionSnapshot([{ ...session("a", "running"), streaming: true }], version);
+      result.current.setTitleOverrides({ a: "Phone" });
+      expect(result.current.applySessionSnapshot(finished, version)).toBe(false);
+    });
+    request.mockResolvedValue({ data: { sessions: finished, version } });
+    await act(async () => { await result.current.refreshSessions({ keepOptimistic: true }); });
+    expect(result.current.sessions[0]).toMatchObject({ title: "Phone", status: "completed", streaming: false });
+  });
+
   test("a row-level packet merges into the catalogue the phone already holds", () => {
     render();
     act(() => void result.current.applySessionSnapshot([session("a", "running"), session("b", "done")]));

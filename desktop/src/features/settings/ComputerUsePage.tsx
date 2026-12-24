@@ -187,11 +187,14 @@ export function ComputerUseSettings({
       void load();
   }, [disabled, load]);
 
-  const run = useCallback(async (work: () => Promise<ComputerUseStatus>) => {
+  const run = useCallback(async (work: (onSaved: (status: ComputerUseStatus) => void) => Promise<ComputerUseStatus>) => {
     setBusy(true);
     setError(null);
     try {
-      setStatus(await work());
+      // A write that already saved passes its fresh status through onSaved,
+      // so a later step (the OS permission prompt) failing cannot hide the
+      // saved switch state.
+      setStatus(await work(status => setStatus(status)));
     }
     catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -214,6 +217,12 @@ export function ComputerUseSettings({
   const degradationReasons = formatDegradation(status?.degradation);
   const lastRequestLabel = formatLastRequestMs(status?.lastRequestMs);
   const prerequisites = status?.prerequisites ?? [];
+  const required = prerequisites.filter(check => check.required);
+  const missing = required.filter(check => !check.ok);
+  function checkLabel(check: ComputerUsePrerequisite) {
+    const key = PREREQUISITE_LABEL_KEYS[check.id];
+    return key ? t(key) : check.id;
+  }
   const hasDiagnostics = Boolean(
     status && (status.backend || status.capabilities || status.features || status.degradation || status.lastRequestMs !== undefined),
   );
@@ -231,8 +240,9 @@ export function ComputerUseSettings({
               disabled={controlsDisabled}
               label={t("computerUse.title")}
               onChange={(next) => {
-                void run(async () => {
+                void run(async (onSaved) => {
                   const updated = await request.setEnabled(next);
+                  onSaved(updated);
                   // Other open surfaces (notably the composer's per-session
                   // control) must reflect whether the master switch still
                   // makes their opt-in effective.
@@ -249,7 +259,20 @@ export function ComputerUseSettings({
                     && updated.helperInstalled
                     && (!updated.permissions.screenRecording || !updated.permissions.accessibility)
                   ) {
-                    return request.requestPermissions();
+                    // Asking the OS for permissions needs the helper running.
+                    // The switch is already saved; a failed prompt is a
+                    // separate result, not a failed save.
+                    if (!updated.running) {
+                      setError(t("computerUse.permissionRequestFailed", { message: updated.error ?? t("computerUse.notRunning") }));
+                      return updated;
+                    }
+                    try {
+                      return await request.requestPermissions();
+                    }
+                    catch (cause) {
+                      setError(t("computerUse.permissionRequestFailed", { message: cause instanceof Error ? cause.message : String(cause) }));
+                      return updated;
+                    }
                   }
                   return updated;
                 });
@@ -286,109 +309,131 @@ export function ComputerUseSettings({
           )
         : null}
 
-      {status !== null && prerequisites.length > 0
-        ? (
-            <SettingsSection
-              title={t("computerUse.prerequisitesTitle")}
-              description={t("computerUse.prerequisitesDescription")}
-            >
-              <SettingsList>
-                {prerequisites.map((check) => {
-                  const labelKey = PREREQUISITE_LABEL_KEYS[check.id];
-                  const label = labelKey ? t(labelKey) : check.id;
-                  const stateKey = check.ok
-                    ? (check.required ? "computerUse.prerequisiteReady" : "computerUse.prerequisiteOptionalReady")
-                    : (check.required ? "computerUse.prerequisiteMissing" : "computerUse.prerequisiteOptionalMissing");
-                  const tone = !check.ok && check.required
-                    ? "text-danger"
-                    : check.ok ? "text-success" : "text-ink-muted";
-                  return (
-                    <SettingsRow
-                      key={check.id}
-                      title={label}
-                      description={check.detail}
-                    >
-                      <span className={`text-xs ${tone}`}>{t(stateKey)}</span>
-                    </SettingsRow>
-                  );
-                })}
-              </SettingsList>
-            </SettingsSection>
-          )
-        : null}
-
-      {status !== null && status.platformSupported && enabled
-        ? (
-            <>
-              {permissionsRequired
-                ? (
-                    <SettingsSection
-                      title={t("computerUse.permissionsTitle")}
-                      description={t("computerUse.permissionsDescription")}
-                    >
-                      <SettingsList>
-                        <SettingsRow
-                          title={t("computerUse.screenRecording")}
-                          description={permissions.screenRecording ? t("computerUse.granted") : t("computerUse.notGranted")}
-                        >
-                          <Button
-                            disabled={controlsDisabled}
-                            onClick={() => {
-                              void run(() => request.openSettings("screen_recording"));
-                            }}
-                            size="xs"
-                            variant="secondary"
-                          >
-                            {t("computerUse.openSettings")}
-                          </Button>
-                        </SettingsRow>
-                        <SettingsRow
-                          title={t("computerUse.accessibility")}
-                          description={permissions.accessibility ? t("computerUse.granted") : t("computerUse.notGranted")}
-                        >
-                          <Button
-                            disabled={controlsDisabled}
-                            onClick={() => {
-                              void run(() => request.openSettings("accessibility"));
-                            }}
-                            size="xs"
-                            variant="secondary"
-                          >
-                            {t("computerUse.openSettings")}
-                          </Button>
-                        </SettingsRow>
-                        <SettingsRow
-                          title={t("computerUse.requestPermissions")}
-                          description={t("computerUse.requestPermissionsDescription")}
-                        >
-                          <Button
-                            disabled={controlsDisabled}
-                            onClick={() => {
-                              void run(() => request.requestPermissions());
-                            }}
-                            size="xs"
-                            variant="secondary"
-                          >
-                            {busy ? t("computerUse.requesting") : t("computerUse.permissionRequest")}
-                          </Button>
-                        </SettingsRow>
-                      </SettingsList>
-                    </SettingsSection>
-                  )
-                : null}
-
-              <SettingsSection
-                title={t("computerUse.statusTitle")}
-                action={(
-                  <Button disabled={controlsDisabled} onClick={() => void load()} size="xs" variant="secondary">
-                    {t("computerUse.recheck")}
-                  </Button>
-                )}
+      {status && !unsupported && (
+        <SettingsSection
+          title={t("computerUse.statusTitle")}
+          action={<Button disabled={controlsDisabled} onClick={() => void load()} size="xs" variant="ghost">{t("computerUse.recheck")}</Button>}
+        >
+          <SettingsList>
+            <SettingsRow compact title={t("computerUse.running")}>
+              <span className="text-xs text-ink-soft">{t(status.running ? "computerUse.runningValue" : "computerUse.notRunning")}</span>
+            </SettingsRow>
+            {required.length > 0 && (
+              <SettingsRow
+                compact
+                title={t("computerUse.prerequisitesTitle")}
+                description={missing.length > 0 && missing.map(check => (
+                  <div className="wrap-anywhere" key={check.id}>{`${checkLabel(check)} · ${check.detail}`}</div>
+                ))}
               >
+                <span className={missing.length ? "text-xs text-danger" : "text-xs text-success"}>
+                  {t(missing.length ? "computerUse.checksFailed" : "computerUse.checksPassed")}
+                </span>
+              </SettingsRow>
+            )}
+            {!status.helperInstalled && !missing.some(check => check.id === "helper") && (
+              <SettingsRow compact title={t("computerUse.helper")} description={t("computerUse.helperMissing")} />
+            )}
+            {status.error && <SettingsRow compact title={t("computerUse.note")} description={status.error} />}
+            {degradationReasons.length > 0 && <SettingsRow compact title={t("computerUse.degradation")} description={degradationReasons.join(" · ")} />}
+          </SettingsList>
+        </SettingsSection>
+      )}
+
+      {status?.platformSupported && enabled && permissionsRequired && (
+        <SettingsSection
+          title={t("computerUse.permissionsTitle")}
+          description={t("computerUse.permissionsDescription")}
+        >
+          <SettingsList>
+            <SettingsRow
+              title={t("computerUse.screenRecording")}
+              description={permissions.screenRecording ? t("computerUse.granted") : t("computerUse.notGranted")}
+            >
+              <Button
+                disabled={controlsDisabled}
+                onClick={() => {
+                  void run(() => request.openSettings("screen_recording"));
+                }}
+                size="xs"
+                variant="secondary"
+              >
+                {t("computerUse.openSettings")}
+              </Button>
+            </SettingsRow>
+            <SettingsRow
+              title={t("computerUse.accessibility")}
+              description={permissions.accessibility ? t("computerUse.granted") : t("computerUse.notGranted")}
+            >
+              <Button
+                disabled={controlsDisabled}
+                onClick={() => {
+                  void run(() => request.openSettings("accessibility"));
+                }}
+                size="xs"
+                variant="secondary"
+              >
+                {t("computerUse.openSettings")}
+              </Button>
+            </SettingsRow>
+            <SettingsRow
+              title={t("computerUse.requestPermissions")}
+              description={t("computerUse.requestPermissionsDescription")}
+            >
+              <Button
+                disabled={controlsDisabled}
+                onClick={() => {
+                  void run(() => request.requestPermissions());
+                }}
+                size="xs"
+                variant="secondary"
+              >
+                {busy ? t("computerUse.requesting") : t("computerUse.permissionRequest")}
+              </Button>
+            </SettingsRow>
+          </SettingsList>
+        </SettingsSection>
+      )}
+
+      {status && (prerequisites.length > 0 || (status.platformSupported && (enabled || hasDiagnostics))) && (
+        <details className="rounded-lg border border-line-soft">
+          <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-ink">{t("computerUse.advanced")}</summary>
+          <div className="space-y-4 px-4 pb-4 wrap-anywhere">
+            {prerequisites.length > 0
+              ? (
+                  <SettingsSection
+                    title={t("computerUse.prerequisitesTitle")}
+                    description={t("computerUse.prerequisitesDescription")}
+                  >
+                    <SettingsList>
+                      {prerequisites.map((check) => {
+                        const stateKey = check.ok
+                          ? (check.required ? "computerUse.prerequisiteReady" : "computerUse.prerequisiteOptionalReady")
+                          : (check.required ? "computerUse.prerequisiteMissing" : "computerUse.prerequisiteOptionalMissing");
+                        const tone = !check.ok && check.required
+                          ? "text-danger"
+                          : check.ok ? "text-success" : "text-ink-muted";
+                        return (
+                          <SettingsRow
+                            key={check.id}
+                            title={checkLabel(check)}
+                            description={<span className="wrap-anywhere">{check.detail}</span>}
+                          >
+                            <span className={`text-xs ${tone}`}>{t(stateKey)}</span>
+                          </SettingsRow>
+                        );
+                      })}
+                    </SettingsList>
+                  </SettingsSection>
+                )
+              : null}
+
+            {status.platformSupported && enabled && (
+              <SettingsSection>
                 <SettingsList>
                   <SettingsRow
                     title={t("computerUse.helper")}
-                    description={status.helperInstalled ? status.helperPath : t("computerUse.helperMissing")}
+                    description={status.helperInstalled ? <span className="wrap-anywhere">{status.helperPath}</span> : t("computerUse.helperMissing")}
                   >
                     <span className="text-xs text-ink-muted">
                       {status.helperInstalled ? t("computerUse.installed") : t("computerUse.notInstalled")}
@@ -413,53 +458,46 @@ export function ComputerUseSettings({
                         </SettingsRow>
                       )
                     : null}
-                  {status.error
-                    ? (
-                        <SettingsRow
-                          title={t("computerUse.note")}
-                          description={status.error}
-                        />
-                      )
-                    : null}
                 </SettingsList>
               </SettingsSection>
-            </>
-          )
-        : null}
+            )}
 
-      {status !== null && status.platformSupported && (enabled || hasDiagnostics)
-        ? (
-            <SettingsSection
-              title={t("computerUse.diagnosticsTitle")}
-              action={(
-                <Button disabled={controlsDisabled} onClick={() => void load()} size="xs" variant="secondary">
-                  {t("computerUse.refresh")}
-                </Button>
-              )}
-            >
-              <SettingsList>
-                <SettingsRow
-                  title={t("computerUse.backend")}
-                  description={backendLabel ?? t("computerUse.backendFallback")}
-                />
-                <SettingsRow
-                  stacked
-                  title={t("computerUse.capabilities")}
-                  description={capabilityLabels.length > 0 ? capabilityLabels.join(" · ") : t("computerUse.notReported")}
-                />
-                <SettingsRow
-                  stacked
-                  title={t("computerUse.degradation")}
-                  description={degradationReasons.length > 0 ? degradationReasons.join(" · ") : t("computerUse.degradationNone")}
-                />
-                <SettingsRow
-                  title={t("computerUse.lastRequest")}
-                  description={lastRequestLabel ?? t("computerUse.notReported")}
-                />
-              </SettingsList>
-            </SettingsSection>
-          )
-        : null}
+            {status.platformSupported && (enabled || hasDiagnostics)
+              ? (
+                  <SettingsSection
+                    title={t("computerUse.diagnosticsTitle")}
+                    action={(
+                      <Button disabled={controlsDisabled} onClick={() => void load()} size="xs" variant="secondary">
+                        {t("computerUse.refresh")}
+                      </Button>
+                    )}
+                  >
+                    <SettingsList>
+                      <SettingsRow
+                        title={t("computerUse.backend")}
+                        description={backendLabel ?? t("computerUse.backendFallback")}
+                      />
+                      <SettingsRow
+                        stacked
+                        title={t("computerUse.capabilities")}
+                        description={capabilityLabels.length > 0 ? capabilityLabels.join(" · ") : t("computerUse.notReported")}
+                      />
+                      <SettingsRow
+                        stacked
+                        title={t("computerUse.degradation")}
+                        description={degradationReasons.length > 0 ? degradationReasons.join(" · ") : t("computerUse.degradationNone")}
+                      />
+                      <SettingsRow
+                        title={t("computerUse.lastRequest")}
+                        description={lastRequestLabel ?? t("computerUse.notReported")}
+                      />
+                    </SettingsList>
+                  </SettingsSection>
+                )
+              : null}
+          </div>
+        </details>
+      )}
     </div>
   );
 }

@@ -1,6 +1,5 @@
 use crate::backend::android_service::{
     select_android_route, AndroidRoute, AndroidServiceClient, AndroidServiceEndpoint,
-    ANDROID_SERVICE_DEFAULT_PORT,
 };
 use crate::backend::{
     ax_line, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo,
@@ -88,9 +87,7 @@ impl AndroidBackend {
             // running the bounded ping fails once and we stay on the shell
             // (screencap/uiautomator/input) route.
             service: Some(AndroidServiceClient::new(
-                AndroidServiceEndpoint::from_env().unwrap_or_else(|| {
-                    AndroidServiceEndpoint::new("127.0.0.1", ANDROID_SERVICE_DEFAULT_PORT)
-                }),
+                AndroidServiceEndpoint::from_env_or_loopback(),
             )),
             service_reachable: None,
             service_rotation: None,
@@ -1804,34 +1801,49 @@ impl AndroidBackend {
         }
         let previous = self.current_input_method();
         let switching = !previous.contains("com.android.adbkeyboard");
+        let restore_previous = |previous: &str| {
+            if switching && !previous.is_empty() && previous != "null" {
+                let _ = run_android_command("ime", &["set", previous]);
+            }
+        };
         if switching {
             let _ = run_android_command("ime", &["enable", "com.android.adbkeyboard/.AdbIME"]);
-            let _ = run_android_command("ime", &["set", "com.android.adbkeyboard/.AdbIME"]);
+            if let Err(error) =
+                run_android_command("ime", &["set", "com.android.adbkeyboard/.AdbIME"])
+            {
+                restore_previous(&previous);
+                return Err(error);
+            }
+            // Some Android 16/OEM builds do not expose `mHaveConnection=true`
+            // in `dumpsys input_method`, even after the IME is active. The
+            // secure setting is authoritative for which IME is selected, and
+            // the broadcast below does not require the old connection flag.
+            let mut active = false;
             for _ in 0..20 {
                 std::thread::sleep(Duration::from_millis(100));
-                if adb_keyboard_connected() {
+                if self
+                    .current_input_method()
+                    .contains("com.android.adbkeyboard")
+                    || adb_keyboard_connected()
+                {
+                    active = true;
                     break;
                 }
             }
+            if !active {
+                restore_previous(&previous);
+                return Ok(false);
+            }
             // Give the new input connection a moment to become fully active
             // before the broadcast commits text into the focused field.
-            std::thread::sleep(Duration::from_millis(120));
-        }
-        let active_adb = adb_keyboard_connected();
-        if !active_adb {
-            if switching && !previous.is_empty() && previous != "null" {
-                let _ = run_android_command("ime", &["set", &previous]);
-            }
-            return Ok(false);
+            std::thread::sleep(Duration::from_millis(180));
         }
         let broadcast = run_android_command(
             "am",
             &["broadcast", "-a", "ADB_INPUT_TEXT", "--es", "msg", text],
         );
         std::thread::sleep(Duration::from_millis(180));
-        if switching && !previous.is_empty() && previous != "null" {
-            let _ = run_android_command("ime", &["set", &previous]);
-        }
+        restore_previous(&previous);
         let out = broadcast?;
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         Ok(stdout.contains("Broadcast completed"))
@@ -2108,11 +2120,7 @@ fn adb_keyboard_connected() -> bool {
     run_android_command("dumpsys", &["input_method"])
         .map(|out| {
             let text = String::from_utf8_lossy(&out.stdout);
-            text.lines().any(|line| {
-                line.contains("mCurId=")
-                    && line.contains("com.android.adbkeyboard")
-                    && line.contains("mHaveConnection=true")
-            })
+            crate::backend::android_service::adb_keyboard_active(&text)
         })
         .unwrap_or(false)
 }

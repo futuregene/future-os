@@ -208,16 +208,34 @@ function newExchangeAcc(): ExchangeAcc {
   return { segments: [], finalText: "" };
 }
 
+/**
+ * Round number of an automatic Persistent Mode continuation recorded before the
+ * entry carried `metadata.persistentAutoRound`: its prompt is the
+ * `<persistent_round>` envelope with `Round N/M;` in the rendered context.
+ */
+export function autoRoundFromText(text: string): number | undefined {
+  if (!text.startsWith("<persistent_round>")) return undefined;
+  const match = /\bRound\s+(\d+)\s*\//.exec(text);
+  const round = match ? Number(match[1]) : NaN;
+  return Number.isFinite(round) && round > 0 ? round : undefined;
+}
+
 function userMessageFromEntry(entry: SessionEntry, now: string): AgentMessage {
+  const autoRound = entry.metadata?.persistentAutoRound;
+  const text = entryText(entry);
+  const round = typeof autoRound === "number" && autoRound > 0
+    ? autoRound
+    : autoRoundFromText(text);
   return {
     id: `m_${entryKey(entry)}`,
     sourceEntryId: entry.id,
     role: "user",
     authorKey: "author.you",
-    content: entryText(entry),
+    content: text,
     status: "complete",
     createdAt: entryTime(entry) ?? now,
     attachments: attachmentsFromMeta(entry),
+    ...(round !== undefined ? { persistentAutoRound: round } : {}),
     // Run identity stays off the user bubble on purpose: runId-on-assistant is
     // the convention applyRunMetadata / streamingBubbleBase use to tell
     // settled exchanges from in-flight ones — a stamped user message would

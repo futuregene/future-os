@@ -38,12 +38,26 @@ import type {
   ThinkingLevelProbeOutcome,
 } from "./types";
 
-export interface CodexAdapterStatus {
+export type CliAdapterArgs =
+  | [action: Exclude<NonNullable<RemoteCommand["action"]>, "set_models">]
+  | [action: "set_models", modelIds: string[]];
+
+export interface CliAdapterStatus {
   enabled: boolean;
   state: string;
   version: string | null;
   modelCount: number;
   checkedAtMs: number | null;
+  models?: {
+    id: string;
+    label: string;
+    enabled: boolean;
+    free: boolean;
+    supportsImages?: boolean;
+    supportsAudio?: boolean;
+    supportsVideo?: boolean;
+  }[];
+  allModels?: boolean;
 }
 
 /** Skill catalogues change only on install/uninstall; every draft send used to
@@ -225,8 +239,10 @@ export function useDesktopManagement(
     /** Record one recommendation the phone has shown; only shown ones count. */
     recordSkillReco: (skillId: string, messageHash: string) =>
       request<void>({ type: "record_skill_reco", skillId, messageHash }, true),
-    codexAdapter: (action: NonNullable<RemoteCommand["action"]>) =>
-      request<CodexAdapterStatus>({ type: "codex_adapter", action }, true),
+    codexAdapter: (...[action, modelIds]: CliAdapterArgs) =>
+      request<CliAdapterStatus>({ type: "codex_adapter", action, ...(action === "set_models" && { modelIds }) }, true),
+    opencodeAdapter: (...[action, modelIds]: CliAdapterArgs) =>
+      request<CliAdapterStatus>({ type: "opencode_adapter", action, ...(action === "set_models" && { modelIds }) }, true),
     getComputerUseStatus: () => request<ComputerUseStatus>({ type: "get_computer_use_status" }),
     setComputerUseEnabled: (enabled: boolean) =>
       request<ComputerUseStatus>({ type: "set_computer_use_enabled", enabled }, true),

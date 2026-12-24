@@ -291,7 +291,12 @@
     "windowOverrun": "over this window's quota"
   },
   "models": {
-    "searchPlaceholder": "Search models…",
+    "searchPlaceholder": "Search models or providers",
+    "countHidden_one": "{{count}} model · {{hidden}} hidden",
+    "countHidden_other": "{{count}} models · {{hidden}} hidden",
+    "free": "Free",
+    "cliAuto": "New models are enabled automatically",
+    "cliManual": "New models are off by default",
     "pickerHint": "Turn a model on and it appears in the picker.",
     "defaultModel": {
       "title": "Default model",
@@ -308,6 +313,26 @@
     }
   },
   "providers": {
+    "opencode": {
+      "title": "OpenCode CLI",
+      "hint": "Use OpenCode Go and OpenCode models on the host. Shared by all clients and off by default.",
+      "checked": "Checked {{time}}",
+      "recheck": "Recheck",
+      "unavailable": "Could not read the host’s OpenCode settings. Try again.",
+      "saveFailed": "Could not apply the change. Check the host connection and try again.",
+      "state": {
+        "disabled": "Off",
+        "checking": "Checking…",
+        "ready": "Ready",
+        "not_installed": "Install OpenCode CLI on the host, then recheck.",
+        "login_required": "Sign in to OpenCode on the host, then recheck.",
+        "incompatible": "Update OpenCode CLI on the host, then recheck.",
+        "no_models": "OpenCode returned no models. Check the host configuration.",
+        "timeout": "OpenCode timed out. Check the host’s connection and retry.",
+        "failed": "Could not start OpenCode. Check the CLI on the host and retry.",
+        "conflict": "Another provider uses the ID opencode-cli. Resolve the conflict on the host."
+      }
+    },
     "codex": {
       "title": "Codex CLI",
       "hint": "Use the host’s Codex login. Shared by all clients and off by default. Codex CLI determines how Ultra and Persistent work.",
@@ -329,6 +354,8 @@
       }
     },
     "loading": "Loading providers…",
+    "cliTitle": "Host CLI tools",
+    "cliHelp": "About {{name}}",
     "builtinTitle": "Built-in",
     "customTitle": "Custom",
     "addCustom": "+ Add custom provider",
@@ -597,9 +624,12 @@
   },
   "computerUse": {
     "title": "Computer Use",
-    "description": "Let the assistant view the screen and control the mouse and keyboard. Off by default; while off no helper starts and the tools and system prompt stay exactly as they are.",
-    "enabledNote": "Global master switch: a conversation also needs its own Computer Use switch beside Persistent Mode in the composer. Only then do models with image input get the computer tool and its system-prompt section. The first control of an app asks for your approval.",
+    "description": "Let the assistant see the screen and control the mouse and keyboard. The helper stays off when disabled.",
+    "enabledNote": "Also enable Computer Use in the conversation and choose a model that accepts images. You’ll be asked before first controlling each app.",
     "loading": "Reading status…",
+    "advanced": "Advanced diagnostics",
+    "checksPassed": "Required checks passed",
+    "checksFailed": "Needs attention",
     "prerequisitesTitle": "Prerequisites",
     "prerequisitesDescription": "Checked before the helper runs: platform, helper installation and version, system permissions, runtime tools, and the optional future CLI.",
     "prerequisitePlatform": "Platform",
@@ -614,6 +644,7 @@
     "prerequisiteMissing": "Missing",
     "prerequisiteOptionalMissing": "Optional, not found",
     "error": "The Computer Use setting did not take effect: {{message}}",
+    "permissionRequestFailed": "The Computer Use switch was saved, but the system permission prompt did not run: {{message}}",
     "platformUnsupported": {
       "title": "Not available on this platform yet",
       "description": "No Computer Use helper backend is available on this platform."

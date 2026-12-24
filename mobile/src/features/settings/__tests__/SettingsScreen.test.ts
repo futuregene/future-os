@@ -126,7 +126,7 @@ jest.mock("expo-clipboard", () => ({ __esModule: true, setStringAsync: jest.fn(a
 const mockedLoadDeviceId = loadDeviceId as jest.Mock;
 jest.mock("../../../i18n/LanguageSettings", () => ({ LanguageSettings: () => null }));
 jest.mock("../TasksSettingsPage", () => ({ TasksSettingsPage: (props: { desktopOnline: boolean; settings: unknown }) => { tasksPageProps = props as never; return null; } }));
-jest.mock("lucide-react-native", () => ({ ArrowLeft: "ArrowLeft", Monitor: "Monitor", Check: "Check", ChevronDown: "ChevronDown", ChevronRight: "ChevronRight" }));
+jest.mock("lucide-react-native", () => ({ Archive: "Archive", Blocks: "Blocks", Boxes: "Boxes", CalendarClock: "CalendarClock", KeyRound: "KeyRound", MessageSquare: "MessageSquare", MessagesSquare: "MessagesSquare", ShieldCheck: "ShieldCheck", ArrowLeft: "ArrowLeft", Monitor: "Monitor", Check: "Check", ChevronDown: "ChevronDown", ChevronRight: "ChevronRight" }));
 // The machine mark comes from the shared peer-icon set (see `peerIcons`); these
 // tests are about which id a surface draws, so the glyph itself is one named stub.
 jest.mock("../../../remote/PeerIconGlyph", () => ({ PeerIconGlyph: "PeerIconGlyph" }));
@@ -297,6 +297,8 @@ test("the device page configures the desktop, and keeps the phone's own rows out
   // this phone's own record and are edited from the paired list's row instead.
   expect(keys()).not.toContain("desktops.identity");
   expect(keys()).toContain("desktops.deviceSettings");
+  expect(keys()).toEqual(expect.arrayContaining(["desktopSettings.modelsAndSkills", "desktopSettings.conversationsAndTasks", "desktopSettings.accessAndControl"]));
+  expect(link("desktopSettings.permission").props.detail).toBe("approvalTier.manual");
   // The phone's own settings are a different screen now: device settings must
   // not smuggle in rows that write locally.
   expect(link("language.title")).toBeUndefined();
@@ -421,6 +423,20 @@ test("visibility groups models under a foldable provider heading", async () => {
   const bulk = tree.root.findAllByType(Switch).find(node => node.props.accessibilityLabel === "desktopSettings.toggleProvider: Two")!;
   await act(async () => bulk.props.onValueChange(false));
   expect(mockRemote.updateDesktopSettings).toHaveBeenCalledWith({ hiddenModels: ["one/same", "other/hidden", "two/same"], enabledModels: [] });
+});
+
+test("collapse all is local, preserves search results and never writes model visibility", async () => {
+  await act(async () => link("desktopSettings.models").props.onPress());
+  await act(async () => button("desktopSettings.collapseAll").props.onPress());
+  expect(modelSwitches()).toHaveLength(0);
+  await type("desktopSettings.searchModels", "one");
+  expect(modelSwitches()).toHaveLength(1);
+  expect(button("desktopSettings.collapseAll").props.disabled).toBe(true);
+  await type("desktopSettings.searchModels", "");
+  expect(modelSwitches()).toHaveLength(0);
+  await act(async () => button("desktopSettings.expandAll").props.onPress());
+  expect(modelSwitches()).toHaveLength(2);
+  expect(mockRemote.updateDesktopSettings).not.toHaveBeenCalled();
 });
 
 test("a keyless provider stays listed: the desktop already scoped the model list", async () => {

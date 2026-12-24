@@ -311,7 +311,7 @@ const FUTURE_PROVIDER_ID = "future";
 
 /** The two lists that decide which models the picker offers. */
 export interface ModelVisibility {
-  /** Model keys the user turned off (`provider/id`). Wins over everything. */
+  /** Model keys the user turned off (`provider/id`). CLI adapters use their own allowlists. */
   hiddenModels: string[];
   /** Platform model keys the user turned on beyond the recommended set. */
   enabledModels: string[];
@@ -337,7 +337,7 @@ function isPlatformModel(model: Pick<AgentModelOption, "provider">): boolean {
 /**
  * Whether a model belongs in the picker.
  *
- * - an explicit "off" always wins;
+ * - CLI adapters send only allowed models; for other providers an explicit "off" wins;
  * - user-configured models are on unless turned off;
  * - platform models are on when the platform recommends them, or when the user
  *   enabled them from model settings.
@@ -350,6 +350,10 @@ export function isModelVisible(
   model: Pick<AgentModelOption, "id" | "provider" | "recommended" | "isDefault">,
   visibility: ModelVisibility,
 ): boolean {
+  // CLI catalogues already contain only the host's allowlisted models. Ignore
+  // legacy visibility entries so they cannot veto a model re-enabled there.
+  if (model.provider === "codex-cli" || model.provider === "opencode-cli")
+    return true;
   const key = modelKey(model);
   if (visibility.hiddenModels.includes(key))
     return false;

@@ -634,4 +634,34 @@ describe("useTerminalTabs", () => {
     expect(harness.current.error).toBeNull();
     harness.unmount();
   });
+
+  it("waits for enabled before listing or creating, then reads once", async () => {
+    installFetch((call) => {
+      if (call.method === "GET")
+        return { status: 200, body: [] };
+      return { status: 200, body: { id: "term_1", threadId: "thread-1", title: "Terminal 1", cwd: "/tmp", status: "running", exitCode: null, cols: 80, rows: 24 } };
+    });
+    const harness = mountHook(
+      ({ enabled }: { enabled: boolean }) => useTerminalTabs("thread-1", undefined, { enabled }),
+      { enabled: false },
+    );
+    await flush();
+    expect(calls).toHaveLength(0);
+    expect(harness.current.ready).toBe(false);
+
+    // A create request while disabled would be refused by a standby host.
+    await act(async () => {
+      await harness.current.create();
+    });
+    await flush();
+    expect(calls).toHaveLength(0);
+
+    harness.setProps({ enabled: true });
+    await act(async () => {
+      await flush();
+    });
+    expect(calls.filter(call => call.method === "GET")).toHaveLength(1);
+    expect(harness.current.ready).toBe(true);
+    harness.unmount();
+  });
 });
