@@ -116,7 +116,7 @@ async fn account(server: &mut Server) -> Result<Value> {
         .call("account/read", json!({"refreshToken":false}))
         .await?;
     ensure!(
-        !value["account"].is_null() || value["requiresOpenaiAuth"] == false,
+        super::account_available(&value),
         "run codex login on the host"
     );
     Ok(value)

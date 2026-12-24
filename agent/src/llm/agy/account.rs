@@ -76,27 +76,30 @@ fn login_id(out: &[u8], err: &[u8]) -> Option<Identity> {
     account_id.or(address)
 }
 
-async fn login(path: &Path, cwd: &Path) -> Option<Identity> {
+// Subscription status may refresh over the network. Keep it cancellable,
+// but do not assume it will finish in the time of a local file read.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(12);
+async fn login(path: &Path, cwd: &Path) -> Result<Option<Identity>> {
     let read = async {
         let mut child = command(path, cwd)
             .args(["login", "--status"])
             .stderr(Stdio::piped())
-            .spawn()
-            .ok()?;
+            .spawn()?;
         let (out, err) = tokio::try_join!(
-            bounded(child.stdout.take()?, 16384),
-            bounded(child.stderr.take()?, 16384)
-        )
-        .ok()?;
-        if !child.wait().await.ok()?.success() {
-            return None;
+            bounded(child.stdout.take().expect("piped stdout"), 16384),
+            bounded(child.stderr.take().expect("piped stderr"), 16384)
+        )?;
+        match child.wait().await?.code() {
+            Some(0) => Ok(Some(login_id(&out, &err).unwrap_or(Identity::Unidentified))),
+            Some(1) => Ok(None),
+            _ => anyhow::bail!("login check failed; retry"),
         }
-        Some(login_id(&out, &err).unwrap_or(Identity::Unidentified))
     };
-    tokio::time::timeout(Duration::from_secs(3), read)
+    // An inconclusive probe must prevent this send, not invalidate a healthy
+    // binding or tell the user to log in again. The next send checks afresh.
+    tokio::time::timeout(LOGIN_TIMEOUT, read)
         .await
-        .ok()
-        .flatten()
+        .map_err(|_| anyhow::anyhow!("login check timed out; retry"))?
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,15 +147,15 @@ pub(super) fn begin() -> u64 {
     STATE.lock().begin()
 }
 
-pub(super) async fn bind(generation: u64, path: &Path, cwd: &Path, api: bool) -> bool {
+pub(super) async fn bind(generation: u64, path: &Path, cwd: &Path, api: bool) -> Result<bool> {
     let identity = if api {
         Identity::Api
-    } else if let Some(id) = login(path, cwd).await {
+    } else if let Some(id) = login(path, cwd).await? {
         id
     } else {
-        return false;
+        return Ok(false);
     };
-    STATE.lock().install(generation, identity)
+    Ok(STATE.lock().install(generation, identity))
 }
 
 impl Binding {
@@ -172,7 +175,7 @@ impl Binding {
                 .await
                 .api()
                 .then_some(Identity::Api),
-            Identity::Login(_) | Identity::Unidentified => login(path, cwd.path()).await,
+            Identity::Login(_) | Identity::Unidentified => login(path, cwd.path()).await?,
         };
         let valid = STATE.lock().check(self, observed);
         if !valid {
@@ -225,5 +228,23 @@ mod tests {
         assert!(state.check(api, Some(Identity::Api)));
         assert!(!state.check(api, None));
         assert!(state.bound.is_none());
+    }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn failing_probe_is_distinct_from_an_explicit_sign_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for exit in [0, 1, 2] {
+        let exe = dir.path().join(format!("agy-{exit}"));
+        std::fs::write(&exe, format!("#!/bin/sh\necho private >&2\nexit {exit}\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let result = login(&exe, dir.path()).await;
+        match exit {
+            0 => assert!(matches!(result, Ok(Some(Identity::Unidentified)))),
+            1 => assert!(matches!(result, Ok(None))),
+            _ => assert!(!result.err().unwrap().to_string().contains("private")),
+        }
     }
 }

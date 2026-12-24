@@ -563,6 +563,9 @@ fn discovery_distinguishes_login_from_visibility_of_a_public_catalog() {
         checked_catalog(None, vec![go.clone()], Some(false)).0.state,
         "login_required"
     );
+    let (status, stale) = checked_catalog(None, vec![go.clone()], None);
+    assert_eq!(status.state, "failed");
+    assert!(stale.is_empty());
     assert_eq!(checked_catalog(None, vec![go], Some(true)).0.state, "ready");
     assert_eq!(
         checked_catalog(None, vec![], Some(true)).0.state,

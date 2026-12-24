@@ -251,10 +251,11 @@ async fn check(status: &mut Status) -> Result<Vec<Model>> {
     status.state = "incompatible";
     let mut server = Server::connect(binary).await?;
     status.version.clone_from(&server.version);
+    status.state = "failed";
     let account = server
         .call("account/read", json!({"refreshToken":false}))
         .await?;
-    if account["account"].is_null() && account["requiresOpenaiAuth"] != false {
+    if !super::account_available(&account) {
         status.state = "login_required";
         return Ok(vec![]);
     }
@@ -263,6 +264,7 @@ async fn check(status: &mut Status) -> Result<Vec<Model>> {
         status.state = "no_models";
         return Ok(vec![]);
     };
+    status.state = "incompatible";
     let target = ResolvedModelTarget::from_model(first, String::new(), None, None)?;
     let request = ModelRequest {
         model: first.id.clone(),
@@ -302,7 +304,12 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
     };
     let models = match tokio::time::timeout(Duration::from_secs(10), check(&mut status)).await {
         Ok(Ok(models)) => models,
-        Ok(Err(_)) => vec![], // Do not forward server errors containing local account details.
+        Ok(Err(e)) => {
+            if e.is::<super::LoginRequired>() {
+                status.state = "login_required";
+            }
+            vec![] // Never expose account diagnostics.
+        }
         Err(_) => {
             status.state = "timeout";
             vec![]

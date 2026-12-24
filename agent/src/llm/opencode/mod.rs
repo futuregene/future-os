@@ -268,6 +268,10 @@ fn connected(value: &Value) -> Option<bool> {
             continue;
         };
         for item in connections {
+            if !item.is_object() {
+                unknown = true;
+                continue;
+            }
             match (item["type"].as_str(), &item["status"]) {
                 (Some("credential" | "env"), Value::Null) => return Some(true),
                 (_, status) if status["status"] == "needs_auth" => (),
@@ -294,6 +298,11 @@ fn checked_catalog(
     mut rows: Vec<Model>,
     connected: Option<bool>,
 ) -> (Status, Vec<Model>) {
+    if connected.is_none() {
+        // A missing or malformed integration snapshot cannot authorize Go,
+        // even if a previous account's catalogue is still loaded by the CLI.
+        return (Status::checked("failed", version), Vec::new());
+    }
     if connected == Some(false) {
         // Only visibly public zero-priced entries remain usable as a guest.
         rows.retain(|m| {
@@ -307,12 +316,10 @@ fn checked_catalog(
         status.login_suggested = true;
         return (status, rows);
     }
-    let state = if !rows.is_empty() {
-        "ready"
-    } else if connected.is_some() {
+    let state = if rows.is_empty() {
         "no_models"
     } else {
-        "failed"
+        "ready"
     };
     (Status::checked(state, version), rows)
 }
@@ -336,11 +343,15 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
         // Let one CLI initialize its local store first. Competing cold starts
         // can fail before the server announces readiness. Re-read a missing
         // connection after warming the catalogue rather than caching a race.
-        let mut login = connection(&path).await;
+        let initial = connection(&path).await;
         let models = catalog(&path).await?;
-        if login != Some(true) {
-            login = connection(&path).await.or(login);
-        }
+        // Also detect logout while the catalogue was warming. A late failed
+        // probe must not revive a previously authenticated model list.
+        let latest = connection(&path).await;
+        let login = match (initial, latest) {
+            (Some(false), None) => Some(false),
+            (_, value) => value,
+        };
         Ok::<_, anyhow::Error>((models, login))
     };
     let (state, models) = match timeout(Duration::from_secs(15), probe).await {

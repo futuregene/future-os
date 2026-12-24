@@ -165,7 +165,7 @@ async fn inspect(
     }
     *quota = snapshot;
     let rows = catalogue(std::str::from_utf8(&out)?, quota.api());
-    if !rows.is_empty() && !account::bind(generation, path, cwd.path(), quota.api()).await {
+    if !rows.is_empty() && !account::bind(generation, path, cwd.path(), quota.api()).await? {
         return Ok(("login_required", vec![]));
     }
     Ok((
