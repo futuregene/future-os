@@ -132,7 +132,7 @@ export function RemoteHubView({
       onToggleLeftPanel={onToggleLeftPanel}
       title={t("title")}
     >
-      <div className="space-y-4">
+      <div className="space-y-3">
         <p className="text-sm text-ink-muted" data-testid="remote-hub-lead">{t("lead")}</p>
 
         <Direction
@@ -196,7 +196,7 @@ function Shell({
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-8">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 lg:px-8">
         <div className="mx-auto w-full max-w-3xl">{children}</div>
       </div>
     </section>
@@ -223,12 +223,12 @@ function Direction({
 }) {
   return (
     <section
-      className="rounded-lg border border-line-soft bg-surface-subtle p-4"
+      className="rounded-lg border border-line-soft bg-surface-subtle px-4 py-3"
       data-testid={testId}
     >
       <h2 className="text-sm font-semibold text-ink">{title}</h2>
       <p className="mt-1 text-xs leading-5 text-ink-muted">{subtitle}</p>
-      <div className="mt-4">{children}</div>
+      <div className="mt-3">{children}</div>
     </section>
   );
 }

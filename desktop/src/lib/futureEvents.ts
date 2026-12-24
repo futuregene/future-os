@@ -76,6 +76,8 @@ export interface FutureEventMap {
    * keystrokes. The Composer ignores this while it cannot hold a caret.
    */
   "focus-composer": void;
+  /** The local # picker needs the recent page even if the rail is in tree view. */
+  "session-mentions-requested": void;
   /**
    * The onboarding init flow finished syncing the Future model catalog into the
    * agent — `useAgentConnection` should refresh immediately so the composer has
