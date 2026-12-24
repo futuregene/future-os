@@ -1,3 +1,4 @@
+import * as Clipboard from "expo-clipboard";
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { Switch, Text, TextInput } from "react-native";
@@ -962,4 +963,19 @@ test("a failed adapter read can be retried without exposing ordinary switches fo
   await act(async () => button("common.retry").props.onPress());
   expect(modelSwitch("GPT").props.value).toBe(false);
   expect(mockRemote.listSettingsModels).toHaveBeenCalledTimes(1);
+});
+
+test("AGY instructions target the paired desktop and disappear after a successful recheck", async () => {
+  mockRemote.capabilities.add("agy_adapter_v1");
+  mockRemote.agyAdapter.mockResolvedValue({ enabled: true, state: "login_required", modelCount: 0 });
+  await openProviders();
+  expect(rendered()).toContain("desktopSettings.agy.setup.paired");
+  expect(rendered()).toContain("agy login");
+  const copied = jest.spyOn(Clipboard, "setStringAsync").mockResolvedValue(true);
+  await act(async () => button("desktopSettings.agy.setup.copy").props.onPress());
+  expect(copied).toHaveBeenCalledWith("agy login");
+  copied.mockRestore();
+  mockRemote.agyAdapter.mockResolvedValue({ enabled: true, state: "ready", modelCount: 1 });
+  await act(async () => button("desktopSettings.agy.recheck").props.onPress());
+  expect(rendered()).not.toContain("agy login");
 });

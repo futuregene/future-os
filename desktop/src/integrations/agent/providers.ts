@@ -48,6 +48,11 @@ export function agyAdapter(...args: CliAdapterArgs) {
   return invokeCommand<CliAdapterStatus>("agy_adapter", cliAdapterPayload(args));
 }
 
+/** Only the local desktop can initiate browser authorization. No auth data crosses IPC. */
+export function signInAgy() {
+  return invokeCommand<boolean>("sign_in_agy");
+}
+
 export interface BuiltinProvider {
   id: string;
   name: string;

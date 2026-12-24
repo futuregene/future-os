@@ -463,3 +463,19 @@ it("gates OpenCode independently and leaves individual switches to Models", asyn
   expect(panel.button("Recheck")).toBeDefined();
   await panel.unmount();
 });
+
+it("guides AGY login on the paired desktop and never signs in locally", async () => {
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "remote_agy_adapter")
+      return { enabled: true, state: "login_required" };
+    return args.command.type === "list_models" ? { models: [] } : hostView();
+  });
+  const panel = await mount({ peer: peer({ features: ["provider_management_v1", "agy_adapter_v1"] }) });
+  expect(panel.text()).toContain("paired computer");
+  expect(panel.text()).toContain("agy login");
+  expect(panel.button("Sign in with Google")).toBeUndefined();
+  await act(async () => panel.button("Recheck")!.click());
+  expect(invoke).toHaveBeenCalledWith("remote_agy_adapter", { action: "recheck", desktopId: "desktop_a" });
+  expect(invoke.mock.calls.some(([command]) => command === "sign_in_agy")).toBe(false);
+  await panel.unmount();
+});

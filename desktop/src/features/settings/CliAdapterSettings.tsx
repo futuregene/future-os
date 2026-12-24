@@ -5,6 +5,9 @@ import { useTranslation } from "react-i18next";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { HelpTip } from "../../components/ui/HelpTip";
+import { useCopyState } from "../../components/ui/useCopyState";
+import { signInAgy } from "../../integrations/agent/providers";
+import { openExternalUrl } from "../../integrations/storage/files";
 import { formatDateTime } from "../../lib/date";
 import { SettingsRow, Switch } from "./SettingsPrimitives";
 import { useCliAdapter } from "./useCliAdapter";
@@ -19,6 +22,8 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
   const { data, error, pending, failed, reload, change } = useCliAdapter(adapter, desktopId, onChanged);
   const state = pending || !data ? "checking" : data.state;
   const diagnostic = !["checking", "disabled", "ready"].includes(state);
+  const setup = adapter === "agy" && data?.enabled && !error
+    && (state === "login_required" || state === "not_installed" || state === "incompatible");
   const showQuota = adapter === "agy" && data?.enabled && state === "ready" && !error;
   const message = t(`providers.${adapter}.state.${state}`, { defaultValue: t(`providers.${adapter}.state.failed`) });
   const details = data?.enabled && state !== "checking" && !error
@@ -44,7 +49,19 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
       description={(showQuota || diagnostic || error || failed) && (
         <div aria-live="polite">
           {showQuota && <AgyQuota quota={data.agyQuota} />}
-          {diagnostic && !error ? <p className="text-danger">{message}</p> : null}
+          {setup
+            ? (
+                <AgySetup
+                  key={`${desktopId ?? "local"}:${state}`}
+                  remote={desktopId !== undefined}
+                  state={state}
+                  onDone={() => {
+                    reload();
+                    onChanged?.();
+                  }}
+                />
+              )
+            : diagnostic && !error ? <p className="text-danger">{message}</p> : null}
           {error || failed ? <p className="text-danger">{t(error ? `providers.${adapter}.unavailable` : `providers.${adapter}.saveFailed`)}</p> : null}
         </div>
       )}
@@ -114,4 +131,54 @@ function AgyQuota({ quota }: { quota: CliAdapterStatus["agyQuota"] }) {
       </p>
     );
   });
+}
+
+function AgySetup({ remote, state, onDone }: { remote: boolean; state: string; onDone: () => void }) {
+  const { t } = useTranslation("settings");
+  const { copy, copiedKey } = useCopyState();
+  const [waiting, setWaiting] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const login = state === "login_required";
+  const install = "https://antigravity.google/docs/install?tab=cli";
+
+  async function start() {
+    setFailed(false);
+    try {
+      if (!login) {
+        await openExternalUrl(install);
+        return;
+      }
+      if (remote || waiting)
+        return;
+      setWaiting(true);
+      if (await signInAgy())
+        onDone();
+      else
+        setFailed(true);
+    }
+    catch {
+      setFailed(true);
+    }
+    finally {
+      setWaiting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1.5 py-1">
+      <p>{login ? t(remote ? "providers.agy.setup.paired" : "providers.agy.setup.local") : t(`providers.agy.state.${state}`)}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        {(!remote || !login) && (
+          <Button disabled={waiting} onClick={() => void start()} size="xs" variant={login ? "primary" : "secondary"}>
+            {login ? t(waiting ? "providers.agy.setup.waiting" : "providers.agy.setup.signIn") : t("providers.agy.setup.guide")}
+          </Button>
+        )}
+        <Button size="xs" onClick={() => void copy("agy login")} variant="ghost">
+          <code className="select-text text-ink">agy login</code>
+          {copiedKey ? t("common:copied") : t("providers.agy.setup.copy")}
+        </Button>
+      </div>
+      {failed && <p role="alert" className="wrap-break-word text-danger">{login ? t("providers.agy.setup.fallback") : install}</p>}
+    </div>
+  );
 }

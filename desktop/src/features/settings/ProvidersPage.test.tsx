@@ -10,6 +10,9 @@ import { ProvidersPage } from "./ProvidersPage";
 
 const mocks = vi.hoisted(() => ({
   agyAdapter: vi.fn(),
+  signInAgy: vi.fn(),
+  openExternalUrl: vi.fn(),
+  copyText: vi.fn(),
   codexAdapter: vi.fn(),
   opencodeAdapter: vi.fn(),
   deleteCustomProvider: vi.fn(),
@@ -24,6 +27,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../integrations/agent/providers", () => ({
   agyAdapter: mocks.agyAdapter,
+  signInAgy: mocks.signInAgy,
   codexAdapter: mocks.codexAdapter,
   opencodeAdapter: mocks.opencodeAdapter,
   deleteCustomProvider: mocks.deleteCustomProvider,
@@ -35,6 +39,8 @@ vi.mock("../../integrations/agent/providers", () => ({
   upsertCustomProvider: mocks.upsertCustomProvider,
 }));
 
+vi.mock("../../integrations/storage/files", () => ({ openExternalUrl: mocks.openExternalUrl }));
+vi.mock("../../lib/clipboard", () => ({ copyText: mocks.copyText }));
 vi.mock("../../integrations/agent/agentClient", () => ({ syncFutureModels: mocks.syncFutureModels }));
 
 // The two dialogs are exercised by their own suites; here they are stubs that
@@ -645,6 +651,8 @@ it("explains Antigravity media input, tool approval and the separate title model
   await act(async () => container.querySelector<HTMLButtonElement>("[role=switch][aria-label='Antigravity CLI']")!.click());
   expect(mocks.agyAdapter.mock.calls).toEqual([["status"], ["enable"], ["status"]]);
   expect(container.textContent).toContain("Sign in to Antigravity CLI");
+  expect(mocks.signInAgy).not.toHaveBeenCalled();
+  expect(button(container, "Sign in with Google")).toBeDefined();
   expect(mocks.codexAdapter.mock.calls).toEqual([["status"]]);
   expect(mocks.opencodeAdapter.mock.calls).toEqual([["status"]]);
 });
@@ -712,4 +720,38 @@ it("keeps model controls off Providers even when OpenCode has discovered models"
   expect(container.textContent).not.toContain("Foo");
   expect(container.querySelector("input[type=checkbox]")).toBeNull();
   expect(button(container, "Recheck")).toBeDefined();
+});
+
+it("offers a local browser action only on explicit click and refreshes after the native login check", async () => {
+  mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
+  const changed = vi.fn();
+  const container = await renderPage({ onProvidersChanged: changed });
+  mocks.signInAgy.mockRejectedValueOnce(new Error("sensitive diagnostic"));
+  await act(async () => button(container, "Sign in with Google")!.click());
+  expect(container.textContent).toContain("Sign-in was not confirmed");
+  expect(container.textContent).not.toContain("sensitive diagnostic");
+  expect(changed).not.toHaveBeenCalled();
+  await act(async () => button(container, "agy loginCopy command")!.click());
+  expect(mocks.copyText).toHaveBeenCalledWith("agy login");
+  let done!: (value: boolean) => void;
+  mocks.signInAgy.mockReturnValueOnce(new Promise<boolean>((resolve) => {
+    done = resolve;
+  }));
+  await act(async () => button(container, "Sign in with Google")!.click());
+  expect(button(container, "Waiting for Google…")!.disabled).toBe(true);
+  mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "ready" });
+  await act(async () => done(true));
+  expect(mocks.agyAdapter.mock.calls).toEqual([["status"], ["status"]]);
+  expect(changed).toHaveBeenCalledOnce();
+  expect(container.textContent).not.toContain("agy login");
+  expect(container.textContent).toContain("Ready");
+});
+
+it.each(["not_installed", "incompatible"])("links to the CLI installer for %s without launching login", async (state) => {
+  mocks.agyAdapter.mockResolvedValue({ enabled: true, state });
+  const container = await renderPage();
+  expect(button(container, "Sign in with Google")).toBeUndefined();
+  await act(async () => button(container, "Installation guide")!.click());
+  expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://antigravity.google/docs/install?tab=cli");
+  expect(mocks.signInAgy).not.toHaveBeenCalled();
 });
