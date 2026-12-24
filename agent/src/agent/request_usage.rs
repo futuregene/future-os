@@ -156,6 +156,19 @@ impl Pricing {
             "cacheReadTokens":u.cache_read_tokens.unwrap_or_default(),"cacheWriteTokens":u.cache_write_tokens.unwrap_or_default(),
             "source": "unknown"
         });
+        if self.model.starts_with("agy-cli/") {
+            if let Some(agy) = u.provider_metadata.as_ref().and_then(|m| m.get("agy")) {
+                if agy["nativeCompaction"] == true {
+                    row["agyNativeCompaction"] = json!(true);
+                }
+                if let Some(continued) = agy["continued"].as_bool() {
+                    row["agyContinued"] = json!(continued);
+                }
+                if let Some(parts) = agy["fragments"].as_u64() {
+                    row["agyFragments"] = json!(parts);
+                }
+            }
+        }
         if self.title_unknown(u) {
             row["estimatePartial"] = json!(true);
             row["titleUsageUnknown"] = json!(true);

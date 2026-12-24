@@ -271,9 +271,42 @@ fn verify_agent(startup: &[u8]) -> Result<()> {
     Ok(())
 }
 
+// When agy compacts natively, the summary retains the visible user request
+// but may keep only a filename for an embedded resource. Keep an anchor for
+// the latest user instruction, never tool output, on high-pressure continuations.
+pub(super) fn anchor(p: &Prompt, pressure: bool) -> String {
+    let neutral = "Process the attached FutureOS transcript fragment.";
+    if !pressure {
+        return neutral.into();
+    }
+    let Some(text) = p
+        .history
+        .last()
+        .filter(|v| v["role"] == "user")
+        .and_then(|v| v["content"][0]["text"].as_str())
+    else {
+        return neutral.into();
+    };
+    let excerpt = if text.len() <= 6000 {
+        text.to_owned()
+    } else {
+        format!(
+            "{} … [excerpt] … {}",
+            &text[..text.floor_char_boundary(2700)],
+            &text[text.ceil_char_boundary(text.len() - 2700)..]
+        )
+    };
+    format!(
+        "{neutral} Latest user request (also in the transcript): {}",
+        json!(excerpt)
+    )
+}
+
 pub(super) struct Client {
     pipe: Pipe,
-    pub child: tokio::process::Child,
+    pub child: super::owned::Owned,
+    title_pending: bool,
+    used: u64,
     _schemas: Option<Schemas>,
     generation: u64,
     model: String,
@@ -287,6 +320,7 @@ impl Client {
         let log = dir.join("acp-start.log");
         let (_schemas, servers) = schemas(p).await?;
         let mut child = command(path, dir)
+            .env("FUTURE_AGY_STAGE", super::stage::path(dir))
             .args([
                 "acp",
                 "--agent",
@@ -333,6 +367,7 @@ impl Client {
             .filter(|s| !s.is_empty())
             .context("missing session ID")?
             .into();
+        let child = super::owned::Owned::new(child, path, &startup, &pipe.session)?;
         pipe.rpc(
             3,
             "session/set_model",
@@ -343,10 +378,27 @@ impl Client {
             pipe,
             child,
             _schemas,
+            title_pending: true,
+            used: 0,
             generation: super::catalog::generation(),
             model: id.to_owned(),
             capabilities: caps["promptCapabilities"].clone(),
         })
+    }
+    pub async fn stage(&mut self, body: &str, turn: u64) -> Result<()> {
+        let pipe = &mut self.pipe;
+        let r = pipe
+            .rpc(
+                turn + 3,
+                "session/prompt",
+                json!({"sessionId":pipe.session,"prompt":[{"type":"text","text":body}]}),
+            )
+            .await?;
+        ensure!(
+            r["stopReason"] == "end_turn" && r.get("usage").is_none(),
+            "agy did not confirm context staging without generation"
+        );
+        Ok(())
     }
     pub async fn turn(
         &mut self,
@@ -375,7 +427,7 @@ impl Client {
         // ACP titles use the visible text and attachments. Never put the actual
         // transcript, tool arguments or file contents into the title text.
         let mut blocks = vec![
-            json!({"type":"text","text":"Process the attached FutureOS transcript fragment."}),
+            json!({"type":"text","text":anchor(p,!self.title_pending && self.used>=128_000)}),
             json!({"type":"resource","resource":{"uri":format!("file:///futureos-{turn}.txt"),"mimeType":"text/plain","text":input}}),
         ];
         blocks.extend_from_slice(&p.images[media..]);
@@ -389,6 +441,7 @@ impl Client {
         let mut reply = Reply::default();
         let mut batch = Batch::default();
         let mut size = None;
+        let mut updates = 0;
         let events = loop {
             let v = pipe.next(id).await?;
             if let Some(r) = v.get("result") {
@@ -396,11 +449,21 @@ impl Client {
                 if let Some(size) = size {
                     super::catalog::observe(self.generation, &self.model, size);
                 }
-                if turn == 1 {
+                if std::mem::take(&mut self.title_pending) {
                     counts.provider_metadata = Some(serde_json::Map::from_iter([(
                         "agy".into(),
                         json!({"titleUsageUnknown":true}),
                     )]));
+                }
+                if updates > 1 && self.used > 0 && self.used < counts.total_tokens as u64 {
+                    // agy includes its internal summary call in turnUsage. This
+                    // is a new cache baseline, not a full prefix hit.
+                    counts
+                        .provider_metadata
+                        .get_or_insert_with(Default::default)
+                        .entry("agy")
+                        .or_insert_with(|| json!({}))["nativeCompaction"] = json!(true);
+                    tracing::info!(used = self.used, "Antigravity compacted native context");
                 }
                 if !batch.calls.is_empty() {
                     ensure!(
@@ -443,6 +506,10 @@ impl Client {
                 Some("usage_update") => {
                     if u["_meta"]["antigravity"]["turnUsage"].is_object() {
                         size = u["size"].as_u64();
+                        updates += 1;
+                        if let Some(used) = u["used"].as_u64() {
+                            self.used = used;
+                        }
                     }
                 }
                 Some(

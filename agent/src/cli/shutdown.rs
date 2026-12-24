@@ -23,6 +23,23 @@ impl ShutdownGuard {
     pub(super) fn start() -> io::Result<(Self, ShutdownRequest)> {
         let signals =
             futures_util::stream::repeat_with(tokio::signal::ctrl_c).then(|signal| signal);
+        // Service managers use SIGTERM. Give owned CLI workers the same bounded
+        // drain as Ctrl-C; construct the listener on the watcher runtime.
+        #[cfg(unix)]
+        let signals = futures_util::stream::select(
+            signals,
+            futures_util::stream::unfold(None, |previous| async move {
+                use tokio::signal::unix::{signal, SignalKind};
+                let mut sig = match previous {
+                    Some(s) => s,
+                    None => match signal(SignalKind::terminate()) {
+                        Ok(s) => s,
+                        Err(e) => return Some((Err(e), None)),
+                    },
+                };
+                sig.recv().await.map(|()| (Ok(()), Some(sig)))
+            }),
+        );
         Self::with_signals(signals, SHUTDOWN_GRACE)
     }
 

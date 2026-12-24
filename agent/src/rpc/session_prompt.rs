@@ -43,10 +43,10 @@ struct ScheduledSettingsSnapshot {
 }
 
 mod image_snapshots;
-use image_snapshots::FrozenImages;
+use image_snapshots::FrozenMedia;
 
 pub(super) struct AcceptedRunSnapshot {
-    frozen_images: FrozenImages,
+    frozen_media: FrozenMedia,
     pub(super) automatic_persistent: bool,
     run_loop: crate::agent::Loop,
     settings: ScheduledSettingsSnapshot,
@@ -484,16 +484,16 @@ impl ServerSession {
             .independent_copy();
         // A transport retry returns the original acceptance even after the
         // source file has disappeared. Never re-snapshot it on replay.
-        let frozen_images = if self.scheduler.knows_request(client_request_id) {
-            FrozenImages::default()
+        let frozen_media = if self.scheduler.knows_request(client_request_id) {
+            FrozenMedia::default()
         } else {
-            self.freeze_images(attachments, &settings.model)?
+            self.freeze_media(attachments, &settings.model)?
         };
         let payload = serde_json::to_value(ScheduledPromptPayload {
             message: prompt.message.to_string(),
             model_context: prompt.model_context.to_string(),
             images: images.to_vec(),
-            // Display paths stay intact. Only images have a separately owned snapshot.
+            // Display paths stay intact. Media snapshots live outside the scheduler JSON.
             attachments: attachments.to_vec(),
             // The card's answer travels with the acceptance. Whatever the
             // message says is still what a run sends (the sentence is built on
@@ -566,7 +566,7 @@ impl ServerSession {
         let queue_only = queue_only || compacting;
         if queue_only && !self.ephemeral {
             let mut message =
-                frozen_images.message(prompt, images, attachments, Default::default());
+                frozen_media.message(prompt, images, attachments, FrozenMedia::RECEIPT_INPUTS);
             let metadata = message.metadata.get_or_insert_with(serde_json::Map::new);
             metadata.insert("run_id".into(), ack.run_id.clone().into());
             metadata.insert("client_request_id".into(), client_request_id.into());
@@ -607,7 +607,7 @@ impl ServerSession {
         self.scheduled_snapshots.insert(
             ack.run_id.clone(),
             AcceptedRunSnapshot {
-                frozen_images,
+                frozen_media,
                 run_loop,
                 settings,
                 automatic_persistent: prompt.automatic_persistent,
@@ -716,7 +716,7 @@ impl ServerSession {
             .scheduled_snapshots
             .get(run_id)
             .ok_or_else(|| crate::runtime::RunQueueError::RunNotQueued(run_id.to_owned()))?;
-        let added = self.freeze_images(&attachments, &snapshot.settings.model)?;
+        let added = self.freeze_media(&attachments, &snapshot.settings.model)?;
         let appended: Vec<serde_json::Value> = attachments
             .iter()
             .map(|attachment| serde_json::to_value(attachment).unwrap_or(serde_json::Value::Null))
@@ -728,16 +728,16 @@ impl ServerSession {
             .scheduled_snapshots
             .get_mut(run_id)
             .expect("checked before editing");
-        snapshot.frozen_images.append(added);
+        snapshot.frozen_media.append(added);
         if self.ephemeral {
             return Ok(());
         }
         let payload: ScheduledPromptPayload = serde_json::from_value(edited.payload)?;
-        let mut user = snapshot.frozen_images.message(
+        let mut user = snapshot.frozen_media.message(
             PromptText::new(&payload.message, &payload.model_context),
             &payload.images,
             &payload.attachments,
-            Default::default(),
+            FrozenMedia::RECEIPT_INPUTS,
         );
         let metadata = user.metadata.get_or_insert_with(serde_json::Map::new);
         metadata.insert("run_id".into(), edited.run_id.clone().into());
@@ -857,8 +857,8 @@ impl ServerSession {
                     .scheduled_snapshots
                     .remove(&trailing.run_id)
                     .ok_or_else(missing)?;
-                snapshot.frozen_images.append(next.frozen_images);
-                next.frozen_images = snapshot.frozen_images;
+                snapshot.frozen_media.append(next.frozen_media);
+                next.frozen_media = snapshot.frozen_media;
                 snapshot = next;
             }
             // Keep the payload's own copy of the effective settings consistent, so a
@@ -1047,9 +1047,9 @@ impl ServerSession {
         // A cold handle may have loaded neither history nor its checkpoint.
         // Both are no-ops on the normal hot path.
         self.ensure_checkpoint_loaded()?;
-        let frozen_images;
+        let frozen_media;
         let (verbose, mut run_loop) = if let Some(snapshot) = accepted_snapshot {
-            frozen_images = snapshot.frozen_images;
+            frozen_media = snapshot.frozen_media;
             let mut run_loop = snapshot.run_loop;
             run_loop.tools = self.apply_model_tool_gate(effective_tools.clone(), &run_loop.tools);
             self.swap_token_counters_into_loop(&mut run_loop);
@@ -1065,7 +1065,7 @@ impl ServerSession {
             run_loop.config.system_prompt = system_prompt.clone();
             (run_loop.verbose, run_loop)
         } else {
-            frozen_images = self.freeze_images(attachments, &run_model)?;
+            frozen_media = self.freeze_media(attachments, &run_model)?;
             let mut shared = self
                 .agent_loop
                 .try_write()
@@ -1132,11 +1132,11 @@ impl ServerSession {
             future_fusion::UserImages::default()
         };
         if preserve_user_images {
-            frozen_images.add_candidates(&mut user_images);
+            frozen_media.add_candidates(&mut user_images);
         }
         let mut user_message =
-            Some(frozen_images.message(prompt, images, attachments, model_modalities));
-        drop(frozen_images);
+            Some(frozen_media.message(prompt, images, attachments, model_modalities));
+        drop(frozen_media);
 
         // NOTE: No content-based dedup here. Idempotency for transport-level
         // retries is enforced atomically by SessionRuntime::begin.

@@ -37,7 +37,7 @@ fn model_context_is_not_part_of_the_visible_user_text() {
         &[],
         &[],
         true,
-        &none_loader,
+        |_| None,
     );
 
     assert_eq!(msg.display_text(), "vcf_filter_client.py 是干嘛的");

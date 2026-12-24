@@ -2,8 +2,10 @@
 mod acp;
 mod catalog;
 pub(crate) use catalog::calibrated;
+mod owned;
 mod protocol;
 mod session;
+mod stage;
 pub(crate) use session::{forget, reset};
 tokio::task_local! {pub(crate) static SESSION:String;}
 #[cfg(test)]
@@ -183,9 +185,15 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
 #[error("Antigravity: {0}")]
 pub(crate) struct RequestError(String);
 
+// Only a local cold replay rejection, before any invocation, may ask the
+// normal compaction path to retry. Never replay a CLI error or partial turn.
+#[derive(Debug, thiserror::Error)]
+#[error("Antigravity: {0}")]
+pub(crate) struct ReplayLimit(pub(super) String);
+
 struct Output {
     tx: mpsc::Sender<Event>,
-    start: Option<oneshot::Sender<Result<(), RequestError>>>,
+    start: Option<oneshot::Sender<Result<()>>>,
 }
 impl Output {
     async fn send(&mut self, event: Event) -> Result<()> {
@@ -234,7 +242,11 @@ pub(super) async fn stream(
             result=dispatch(session,target,request,&mut output)=>result,
         };
         if let Err(e) = result {
-            let error = RequestError(e.to_string());
+            let error = if e.is::<ReplayLimit>() {
+                e
+            } else {
+                RequestError(e.to_string()).into()
+            };
             if let Some(start) = output.start.take() {
                 let _ = start.send(Err(error));
             } else {
