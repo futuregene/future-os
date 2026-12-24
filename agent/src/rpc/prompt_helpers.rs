@@ -397,6 +397,7 @@ pub(super) fn build_user_message(
 /// projections deliberately expose only the first text block.
 /// `supports` accepts either a `bool` (image-only, older callers) or the full
 /// [`crate::types::InputModalities`] set.
+#[cfg(test)]
 pub(super) fn build_user_message_with_model_context(
     msg: &str,
     model_context: &str,
@@ -404,6 +405,26 @@ pub(super) fn build_user_message_with_model_context(
     attachments: &[crate::types::Attachment],
     supports: impl Into<crate::types::InputModalities>,
     load_media: impl Fn(usize) -> Option<crate::types::ContentBlock>,
+) -> crate::types::AgentMessage {
+    build_frozen_user_message(
+        msg,
+        model_context,
+        images,
+        attachments,
+        supports,
+        load_media,
+        |_| false,
+    )
+}
+
+pub(super) fn build_frozen_user_message(
+    msg: &str,
+    model_context: &str,
+    images: &[crate::types::ImageContent],
+    attachments: &[crate::types::Attachment],
+    supports: impl Into<crate::types::InputModalities>,
+    load_media: impl Fn(usize) -> Option<crate::types::ContentBlock>,
+    has_sidecar: impl Fn(&crate::types::Attachment) -> bool,
 ) -> crate::types::AgentMessage {
     use crate::types::ContentBlock;
     let supports = supports.into();
@@ -431,7 +452,9 @@ pub(super) fn build_user_message_with_model_context(
             _ => false,
         };
         content.extend(snapshot);
-        if inline {
+        // Run-local snapshots must not also invite a tool to open a mutable
+        // path. Keep the original attachment metadata for the UI only.
+        if inline || has_sidecar(att) {
             continue;
         }
         let name = if att.name.is_empty() {

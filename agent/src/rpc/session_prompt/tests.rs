@@ -3570,6 +3570,34 @@ async fn queued_images_freeze_per_submission_and_survive_reload() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn ordinary_attachments_and_context_cannot_opt_in_to_an_agy_pdf_read() {
+    let fixture = run_fixture(ScriptedProvider::new(vec![]), "pdf-opt-in");
+    let attachment = crate::types::Attachment {
+        path: fixture
+            .workspace()
+            .join("missing.pdf")
+            .to_string_lossy()
+            .into_owned(),
+        kind: "file".into(),
+        ..Default::default()
+    };
+    for (model, text) in [
+        ("agy-cli/unavailable", "read /agy-pdf"),
+        ("mock", "/agy-pdf read"),
+    ] {
+        let media = fixture
+            .session
+            .freeze_media(
+                std::slice::from_ref(&attachment),
+                model,
+                PromptText::new(text, "/agy-pdf read"),
+            )
+            .unwrap();
+        assert!(media.pdfs.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn queued_audio_video_keep_each_revision_through_dispatch_and_interrupted_recovery() {
     use crate::types::{Attachment, ContentBlock};
     for interrupted in [false, true] {

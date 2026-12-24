@@ -67,6 +67,9 @@ impl Prefix {
 impl Prompt {
     pub(super) fn input_from(&self, start: usize) -> String {
         let mut body = json!({"history":&self.history[start..]});
+        if let Some(n) = self.response_budget {
+            body["responseBudgetTokens"] = json!(n);
+        }
         if self.tools_enabled() {
             body["hostServer"] = json!(self.server);
         }
@@ -331,11 +334,14 @@ pub(super) async fn run(
     // Never read authentication material. Treat CLI configuration changes
     // as a cold start even when the advertised model ID is unchanged.
     let prefs = home.join(".gemini/antigravity-cli/settings.json");
+    let binding = super::account::Binding::current()?;
+    binding.verify(path).await?;
     if acp {
         acp::check_credits(&prefs)?;
     }
     let settings_stamp = std::fs::metadata(&prefs).and_then(|m| m.modified()).ok();
     let key = hash(&(
+        binding.generation(),
         id,
         path,
         acp,
@@ -379,7 +385,13 @@ pub(super) async fn run(
     let fragment_count = parts.len();
     let mut worker = match reused {
         Some((w, _)) => w,
-        None => Worker::start(path, id, &p, acp, key).await?,
+        None => {
+            let worker = Worker::start(path, id, &p, acp, key).await?;
+            // A fresh CLI can load a different login during startup. Never send
+            // any part of the transcript until its route is still confirmed.
+            binding.verify(path).await?;
+            worker
+        }
     };
     // The first ACP prompt may be forwarded to the native title model.
     // Use an empty-of-data control step before attaching any media.
@@ -426,7 +438,8 @@ pub(super) async fn run(
             reason: FinishReason::Stop | FinishReason::ToolCalls,
             ..
         })
-    ) && !out.tx.is_closed()
+    ) && binding.reusable()
+        && !out.tx.is_closed()
     {
         let prefix = Prefix::after(&mut p, &text, &events);
         park(epoch, session, worker, prefix);

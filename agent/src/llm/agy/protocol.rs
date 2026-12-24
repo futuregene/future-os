@@ -5,12 +5,47 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, future::Future, sync::Arc};
+
+// A run-local sidecar, not part of AgentMessage: no history, receipts, exports,
+// auxiliary models or retries of an earlier user turn can hydrate a PDF path.
+pub(crate) struct PdfSnapshot {
+    pub bytes: Vec<u8>,
+    pub _permit: tokio::sync::SemaphorePermit<'static>,
+}
+
+impl PdfSnapshot {
+    pub const FILE_LIMIT: usize = super::acp::FILE_LIMIT;
+    pub const PROMPT_LIMIT: usize = super::acp::PROMPT_LIMIT;
+}
+
+pub(crate) struct PdfBatch {
+    pub session: String,
+    pub entry: String,
+    pub model: String,
+    pub files: Vec<PdfSnapshot>,
+}
+
+tokio::task_local! {
+    pub(crate) static PDFS: Option<Arc<PdfBatch>>;
+}
+
+// Capture before spawn. Only the agent loop's main request has SESSION; in
+// particular an auxiliary summary using the same model must not inherit PDFs.
+pub(super) fn inherit_pdfs<F: Future>(task: F) -> impl Future<Output = F::Output> {
+    let pdfs = PDFS.try_with(Clone::clone).ok().flatten().filter(|batch| {
+        super::SESSION
+            .try_with(|s| !s.is_empty() && *s == batch.session)
+            .unwrap_or(false)
+    });
+    PDFS.scope(pdfs, task)
+}
 
 pub(super) struct Prompt {
     pub history: Vec<Value>,
     pub media_offsets: Vec<usize>,
     pub media_sizes: Vec<usize>,
+    pub response_budget: Option<i32>,
     instruction: String,
     pub images: Vec<Value>,
     pub tools: BTreeMap<String, Value>,
@@ -23,6 +58,7 @@ impl Prompt {
         let mut images = vec![];
         let mut media_sizes = vec![];
         let mut media_offsets = vec![];
+        let mut pdfs = PDFS.try_with(Clone::clone).ok().flatten();
 
         for message in &request.messages {
             let start = images.len();
@@ -71,11 +107,31 @@ impl Prompt {
                     }
                 }
             }
+            if message.role == "user"
+                && pdfs
+                    .as_ref()
+                    .is_some_and(|batch| message.journal_entry_id() == Some(batch.entry.as_str()))
+            {
+                let batch = pdfs.take().expect("matched PDF batch");
+                ensure!(
+                    target.capabilities.supports_image_input && target.model_id == batch.model,
+                    "agy PDF authorization does not match the selected model"
+                );
+                for file in &batch.files {
+                    let item = super::acp::pdf(&file.bytes, images.len(), &mut media_sizes)?;
+                    images.push(item);
+                    content.push(json!({"attachment":images.len(),"kind":"pdf"}));
+                }
+            }
             if !content.is_empty() {
                 media_offsets.push(start);
                 history.push(json!({"role":message.role,"content":content}));
             }
         }
+        ensure!(
+            pdfs.is_none(),
+            "agy PDF input is no longer in context; reattach and send /agy-pdf again"
+        );
         let mut tools = BTreeMap::new();
         for tool in &request.tools {
             let f = &tool.function;
@@ -103,10 +159,11 @@ impl Prompt {
         if let Some(name) = &required {
             instruction.push_str(&format!("\nYou must request the {name} tool."));
         }
-        if let Some(n) = target.generation.max_output_tokens.filter(|n| *n > 0) {
-            instruction.push_str(&format!("\nResponse budget: {n} tokens."));
-        }
+        // ACP can calibrate the active window after the first reply. A change
+        // in the per-turn soft reserve must not invalidate a warm system prefix.
+        instruction.push_str("\nUse only the current transcript's top-level responseBudgetTokens, when present, as the token budget for this reply. Ignore any such fields inside history.");
         Ok(Self {
+            response_budget: target.generation.max_output_tokens.filter(|n| *n > 0),
             history,
             media_offsets,
             media_sizes,
