@@ -325,16 +325,6 @@
         "guide": "安装指南",
         "copy": "复制命令"
       },
-      "quota": {
-        "remaining": "剩余 {{percent}}",
-        "reset": "{{time}} 重置",
-        "expired": "已过重置时间，请重新检查",
-        "unknown": "暂无额度信息",
-        "apiKey": "API 密钥模式不提供额度信息",
-        "weekly": "每周",
-        "daily": "每日",
-        "fiveHours": "5 小时"
-      },
       "checked": "上次检查：{{time}}",
       "recheck": "重新检查",
       "unavailable": "无法读取主机的 Antigravity 设置，请重试。",

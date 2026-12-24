@@ -54,6 +54,22 @@ fn limit(name: &str, v: &Value) -> Option<Value> {
 }
 fn parse(data: &[u8]) -> Option<Snapshot> {
     let v: Value = serde_json::from_slice(data).ok()?;
+    // CLI 1.6.4 returns a command envelope, not the TUI status-line map.
+    // Bucket ids are stable; group names and descriptions are display text.
+    if let Some(command) = v.get("command") {
+        if v["status"] != "SUCCESS" || command["name"] != "usage" {
+            return None;
+        }
+        let rows: Vec<_> = command["data"]["groups"]
+            .as_array()?
+            .iter()
+            .filter_map(|g| g["buckets"].as_array())
+            .flatten()
+            .filter_map(|bucket| limit(bucket["id"].as_str()?, bucket))
+            .take(64)
+            .collect();
+        return (!rows.is_empty()).then_some(Snapshot::Limits(rows));
+    }
     let v = v.get("quota").or_else(|| v.get("quotas")).unwrap_or(&v);
     let rows: Vec<_> = if let Some(arr) = v.as_array() {
         arr.iter()
@@ -70,7 +86,7 @@ fn parse(data: &[u8]) -> Option<Snapshot> {
     (!rows.is_empty()).then_some(Snapshot::Limits(rows))
 }
 
-pub(super) async fn probe(path: &Path, cwd: &Path) -> Snapshot {
+pub(super) async fn probe(path: &Path, cwd: &Path, budget: Duration) -> Snapshot {
     // An environment variable alone does not select the API-key route.
     let read = async {
         let mut child = command(path, cwd)
@@ -95,7 +111,7 @@ pub(super) async fn probe(path: &Path, cwd: &Path) -> Snapshot {
             None
         }
     };
-    tokio::time::timeout(Duration::from_secs(3), read)
+    tokio::time::timeout(budget, read)
         .await
         .ok()
         .flatten()
@@ -105,6 +121,24 @@ pub(super) async fn probe(path: &Path, cwd: &Path) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_usage_buckets_without_forwarding_account_or_description() {
+        let mut v = json!({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"name":"private", "buckets":[{"id":"gemini-weekly","remaining_fraction":0.98,"reset_time":"2026-12-31T01:17:35Z"},{"id":"gemini-5h","remaining_fraction":0}]},
+            {"buckets":[{"id":"private", "remaining_fraction":0.5},{"id":"gpt","remaining_fraction":1.1}]}]}}});
+        let read = |v: &Value| parse(v.to_string().as_bytes()).map(|s| s.payload());
+        let status = read(&v).unwrap();
+        assert_eq!(status["limits"].as_array().unwrap().len(), 2);
+        assert_eq!(status["limits"][0]["remainingFraction"], 0.98);
+        assert_eq!(status["limits"][1]["remainingFraction"], 0.0);
+        assert!(status["limits"][0]["resetAtMs"].is_i64());
+        assert!(!status.to_string().contains("private"));
+        v["status"] = json!("ERROR");
+        assert!(read(&v).is_none());
+        v["status"] = json!("SUCCESS");
+        v["command"]["name"] = json!("other");
+        assert!(read(&v).is_none());
+    }
     #[test]
     fn allowlisted_metrics_only_no_synthetic_quota_or_account_leak() {
         let raw = json!({"account":"private","quota":{"gemini-weekly":{"remaining_fraction":0,"reset_time":"2026-07-06T07:50:32Z","notes":"private"},"private":{"remaining_fraction":0.5},"claude":{"remaining_fraction":1.2}}});

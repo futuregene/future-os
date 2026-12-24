@@ -168,7 +168,7 @@ impl Binding {
     pub(super) async fn verify(self, path: &Path) -> Result<()> {
         let cwd = tempfile::tempdir()?;
         let observed = match self.identity {
-            Identity::Api => quota::probe(path, cwd.path())
+            Identity::Api => quota::probe(path, cwd.path(), Duration::from_secs(3))
                 .await
                 .api()
                 .then_some(Identity::Api),
