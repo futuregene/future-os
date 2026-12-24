@@ -33,6 +33,9 @@ impl ServerSession {
             .model_registry
             .read()
             .request_model_input_modalities(model);
+        // For AGY an allowed 30 MiB prompt can take 40 MiB plus URL headers.
+        // Retain the independent shared queue and per-image preparation caps.
+        let agy = model.starts_with("agy-cli/");
         let mut image_bytes = 0;
         let mut av_bytes = 0;
         for snapshot in self.scheduled_snapshots.values() {
@@ -50,8 +53,12 @@ impl ServerSession {
                     let url = crate::utils::attachment_image_url(path, supports.original_image)
                         .with_context(unavailable)?;
                     media.image_bytes += url.len();
-                    ensure!(image_bytes + media.image_bytes <= QUEUED_IMAGE_BYTES,
-                        "Queued images exceed 32 MiB; wait for earlier messages or send fewer images");
+                    if agy {
+                        ensure!(image_bytes + media.image_bytes <= QUEUED_AV_BYTES, "Queued images exceed 48 MiB; wait for earlier messages or send fewer images");
+                    } else {
+                        ensure!(image_bytes + media.image_bytes <= QUEUED_IMAGE_BYTES,
+                            "Queued images exceed 32 MiB; wait for earlier messages or send fewer images");
+                    }
                     let permit = MEDIA_BUDGET
                         .try_acquire_many(url.len() as u32)
                         .context("Agent media queue is full; wait for earlier messages")?;

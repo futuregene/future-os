@@ -18,7 +18,71 @@ use tokio::{
     process::{ChildStdin, ChildStdout},
 };
 
-pub(super) fn image(url: &str, bytes: &mut usize) -> Result<Value> {
+// The global --settings option isn't reliable for ACP in 1.6.3. Refuse
+// approval for credit overages, including reuse after a live settings edit.
+// Inspect only this public preference, never CLI auth files or environment keys.
+pub(super) fn check_credits(path: &Path) -> Result<()> {
+    use std::io::Read;
+    const INVALID: &str = "cannot verify agy Use AI Credits; check Antigravity CLI settings before using tools or media";
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        // The CLI schema defaults this switch to off.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => bail!(INVALID),
+    };
+    const LIMIT: u64 = 1024 * 1024;
+    ensure!(meta.is_file() && meta.len() <= LIMIT, INVALID);
+    let mut bytes = vec![];
+    std::fs::File::open(path)
+        .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|_| anyhow::anyhow!(INVALID))?;
+    ensure!(bytes.len() as u64 <= LIMIT, INVALID);
+    #[derive(serde::Deserialize)]
+    struct Preferences {
+        #[serde(default, rename = "useG1Credits")]
+        credits: bool,
+        #[serde(flatten)]
+        rest: std::collections::HashMap<String, serde::de::IgnoredAny>,
+    }
+    let prefs: Preferences =
+        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!(INVALID))?;
+    ensure!(
+        !prefs
+            .rest
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("useG1Credits")),
+        INVALID
+    );
+    ensure!(!prefs.credits, "agy Use AI Credits is enabled; turn it off in agy /config before using tools or media to avoid spending credits beyond your plan");
+    Ok(())
+}
+
+// ACP limits refer to the original files, not base64 or the conversation lifetime.
+const FILE_LIMIT: usize = 20 * 1024 * 1024;
+const PROMPT_LIMIT: usize = 30 * 1024 * 1024;
+fn decoded_size(data: &str) -> Result<usize> {
+    ensure!(
+        data.len() <= FILE_LIMIT.div_ceil(3) * 4,
+        "agy attachment exceeds 20 MiB"
+    );
+    let size = STANDARD
+        .decode(data)
+        .context("invalid agy media encoding")?
+        .len();
+    ensure!(size != 0, "empty agy attachment");
+    ensure!(size <= FILE_LIMIT, "agy attachment exceeds 20 MiB");
+    Ok(size)
+}
+
+pub(super) fn check_prompt(sizes: &[usize]) -> Result<()> {
+    let mut remaining = PROMPT_LIMIT;
+    for size in sizes {
+        remaining = remaining.checked_sub(*size).context("agy inline attachments exceed 30 MiB per prompt; split the attachments or remove older media before rebuilding")?;
+    }
+    Ok(())
+}
+
+pub(super) fn image(url: &str, sizes: &mut Vec<usize>) -> Result<Value> {
     let (mime, data) = url
         .strip_prefix("data:")
         .and_then(|s| s.split_once(";base64,"))
@@ -30,24 +94,16 @@ pub(super) fn image(url: &str, bytes: &mut usize) -> Result<Value> {
         ),
         "unsupported agy image type"
     );
-    *bytes = bytes.saturating_add(data.len());
-    ensure!(
-        *bytes <= 32 * 1024 * 1024 && !data.is_empty() && STANDARD.decode(data).is_ok(),
-        "invalid or oversized agy images"
-    );
+    sizes.push(decoded_size(data)?);
     Ok(json!({"type":"image","mimeType":mime,"data":data}))
 }
 
-pub(super) fn media(url: &str, audio: bool, index: usize, bytes: &mut usize) -> Result<Value> {
+pub(super) fn media(url: &str, audio: bool, index: usize, sizes: &mut Vec<usize>) -> Result<Value> {
     let (mime, data) = url
         .strip_prefix("data:")
         .and_then(|s| s.split_once(";base64,"))
         .context("agy needs a local media snapshot")?;
-    *bytes = bytes.saturating_add(data.len());
-    ensure!(
-        *bytes <= 32 * 1024 * 1024 && !data.is_empty() && STANDARD.decode(data).is_ok(),
-        "invalid or oversized agy media"
-    );
+    sizes.push(decoded_size(data)?);
     if audio {
         ensure!(
             matches!(mime, "audio/wav" | "audio/mpeg"),
@@ -105,12 +161,36 @@ async fn schemas(p: &Prompt) -> Result<(Option<Schemas>, Vec<Value>)> {
     ))
 }
 
-struct Pipe {
+pub(super) struct Pipe {
+    active: bool,
     input: ChildStdin,
     lines: BufReader<ChildStdout>,
     session: String,
 }
 impl Pipe {
+    pub(super) async fn close(mut self) -> Result<()> {
+        if self.active {
+            let mut cancel = serde_json::to_vec(
+                &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}),
+            )?;
+            cancel.push(b'\n');
+            self.input.write_all(&cancel).await?;
+        }
+        // A late turn result is possible while cancelling. Never answer permission requests.
+        let id = u32::MAX as u64;
+        self.send(id, "session/close", json!({"sessionId":self.session}))
+            .await?;
+        while let Some(v) = frame(&mut self.lines).await? {
+            if v["id"] == id && v.get("method").is_none() {
+                ensure!(
+                    v["jsonrpc"] == "2.0" && v["result"].is_object() && v.get("error").is_none(),
+                    "agy close rejected"
+                );
+                return Ok(());
+            }
+        }
+        bail!("agy disconnected before session/close")
+    }
     async fn send(&mut self, id: u64, method: &str, params: Value) -> Result<()> {
         let mut line =
             serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
@@ -303,7 +383,6 @@ pub(super) fn anchor(p: &Prompt, pressure: bool) -> String {
 }
 
 pub(super) struct Client {
-    pipe: Pipe,
     pub child: super::owned::Owned,
     title_pending: bool,
     used: u64,
@@ -322,6 +401,8 @@ impl Client {
         let mut child = command(path, dir)
             .env("FUTURE_AGY_STAGE", super::stage::path(dir))
             .args([
+                "--settings",
+                r#"{"useG1Credits":false}"#,
                 "acp",
                 "--agent",
                 agent,
@@ -332,6 +413,7 @@ impl Client {
             .stdin(std::process::Stdio::piped())
             .spawn()?;
         let mut pipe = Pipe {
+            active: false,
             input: child.stdin.take().context("ACP input")?,
             lines: BufReader::new(child.stdout.take().context("ACP output")?),
             session: String::new(),
@@ -367,7 +449,11 @@ impl Client {
             .filter(|s| !s.is_empty())
             .context("missing session ID")?
             .into();
-        let child = super::owned::Owned::new(child, path, &startup, &pipe.session)?;
+        let mut child = super::owned::Owned::new(child, path, &startup, &pipe.session)?;
+        child.supports_close = caps["sessionCapabilities"]["close"].is_object()
+            || caps["session_capabilities"]["close"].is_object();
+        child.pipe = Some(pipe);
+        let pipe = child.pipe.as_mut().context("missing ACP pipe")?;
         pipe.rpc(
             3,
             "session/set_model",
@@ -375,7 +461,6 @@ impl Client {
         )
         .await?;
         Ok(Self {
-            pipe,
             child,
             _schemas,
             title_pending: true,
@@ -386,7 +471,8 @@ impl Client {
         })
     }
     pub async fn stage(&mut self, body: &str, turn: u64) -> Result<()> {
-        let pipe = &mut self.pipe;
+        let pipe = self.child.pipe.as_mut().context("missing ACP pipe")?;
+        pipe.active = true;
         let r = pipe
             .rpc(
                 turn + 3,
@@ -394,6 +480,7 @@ impl Client {
                 json!({"sessionId":pipe.session,"prompt":[{"type":"text","text":body}]}),
             )
             .await?;
+        pipe.active = false;
         ensure!(
             r["stopReason"] == "end_turn" && r.get("usage").is_none(),
             "agy did not confirm context staging without generation"
@@ -423,7 +510,8 @@ impl Client {
             self.capabilities["embeddedContext"] == true,
             "agy lacks embedded transcripts"
         );
-        let pipe = &mut self.pipe;
+        let pipe = self.child.pipe.as_mut().context("missing ACP pipe")?;
+        pipe.active = true;
         // ACP titles use the visible text and attachments. Never put the actual
         // transcript, tool arguments or file contents into the title text.
         let mut blocks = vec![
@@ -441,10 +529,20 @@ impl Client {
         let mut reply = Reply::default();
         let mut batch = Batch::default();
         let mut size = None;
+        let mut current_used = None;
         let mut updates = 0;
+        let mut executor_error = None;
         let events = loop {
             let v = pipe.next(id).await?;
             if let Some(r) = v.get("result") {
+                pipe.active = false;
+                if let Some(message) = executor_error {
+                    // The CLI sometimes sends an executor failure as a text
+                    // update and then an empty end_turn, not a JSON-RPC error.
+                    if !r["usage"].is_object() {
+                        bail!("{message}");
+                    }
+                }
                 let mut counts = usage(&r["usage"])?;
                 if let Some(size) = size {
                     super::catalog::observe(self.generation, &self.model, size);
@@ -455,6 +553,19 @@ impl Client {
                         json!({"titleUsageUnknown":true}),
                     )]));
                 }
+                // Native active occupancy is not cumulative input, nor a
+                // guarantee of where native compaction will start.
+                if let (Some(window), Some(used)) = (size, current_used) {
+                    if (4096..=16_777_216).contains(&window) && used <= window {
+                        let info = counts
+                            .provider_metadata
+                            .get_or_insert_with(Default::default)
+                            .entry("agy")
+                            .or_insert_with(|| json!({}));
+                        info["contextWindow"] = json!(window);
+                        info["contextUsed"] = json!(used);
+                    }
+                }
                 if updates > 1 && self.used > 0 && self.used < counts.total_tokens as u64 {
                     // agy includes its internal summary call in turnUsage. This
                     // is a new cache baseline, not a full prefix hit.
@@ -464,6 +575,9 @@ impl Client {
                         .entry("agy")
                         .or_insert_with(|| json!({}))["nativeCompaction"] = json!(true);
                     tracing::info!(used = self.used, "Antigravity compacted native context");
+                }
+                if let Some(message) = executor_error {
+                    break billed(&counts, Err(anyhow::anyhow!("{message}")));
                 }
                 if !batch.calls.is_empty() {
                     ensure!(
@@ -490,6 +604,12 @@ impl Client {
                     let delta = u["content"]["text"]
                         .as_str()
                         .context("expected text chunk")?;
+                    if delta.trim_start().starts_with("⚠ agent executor error:") {
+                        executor_error = Some(super::protocol::diagnostic(&json!({"error":delta})));
+                    }
+                    if executor_error.is_some() {
+                        continue;
+                    }
                     for e in reply.delta(delta, p.tools_enabled())? {
                         out.send(e).await?;
                     }
@@ -507,7 +627,8 @@ impl Client {
                     if u["_meta"]["antigravity"]["turnUsage"].is_object() {
                         size = u["size"].as_u64();
                         updates += 1;
-                        if let Some(used) = u["used"].as_u64() {
+                        current_used = u["used"].as_u64();
+                        if let Some(used) = current_used {
                             self.used = used;
                         }
                     }
@@ -528,6 +649,42 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn credits_default_off_and_recheck_fail_closed_without_echoing_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        check_credits(&file).unwrap();
+        for body in [r#"{}"#, r#"{"useG1Credits":false,"other":["ignored"]}"#] {
+            std::fs::write(&file, body).unwrap();
+            check_credits(&file).unwrap();
+        }
+        for body in [
+            r#"{"useG1Credits":true}"#,
+            r#"{"useG1Credits":null}"#,
+            r#"{"UseG1Credits":true}"#,
+            r#"{"useG1Credits":true,"useG1Credits":false}"#,
+            r#"{"useG1Credits":"private"}"#,
+            "not json",
+        ] {
+            std::fs::write(&file, body).unwrap();
+            assert!(!check_credits(&file)
+                .unwrap_err()
+                .to_string()
+                .contains("private"));
+        }
+    }
+    #[test]
+    fn raw_limits_apply_to_new_media_only_and_include_base64_padding() {
+        let mib = 1024 * 1024;
+        let mut data = vec![0; 20 * mib];
+        assert_eq!(decoded_size(&STANDARD.encode(&data)).unwrap(), FILE_LIMIT);
+        data.push(0); // Same encoded length as exactly 20 MiB.
+        assert!(decoded_size(&STANDARD.encode(data)).is_err());
+        let sizes = [FILE_LIMIT, FILE_LIMIT, 10 * mib, 1];
+        assert!(check_prompt(&sizes[1..3]).is_ok());
+        assert!(check_prompt(&sizes[..3]).is_err());
+        assert!(check_prompt(&sizes[1..]).is_err());
+    }
     #[test]
     fn require_this_process_to_load_the_custom_agent() {
         let marker = "Creating new cascade trajectory (agentScript=true)";

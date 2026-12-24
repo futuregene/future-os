@@ -158,6 +158,12 @@ impl Pricing {
         });
         if self.model.starts_with("agy-cli/") {
             if let Some(agy) = u.provider_metadata.as_ref().and_then(|m| m.get("agy")) {
+                if let (Some(window), Some(used)) =
+                    (agy["contextWindow"].as_u64(), agy["contextUsed"].as_u64())
+                {
+                    row["agyContextWindow"] = json!(window);
+                    row["agyContextUsed"] = json!(used);
+                }
                 if agy["nativeCompaction"] == true {
                     row["agyNativeCompaction"] = json!(true);
                 }

@@ -330,9 +330,11 @@ pub(super) async fn run(
     let home = crate::utils::home_dir();
     // Never read authentication material. Treat CLI configuration changes
     // as a cold start even when the advertised model ID is unchanged.
-    let settings_stamp = std::fs::metadata(home.join(".gemini/antigravity-cli/settings.json"))
-        .and_then(|m| m.modified())
-        .ok();
+    let prefs = home.join(".gemini/antigravity-cli/settings.json");
+    if acp {
+        acp::check_credits(&prefs)?;
+    }
+    let settings_stamp = std::fs::metadata(&prefs).and_then(|m| m.modified()).ok();
     let key = hash(&(
         id,
         path,
@@ -351,6 +353,14 @@ pub(super) async fn run(
         .map_or((0, 0), |(_, h)| (h.messages, h.media));
     if let Some((worker, _)) = &reused {
         p.server.clone_from(&worker.server);
+    }
+    // Check only bytes that this particular prompt will transmit. On a cold
+    // restart the full prefix is included; never drop historical attachments.
+    if let Err(e) = acp::check_prompt(&p.media_sizes[media..]) {
+        if let Some((worker, prefix)) = reused {
+            park(epoch, session, worker, prefix);
+        }
+        return Err(e);
     }
     let body = p.input_from(start);
     let parts = match stage::parts(&body, acp, p.images.len() - media) {

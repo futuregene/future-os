@@ -38,7 +38,13 @@ Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据�
 
 FutureOS 管理会话历史。模型、工具、系统指令、历史和附件前缀一致时复用本会话的独占进程，只追加新消息和媒体。最多保留 4 个空闲进程，普通会话闲置 5 分钟后回收，长会话 15 分钟，优先淘汰较小的会话。切换 CLI 账号后请重新检查。重新检查会释放空闲进程，不中断正在推理的请求。复用进程不等于命中缓存：实际命中率用最终用量的缓存读取总和除以输入总和。逐请求记录中 `agyContinued`、`agyFragments` 和 `agyNativeCompaction` 分别表示续接、分段数和检测到的原生压缩。
 
-回收时等待子进程退出，核对本进程启动日志中的新会话 UUID 和预检结果，只有唯一匹配时才用 `agy conversations clean` 按完整 ID 删除。不扫描清理目录，不续接个人聊天。强制终止、缺失归属证据或清理失败时仍可能留存本地记录。这不代表远端删除或安全擦除。
+回收时，支持关闭的 ACP 进程先接收 `session/close`（若正在生成先请求取消），超时则终止进程。关闭不等于清除磁盘记录。主机等待子进程退出，核对本进程启动日志中的新会话 UUID 和预检结果，只有唯一匹配时才用 `agy conversations clean` 按完整 ID 删除。不扫描清理目录，不续接个人聊天。强制终止、缺失归属证据或清理失败时仍可能留存本地记录。这不代表远端删除或安全擦除。
+
+[套餐用量](https://antigravity.google/docs/cli/commands/usage/)：启用或重新检查会复用一次 `agy usage --json` 探测，不发送推理。`future models agy status --json` 的 `agyQuota` 是上次检查时的快照。仅接受能识别的模型组、剩余比例 `remainingFraction` 和可选的重置时间 `resetAtMs`。`reported` 表示有可解析的记录，不代表包含全部组。`api_key` 表示此登录方式不支持套餐查询，`unavailable` 表示无法取得或解析，不等于零。未登录或未启用时可能没有这个字段。套餐剩余量与 API 估价、缓存命中率互不等价。
+
+额外积分：工具和媒体使用 [ACP](https://antigravity.google/docs/ide/extensions/acp/)，不能仅依靠命令行覆盖全局设置。每次 ACP 请求会检查主机 `~/.gemini/antigravity-cli/settings.json` 中的 `useG1Credits`（未设置时官方默认关闭）。如果已启用或无法安全检查，就不发起请求。请在原生 `agy` 的 `/config` 中确认 **Use AI Credits** 关闭。不会替你改设置。这不免除 API Key 或云项目本身的计费。
+
+内联媒体按实际发送的二进制大小计算：单个文件最多 20 MiB，每次 ACP 请求合计最多 30 MiB。续接仅计算新增附件，重建需计算全部重发附件。文件符合大小要求也可能超过模型可用上下文。按请求记录的 `agyContextUsed` 和 `agyContextWindow` 仅取有效的原生占用量和窗口值，不是累计输入、缓存命中率或自动压缩阈值。
 
 纯文本且关闭工具时使用 `stream-json`，按累计用量差值记账。其他请求走 ACP，历史作为内嵌上下文传递。新进程首次带媒体时先提交不含业务数据的控制步骤。**CLI 仍可能另用模型生成标题，本机或服务端也可能留存记录。** 标题用量不含在主请求估价中。若不能接受，请勿启用。
 
