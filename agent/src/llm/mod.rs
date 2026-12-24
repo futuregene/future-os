@@ -485,9 +485,7 @@ impl Client {
 
 /// Project attachment-backed media (image/audio/video) into the request for the
 /// target model's declared input modalities:
-/// - supported: re-hydrate blocks from attachment paths when the message does
-///   not already carry one (durable history strips base64 to keep the journal
-///   small);
+/// - supported: only legacy path-backed inputs may hydrate missing blocks;
 /// - unsupported: strip any block of that modality so a model switch never
 ///   sends media the upstream rejects.
 fn project_media_inputs(request: &mut schema::ModelRequest, caps: &schema::ModelCapabilities) {
@@ -537,11 +535,16 @@ fn project_media_inputs(request: &mut schema::ModelRequest, caps: &schema::Model
                 .retain(|block| !matches!(block, ContentBlock::Image { .. }));
         }
 
+        let frozen_av = message
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m.contains_key(crate::types::AgentMessage::FROZEN_AV_KEY));
         if caps.supports_audio_input {
-            if !message
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::Audio { .. }))
+            if !frozen_av
+                && !message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Audio { .. }))
             {
                 for (kind, path) in &attachments {
                     if kind != "audio" {
@@ -559,10 +562,11 @@ fn project_media_inputs(request: &mut schema::ModelRequest, caps: &schema::Model
         }
 
         if caps.supports_video_input {
-            if !message
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::Video { .. }))
+            if !frozen_av
+                && !message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Video { .. }))
             {
                 for (kind, path) in &attachments {
                     if kind != "video" {
@@ -4103,6 +4107,51 @@ mod tests {
             .collect()
             .await;
         assert_eq!(server.requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn switching_models_does_not_read_new_bytes_for_path_only_media() {
+        use crate::types::{AgentMessage, InputModalities};
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("clip.mp3");
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&audio, b"new audio").unwrap();
+        std::fs::write(&video, b"new video").unwrap();
+        let mut request = canonical_request();
+        let meta = request.messages[0]
+            .metadata
+            .get_or_insert_with(Default::default);
+        meta.insert(
+            "attachments".into(),
+            serde_json::json!([
+                {"kind":"file", "path":audio}, {"kind":"video", "path":video}
+            ]),
+        );
+        meta.insert(AgentMessage::FROZEN_AV_KEY.into(), true.into());
+        let entry = crate::session::agent_message_to_entry(&request.messages[0]);
+        request.messages = crate::session::entries_to_agent_messages(
+            &[entry],
+            InputModalities {
+                audio: true,
+                video: true,
+                ..Default::default()
+            },
+        );
+        let caps = schema::ModelCapabilities {
+            supports_audio_input: true,
+            supports_video_input: true,
+            ..Default::default()
+        };
+        project_media_inputs(&mut request, &caps);
+        assert_eq!(request.messages[0].content.len(), 1);
+        // Legacy path-only input remains readable.
+        request.messages[0]
+            .metadata
+            .as_mut()
+            .unwrap()
+            .remove(AgentMessage::FROZEN_AV_KEY);
+        project_media_inputs(&mut request, &caps);
+        assert_eq!(request.messages[0].content.len(), 3);
     }
 
     #[tokio::test]
