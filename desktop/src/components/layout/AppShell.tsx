@@ -594,6 +594,9 @@ function ReadyAppShell({
     }
   }, [activeThread?.id, activeThread?.agentSessionId]);
 
+  // Unopened folders have not populated the rail yet. Fetch recents on demand.
+  useEffect(() => onFutureEvent("session-mentions-requested", () => ensureScope("recent")), [ensureScope]);
+
   // Conversations the composer's `#` menu offers: the rail's order, minus the
   // conversation being composed in (referencing yourself would be a no-op). On
   // the new-chat screen nothing is being composed *in* — the thread does not

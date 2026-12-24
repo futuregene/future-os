@@ -1,5 +1,5 @@
 import type { TaskBackend } from "./taskBackend";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTauriEvent } from "../../lib/useTauriEvent";
 import { localTaskBackend } from "./taskBackend";
 
@@ -91,23 +91,34 @@ export function useTasks(backend: TaskBackend = localTaskBackend) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // An event can start a second read while a mutation awaits its own reload.
+  // Only the latest read owns the list, error and loading state.
+  const requestRef = useRef(0);
   const reload = useCallback(async () => {
+    const current = ++requestRef.current;
     setLoading(true);
     try {
       const next = await backend.list();
+      if (current !== requestRef.current)
+        return;
       setTasks(next);
       setError(null);
     }
     catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      if (current === requestRef.current)
+        setError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
-      setLoading(false);
+      if (current === requestRef.current)
+        setLoading(false);
     }
   }, [backend]);
 
   useEffect(() => {
     void reload();
+    return () => {
+      requestRef.current += 1;
+    };
   }, [reload]);
 
   // A run changes the task's state (queued → running → finished) and can also

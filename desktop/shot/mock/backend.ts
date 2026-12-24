@@ -1696,6 +1696,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   install_skill: () => null,
   uninstall_skill: () => true,
   refresh_skills: () => null,
+  sync_skills: () => ({ installed: [], upgraded: [], skipped: [], failed: [] }),
   bootstrap_builtin_skills: () => null,
 
   // ── Skill recommendation (PRD "技能推荐") ─────────────────────────────
@@ -1862,6 +1863,9 @@ const handlers: Record<string, (args: any) => unknown> = {
       case "request_computer_use_permissions":
       case "open_computer_use_settings":
         return globalComputerUseStatus();
+      // Recent clients ask for a folded page first. The demo has no
+      // server-folded exchanges and returns its inline entries in either case.
+      case "get_session_entries_folded":
       case "get_session_entries":
         return {
           entries: sessionEntries(String(command.sessionId)),

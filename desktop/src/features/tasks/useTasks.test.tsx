@@ -125,6 +125,21 @@ describe("useTasks", () => {
     hook.unmount();
   });
 
+  it("keeps the latest task list when an older request finishes last", async () => {
+    let finish!: (rows: TaskView[]) => void;
+    mocks.invokeCommand.mockReturnValueOnce(new Promise<TaskView[]>((resolve) => {
+      finish = resolve;
+    }));
+    const hook = await renderHook();
+    mocks.invokeCommand.mockResolvedValueOnce([task({ name: "after edit" })]);
+    await act(async () => {
+      await hook.api().reload();
+    });
+    await act(async () => finish([task({ name: "stale" })]));
+    expect(hook.seen.tasks[0]?.name).toBe("after edit");
+    hook.unmount();
+  });
+
   it("reloads after every mutation so the list reflects the backend", async () => {
     mocks.invokeCommand.mockResolvedValue([]);
     const hook = await renderHook();

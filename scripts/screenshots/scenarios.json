@@ -196,10 +196,7 @@
             "wait": 900
           },
           {
-            "scroll": [
-              0,
-              -1400
-            ]
+            "eval": "document.querySelector('[data-chat-scroll]').scrollTop = 0"
           },
           {
             "wait": 900
@@ -215,19 +212,19 @@
             "wait": 900
           },
           {
-            "scroll": [
-              0,
-              -1400
-            ]
+            "eval": "document.querySelector('[data-chat-scroll]').scrollTop = 0"
           },
           {
             "wait": 900
           },
           {
-            "tap": "工具调用 7 次"
+            "tap": "查看过程"
           },
           {
             "wait": 1500
+          },
+          {
+            "eval": "(() => { const open = document.querySelector(\"main button[aria-expanded='true']\"); if (!open?.textContent.includes('工具调用 7 次')) throw new Error('the seven-call process did not expand'); return open.innerText; })()"
           },
           {
             "shot": "d-steps-expanded.png"
@@ -235,13 +232,19 @@
         ]
       },
       "thread-question-nav": {
-        "_comment": "桌面端会话右下角的上下按钮（与手机端同一套行为）：↑ 永远落在**用户提问**上（两个提问之间的回答直接跳过），↓ 落在下面最近的一级（提问或回答都算），读出来就是会话本身的顺序：提问、回答、提问……落点统一是目标那一行的顶边贴到视口顶边下方 16px；落到回答上时，再按该行内标记 [data-reply-tail] 的那一段输出（它最后一段输出）抬起，所以读边是那段输出，而不是行首的思考/工具行。“读者在读哪一行”按行的**中点**是否在视口内判断：会话末尾上一轮的最后一行常常只剩一条边贴在顶边，若把那条边当成读者所在，刚打开会话按第一次 ↑ 就会越过当前这一轮的提问（因此中点规则有专门的单测）。桌面端滚动是正向的，所以这里连方向一起断言（手机端 harness 的 inverted 几何与真机相反，只能断言语义）。本场景：刚打开（停在会话底部）→ ↑ 落到正在读这一轮的提问 → 再 ↑ 跳过中间那条回答落到更早的提问 → ↓ 落到那条回答的**最后一段输出**上 → ↓ 落到它的下一条提问 → ↓ 到最新一轮回复，此时 ↓ 变灰（下面没有了）。",
+        "_comment": "上下按钮与 Page Up 和 Page Down 只在用户提问之间跳转，目标位于视口顶部下方 16px。先滚到底部，避免加载图片时的高度变化影响起点。",
         "steps": [
           {
             "wait": 1500
           },
           {
-            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const middle = el => (el.getBoundingClientRect().top + el.getBoundingClientRect().bottom) / 2; const here = rows.find(el => middle(el) >= b.top && middle(el) <= b.bottom) ?? rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { reader: here.dataset.messageId, readerTop: rel(here), text: (here.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 20), anchors: rows.filter(el => el.querySelector('[data-reply-tail]')).map(el => el.dataset.messageId), up: on('上一个问题'), down: on('下一段') }; })()"
+            "eval": "(() => { const pane = document.querySelector('[data-chat-scroll]'); pane.scrollTop = pane.scrollHeight; return pane.scrollTop; })()"
+          },
+          {
+            "wait": 350
+          },
+          {
+            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const middle = el => (el.getBoundingClientRect().top + el.getBoundingClientRect().bottom) / 2; const here = rows.find(el => middle(el) >= b.top && middle(el) <= b.bottom) ?? rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { reader: here.dataset.messageId, readerTop: rel(here), text: (here.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 20), anchors: rows.filter(el => el.querySelector('[data-reply-tail]')).map(el => el.dataset.messageId), up: on('上一个问题'), down: on('下一个问题') }; })()"
           },
           {
             "eval": "(() => { const el = document.querySelector('[aria-label=\"上一个问题\"]'); if (!el) throw new Error('the nav button is missing'); if (el.disabled) throw new Error('the 上一个问题 button is disabled here'); el.click(); return 'clicked 上一个问题'; })()"
@@ -265,16 +268,7 @@
             "eval": "(() => { const el = document.querySelector('[aria-label=\"上一个问题\"]'); if (!el) throw new Error('the nav button is missing'); if (el.disabled === false) throw new Error('上一个问题 must be disabled here'); return '上一个问题 is disabled'; })()"
           },
           {
-            "eval": "(() => { const el = document.querySelector('[aria-label=\"下一段\"]'); if (!el) throw new Error('the nav button is missing'); if (el.disabled) throw new Error('the 下一段 button is disabled here'); el.click(); return 'clicked 下一段'; })()"
-          },
-          {
-            "wait": 500
-          },
-          {
-            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const anchor = row.querySelector('[data-reply-tail]'); if (!anchor) throw new Error(`the landed row ${row.dataset.messageId} marked no [data-reply-tail] block`); const top = rel(anchor); if (Math.abs(top - 16) > 2) throw new Error(`the reply's last output sits ${top}px below the viewport top edge, expected 16`); if (rel(row) >= top) throw new Error('the reply was not lifted: the reader got its reasoning rows, not its answer'); return { anchorTop: top, id: row.dataset.messageId, rowTop: rel(row), text: (anchor.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 24) }; })()"
-          },
-          {
-            "eval": "(() => { const el = document.querySelector('[aria-label=\"下一段\"]'); if (!el) throw new Error('the nav button is missing'); if (el.disabled) throw new Error('the 下一段 button is disabled here'); el.click(); return 'clicked 下一段'; })()"
+            "eval": "(() => { const el = document.querySelector('[aria-label=\"下一个问题\"]'); if (!el) throw new Error('the nav button is missing'); if (el.disabled) throw new Error('the 下一个问题 button is disabled here'); el.click(); return 'clicked 下一个问题'; })()"
           },
           {
             "wait": 500
@@ -283,16 +277,10 @@
             "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const top = rel(row); if (row.dataset.messageId !== 'm_e4') throw new Error(`landed on ${row.dataset.messageId}, expected m_e4`); if (Math.abs(top - 16) > 2) throw new Error(`landed ${top}px below the viewport top edge, expected 16`); const text = (row.textContent || '').trim(); if (!text.includes('你')) throw new Error('landed on a reply, not on a prompt: ' + text.slice(0, 30)); return { id: row.dataset.messageId, top }; })()"
           },
           {
-            "eval": "(() => { const el = document.querySelector('[aria-label=\"下一段\"]'); if (!el) throw new Error('the nav button is missing'); if (el.disabled) throw new Error('the 下一段 button is disabled here'); el.click(); return 'clicked 下一段'; })()"
+            "eval": "(() => { const el = document.querySelector('[aria-label=\"下一个问题\"]'); if (!el) throw new Error('the nav button is missing'); if (el.disabled === false) throw new Error('下一个问题 must be disabled here'); return '下一个问题 is disabled'; })()"
           },
           {
-            "wait": 500
-          },
-          {
-            "eval": "(() => { const el = document.querySelector('[aria-label=\"下一段\"]'); if (!el) throw new Error('the nav button is missing'); if (el.disabled === false) throw new Error('下一段 must be disabled here'); return '下一段 is disabled'; })()"
-          },
-          {
-            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const middle = el => (el.getBoundingClientRect().top + el.getBoundingClientRect().bottom) / 2; const here = rows.find(el => middle(el) >= b.top && middle(el) <= b.bottom) ?? rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { reader: here.dataset.messageId, readerTop: rel(here), text: (here.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 20), anchors: rows.filter(el => el.querySelector('[data-reply-tail]')).map(el => el.dataset.messageId), up: on('上一个问题'), down: on('下一段') }; })()"
+            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const middle = el => (el.getBoundingClientRect().top + el.getBoundingClientRect().bottom) / 2; const here = rows.find(el => middle(el) >= b.top && middle(el) <= b.bottom) ?? rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { reader: here.dataset.messageId, readerTop: rel(here), text: (here.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 20), anchors: rows.filter(el => el.querySelector('[data-reply-tail]')).map(el => el.dataset.messageId), up: on('上一个问题'), down: on('下一个问题') }; })()"
           },
           {
             "shot": "d-question-nav.png"
@@ -300,13 +288,13 @@
         ]
       },
       "thread-question-nav-keys": {
-        "_comment": "桌面端会话的 ↑/↓ 既能点右下角的按钮，也能直接按方向键 —— 同一次走位（同一个 `useQuestionNav`）。本场景全部用**真实按键**驱动（cdp 的 key 步骤），走的是与 `thread-question-nav` 同一条路线，断言也相同：↑ 落到用户提问、落点那一行的顶边贴视口顶边下方 16px；↓ 落到下面最近的一级，落到回答上时抬到它最后一段输出 [data-reply-tail]。关键是方向键的**归属**：合成器是一个会自动聚焦的 contenteditable，所以刚打开会话时键盘焦点就在里面；空的编辑器不算「正在打字的地方」（`data-empty-editor`，见 lib/editableTarget），方向键仍归会话 —— 这正是常态下能按方向键翻页的原因。本场景先把焦点**显式**放回空的合成器（只读会话时它本来就在那儿），然后 ↑ ↑ 走到更早的提问、↓ 落到中间那条回答的最后一段输出；最后输入一段草稿，此时方向键归还给光标 —— 再按 ↑ 会话必须一动不动。",
+        "_comment": "上下按钮与 Page Up 和 Page Down 只在用户提问之间跳转，目标位于视口顶部下方 16px。先滚到底部，避免加载图片时的高度变化影响起点。",
         "steps": [
           {
             "wait": 1500
           },
           {
-            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const tail = row ? row.querySelector('[data-reply-tail]') : null; const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { id: row ? row.dataset.messageId : null, rowTop: row ? rel(row) : null, anchorTop: tail ? rel(tail) : null, scrollTop: Math.round(c.scrollTop), focus: document.activeElement ? (document.activeElement.getAttribute('role') || document.activeElement.tagName) : null, editorMarkedEmpty: ed ? ed.hasAttribute('data-empty-editor') : null, up: on('上一个问题'), down: on('下一段') }; })()"
+            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const tail = row ? row.querySelector('[data-reply-tail]') : null; const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { id: row ? row.dataset.messageId : null, rowTop: row ? rel(row) : null, anchorTop: tail ? rel(tail) : null, scrollTop: Math.round(c.scrollTop), focus: document.activeElement ? (document.activeElement.getAttribute('role') || document.activeElement.tagName) : null, editorMarkedEmpty: ed ? ed.hasAttribute('data-empty-editor') : null, up: on('上一个问题'), down: on('下一个问题') }; })()"
           },
           {
             "eval": "(() => { const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); if (!ed) throw new Error('the composer editor is missing'); const before = (ed.textContent || '').trim(); if (before !== '') {   ed.focus();   document.execCommand('selectAll');   document.execCommand('delete', false);   ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })); } return { cleared: before !== '', was: before }; })()"
@@ -318,7 +306,13 @@
             "eval": "(() => { const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); ed.focus(); if (document.activeElement !== ed) throw new Error('the composer did not take the caret'); if ((ed.textContent || '').trim() !== '') throw new Error('the composer is not empty: ' + JSON.stringify(ed.textContent)); if (!ed.hasAttribute('data-empty-editor')) throw new Error('the empty composer is not marked empty, so the arrows would be the caret\\'s: ' + ed.outerHTML.slice(0, 160)); return 'caret is in the empty, marked composer'; })()"
           },
           {
-            "key": "ArrowUp"
+            "eval": "(() => { const pane = document.querySelector('[data-chat-scroll]'); pane.scrollTop = pane.scrollHeight; return pane.scrollTop; })()"
+          },
+          {
+            "wait": 350
+          },
+          {
+            "key": "PageUp"
           },
           {
             "wait": 500
@@ -327,7 +321,7 @@
             "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const top = rel(row); if (row.dataset.messageId !== 'm_e4') throw new Error('landed on ' + row.dataset.messageId + ', expected m_e4'); if (Math.abs(top - 16) > 2) throw new Error('landed ' + top + 'px below the viewport top edge, expected 16'); return { id: row.dataset.messageId, top }; })()"
           },
           {
-            "key": "ArrowUp"
+            "key": "PageUp"
           },
           {
             "wait": 500
@@ -336,19 +330,19 @@
             "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const top = rel(row); if (row.dataset.messageId !== 'm_e1') throw new Error('landed on ' + row.dataset.messageId + ', expected m_e1'); if (Math.abs(top - 16) > 2) throw new Error('landed ' + top + 'px below the viewport top edge, expected 16'); return { id: row.dataset.messageId, top }; })()"
           },
           {
-            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const tail = row ? row.querySelector('[data-reply-tail]') : null; const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { id: row ? row.dataset.messageId : null, rowTop: row ? rel(row) : null, anchorTop: tail ? rel(tail) : null, scrollTop: Math.round(c.scrollTop), focus: document.activeElement ? (document.activeElement.getAttribute('role') || document.activeElement.tagName) : null, editorMarkedEmpty: ed ? ed.hasAttribute('data-empty-editor') : null, up: on('上一个问题'), down: on('下一段') }; })()"
+            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const tail = row ? row.querySelector('[data-reply-tail]') : null; const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { id: row ? row.dataset.messageId : null, rowTop: row ? rel(row) : null, anchorTop: tail ? rel(tail) : null, scrollTop: Math.round(c.scrollTop), focus: document.activeElement ? (document.activeElement.getAttribute('role') || document.activeElement.tagName) : null, editorMarkedEmpty: ed ? ed.hasAttribute('data-empty-editor') : null, up: on('上一个问题'), down: on('下一个问题') }; })()"
           },
           {
-            "key": "ArrowDown"
+            "key": "PageDown"
           },
           {
             "wait": 500
           },
           {
-            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const tail = row.querySelector('[data-reply-tail]'); if (!tail) throw new Error('the landed reply marked no [data-reply-tail] block'); const top = rel(tail); if (Math.abs(top - 16) > 2) throw new Error('the reply tail sits ' + top + 'px below the viewport top edge, expected 16'); return { id: row.dataset.messageId, rowTop: rel(row), anchorTop: top }; })()"
+            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const top = rel(row); if (row.dataset.messageId !== 'm_e4') throw new Error('landed on ' + row.dataset.messageId + ', expected m_e4'); if (Math.abs(top - 16) > 2) throw new Error('landed ' + top + 'px below the viewport top edge, expected 16'); return { id: row.dataset.messageId, top }; })()"
           },
           {
-            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const tail = row ? row.querySelector('[data-reply-tail]') : null; const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { id: row ? row.dataset.messageId : null, rowTop: row ? rel(row) : null, anchorTop: tail ? rel(tail) : null, scrollTop: Math.round(c.scrollTop), focus: document.activeElement ? (document.activeElement.getAttribute('role') || document.activeElement.tagName) : null, editorMarkedEmpty: ed ? ed.hasAttribute('data-empty-editor') : null, up: on('上一个问题'), down: on('下一段') }; })()"
+            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const tail = row ? row.querySelector('[data-reply-tail]') : null; const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { id: row ? row.dataset.messageId : null, rowTop: row ? rel(row) : null, anchorTop: tail ? rel(tail) : null, scrollTop: Math.round(c.scrollTop), focus: document.activeElement ? (document.activeElement.getAttribute('role') || document.activeElement.tagName) : null, editorMarkedEmpty: ed ? ed.hasAttribute('data-empty-editor') : null, up: on('上一个问题'), down: on('下一个问题') }; })()"
           },
           {
             "type": "写点东西"
@@ -357,7 +351,7 @@
             "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); window.__navScrollBefore = Math.round(c.scrollTop); return window.__navScrollBefore; })()"
           },
           {
-            "key": "ArrowUp"
+            "key": "PageUp"
           },
           {
             "wait": 400
@@ -366,7 +360,7 @@
             "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); const typed = ed.textContent || ''; if (!typed.includes('写点东西')) throw new Error('the draft did not land in the editor: ' + JSON.stringify(typed)); if (ed.hasAttribute('data-empty-editor')) throw new Error('a filled editor is still marked empty'); const was = Math.round(window.__navScrollBefore); if (Math.round(c.scrollTop) !== was) throw new Error('the transcript moved to ' + c.scrollTop + ' while the caret owned the key (was ' + was + ')'); return { scrollTop: Math.round(c.scrollTop), typed: typed.trim() }; })()"
           },
           {
-            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const tail = row ? row.querySelector('[data-reply-tail]') : null; const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { id: row ? row.dataset.messageId : null, rowTop: row ? rel(row) : null, anchorTop: tail ? rel(tail) : null, scrollTop: Math.round(c.scrollTop), focus: document.activeElement ? (document.activeElement.getAttribute('role') || document.activeElement.tagName) : null, editorMarkedEmpty: ed ? ed.hasAttribute('data-empty-editor') : null, up: on('上一个问题'), down: on('下一段') }; })()"
+            "eval": "(() => { const c = document.querySelector('[data-chat-scroll]'); const b = c.getBoundingClientRect(); const rel = el => Math.round(el.getBoundingClientRect().top - b.top); const rows = [...c.querySelectorAll('[data-message-id]')]; const row = rows.find(el => el.getBoundingClientRect().bottom > b.top + 1); const tail = row ? row.querySelector('[data-reply-tail]') : null; const ed = document.querySelector('[contenteditable=\"true\"][role=\"textbox\"]'); const on = label => { const el = document.querySelector('[aria-label=\"' + label + '\"]'); return el ? !el.disabled : false; }; return { id: row ? row.dataset.messageId : null, rowTop: row ? rel(row) : null, anchorTop: tail ? rel(tail) : null, scrollTop: Math.round(c.scrollTop), focus: document.activeElement ? (document.activeElement.getAttribute('role') || document.activeElement.tagName) : null, editorMarkedEmpty: ed ? ed.hasAttribute('data-empty-editor') : null, up: on('上一个问题'), down: on('下一个问题') }; })()"
           },
           {
             "shot": "d-question-nav-keys.png"
@@ -1125,7 +1119,7 @@
             "wait": 1500
           },
           {
-            "eval": "(() => { const t = document.body.innerText; const has = (s) => t.includes(s); if (!has('让别的设备连接本机')) throw new Error('the host direction is missing'); if (!has('连接别的电脑')) throw new Error('the client direction is missing'); if (!has('工作室 iMac')) throw new Error('the connected host is not listed'); if (!has('desktop_macmini')) throw new Error('an unnamed host should fall back to its id'); const buttons = [...document.querySelectorAll('button')].map(b => b.textContent || '').filter(x => x.includes('新建对话')); if (buttons.length !== 1) throw new Error('expected exactly one host to offer a new conversation, saw ' + buttons.length); const lead = '把这台电脑连到别的电脑。那台电脑的会话会出现在共用会话列表里，工具在那台电脑上执行。'; const first = t.indexOf(lead); if (first < 0) throw new Error('the client direction has no explanation'); if (t.indexOf(lead, first + 1) >= 0) throw new Error('the client direction explanation is rendered twice'); const rows = [...document.querySelectorAll(\"[data-testid='peer-row']\")]; if (rows.length !== 2) throw new Error('expected the two paired machines as rows, saw ' + rows.length); for (const row of rows) { if (![...row.querySelectorAll('button')].some(b => (b.textContent || '').trim() === '解除配对')) throw new Error('a machine row offers no way to unpair it'); }})()"
+            "eval": "(() => { const t = document.body.innerText; const has = (s) => t.includes(s); if (!has('让别的设备连接本机')) throw new Error('the host direction is missing'); if (!has('连接别的电脑')) throw new Error('the client direction is missing'); if (!has('工作室 iMac')) throw new Error('the connected host is not listed'); if (!has('desktop_macmini')) throw new Error('an unnamed host should fall back to its id'); const settings = [...document.querySelectorAll('[data-testid=peer-row] button')].filter(b => b.textContent.trim() === '设置' && !b.disabled); if (settings.length !== 1 || !settings[0].closest('[data-testid=peer-row]').innerText.includes('工作室 iMac')) throw new Error('only the connected host should offer settings'); if (document.querySelector('[data-testid=remote-hub-client]').innerText.includes('新建对话')) throw new Error('chat creation belongs in the shared rail'); const lead = '把这台电脑连到别的电脑。那台电脑的会话会出现在共用会话列表里，工具在那台电脑上执行。'; const first = t.indexOf(lead); if (first < 0) throw new Error('the client direction has no explanation'); if (t.indexOf(lead, first + 1) >= 0) throw new Error('the client direction explanation is rendered twice'); const rows = [...document.querySelectorAll(\"[data-testid='peer-row']\")]; if (rows.length !== 2) throw new Error('expected the two paired machines as rows, saw ' + rows.length); for (const row of rows) { if (![...row.querySelectorAll('button')].some(b => (b.textContent || '').trim() === '解除配对')) throw new Error('a machine row offers no way to unpair it'); }})()"
           },
           {
             "eval": "(() => { const shell = [...document.querySelectorAll('section')].find(s => s.querySelector('header')); if (!shell) throw new Error('the hub page is not on screen'); const scroller = shell.querySelector('div.overflow-y-auto'); const over = scroller.scrollHeight - scroller.clientHeight; if (over > 0) throw new Error('the Remote page wants ' + over + 'px more than the window has'); const row = [...document.querySelectorAll('button[aria-expanded]')].find(b => (b.textContent || '').includes('添加桌面')); if (!row) throw new Error('the pairing form has no row to fold into'); if (row.getAttribute('aria-expanded') !== 'false') throw new Error('the pairing form is open by default'); if (row.querySelector('input') || shell.querySelector('input')) throw new Error('a folded pairing form still renders its box'); if (!row.querySelector('svg')) throw new Error('the folded row says nothing about opening'); })()"
@@ -1548,7 +1542,7 @@
             "eval": "(() => { const rows = [...document.querySelectorAll('[data-message-id]')]; const copies = rows.filter(r => /只有这一处/.test(r.innerText || '')); if (copies.length !== 1) throw new Error('the page should carry the reply its journal has written so far, once: ' + copies.length); if (rows[rows.length - 1] !== copies[0]) throw new Error('the turn the host is writing is not the last row'); return 'page copy: ' + (rows[rows.length - 1].innerText || '').slice(0, 60); })()"
           },
           {
-            "eval": "(() => { const deadline = Date.now() + 8000; return new Promise((resolve, reject) => { const check = () => { const rows = [...document.querySelectorAll('[data-message-id]')]; const copies = rows.filter(r => /只有这一处/.test(r.innerText || '')); const last = rows[rows.length - 1]; const header = document.querySelector('header'); const running = /运行中/.test((header && header.innerText) || ''); const text = last ? (last.innerText || '') : ''; if (copies.length === 1 && copies[0] === last && running && /另外两张图/.test(text)) { if ((text.match(/只有这一处/g) || []).length !== 1) throw new Error('the reply is drawn twice inside one row: ' + text.slice(0, 160)); /* The run's own clock, not this window's arrival: the log says 8 minutes. */ const minutes = text.match(/(\\d+)\\s*m\\b/); if (!minutes || Number(minutes[1]) < 8) throw new Error('the reply is timed from the reader\\'s arrival, not from the run: ' + text.slice(0, 160)); resolve('live row: ' + text.replace(/\\s+/g, ' ').slice(0, 120)); return; } if (Date.now() > deadline) { reject(new Error('the reply was not rebuilt from the run log: copies=' + copies.length + ' lastIsCopy=' + (last === copies[0]) + ' running=' + running + ' text=' + text.slice(0, 160))); return; } setTimeout(check, 120); }; check(); }); })()"
+            "eval": "(() => { const deadline = Date.now() + 8000; return new Promise((resolve, reject) => { const check = () => { const rows = [...document.querySelectorAll('[data-message-id]')]; const copies = rows.filter(r => /只有这一处/.test(r.innerText || '')); const last = rows[rows.length - 1]; const running = !!document.querySelector('main button[aria-label=\"停止\"]:enabled'); const text = last ? (last.innerText || '') : ''; if (copies.length === 1 && copies[0] === last && running && /另外两张图/.test(text)) { if ((text.match(/只有这一处/g) || []).length !== 1) throw new Error('the reply is drawn twice inside one row: ' + text.slice(0, 160)); /* The run's own clock, not this window's arrival: the log says 8 minutes. */ const minutes = text.match(/(\\d+)\\s*m\\b/); if (!minutes || Number(minutes[1]) < 8) throw new Error('the reply is timed from the reader\\'s arrival, not from the run: ' + text.slice(0, 160)); resolve('live row: ' + text.replace(/\\s+/g, ' ').slice(0, 120)); return; } if (Date.now() > deadline) { reject(new Error('the reply was not rebuilt from the run log: copies=' + copies.length + ' lastIsCopy=' + (last === copies[0]) + ' running=' + running + ' text=' + text.slice(0, 160))); return; } setTimeout(check, 120); }; check(); }); })()"
           },
           {
             "shot": "d-remote-mid-flight.png"
@@ -1917,7 +1911,7 @@
             "wait": 1200
           },
           {
-            "eval": "(() => {\n  const field = document.querySelector('textarea');\n  // The placeholder describes the task and points at `/`, as this app's own\n  // composer does. What it must not do is name the machine: that is the rail's\n  // business, and this app's composers never state it.\n  if (field.placeholder !== '描述任务，按 / 使用工具或技能，按 # 引用会话')\n    throw new Error('the placeholder does not match the local composer: ' + field.placeholder);\n  const rows = [...document.querySelectorAll(\"[role='option']\")].map(r => (r.textContent || '').trim());\n  // The reference hand-off leads when there is another conversation to point\n  // at — the row the phone's `/` also offers — and the compact request follows\n  // it, in the order the composer builds them.\n  if (!rows[0].startsWith('引用对话')) throw new Error('the reference hand-off does not lead: ' + JSON.stringify(rows));\n  if (!rows[1].startsWith('压缩上下文')) throw new Error('the compact request does not follow it: ' + JSON.stringify(rows));\n  // Then the host's skills, by the name the host resolves, each with what it\n  // does — a list of bare names is not a menu anyone can choose from.\n  const skill = rows.find(r => r.startsWith('/Paper Search'));\n  if (!skill) throw new Error('the host skills are not in the menu: ' + JSON.stringify(rows));\n  if (!skill.includes('检索文献')) throw new Error('a skill row carries no description: ' + skill);\n  // Above the box, not over it: the box sits at the foot of the window.\n  const menu = document.querySelector(\"[role='listbox']\");\n  const box = document.querySelector('form');\n  if (!menu || !box) throw new Error('no menu over the box');\n  if (menu.getBoundingClientRect().bottom > box.getBoundingClientRect().top + 1)\n    throw new Error('the menu opens over the box instead of above it');\n  return rows.length + ' rows';\n})()"
+            "eval": "(() => {\n  const field = document.querySelector('textarea');\n  // The placeholder describes the task and points at `/`, as this app's own\n  // composer does. What it must not do is name the machine: that is the rail's\n  // business, and this app's composers never state it.\n  if (field.placeholder !== '描述任务，按 / 使用工具或技能，按 # 引用会话')\n    throw new Error('the placeholder does not match the local composer: ' + field.placeholder);\n  const rows = [...document.querySelectorAll(\"[role='option']\")].map(r => (r.textContent || '').trim());\n  // This host advertises fusion_v1, then offers the reference and compact commands.\n  const commands = ['/fusion', '引用对话', '压缩上下文'];\n  if (!commands.every((label, index) => rows[index]?.startsWith(label)))\n    throw new Error('unexpected host commands or order: ' + JSON.stringify(rows));\n  // Then the host's skills, by the name the host resolves, each with what it\n  // does — a list of bare names is not a menu anyone can choose from.\n  const skill = rows.find(r => r.startsWith('/Paper Search'));\n  if (!skill) throw new Error('the host skills are not in the menu: ' + JSON.stringify(rows));\n  if (!skill.includes('检索文献')) throw new Error('a skill row carries no description: ' + skill);\n  // Above the box, not over it: the box sits at the foot of the window.\n  const menu = document.querySelector(\"[role='listbox']\");\n  const box = document.querySelector('form');\n  if (!menu || !box) throw new Error('no menu over the box');\n  if (menu.getBoundingClientRect().bottom > box.getBoundingClientRect().top + 1)\n    throw new Error('the menu opens over the box instead of above it');\n  return rows.length + ' rows';\n})()"
           },
           {
             "shot": "d-remote-slash-menu.png"

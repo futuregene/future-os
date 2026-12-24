@@ -107,6 +107,8 @@
     "time": "Time",
     "saving": "Saving…",
     "weekdayRequired": "Choose at least one weekday.",
+    "positiveInteger": "{{field}} must be a positive whole number.",
+    "numberRange": "{{field}} must be a whole number from 1 to {{max}}.",
     "timeRequired": "Pick the time to run at.",
     "day": "Day of month",
     "shortMonthHint": "Months without this day run on the last day of the month.",

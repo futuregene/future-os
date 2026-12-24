@@ -3,7 +3,7 @@ import type { TaskBackend } from "./taskBackend";
 import type { TaskInput, TaskView } from "./useTasks";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ChevronLeft, ChevronRight, FolderOpen, Plus, Trash2 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
@@ -56,12 +56,12 @@ interface DraftTrigger {
   date: string;
   time: string;
   /** The number half of an interval, in `everyUnit`. */
-  everyValue: number;
+  everyValue: number | "";
   /** The unit an interval is stored in; seconds is the shortest offered. */
   everyUnit: IntervalUnit;
   days: string[];
-  day: number;
-  month: number;
+  day: number | "";
+  month: number | "";
 }
 
 /**
@@ -169,21 +169,15 @@ function intervalDraft(trigger: Record<string, unknown>): { value: number; unit:
   return { value: Number.isFinite(minutes) && minutes > 0 ? minutes : 60, unit: "m" };
 }
 
-/** An interval as the trigger it is stored as, in the unit's stored field. */
-function intervalTrigger(value: number, unit: IntervalUnit): Record<string, unknown> {
-  // The kernel reads whole units: a keypad slip like 2.5 would make the whole
-  // trigger unparseable and the task silently unschedulable, so round here.
-  const n = Math.max(1, Math.round(Number.isFinite(value) ? value : 1));
-  switch (unit) {
-    case "s":
-      return { mode: "interval", every_seconds: n };
-    case "h":
-      return { mode: "interval", every_minutes: n * 60 };
-    case "d":
-      return { mode: "interval", every_minutes: n * 24 * 60 };
-    default:
-      return { mode: "interval", every_minutes: n };
-  }
+function intervalTrigger(value: number, unit: IntervalUnit) {
+  if (unit === "s")
+    return { mode: "interval", every_seconds: value };
+  const minutes = value * (unit === "d" ? 1440 : unit === "h" ? 60 : 1);
+  return { mode: "interval", every_minutes: minutes };
+}
+
+function validNumber(value: number | "", max = Number.MAX_SAFE_INTEGER) {
+  return value !== "" && Number.isSafeInteger(value) && value >= 1 && value <= max;
 }
 
 function triggerPayload(draft: DraftTrigger): { kind: string; trigger: Record<string, unknown> } | null {
@@ -198,7 +192,7 @@ function triggerPayload(draft: DraftTrigger): { kind: string; trigger: Record<st
       // The form validates both fields before sending the trigger.
       return { kind: "schedule", trigger: { mode: "once", date: draft.date, time: draft.time } };
     case "interval":
-      return { kind: "schedule", trigger: intervalTrigger(draft.everyValue, draft.everyUnit) };
+      return { kind: "schedule", trigger: intervalTrigger(Number(draft.everyValue), draft.everyUnit) };
     case "weekly":
       return { kind: "schedule", trigger: { mode: "weekly", days: draft.days, time: draft.time } };
     case "monthly":
@@ -307,6 +301,7 @@ export function TasksView({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Draft>({ ...emptyDraft });
+  const editorRef = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   /** The delete confirmation lives in a dialog, not a browser `confirm()`. */
@@ -362,6 +357,9 @@ export function TasksView({
       return;
     const isCommand = draft.action === "command";
     const timeoutSeconds = Number(draft.commandTimeout);
+    // Let the user clear a number and type its replacement without inserting
+    // a leading 1. Only a blank month has an established default (January).
+    const trigger = { ...draft.trigger, month: draft.trigger.month === "" ? 1 : draft.trigger.month };
     const input: TaskInput = {
       name: draft.name.trim(),
       action: draft.action,
@@ -369,7 +367,7 @@ export function TasksView({
       // A command task stores the line and its deadline; a prompt task stores
       // neither (the columns are NULL, not an empty string).
       command: isCommand ? draft.command.trim() : null,
-      commandTimeoutSecs: isCommand && timeoutSeconds > 0 ? Math.round(timeoutSeconds) : null,
+      commandTimeoutSecs: isCommand && draft.commandTimeout ? timeoutSeconds : null,
       cwd: draft.cwd.trim(),
       modelId: draft.modelId || null,
       thinkingLevel: draft.thinkingLevel || null,
@@ -389,46 +387,61 @@ export function TasksView({
     // than silently reinterpreted. The trigger comes last — with the run-now
     // button gone it is the one decision that must exist before a save, but
     // it sits at the bottom of the form.
-    let problem: string | null = null;
+    function invalid(field: string, message: string) {
+      setSaveError(message);
+      const control = editorRef.current?.querySelector<HTMLElement>(`[name="${field}"]`);
+      control?.focus({ preventScroll: true });
+      control?.scrollIntoView?.({ block: "center" });
+    }
     if (!input.name) {
-      problem = t("form.required");
+      return invalid("name", t("form.required"));
     }
     else if (isCommand ? !input.command : !input.prompt.trim()) {
-      problem = t(isCommand ? "form.commandRequired" : "form.promptRequired");
+      return invalid(isCommand ? "command" : "prompt", t(isCommand ? "form.commandRequired" : "form.promptRequired"));
+    }
+    else if (input.commandTimeoutSecs != null && !validNumber(input.commandTimeoutSecs)) {
+      return invalid("commandTimeout", t("form.positiveInteger", { field: t("form.commandTimeout") }));
     }
     // A command has no conversation to carry a workspace, so its directory is
     // always asked for — that is where the line runs.
     else if ((draft.conversationMode === "workspace" || isCommand) && !input.cwd) {
-      problem = t("form.cwdRequired");
+      return invalid("cwd", t("form.cwdRequired"));
     }
     else if (!isCommand && !input.modelId) {
-      problem = t("form.modelRequired");
+      return invalid("modelId", t("form.modelRequired"));
     }
     else if (!isCommand && !input.thinkingLevel) {
-      problem = t("form.thinkingRequired");
+      return invalid("thinkingLevel", t("form.thinkingRequired"));
     }
     else {
-      const payload = triggerPayload(draft.trigger);
+      const payload = triggerPayload(trigger);
       if (!payload) {
-        problem = t("form.triggerRequired");
+        return invalid("mode", t("form.triggerRequired"));
       }
-      else if (draft.trigger.mode === "once" && !draft.trigger.date.trim()) {
-        problem = t("form.dateRequired");
+      else if (trigger.mode === "interval"
+        && (!validNumber(trigger.everyValue)
+          || !validNumber(Number(payload.trigger.every_seconds ?? payload.trigger.every_minutes)))) {
+        return invalid("everyValue", t("form.positiveInteger", { field: t("form.every") }));
       }
-      else if (draft.trigger.mode === "weekly" && !draft.trigger.days.length) {
-        problem = t("form.weekdayRequired");
+      else if (trigger.mode === "yearly" && !validNumber(trigger.month, 12)) {
+        return invalid("month", t("form.numberRange", { field: t("form.month"), max: 12 }));
       }
-      else if (triggerReadsClock(draft.trigger.mode) && !draft.trigger.time.trim()) {
-        problem = t("form.timeRequired");
+      else if ((trigger.mode === "monthly" || trigger.mode === "yearly") && !validNumber(trigger.day, 31)) {
+        return invalid("day", t("form.numberRange", { field: t(trigger.mode === "monthly" ? "form.day" : "form.dayOfMonth"), max: 31 }));
+      }
+      else if (trigger.mode === "once" && !trigger.date.trim()) {
+        return invalid("date", t("form.dateRequired"));
+      }
+      else if (trigger.mode === "weekly" && !trigger.days.length) {
+        return invalid("days", t("form.weekdayRequired"));
+      }
+      else if (triggerReadsClock(trigger.mode) && !trigger.time.trim()) {
+        return invalid("time", t("form.timeRequired"));
       }
       else {
         input.triggerKind = payload.kind;
         input.trigger = payload.trigger;
       }
-    }
-    if (problem) {
-      setSaveError(problem);
-      return;
     }
     setSaving(true);
     setSaveError(null);
@@ -495,7 +508,7 @@ export function TasksView({
           {store.error
             ? <p className="px-4 py-3 text-xs text-danger">{store.error}</p>
             : null}
-          {store.tasks.length === 0 && !store.loading
+          {store.tasks.length === 0 && !store.loading && !store.error
             ? <p className="px-4 py-6 text-xs text-ink-muted">{t("empty")}</p>
             : null}
           {store.tasks.map((task) => {
@@ -543,7 +556,7 @@ export function TasksView({
           })}
         </div>
 
-        <div key={editing ? "editor" : `task:${selectedId}`} className="min-w-0 flex-1 overflow-y-auto">
+        <div ref={editorRef} key={editing ? "editor" : `task:${selectedId}`} className="min-w-0 flex-1 scroll-pb-32 overflow-y-auto">
           {editing
             ? (
                 <TaskForm
@@ -674,7 +687,7 @@ function TaskForm({
         {/* The visible caption is a sibling span, not a `<label>` text node, so an
             assistive reader (and anything else that matches by accessible name)
             would see an unnamed edit field: the name is stated here as well. */}
-        <TextInput aria-label={t("form.name")} value={draft.name} onChange={e => onChange({ name: e.target.value })} />
+        <TextInput name="name" aria-label={t("form.name")} value={draft.name} onChange={e => onChange({ name: e.target.value })} />
       </label>
 
       {/* One action per task, asked first: it decides what the rest of the
@@ -695,6 +708,7 @@ function TaskForm({
               <label className="block space-y-1.5">
                 <span className="text-xs text-ink-soft">{t("form.command")}</span>
                 <textarea
+                  name="command"
                   aria-label={t("form.command")}
                   className="min-h-20 w-full rounded-md border border-line-soft bg-surface px-3 py-2 font-mono text-sm text-ink outline-none focus:border-focus focus:ring-2 focus:ring-focus"
                   placeholder={t("form.commandPlaceholder")}
@@ -707,6 +721,7 @@ function TaskForm({
               <label className="block space-y-1.5">
                 <span className="text-xs text-ink-soft">{t("form.commandTimeout")}</span>
                 <TextInput
+                  name="commandTimeout"
                   aria-label={t("form.commandTimeout")}
                   min={1}
                   placeholder={t("form.commandTimeoutPlaceholder")}
@@ -721,6 +736,7 @@ function TaskForm({
             <label className="block space-y-1.5">
               <span className="text-xs text-ink-soft">{t("form.prompt")}</span>
               <textarea
+                name="prompt"
                 aria-label={t("form.prompt")}
                 className="min-h-32 w-full rounded-md border border-line-soft bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-focus focus:ring-2 focus:ring-focus"
                 spellCheck={false}
@@ -758,6 +774,7 @@ function TaskForm({
               {browseError && <p className="text-xs text-danger" role="alert">{browseError}</p>}
               <div className="flex items-center gap-2">
                 <TextInput
+                  name="cwd"
                   aria-label={t("form.cwd")}
                   className="min-w-0 flex-1"
                   placeholder={t("form.cwdPlaceholder")}
@@ -788,7 +805,7 @@ function TaskForm({
               <div className="grid grid-cols-2 gap-3">
                 <label className="block space-y-1.5">
                   <span className="text-xs text-ink-soft">{t("form.model")}</span>
-                  <Select value={draft.modelId} onChange={e => chooseModel(e.target.value)}>
+                  <Select name="modelId" value={draft.modelId} onChange={e => chooseModel(e.target.value)}>
                     {/* No "default" entry: the model is the user's decision, and an
                 empty value only ever means "not chosen yet". */}
                     <option value="" disabled>{t("form.modelPlaceholder")}</option>
@@ -809,6 +826,7 @@ function TaskForm({
                 <label className="block space-y-1.5">
                   <span className="text-xs text-ink-soft">{t("form.thinking")}</span>
                   <Select
+                    name="thinkingLevel"
                     value={draft.thinkingLevel}
                     disabled={!supportsThinking}
                     title={supportsThinking ? undefined : t("agent:composer.thinkingUnsupported")}
@@ -865,6 +883,7 @@ function TaskForm({
         <legend className="px-1 text-xs text-ink-soft">{t("form.trigger")}</legend>
         <Select
           aria-label={t("form.trigger")}
+          name="mode"
           value={trigger.mode}
           onChange={e => setTrigger({ mode: e.target.value as TriggerMode })}
         >
@@ -893,12 +912,12 @@ function TaskForm({
                       a date already chosen, and typed days were easy to fumble.
                       The picker starts empty and reports no value until one is
                       actually picked; the save refuses an empty one. */}
-                  <TextInput required type="date" value={trigger.date} onChange={e => setTrigger({ date: e.target.value })} />
+                  <TextInput required type="date" name="date" value={trigger.date} onChange={e => setTrigger({ date: e.target.value })} />
                 </label>
                 <label className="block space-y-1.5">
                   <span className="text-xs text-ink-soft">{t("form.time")}</span>
                   {/* Same for the time: no default minute the user never chose. */}
-                  <TextInput required type="time" value={trigger.time} onChange={e => setTrigger({ time: e.target.value })} />
+                  <TextInput required type="time" name="time" value={trigger.time} onChange={e => setTrigger({ time: e.target.value })} />
                 </label>
               </div>
             )
@@ -916,8 +935,9 @@ function TaskForm({
                   <TextInput
                     type="number"
                     min={1}
+                    name="everyValue"
                     value={trigger.everyValue}
-                    onChange={e => setTrigger({ everyValue: Number(e.target.value) || 1 })}
+                    onChange={e => setTrigger({ everyValue: e.target.value === "" ? "" : e.target.valueAsNumber })}
                   />
                 </label>
                 <label className="block space-y-1.5">
@@ -939,7 +959,7 @@ function TaskForm({
           ? (
               <label className="block space-y-1.5">
                 <span className="text-xs text-ink-soft">{t("form.time")}</span>
-                <TextInput type="time" value={trigger.time} onChange={e => setTrigger({ time: e.target.value })} />
+                <TextInput type="time" name="time" value={trigger.time} onChange={e => setTrigger({ time: e.target.value })} />
               </label>
             )
           : null}
@@ -951,6 +971,7 @@ function TaskForm({
                   {WEEKDAYS.map(day => (
                     <label key={day} className="flex items-center gap-1 text-xs text-ink">
                       <input
+                        name="days"
                         checked={trigger.days.includes(day)}
                         type="checkbox"
                         onChange={(e) => {
@@ -966,7 +987,7 @@ function TaskForm({
                 </div>
                 <label className="block space-y-1.5">
                   <span className="text-xs text-ink-soft">{t("form.time")}</span>
-                  <TextInput type="time" value={trigger.time} onChange={e => setTrigger({ time: e.target.value })} />
+                  <TextInput type="time" name="time" value={trigger.time} onChange={e => setTrigger({ time: e.target.value })} />
                 </label>
               </div>
             )
@@ -981,13 +1002,14 @@ function TaskForm({
                     type="number"
                     max={31}
                     min={1}
+                    name="day"
                     value={trigger.day}
-                    onChange={e => setTrigger({ day: Number(e.target.value) || 1 })}
+                    onChange={e => setTrigger({ day: e.target.value === "" ? "" : e.target.valueAsNumber })}
                   />
                 </label>
                 <label className="block space-y-1.5">
                   <span className="text-xs text-ink-soft">{t("form.time")}</span>
-                  <TextInput type="time" value={trigger.time} onChange={e => setTrigger({ time: e.target.value })} />
+                  <TextInput type="time" name="time" value={trigger.time} onChange={e => setTrigger({ time: e.target.value })} />
                 </label>
                 {/* The short-month rule is user-visible by design. */}
                 <p className="text-2xs text-ink-muted">{t("form.shortMonthHint")}</p>
@@ -1005,8 +1027,10 @@ function TaskForm({
                       type="number"
                       max={12}
                       min={1}
+                      placeholder="1"
+                      name="month"
                       value={trigger.month}
-                      onChange={e => setTrigger({ month: Number(e.target.value) || 1 })}
+                      onChange={e => setTrigger({ month: e.target.value === "" ? "" : e.target.valueAsNumber })}
                     />
                   </label>
                   <label className="block space-y-1.5">
@@ -1015,14 +1039,15 @@ function TaskForm({
                       type="number"
                       max={31}
                       min={1}
+                      name="day"
                       value={trigger.day}
-                      onChange={e => setTrigger({ day: Number(e.target.value) || 1 })}
+                      onChange={e => setTrigger({ day: e.target.value === "" ? "" : e.target.valueAsNumber })}
                     />
                   </label>
                 </div>
                 <label className="block space-y-1.5">
                   <span className="text-xs text-ink-soft">{t("form.time")}</span>
-                  <TextInput type="time" value={trigger.time} onChange={e => setTrigger({ time: e.target.value })} />
+                  <TextInput type="time" name="time" value={trigger.time} onChange={e => setTrigger({ time: e.target.value })} />
                 </label>
                 {/* A clamped day is user-visible by design, the same rule the
                     monthly mode states. */}
@@ -1052,14 +1077,15 @@ function TaskForm({
         {t("form.enabled")}
       </label>
 
-      <p className="rounded-md border border-warning-line bg-warning-soft px-3 py-2 text-xs text-warning">
-        {t("form.fullPermissionWarning")}
-      </p>
-
-      <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line-soft bg-surface py-3">
-        <Button disabled={saving} size="sm" variant="primary" onClick={onSave}>{t(saving ? "form.saving" : "form.save")}</Button>
-        <Button disabled={saving} size="sm" variant="ghost" onClick={onCancel}>{t("form.cancel")}</Button>
-        {error && <p className="min-w-32 flex-1 text-xs wrap-break-word text-danger" role="alert">{error}</p>}
+      <div className="sticky bottom-0 z-10 space-y-2 border-t border-line-soft bg-surface py-3">
+        <p className="rounded-md border border-warning-line bg-warning-soft px-3 py-2 text-xs text-warning">
+          {t("form.fullPermissionWarning")}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button disabled={saving} size="sm" variant="primary" onClick={onSave}>{t(saving ? "form.saving" : "form.save")}</Button>
+          <Button disabled={saving} size="sm" variant="ghost" onClick={onCancel}>{t("form.cancel")}</Button>
+          {error && <p className="max-h-20 min-w-32 flex-1 overflow-y-auto text-xs wrap-break-word text-danger" role="alert">{error}</p>}
+        </div>
       </div>
     </div>
   );
