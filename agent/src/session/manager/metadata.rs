@@ -124,7 +124,7 @@ fn open_code_subtotal(
 #[test]
 fn open_code_history_reconciles_model_switches_missing_values_and_replays() {
     use serde_json::json;
-    let a = json!({"requestId":"a","model":"opencode-cli/opencode/free","inputTokens":10,"outputTokens":5,"providerCostUsd":0.});
+    let a = json!({"requestId":"a","model":"opencode-cli/opencode-go/demo","inputTokens":10,"outputTokens":5,"providerCostUsd":0.});
     let b = json!({"requestId":"b","model":"codex-cli/test","inputTokens":20,"outputTokens":1});
     let mut c = json!({"requestId":"c","model":"opencode-cli/opencode-go/demo","inputTokens":1,"outputTokens":1});
     let sum = |items: &[serde_json::Value]| open_code_subtotal(items, 31, 7);

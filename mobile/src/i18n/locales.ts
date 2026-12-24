@@ -1343,8 +1343,7 @@ export const resources = {
         },
         opencode: {
           title: "OpenCode CLI",
-          hint: "Use OpenCode Go and OpenCode models on the host. Shared by all clients and off by default.",
-          guest: "Only public models were found. To use Go, connect your OpenCode account on the host and recheck.",
+          hint: "Use OpenCode Go models on the host. Shared by all clients and off by default.",
           checked: "Checked {{time}}",
           recheck: "Recheck",
           saveFailed: "Could not apply the change. Check the host connection and try again.",
@@ -2854,8 +2853,7 @@ export const resources = {
         },
         opencode: {
           title: "OpenCode CLI",
-          hint: "使用主机上的 OpenCode Go 和 OpenCode 模型。所有客户端共享，默认关闭。",
-          guest: "仅发现公开模型。如需使用 Go，请在主机上连接 OpenCode 账号，再点「重新检查」。",
+          hint: "使用主机上的 OpenCode Go 模型。所有客户端共享，默认关闭。",
           checked: "上次检查：{{time}}",
           recheck: "重新检查",
           saveFailed: "未能应用更改，请检查与主机的连接后重试。",

@@ -129,7 +129,7 @@ function type(container: HTMLElement, value: string) {
 
 describe("host CLI models", () => {
   const rows = [
-    { id: "opencode/foo-free", label: "Foo", free: true, supportsImages: true, supportsAudio: true, supportsVideo: true },
+    { id: "opencode-go/bar-free", label: "Foo", free: true, supportsImages: true, supportsAudio: true, supportsVideo: true },
     { id: "opencode-go/bar", label: "Bar", free: false },
   ];
 
@@ -161,9 +161,9 @@ describe("host CLI models", () => {
     expect(toggle("Bar").getAttribute("aria-checked")).toBe("true");
     expect(toggle("Foo").getAttribute("aria-checked")).toBe("false");
     expect(container.textContent).toContain("Free");
-    expect(container.textContent).toContain("opencode/foo-free · Text Image Audio Video");
-    expect(container.querySelector("option[value='opencode-cli/opencode/foo-free']")).toBeNull();
-    type(container, "foo-free");
+    expect(container.textContent).toContain("opencode-go/bar-free · Text Image Audio Video");
+    expect(container.querySelector("option[value='opencode-cli/opencode-go/bar-free']")).toBeNull();
+    type(container, "bar-free");
     await click("OpenCode CLI");
     expect(mocks.opencodeAdapter).toHaveBeenCalledWith("set_models", [rows[0]!.id, rows[1]!.id]);
     expect(toggle("Foo").getAttribute("aria-checked")).toBe("true");
