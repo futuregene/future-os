@@ -274,7 +274,11 @@ mod tests {
     #[test]
     fn a_lying_isize_cannot_inflate_past_the_cap() {
         let oversized = vec![b'a'; MAX_REMOTE_JSON_BYTES + 4096];
-        let mut compressed = gzip(&oversized);
+        // This fixture needs high compression, not the host's fast setting:
+        // zlib-rs and miniz produce different sizes at level 1.
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&oversized).expect("compress");
+        let mut compressed = encoder.finish().expect("finish gzip");
         assert!(compressed.len() < 64 * 1024, "the bomb must compress small");
         let footer = compressed.len() - 4;
         compressed[footer..].copy_from_slice(&10u32.to_le_bytes());
