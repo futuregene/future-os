@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 pub(super) struct Prompt {
     pub history: Vec<Value>,
     pub media_offsets: Vec<usize>,
-
+    pub media_sizes: Vec<usize>,
     instruction: String,
     pub images: Vec<Value>,
     pub tools: BTreeMap<String, Value>,
@@ -21,7 +21,7 @@ impl Prompt {
     pub fn new(target: &ResolvedModelTarget, request: &ModelRequest) -> Result<Self> {
         let mut history = vec![];
         let mut images = vec![];
-        let mut bytes = 0usize;
+        let mut media_sizes = vec![];
         let mut media_offsets = vec![];
 
         for message in &request.messages {
@@ -46,7 +46,7 @@ impl Prompt {
                         );
                         let image = super::acp::image(
                             image_url.url.as_deref().context("missing image")?,
-                            &mut bytes,
+                            &mut media_sizes,
                         )?;
                         images.push(image);
                         content.push(json!({"image":images.len()}));
@@ -65,7 +65,7 @@ impl Prompt {
                             "unsupported agy attachment"
                         );
                         let url = audio_url.url.as_deref().context("missing media snapshot")?;
-                        let item = super::acp::media(url, audio, images.len(), &mut bytes)?;
+                        let item = super::acp::media(url, audio, images.len(), &mut media_sizes)?;
                         images.push(item);
                         content.push(json!({"attachment":images.len(),"kind":if audio{"audio"}else{"video"}}));
                     }
@@ -109,7 +109,7 @@ impl Prompt {
         Ok(Self {
             history,
             media_offsets,
-
+            media_sizes,
             instruction,
             tools,
             server,
@@ -189,7 +189,13 @@ pub(super) fn diagnostic(result: &Value) -> &'static str {
         .as_str()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if msg.contains("sign in") || msg.contains("unauthenticated") {
+    if msg.contains("no messages fit within the context token budget") {
+        "agy cannot fit this turn in the active context; reduce attachments or compact earlier turns"
+    } else if msg.contains("total inline media exceeds") {
+        "agy inline media exceed 30 MiB; split the attachments"
+    } else if msg.contains("media exceeds 20mb") {
+        "agy attachment exceeds 20 MiB"
+    } else if msg.contains("sign in") || msg.contains("unauthenticated") {
         "sign in to agy and recheck"
     } else if msg.contains("quota") || msg.contains("429") || msg.contains("resource_exhausted") {
         "quota or rate limit reached; check agy usage"

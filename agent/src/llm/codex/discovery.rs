@@ -18,6 +18,7 @@ pub(crate) struct Status {
     // Never serialize raw discovery models (including their route and headers).
     discovered: Vec<Model>,
     pub(crate) selection: Option<Vec<String>>,
+    pub(crate) agy_quota: Option<Value>,
 }
 
 impl Default for Status {
@@ -28,6 +29,7 @@ impl Default for Status {
             version: None,
             discovered: Vec::new(),
             selection: None,
+            agy_quota: None,
             checked_at_ms: None,
             generation: 0,
         }
@@ -108,11 +110,15 @@ impl Status {
                 })
             })
             .collect();
-        json!({
+        let mut status = json!({
             "enabled": self.enabled, "state": self.state, "version": self.version,
             "checkedAtMs": self.checked_at_ms, "modelCount": count,
             "allModels": self.selection.is_none(), "models": models,
-        })
+        });
+        if let Some(quota) = &self.agy_quota {
+            status["agyQuota"] = quota.clone();
+        }
+        status
     }
 }
 

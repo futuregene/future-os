@@ -124,6 +124,17 @@ fn request_scoped_tool_is_never_shown_and_must_be_complete() {
 }
 #[test]
 fn error_redaction_incomplete_turns_and_bad_usage() {
+    for (message, marker) in [
+        (
+            "no messages fit within the context token budget",
+            "active context",
+        ),
+        ("total inline media exceeds 30MB limit", "30 MiB"),
+        ("audio: media exceeds 20MB limit", "20 MiB"),
+    ] {
+        let msg = protocol::diagnostic(&json!({"error":format!("private: {message}")}));
+        assert!(msg.contains(marker) && !msg.contains("private"));
+    }
     let (t, r) = fixture();
     let p = Prompt::new(&t, &r).unwrap();
     for (key, value) in [
@@ -201,7 +212,7 @@ fn numbered_image_snapshots_survive_tool_history_without_base64_text() {
         "data:image/svg+xml;base64,YWJj",
         "data:image/png;base64,!",
     ] {
-        assert!(acp::image(bad, &mut 0).is_err());
+        assert!(acp::image(bad, &mut vec![]).is_err());
     }
 }
 
@@ -239,7 +250,7 @@ fn title_estimate_is_separate_from_known_request_cost() {
         cache_read_tokens: Some(60),
         provider_metadata: Some(serde_json::Map::from_iter([(
             "agy".into(),
-            json!({"titleUsageUnknown":true}),
+            json!({"titleUsageUnknown":true,"contextUsed":700,"contextWindow":1048576}),
         )])),
         ..Default::default()
     };
@@ -249,6 +260,8 @@ fn title_estimate_is_separate_from_known_request_cost() {
     assert!(split.reported().estimate_partial);
     let row = pricing.record(&u, parts);
     assert_eq!(row["estimatePartial"], true);
+    assert_eq!(row["agyContextUsed"], 700);
+    assert_eq!(row["agyContextWindow"], 1048576);
     assert!((row["estimatedCostCny"].as_f64().unwrap() - 0.002324).abs() < 1e-10);
 }
 #[test]
@@ -267,7 +280,7 @@ fn agy_media_requires_supported_inline_formats() {
         "https://example.com/test",
         "data:audio/wav;base64,YWJj",
     ] {
-        assert!(acp::media(bad, false, 1, &mut 0).is_err());
+        assert!(acp::media(bad, false, 1, &mut vec![]).is_err());
     }
 }
 

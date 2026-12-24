@@ -1,9 +1,9 @@
 //! Snapshot: models.dev/api.json (google, USD per million, 2026-12-24),
 //! intersected with agy 1.6.3 Gemini API route/limit probes. Not subscription rates.
-use super::{bounded, command, Model};
+use super::Model;
 use crate::models::{gpt::CNY_PER_USD, Cost};
 use serde::Deserialize;
-use std::{collections::HashMap, path::Path, process::Stdio, sync::LazyLock};
+use std::{collections::HashMap, sync::LazyLock};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,30 +40,6 @@ static SPECS: LazyLock<HashMap<String, Spec>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../models/builtin/agy-usd.json"))
         .expect("validated AGY catalogue")
 });
-
-// A key in the environment alone does not select the API route. Ask the CLI,
-// not a credential file. Discard all quota data, and fail conservative on timeout.
-pub(super) async fn api_mode(path: &Path, cwd: &Path) -> bool {
-    let probe = async {
-        let mut child = command(path, cwd)
-            .args(["usage", "--json"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .ok()?;
-        let err = bounded(child.stderr.take()?, 65536).await.ok()?;
-        let status = child.wait().await.ok()?;
-        Some(
-            status.code() == Some(2)
-                && String::from_utf8_lossy(&err)
-                    .contains("usage is not available with a Gemini API key"),
-        )
-    };
-    matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(3), probe).await,
-        Ok(Some(true))
-    )
-}
 
 pub(super) fn apply(m: &mut Model, api: bool) {
     let Some((base, "low" | "medium" | "high" | "xhigh")) = m.id.rsplit_once('-') else {

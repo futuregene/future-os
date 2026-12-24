@@ -4,6 +4,7 @@ mod catalog;
 pub(crate) use catalog::calibrated;
 mod owned;
 mod protocol;
+mod quota;
 mod session;
 mod stage;
 pub(crate) use session::{forget, reset};
@@ -123,7 +124,11 @@ async fn bounded(reader: impl tokio::io::AsyncRead + Unpin, max: u64) -> Result<
     ensure!(v.len() as u64 <= max, "oversized CLI response");
     Ok(v)
 }
-async fn inspect(path: &Path, version: &mut Option<String>) -> Result<(&'static str, Vec<Model>)> {
+async fn inspect(
+    path: &Path,
+    version: &mut Option<String>,
+    quota: &mut quota::Snapshot,
+) -> Result<(&'static str, Vec<Model>)> {
     let cwd = tempfile::tempdir()?;
     let mut child = command(path, cwd.path()).arg("--version").spawn()?;
     let bytes = bounded(child.stdout.take().context("version")?, 256).await?;
@@ -152,10 +157,8 @@ async fn inspect(path: &Path, version: &mut Option<String>) -> Result<(&'static 
         };
         return Ok((state, vec![]));
     }
-    let rows = catalogue(
-        std::str::from_utf8(&out)?,
-        catalog::api_mode(path, cwd.path()).await,
-    );
+    *quota = quota::probe(path, cwd.path()).await;
+    let rows = catalogue(std::str::from_utf8(&out)?, quota.api());
     Ok((
         if !rows.is_empty() {
             "ready"
@@ -172,13 +175,22 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
         return (Status::checked("not_installed", None), vec![]);
     };
     let mut version = None;
-    let (state, models) = match timeout(Duration::from_secs(15), inspect(&path, &mut version)).await
+    let mut quota = quota::Snapshot::default();
+    let (state, models) = match timeout(
+        Duration::from_secs(15),
+        inspect(&path, &mut version, &mut quota),
+    )
+    .await
     {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => ("failed", vec![]),
         Err(_) => ("timeout", vec![]),
     };
-    (Status::checked(state, version), models)
+    let mut status = Status::checked(state, version);
+    if state == "ready" {
+        status.agy_quota = Some(quota.payload());
+    }
+    (status, models)
 }
 
 #[derive(Debug, thiserror::Error)]

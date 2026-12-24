@@ -30,6 +30,8 @@ fn created(log: &str, id: &str) -> bool {
 
 pub(super) struct Owned {
     child: Option<Child>,
+    pub(super) pipe: Option<super::acp::Pipe>,
+    pub(super) supports_close: bool,
     exe: PathBuf,
     modified: SystemTime,
     id: String,
@@ -43,6 +45,8 @@ impl Owned {
         );
         Ok(Self {
             child: Some(child),
+            pipe: None,
+            supports_close: false,
             exe: exe.to_owned(),
             modified: std::fs::metadata(exe)?.modified()?,
             id: id.to_owned(),
@@ -87,7 +91,7 @@ impl Drop for Owned {
         let Some(mut child) = self.child.take() else {
             return;
         };
-        let _ = child.start_kill();
+        let pipe = self.pipe.take().filter(|_| self.supports_close);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -99,7 +103,26 @@ impl Drop for Owned {
         runtime.spawn(async move {
             let _work = work;
             let finish = async {
-                child.wait().await?;
+                // Closing an ACP session releases its locks but does not remove its database.
+                // Bound the entire handshake including child exit. kill_on_drop is still armed.
+                let graceful = async {
+                    let Some(pipe) = pipe else {
+                        return false;
+                    };
+                    if pipe.close().await.is_err() {
+                        return false;
+                    }
+                    child.wait().await.is_ok()
+                };
+                if matches!(
+                    timeout(Duration::from_millis(1500), graceful).await,
+                    Ok(true)
+                ) {
+                    tracing::debug!("Antigravity acknowledged session/close and exited");
+                } else {
+                    let _ = child.start_kill();
+                    child.wait().await?;
+                }
                 // agy may briefly report an active conversation after the process exits.
                 if clean(&exe, &id, &home, modified).await.is_err() {
                     tokio::time::sleep(Duration::from_millis(250)).await;
