@@ -636,6 +636,7 @@ it("explains Antigravity media input, tool approval and the separate title model
   expect(document.body.textContent).toContain("Install agy");
   expect(document.body.textContent).toContain("Verified Gemini models accept images, audio and MP4 video");
   expect(document.body.textContent).toContain("FutureOS controls tool approval");
+  expect(document.body.textContent).toContain("Use AI Credits");
   expect(document.body.textContent).toContain("In ACP mode, the CLI may automatically send your input, including media, to a separate model to generate a title");
   expect(document.body.textContent).toContain("Estimates exclude these title requests");
   expect(document.body.textContent).toContain("time and model metadata");
@@ -646,6 +647,49 @@ it("explains Antigravity media input, tool approval and the separate title model
   expect(container.textContent).toContain("Sign in to Antigravity CLI");
   expect(mocks.codexAdapter.mock.calls).toEqual([["status"]]);
   expect(mocks.opencodeAdapter.mock.calls).toEqual([["status"]]);
+});
+
+it("expires only the elapsed AGY window, replaces the snapshot on recheck and hides it when off", async () => {
+  vi.useFakeTimers();
+  try {
+    const ready = { enabled: true, state: "ready" };
+    const limits = [
+      { group: "gemini-5h", remainingFraction: 0, resetAtMs: Date.now() + 1000 },
+      { group: "claude-weekly", remainingFraction: 0.625 },
+    ];
+    mocks.agyAdapter.mockResolvedValue({ ...ready, agyQuota: { state: "reported", limits } });
+    const container = await renderPage();
+    expect(container.textContent).toContain("Gemini 5h");
+    expect(container.textContent).toContain("0% left");
+    expect(container.textContent).toContain("Resets ");
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(container.textContent).not.toContain("0% left");
+    expect(container.textContent).toContain("Reset time passed");
+    expect(container.textContent).toContain("62.5% left");
+    mocks.agyAdapter.mockResolvedValue({ ...ready, agyQuota: { state: "api_key" } });
+    await act(async () => button(container, "Recheck")!.click());
+    expect(mocks.agyAdapter).toHaveBeenCalledWith("recheck");
+    expect(container.textContent).toContain("Quota not reported for API keys");
+    expect(container.textContent).not.toContain("62.5% left");
+    mocks.agyAdapter.mockResolvedValue({ enabled: false, state: "disabled", agyQuota: { state: "reported", limits } });
+    await act(async () => container.querySelector<HTMLButtonElement>("[role=switch][aria-label='Antigravity CLI']")!.click());
+    expect(container.textContent).not.toContain("62.5% left");
+    expect(container.textContent).not.toContain("Quota");
+  }
+  finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not turn unavailable AGY quota into zero or show another adapter's limits", async () => {
+  const ready = { enabled: true, state: "ready" };
+  mocks.agyAdapter.mockResolvedValue({ ...ready, agyQuota: { state: "unavailable" } });
+  mocks.codexAdapter.mockResolvedValue({ ...ready, agyQuota: { state: "reported", limits: [{ group: "gemini", remainingFraction: 1 }] } });
+  const container = await renderPage();
+  expect(container.textContent).toContain("Quota unavailable");
+  expect(container.textContent).not.toContain("% left");
 });
 
 it("reports a rejected adapter read without leaking the host error or enabling a blind write", async () => {

@@ -19,6 +19,10 @@ export interface CliAdapterModel {
 }
 
 export interface CliAdapterStatus {
+  agyQuota?: {
+    state: "reported" | "unavailable" | "api_key";
+    limits?: { group: string; remainingFraction: number; resetAtMs?: number }[];
+  };
   enabled: boolean;
   state: string;
   version: string | null;

@@ -315,7 +315,17 @@
   "providers": {
     "agy": {
       "title": "Antigravity CLI",
-      "hint": "请在主机上安装 agy 并登录。已验证的 Gemini 模型支持图片、音频和 MP4 视频，具体以主机在「模型」中列出的输入类型为准。工具调用由 FutureOS 审批。隐私提醒：在 ACP 模式下，CLI 可能会自动将你的输入（包括媒体附件）另发给其他模型生成标题。费用估算不含这些标题请求。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。所有客户端共享此设置，默认关闭。",
+      "hint": "请在主机上安装 agy 并登录。已验证的 Gemini 模型支持图片、音频和 MP4 视频，具体以主机在「模型」中列出的输入类型为准。工具调用由 FutureOS 审批。为避免消耗套餐外积分，使用 ACP 前请在 agy /config 中关闭 Use AI Credits。隐私提醒：在 ACP 模式下，CLI 可能会自动将你的输入（包括媒体附件）另发给其他模型生成标题。费用估算不含这些标题请求。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。所有客户端共享此设置，默认关闭。",
+      "quota": {
+        "remaining": "剩余 {{percent}}",
+        "reset": "{{time}} 重置",
+        "expired": "已过重置时间，请重新检查",
+        "unknown": "暂无额度信息",
+        "apiKey": "API 密钥模式不提供额度信息",
+        "weekly": "每周",
+        "daily": "每日",
+        "fiveHours": "5 小时"
+      },
       "checked": "上次检查：{{time}}",
       "recheck": "重新检查",
       "unavailable": "无法读取主机的 Antigravity 设置，请重试。",

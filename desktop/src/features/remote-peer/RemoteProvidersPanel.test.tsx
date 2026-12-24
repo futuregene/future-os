@@ -423,7 +423,14 @@ it.each([
     if (command === commandName) {
       if (args.action === "enable")
         enabled = true;
-      return { enabled, state: enabled ? "ready" : "disabled", modelCount: 2, version: null, checkedAtMs: null };
+      return {
+        enabled,
+        state: enabled ? "ready" : "disabled",
+        modelCount: 2,
+        version: null,
+        checkedAtMs: null,
+        agyQuota: { state: "reported", limits: [{ group: "gemini", remainingFraction: 0.72 }] },
+      };
     }
     return args.command.type === "list_models" ? { models: [] } : hostView();
   });
@@ -434,6 +441,7 @@ it.each([
   expect(sent("list_models")[0]).toMatchObject({ desktopId: "desktop_a" });
   expect(panel.text()).toContain(title);
   expect(panel.text()).toContain("Ready");
+  expect(panel.text().includes("72% left")).toBe(adapter === "agy");
   expect(panel.button("Choose models")).toBeUndefined();
   expect(panel.text()).not.toContain("OpenCode CLI");
   await panel.unmount();

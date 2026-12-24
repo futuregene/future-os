@@ -71,7 +71,10 @@ jest.mock("lucide-react-native", () => ({
 jest.mock("react-native-safe-area-context", () => ({ SafeAreaView: "SafeAreaView", useSafeAreaInsets: () => ({ top: 24, bottom: 34, left: 0, right: 0 }) }));
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: Record<string, unknown>) => (options?.name ? `${key}: ${options.name}` : key),
+    t: (key: string, options?: Record<string, unknown>) => {
+      const value = options?.name ?? options?.percent ?? options?.time;
+      return value ? `${key}: ${value}` : key;
+    },
     i18n: { language: "en" },
   }),
 }));
@@ -791,6 +794,30 @@ const modelSwitch = (label: string) => tree.root.findAllByType(SettingsSwitch).f
 const bulkSwitch = (adapter: string) => tree.root.findAllByType(Switch)
   .find(node => node.props.accessibilityLabel === `desktopSettings.toggleProvider: desktopSettings.${adapter}.title`)!;
 const openModels = () => act(async () => link("desktopSettings.models").props.onPress());
+
+test("Antigravity shows the paired host’s remaining quota, excluding stale values after reset or recheck", async () => {
+  mockRemote.capabilities.add("agy_adapter_v1");
+  const ready = { enabled: true, state: "ready", modelCount: 2 };
+  const limits = [
+    { group: "gemini", remainingFraction: 0, resetAtMs: Date.now() + 60_000 },
+    { group: "claude", remainingFraction: 0.75, resetAtMs: Date.now() - 1000 },
+  ];
+  mockRemote.agyAdapter.mockImplementation(async () => ({ ...ready, agyQuota: { state: "reported", limits } }));
+  await openProviders();
+  expect(rendered().join(" ")).toContain("Gemini · desktopSettings.agy.quota.remaining: 0% · desktopSettings.agy.quota.reset:");
+  expect(rendered().join(" ")).toContain("Claude · desktopSettings.agy.quota.expired");
+  expect(rendered().join(" ")).not.toContain("75%");
+  for (const state of ["api_key", "unavailable"]) {
+    mockRemote.agyAdapter.mockImplementation(async () => ({ ...ready, agyQuota: { state } }));
+    await act(async () => button("desktopSettings.agy.recheck").props.onPress());
+    expect(mockRemote.agyAdapter).toHaveBeenCalledWith("recheck");
+    expect(rendered()).toContain(`desktopSettings.agy.quota.${state === "api_key" ? "apiKey" : "unknown"}`);
+    expect(rendered().join(" ")).not.toContain("0%");
+  }
+  mockRemote.agyAdapter.mockImplementation(async () => ({ enabled: false, state: "disabled", modelCount: 0, agyQuota: { state: "reported", limits } }));
+  await act(async () => modelSwitch("desktopSettings.agy.title").props.onChange(false));
+  expect(rendered().join(" ")).not.toContain("desktopSettings.agy.quota");
+});
 
 test("Antigravity uses its own provider switch and model selection without OpenCode support", async () => {
   mockRemote.capabilities.add("agy_adapter_v1");
