@@ -3,6 +3,7 @@
   "count_one": "{{count}} 个应用",
   "count_other": "{{count}} 个应用",
   "search": "搜索应用",
+  "clearSearch": "清除搜索",
   "showMore": "再显示 {{count}} 个应用",
   "refresh": "刷新",
   "desktopSwitcher": {
