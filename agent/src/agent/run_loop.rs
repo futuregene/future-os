@@ -938,6 +938,8 @@ impl Loop {
             let stage_request =
                 crate::llm::codex::SESSION.scope(self.session_id.clone(), stage_request);
             let stage_request =
+                crate::llm::agy::SESSION.scope(self.session_id.clone(), stage_request);
+            let stage_request =
                 crate::llm::opencode::SESSION.scope(opencode_run.clone(), stage_request);
             let stream_result = match self
                 .await_or_interrupt(stage_request, interrupt_rx.as_mut())

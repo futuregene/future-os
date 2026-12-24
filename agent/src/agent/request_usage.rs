@@ -128,6 +128,9 @@ impl Pricing {
         parts: [f64; 4],
     ) {
         split.record_request(parts, self.priced(), usage.credit_cost);
+        if self.title_unknown(usage) {
+            split.amounts.get_or_insert_default().estimate_partial = true;
+        }
         if self.model.starts_with("opencode-cli/") {
             let amounts = split.amounts.get_or_insert_default();
             let usd = self.open_code_usd(usage);
@@ -138,6 +141,13 @@ impl Pricing {
         }
     }
 
+    fn title_unknown(&self, u: &Usage) -> bool {
+        self.model.starts_with("agy-cli/")
+            && u.provider_metadata
+                .as_ref()
+                .and_then(|m| m.get("agy"))
+                .is_some_and(|v| v["titleUsageUnknown"] == true)
+    }
     pub fn record(&self, u: &Usage, parts: [f64; 4]) -> Value {
         let meta = metadata(u);
         let mut row = json!({
@@ -146,6 +156,10 @@ impl Pricing {
             "cacheReadTokens":u.cache_read_tokens.unwrap_or_default(),"cacheWriteTokens":u.cache_write_tokens.unwrap_or_default(),
             "source": "unknown"
         });
+        if self.title_unknown(u) {
+            row["estimatePartial"] = json!(true);
+            row["titleUsageUnknown"] = json!(true);
+        }
         if let Some(n) = u.reasoning_tokens {
             row["reasoningTokens"] = json!(n);
         }

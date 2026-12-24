@@ -92,6 +92,8 @@ impl Status {
                     && m.compat.get("openCodeFree")==Some(&Value::Bool(true));
                 let configured = registry.cli_override(m);
                 let m = configured.as_ref().unwrap_or(m);
+                let calibrated=super::super::agy::calibrated(m);
+                let m=calibrated.as_ref().unwrap_or(m);
                 let media = m.input_modalities();
                 json!({
                     "id": m.id,

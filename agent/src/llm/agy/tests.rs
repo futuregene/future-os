@@ -6,7 +6,7 @@ use crate::{
 };
 use protocol::{Prompt, Reply};
 
-fn fixture() -> (ResolvedModelTarget, ModelRequest) {
+pub(super) fn fixture() -> (ResolvedModelTarget, ModelRequest) {
     let m = catalogue("gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)", true).remove(0);
     (
         ResolvedModelTarget::from_model(&m, String::new(), None, Some(64)).unwrap(),
@@ -56,10 +56,10 @@ fn one_system_section_and_no_reasoning_or_image_payloads() {
         .content
         .push(ContentBlock::reasoning("private", Default::default()));
     let p = Prompt::new(&target, &request).unwrap();
-    assert_eq!(p.input.lines().count(), 1);
-    assert!(p.input.contains("hello"));
-    assert!(!p.input.contains("policy"));
-    assert!(!p.input.contains("private"));
+    assert_eq!(p.input_from(0, false).lines().count(), 1);
+    assert!(p.input_from(0, false).contains("hello"));
+    assert!(!p.input_from(0, false).contains("policy"));
+    assert!(!p.input_from(0, false).contains("private"));
     let agent = p.agent("name");
     assert!(agent.contains("excludeDefaultComponents: true\ntools: []"));
     assert!(agent.contains("policy\n## More"));
@@ -75,7 +75,9 @@ fn no_double_counted_reasoning_or_stream_tail() {
     let prompt = Prompt::new(&t, &r).unwrap();
     let step = json!({"step_type":"agent_response","text_delta":"HEL","usage":{"total_tokens":1}});
     assert_eq!(reply.step(&step, true).unwrap().len(), 2);
-    let events = reply.finish(&result("HELLO"), &prompt).unwrap();
+    let events = reply
+        .finish(&result("HELLO"), &prompt, 1, &mut Default::default())
+        .unwrap();
     assert!(matches!(&events[0],Event::TextDelta{text,..} if text=="LO"));
     let Event::Finish {
         usage: Some(u),
@@ -99,18 +101,25 @@ fn request_scoped_tool_is_never_shown_and_must_be_complete() {
     let mut reply = Reply::default();
     let prompt = Prompt::new(&t, &r).unwrap();
     let call = json!({"ServerName":prompt.server,"ToolName":"read","Arguments":{"path":"demo"}});
-    let done = prompt.call(&call).unwrap();
+    let done = prompt.call(&call, 0).unwrap();
     assert!(
         matches!(&done[..],[Event::ToolInputStart{..},Event::ToolInputEnd{name,..}] if name=="read")
     );
-    assert!(Prompt::new(&t, &r).unwrap().call(&call).is_err());
+    assert!(Prompt::new(&t, &r).unwrap().call(&call, 0).is_err());
     let mut bad = call;
     bad["ToolName"] = json!("shell");
-    assert!(prompt.call(&bad).is_err());
+    assert!(prompt.call(&bad, 0).is_err());
     for chunk in ["FUT", "URE_TOOL {}"] {
         assert!(reply.delta(chunk, true).unwrap().is_empty());
     }
-    assert!(reply.finish(&result("FUTURE_TOOL {}"), &prompt).is_err());
+    assert!(reply
+        .finish(
+            &result("FUTURE_TOOL {}"),
+            &prompt,
+            1,
+            &mut Default::default()
+        )
+        .is_err());
     assert!(reply.step(&json!({"step_type":"tool"}), true).is_err());
 }
 #[test]
@@ -126,7 +135,10 @@ fn error_redaction_incomplete_turns_and_bad_usage() {
         let mut v = result("bad");
         v[key] = value;
         v["error"] = json!("HTTP 429 secret-prompt");
-        let err = Reply::default().finish(&v, &p).unwrap_err().to_string();
+        let err = Reply::default()
+            .finish(&v, &p, 1, &mut Default::default())
+            .unwrap_err()
+            .to_string();
         assert!(!err.contains("secret-prompt"));
     }
 }
@@ -177,12 +189,12 @@ fn numbered_image_snapshots_survive_tool_history_without_base64_text() {
         });
     }
     let p = Prompt::new(&t, &req).unwrap();
-    let input: Value = serde_json::from_str(&p.input).unwrap();
+    let input: Value = serde_json::from_str(&p.input_from(0, false)).unwrap();
     assert_eq!(input["history"][1]["content"][0]["image"], 1);
     assert_eq!(input["history"][2]["content"][0]["image"], 2);
     assert_eq!(p.images[0]["data"], "YWJj");
     assert_eq!(p.images[1]["data"], "ZGVm");
-    assert!(!p.input.contains("YWJj"));
+    assert!(!p.input_from(0, false).contains("YWJj"));
     for bad in [
         "file:///etc/test",
         "https://example.org/x.png",
@@ -190,5 +202,71 @@ fn numbered_image_snapshots_survive_tool_history_without_base64_text() {
         "data:image/png;base64,!",
     ] {
         assert!(acp::image(bad, &mut 0).is_err());
+    }
+}
+
+#[test]
+fn stream_json_turn_usage_is_incremental_and_rejects_regression() {
+    let (t, r) = fixture();
+    let prompt = Prompt::new(&t, &r).unwrap();
+    let mut previous = Default::default();
+    for n in 1..=3 {
+        let mut frame = result("ack");
+        frame["num_turns"] = json!(n);
+        for count in frame["usage"].as_object_mut().unwrap().values_mut() {
+            *count = json!(count.as_u64().unwrap() * n);
+        }
+        let events = Reply::default()
+            .finish(&frame, &prompt, n, &mut previous)
+            .unwrap();
+        assert!(
+            matches!(events.last(),Some(Event::Finish{usage:Some(u),..}) if u.prompt_tokens==100 && u.total_tokens==108 && u.reasoning_tokens==Some(3))
+        );
+    }
+    let mut bad = result("bad");
+    bad["num_turns"] = json!(4);
+    assert!(Reply::default()
+        .finish(&bad, &prompt, 4, &mut previous)
+        .is_err());
+}
+#[test]
+fn title_estimate_is_separate_from_known_request_cost() {
+    let m = catalogue("gemini-4-argon-low\tArgon", true).remove(0);
+    let pricing = Pricing::new("", Some(&m));
+    let u = crate::types::Usage {
+        prompt_tokens: 100,
+        completion_tokens: 8,
+        cache_read_tokens: Some(60),
+        provider_metadata: Some(serde_json::Map::from_iter([(
+            "agy".into(),
+            json!({"titleUsageUnknown":true}),
+        )])),
+        ..Default::default()
+    };
+    let parts = pricing.parts(&u);
+    let mut split = Default::default();
+    pricing.record_session(&mut split, &u, parts);
+    assert!(split.reported().estimate_partial);
+    let row = pricing.record(&u, parts);
+    assert_eq!(row["estimatePartial"], true);
+    assert!((row["estimatedCostCny"].as_f64().unwrap() - 0.002324).abs() < 1e-10);
+}
+#[test]
+fn agy_media_requires_supported_inline_formats() {
+    let (t, mut r) = fixture();
+    assert!(t.capabilities.supports_video_input && t.capabilities.supports_audio_input);
+    r.messages[0].content.extend([
+        ContentBlock::audio("data:audio/wav;base64,YWJj"),
+        ContentBlock::video("data:video/mp4;base64,ZGVm"),
+    ]);
+    let p = Prompt::new(&t, &r).unwrap();
+    assert_eq!(p.images[0]["type"], "audio");
+    assert_eq!(p.images[1]["resource"]["blob"], "ZGVm");
+    for bad in [
+        "data:video/webm;base64,YWJj",
+        "https://example.com/test",
+        "data:audio/wav;base64,YWJj",
+    ] {
+        assert!(acp::media(bad, false, 1, &mut 0).is_err());
     }
 }

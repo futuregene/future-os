@@ -35,6 +35,7 @@ pub(crate) struct InactiveCliModel(String);
 pub(crate) fn forget_cli_session(session: &str) {
     codex::forget(session);
     opencode::forget(session);
+    agy::forget(session);
 }
 
 const DEFAULT_CONTENT_IDLE_SECS: u64 = 300;
