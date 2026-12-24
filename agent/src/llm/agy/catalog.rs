@@ -63,17 +63,6 @@ fn base_id(id: &str) -> Option<&str> {
 }
 
 pub(super) fn apply(m: &mut Model, api: bool) {
-    // Helium is a subscription route without a published equivalent API price.
-    // Its verified input support must not depend on the USD price table.
-    if !api
-        && matches!(
-            m.id.rsplit_once('-'),
-            Some(("gemini-helium", "low" | "medium" | "high" | "xhigh"))
-        )
-    {
-        m.input.push("image".into());
-        return;
-    }
     let Some(base) = base_id(&m.id) else { return };
     let spec = &SPECS[base];
     m.input
