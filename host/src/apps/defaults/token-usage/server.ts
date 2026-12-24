@@ -173,6 +173,7 @@ type Charge = Counts & {
   requestsEstimated: boolean;
   credits: number | null;
   estimatedCostCny: number | null;
+  estimatePartial?: boolean;
   openCodeCostUsd: number | null;
   openCodeReports?: number;
   reasoningTokens: number | null;
@@ -189,6 +190,7 @@ function charge(item: Row, model = UNKNOWN_MODEL): Charge {
     cacheWrite: numberOrNull(item.cacheWriteTokens ?? item.cache_write_tokens) ?? 0,
     reasoningTokens: numberOrNull(item.reasoningTokens ?? item.reasoning_tokens),
     credits: numberOrNull(item.creditCost ?? item.credit_cost),
+    estimatePartial: item.estimatePartial === true || item.titleUsageUnknown === true,
     estimatedCostCny: numberOrNull(item.estimatedCostCny ?? item.estimated_cost_cny),
     // OpenCode session.cost is in USD. It may itself be a catalogue estimate,
     // not an invoice. Never add it to the CNY estimate or platform credits.
@@ -250,6 +252,7 @@ function add(sum: ReturnType<typeof totals>, row: Charge, reasoning = row.reason
   }
   if (row.credits == null) sum.missingCredits = true;
   else sum.credits = (sum.credits ?? 0) + row.credits;
+  if (row.estimatePartial) sum.missingEstimate = true;
   if (row.estimatedCostCny == null) sum.missingEstimate = true;
   else sum.estimatedCostCny = (sum.estimatedCostCny ?? 0) + row.estimatedCostCny;
   if (reasoning == null) sum.missingReasoning = true;
