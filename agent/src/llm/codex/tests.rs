@@ -615,3 +615,28 @@ done
     );
     assert!(text.contains("CODE_STDERR_MARKER"), "{text:?}");
 }
+
+#[test]
+fn revoked_credentials_are_not_misreported_as_an_incompatible_binary() {
+    for e in [
+        json!({"code":401}),
+        json!({"data":{"statusCode":401}}),
+        json!({"message":"Your token has expired (private)"}),
+    ] {
+        assert!(super::needs_login(&e));
+    }
+    assert!(!super::needs_login(
+        &json!({"code":403,"message":"plan not available"})
+    ));
+    assert!(!super::needs_login(
+        &json!({"message":"network unavailable"})
+    ));
+    assert!(!super::account_available(&json!({"account":{}})));
+    assert!(!super::account_available(&json!({"account":false})));
+    assert!(super::account_available(
+        &json!({"account":{"type":"chatgpt"}})
+    ));
+    assert!(super::account_available(
+        &json!({"requiresOpenaiAuth":false})
+    ));
+}
