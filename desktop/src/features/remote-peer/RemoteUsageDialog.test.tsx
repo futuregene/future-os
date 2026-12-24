@@ -57,6 +57,19 @@ it("shows the host's usage for this conversation", async () => {
   await view.unmount();
 });
 
+it("marks an agy-only estimate and its breakdown as partial when the host excludes title calls", async () => {
+  request.mockResolvedValue({
+    model: "agy-cli/gemini-4-neon-high",
+    usage: { estimatedCostCny: 0.14, estimatedCostUsd: 0.02, estimatePartial: true, costInputCny: 0.14 },
+  });
+  const view = await mount();
+  expect(view.container.querySelector("[data-testid=usage-total]")?.textContent).toBe("Some requests only¥0.14");
+  expect(view.container.querySelector("[data-testid=usage-usd]")?.textContent).toContain("$0.02");
+  expect(view.container.querySelector("thead")?.textContent).toContain("Some requests only");
+  expect(view.container.querySelector("[data-testid=usage-credits], [data-testid=usage-opencode]")).toBeNull();
+  await view.unmount();
+});
+
 it("keeps legacy category estimates but never gives a mixed total a unit", async () => {
   request.mockResolvedValue({ usage: { inputTokens: 70, costCny: 123.45, costInputCny: 0.75 } });
   const view = await mount();

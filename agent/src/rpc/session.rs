@@ -3098,7 +3098,7 @@ mod tests {
         split.record_request([1., 0., 0., 0.], true, Some(0.));
         assert_eq!(split.reported().provider_credits, Some(0.));
         assert!(!split.reported().credits_partial);
-        let oc = crate::agent::Pricing::new("opencode-cli/opencode/free", None);
+        let oc = crate::agent::Pricing::new("opencode-cli/opencode-go/demo", None);
         let mut usage = crate::types::Usage::default();
         oc.record_session(&mut split, &usage, [0.; 4]);
         usage.provider_metadata = Some(serde_json::Map::from_iter([(

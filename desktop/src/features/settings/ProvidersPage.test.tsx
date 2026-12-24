@@ -10,6 +10,10 @@ import { ProvidersPage } from "./ProvidersPage";
 
 const mocks = vi.hoisted(() => ({
   agyAdapter: vi.fn(),
+  signInAgy: vi.fn(),
+  signInCodex: vi.fn(),
+  openExternalUrl: vi.fn(),
+  copyText: vi.fn(),
   codexAdapter: vi.fn(),
   opencodeAdapter: vi.fn(),
   deleteCustomProvider: vi.fn(),
@@ -24,6 +28,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../integrations/agent/providers", () => ({
   agyAdapter: mocks.agyAdapter,
+  signInAgy: mocks.signInAgy,
+  signInCodex: mocks.signInCodex,
   codexAdapter: mocks.codexAdapter,
   opencodeAdapter: mocks.opencodeAdapter,
   deleteCustomProvider: mocks.deleteCustomProvider,
@@ -35,6 +41,8 @@ vi.mock("../../integrations/agent/providers", () => ({
   upsertCustomProvider: mocks.upsertCustomProvider,
 }));
 
+vi.mock("../../integrations/storage/files", () => ({ openExternalUrl: mocks.openExternalUrl }));
+vi.mock("../../lib/clipboard", () => ({ copyText: mocks.copyText }));
 vi.mock("../../integrations/agent/agentClient", () => ({ syncFutureModels: mocks.syncFutureModels }));
 
 // The two dialogs are exercised by their own suites; here they are stubs that
@@ -630,19 +638,42 @@ it("keeps an enabled but signed-out adapter switchable, rechecks and refreshes t
   expect(changed).toHaveBeenCalledTimes(3);
 });
 
-it("explains Antigravity's text-only input, metadata and history, then enables only agy", async () => {
+it("explains Antigravity media input, tool approval and the separate title model, then enables only agy", async () => {
   const container = await renderPage();
   await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='About Antigravity CLI']")!.click());
   expect(document.body.textContent).toContain("Install agy");
-  expect(document.body.textContent).toContain("Text input only");
+  expect(document.body.textContent).toContain("Verified Gemini models accept images, audio and MP4 video");
+  expect(document.body.textContent).toContain("FutureOS controls tool approval");
+  expect(document.body.textContent).toContain("Use AI Credits");
+  expect(document.body.textContent).toContain("In ACP mode, the CLI may automatically send your input, including media, to a separate model to generate a title");
+  expect(document.body.textContent).toContain("Estimates exclude these title requests");
   expect(document.body.textContent).toContain("time and model metadata");
   expect(document.body.textContent).toContain("may save conversation history on the host");
   mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
   await act(async () => container.querySelector<HTMLButtonElement>("[role=switch][aria-label='Antigravity CLI']")!.click());
   expect(mocks.agyAdapter.mock.calls).toEqual([["status"], ["enable"], ["status"]]);
   expect(container.textContent).toContain("Sign in to Antigravity CLI");
+  expect(mocks.signInAgy).not.toHaveBeenCalled();
+  expect(button(container, "Sign in with Google")).toBeDefined();
   expect(mocks.codexAdapter.mock.calls).toEqual([["status"]]);
   expect(mocks.opencodeAdapter.mock.calls).toEqual([["status"]]);
+});
+
+it("keeps AGY usage out of the provider row while preserving recheck and login guidance", async () => {
+  const ready = { enabled: true, state: "ready" };
+  const limits = [{ group: "gemini-weekly", remainingFraction: 0.72, resetAtMs: Date.now() + 60_000 }];
+  mocks.agyAdapter.mockResolvedValue({ ...ready, agyQuota: { state: "reported", limits } });
+  const container = await renderPage();
+  expect(container.textContent).toContain("Ready");
+  expect(container.textContent).not.toMatch(/72%|Resets |Gemini weekly/);
+  for (const state of ["api_key", "unavailable"]) {
+    mocks.agyAdapter.mockResolvedValue({ ...ready, agyQuota: { state } });
+    await act(async () => button(container, "Recheck")!.click());
+    expect(container.textContent).not.toContain("Quota");
+  }
+  mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
+  await act(async () => button(container, "Recheck")!.click());
+  expect(button(container, "Sign in with Google")).toBeDefined();
 });
 
 it("reports a rejected adapter read without leaking the host error or enabling a blind write", async () => {
@@ -656,7 +687,7 @@ it("reports a rejected adapter read without leaking the host error or enabling a
 
 it("keeps model controls off Providers even when OpenCode has discovered models", async () => {
   const models = [
-    { id: "opencode/foo-free", label: "Foo", enabled: false, free: true },
+    { id: "opencode-go/bar-free", label: "Foo", enabled: false, free: true },
     { id: "opencode-go/bar", label: "Bar", enabled: true, free: false },
   ];
   mocks.opencodeAdapter.mockResolvedValue({ state: "ready", enabled: true, modelCount: 1, models, allModels: false });
@@ -665,4 +696,65 @@ it("keeps model controls off Providers even when OpenCode has discovered models"
   expect(container.textContent).not.toContain("Foo");
   expect(container.querySelector("input[type=checkbox]")).toBeNull();
   expect(button(container, "Recheck")).toBeDefined();
+});
+
+it("offers a local browser action only on explicit click and refreshes after the native login check", async () => {
+  mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
+  const changed = vi.fn();
+  const container = await renderPage({ onProvidersChanged: changed });
+  mocks.signInAgy.mockRejectedValueOnce(new Error("sensitive diagnostic"));
+  await act(async () => button(container, "Sign in with Google")!.click());
+  expect(container.textContent).toContain("Sign-in was not confirmed");
+  expect(container.textContent).not.toContain("sensitive diagnostic");
+  expect(changed).not.toHaveBeenCalled();
+  await act(async () => button(container, "agy loginCopy command")!.click());
+  expect(mocks.copyText).toHaveBeenCalledWith("agy login");
+  let done!: (value: boolean) => void;
+  mocks.signInAgy.mockReturnValueOnce(new Promise<boolean>((resolve) => {
+    done = resolve;
+  }));
+  await act(async () => button(container, "Sign in with Google")!.click());
+  expect(button(container, "Waiting for Google…")!.disabled).toBe(true);
+  mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "ready" });
+  await act(async () => done(true));
+  expect(mocks.agyAdapter.mock.calls).toEqual([["status"], ["status"]]);
+  expect(changed).toHaveBeenCalledOnce();
+  expect(container.textContent).not.toContain("agy login");
+  expect(container.textContent).toContain("Ready");
+});
+
+it.each(["not_installed", "incompatible"])("links to the CLI installer for %s without launching login", async (state) => {
+  mocks.agyAdapter.mockResolvedValue({ enabled: true, state });
+  const container = await renderPage();
+  expect(button(container, "Sign in with Google")).toBeUndefined();
+  await act(async () => button(container, "Installation guide")!.click());
+  expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://antigravity.google/docs/install?tab=cli");
+  expect(mocks.signInAgy).not.toHaveBeenCalled();
+});
+
+it("starts Codex login only on request, then refreshes the local model list", async () => {
+  mocks.codexAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
+  const changed = vi.fn();
+  const container = await renderPage({ onProvidersChanged: changed });
+  expect(mocks.signInCodex).not.toHaveBeenCalled();
+  mocks.signInCodex.mockResolvedValue(true);
+  mocks.codexAdapter.mockResolvedValue({ enabled: true, state: "ready" });
+  await act(async () => button(container, "Sign in to Codex")!.click());
+  expect(mocks.signInCodex).toHaveBeenCalledOnce();
+  expect(mocks.signInAgy).not.toHaveBeenCalled();
+  expect(changed).toHaveBeenCalledOnce();
+  expect(container.textContent).not.toContain("codex login");
+});
+
+it("guides OpenCode setup while signed out without invoking a different login", async () => {
+  mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
+  const container = await renderPage();
+  expect(container.textContent).toContain("Connect your account in OpenCode");
+  await act(async () => button(container, "opencode auth login opencodeCopy command")!.click());
+  expect(mocks.copyText).toHaveBeenCalledWith("opencode auth login opencode");
+  expect(mocks.signInCodex).not.toHaveBeenCalled();
+  expect(mocks.signInAgy).not.toHaveBeenCalled();
+  mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready" });
+  await act(async () => button(container, "Recheck")!.click());
+  expect(container.textContent).not.toContain("opencode auth login");
 });

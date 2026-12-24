@@ -938,6 +938,8 @@ impl Loop {
             let stage_request =
                 crate::llm::codex::SESSION.scope(self.session_id.clone(), stage_request);
             let stage_request =
+                crate::llm::agy::SESSION.scope(self.session_id.clone(), stage_request);
+            let stage_request =
                 crate::llm::opencode::SESSION.scope(opencode_run.clone(), stage_request);
             let stream_result = match self
                 .await_or_interrupt(stage_request, interrupt_rx.as_mut())
@@ -968,8 +970,13 @@ impl Loop {
                         // only runs BEFORE a turn (based on last turn's token
                         // count), so it can't help on the first call.
                         let err_msg = format!("{last_error}");
-                        if is_retryable_size_error(&err_msg) {
-                            self.remember_provider_context_rejection(&err_msg);
+                        let local_replay = last_error.is::<crate::llm::agy::ReplayLimit>();
+                        if is_retryable_size_error(&err_msg) || local_replay {
+                            // A byte ceiling on cold history is not evidence of
+                            // a smaller model window. Keep the warm token limit.
+                            if !local_replay {
+                                self.remember_provider_context_rejection(&err_msg);
+                            }
                             if let Some(checkpoint_id) = provider_limit_checkpoint_id.as_deref() {
                                 return Err(anyhow!(
                                     "context was compacted but the provider still rejected it after checkpoint {checkpoint_id}; refusing repeated compaction for the same model step"
@@ -1045,7 +1052,9 @@ impl Loop {
                                 Some(&emit_provider_limit_started),
                                 ctx.compaction_journal.as_ref(),
                                 &provider_limit_operation_id,
-                                Some(self.provider.as_ref()),
+                                // Oversized AGY history cannot be sent to a second
+                                // summarizer either. Build local, journaled evidence.
+                                (!local_replay).then_some(self.provider.as_ref()),
                                 Some(compaction_system_prompt),
                                 &tool_defs,
                                 Some(&record_summary_usage),
@@ -1123,6 +1132,11 @@ impl Loop {
                                     return Err(anyhow!(error));
                                 }
                             }
+                        }
+                        if local_replay {
+                            // No provider request or rate limit to back off from.
+                            retry_attempt += 1;
+                            continue;
                         }
                         // Don't burn a retry (and its backoff) if the user
                         // already asked to stop.

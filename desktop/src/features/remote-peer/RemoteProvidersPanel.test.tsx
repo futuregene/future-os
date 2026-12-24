@@ -423,7 +423,14 @@ it.each([
     if (command === commandName) {
       if (args.action === "enable")
         enabled = true;
-      return { enabled, state: enabled ? "ready" : "disabled", modelCount: 2, version: null, checkedAtMs: null };
+      return {
+        enabled,
+        state: enabled ? "ready" : "disabled",
+        modelCount: 2,
+        version: null,
+        checkedAtMs: null,
+        agyQuota: { state: "reported", limits: [{ group: "gemini", remainingFraction: 0.72 }] },
+      };
     }
     return args.command.type === "list_models" ? { models: [] } : hostView();
   });
@@ -434,6 +441,7 @@ it.each([
   expect(sent("list_models")[0]).toMatchObject({ desktopId: "desktop_a" });
   expect(panel.text()).toContain(title);
   expect(panel.text()).toContain("Ready");
+  expect(panel.text()).not.toContain("72%");
   expect(panel.button("Choose models")).toBeUndefined();
   expect(panel.text()).not.toContain("OpenCode CLI");
   await panel.unmount();
@@ -453,5 +461,21 @@ it("gates OpenCode independently and leaves individual switches to Models", asyn
   expect(panel.button("Choose models")).toBeUndefined();
   expect(panel.text()).not.toContain("Foo");
   expect(panel.button("Recheck")).toBeDefined();
+  await panel.unmount();
+});
+
+it("guides AGY login on the paired desktop and never signs in locally", async () => {
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "remote_agy_adapter")
+      return { enabled: true, state: "login_required" };
+    return args.command.type === "list_models" ? { models: [] } : hostView();
+  });
+  const panel = await mount({ peer: peer({ features: ["provider_management_v1", "agy_adapter_v1"] }) });
+  expect(panel.text()).toContain("paired computer");
+  expect(panel.text()).toContain("agy login");
+  expect(panel.button("Sign in with Google")).toBeUndefined();
+  await act(async () => panel.button("Recheck")!.click());
+  expect(invoke).toHaveBeenCalledWith("remote_agy_adapter", { action: "recheck", desktopId: "desktop_a" });
+  expect(invoke.mock.calls.some(([command]) => command === "sign_in_agy")).toBe(false);
   await panel.unmount();
 });

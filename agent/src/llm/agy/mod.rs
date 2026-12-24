@@ -1,6 +1,15 @@
-//! Antigravity CLI headless transport. One process and one turn per request:
-//! no --continue, no native project, no cumulative counters across requests.
-mod protocol;
+//! Bounded Antigravity CLI continuations, never --continue or native chat restore.
+mod account;
+mod acp;
+mod catalog;
+pub(crate) use catalog::calibrated;
+mod owned;
+pub(crate) mod protocol;
+mod quota;
+mod session;
+mod stage;
+pub(crate) use session::{forget, reset};
+tokio::task_local! {pub(crate) static SESSION:String;}
 #[cfg(test)]
 mod tests;
 
@@ -16,9 +25,9 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncReadExt,
     process::Command,
     sync::{mpsc, oneshot},
     time::timeout,
@@ -72,7 +81,7 @@ fn validate_id(id: &str) -> bool {
         .validate("set_models", Some(&[id.to_owned()]))
         .is_ok()
 }
-fn catalogue(raw: &str) -> Vec<Model> {
+fn catalogue(raw: &str, api: bool) -> Vec<Model> {
     let mut seen = std::collections::HashSet::new();
     raw.lines()
         .filter_map(|line| {
@@ -93,7 +102,7 @@ fn catalogue(raw: &str) -> Vec<Model> {
                 } else {
                     128_000
                 };
-            Some(Model {
+            let mut model = Model {
                 id: id.into(),
                 name: format!("Antigravity · {label}"),
                 provider: PROVIDER.into(),
@@ -104,7 +113,9 @@ fn catalogue(raw: &str) -> Vec<Model> {
                 input: vec!["text".into()],
                 output: vec!["text".into()],
                 ..Default::default()
-            })
+            };
+            catalog::apply(&mut model, api);
+            Some(model)
         })
         .collect()
 }
@@ -114,7 +125,12 @@ async fn bounded(reader: impl tokio::io::AsyncRead + Unpin, max: u64) -> Result<
     ensure!(v.len() as u64 <= max, "oversized CLI response");
     Ok(v)
 }
-async fn inspect(path: &Path, version: &mut Option<String>) -> Result<(&'static str, Vec<Model>)> {
+async fn inspect(
+    generation: u64,
+    path: &Path,
+    version: &mut Option<String>,
+    quota: &mut quota::Snapshot,
+) -> Result<(&'static str, Vec<Model>)> {
     let cwd = tempfile::tempdir()?;
     let mut child = command(path, cwd.path()).arg("--version").spawn()?;
     let bytes = bounded(child.stdout.take().context("version")?, 256).await?;
@@ -128,10 +144,14 @@ async fn inspect(path: &Path, version: &mut Option<String>) -> Result<(&'static 
         .arg("models")
         .stderr(Stdio::piped())
         .spawn()?;
-    let (out, err) = tokio::try_join!(
-        bounded(child.stdout.take().context("models")?, 1024 * 1024),
-        bounded(child.stderr.take().context("diagnostics")?, 65536)
-    )?;
+    // Each command refreshes from the network on subscription accounts. Read
+    // the catalogue and the optional usage snapshot within one discovery budget.
+    let out = child.stdout.take().context("models")?;
+    let err = child.stderr.take().context("diagnostics")?;
+    let (out, err, snapshot) =
+        tokio::try_join!(bounded(out, 1024 * 1024), bounded(err, 65536), async {
+            Ok(quota::probe(path, cwd.path(), Duration::from_secs(11)).await)
+        },)?;
     if !child.wait().await?.success() {
         let state = if String::from_utf8_lossy(&err)
             .to_ascii_lowercase()
@@ -143,7 +163,11 @@ async fn inspect(path: &Path, version: &mut Option<String>) -> Result<(&'static 
         };
         return Ok((state, vec![]));
     }
-    let rows = catalogue(std::str::from_utf8(&out)?);
+    *quota = snapshot;
+    let rows = catalogue(std::str::from_utf8(&out)?, quota.api());
+    if !rows.is_empty() && !account::bind(generation, path, cwd.path(), quota.api()).await? {
+        return Ok(("login_required", vec![]));
+    }
     Ok((
         if !rows.is_empty() {
             "ready"
@@ -160,22 +184,37 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
         return (Status::checked("not_installed", None), vec![]);
     };
     let mut version = None;
-    let (state, models) = match timeout(Duration::from_secs(15), inspect(&path, &mut version)).await
+    let mut quota = quota::Snapshot::default();
+    let (state, models) = match timeout(
+        Duration::from_secs(15),
+        inspect(account::begin(), &path, &mut version, &mut quota),
+    )
+    .await
     {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => ("failed", vec![]),
         Err(_) => ("timeout", vec![]),
     };
-    (Status::checked(state, version), models)
+    let mut status = Status::checked(state, version);
+    if state == "ready" {
+        status.agy_quota = Some(quota.payload());
+    }
+    (status, models)
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("Antigravity: {0}")]
 pub(crate) struct RequestError(String);
 
+// Only a local cold replay rejection, before any invocation, may ask the
+// normal compaction path to retry. Never replay a CLI error or partial turn.
+#[derive(Debug, thiserror::Error)]
+#[error("Antigravity: {0}")]
+pub(crate) struct ReplayLimit(pub(super) String);
+
 struct Output {
     tx: mpsc::Sender<Event>,
-    start: Option<oneshot::Sender<Result<(), RequestError>>>,
+    start: Option<oneshot::Sender<Result<()>>>,
 }
 impl Output {
     async fn send(&mut self, event: Event) -> Result<()> {
@@ -194,6 +233,7 @@ fn settings(dir: &Path) -> Value {
         "permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)","unsandboxed(*)"]}})
 }
 async fn dispatch(
+    session: String,
     target: ResolvedModelTarget,
     request: ModelRequest,
     out: &mut Output,
@@ -202,75 +242,7 @@ async fn dispatch(
     let id = &target.model_id;
     ensure!(validate_id(id), "invalid model ID");
     let prompt = protocol::Prompt::new(&target, &request)?;
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    let dir = builder.prefix("future-agy-").tempdir()?;
-    let agent = format!("future-{}", uuid::Uuid::new_v4().simple());
-    let agents = dir.path().join(".agents/agents");
-    std::fs::create_dir_all(&agents)?;
-    std::fs::write(agents.join(format!("{agent}.md")), prompt.agent(&agent))?;
-    let mut child = command(&path, dir.path())
-        .args([
-            "--no-server",
-            // Bound even an orphaned process if the host exits abruptly.
-            "--print-timeout",
-            "1h",
-            "--disable-slash-commands",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--agent",
-            &agent,
-            "--model",
-            id,
-            "--settings",
-            &settings(dir.path()).to_string(),
-        ])
-        .stdin(Stdio::piped())
-        .spawn()?;
-    let mut lines = BufReader::new(child.stdout.take().context("missing stdout")?);
-    let hello = frame(&mut lines)
-        .await?
-        .context("missing init; check agy login and selected model")?;
-    // init.tools lists the whole CLI registry, not the selected agent's tools.
-    let conversation = protocol::check_init(&hello, id, &agent)?;
-    let mut stdin = child.stdin.take().context("missing stdin")?;
-    stdin.write_all(prompt.input.as_bytes()).await?;
-    drop(stdin);
-    let mut reply = protocol::Reply::default();
-    let mut terminal = None;
-    while let Some(frame) = frame(&mut lines).await? {
-        ensure!(terminal.is_none(), "unexpected event after result");
-
-        match frame["event"].as_str() {
-            Some("step_update") => {
-                let step = &frame["step_update"];
-                ensure!(step["conversation_id"] == conversation, "foreign step");
-                for event in reply.step(step, prompt.tools_enabled())? {
-                    out.send(event).await?;
-                }
-            }
-            Some("result") => {
-                let result = &frame["result"];
-                ensure!(result["conversation_id"] == conversation, "foreign result");
-                terminal = Some(reply.finish(result, &prompt)?);
-            }
-            _ => anyhow::bail!("unexpected agy event"),
-        }
-    }
-    ensure!(
-        child.wait().await?.success(),
-        "CLI exited without completing the turn"
-    );
-    for event in terminal.context("missing final response")? {
-        out.send(event).await?;
-    }
-    Ok(())
+    session::run(session, &path, id, prompt, out).await
 }
 pub(super) async fn stream(
     target: ResolvedModelTarget,
@@ -279,7 +251,8 @@ pub(super) async fn stream(
     let (tx, rx) = mpsc::channel(64);
     let (start, ready) = oneshot::channel();
     let work = crate::service::work::process_child_work();
-    tokio::spawn(async move {
+    let session = SESSION.try_with(Clone::clone).unwrap_or_default();
+    tokio::spawn(protocol::inherit_pdfs(async move {
         let _work = work;
         let mut output = Output {
             tx: tx.clone(),
@@ -287,10 +260,14 @@ pub(super) async fn stream(
         };
         let result = tokio::select! {biased;
             _=tx.closed()=>return,
-            result=dispatch(target,request,&mut output)=>result,
+            result=dispatch(session,target,request,&mut output)=>result,
         };
         if let Err(e) = result {
-            let error = RequestError(e.to_string());
+            let error = if e.is::<ReplayLimit>() {
+                e
+            } else {
+                RequestError(e.to_string()).into()
+            };
             if let Some(start) = output.start.take() {
                 let _ = start.send(Err(error));
             } else {
@@ -301,7 +278,7 @@ pub(super) async fn stream(
                     .await;
             }
         }
-    });
+    }));
     timeout(Duration::from_secs(super::llm_idle_timeout_secs()), ready)
         .await
         .map_err(|_| RequestError("no response before timeout".into()))?

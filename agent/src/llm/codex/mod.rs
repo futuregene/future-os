@@ -80,6 +80,39 @@ fn executable() -> Option<PathBuf> {
     found
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Codex authentication required; run codex login on the host")]
+struct LoginRequired;
+
+fn needs_login(error: &Value) -> bool {
+    let code = &error["code"];
+    let msg = error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    code == 401
+        || error["data"]["statusCode"] == 401
+        || error["data"]["status"] == 401
+        || error["data"]["httpStatusCode"] == 401
+        || [
+            "not logged in",
+            "authentication required",
+            "please log in",
+            "please sign in",
+            "token expired",
+            "token has expired",
+            "invalid_grant",
+            "401 unauthorized",
+            "unauthorized: 401",
+        ]
+        .iter()
+        .any(|s| msg.contains(s))
+}
+
+fn account_available(v: &Value) -> bool {
+    v["requiresOpenaiAuth"] == false || v["account"]["type"].as_str().is_some_and(|s| !s.is_empty())
+}
+
 struct Server {
     _child: Child,
     input: ChildStdin,
@@ -188,6 +221,14 @@ impl Server {
                 "unexpected Codex response to {method}"
             );
             if let Some(error) = frame.get("error") {
+                if matches!(method, "account/read" | "model/list" | "thread/start")
+                    && needs_login(error)
+                {
+                    return Err(LoginRequired.into());
+                }
+                if method == "account/read" {
+                    bail!("Codex account check failed");
+                }
                 bail!(
                     "Codex {method}: {}",
                     error["message"].as_str().unwrap_or("request failed")

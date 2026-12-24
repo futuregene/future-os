@@ -593,7 +593,7 @@ mod tests {
         let _guard = crate::test_env::lock_env().await;
         let agent = crate::test_server::MockAgent::respond(
             "opencode_adapter",
-            r#"{"enabled":true,"state":"ready","modelCount":1,"allModels":false,"models":[{"id":"opencode/foo-free","label":"Foo","enabled":true,"free":true},{"id":"opencode-go/foo","label":"Go","enabled":false,"free":false}]}"#,
+            r#"{"enabled":true,"state":"ready","modelCount":1,"allModels":false,"models":[{"id":"opencode-go/bar-free","label":"Foo","enabled":true,"free":true},{"id":"opencode-go/foo","label":"Go","enabled":false,"free":false}]}"#,
         );
         let addr = crate::test_server::spawn_mock(agent.clone()).await;
         let _env = crate::test_env::EnvGuard::set(&[(
@@ -603,7 +603,7 @@ mod tests {
         let (out, cap) = Output::memory();
         for line in [
             "opencode",
-            "opencode set_models opencode/foo-free",
+            "opencode set_models opencode-go/bar-free",
             "opencode set_models",
             "opencode all_models",
         ] {
@@ -611,12 +611,13 @@ mod tests {
             models(&args, &out).await.unwrap();
         }
         let text = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
-        assert!(text.contains("[x] opencode/foo-free  Foo (free)"));
+        assert!(text.contains("[x] opencode-go/bar-free  Foo (free)"));
         assert!(text.contains("[ ] opencode-go/foo"));
         for line in [
             "opencode enable extra",
             "opencode set_models --bad",
-            "opencode set_models opencode-cli/opencode/foo",
+            "opencode set_models opencode-cli/opencode-go/foo",
+            "opencode set_models opencode/foo-free",
         ] {
             let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
             assert!(models(&args, &out).await.is_err());
@@ -625,7 +626,7 @@ mod tests {
         assert_eq!(sent.len(), 4);
         assert_eq!(sent[0].message, "status");
         assert_eq!(sent[1].message, "set_models");
-        assert_eq!(sent[1].enabled_models, ["opencode/foo-free"]);
+        assert_eq!(sent[1].enabled_models, ["opencode-go/bar-free"]);
         assert_eq!(sent[2].message, "set_models");
         assert!(sent[2].enabled_models.is_empty());
         assert_eq!(sent[3].message, "all_models");

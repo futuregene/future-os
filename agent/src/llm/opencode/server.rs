@@ -777,30 +777,7 @@ impl Worker {
                 &Value::Null,
             )
             .await?;
-        let data = match native_reply(&self.model, current_step(&messages, &id)?) {
-            Ok(data) => data,
-            Err(err) => {
-                let why = err.to_string();
-                if why.starts_with("provider.free-limit:")
-                    || why.starts_with("provider.go-active:")
-                    || why.starts_with("provider.go-limit:")
-                {
-                    // Like OpenCode's chooser, re-read the live catalogue after a
-                    // refusal. Never issue another inference or change selection.
-                    if let Ok(Ok(rows)) = timeout(
-                        Duration::from_secs(2),
-                        self.server.at("model", &self.dir.path().join("workspace")),
-                    )
-                    .await
-                    {
-                        if let Some(id) = zero_price_alternative(&self.model, &rows) {
-                            bail!("{why}. Zero-price option to select manually (Settings → Models): opencode-cli/{id}. Access not guaranteed")
-                        }
-                    }
-                }
-                return Err(err);
-            }
-        };
+        let data = native_reply(&self.model, current_step(&messages, &id)?)?;
         let reconciled = match stream.finish(&data, guard) {
             Ok(events) => events,
             Err(error) => {
@@ -841,28 +818,6 @@ fn active_plugin(plugins: &Value, dir: &Path) -> bool {
             .is_some_and(|p| same_directory(p, dir))
 }
 
-// A hint only, not a fallback. Do not suggest another model in the refused
-// pool, a paid speed variant, a contributor program, or an unknown price.
-fn zero_price_alternative(selected: &Value, rows: &Value) -> Option<String> {
-    let other = match selected["providerID"].as_str()? {
-        "opencode" => "opencode-go",
-        "opencode-go" => "opencode",
-        _ => return None,
-    };
-    let slug = selected["id"].as_str()?;
-    rows.as_array()?
-        .iter()
-        .filter(|r| r["providerID"] == other)
-        .filter_map(super::model)
-        .filter(|m| {
-            m.compat.get("openCodeFree") == Some(&Value::Bool(true))
-                && m.id.ends_with("-free")
-                && !m.id.contains("contributor")
-        })
-        .map(|m| m.id)
-        .min_by_key(|id| (id.split_once('/').map(|(_, v)| v) != Some(slug), id.clone()))
-}
-
 // Never forward arbitrary errors, request bodies, headers, account IDs or URLs.
 // Free is a catalogue price, not a guarantee of access. Classify only signals
 // actually present on this route, never infer account-wide exhaustion.
@@ -879,7 +834,7 @@ fn provider_diagnostic(error: &Value, http: Option<u16>) -> Option<String> {
         ),
         "provider.go-limit" => (
             "provider.go-limit",
-            "Go plan allowance reached; wait or select a free model",
+            "Go plan allowance reached; wait or check your OpenCode Go plan",
         ),
         "provider.go-access" => (
             "provider.go-access",
@@ -910,7 +865,7 @@ fn provider_diagnostic(error: &Value, http: Option<u16>) -> Option<String> {
             let action = if message.contains("opencode go is active") {
                 "OpenCode Go is active; select a Go model explicitly"
             } else {
-                "free usage limited on this route; retry later or choose another provider"
+                "the public free route is not supported by this adapter; choose an OpenCode Go model"
             };
             ("provider.free-limit", action)
         }
@@ -1188,7 +1143,7 @@ mod tests {
         let mut error = json!({"type":"provider.free-limit", "statusCode":429,"retryAfterSeconds":60,
             "message":"free usage limit; private", "headers":{"X":"private"},"accountID":"private"});
         let msg = provider_diagnostic(&error, None).unwrap();
-        for part in ["provider.free-limit", "this route", "HTTP 429"] {
+        for part in ["provider.free-limit", "OpenCode Go model", "HTTP 429"] {
             assert!(msg.contains(part));
         }
         assert!(!msg.contains("private"));
@@ -1229,33 +1184,6 @@ mod tests {
     }
 
     #[test]
-    fn suggestions_require_a_live_zero_rate_across_all_tiers_and_never_edit_selection() {
-        let current = json!({"providerID":"opencode","id":"example-free"});
-        let free = json!({"type":"chat","providerID":"opencode-go","enabled":true,"id":"example-free","limit":{"context":90000},"cost":[{"input":0,"output":0,"cache":{"read":0,"write":0}}]});
-        let mut paid = free.clone();
-        paid["cost"].as_array_mut().unwrap().push(json!({"tier":{"type":"context","size":100},"input":1,"output":0,"cache":{"read":0,"write":0}}));
-        let mut missing = free.clone();
-        missing["cost"] = Value::Null;
-        let mut off = free.clone();
-        off["enabled"] = json!(false);
-        let mut contributor = free.clone();
-        contributor["id"] = json!("iceman-contributor-free");
-        let mut same = free.clone();
-        same["providerID"] = json!("opencode");
-        assert!(
-            zero_price_alternative(&current, &json!([paid, missing, off, contributor, same]))
-                .is_none()
-        );
-        let mut other = free.clone();
-        other["id"] = json!("alpha-free");
-        assert_eq!(
-            zero_price_alternative(&current, &json!([other, free])).as_deref(),
-            Some("opencode-go/example-free")
-        );
-        assert_eq!(current["providerID"], "opencode");
-    }
-
-    #[test]
     fn accept_only_a_numeric_loopback_port() {
         assert_eq!(
             address(r#"{"url":"http://127.0.0.1:4012"}"#).unwrap(),
@@ -1287,8 +1215,6 @@ mod tests {
         target.generation.thinking_level = "none".into();
         assert_eq!(model_ref(&target).unwrap()["variant"], "none");
         target.model_id = "opencode/foo".into();
-        assert_eq!(model_ref(&target).unwrap()["providerID"], "opencode");
-        target.model_id = "other/foo".into();
         assert!(model_ref(&target).is_err());
     }
 }

@@ -19,6 +19,10 @@ export interface CliAdapterModel {
 }
 
 export interface CliAdapterStatus {
+  agyQuota?: {
+    state: "reported" | "unavailable" | "api_key";
+    limits?: { group: string; remainingFraction: number; resetAtMs?: number }[];
+  };
   enabled: boolean;
   state: string;
   version: string | null;
@@ -42,6 +46,15 @@ export function opencodeAdapter(...args: CliAdapterArgs) {
 
 export function agyAdapter(...args: CliAdapterArgs) {
   return invokeCommand<CliAdapterStatus>("agy_adapter", cliAdapterPayload(args));
+}
+
+/** Only the local desktop can initiate browser authorization. No auth data crosses IPC. */
+export function signInCodex() {
+  return invokeCommand<boolean>("sign_in_codex");
+}
+
+export function signInAgy() {
+  return invokeCommand<boolean>("sign_in_agy");
 }
 
 export interface BuiltinProvider {

@@ -90,6 +90,14 @@ test("keeps both estimates, the OpenCode record and credits separate, including 
   expect(totals().slice(-2)).toEqual(["chat.usageOpenCode", "chat.usageUnknown"]);
 });
 
+test("marks an agy-only estimate in both currencies when the host excludes title calls", () => {
+  const estimate = { ...usage, providerCredits: undefined, estimatedCostUsd: 1.2345 / 7 };
+  updateUsage({ ...estimate, estimatePartial: true });
+  expect(totals()).toEqual(["chat.usageApiEstimate", "chat.usagePartial", "¥1.2345", "/ ", "$0.176357"]);
+  updateUsage({ ...estimate, estimatePartial: false });
+  expect(totals()).toEqual(["chat.usageApiEstimate", "¥1.2345", "/ ", "$0.176357"]);
+});
+
 test("marks only the partial figure, including reported zero", () => {
   updateUsage({ ...usage, providerCredits: 0, creditsPartial: true });
   expect(totals()).toEqual(["chat.usageApiEstimate", "¥1.2345", "chat.usageCredits", "chat.usagePartial", "0"]);

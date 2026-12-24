@@ -1317,7 +1317,14 @@ export const resources = {
         providerForm: "Custom provider",
         agy: {
           title: "Antigravity CLI",
-          hint: "Install agy on the host and sign in. Text input only. The CLI adds time and model metadata and may save conversation history on the host. This setting is shared by all clients and is off by default.",
+          hint: "Install agy on the host and sign in. Verified Gemini models accept images, audio and MP4 video. Check Models for the inputs your host supports. FutureOS controls tool approval. To prevent extra charges, ACP requires Use AI Credits to be off in agy /config. Privacy: In ACP mode, the CLI may automatically send your input, including media, to a separate model to generate a title. Estimates exclude these title requests. The CLI adds time and model metadata and may save conversation history on the host. Shared by all clients and off by default.",
+          setup: {
+            paired: "Run the command in a terminal on the paired computer, complete Google sign-in there, then select Recheck here.",
+            copy: "Copy command",
+            guide: "Installation guide",
+            copied: "Command copied",
+            manual: "Select the command to copy it manually.",
+          },
           checked: "Checked {{time}}",
           recheck: "Recheck",
           saveFailed: "Could not apply the change. Check the host connection and try again.",
@@ -1336,7 +1343,7 @@ export const resources = {
         },
         opencode: {
           title: "OpenCode CLI",
-          hint: "Use OpenCode Go and OpenCode models on the host. Shared by all clients and off by default.",
+          hint: "Use OpenCode Go models on the host. Shared by all clients and off by default.",
           checked: "Checked {{time}}",
           recheck: "Recheck",
           saveFailed: "Could not apply the change. Check the host connection and try again.",
@@ -1355,6 +1362,9 @@ export const resources = {
         },
         adapterModels: {
           free: "Free",
+          images: "Images",
+          audio: "Audio",
+          mp4: "MP4 video",
           auto: "New models enabled automatically",
           manual: "Only selected models enabled"
         },
@@ -1369,7 +1379,7 @@ export const resources = {
             checking: "Checking…",
             ready: "Ready",
             not_installed: "Install Codex CLI on the host, then recheck.",
-            login_required: "Run codex login on the host, then recheck.",
+            login_required: "Run the command on the paired computer, then select Recheck.",
             incompatible: "Update Codex CLI on the host, then recheck.",
             no_models: "Codex returned no models. Check the account on the host.",
             timeout: "Codex timed out. Check the host’s connection and retry.",
@@ -2817,7 +2827,14 @@ export const resources = {
         providerForm: "自定义提供商",
         agy: {
           title: "Antigravity CLI",
-          hint: "请在主机上安装 agy 并登录。仅支持文本输入。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。此设置由所有客户端共享，默认关闭。",
+          hint: "请在主机上安装 agy 并登录。已验证的 Gemini 模型支持图片、音频和 MP4 视频，具体以主机在「模型」中列出的输入类型为准。工具调用由 FutureOS 审批。为避免消耗套餐外积分，使用 ACP 前请在 agy /config 中关闭 Use AI Credits。隐私提醒：在 ACP 模式下，CLI 可能会自动将你的输入（包括媒体附件）另发给其他模型生成标题。费用估算不含这些标题请求。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。所有客户端共享此设置，默认关闭。",
+          setup: {
+            paired: "请在配对电脑的终端运行下方命令，完成 Google 登录后回到这里点「重新检查」。",
+            copy: "复制命令",
+            guide: "安装指南",
+            copied: "命令已复制",
+            manual: "请长按命令手动复制。",
+          },
           checked: "上次检查：{{time}}",
           recheck: "重新检查",
           saveFailed: "未能应用更改，请检查与主机的连接后重试。",
@@ -2836,7 +2853,7 @@ export const resources = {
         },
         opencode: {
           title: "OpenCode CLI",
-          hint: "使用主机上的 OpenCode Go 和 OpenCode 模型。所有客户端共享，默认关闭。",
+          hint: "使用主机上的 OpenCode Go 模型。所有客户端共享，默认关闭。",
           checked: "上次检查：{{time}}",
           recheck: "重新检查",
           saveFailed: "未能应用更改，请检查与主机的连接后重试。",
@@ -2855,6 +2872,9 @@ export const resources = {
         },
         adapterModels: {
           free: "免费",
+          images: "图片",
+          audio: "音频",
+          mp4: "MP4 视频",
           auto: "自动启用新增模型",
           manual: "仅启用已选模型"
         },
@@ -2869,7 +2889,7 @@ export const resources = {
             checking: "检查中…",
             ready: "可用",
             not_installed: "请在主机上安装 Codex CLI 后重新检查。",
-            login_required: "请在主机上运行 codex login 登录后重新检查。",
+            login_required: "请在配对电脑上运行下方命令登录，再点「重新检查」。",
             incompatible: "请更新主机上的 Codex CLI 后重新检查。",
             no_models: "Codex 未返回可用模型，请检查主机上的登录账号。",
             timeout: "Codex 检查超时，请检查主机网络后重试。",

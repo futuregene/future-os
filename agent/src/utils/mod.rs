@@ -192,9 +192,7 @@ fn load_model_image(path: &str, original: bool) -> Option<ModelImage> {
 /// Raw audio bytes are base64-inlined into the request; keep the encoded URL
 /// under the providers' 50 MiB inline media ceiling.
 const MAX_AUDIO_SOURCE_BYTES: usize = 30 * 1024 * 1024;
-/// Same idea for video. Inline video is a stopgap until the provider accepts a
-/// Files API reference, so cap it tightly and let larger files fall back to the
-/// path manifest.
+/// Bound the video even when its data URL is later uploaded as a file.
 const MAX_VIDEO_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 
 pub fn detect_audio_mime_type_from_extension(path: &Path) -> Option<String> {
@@ -241,43 +239,76 @@ pub fn attachment_media_kind<'a>(kind: &'a str, path: &str) -> &'a str {
     }
 }
 
-fn media_data_url_for_model(
-    path: &str,
-    max_bytes: usize,
-    mime_for: fn(&Path) -> Option<String>,
-) -> Option<String> {
-    use base64::Engine as _;
-    let path_ref = Path::new(path);
-    let mime = mime_for(path_ref)?;
-    if std::fs::metadata(path_ref).ok()?.len() > max_bytes as u64 {
-        return None;
+/// Admission reserves the exact URL size before reading or encoding. Keep
+/// the open handle so a replacement path cannot change the planned input.
+pub(crate) struct MediaSource {
+    file: std::fs::File,
+    size: usize,
+    prefix: String,
+}
+
+impl MediaSource {
+    pub(crate) fn open(kind: &str, path: &str) -> Option<Self> {
+        let path = Path::new(path);
+        let (mime, limit) = match kind {
+            "audio" => (
+                detect_audio_mime_type_from_extension(path)?,
+                MAX_AUDIO_SOURCE_BYTES,
+            ),
+            "video" => (
+                detect_video_mime_type_from_extension(path)?,
+                MAX_VIDEO_SOURCE_BYTES,
+            ),
+            _ => return None,
+        };
+        // Avoid opening special files (in particular, blocking on a pipe).
+        if !std::fs::metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let file = std::fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > limit as u64 {
+            return None;
+        }
+        Some(Self {
+            file,
+            size: meta.len() as usize,
+            prefix: format!("data:{mime};base64,"),
+        })
     }
-    let bytes = std::fs::read(path_ref).ok()?;
-    Some(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+
+    pub(crate) fn encoded_len(&self) -> usize {
+        self.prefix.len() + self.size.div_ceil(3) * 4
+    }
+
+    pub(crate) fn data_url(self) -> Option<String> {
+        use base64::Engine as _;
+        use std::io::Read as _;
+        let mut bytes = Vec::with_capacity(self.size + 1);
+        self.file
+            .take(self.size as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() != self.size {
+            return None;
+        }
+        let mut url = self.prefix;
+        base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut url);
+        Some(url)
+    }
 }
 
 /// Read a user-attached audio file and return a `data:audio/...;base64,...`
 /// URL for an audio_url content block. Returns `None` when the extension is
 /// not a known audio format, the file cannot be read, or it is too large.
 pub fn audio_data_url_for_model(path: &str) -> Option<String> {
-    media_data_url_for_model(
-        path,
-        MAX_AUDIO_SOURCE_BYTES,
-        detect_audio_mime_type_from_extension,
-    )
+    MediaSource::open("audio", path)?.data_url()
 }
 
 /// Read a user-attached video file and return a `data:video/...;base64,...`
 /// URL for a video_url content block.
 pub fn video_data_url_for_model(path: &str) -> Option<String> {
-    media_data_url_for_model(
-        path,
-        MAX_VIDEO_SOURCE_BYTES,
-        detect_video_mime_type_from_extension,
-    )
+    MediaSource::open("video", path)?.data_url()
 }
 
 /// Split a `data:<mime>;base64,<payload>` URL into `(mime, payload)`. Returns
@@ -1434,6 +1465,25 @@ mod util_tests {
         // test runs) must not change the answer, so this cannot be replaced by
         // `stdout().is_terminal()`. A discriminating test needs a pty.
         assert_eq!(is_tty(), std::io::stdin().is_terminal());
+    }
+
+    #[test]
+    fn media_source_bounds_reads_even_if_the_file_grows_after_open() {
+        let dir = tempfile::tempdir().unwrap();
+        for (kind, name, limit) in [
+            ("audio", "clip.wav", super::MAX_AUDIO_SOURCE_BYTES),
+            ("video", "clip.mp4", super::MAX_VIDEO_SOURCE_BYTES),
+        ] {
+            let path = dir.path().join(name);
+            let path = path.to_str().unwrap();
+            let file = std::fs::File::create(path).unwrap();
+            assert!(super::MediaSource::open(kind, path).is_none());
+            file.set_len(5).unwrap();
+            let source = super::MediaSource::open(kind, path).unwrap();
+            file.set_len(limit as u64 + 1).unwrap();
+            assert!(source.data_url().is_none());
+            assert!(super::MediaSource::open(kind, path).is_none());
+        }
     }
 
     #[test]

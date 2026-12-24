@@ -1258,7 +1258,7 @@ Usage:
   future models codex|opencode|agy set_models [ID ...] [--json]   Select only these models (no IDs = none)
   future models codex|opencode|agy all_models [--json]            Include all current and future models
     For Antigravity CLI (agy), install agy and sign in on the host.
-    Use IDs shown by status, e.g. future models opencode set_models opencode/foo-free opencode-go/foo
+    Use IDs shown by status, e.g. future models opencode set_models opencode-go/foo
   future models refresh [--json]   Pull the Future platform catalogue
   future models providers [--json]           Provider + model configuration
   future models provider set <id> ...        Add or edit a provider

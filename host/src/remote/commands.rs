@@ -2826,8 +2826,8 @@ mod bridge_tests {
         }
 
         for command in [
-            json!({"type":"opencode_adapter", "action":"set_models", "modelIds":["opencode-cli/opencode/foo"]}),
-            json!({"type":"opencode_adapter", "action":"status", "modelIds":["opencode/foo"]}),
+            json!({"type":"opencode_adapter", "action":"set_models", "modelIds":["opencode-cli/opencode-go/foo"]}),
+            json!({"type":"opencode_adapter", "action":"status", "modelIds":["opencode-go/foo"]}),
             json!({"type":"agy_adapter", "action":"set_models", "modelIds":["agy-cli/gemini"]}),
             json!({"type":"agy_adapter", "action":"set_models"}),
         ] {
@@ -2842,7 +2842,7 @@ mod bridge_tests {
             ("agy_adapter", vec!["gemini"], "gemini-flash"),
             (
                 "opencode_adapter",
-                vec!["opencode/foo-free"],
+                vec!["opencode-go/bar-free"],
                 "opencode-go/foo",
             ),
         ] {

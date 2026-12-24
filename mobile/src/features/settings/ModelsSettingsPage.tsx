@@ -190,7 +190,8 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
       else models.push(model);
     }
     for (const rows of adapterRows.values()) {
-      for (const row of rows ?? []) models.push({ ...existing.get(modelReference(row)), ...row });
+      // Only advertise the inputs on the agy adapter row, not stale picker flags.
+      for (const row of rows ?? []) models.push(row.adapter === "agy" ? row : { ...existing.get(modelReference(row)), ...row });
     }
     return models;
   }, [resource.data, codex.rows, opencode.rows, agy.rows]);
@@ -266,6 +267,19 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
     return next;
   });
 
+  function modelDescription(item: SettingsModel) {
+    if (item.adapter === "agy") {
+      const inputs = [
+        item.supportsImages && t("desktopSettings.adapterModels.images"),
+        item.supportsAudio && t("desktopSettings.adapterModels.audio"),
+        item.supportsVideo && t("desktopSettings.adapterModels.mp4"),
+      ].filter(Boolean).join(" ");
+      if (inputs) return `${item.id} · ${inputs}`;
+    }
+    if (item.free) return `${item.id} · ${t("desktopSettings.adapterModels.free")}`;
+    return localizedModelDescription(item, i18n.language) ?? item.id;
+  }
+
   // A background refresh is not a reason to disable the rows: the reader is
   // mid-gesture, and the page already draws a complete list.
   const rowsDisabled = (model: SettingsModel) => disabled || !settings || (model.adapter
@@ -313,9 +327,7 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
     renderItem={({ item, index, section }) => <View style={[styles.model, index === section.data.length - 1 && styles.lastModel]}>
       <SettingsSwitch compact
         label={item.label || item.id}
-        description={item.free
-          ? `${item.id} · ${t("desktopSettings.adapterModels.free")}`
-          : localizedModelDescription(item, i18n.language) ?? item.id}
+        description={modelDescription(item)}
         value={isVisible(item)}
         disabled={rowsDisabled(item)}
         onChange={visible => setVisibility([item], visible)} />
