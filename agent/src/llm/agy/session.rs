@@ -2,8 +2,9 @@
 //! Keep only hashes of completed prefixes and lease each worker exclusively.
 use super::{
     acp, command, frame,
+    owned::Owned,
     protocol::{check_init, Prompt, Reply},
-    settings, Event, Output,
+    settings, stage, Event, Output,
 };
 use crate::{llm::schema::FinishReason, types::Usage};
 use anyhow::{ensure, Context, Result};
@@ -13,13 +14,10 @@ use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout},
+    process::{ChildStdin, ChildStdout},
     sync::oneshot,
 };
 
-// agy 1.6.3 trims the *assembled* text at 192,000 bytes, independently
-// of the token window. Leave room for CLI tags, the clock and media paths.
-const TURN_BYTES: usize = 180_000;
 fn hash<T: serde::Serialize + ?Sized>(value: &T) -> [u8; 32] {
     let mut h = Sha256::new();
     serde_json::to_writer(&mut h, value).expect("JSON values have string keys");
@@ -67,37 +65,17 @@ impl Prefix {
 }
 
 impl Prompt {
-    pub(super) fn input_from(&self, start: usize, omitted: bool) -> String {
+    pub(super) fn input_from(&self, start: usize) -> String {
         let mut body = json!({"history":&self.history[start..]});
-        if omitted {
-            body["earlierTurnsOmitted"] = json!(true);
-        }
         if self.tools_enabled() {
             body["hostServer"] = json!(self.server);
         }
         body.to_string()
     }
-    // Never split a user turn from its tool calls/results. A cold rebuild
-    // may drop complete *older* turns; a single oversized turn must fail.
-    fn input(&self, start: usize, media: usize) -> Result<String> {
-        let allowance = TURN_BYTES.saturating_sub((self.images.len() - media).saturating_mul(1024));
-        let body = self.input_from(start, false);
-        if body.len() <= allowance {
-            return Ok(body);
-        }
-        if start == 0 && self.images.is_empty() {
-            let starts = &self.user_starts;
-            let i = starts.partition_point(|&s| self.input_from(s, true).len() > allowance);
-            if let Some(&s) = starts.get(i) {
-                return Ok(self.input_from(s, true));
-            }
-        }
-        anyhow::bail!("agy text exceeds the safe per-turn limit ({allowance} UTF-8 bytes); split the latest input or compact the session. Nothing was sent")
-    }
 }
 
 struct Text {
-    child: Child,
+    child: Owned,
     input: ChildStdin,
     lines: BufReader<ChildStdout>,
     conversation: String,
@@ -105,7 +83,11 @@ struct Text {
 }
 impl Text {
     async fn start(path: &Path, dir: &Path, agent: &str, id: &str) -> Result<Self> {
+        let log = dir.join("print.log");
         let mut child = command(path, dir)
+            .env("FUTURE_AGY_STAGE", stage::path(dir))
+            .arg("--log-file")
+            .arg(&log)
             .args([
                 "--no-server",
                 "--print-timeout",
@@ -129,13 +111,44 @@ impl Text {
             .await?
             .context("missing init; check agy login and selected model")?;
         let conversation = check_init(&hello, id, agent)?.to_owned();
+        let input = child.stdin.take().context("missing stdin")?;
+        let startup = super::bounded(tokio::fs::File::open(log).await?, 1024 * 1024).await?;
+        let child = Owned::new(child, path, &startup, &conversation)?;
         Ok(Self {
-            input: child.stdin.take().context("missing stdin")?,
+            input,
             child,
             lines,
             conversation,
             previous: Usage::default(),
         })
+    }
+    async fn stage(&mut self, body: &str, turn: u64) -> Result<()> {
+        let input = format!("{}\n", json!({"event":"user","message":{"content":body}}));
+        self.input.write_all(input.as_bytes()).await?;
+        while let Some(event) = frame(&mut self.lines).await? {
+            match event["event"].as_str() {
+                Some("result") => {
+                    let r = &event["result"];
+                    ensure!(
+                        r["conversation_id"] == self.conversation
+                            && r["num_turns"] == turn
+                            && r["status"] == "SUCCESS"
+                            && r["response"] == ""
+                            && r["usage"]["total_tokens"]
+                                == self.previous.prompt_tokens
+                                    - self.previous.cache_read_tokens.unwrap_or(0)
+                                    + self.previous.completion_tokens,
+                        "agy did not confirm context staging without generation"
+                    );
+                    return Ok(());
+                }
+                Some("step_update")
+                    if event["step_update"]["conversation_id"] == self.conversation
+                        && event["step_update"]["step_type"] == "user_input" => {}
+                _ => anyhow::bail!("unexpected agy activity during context staging"),
+            }
+        }
+        anyhow::bail!("agy disconnected during context staging")
     }
     async fn turn(
         &mut self,
@@ -178,9 +191,11 @@ enum Transport {
 struct Worker {
     transport: Transport,
     _dir: tempfile::TempDir,
+    workspace: std::path::PathBuf,
     server: String,
     key: [u8; 32],
     turn: u64,
+    replay_bytes: usize,
 }
 impl Worker {
     async fn start(path: &Path, id: &str, p: &Prompt, acp: bool, key: [u8; 32]) -> Result<Self> {
@@ -191,32 +206,48 @@ impl Worker {
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let dir = builder.prefix("future-agy-").tempdir()?;
+        let workspace = dir.path().canonicalize()?;
         let agent = format!("future-{}", uuid::Uuid::new_v4().simple());
         let agents = dir.path().join(".agents/agents");
         std::fs::create_dir_all(&agents)?;
         std::fs::write(agents.join(format!("{agent}.md")), p.agent(&agent))?;
+        stage::install(&workspace)?;
         let transport = if acp {
-            Transport::Acp(acp::Client::start(path, dir.path(), &agent, id, p).await?)
+            Transport::Acp(acp::Client::start(path, &workspace, &agent, id, p).await?)
         } else {
-            Transport::Text(Text::start(path, dir.path(), &agent, id).await?)
+            Transport::Text(Text::start(path, &workspace, &agent, id).await?)
         };
         Ok(Self {
             transport,
             _dir: dir,
+            workspace,
             server: p.server.clone(),
             key,
             turn: 0,
+            replay_bytes: 0,
         })
+    }
+    async fn stage(&mut self, body: &str) -> Result<()> {
+        stage::arm(&self.workspace)?;
+        self.turn += 1;
+        match &mut self.transport {
+            Transport::Text(t) => t.stage(body, self.turn).await?,
+            Transport::Acp(c) => c.stage(body, self.turn).await?,
+        }
+        stage::confirm(&self.workspace)
     }
     fn alive(&mut self) -> bool {
         let child = match &mut self.transport {
             Transport::Acp(c) => &mut c.child,
             Transport::Text(c) => &mut c.child,
         };
-        matches!(child.try_wait(), Ok(None))
+        child.alive()
     }
 }
+// Evict cheap-to-rebuild sessions before expensive staged contexts. Never
+// retain more workers, and never share one across sessions or runtimes.
 struct Idle {
+    expensive: bool,
     session: String,
     runtime: tokio::runtime::Id,
     checkout: oneshot::Sender<oneshot::Sender<(Worker, Prefix)>>,
@@ -258,22 +289,31 @@ fn park(epoch: u64, session: String, worker: Worker, prefix: Prefix) {
         return;
     }
     let mut pool = POOL.lock();
+    let Ok(_admission) = crate::service::work::process_background() else {
+        return;
+    };
     if pool.0 != epoch {
         return;
     }
     pool.1
         .retain(|v| v.session != session && !v.checkout.is_closed());
     if pool.1.len() >= 4 {
-        pool.1.pop_front();
+        let victim = pool.1.iter().position(|e| !e.expensive).unwrap_or(0);
+        pool.1.remove(victim);
     }
     let (tx, rx) = oneshot::channel::<oneshot::Sender<(Worker, Prefix)>>();
+    let expensive = worker.replay_bytes > stage::STEP_BYTES;
     pool.1.push_back(Idle {
+        expensive,
         session,
         runtime: tokio::runtime::Handle::current().id(),
         checkout: tx,
     });
+    let idle = crate::service::work::process_auxiliary_work();
     tokio::spawn(async move {
-        if let Ok(Ok(reply)) = tokio::time::timeout(Duration::from_secs(300), rx).await {
+        let _idle = idle;
+        let ttl = if expensive { 900 } else { 300 };
+        if let Ok(Ok(reply)) = tokio::time::timeout(Duration::from_secs(ttl), rx).await {
             let _ = reply.send((worker, prefix));
         }
     });
@@ -306,19 +346,70 @@ pub(super) async fn run(
     let reused = saved
         .filter(|(w, prefix)| w.key == key && prefix.matches(&p))
         .and_then(|(mut w, h)| w.alive().then_some((w, h)));
-    let (mut worker, body, media) = if let Some((worker, prefix)) = reused {
+    let (start, media) = reused
+        .as_ref()
+        .map_or((0, 0), |(_, h)| (h.messages, h.media));
+    if let Some((worker, _)) = &reused {
         p.server.clone_from(&worker.server);
-        let body = p.input(prefix.messages, prefix.media)?;
-        (worker, body, prefix.media)
+    }
+    let body = p.input_from(start);
+    let parts = match stage::parts(&body, acp, p.images.len() - media) {
+        Ok(parts) => parts,
+        Err(e) => {
+            // A local rejection must not itself destroy the last valid cache.
+            if let Some((worker, prefix)) = reused {
+                park(epoch, session, worker, prefix);
+            } else if p.history.iter().any(|m| m["role"] == "tool") && !session.is_empty() {
+                return Err(super::ReplayLimit(e.to_string()).into());
+            }
+            return Err(e);
+        }
+    };
+    let continued = reused.is_some();
+    let fragment_count = parts.len();
+    let mut worker = match reused {
+        Some((w, _)) => w,
+        None => Worker::start(path, id, &p, acp, key).await?,
+    };
+    // The first ACP prompt may be forwarded to the native title model.
+    // Use an empty-of-data control step before attaching any media.
+    if worker.turn == 0 && (parts.len() > 1 || !p.images.is_empty()) {
+        worker.stage("Start isolated FutureOS session.").await?;
+    }
+    let (last, earlier) = parts.split_last().context("empty agy request")?;
+    for (i, chunk) in earlier.iter().enumerate() {
+        worker
+            .stage(&format!(
+                "Transcript part {}/{}:\n{chunk}",
+                i + 1,
+                parts.len()
+            ))
+            .await?;
+    }
+    // Count the complete transcript delta, not just its final fragment.
+    worker.replay_bytes = worker.replay_bytes.saturating_add(body.len());
+    let body = if earlier.is_empty() {
+        body
     } else {
-        let body = p.input(0, 0)?;
-        (Worker::start(path, id, &p, acp, key).await?, body, 0)
+        format!("Transcript part {0}/{0}:\n{last}", parts.len())
     };
     worker.turn += 1;
-    let (events, text) = match &mut worker.transport {
+    let (mut events, text) = match &mut worker.transport {
         Transport::Text(c) => c.turn(&p, &body, worker.turn, out).await?,
         Transport::Acp(c) => c.turn(&p, &body, media, worker.turn, out).await?,
     };
+    for event in &mut events {
+        if let Event::Finish { usage: Some(u), .. } | Event::Usage(u) = event {
+            let info = u
+                .provider_metadata
+                .get_or_insert_with(Default::default)
+                .entry("agy")
+                .or_insert_with(|| json!({}));
+            info["continued"] = json!(continued);
+            info["fragments"] = json!(fragment_count);
+            tracing::debug!(model=%id,continued,fragment_count, input=u.prompt_tokens, cache_read=?u.cache_read_tokens,"Antigravity usage");
+        }
+    }
     if matches!(
         events.last(),
         Some(Event::Finish {
@@ -343,20 +434,19 @@ mod tests {
     use crate::types::{AgentMessage, ContentBlock};
 
     #[test]
-    fn oversized_history_keeps_the_latest_whole_turn_and_routing() {
+    fn cold_rebuild_preserves_early_turns_and_host_routing() {
         let (target, mut r) = fixture();
         r.messages[0].content = vec![ContentBlock::text("中".repeat(64000))];
-        let p = Prompt::new(&target, &r).unwrap();
-        assert!(p.input(0, 0).is_err());
         r.messages
             .push(AgentMessage::new_user("assistant", json!("old answer")));
         r.messages
             .push(AgentMessage::new_user("user", json!("latest")));
         let p = Prompt::new(&target, &r).unwrap();
-        let input: serde_json::Value = serde_json::from_str(&p.input(0, 0).unwrap()).unwrap();
-        assert_eq!(input["history"].as_array().unwrap().len(), 1);
-        assert_eq!(input["history"][0]["content"][0]["text"], "latest");
-        assert_eq!(input["earlierTurnsOmitted"], true);
+        let body = p.input_from(0);
+        let joined = stage::parts(&body, true, 0).unwrap().concat();
+        let input: serde_json::Value = serde_json::from_str(&joined).unwrap();
+        assert_eq!(input["history"].as_array().unwrap().len(), 3);
+        assert_eq!(input["history"][2]["content"][0]["text"], "latest");
         assert_eq!(input["hostServer"], p.server);
     }
     #[test]
@@ -373,10 +463,7 @@ mod tests {
             .push(AgentMessage::new_user("user", json!("next")));
         let mut p = Prompt::new(&t, &r).unwrap();
         assert!(prefix.matches(&p));
-        assert!(!p
-            .input(prefix.messages, prefix.media)
-            .unwrap()
-            .contains("hello"));
+        assert!(!p.input_from(prefix.messages).contains("hello"));
         p.images[0]["data"] = json!("Yg==");
         assert!(!prefix.matches(&p));
         p.images[0]["data"] = json!("YQ==");

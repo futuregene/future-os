@@ -56,10 +56,10 @@ fn one_system_section_and_no_reasoning_or_image_payloads() {
         .content
         .push(ContentBlock::reasoning("private", Default::default()));
     let p = Prompt::new(&target, &request).unwrap();
-    assert_eq!(p.input_from(0, false).lines().count(), 1);
-    assert!(p.input_from(0, false).contains("hello"));
-    assert!(!p.input_from(0, false).contains("policy"));
-    assert!(!p.input_from(0, false).contains("private"));
+    assert_eq!(p.input_from(0).lines().count(), 1);
+    assert!(p.input_from(0).contains("hello"));
+    assert!(!p.input_from(0).contains("policy"));
+    assert!(!p.input_from(0).contains("private"));
     let agent = p.agent("name");
     assert!(agent.contains("excludeDefaultComponents: true\ntools: []"));
     assert!(agent.contains("policy\n## More"));
@@ -189,12 +189,12 @@ fn numbered_image_snapshots_survive_tool_history_without_base64_text() {
         });
     }
     let p = Prompt::new(&t, &req).unwrap();
-    let input: Value = serde_json::from_str(&p.input_from(0, false)).unwrap();
+    let input: Value = serde_json::from_str(&p.input_from(0)).unwrap();
     assert_eq!(input["history"][1]["content"][0]["image"], 1);
     assert_eq!(input["history"][2]["content"][0]["image"], 2);
     assert_eq!(p.images[0]["data"], "YWJj");
     assert_eq!(p.images[1]["data"], "ZGVm");
-    assert!(!p.input_from(0, false).contains("YWJj"));
+    assert!(!p.input_from(0).contains("YWJj"));
     for bad in [
         "file:///etc/test",
         "https://example.org/x.png",
@@ -269,4 +269,22 @@ fn agy_media_requires_supported_inline_formats() {
     ] {
         assert!(acp::media(bad, false, 1, &mut 0).is_err());
     }
+}
+
+#[test]
+fn native_summary_anchor_only_carries_the_hot_user_request() {
+    let (t, mut r) = fixture();
+    r.messages[0]
+        .content
+        .push(ContentBlock::text("hidden context"));
+    let mut p = Prompt::new(&t, &r).unwrap();
+    assert!(!acp::anchor(&p, false).contains("hello"));
+    let label = acp::anchor(&p, true);
+    assert!(label.contains("hello") && !label.contains("hidden context"));
+    p.history[0]["role"] = json!("tool");
+    assert!(!acp::anchor(&p, true).contains("hello"));
+    p.history[0]["role"] = json!("user");
+    p.history[0]["content"][0]["text"] = json!(format!("begin{}end", "汉".repeat(4000)));
+    let label = acp::anchor(&p, true);
+    assert!(label.contains("begin") && label.contains("end") && label.len() < 6100);
 }
