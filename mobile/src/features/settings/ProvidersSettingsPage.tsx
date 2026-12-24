@@ -121,8 +121,9 @@ function CliAdapterSettings({ adapter }: { adapter: CliAdapter }) {
   const [expanded, setExpanded] = useState(false);
   const title = t(`desktopSettings.${adapter}.title`);
   const diagnostic = !["disabled", "checking", "ready"].includes(state);
-  const setup = adapter === "agy" && data?.enabled && !failed
-    && (state === "login_required" || state === "not_installed" || state === "incompatible");
+  const guest = adapter === "opencode" && state === "ready" && data?.loginSuggested;
+  const setup = data?.enabled && !failed
+    && (guest || state === "login_required" || state === "not_installed" || state === "incompatible");
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return <View>
     <View style={styles.cliLine}>
@@ -139,25 +140,32 @@ function CliAdapterSettings({ adapter }: { adapter: CliAdapter }) {
       <SettingsSwitch label={title} controlOnly value={data?.enabled ?? false} disabled={!data || failed || !!pending}
         onChange={value => void change(value ? "enable" : "disable")} />
     </View>
-    {expanded || diagnostic || failed || loading || saveFailed ? <View style={styles.cliInfo}>
+    {setup || expanded || diagnostic || failed || loading || saveFailed ? <View style={styles.cliInfo}>
       {expanded ? <Text style={styles.description}>{t(`desktopSettings.${adapter}.hint`)}</Text> : null}
       {expanded && details ? <Text style={styles.description}>{details}</Text> : null}
-      {setup ? <AgySetup key={state} state={state} /> : diagnostic && !failed ? <Text accessibilityRole="alert" style={styles.error}>{message}</Text> : null}
+      {setup ? <CliSetup adapter={adapter} key={state} state={guest ? "guest" : state} /> : diagnostic && !failed ? <Text accessibilityRole="alert" style={styles.error}>{message}</Text> : null}
       {saveFailed ? <Text accessibilityRole="alert" style={styles.error}>{t(`desktopSettings.${adapter}.saveFailed`)}</Text> : null}
       <ResourceStatus loading={loading} failed={failed} onReload={() => void reload()} />
     </View> : null}
   </View>;
 }
 
-function AgySetup({ state }: { state: string }) {
+function CliSetup({ state, adapter }: { state: string; adapter: CliAdapter }) {
   const { t } = useTranslation();
   const styles = useSettingsStyles();
   const [feedback, setFeedback] = useState("");
-  const guide = "https://antigravity.google/docs/install?tab=cli";
-  const login = state === "login_required";
+  const guide = {
+    codex: "https://developers.openai.com/codex/cli/",
+    opencode: "https://opencode.ai/docs/",
+    agy: "https://antigravity.google/docs/install?tab=cli",
+  }[adapter];
+  const command = { codex: "codex login", opencode: "opencode auth login opencode", agy: "agy login" }[adapter];
+  const login = state === "login_required" || state === "guest";
+  const help = state === "guest" ? "desktopSettings.opencode.guest" : login && adapter === "agy"
+    ? "desktopSettings.agy.setup.paired" : `desktopSettings.${adapter}.state.${state}`;
   async function copy() {
     try {
-      if (await Clipboard.setStringAsync("agy login")) {
+      if (await Clipboard.setStringAsync(command)) {
         setFeedback(t("desktopSettings.agy.setup.copied"));
         return;
       }
@@ -166,10 +174,10 @@ function AgySetup({ state }: { state: string }) {
   }
   return <>
     <Text accessibilityLiveRegion="polite" style={styles.description}>
-      {login ? t("desktopSettings.agy.setup.paired") : t(`desktopSettings.agy.state.${state}`)}
+      {t(help)}
     </Text>
     <View style={[styles.actions, { alignItems: "center" }]}>
-      <Text selectable style={styles.label}>agy login</Text>
+      <Text selectable style={styles.label}>{command}</Text>
       <Button compact variant="ghost" label={t("desktopSettings.agy.setup.copy")} onPress={() => void copy()} />
       {!login ? <Button compact variant="ghost" label={t("desktopSettings.agy.setup.guide")}
         onPress={() => void Linking.openURL(guide).catch(() => setFeedback(guide))} /> : null}

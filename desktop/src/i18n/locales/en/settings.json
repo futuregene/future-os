@@ -319,7 +319,7 @@
       "hint": "Install agy on the host and sign in. Verified Gemini models accept images, audio and MP4 video. Check Models for the inputs your host supports. FutureOS controls tool approval. To prevent extra charges, ACP requires Use AI Credits to be off in agy /config. Privacy: In ACP mode, the CLI may automatically send your input, including media, to a separate model to generate a title. Estimates exclude these title requests. The CLI adds time and model metadata and may save conversation history on the host. Shared by all clients and off by default.",
       "setup": {
         "local": "Sign in to Antigravity CLI on this computer. Google will open in your browser. Models refresh after sign-in.",
-        "paired": "Run the command in a terminal on the paired computer, complete Google sign-in there, then select Recheck here.",
+        "paired": "Run the command in a terminal on the paired computer, complete sign-in there, then select Recheck here.",
         "signIn": "Sign in with Google",
         "waiting": "Waiting for Google…",
         "fallback": "Sign-in was not confirmed. Run agy login in a terminal on this computer, then select Recheck.",
@@ -346,6 +346,10 @@
     "opencode": {
       "title": "OpenCode CLI",
       "hint": "Use OpenCode Go and OpenCode models on the host. Shared by all clients and off by default.",
+      "setup": {
+        "guest": "Only public models were found. To use Go, connect your OpenCode account on the host and recheck.",
+        "local": "Connect your account in OpenCode, or run the command below in a terminal and select Recheck."
+      },
       "checked": "Checked {{time}}",
       "recheck": "Recheck",
       "unavailable": "Could not read the host’s OpenCode settings. Try again.",
@@ -366,6 +370,12 @@
     "codex": {
       "title": "Codex CLI",
       "hint": "Use the host’s Codex login. Shared by all clients and off by default. Codex CLI determines how Ultra and Persistent work.",
+      "setup": {
+        "local": "Sign in to Codex in your browser. Models refresh after sign-in.",
+        "signIn": "Sign in to Codex",
+        "waiting": "Waiting for Codex…",
+        "fallback": "Sign-in was not confirmed. Run codex login on this computer, then select Recheck."
+      },
       "checked": "Checked {{time}}",
       "recheck": "Recheck",
       "unavailable": "Could not read the host’s Codex settings. Try again.",
