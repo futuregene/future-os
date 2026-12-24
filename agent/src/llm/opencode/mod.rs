@@ -254,6 +254,69 @@ async fn catalog(path: &Path) -> Result<Vec<Model>> {
     Ok(rows)
 }
 
+// OpenCode v2 advertises public models even without a connection. Go may
+// use the ordinary OpenCode account; a third-party login is not sufficient.
+// Read only integration metadata, never auth files, labels or connection IDs.
+fn connected(value: &Value) -> Option<bool> {
+    let mut unknown = false;
+    for row in value["data"].as_array()? {
+        if !matches!(row["id"].as_str(), Some("opencode" | "opencode-go")) {
+            continue;
+        }
+        let Some(connections) = row["connections"].as_array() else {
+            unknown = true;
+            continue;
+        };
+        for item in connections {
+            match (item["type"].as_str(), &item["status"]) {
+                (Some("credential" | "env"), Value::Null) => return Some(true),
+                (_, status) if status["status"] == "needs_auth" => (),
+                _ => unknown = true,
+            }
+        }
+    }
+    (!unknown).then_some(false)
+}
+
+async fn connection(path: &Path) -> Option<bool> {
+    let raw = timeout(
+        Duration::from_secs(3),
+        output(path, &["api", "GET", "/api/integration"], 4 * 1024 * 1024),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    connected(&serde_json::from_slice(&raw).ok()?)
+}
+
+fn checked_catalog(
+    version: Option<String>,
+    mut rows: Vec<Model>,
+    connected: Option<bool>,
+) -> (Status, Vec<Model>) {
+    if connected == Some(false) {
+        // Only visibly public zero-priced entries remain usable as a guest.
+        rows.retain(|m| {
+            m.id.starts_with("opencode/")
+                && m.compat.get("openCodeFree") == Some(&Value::Bool(true))
+        });
+        if rows.is_empty() {
+            return (Status::checked("login_required", version), rows);
+        }
+        let mut status = Status::checked("ready", version);
+        status.login_suggested = true;
+        return (status, rows);
+    }
+    let state = if !rows.is_empty() {
+        "ready"
+    } else if connected.is_some() {
+        "no_models"
+    } else {
+        "failed"
+    };
+    (Status::checked(state, version), rows)
+}
+
 pub(crate) async fn discover() -> (Status, Vec<Model>) {
     let Some(path) = executable() else {
         return (Status::checked("not_installed", None), vec![]);
@@ -270,13 +333,21 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
             "requires OpenCode v2"
         );
         version = Some(v.to_owned());
-        catalog(&path).await
+        // Let one CLI initialize its local store first. Competing cold starts
+        // can fail before the server announces readiness. Re-read a missing
+        // connection after warming the catalogue rather than caching a race.
+        let mut login = connection(&path).await;
+        let models = catalog(&path).await?;
+        if login != Some(true) {
+            login = connection(&path).await.or(login);
+        }
+        Ok::<_, anyhow::Error>((models, login))
     };
     let (state, models) = match timeout(Duration::from_secs(15), probe).await {
         Err(_) => ("timeout", vec![]),
+        Ok(Err(_)) if version.is_some() => ("failed", vec![]),
         Ok(Err(_)) => ("incompatible", vec![]),
-        Ok(Ok(rows)) if rows.is_empty() => ("no_models", rows),
-        Ok(Ok(rows)) => ("ready", rows),
+        Ok(Ok((rows, login))) => return checked_catalog(version, rows, login),
     };
     (Status::checked(state, version), models)
 }

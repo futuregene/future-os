@@ -528,3 +528,45 @@ fn tool_maps_have_a_stable_wire_prefix_without_reordering_arrays() {
         json!(["z", "a"])
     );
 }
+
+#[test]
+fn discovery_distinguishes_login_from_visibility_of_a_public_catalog() {
+    let fixture = |connections: Value| json!({"data":[{"id":"unrelated","connections":[{"type":"credential"}]},{"id":"opencode","connections":connections},{"id":"opencode-go","connections":[]}]});
+    assert_eq!(connected(&fixture(json!([]))), Some(false));
+    assert_eq!(
+        connected(&fixture(
+            json!([{"type":"credential","status":{"status":"needs_auth"}}])
+        )),
+        Some(false)
+    );
+    assert_eq!(
+        connected(&fixture(json!([{"type":"credential"}]))),
+        Some(true)
+    );
+    assert_eq!(connected(&fixture(json!([{"type":"env"}]))), Some(true));
+    assert_eq!(connected(&json!({})), None);
+    assert_eq!(connected(&fixture(json!([{"type":"future-method"}]))), None);
+    let mut go = Model {
+        id: "opencode-go/demo".into(),
+        ..Default::default()
+    };
+    go.compat.insert("openCodeFree".into(), json!(true));
+    let mut guest = go.clone();
+    guest.id = "opencode/demo".into();
+    let mut paid = guest.clone();
+    paid.compat.clear();
+    let (state, rows) = checked_catalog(None, vec![guest, go.clone(), paid], Some(false));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "opencode/demo");
+    assert!(state.login_suggested);
+    assert_eq!(
+        checked_catalog(None, vec![go.clone()], Some(false)).0.state,
+        "login_required"
+    );
+    assert_eq!(checked_catalog(None, vec![go], Some(true)).0.state, "ready");
+    assert_eq!(
+        checked_catalog(None, vec![], Some(true)).0.state,
+        "no_models"
+    );
+    assert_eq!(checked_catalog(None, vec![], None).0.state, "failed");
+}
