@@ -36,9 +36,13 @@ Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据�
 
 主机需安装 [Antigravity CLI](https://antigravity.google/docs/install?tab=cli) 1.6.3 或更新的 1.x，单独安装桌面应用不够。运行 `agy` 登录，用 `agy models` 确认可用模型。在提供商页开启，或执行 `future models agy enable`。用 `future models agy status --json` 查看目录，`future models agy set_models <id>` 选用模型。TUI 对应 `/agy`。保留目录中的完整 ID 和推理档位，例如目录列出 `gemini-4-neon-high` 时，调用名为 `agy-cli/gemini-4-neon-high`，不叠加其他档位或改选其他模型。
 
-每次推理在独立目录启动新的无界面会话，核对模型、自定义 Agent 和严格权限后，才经标准输入发送 FutureOS 历史。自定义 Agent 排除默认提示组件，但 CLI 仍可能附带时间、模型信息、内部任务管理，并在主机保存原生记录。若不允许本地留存，请勿启用。不会续接或删除既有原生聊天。登录、计费渠道和本地配置沿用 CLI，FutureOS 不另存 API 密钥。
+每步推理在独立目录启动新进程，不续接或删除已有原生聊天。纯文本且关闭工具时使用 `stream-json`，带图或启用工具时使用 ACP。**ACP 可能自动把输入（包括图片）发给另一个模型生成标题，并在本机保留聊天记录。** 1.6.3 的主请求用量不含标题请求。如果不能接受这些额外请求或本地留存，请勿开启。FutureOS 不另存 API 密钥。
 
-`stream-json` 目前仅接受文本。工具通过单次有效、经过校验的文本请求交由 FutureOS 审批和执行，不授权 agy 操作终端或文件。只统计最终用量，输入加回缓存读取，输出已含推理。未知价格不按免费处理。`agy models` 只列 ID 和名称，不给独立长度上限。Neon、Helium 按 512,000 预算，其余保守按 128,000；可以在 `models.json` 中按实际规格逐个覆盖。输出预留是软预算，不是上游硬限制。
+确认自定义 Agent 加载成功后才发送历史。图片快照按顺序作为原生图片块发送。临时本机 MCP 接口只提供工具定义，不能执行操作。每步校验一条结构化调用，停止 agy 后再交给 FutureOS 按原权限审批和执行。缺少能力、意外操作或工具不匹配时失败，不重发。CLI 仍会添加时间和模型信息。
+
+已验证的 8 个 Gemini 系列在 Gemini API 路由下报告 1,048,576 的窗口。输出上限取 CLI 请求设置与 API 规格中较小的值：Carbon、Argon 为 32,768，3.1 Pro 为 65,535，其余为 65,536。其他路由仍按保守窗口预算（Neon 和 Helium 为 512,000，其余为 128,000）。`agy models` 不提供个人套餐上限，可在 `models.json` 中按实测逐个覆盖。输出预留是软预算。模型发现不发起推理。
+
+API 估价取自 [models.dev](https://models.dev/api.json) 的 Google 目录快照 `agent/src/models/builtin/agy-usd.json`，按每百万 Token 美元价和公共汇率换算。3.1 Pro 单次输入含缓存超过 200,000 时按长上下文计费。缓存读取只计一次，输出已含推理。已有人民币单价覆盖优先，包括零价。未知价格不按免费处理，估价不是订阅扣款。
 
 ### OpenCode CLI
 

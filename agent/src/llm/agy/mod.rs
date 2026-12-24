@@ -1,5 +1,7 @@
 //! Antigravity CLI headless transport. One process and one turn per request:
 //! no --continue, no native project, no cumulative counters across requests.
+mod acp;
+mod catalog;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -72,7 +74,7 @@ fn validate_id(id: &str) -> bool {
         .validate("set_models", Some(&[id.to_owned()]))
         .is_ok()
 }
-fn catalogue(raw: &str) -> Vec<Model> {
+fn catalogue(raw: &str, api: bool) -> Vec<Model> {
     let mut seen = std::collections::HashSet::new();
     raw.lines()
         .filter_map(|line| {
@@ -93,7 +95,7 @@ fn catalogue(raw: &str) -> Vec<Model> {
                 } else {
                     128_000
                 };
-            Some(Model {
+            let mut model = Model {
                 id: id.into(),
                 name: format!("Antigravity · {label}"),
                 provider: PROVIDER.into(),
@@ -104,7 +106,9 @@ fn catalogue(raw: &str) -> Vec<Model> {
                 input: vec!["text".into()],
                 output: vec!["text".into()],
                 ..Default::default()
-            })
+            };
+            catalog::apply(&mut model, api);
+            Some(model)
         })
         .collect()
 }
@@ -143,7 +147,10 @@ async fn inspect(path: &Path, version: &mut Option<String>) -> Result<(&'static 
         };
         return Ok((state, vec![]));
     }
-    let rows = catalogue(std::str::from_utf8(&out)?);
+    let rows = catalogue(
+        std::str::from_utf8(&out)?,
+        catalog::api_mode(path, cwd.path()).await,
+    );
     Ok((
         if !rows.is_empty() {
             "ready"
@@ -213,6 +220,9 @@ async fn dispatch(
     let agents = dir.path().join(".agents/agents");
     std::fs::create_dir_all(&agents)?;
     std::fs::write(agents.join(format!("{agent}.md")), prompt.agent(&agent))?;
+    if !prompt.images.is_empty() || prompt.tools_enabled() {
+        return acp::run(&path, dir.path(), &agent, id, &prompt, out).await;
+    }
     let mut child = command(&path, dir.path())
         .args([
             "--no-server",
@@ -240,7 +250,11 @@ async fn dispatch(
     // init.tools lists the whole CLI registry, not the selected agent's tools.
     let conversation = protocol::check_init(&hello, id, &agent)?;
     let mut stdin = child.stdin.take().context("missing stdin")?;
-    stdin.write_all(prompt.input.as_bytes()).await?;
+    let input = format!(
+        "{}\n",
+        json!({"event":"user","message":{"content":prompt.input}})
+    );
+    stdin.write_all(input.as_bytes()).await?;
     drop(stdin);
     let mut reply = protocol::Reply::default();
     let mut terminal = None;

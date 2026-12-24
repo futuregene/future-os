@@ -315,7 +315,7 @@
   "providers": {
     "agy": {
       "title": "Antigravity CLI",
-      "hint": "Install agy on the host and sign in. Text input only. The CLI adds time and model metadata and may save conversation history on the host. This setting is shared by all clients and is off by default.",
+      "hint": "Install agy on the host and sign in. Gemini accepts images. FutureOS controls tool approval. Privacy: In ACP mode, the CLI may automatically send your input, including images, to a separate model to generate a title. The CLI adds time and model metadata and may save conversation history on the host. Shared by all clients and off by default.",
       "checked": "Checked {{time}}",
       "recheck": "Recheck",
       "unavailable": "Could not read the host’s Antigravity settings. Try again.",

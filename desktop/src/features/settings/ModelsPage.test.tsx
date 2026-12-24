@@ -182,7 +182,7 @@ describe("host CLI models", () => {
 
   it("keeps Antigravity selection independent when another adapter has the same model ID", async () => {
     mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "ready", models: [
-      { id: "shared", label: "Gemini", enabled: false, supportsImages: false },
+      { id: "shared", label: "Gemini", enabled: false, supportsImages: true },
       { id: "other", label: "Flash", enabled: true },
     ] });
     mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready", models: [{ id: "shared", label: "Other", enabled: true }] });
@@ -190,8 +190,8 @@ describe("host CLI models", () => {
     const container = await renderPage({ modelOptions: [model({ provider: "agy-cli", id: "other" })], onChangeVisibility });
     expect(sectionTitles(container)).toContain("Antigravity CLI");
     expect(switches(container)).toHaveLength(5);
-    expect(container.textContent).toContain("shared · Text");
-    expect(container.textContent).not.toContain("Image");
+    expect(container.querySelector("[title='Gemini']")?.nextElementSibling?.textContent).toBe("shared · Text Image");
+    expect(container.querySelector("[title='Other']")?.nextElementSibling?.textContent).toBe("shared · Text");
     await act(async () => switches(container).find(node => node.getAttribute("aria-label") === "Gemini")!.click());
     expect(mocks.agyAdapter).toHaveBeenCalledWith("set_models", ["shared", "other"]);
     expect(mocks.opencodeAdapter.mock.calls).toEqual([["status"]]);
