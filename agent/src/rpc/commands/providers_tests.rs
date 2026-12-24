@@ -1571,3 +1571,57 @@ fn probe_thinking_level_normalizes_the_empty_level_to_default() {
     assert_eq!(resp["success"], true, "{resp}");
     assert_eq!(resp["data"]["level"], "default");
 }
+
+#[test]
+fn agy_selection_survives_disable_without_affecting_other_adapters() {
+    let home = TestHome::new();
+    let state = make_app_state();
+    let command = "agy_adapter";
+    let enable = |name, ids: &[&str]| {
+        parse_response(&super::providers::cli_adapter_with(
+            &state,
+            "1",
+            &adapter_cmd(name, "enable", &[]),
+            |a| Ok(fake_discovery(a, ids)),
+        ))
+    };
+    let action = |name, ids: &[&str]| {
+        parse_response(&handle_command_internal(
+            &state,
+            adapter_cmd(command, name, ids),
+        ))
+    };
+    assert_eq!(action("status", &[])["data"]["state"], "disabled");
+    enable("opencode_adapter", &["opencode/demo"]);
+    enable("codex_adapter", &["demo"]);
+    assert_eq!(
+        enable(command, &["demo-low", "demo-high"])["data"]["modelCount"],
+        2
+    );
+    assert_eq!(action("set_models", &["demo-low"])["data"]["modelCount"], 1);
+    let available = |id| {
+        state
+            .model_registry
+            .read()
+            .resolve_request_target(id)
+            .is_some()
+    };
+    assert!(available("agy-cli/demo-low"));
+    assert!(!available("agy-cli/demo-high"));
+    action("disable", &[]);
+    assert!(!available("agy-cli/demo-low"));
+    assert!(available("opencode-cli/opencode/demo") && available("codex-cli/demo"));
+    let settings = crate::config::load_settings(&home.settings_path()).unwrap();
+    assert!(
+        !settings.agy_adapter_enabled
+            && settings.opencode_adapter_enabled
+            && settings.codex_adapter_enabled
+    );
+    assert_eq!(settings.agy_adapter_models, Some(vec!["demo-low".into()]));
+    assert_eq!(
+        enable(command, &["demo-low", "new"])["data"]["modelCount"],
+        1
+    );
+    assert!(!available("agy-cli/new"));
+    assert_eq!(action("all_models", &[])["data"]["modelCount"], 2);
+}

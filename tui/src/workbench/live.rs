@@ -80,7 +80,8 @@ struct Paging {
 /// ([`super::Workbench::surface_command`]) and this list have to account for
 /// every entry exactly once. That is the check whose absence let five entries
 /// advertise themselves and then answer `Unknown command`.
-pub const APP_COMMANDS: [&str; 23] = [
+pub const APP_COMMANDS: [&str; 24] = [
+    "/agy",
     "/codex",
     "/opencode",
     "/fusion",
@@ -2513,6 +2514,7 @@ impl Live {
         let login = match adapter {
             CliAdapter::Codex => Key::CodexLogin,
             CliAdapter::OpenCode => Key::OpenCodeLogin,
+            CliAdapter::Agy => Key::AgyLogin,
         };
         let state = match data["state"].as_str().unwrap_or_default() {
             "disabled" => t(self.lang, Key::AdapterDisabled).into(),
@@ -2567,14 +2569,13 @@ impl Live {
             .to_string();
         let arg = parts.next().unwrap_or("").trim().to_string();
         match name.as_str() {
-            "codex" | "opencode" => {
-                let adapter = if name == "codex" {
-                    CliAdapter::Codex
-                } else {
-                    CliAdapter::OpenCode
-                };
-                self.notice = Some(self.manage_adapter(adapter, &name, &arg).await);
+            "codex" => {
+                self.notice = Some(self.manage_adapter(CliAdapter::Codex, &name, &arg).await)
             }
+            "opencode" => {
+                self.notice = Some(self.manage_adapter(CliAdapter::OpenCode, &name, &arg).await)
+            }
+            "agy" => self.notice = Some(self.manage_adapter(CliAdapter::Agy, &name, &arg).await),
             "fusion" => {
                 self.fusion_enabled = self
                     .client
@@ -11494,6 +11495,25 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.iter().filter(|c| *c == "opencode_adapter").count(), 4);
         assert_eq!(seen.iter().filter(|c| *c == "list_models").count(), 4);
+    }
+
+    #[tokio::test]
+    async fn agy_reports_host_login_and_refreshes_after_valid_actions_only() {
+        let (mut live, seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("agy_adapter", r#"{"state":"login_required"}"#),
+            ("list_models", r#"{"models":[]}"#),
+        ])
+        .await;
+        seen.lock().unwrap().clear();
+        live.command("/agy").await;
+        let notice = live.notice.as_deref().unwrap();
+        assert!(notice.contains(t(live.lang, Key::AgyLogin)) && notice.contains("/agy"));
+        live.command("/agy set_models gemini").await;
+        live.command("/agy set_models agy-cli/gemini").await;
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.iter().filter(|c| *c == "agy_adapter").count(), 2);
+        assert_eq!(seen.iter().filter(|c| *c == "list_models").count(), 2);
     }
 
     /// `/fusion-log` walks the pages the agent hands out and prints them as one

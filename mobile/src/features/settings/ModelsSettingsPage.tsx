@@ -8,7 +8,7 @@ import { modelReference, isModelPickerVisible, localizedModelDescription, type D
 import { layout, radius, spacing } from "../../theme/tokens";
 import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
 import { ResourceStatus, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
-import { useCliAdapter, type CliAdapter } from "./useCliAdapter";
+import { CLI_ADAPTERS, useCliAdapter, type CliAdapter } from "./useCliAdapter";
 import { useDesktopResource } from "./useDesktopResource";
 
 type SettingsModel = RemoteModel & { adapter?: CliAdapter; enabled?: boolean; free?: boolean };
@@ -100,8 +100,9 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
   const resource = useDesktopResource(remote.listSettingsModels, remote.desktopSettingsRevision, remote.desktopReadable);
   const codex = useAdapterModels("codex");
   const opencode = useAdapterModels("opencode");
-  const adapters = { codex, opencode };
-  const resources = [resource, codex, opencode];
+  const agy = useAdapterModels("agy");
+  const adapters = { codex, opencode, agy };
+  const resources = [resource, ...Object.values(adapters)];
   const loading = resources.some(item => item.loading);
   // The desktop's own view, read for provider display names only. Whether a
   // provider can be called is already decided before the list ever reaches the
@@ -180,16 +181,19 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
     // to, that subset when the adapter supplies its complete catalogue.
     const models: SettingsModel[] = [];
     const existing = new Map<string, RemoteModel>();
+    const adapterRows = new Map([
+      ["codex-cli", codex.rows], ["opencode-cli", opencode.rows], ["agy-cli", agy.rows],
+    ]);
     for (const model of resource.data ?? []) {
-      if ((model.provider === "codex-cli" && codex.rows) || (model.provider === "opencode-cli" && opencode.rows))
+      if (model.provider && adapterRows.get(model.provider))
         existing.set(modelReference(model), model);
       else models.push(model);
     }
-    for (const rows of [codex.rows, opencode.rows]) {
+    for (const rows of adapterRows.values()) {
       for (const row of rows ?? []) models.push({ ...existing.get(modelReference(row)), ...row });
     }
     return models;
-  }, [resource.data, codex.rows, opencode.rows]);
+  }, [resource.data, codex.rows, opencode.rows, agy.rows]);
 
   const groups = useMemo<ModelGroup[]>(() => {
     const providerNames = new Map(
@@ -285,7 +289,7 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
       </View>
       <ResourceStatus loading={loading} failed={resources.some(item => item.failed)}
         onReload={() => resources.forEach(item => { if (item.failed) void item.reload(); })} />
-      {(["codex", "opencode"] as const).map(adapter => adapters[adapter].saveFailed
+      {CLI_ADAPTERS.map(adapter => adapters[adapter].saveFailed
         ? <Text key={adapter} accessibilityRole="alert" style={settingsStyles.error}>{t(`desktopSettings.${adapter}.saveFailed`)}</Text>
         : null)}
     </View>}

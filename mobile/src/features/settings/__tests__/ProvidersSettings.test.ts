@@ -42,6 +42,7 @@ const mockRemote = {
   installSkill: jest.fn(async () => {}),
   uninstallSkill: jest.fn(async () => true),
   refreshModels: jest.fn(async () => {}),
+  agyAdapter: jest.fn(async (_action: string, _modelIds?: string[]) => ({ enabled: false, state: "disabled", modelCount: 0 })),
   opencodeAdapter: jest.fn(async (_action: string, _modelIds?: string[]) => ({ enabled: false, state: "disabled", modelCount: 0 })),
   codexAdapter: jest.fn(async (_action: string) => ({ enabled: false, state: "disabled", modelCount: 0 })),
   listProviders: jest.fn(async () => providers),
@@ -138,6 +139,7 @@ afterEach(() => act(() => tree.unmount()));
 test("lists the desktop's built-in and custom providers, with the account provider read-only", async () => {
   await openProviders();
   expect(mockRemote.listProviders).toHaveBeenCalledTimes(1);
+  expect(mockRemote.agyAdapter).not.toHaveBeenCalled();
   expect(mockRemote.codexAdapter).not.toHaveBeenCalled();
   expect(mockRemote.opencodeAdapter).not.toHaveBeenCalled();
   expect(link("DeepSeek").props.description).toContain("desktopSettings.providerKeySet");
@@ -789,6 +791,36 @@ const modelSwitch = (label: string) => tree.root.findAllByType(SettingsSwitch).f
 const bulkSwitch = (adapter: string) => tree.root.findAllByType(Switch)
   .find(node => node.props.accessibilityLabel === `desktopSettings.toggleProvider: desktopSettings.${adapter}.title`)!;
 const openModels = () => act(async () => link("desktopSettings.models").props.onPress());
+
+test("Antigravity uses its own provider switch and model selection without OpenCode support", async () => {
+  mockRemote.capabilities.add("agy_adapter_v1");
+  let enabled = false;
+  let selected: string[] = [];
+  mockRemote.agyAdapter.mockImplementation(async (action, ids) => {
+    if (action === "enable") enabled = true;
+    if (action === "set_models") selected = ids!;
+    return {
+      enabled, state: enabled ? "ready" : "disabled", modelCount: selected.length,
+      models: [{ id: "gemini-4-neon-high", label: "Gemini", enabled: selected.includes("gemini-4-neon-high"), free: false }],
+    };
+  });
+  await openProviders();
+  await act(async () => modelSwitch("desktopSettings.agy.title").props.onChange(true));
+  expect(mockRemote.agyAdapter).toHaveBeenCalledWith("enable");
+  expect(button("desktopSettings.agy.recheck")).toBeDefined();
+  expect(rendered()).not.toContain("Gemini");
+  await act(async () => back().props.onPress());
+  mockRemote.listSettingsModels.mockResolvedValueOnce([{ provider: "agy-cli", id: "gemini-4-neon-high" }]);
+  await openModels();
+  expect(tree.root.findAllByType(SettingsSwitch)).toHaveLength(1);
+  expect(modelSwitch("Gemini").props.value).toBe(false);
+  await act(async () => modelSwitch("Gemini").props.onChange(true));
+  expect(mockRemote.agyAdapter).toHaveBeenCalledWith("set_models", ["gemini-4-neon-high"]);
+  expect(modelSwitch("Gemini").props.value).toBe(true);
+  expect(mockRemote.codexAdapter).not.toHaveBeenCalled();
+  expect(mockRemote.opencodeAdapter).not.toHaveBeenCalled();
+  expect(mockRemote.updateDesktopSettings).not.toHaveBeenCalled();
+});
 
 test("OpenCode selection lives only in Models, including disabled rows and raw slash IDs", async () => {
   mockRemote.capabilities.add("opencode_adapter_v1");

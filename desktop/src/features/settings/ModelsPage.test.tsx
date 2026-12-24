@@ -7,7 +7,7 @@ import { ModelsPage } from "./ModelsPage";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const mocks = vi.hoisted(() => ({ listAgentProviders: vi.fn(), codexAdapter: vi.fn(), opencodeAdapter: vi.fn() }));
+const mocks = vi.hoisted(() => ({ listAgentProviders: vi.fn(), codexAdapter: vi.fn(), opencodeAdapter: vi.fn(), agyAdapter: vi.fn() }));
 
 vi.mock("../../integrations/agent/providers", () => mocks);
 
@@ -66,6 +66,7 @@ const roots: { root: ReturnType<typeof createRoot>; container: HTMLElement }[] =
 beforeEach(() => {
   mocks.codexAdapter.mockReset().mockResolvedValue({ enabled: false, state: "disabled" });
   mocks.opencodeAdapter.mockReset().mockResolvedValue({ enabled: false, state: "disabled" });
+  mocks.agyAdapter.mockReset().mockResolvedValue({ enabled: false, state: "disabled" });
   mocks.listAgentProviders.mockReset();
   mocks.listAgentProviders.mockResolvedValue(PROVIDERS_VIEW);
   refreshMocks.requestModelCatalogRefresh.mockReset();
@@ -177,6 +178,24 @@ describe("host CLI models", () => {
     expect(onModelsChanged).toHaveBeenCalledTimes(4);
     expect(onChangeVisibility).not.toHaveBeenCalled();
     expect(mocks.codexAdapter.mock.calls).toEqual([["status"]]);
+  });
+
+  it("keeps Antigravity selection independent when another adapter has the same model ID", async () => {
+    mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "ready", models: [
+      { id: "shared", label: "Gemini", enabled: false, supportsImages: false },
+      { id: "other", label: "Flash", enabled: true },
+    ] });
+    mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready", models: [{ id: "shared", label: "Other", enabled: true }] });
+    const onChangeVisibility = vi.fn();
+    const container = await renderPage({ modelOptions: [model({ provider: "agy-cli", id: "other" })], onChangeVisibility });
+    expect(sectionTitles(container)).toContain("Antigravity CLI");
+    expect(switches(container)).toHaveLength(5);
+    expect(container.textContent).toContain("shared · Text");
+    expect(container.textContent).not.toContain("Image");
+    await act(async () => switches(container).find(node => node.getAttribute("aria-label") === "Gemini")!.click());
+    expect(mocks.agyAdapter).toHaveBeenCalledWith("set_models", ["shared", "other"]);
+    expect(mocks.opencodeAdapter.mock.calls).toEqual([["status"]]);
+    expect(onChangeVisibility).not.toHaveBeenCalled();
   });
 
   it("can enable the last disabled model without opting into future models, and reconciles a failed write", async () => {

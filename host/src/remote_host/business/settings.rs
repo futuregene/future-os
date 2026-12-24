@@ -406,7 +406,7 @@ fn picker_visible(
     // must not hide a model just re-enabled on another client.
     if matches!(
         model["provider"].as_str(),
-        Some("codex-cli" | "opencode-cli")
+        Some("codex-cli" | "opencode-cli" | "agy-cli")
     ) {
         return true;
     }
@@ -622,7 +622,11 @@ mod tests {
         let visible =
             |model: serde_json::Value| picker_visible(&model, &hidden, &enabled, &entitled);
 
-        for (provider, id) in [("codex-cli", "gpt"), ("opencode-cli", "opencode-go/demo")] {
+        for (provider, id) in [
+            ("codex-cli", "gpt"),
+            ("opencode-cli", "opencode-go/demo"),
+            ("agy-cli", "gemini"),
+        ] {
             assert!(picker_visible(
                 &json!({"provider":provider,"id":id}),
                 &[format!("{provider}/{id}")],

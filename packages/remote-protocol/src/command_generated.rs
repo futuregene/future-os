@@ -59,7 +59,7 @@ pub struct IncomingCmd {
     pub message_hash: String,
     /// Provider configuration: one whole provider write (see `list_providers` in `remote_host::business`).
     pub provider: serde_json::Value,
-    /// codex_adapter or opencode_adapter: require the corresponding host feature and, for selection, a status with models. all_models includes future discoveries.
+    /// codex_adapter, opencode_adapter or agy_adapter: require the corresponding host feature and, for selection, a status with models. all_models includes future discoveries.
     pub action: String,
     /// Required only for set_models: adapter-local IDs without the outer provider prefix. An empty list enables none.
     pub model_ids: Option<Vec<String>>,

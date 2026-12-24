@@ -3,7 +3,7 @@
 //! Handles model catalog (built-in + user-provided) and model resolution.
 //! The Future platform catalog (fetch/cache/convert) lives in `future.rs`.
 
-use crate::llm::{codex, opencode};
+use crate::llm::{agy, codex, opencode};
 use serde::{Deserialize, Serialize};
 
 pub mod builtin;
@@ -27,7 +27,7 @@ pub(crate) use future_rpc::cli_adapter::CliAdapter;
 
 /// Agent-side transport details for the shared adapter command contract.
 pub(crate) trait CliAdapterExt: Sized {
-    const ALL: [Self; 2];
+    const ALL: [Self; 3];
     fn provider(self) -> &'static str;
     fn endpoint(self) -> &'static str;
     fn for_provider(provider: &str) -> Option<Self>;
@@ -36,12 +36,13 @@ pub(crate) trait CliAdapterExt: Sized {
 }
 
 impl CliAdapterExt for CliAdapter {
-    const ALL: [Self; 2] = [Self::Codex, Self::OpenCode];
+    const ALL: [Self; 3] = [Self::Codex, Self::OpenCode, Self::Agy];
 
     fn provider(self) -> &'static str {
         match self {
             Self::Codex => codex::PROVIDER,
             Self::OpenCode => opencode::PROVIDER,
+            Self::Agy => agy::PROVIDER,
         }
     }
 
@@ -49,6 +50,7 @@ impl CliAdapterExt for CliAdapter {
         match self {
             Self::Codex => codex::ENDPOINT,
             Self::OpenCode => opencode::ENDPOINT,
+            Self::Agy => agy::ENDPOINT,
         }
     }
 
@@ -64,6 +66,7 @@ impl CliAdapterExt for CliAdapter {
         match self {
             Self::Codex => codex::discover().await,
             Self::OpenCode => opencode::discover().await,
+            Self::Agy => agy::discover().await,
         }
     }
 }

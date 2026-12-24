@@ -123,7 +123,10 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         return providers::cmd_delete_provider(state, id, &cmd);
     }
 
-    if matches!(cmd_type.as_str(), "codex_adapter" | "opencode_adapter") {
+    if matches!(
+        cmd_type.as_str(),
+        "codex_adapter" | "opencode_adapter" | "agy_adapter"
+    ) {
         return providers::cli_adapter(state, id, &cmd);
     }
     // One ad-hoc provider round trip for the custom-provider editor's

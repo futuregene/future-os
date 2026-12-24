@@ -1,24 +1,17 @@
-import type { CliAdapterArgs, CliAdapterModel } from "../../integrations/agent/providers";
+import type { CliAdapterModel } from "../../integrations/agent/providers";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
-import { useCallback } from "react";
+import type { CliAdapter } from "./useCliAdapter";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
-import { codexAdapter, opencodeAdapter } from "../../integrations/agent/providers";
 import { forgetHostCatalogue, hostModels } from "../remote-peer/remoteHostCatalog";
-import { remoteCodexAdapter, remoteOpencodeAdapter } from "../remote-peer/remotePeerClient";
 import { useCliAdapter } from "./useCliAdapter";
 
-function useAdapterModels(adapter: "codex" | "opencode", peer?: RemotePeer, onChanged?: () => void) {
+function useAdapterModels(adapter: CliAdapter, peer?: RemotePeer, onChanged?: () => void) {
   const { t } = useTranslation("settings");
   const desktopId = peer?.desktopId;
   const supported = !peer || peer.features.includes(`${adapter}_adapter_v1`);
-  const request = useCallback((...args: CliAdapterArgs) => {
-    if (desktopId !== undefined)
-      return adapter === "codex" ? remoteCodexAdapter(desktopId, ...args) : remoteOpencodeAdapter(desktopId, ...args);
-    return adapter === "codex" ? codexAdapter(...args) : opencodeAdapter(...args);
-  }, [adapter, desktopId]);
   const { data, pending, error, failed, change, reload } = useCliAdapter(
-    supported && (!peer || peer.connected) ? request : null,
+    supported && (!peer || peer.connected) ? adapter : null,
     desktopId,
     () => {
       if (desktopId !== undefined) {
@@ -77,9 +70,11 @@ function useAdapterModels(adapter: "codex" | "opencode", peer?: RemotePeer, onCh
 export function useCliModels<T extends { provider?: string; id: string }>(catalogue: T[], peer?: RemotePeer, onChanged?: () => void) {
   const codex = useAdapterModels("codex", peer, onChanged);
   const opencode = useAdapterModels("opencode", peer, onChanged);
+  const agy = useAdapterModels("agy", peer, onChanged);
+  const sources = [codex, opencode, agy];
   const adapters = new Map<string, NonNullable<typeof codex>>();
   const models: (T | (CliAdapterModel & { provider: string }))[] = [];
-  for (const adapter of [codex, opencode]) {
+  for (const adapter of sources) {
     if (!adapter)
       continue;
     const { provider, byId } = adapter;
@@ -93,5 +88,5 @@ export function useCliModels<T extends { provider?: string; id: string }>(catalo
     if (!adapters.has(model.provider ?? ""))
       models.push(model);
   }
-  return { adapters, models, notices: [codex?.notice, opencode?.notice] };
+  return { adapters, models, notices: sources.map(adapter => adapter?.notice) };
 }

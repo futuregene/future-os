@@ -80,15 +80,15 @@ const PAGED_CURSOR = "1|demo-page-2|";
 const log = (...args: unknown[]) => console.log("[mock]", ...args);
 
 let fusionSettings = initialFusionSettings();
-const localAdapters = { "codex-cli": demoAdapter(false), "opencode-cli": demoAdapter(true) };
-const remoteAdapters = { "codex-cli": demoAdapter(false), "opencode-cli": demoAdapter(true) };
+const localAdapters = { "codex-cli": demoAdapter("codex"), "opencode-cli": demoAdapter("opencode"), "agy-cli": demoAdapter("agy") };
+const remoteAdapters = { "codex-cli": demoAdapter("codex"), "opencode-cli": demoAdapter("opencode"), "agy-cli": demoAdapter("agy") };
 
 function settingsModels(remote = false) {
   const params = new URLSearchParams(window.location.search);
   const base = params.has("fusionSettings") ? [...models, ...fusionSettingsModels.filter(model => !models.some(entry => entry.id === model.id && entry.provider === model.provider))] : models;
   const cli = Object.entries(remote ? remoteAdapters : localAdapters).flatMap(([provider, adapter]) => {
     const status = adapter({ action: "status" });
-    return status.enabled ? status.models.filter(model => model.enabled).map(model => ({ ...model, provider, reasoning: true })) : [];
+    return status.enabled ? status.models.filter(model => model.enabled).map(model => ({ ...model, provider, reasoning: provider !== "agy-cli" })) : [];
   });
   return [...base, ...cli, ...(params.has("manyModels") ? manyModels : [])];
 }
@@ -966,27 +966,34 @@ function persistentSnapshot() {
   };
 }
 
-function demoAdapter(openCode: boolean) {
-  const catalog = openCode
-    ? [
-        ["opencode-go/subq-savant-1.4-free", "OpenCode Go · SubQ Savant 1.4"],
-        ["opencode-go/glm-5.4", "OpenCode Go · GLM-5.4"],
-        ["opencode/deepseek-v4.1-flash-free", "OpenCode · DeepSeek V4.1 Flash"],
-        ["opencode/big-pickle", "OpenCode · Big Pickle"],
-      ] as const
-    : [["gpt-5.4", "GPT-5.4"], ["gpt-5.3-codex", "GPT-5.3 Codex"]] as const;
-  let enabled = new URLSearchParams(window.location.search).has("cliModels");
-  let selection: string[] | undefined = enabled ? [catalog[0][0]] : undefined;
+function demoAdapter(adapter: "codex" | "opencode" | "agy") {
+  const catalog = {
+    codex: [["gpt-5.4", "GPT-5.4"], ["gpt-5.3-codex", "GPT-5.3 Codex"]],
+    opencode: [
+      ["opencode-go/subq-savant-1.4-free", "OpenCode Go · SubQ Savant 1.4"],
+      ["opencode-go/glm-5.4", "OpenCode Go · GLM-5.4"],
+      ["opencode/deepseek-v4.1-flash-free", "OpenCode · DeepSeek V4.1 Flash"],
+      ["opencode/big-pickle", "OpenCode · Big Pickle"],
+    ],
+    agy: [
+      ["gemini-4-neon-high", "Antigravity · Gemini 4 Neon (High)"],
+      ["gemini-4-neon-low", "Antigravity · Gemini 4 Neon (Low)"],
+    ],
+  } as const;
+  const params = new URLSearchParams(window.location.search);
+  const initial = params.get(adapter) ?? (params.has("cliModels") ? "first" : null);
+  let enabled = initial !== null;
+  let selection: string[] | undefined = initial === "first" ? [catalog[adapter][0][0]] : undefined;
   return ({ action, modelIds }: { action: string; modelIds?: string[] }) => {
     if (action === "enable" || action === "disable")
       enabled = action === "enable";
     if (action === "set_models" || action === "all_models")
       selection = action === "all_models" ? undefined : modelIds;
-    const models = catalog.map(([id, label]) => ({ id, label, supportsImages: !openCode, enabled: selection?.includes(id) ?? true, free: id.endsWith("-free") || id === "opencode/big-pickle" }));
+    const models = catalog[adapter].map(([id, label]) => ({ id, label, supportsImages: adapter === "codex", enabled: selection?.includes(id) ?? true, free: id.endsWith("-free") || id === "opencode/big-pickle" }));
     return {
       enabled,
       state: enabled ? "ready" : "disabled",
-      version: openCode ? "2.6.7" : "0.179.0",
+      version: { codex: "0.179.0", opencode: "2.6.7", agy: "1.6.3" }[adapter],
       checkedAtMs: null,
       modelCount: enabled ? models.filter(model => model.enabled).length : 0,
       allModels: selection === undefined,
@@ -1639,8 +1646,10 @@ const handlers: Record<string, (args: any) => unknown> = {
   sync_future_models: () => ({ synced: true, modelCount: models.length, revision: 42 }),
   codex_adapter: localAdapters["codex-cli"],
   opencode_adapter: localAdapters["opencode-cli"],
+  agy_adapter: localAdapters["agy-cli"],
   remote_peer_codex_adapter: remoteAdapters["codex-cli"],
   remote_peer_opencode_adapter: remoteAdapters["opencode-cli"],
+  remote_agy_adapter: remoteAdapters["agy-cli"],
   list_agent_providers: () => providersView,
   upsert_custom_provider: () => providersView,
   update_builtin_provider: () => providersView,

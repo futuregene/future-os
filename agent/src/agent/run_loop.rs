@@ -955,6 +955,7 @@ impl Loop {
                     // A transient generation may already have consumed quota. Do not replay it.
                     if last_error.is::<crate::llm::InactiveCliModel>()
                         || last_error.is::<crate::llm::opencode::RequestError>()
+                        || last_error.is::<crate::llm::agy::RequestError>()
                         || last_error.to_string().contains("[FUSION_STAGE_TIMEOUT]")
                     {
                         return Err(last_error);
