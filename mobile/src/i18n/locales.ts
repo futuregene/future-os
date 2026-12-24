@@ -1318,6 +1318,13 @@ export const resources = {
         agy: {
           title: "Antigravity CLI",
           hint: "Install agy on the host and sign in. Verified Gemini models accept images, audio and MP4 video. Check Models for the inputs your host supports. FutureOS controls tool approval. To prevent extra charges, ACP requires Use AI Credits to be off in agy /config. Privacy: In ACP mode, the CLI may automatically send your input, including media, to a separate model to generate a title. Estimates exclude these title requests. The CLI adds time and model metadata and may save conversation history on the host. Shared by all clients and off by default.",
+          setup: {
+            paired: "Run the command in a terminal on the paired computer, complete Google sign-in there, then select Recheck here.",
+            copy: "Copy command",
+            guide: "Installation guide",
+            copied: "Command copied",
+            manual: "Select the command to copy it manually.",
+          },
           quota: {
             remaining: "{{percent}} left",
             reset: "Resets {{time}}",
@@ -2831,6 +2838,13 @@ export const resources = {
         agy: {
           title: "Antigravity CLI",
           hint: "请在主机上安装 agy 并登录。已验证的 Gemini 模型支持图片、音频和 MP4 视频，具体以主机在「模型」中列出的输入类型为准。工具调用由 FutureOS 审批。为避免消耗套餐外积分，使用 ACP 前请在 agy /config 中关闭 Use AI Credits。隐私提醒：在 ACP 模式下，CLI 可能会自动将你的输入（包括媒体附件）另发给其他模型生成标题。费用估算不含这些标题请求。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。所有客户端共享此设置，默认关闭。",
+          setup: {
+            paired: "请在配对电脑的终端运行下方命令，完成 Google 登录后回到这里点「重新检查」。",
+            copy: "复制命令",
+            guide: "安装指南",
+            copied: "命令已复制",
+            manual: "请长按命令手动复制。",
+          },
           quota: {
             remaining: "剩余 {{percent}}",
             reset: "{{time}} 重置",

@@ -6,6 +6,8 @@ mod agent;
 #[cfg(all(test, feature = "gui"))]
 pub(crate) mod agent_mock;
 #[cfg(feature = "gui")]
+mod agy_login;
+#[cfg(feature = "gui")]
 mod app;
 #[cfg(feature = "gui")]
 mod approvals;
@@ -54,6 +56,8 @@ mod workspaces;
 
 #[cfg(feature = "gui")]
 pub use self::agent::*;
+#[cfg(feature = "gui")]
+pub use self::agy_login::*;
 #[cfg(feature = "gui")]
 pub use self::app::*;
 #[cfg(feature = "gui")]

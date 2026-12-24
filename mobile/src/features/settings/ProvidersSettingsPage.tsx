@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import * as Clipboard from "expo-clipboard";
+import { Linking, Pressable, ScrollView, Text, View } from "react-native";
 import { Button } from "../../components/Button";
 import { useTheme } from "../../theme/ThemeContext";
 import { useRemoteControls } from "../../remote/RemoteContext";
@@ -121,6 +122,8 @@ function CliAdapterSettings({ adapter }: { adapter: CliAdapter }) {
   const [expanded, setExpanded] = useState(false);
   const title = t(`desktopSettings.${adapter}.title`);
   const diagnostic = !["disabled", "checking", "ready"].includes(state);
+  const setup = adapter === "agy" && data?.enabled && !failed
+    && (state === "login_required" || state === "not_installed" || state === "incompatible");
   const showQuota = adapter === "agy" && data?.enabled && state === "ready" && !failed;
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return <View>
@@ -142,7 +145,7 @@ function CliAdapterSettings({ adapter }: { adapter: CliAdapter }) {
       {showQuota ? <AgyQuota quota={data.agyQuota} /> : null}
       {expanded ? <Text style={styles.description}>{t(`desktopSettings.${adapter}.hint`)}</Text> : null}
       {expanded && details ? <Text style={styles.description}>{details}</Text> : null}
-      {diagnostic && !failed ? <Text accessibilityRole="alert" style={styles.error}>{message}</Text> : null}
+      {setup ? <AgySetup key={state} state={state} /> : diagnostic && !failed ? <Text accessibilityRole="alert" style={styles.error}>{message}</Text> : null}
       {saveFailed ? <Text accessibilityRole="alert" style={styles.error}>{t(`desktopSettings.${adapter}.saveFailed`)}</Text> : null}
       <ResourceStatus loading={loading} failed={failed} onReload={() => void reload()} />
     </View> : null}
@@ -185,4 +188,33 @@ function AgyQuota({ quota }: { quota: CliAdapterStatus["agyQuota"] }) {
     const time = reset != null && !expired ? t("desktopSettings.agy.quota.reset", { time: date.format(reset) }) : null;
     return <Text key={`${group}-${resetAtMs}`} style={styles.description}>{[label, detail, time].filter(Boolean).join(" · ")}</Text>;
   });
+}
+
+function AgySetup({ state }: { state: string }) {
+  const { t } = useTranslation();
+  const styles = useSettingsStyles();
+  const [feedback, setFeedback] = useState("");
+  const guide = "https://antigravity.google/docs/install?tab=cli";
+  const login = state === "login_required";
+  async function copy() {
+    try {
+      if (await Clipboard.setStringAsync("agy login")) {
+        setFeedback(t("desktopSettings.agy.setup.copied"));
+        return;
+      }
+    } catch { /* Leave the selectable command available. */ }
+    setFeedback(t("desktopSettings.agy.setup.manual"));
+  }
+  return <>
+    <Text accessibilityLiveRegion="polite" style={styles.description}>
+      {login ? t("desktopSettings.agy.setup.paired") : t(`desktopSettings.agy.state.${state}`)}
+    </Text>
+    <View style={[styles.actions, { alignItems: "center" }]}>
+      <Text selectable style={styles.label}>agy login</Text>
+      <Button compact variant="ghost" label={t("desktopSettings.agy.setup.copy")} onPress={() => void copy()} />
+      {!login ? <Button compact variant="ghost" label={t("desktopSettings.agy.setup.guide")}
+        onPress={() => void Linking.openURL(guide).catch(() => setFeedback(guide))} /> : null}
+    </View>
+    {feedback ? <Text selectable accessibilityLiveRegion="polite" style={styles.description}>{feedback}</Text> : null}
+  </>;
 }
