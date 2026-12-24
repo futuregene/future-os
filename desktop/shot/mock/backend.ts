@@ -989,7 +989,15 @@ function demoAdapter(adapter: "codex" | "opencode" | "agy") {
       enabled = action === "enable";
     if (action === "set_models" || action === "all_models")
       selection = action === "all_models" ? undefined : modelIds;
-    const models = catalog[adapter].map(([id, label]) => ({ id, label, supportsImages: adapter === "codex" || adapter === "agy", enabled: selection?.includes(id) ?? true, free: id.endsWith("-free") || id === "opencode/big-pickle" }));
+    const models = catalog[adapter].map(([id, label]) => ({
+      id,
+      label,
+      supportsImages: adapter === "codex" || adapter === "agy",
+      supportsAudio: adapter === "agy",
+      supportsVideo: adapter === "agy",
+      enabled: selection?.includes(id) ?? true,
+      free: id.endsWith("-free") || id === "opencode/big-pickle",
+    }));
     return {
       enabled,
       state: enabled ? "ready" : "disabled",

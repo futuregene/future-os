@@ -279,7 +279,9 @@ impl Model {
     /// Apply transport gates once for the catalog, history, and request builder.
     pub(crate) fn input_modalities(&self) -> crate::types::InputModalities {
         let mut media = crate::types::InputModalities::from_inputs(&self.input);
-        if !accepts_inline_audio_video(&self.provider, &self.id) {
+        if !accepts_inline_audio_video(&self.provider, &self.id)
+            && !(self.provider == agy::PROVIDER && self.base_url == agy::ENDPOINT)
+        {
             media.audio &= self.is_codex();
             media.video = false;
         }
@@ -1726,6 +1728,9 @@ impl Registry {
                 if let Some(discovered) = self.live_cli_model(model) {
                     merge_cli_config(model, discovered);
                 }
+            }
+            if let Some(calibrated) = agy::calibrated(model) {
+                *model = calibrated;
             }
             return;
         }

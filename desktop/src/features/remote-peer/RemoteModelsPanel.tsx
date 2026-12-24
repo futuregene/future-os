@@ -60,7 +60,7 @@ export function RemoteModelsPanel({
     void load();
   }, [load]);
 
-  const { adapters, models: catalogue, notices } = useCliModels(models, peer);
+  const { adapters, models: catalogue, inputLabel, notices } = useCliModels(models, peer);
   const hiddenSet = useMemo(() => new Set(hidden), [hidden]);
   const needle = query.trim().toLowerCase();
   const searching = needle.length > 0;
@@ -150,6 +150,7 @@ export function RemoteModelsPanel({
                       {/* The reference, not the id: with two providers
                           holding an id, only the reference names which. */}
                       {reference !== (model.label || model.id) && <div className="truncate text-xs text-ink-muted" title={reference}>{reference}</div>}
+                      {adapter?.provider === "agy-cli" && <div className="text-xs text-ink-muted">{inputLabel(model)}</div>}
                     </div>
                     {adapter?.byId.get(model.id)?.free && <Badge tone="success">{t("settings:models.free")}</Badge>}
                     <Switch

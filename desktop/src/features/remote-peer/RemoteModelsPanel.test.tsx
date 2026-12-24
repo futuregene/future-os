@@ -105,7 +105,7 @@ it.each([
     if (command === commandName) {
       if (args.action === "set_models")
         enabled = true;
-      return { enabled: true, state: "ready", models: [{ id, label: "Foo", enabled, free: adapter === "opencode" }] };
+      return { enabled: true, state: "ready", models: [{ id, label: "Foo", enabled, free: adapter === "opencode", supportsAudio: true, supportsVideo: true }] };
     }
     return { models: [] };
   });
@@ -113,6 +113,8 @@ it.each([
   expect(invoke.mock.calls).toEqual([[commandName, { desktopId: "desktop_a", action: "status" }]]);
   await view.search(title);
   expect(view.text()).toContain(`${adapter}-cli/${id}`);
+  if (adapter === "agy")
+    expect(view.text()).toContain("Text Audio MP4 video");
   expect(view.switchFor("Foo")!.getAttribute("aria-checked")).toBe("false");
   await act(async () => view.switchFor("Foo")!.click());
   expect(invoke).toHaveBeenCalledWith(commandName, { desktopId: "desktop_a", action: "set_models", modelIds: [id] });

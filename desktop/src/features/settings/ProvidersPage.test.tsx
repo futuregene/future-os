@@ -630,13 +630,14 @@ it("keeps an enabled but signed-out adapter switchable, rechecks and refreshes t
   expect(changed).toHaveBeenCalledTimes(3);
 });
 
-it("explains Antigravity image input, tool approval and the separate title model, then enables only agy", async () => {
+it("explains Antigravity media input, tool approval and the separate title model, then enables only agy", async () => {
   const container = await renderPage();
   await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='About Antigravity CLI']")!.click());
   expect(document.body.textContent).toContain("Install agy");
-  expect(document.body.textContent).toContain("Gemini accepts images");
+  expect(document.body.textContent).toContain("Verified Gemini models accept images, audio and MP4 video");
   expect(document.body.textContent).toContain("FutureOS controls tool approval");
-  expect(document.body.textContent).toContain("In ACP mode, the CLI may automatically send your input, including images, to a separate model to generate a title");
+  expect(document.body.textContent).toContain("In ACP mode, the CLI may automatically send your input, including media, to a separate model to generate a title");
+  expect(document.body.textContent).toContain("Estimates exclude these title requests");
   expect(document.body.textContent).toContain("time and model metadata");
   expect(document.body.textContent).toContain("may save conversation history on the host");
   mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "login_required" });

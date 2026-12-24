@@ -70,7 +70,8 @@ pub(super) fn apply(m: &mut Model, api: bool) {
         return;
     };
     let Some(spec) = SPECS.get(base) else { return };
-    m.input.push("image".into());
+    m.input
+        .extend(["image".into(), "audio".into(), "video".into()]);
     m.cost = spec.rates.cny();
     if let Some(t) = &spec.long {
         m.compat.insert(
@@ -85,4 +86,44 @@ pub(super) fn apply(m: &mut Model, api: bool) {
     }
     m.declared_output_limit = Some(spec.output);
     m.max_tokens = spec.output;
+}
+
+// Only a usage update attached to a completed model turn can refine the
+// catalogue. The size broadcast at session/new may be for a different model.
+static OBSERVED: LazyLock<parking_lot::Mutex<(u64, HashMap<String, i32>)>> =
+    LazyLock::new(|| parking_lot::Mutex::new((0, HashMap::new())));
+
+pub(super) fn generation() -> u64 {
+    OBSERVED.lock().0
+}
+pub(super) fn invalidate() {
+    let mut windows = OBSERVED.lock();
+    windows.0 = windows.0.wrapping_add(1);
+    windows.1.clear();
+}
+pub(super) fn observe(generation: u64, id: &str, size: u64) {
+    if !(4096..=16_777_216).contains(&size) {
+        return;
+    }
+    let mut windows = OBSERVED.lock();
+    if windows.0 == generation && windows.1.len() < 1024 {
+        windows.1.insert(id.to_owned(), size as i32);
+    }
+}
+pub(crate) fn calibrated(model: &Model) -> Option<Model> {
+    if model.provider != super::PROVIDER || model.base_url != super::ENDPOINT {
+        return None;
+    }
+    let size = *OBSERVED.lock().1.get(&model.id)?;
+    let mut m = model.clone();
+    m.context_window = if m.codex_window.explicit {
+        m.context_window.min(size)
+    } else {
+        size
+    };
+    m.declared_input_limit = Some(
+        m.declared_input_limit
+            .map_or(size as u64, |n| n.min(size as u64)),
+    );
+    Some(m)
 }

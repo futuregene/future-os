@@ -309,13 +309,14 @@
       "text": "Text",
       "image": "Image",
       "audio": "Audio",
-      "video": "Video"
+      "video": "Video",
+      "mp4": "MP4 video"
     }
   },
   "providers": {
     "agy": {
       "title": "Antigravity CLI",
-      "hint": "Install agy on the host and sign in. Gemini accepts images. FutureOS controls tool approval. Privacy: In ACP mode, the CLI may automatically send your input, including images, to a separate model to generate a title. The CLI adds time and model metadata and may save conversation history on the host. Shared by all clients and off by default.",
+      "hint": "Install agy on the host and sign in. Verified Gemini models accept images, audio and MP4 video. Check Models for the inputs your host supports. FutureOS controls tool approval. Privacy: In ACP mode, the CLI may automatically send your input, including media, to a separate model to generate a title. Estimates exclude these title requests. The CLI adds time and model metadata and may save conversation history on the host. Shared by all clients and off by default.",
       "checked": "Checked {{time}}",
       "recheck": "Recheck",
       "unavailable": "Could not read the host’s Antigravity settings. Try again.",

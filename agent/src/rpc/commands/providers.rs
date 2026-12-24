@@ -65,6 +65,9 @@ pub(super) fn cli_adapter_with(
             {
                 return RpcResponse::build_fail(id, command, &error);
             }
+            if adapter == CliAdapter::Agy {
+                crate::llm::agy::reset();
+            }
             status.selection = ids.map(<[String]>::to_vec);
             status.apply_selection(adapter, &mut state.model_registry.write());
             publish();
@@ -92,6 +95,8 @@ pub(super) fn cli_adapter_with(
             codex::reset_runtime();
         } else if adapter == CliAdapter::OpenCode {
             crate::llm::opencode::reset_runtime();
+        } else if adapter == CliAdapter::Agy {
+            crate::llm::agy::reset();
         }
         publish();
         return reply(&status);
@@ -108,6 +113,11 @@ pub(super) fn cli_adapter_with(
     if status.generation == generation {
         let (mut checked, models) =
             result.unwrap_or_else(|_| (codex::Status::checked("failed", None), vec![]));
+        if adapter == CliAdapter::Agy {
+            // Recheck can follow an account switch. Retire idle leases without
+            // interrupting any inference that already owns a transport.
+            crate::llm::agy::reset();
+        }
         checked.generation = generation;
         // A selection made during this check applies to both snapshots.
         checked.selection = status.selection.take();

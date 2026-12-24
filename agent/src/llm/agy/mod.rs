@@ -1,8 +1,11 @@
-//! Antigravity CLI headless transport. One process and one turn per request:
-//! no --continue, no native project, no cumulative counters across requests.
+//! Bounded Antigravity CLI continuations, never --continue or native chat restore.
 mod acp;
 mod catalog;
+pub(crate) use catalog::calibrated;
 mod protocol;
+mod session;
+pub(crate) use session::{forget, reset};
+tokio::task_local! {pub(crate) static SESSION:String;}
 #[cfg(test)]
 mod tests;
 
@@ -18,9 +21,9 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncReadExt,
     process::Command,
     sync::{mpsc, oneshot},
     time::timeout,
@@ -201,6 +204,7 @@ fn settings(dir: &Path) -> Value {
         "permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)","unsandboxed(*)"]}})
 }
 async fn dispatch(
+    session: String,
     target: ResolvedModelTarget,
     request: ModelRequest,
     out: &mut Output,
@@ -209,82 +213,7 @@ async fn dispatch(
     let id = &target.model_id;
     ensure!(validate_id(id), "invalid model ID");
     let prompt = protocol::Prompt::new(&target, &request)?;
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    let dir = builder.prefix("future-agy-").tempdir()?;
-    let agent = format!("future-{}", uuid::Uuid::new_v4().simple());
-    let agents = dir.path().join(".agents/agents");
-    std::fs::create_dir_all(&agents)?;
-    std::fs::write(agents.join(format!("{agent}.md")), prompt.agent(&agent))?;
-    if !prompt.images.is_empty() || prompt.tools_enabled() {
-        return acp::run(&path, dir.path(), &agent, id, &prompt, out).await;
-    }
-    let mut child = command(&path, dir.path())
-        .args([
-            "--no-server",
-            // Bound even an orphaned process if the host exits abruptly.
-            "--print-timeout",
-            "1h",
-            "--disable-slash-commands",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--agent",
-            &agent,
-            "--model",
-            id,
-            "--settings",
-            &settings(dir.path()).to_string(),
-        ])
-        .stdin(Stdio::piped())
-        .spawn()?;
-    let mut lines = BufReader::new(child.stdout.take().context("missing stdout")?);
-    let hello = frame(&mut lines)
-        .await?
-        .context("missing init; check agy login and selected model")?;
-    // init.tools lists the whole CLI registry, not the selected agent's tools.
-    let conversation = protocol::check_init(&hello, id, &agent)?;
-    let mut stdin = child.stdin.take().context("missing stdin")?;
-    let input = format!(
-        "{}\n",
-        json!({"event":"user","message":{"content":prompt.input}})
-    );
-    stdin.write_all(input.as_bytes()).await?;
-    drop(stdin);
-    let mut reply = protocol::Reply::default();
-    let mut terminal = None;
-    while let Some(frame) = frame(&mut lines).await? {
-        ensure!(terminal.is_none(), "unexpected event after result");
-
-        match frame["event"].as_str() {
-            Some("step_update") => {
-                let step = &frame["step_update"];
-                ensure!(step["conversation_id"] == conversation, "foreign step");
-                for event in reply.step(step, prompt.tools_enabled())? {
-                    out.send(event).await?;
-                }
-            }
-            Some("result") => {
-                let result = &frame["result"];
-                ensure!(result["conversation_id"] == conversation, "foreign result");
-                terminal = Some(reply.finish(result, &prompt)?);
-            }
-            _ => anyhow::bail!("unexpected agy event"),
-        }
-    }
-    ensure!(
-        child.wait().await?.success(),
-        "CLI exited without completing the turn"
-    );
-    for event in terminal.context("missing final response")? {
-        out.send(event).await?;
-    }
-    Ok(())
+    session::run(session, &path, id, prompt, out).await
 }
 pub(super) async fn stream(
     target: ResolvedModelTarget,
@@ -293,6 +222,7 @@ pub(super) async fn stream(
     let (tx, rx) = mpsc::channel(64);
     let (start, ready) = oneshot::channel();
     let work = crate::service::work::process_child_work();
+    let session = SESSION.try_with(Clone::clone).unwrap_or_default();
     tokio::spawn(async move {
         let _work = work;
         let mut output = Output {
@@ -301,7 +231,7 @@ pub(super) async fn stream(
         };
         let result = tokio::select! {biased;
             _=tx.closed()=>return,
-            result=dispatch(target,request,&mut output)=>result,
+            result=dispatch(session,target,request,&mut output)=>result,
         };
         if let Err(e) = result {
             let error = RequestError(e.to_string());

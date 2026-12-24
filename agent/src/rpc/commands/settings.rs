@@ -209,7 +209,12 @@ pub(crate) fn handle_set_model(
             );
         }
         let level_before = sess.thinking_level.clone();
-        (sess.set_model(&model_id), model_id, level_before)
+        let changed = sess.model != model_id;
+        let result = sess.set_model(&model_id);
+        if changed && result.is_ok() {
+            crate::llm::agy::forget(&sess.session_id);
+        }
+        (result, model_id, level_before)
     };
     match result {
         Ok(()) => {
@@ -302,6 +307,7 @@ pub(crate) fn handle_cycle_model(
     if let Err(e) = session.write().set_model(next_model) {
         return RpcResponse::build_fail(id, "cycle_model", &e.to_string());
     }
+    crate::llm::agy::forget(&session.read().session_id);
     crate::llm::opencode::on_model_selected(next_model);
     let sess = session.read();
     sess.broadcaster.broadcast(SseEvent::new(

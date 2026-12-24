@@ -43,7 +43,7 @@ function manifest(id) {
 test("starter manifests carry bumped versions, safe actions and matching routes", () => {
   const minimumVersions = {
     "system-monitor": 8,
-    "token-usage": 11,
+    "token-usage": 12,
     minesweeper: 4,
     "daily-toolkit": 3,
   };
@@ -535,6 +535,11 @@ test("token-usage rejects inconsistent ledgers without losing durable counters",
     assert.equal(valid.sessions[0].reasoningTokens, 12);
     assert.equal(valid.daily.find(day => day.tokens).reasoningTokens, 12);
     assert.ok(valid.models.every(model => model.reasoningTokens === null));
+    const agy = await read([{ ...a, model: "agy-cli/gemini", estimatePartial: true, estimatedCostCny: 0.75 }, b]);
+    assert.equal(agy.totals.estimatedCostCny, 0.75);
+    assert.equal(agy.totals.missingEstimate, true);
+    assert.equal(agy.sessions[0].missingEstimate, true);
+    assert.equal(agy.models.find(m => m.model === "agy-cli/gemini").missingEstimate, true);
     const oc = { ...a, model: "opencode-cli/opencode-go/demo", providerCostUsd: 0, estimatedCostCny: 1.25 };
     const missing = { ...b, model: oc.model };
     const partial = await read([oc, oc, missing]);

@@ -445,6 +445,13 @@ export const refreshedSessionUsage = {
   openCodePartial: false,
   estimatePartial: false,
   costCny: 1.3904,
+  // ACP title requests are outside the main model's reported estimate.
+  ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).has("agyUsage") && {
+    estimatePartial: true,
+    providerCredits: undefined,
+    openCodeCostUsd: undefined,
+    openCodePartial: undefined,
+  }),
   costInputCny: 0.8736,
   costOutputCny: 0.2372,
   costCacheReadCny: 0.1751,
