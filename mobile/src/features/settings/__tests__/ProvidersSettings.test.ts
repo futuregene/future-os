@@ -801,7 +801,11 @@ test("Antigravity uses its own provider switch and model selection without OpenC
     if (action === "set_models") selected = ids!;
     return {
       enabled, state: enabled ? "ready" : "disabled", modelCount: selected.length,
-      models: [{ id: "gemini-4-neon-high", label: "Gemini", enabled: selected.includes("gemini-4-neon-high"), supportsImages: true, free: false }],
+      models: [
+        { id: "gemini-4-neon-high", label: "Gemini", enabled: selected.includes("gemini-4-neon-high"), supportsImages: true, supportsAudio: true, supportsVideo: true, free: false },
+        { id: "legacy", label: "Legacy", enabled: false, supportsImages: true, free: false },
+        { id: "audio", label: "Audio", enabled: false, supportsAudio: true, free: false },
+      ],
     };
   });
   await openProviders();
@@ -812,11 +816,13 @@ test("Antigravity uses its own provider switch and model selection without OpenC
   expect(button("desktopSettings.agy.recheck")).toBeDefined();
   expect(rendered()).not.toContain("Gemini");
   await act(async () => back().props.onPress());
-  mockRemote.listSettingsModels.mockResolvedValueOnce([{ provider: "agy-cli", id: "gemini-4-neon-high" }]);
+  mockRemote.listSettingsModels.mockResolvedValueOnce([{ provider: "agy-cli", id: "legacy", supportsVideo: true }]);
   await openModels();
-  expect(tree.root.findAllByType(SettingsSwitch)).toHaveLength(1);
+  expect(tree.root.findAllByType(SettingsSwitch)).toHaveLength(3);
   expect(modelSwitch("Gemini").props.value).toBe(false);
-  expect(modelSwitch("Gemini").props.description).toBe("gemini-4-neon-high · desktopSettings.modelSupportsImages");
+  expect(modelSwitch("Gemini").props.description).toBe("gemini-4-neon-high · desktopSettings.adapterModels.images desktopSettings.adapterModels.audio desktopSettings.adapterModels.mp4");
+  expect(modelSwitch("Legacy").props.description).toBe("legacy · desktopSettings.adapterModels.images");
+  expect(modelSwitch("Audio").props.description).toBe("audio · desktopSettings.adapterModels.audio");
   await act(async () => modelSwitch("Gemini").props.onChange(true));
   expect(mockRemote.agyAdapter).toHaveBeenCalledWith("set_models", ["gemini-4-neon-high"]);
   expect(modelSwitch("Gemini").props.value).toBe(true);

@@ -68,6 +68,7 @@ function useAdapterModels(adapter: CliAdapter, peer?: RemotePeer, onChanged?: ()
 
 /** Replace the picker's enabled-only rows, never append a second set of switches. */
 export function useCliModels<T extends { provider?: string; id: string }>(catalogue: T[], peer?: RemotePeer, onChanged?: () => void) {
+  const { t } = useTranslation("settings");
   const codex = useAdapterModels("codex", peer, onChanged);
   const opencode = useAdapterModels("opencode", peer, onChanged);
   const agy = useAdapterModels("agy", peer, onChanged);
@@ -88,5 +89,17 @@ export function useCliModels<T extends { provider?: string; id: string }>(catalo
     if (!adapters.has(model.provider ?? ""))
       models.push(model);
   }
-  return { adapters, models, notices: sources.map(adapter => adapter?.notice) };
+  function inputLabel(model: Pick<CliAdapterModel, "id" | "supportsImages" | "supportsAudio" | "supportsVideo"> & { provider?: string }) {
+    // An older agy adapter may omit a flag. Don't inherit it from a stale picker row.
+    const agyRow = agy && model.provider === agy.provider ? agy.byId.get(model.id) : undefined;
+    const inputs = agyRow ?? model;
+    return [
+      t("models.modality.text"),
+      inputs.supportsImages && t("models.modality.image"),
+      inputs.supportsAudio && t("models.modality.audio"),
+      inputs.supportsVideo && t(agyRow ? "models.modality.mp4" : "models.modality.video"),
+    ].filter(Boolean).join(" ");
+  }
+
+  return { adapters, models, inputLabel, notices: sources.map(adapter => adapter?.notice) };
 }

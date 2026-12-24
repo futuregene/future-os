@@ -63,7 +63,7 @@ export function ModelsPage({
     [hiddenModels, enabledModels, entitledModels],
   );
   const hidden = useMemo(() => new Set(hiddenModels), [hiddenModels]);
-  const { adapters, models: catalogue, notices } = useCliModels(modelOptions, undefined, onModelsChanged);
+  const { adapters, models: catalogue, inputLabel, notices } = useCliModels(modelOptions, undefined, onModelsChanged);
   const isVisible = (model: AgentModelOption) => adapters.get(model.provider)?.byId.get(model.id)?.enabled ?? isModelVisible(model, visibility);
 
   // Built-in catalog providers (deepseek, openai, …) have no name → fall back to id.
@@ -132,12 +132,7 @@ export function ModelsPage({
 
   // Subtitle = optional model id + input modality ("Text" / "Text Image").
   function modelSubtitle(model: AgentModelOption) {
-    const modality = [
-      t("models.modality.text"),
-      model.supportsImages ? t("models.modality.image") : null,
-      model.supportsAudio ? t("models.modality.audio") : null,
-      model.supportsVideo ? t("models.modality.video") : null,
-    ].filter(Boolean).join(" ");
+    const modality = inputLabel(model);
     const id = model.label === model.id ? null : model.id;
     return id ? `${id} · ${modality}` : modality;
   }
