@@ -214,6 +214,8 @@ export function ComputerUseSettings({
   const permissionsRequired = status?.permissionsRequired ?? true;
   const backendLabel = formatBackend(status?.backend);
   const capabilityLabels = formatCapabilities(status?.capabilities ?? status?.features);
+  const featureNames = Array.isArray(status?.features) ? status.features : [];
+  const hasPermissionDrag = featureNames.includes("permission-drag");
   const degradationReasons = formatDegradation(status?.degradation);
   const lastRequestLabel = formatLastRequestMs(status?.lastRequestMs);
   const prerequisites = status?.prerequisites ?? [];
@@ -376,6 +378,13 @@ export function ComputerUseSettings({
                 {t("computerUse.openSettings")}
               </Button>
             </SettingsRow>
+            {hasPermissionDrag && (
+              <SettingsRow
+                stacked
+                title={t("computerUse.dragHintTitle")}
+                description={t("computerUse.dragHint")}
+              />
+            )}
             <SettingsRow
               title={t("computerUse.requestPermissions")}
               description={t("computerUse.requestPermissionsDescription")}

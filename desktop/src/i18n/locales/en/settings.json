@@ -718,6 +718,8 @@
     "degradation": "Degradation",
     "degradationNone": "None",
     "lastRequest": "Last request",
-    "refresh": "Refresh"
+    "refresh": "Refresh",
+    "dragHintTitle": "Not sure which app to add?",
+    "dragHint": "After you click Open System Settings, a small floating panel shows the FutureOS Computer Use icon: drag it into the permission list to add the right app (or click + under the list and pick it)."
   }
 }

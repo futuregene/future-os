@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::fmt;
 
 pub const PROTOCOL_VERSION: u32 = 1;
-pub const HELPER_VERSION: &str = "1.5.1";
+pub const HELPER_VERSION: &str = "1.6.0";
 
 #[derive(Debug, Clone)]
 pub struct HelperError {
