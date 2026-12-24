@@ -84,6 +84,16 @@ fn executable() -> Option<PathBuf> {
 #[error("Codex authentication required; run codex login on the host")]
 struct LoginRequired;
 
+#[derive(Debug, thiserror::Error)]
+#[error("Codex {method} timed out")]
+struct RpcTimeout {
+    method: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Codex workspace routing discovery timed out")]
+struct RoutingTimeout;
+
 fn needs_login(error: &Value) -> bool {
     let code = &error["code"];
     let msg = error["message"]
@@ -204,14 +214,16 @@ impl Server {
         self.seq += 1;
         self.send(json!({"method":method,"params":params,"id":self.seq}))
             .await?;
+        let expired = || RpcTimeout {
+            method: method.into(),
+        };
         loop {
-            ensure!(
-                tokio::time::Instant::now() < deadline,
-                "Codex {method} timed out"
-            );
+            if tokio::time::Instant::now() >= deadline {
+                return Err(expired().into());
+            }
             let frame = tokio::time::timeout_at(deadline, self.next())
                 .await
-                .with_context(|| format!("Codex {method} timed out"))??;
+                .map_err(|_| expired())??;
             if frame.get("method").is_some() {
                 on_event(frame)?;
                 continue;
@@ -227,6 +239,13 @@ impl Server {
                     return Err(LoginRequired.into());
                 }
                 if method == "account/read" {
+                    if error["message"].as_str().is_some_and(|message| {
+                        message
+                            .to_ascii_lowercase()
+                            .contains("workspace routing discovery timed out")
+                    }) {
+                        return Err(RoutingTimeout.into());
+                    }
                     bail!("Codex account check failed");
                 }
                 bail!(
