@@ -751,16 +751,29 @@ const timerFillEl = document.getElementById("timer-fill");
 const timerToggleEl = document.getElementById("timer-toggle");
 const timerResetEl = document.getElementById("timer-reset");
 
+function createTimerState(mode) {
+  const total = mode.minutes * 60;
+  return {
+    total,
+    remaining: total,
+    running: false,
+    paused: false,
+    finished: false,
+    deadline: 0,
+  };
+}
+
 const timer = {
   mode: "focus",
-  total: TIMER_MODES.focus.minutes * 60,
-  remaining: TIMER_MODES.focus.minutes * 60,
-  running: false,
-  paused: false,
-  finished: false,
-  deadline: 0,
   tickId: null,
+  modes: Object.fromEntries(
+    Object.entries(TIMER_MODES).map(([key, mode]) => [key, createTimerState(mode)]),
+  ),
 };
+
+function currentTimer() {
+  return timer.modes[timer.mode];
+}
 
 let audioCtx = null;
 
@@ -808,21 +821,22 @@ function formatClock(seconds) {
 
 function renderTimer() {
   const mode = TIMER_MODES[timer.mode];
-  timerTimeEl.textContent = formatClock(timer.remaining);
-  timerTimeEl.classList.toggle("done", timer.finished);
+  const state = currentTimer();
+  timerTimeEl.textContent = formatClock(state.remaining);
+  timerTimeEl.classList.toggle("done", state.finished);
 
-  const pct = timer.total > 0 ? ((timer.total - timer.remaining) / timer.total) * 100 : 0;
+  const pct = state.total > 0 ? ((state.total - state.remaining) / state.total) * 100 : 0;
   timerFillEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
   timerFillEl.classList.toggle("rest", mode.rest);
   timerProgressEl.setAttribute("aria-valuenow", String(Math.round(pct)));
 
-  if (timer.running) {
+  if (state.running) {
     timerToggleEl.textContent = "暂停";
     timerStateEl.textContent = mode.rest ? "休息中" : "专注中";
-  } else if (timer.finished) {
+  } else if (state.finished) {
     timerToggleEl.textContent = "再来一次";
     timerStateEl.textContent = mode.rest ? "休息结束" : "专注完成";
-  } else if (timer.paused) {
+  } else if (state.paused) {
     timerToggleEl.textContent = "继续";
     timerStateEl.textContent = "已暂停";
   } else {
@@ -845,51 +859,75 @@ function stopTicker() {
   }
 }
 
+function anyTimerRunning() {
+  return Object.values(timer.modes).some((state) => state.running);
+}
+
+function ensureTicker() {
+  if (!timer.tickId) timer.tickId = setInterval(timerTick, 250);
+}
+
+function persistTimerState() {
+  if (lifecycle) lifecycle.save();
+}
+
 function timerTick() {
-  if (!timer.running) return;
-  // Keep counting while another page or section hides the app: the deadline
-  // decides the remaining time, so throttled timers do not pause the session.
-  const left = Math.max(0, Math.ceil((timer.deadline - Date.now()) / 1000));
-  if (left !== timer.remaining) {
-    timer.remaining = left;
-    renderTimer();
+  const now = Date.now();
+  for (const [modeKey, state] of Object.entries(timer.modes)) {
+    if (!state.running) continue;
+    // Keep counting while another page or section hides the app: the deadline
+    // decides the remaining time, so throttled timers do not pause the session.
+    const left = Math.max(0, Math.ceil((state.deadline - now) / 1000));
+    if (left !== state.remaining) {
+      state.remaining = left;
+      if (modeKey === timer.mode) renderTimer();
+    }
+    if (left <= 0) finishTimer(modeKey);
   }
-  if (left <= 0) finishTimer();
+  if (!anyTimerRunning()) stopTicker();
 }
 
 function startTimer() {
-  if (timer.running) return;
-  if (timer.remaining <= 0) {
-    timer.remaining = timer.total;
-    timer.finished = false;
+  const state = currentTimer();
+  if (state.running) return;
+  if (state.remaining <= 0) {
+    state.remaining = state.total;
+    state.finished = false;
   }
   unlockAudio();
-  timer.running = true;
-  timer.paused = false;
-  timer.deadline = Date.now() + timer.remaining * 1000;
-  stopTicker();
-  timer.tickId = setInterval(timerTick, 250);
+  state.running = true;
+  state.paused = false;
+  state.deadline = Date.now() + state.remaining * 1000;
+  ensureTicker();
   renderTimer();
+  persistTimerState();
 }
 
 function pauseTimer() {
-  if (!timer.running) return;
-  timer.remaining = Math.max(0, Math.ceil((timer.deadline - Date.now()) / 1000));
-  timer.running = false;
-  timer.paused = true;
-  stopTicker();
+  const state = currentTimer();
+  if (!state.running) return;
+  state.remaining = Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000));
+  state.running = false;
+  state.paused = true;
+  state.deadline = 0;
+  if (!anyTimerRunning()) stopTicker();
   renderTimer();
+  persistTimerState();
 }
 
-function finishTimer() {
-  timer.running = false;
-  stopTicker();
-  timer.remaining = 0;
-  timer.finished = true;
-  timer.paused = false;
-  renderTimer();
+function finishTimer(modeKey = timer.mode) {
+  const state = timer.modes[modeKey];
+  if (!state) return;
+  state.running = false;
+  state.remaining = 0;
+  state.finished = true;
+  state.paused = false;
+  state.deadline = 0;
+  if (!anyTimerRunning()) stopTicker();
+  if (modeKey === timer.mode) renderTimer();
+  persistTimerState();
   beep();
-  if (timer.mode === "focus") {
+  if (modeKey === "focus") {
     toast("专注完成，休息一下");
     recordSession(TIMER_MODES.focus.minutes);
   } else {
@@ -898,12 +936,15 @@ function finishTimer() {
 }
 
 function resetTimer() {
-  timer.running = false;
-  timer.finished = false;
-  timer.paused = false;
-  timer.remaining = timer.total;
-  stopTicker();
+  const state = currentTimer();
+  state.running = false;
+  state.finished = false;
+  state.paused = false;
+  state.remaining = state.total;
+  state.deadline = 0;
+  if (!anyTimerRunning()) stopTicker();
   renderTimer();
+  persistTimerState();
 }
 
 async function recordSession(minutes) {
@@ -935,7 +976,7 @@ async function refreshStats() {
 }
 
 timerToggleEl.addEventListener("click", () => {
-  if (timer.running) pauseTimer();
+  if (currentTimer().running) pauseTimer();
   else startTimer();
 });
 
@@ -946,21 +987,10 @@ timerModesEl.addEventListener("click", (e) => {
   if (!btn) return;
   const modeKey = btn.dataset.mode;
   if (!TIMER_MODES[modeKey] || modeKey === timer.mode) return;
-  // Switching the duration while counting keeps the timer running on the new
-  // duration instead of silently stopping it.
-  const wasRunning = timer.running;
+  // Each mode keeps its own state; switching only changes what is displayed.
   timer.mode = modeKey;
-  const mode = TIMER_MODES[modeKey];
-  timer.total = mode.minutes * 60;
-  timer.remaining = timer.total;
-  timer.finished = false;
-  timer.paused = false;
-  if (wasRunning) {
-    timer.deadline = Date.now() + timer.remaining * 1000;
-  } else {
-    stopTicker();
-  }
   renderTimer();
+  persistTimerState();
 });
 
 // ── Visibility / lifecycle ───────────────────────────────────────────────
@@ -976,10 +1006,6 @@ function setActive(active) {
 }
 
 function snapshotState() {
-  let remaining = timer.remaining;
-  if (timer.running && timer.deadline) {
-    remaining = Math.max(0, Math.ceil((timer.deadline - Date.now()) / 1000));
-  }
   return {
     calc: {
       expr: calcState.expr,
@@ -991,14 +1017,55 @@ function snapshotState() {
     },
     timer: {
       mode: timer.mode,
-      total: timer.total,
-      remaining,
-      running: timer.running,
-      paused: timer.paused,
-      finished: timer.finished,
-      deadline: timer.running ? timer.deadline : 0,
+      modes: Object.fromEntries(
+        Object.entries(timer.modes).map(([modeKey, state]) => {
+          let remaining = state.remaining;
+          if (state.running && state.deadline) {
+            remaining = Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000));
+          }
+          return [modeKey, {
+            total: state.total,
+            remaining,
+            running: state.running,
+            paused: state.paused,
+            finished: state.finished,
+            deadline: state.running ? state.deadline : 0,
+          }];
+        }),
+      ),
     },
   };
+}
+
+function restoreTimerState(modeKey, saved) {
+  const mode = TIMER_MODES[modeKey];
+  const state = timer.modes[modeKey];
+  state.total = Number.isFinite(saved.total) && saved.total > 0 ? saved.total : mode.minutes * 60;
+  const savedDeadline = Number.isFinite(saved.deadline) && saved.deadline > 0 ? saved.deadline : 0;
+  const wasRunning = Boolean(saved.running) && !saved.finished && !saved.paused;
+  let remaining = Number.isFinite(saved.remaining)
+    ? Math.max(0, Math.min(state.total, saved.remaining))
+    : state.total;
+  // A suspended page was saved while the timer was running: its absolute
+  // deadline tells how much time passed even if the iframe was unloaded.
+  if (wasRunning && savedDeadline) {
+    remaining = Math.max(0, Math.min(state.total, Math.ceil((savedDeadline - Date.now()) / 1000)));
+  }
+  state.remaining = remaining;
+  state.finished = Boolean(saved.finished);
+  state.paused = Boolean(saved.paused);
+  state.running = false;
+  state.deadline = 0;
+  if (wasRunning) {
+    if (state.remaining > 0) {
+      state.running = true;
+      state.deadline = savedDeadline || Date.now() + state.remaining * 1000;
+    } else {
+      finishTimer(modeKey);
+    }
+  } else if (state.remaining < state.total && !state.finished) {
+    state.paused = true;
+  }
 }
 
 function applyState(state) {
@@ -1024,37 +1091,22 @@ function applyState(state) {
     }
   }
   const saved = state.timer;
-  if (saved && typeof saved === "object" && TIMER_MODES[saved.mode]) {
-    const mode = TIMER_MODES[saved.mode];
-    timer.mode = saved.mode;
-    timer.total = Number.isFinite(saved.total) && saved.total > 0 ? saved.total : mode.minutes * 60;
-    const savedDeadline = Number.isFinite(saved.deadline) && saved.deadline > 0 ? saved.deadline : 0;
-    const wasRunning = Boolean(saved.running) && !saved.finished && !saved.paused;
-    let remaining = Number.isFinite(saved.remaining)
-      ? Math.max(0, Math.min(timer.total, saved.remaining))
-      : timer.total;
-    // A suspended page was saved while the timer was running: its absolute
-    // deadline tells how much time passed even if the iframe was unloaded.
-    if (wasRunning && savedDeadline) {
-      remaining = Math.max(0, Math.min(timer.total, Math.ceil((savedDeadline - Date.now()) / 1000)));
-    }
-    timer.remaining = remaining;
-    timer.finished = Boolean(saved.finished);
-    timer.paused = Boolean(saved.paused);
-    timer.running = false;
+  if (saved && typeof saved === "object") {
+    if (TIMER_MODES[saved.mode]) timer.mode = saved.mode;
     stopTicker();
-    if (wasRunning) {
-      if (timer.remaining > 0) {
-        timer.running = true;
-        timer.deadline = savedDeadline || Date.now() + timer.remaining * 1000;
-        timer.tickId = setInterval(timerTick, 250);
-      } else {
-        finishTimer();
+    const savedModes = saved.modes && typeof saved.modes === "object"
+      ? saved.modes
+      : TIMER_MODES[saved.mode] ? { [saved.mode]: saved } : null;
+    if (savedModes) {
+      for (const modeKey of Object.keys(TIMER_MODES)) {
+        const entry = savedModes[modeKey];
+        if (!entry || typeof entry !== "object") continue;
+        restoreTimerState(modeKey, entry);
+        restored = true;
       }
-    } else if (timer.remaining < timer.total && !timer.finished) {
-      timer.paused = true;
+      if (anyTimerRunning()) ensureTicker();
     }
-    restored = true;
+    renderTimer();
   }
   return restored;
 }
