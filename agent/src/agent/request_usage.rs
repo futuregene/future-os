@@ -28,6 +28,14 @@ impl Pricing {
                 .is_some_and(|m| m.compat.get("openCodePriced") == Some(&Value::Bool(true))),
             tiers: oc
                 .and_then(|m| m.compat.get("openCodeTiers"))
+                .or_else(|| {
+                    model
+                        .filter(|m| {
+                            m.provider == crate::llm::agy::PROVIDER
+                                && m.base_url == crate::llm::agy::ENDPOINT
+                        })
+                        .and_then(|m| m.compat.get("agyTiers"))
+                })
                 .and_then(|t| serde_json::from_value(t.clone()).ok())
                 .unwrap_or_default(),
             model: model

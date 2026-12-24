@@ -7,7 +7,7 @@ use crate::{
 use protocol::{Prompt, Reply};
 
 fn fixture() -> (ResolvedModelTarget, ModelRequest) {
-    let m = catalogue("gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)").remove(0);
+    let m = catalogue("gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)", true).remove(0);
     (
         ResolvedModelTarget::from_model(&m, String::new(), None, Some(64)).unwrap(),
         ModelRequest {
@@ -30,12 +30,13 @@ fn result(text: &str) -> Value {
 }
 #[test]
 fn exact_native_ids_no_invented_prices_or_modalities() {
-    let rows=catalogue("gemini-4-neon-high\tNeon (High)\r\ngemini-4-neon-high\tduplicate\n--resume\tbad\n../id\tbad\nnew\tFuture\nwarning");
+    let rows=catalogue("gemini-4-neon-high\tNeon (High)\r\ngemini-4-neon-high\tduplicate\n--resume\tbad\n../id\tbad\nnew\tFuture\nwarning",false);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].id, "gemini-4-neon-high");
     assert_eq!(rows[0].context_window, 512_000);
     assert_eq!(rows[1].input, ["text"]);
-    assert!(!Pricing::new("", Some(&rows[0])).priced());
+    assert!(Pricing::new("", Some(&rows[0])).priced());
+    assert!(!Pricing::new("", Some(&rows[1])).priced());
     assert_eq!(rows[1].declared_output_limit, None);
 }
 #[test]
@@ -97,32 +98,19 @@ fn request_scoped_tool_is_never_shown_and_must_be_complete() {
     let (t, r) = fixture();
     let mut reply = Reply::default();
     let prompt = Prompt::new(&t, &r).unwrap();
-    let input: Value = serde_json::from_str(&prompt.input).unwrap();
-    let payload: Value =
-        serde_json::from_str(input["message"]["content"].as_str().unwrap()).unwrap();
-    let frame = format!(
-        "FUTURE_TOOL {}",
-        json!({"ticket":payload["requestTicket"],"name":"read","arguments":{"path":"demo"}})
-    );
-    for chunk in ["FUT", &frame[3..]] {
-        assert!(reply
-            .step(
-                &json!({"step_type":"agent_response","text_delta":chunk}),
-                true
-            )
-            .unwrap()
-            .is_empty());
-    }
-    let done = reply.finish(&result(&frame), &prompt).unwrap();
+    let call = json!({"ServerName":prompt.server,"ToolName":"read","Arguments":{"path":"demo"}});
+    let done = prompt.call(&call).unwrap();
     assert!(
-        matches!(&done[..],[Event::ToolInputStart{..},Event::ToolInputEnd{name,..},Event::Finish{reason:FinishReason::ToolCalls,..}] if name=="read")
+        matches!(&done[..],[Event::ToolInputStart{..},Event::ToolInputEnd{name,..}] if name=="read")
     );
-    assert!(reply
-        .finish(&result(&frame), &Prompt::new(&t, &r).unwrap())
-        .is_err());
-    assert!(reply
-        .finish(&result(&frame.replace("read", "shell")), &prompt)
-        .is_err());
+    assert!(Prompt::new(&t, &r).unwrap().call(&call).is_err());
+    let mut bad = call;
+    bad["ToolName"] = json!("shell");
+    assert!(prompt.call(&bad).is_err());
+    for chunk in ["FUT", "URE_TOOL {}"] {
+        assert!(reply.delta(chunk, true).unwrap().is_empty());
+    }
+    assert!(reply.finish(&result("FUTURE_TOOL {}"), &prompt).is_err());
     assert!(reply.step(&json!({"step_type":"tool"}), true).is_err());
 }
 #[test]
@@ -140,5 +128,67 @@ fn error_redaction_incomplete_turns_and_bad_usage() {
         v["error"] = json!("HTTP 429 secret-prompt");
         let err = Reply::default().finish(&v, &p).unwrap_err().to_string();
         assert!(!err.contains("secret-prompt"));
+    }
+}
+
+#[test]
+fn gemini_budgets_use_the_route_and_exact_variant() {
+    let rows=catalogue("gemini-4-neon-xhigh\tNeon\ngemini-4-argon-low\tArgon\ngemini-3.1-pro-high\tPro\ngemini-4-neon-unknown\tOther", true);
+    assert_eq!(rows[0].context_window, 1_048_576);
+    assert!(rows[0].input_modalities().image);
+    assert_eq!(rows[0].declared_output_limit, Some(65536));
+    assert_eq!(rows[1].declared_output_limit, Some(32768));
+    assert_eq!(rows[2].declared_output_limit, Some(65535));
+    assert_eq!(rows[3].declared_output_limit, None);
+    assert!(!rows[3].input_modalities().image);
+}
+#[test]
+fn long_prompt_cny_rate_includes_cache_in_threshold_but_not_twice() {
+    let mut m = catalogue("gemini-3.1-pro-low\tPro", true).remove(0);
+    let mut u = crate::types::Usage {
+        prompt_tokens: 200000,
+        cache_read_tokens: Some(100000),
+        completion_tokens: 1000,
+        reasoning_tokens: Some(999),
+        ..Default::default()
+    };
+    let pricing = Pricing::new("", Some(&m));
+    assert!((pricing.parts(&u).iter().sum::<f64>() - 7. * (0.2 + 0.02 + 0.012)).abs() < 1e-10);
+    u.prompt_tokens += 1;
+    assert!((pricing.parts(&u).iter().sum::<f64>() - 7. * (0.400004 + 0.04 + 0.018)).abs() < 1e-10);
+    m.cost.input = 0.;
+    m.custom_rates[0] = true;
+    let custom = Pricing::new("", Some(&m));
+    assert_eq!(custom.parts(&u)[0], 0.);
+    assert_eq!(custom.record(&u, custom.parts(&u))["source"], "estimate");
+}
+#[test]
+fn numbered_image_snapshots_survive_tool_history_without_base64_text() {
+    let (t, mut req) = fixture();
+    for (role, data) in [("user", "YWJj"), ("tool", "ZGVm")] {
+        req.messages.push(AgentMessage {
+            role: role.into(),
+            content: vec![ContentBlock::Image {
+                image_url: crate::types::ImageUrlData {
+                    url: Some(format!("data:image/png;base64,{data}")),
+                },
+            }],
+            ..Default::default()
+        });
+    }
+    let p = Prompt::new(&t, &req).unwrap();
+    let input: Value = serde_json::from_str(&p.input).unwrap();
+    assert_eq!(input["history"][1]["content"][0]["image"], 1);
+    assert_eq!(input["history"][2]["content"][0]["image"], 2);
+    assert_eq!(p.images[0]["data"], "YWJj");
+    assert_eq!(p.images[1]["data"], "ZGVm");
+    assert!(!p.input.contains("YWJj"));
+    for bad in [
+        "file:///etc/test",
+        "https://example.org/x.png",
+        "data:image/svg+xml;base64,YWJj",
+        "data:image/png;base64,!",
+    ] {
+        assert!(acp::image(bad, &mut 0).is_err());
     }
 }
