@@ -783,6 +783,7 @@ test("the paired desktop owns Codex status and a successful change refreshes the
   await act(async () => toggle().props.onChange(true));
   expect(toggle().props.value).toBe(true);
   expect(rendered().join(" ")).toContain("desktopSettings.codex.state.login_required");
+  expect(rendered()).toContain("codex login");
   await act(async () => button("desktopSettings.codex.recheck").props.onPress());
   expect(rendered().join(" ")).toContain("desktopSettings.codex.state.ready");
   expect(button("desktopSettings.adapterModels.choose")).toBeUndefined();
@@ -977,4 +978,15 @@ test("AGY instructions target the paired desktop and disappear after a successfu
   mockRemote.agyAdapter.mockResolvedValue({ enabled: true, state: "ready", modelCount: 1 });
   await act(async () => button("desktopSettings.agy.recheck").props.onPress());
   expect(rendered()).not.toContain("agy login");
+});
+
+test("OpenCode prompts to connect on the paired computer and hides the command on recheck", async () => {
+  mockRemote.capabilities.add("opencode_adapter_v1");
+  mockRemote.opencodeAdapter.mockImplementation(async () => ({ enabled: true, state: "ready", loginSuggested: true, modelCount: 1 }));
+  await openProviders();
+  expect(rendered()).toContain("desktopSettings.opencode.guest");
+  expect(rendered()).toContain("opencode auth login opencode");
+  mockRemote.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready", modelCount: 3 });
+  await act(async () => button("desktopSettings.opencode.recheck").props.onPress());
+  expect(rendered()).not.toContain("opencode auth login opencode");
 });

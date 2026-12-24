@@ -1344,6 +1344,7 @@ export const resources = {
         opencode: {
           title: "OpenCode CLI",
           hint: "Use OpenCode Go and OpenCode models on the host. Shared by all clients and off by default.",
+          guest: "Only public models were found. To use Go, connect your OpenCode account on the host and recheck.",
           checked: "Checked {{time}}",
           recheck: "Recheck",
           saveFailed: "Could not apply the change. Check the host connection and try again.",
@@ -1379,7 +1380,7 @@ export const resources = {
             checking: "Checking…",
             ready: "Ready",
             not_installed: "Install Codex CLI on the host, then recheck.",
-            login_required: "Run codex login on the host, then recheck.",
+            login_required: "Run the command on the paired computer, then select Recheck.",
             incompatible: "Update Codex CLI on the host, then recheck.",
             no_models: "Codex returned no models. Check the account on the host.",
             timeout: "Codex timed out. Check the host’s connection and retry.",
@@ -2854,6 +2855,7 @@ export const resources = {
         opencode: {
           title: "OpenCode CLI",
           hint: "使用主机上的 OpenCode Go 和 OpenCode 模型。所有客户端共享，默认关闭。",
+          guest: "仅发现公开模型。如需使用 Go，请在主机上连接 OpenCode 账号，再点「重新检查」。",
           checked: "上次检查：{{time}}",
           recheck: "重新检查",
           saveFailed: "未能应用更改，请检查与主机的连接后重试。",
@@ -2889,7 +2891,7 @@ export const resources = {
             checking: "检查中…",
             ready: "可用",
             not_installed: "请在主机上安装 Codex CLI 后重新检查。",
-            login_required: "请在主机上运行 codex login 登录后重新检查。",
+            login_required: "请在配对电脑上运行下方命令登录，再点「重新检查」。",
             incompatible: "请更新主机上的 Codex CLI 后重新检查。",
             no_models: "Codex 未返回可用模型，请检查主机上的登录账号。",
             timeout: "Codex 检查超时，请检查主机网络后重试。",

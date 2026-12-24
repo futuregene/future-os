@@ -1315,6 +1315,7 @@ mod gui {
                 opencode_adapter,
                 agy_adapter,
                 sign_in_agy,
+                sign_in_codex,
                 probe_thinking_level,
                 start_future_login,
                 poll_future_login,

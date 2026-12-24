@@ -5,7 +5,7 @@ import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { HelpTip } from "../../components/ui/HelpTip";
 import { useCopyState } from "../../components/ui/useCopyState";
-import { signInAgy } from "../../integrations/agent/providers";
+import { signInAgy, signInCodex } from "../../integrations/agent/providers";
 import { openExternalUrl } from "../../integrations/storage/files";
 import { formatDateTime } from "../../lib/date";
 import { SettingsRow, Switch } from "./SettingsPrimitives";
@@ -21,8 +21,9 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
   const { data, error, pending, failed, reload, change } = useCliAdapter(adapter, desktopId, onChanged);
   const state = pending || !data ? "checking" : data.state;
   const diagnostic = !["checking", "disabled", "ready"].includes(state);
-  const setup = adapter === "agy" && data?.enabled && !error
-    && (state === "login_required" || state === "not_installed" || state === "incompatible");
+  const guest = adapter === "opencode" && state === "ready" && data?.loginSuggested;
+  const setup = data?.enabled && !error
+    && (guest || state === "login_required" || state === "not_installed" || state === "incompatible");
   const message = t(`providers.${adapter}.state.${state}`, { defaultValue: t(`providers.${adapter}.state.failed`) });
   const details = data?.enabled && state !== "checking" && !error
     ? [
@@ -44,14 +45,15 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
           </HelpTip>
         </span>
       )}
-      description={(diagnostic || error || failed) && (
+      description={(setup || diagnostic || error || failed) && (
         <div aria-live="polite">
           {setup
             ? (
-                <AgySetup
+                <CliSetup
+                  adapter={adapter}
                   key={`${desktopId ?? "local"}:${state}`}
                   remote={desktopId !== undefined}
-                  state={state}
+                  state={guest ? "guest" : state}
                   onDone={() => {
                     reload();
                     onChanged?.();
@@ -82,13 +84,23 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
   );
 }
 
-function AgySetup({ remote, state, onDone }: { remote: boolean; state: string; onDone: () => void }) {
+function CliSetup({ adapter, remote, state, onDone }: { adapter: CliAdapter; remote: boolean; state: string; onDone: () => void }) {
   const { t } = useTranslation("settings");
   const { copy, copiedKey } = useCopyState();
   const [waiting, setWaiting] = useState(false);
   const [failed, setFailed] = useState(false);
-  const login = state === "login_required";
-  const install = "https://antigravity.google/docs/install?tab=cli";
+  const login = state === "login_required" || state === "guest";
+  const command = { codex: "codex login", opencode: "opencode auth login opencode", agy: "agy login" }[adapter];
+  const install = {
+    codex: "https://developers.openai.com/codex/cli/",
+    opencode: "https://opencode.ai/docs/",
+    agy: "https://antigravity.google/docs/install?tab=cli",
+  }[adapter];
+  const help = state === "guest"
+    ? "providers.opencode.setup.guest"
+    : login
+      ? remote ? "providers.agy.setup.paired" : `providers.${adapter}.setup.local`
+      : `providers.${adapter}.state.${state}`;
 
   async function start() {
     setFailed(false);
@@ -97,10 +109,10 @@ function AgySetup({ remote, state, onDone }: { remote: boolean; state: string; o
         await openExternalUrl(install);
         return;
       }
-      if (remote || waiting)
+      if (remote || waiting || adapter === "opencode")
         return;
       setWaiting(true);
-      if (await signInAgy())
+      if (await (adapter === "codex" ? signInCodex() : signInAgy()))
         onDone();
       else
         setFailed(true);
@@ -115,19 +127,19 @@ function AgySetup({ remote, state, onDone }: { remote: boolean; state: string; o
 
   return (
     <div className="space-y-1.5 py-1">
-      <p>{login ? t(remote ? "providers.agy.setup.paired" : "providers.agy.setup.local") : t(`providers.agy.state.${state}`)}</p>
+      <p>{t(help)}</p>
       <div className="flex flex-wrap items-center gap-2">
-        {(!remote || !login) && (
+        {((!remote && adapter !== "opencode") || !login) && (
           <Button disabled={waiting} onClick={() => void start()} size="xs" variant={login ? "primary" : "secondary"}>
-            {login ? t(waiting ? "providers.agy.setup.waiting" : "providers.agy.setup.signIn") : t("providers.agy.setup.guide")}
+            {login ? t(`providers.${adapter}.setup.${waiting ? "waiting" : "signIn"}`) : t("providers.agy.setup.guide")}
           </Button>
         )}
-        <Button size="xs" onClick={() => void copy("agy login")} variant="ghost">
-          <code className="select-text text-ink">agy login</code>
+        <Button size="xs" onClick={() => void copy(command)} variant="ghost">
+          <code className="select-text text-ink">{command}</code>
           {copiedKey ? t("common:copied") : t("providers.agy.setup.copy")}
         </Button>
       </div>
-      {failed && <p role="alert" className="wrap-break-word text-danger">{login ? t("providers.agy.setup.fallback") : install}</p>}
+      {failed && <p role="alert" className="wrap-break-word text-danger">{login ? t(`providers.${adapter}.setup.fallback`) : install}</p>}
     </div>
   );
 }

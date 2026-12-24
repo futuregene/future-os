@@ -11,6 +11,7 @@ import { ProvidersPage } from "./ProvidersPage";
 const mocks = vi.hoisted(() => ({
   agyAdapter: vi.fn(),
   signInAgy: vi.fn(),
+  signInCodex: vi.fn(),
   openExternalUrl: vi.fn(),
   copyText: vi.fn(),
   codexAdapter: vi.fn(),
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../integrations/agent/providers", () => ({
   agyAdapter: mocks.agyAdapter,
   signInAgy: mocks.signInAgy,
+  signInCodex: mocks.signInCodex,
   codexAdapter: mocks.codexAdapter,
   opencodeAdapter: mocks.opencodeAdapter,
   deleteCustomProvider: mocks.deleteCustomProvider,
@@ -728,4 +730,31 @@ it.each(["not_installed", "incompatible"])("links to the CLI installer for %s wi
   await act(async () => button(container, "Installation guide")!.click());
   expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://antigravity.google/docs/install?tab=cli");
   expect(mocks.signInAgy).not.toHaveBeenCalled();
+});
+
+it("starts Codex login only on request, then refreshes the local model list", async () => {
+  mocks.codexAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
+  const changed = vi.fn();
+  const container = await renderPage({ onProvidersChanged: changed });
+  expect(mocks.signInCodex).not.toHaveBeenCalled();
+  mocks.signInCodex.mockResolvedValue(true);
+  mocks.codexAdapter.mockResolvedValue({ enabled: true, state: "ready" });
+  await act(async () => button(container, "Sign in to Codex")!.click());
+  expect(mocks.signInCodex).toHaveBeenCalledOnce();
+  expect(mocks.signInAgy).not.toHaveBeenCalled();
+  expect(changed).toHaveBeenCalledOnce();
+  expect(container.textContent).not.toContain("codex login");
+});
+
+it.each(["ready", "login_required"])("guides OpenCode setup (%s) without invoking a different login", async (state) => {
+  mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state, loginSuggested: state === "ready" });
+  const container = await renderPage();
+  expect(container.textContent).toContain(state === "ready" ? "Only public models" : "Connect your account in OpenCode");
+  await act(async () => button(container, "opencode auth login opencodeCopy command")!.click());
+  expect(mocks.copyText).toHaveBeenCalledWith("opencode auth login opencode");
+  expect(mocks.signInCodex).not.toHaveBeenCalled();
+  expect(mocks.signInAgy).not.toHaveBeenCalled();
+  mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready" });
+  await act(async () => button(container, "Recheck")!.click());
+  expect(container.textContent).not.toContain("opencode auth login");
 });
