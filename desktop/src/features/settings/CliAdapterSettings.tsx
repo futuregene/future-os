@@ -1,4 +1,4 @@
-import type { AdapterRequest } from "./useCliAdapter";
+import type { CliAdapter } from "./useCliAdapter";
 import { useTranslation } from "react-i18next";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -8,14 +8,13 @@ import { SettingsRow, Switch } from "./SettingsPrimitives";
 import { useCliAdapter } from "./useCliAdapter";
 
 /** One host-owned switch, whether this page addresses our Agent or a paired one. */
-export function CliAdapterSettings({ adapter, desktopId, request, onChanged }: {
-  adapter: "codex" | "opencode";
+export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
+  adapter: CliAdapter;
   desktopId?: string;
-  request: AdapterRequest;
   onChanged?: () => void;
 }) {
   const { t, i18n } = useTranslation("settings");
-  const { data, error, pending, failed, reload, change } = useCliAdapter(request, desktopId, onChanged);
+  const { data, error, pending, failed, reload, change } = useCliAdapter(adapter, desktopId, onChanged);
   const state = pending || !data ? "checking" : data.state;
   const diagnostic = !["checking", "disabled", "ready"].includes(state);
   const message = t(`providers.${adapter}.state.${state}`, { defaultValue: t(`providers.${adapter}.state.failed`) });

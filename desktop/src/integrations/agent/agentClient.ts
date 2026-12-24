@@ -352,7 +352,7 @@ export function isModelVisible(
 ): boolean {
   // CLI catalogues already contain only the host's allowlisted models. Ignore
   // legacy visibility entries so they cannot veto a model re-enabled there.
-  if (model.provider === "codex-cli" || model.provider === "opencode-cli")
+  if (model.provider === "codex-cli" || model.provider === "opencode-cli" || model.provider === "agy-cli")
     return true;
   const key = modelKey(model);
   if (visibility.hiddenModels.includes(key))

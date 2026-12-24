@@ -2,6 +2,7 @@
 import type { ProvidersView } from "./providers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  agyAdapter,
   clearFutureBalanceCache,
   clearFutureProfileCache,
   clearFutureTokenPlanCache,
@@ -387,8 +388,8 @@ it("calls the local Codex adapter with an explicit action and returns raw status
   expect(invokeMock).toHaveBeenCalledWith("codex_adapter", { action: "recheck" });
 });
 
-it("distinguishes explicit empty selections from automatic all on both CLI commands", async () => {
-  for (const [command, adapter] of [["codex_adapter", codexAdapter], ["opencode_adapter", opencodeAdapter]] as const) {
+it("distinguishes explicit empty selections from automatic all on each CLI command", async () => {
+  for (const [command, adapter] of [["codex_adapter", codexAdapter], ["opencode_adapter", opencodeAdapter], ["agy_adapter", agyAdapter]] as const) {
     await adapter("set_models", []);
     expect(invokeMock).toHaveBeenLastCalledWith(command, { action: "set_models", modelIds: [] });
     await adapter("all_models");

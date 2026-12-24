@@ -607,6 +607,17 @@ describe("useThreadStore", () => {
     });
   });
 
+  it("can reopen a scope after its first page failed", async () => {
+    const h = await mountStore();
+    listThreadsPage.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(pageOf([thread("retried")]));
+    act(() => h.current.ensureScope("recent"));
+    await flushAsync();
+    act(() => h.current.ensureScope("recent"));
+    await flushAsync();
+    expect(h.current.threads.map(row => row.id)).toContain("retried");
+    h.unmount();
+  });
+
   it("ensureScope starts a scope exactly once", async () => {
     const h = await mountStore();
     listThreadsPage.mockResolvedValue(pageOf([]));

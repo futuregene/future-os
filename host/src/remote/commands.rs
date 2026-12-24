@@ -683,6 +683,7 @@ mod bridge_tests {
                 "provider_management_v1",
                 "codex_adapter_v1",
                 "opencode_adapter_v1",
+                "agy_adapter_v1",
                 "fork_v1",
                 "tasks_v1",
                 "task_deps_v1",
@@ -2827,14 +2828,18 @@ mod bridge_tests {
         for command in [
             json!({"type":"opencode_adapter", "action":"set_models", "modelIds":["opencode-cli/opencode/foo"]}),
             json!({"type":"opencode_adapter", "action":"status", "modelIds":["opencode/foo"]}),
+            json!({"type":"agy_adapter", "action":"set_models", "modelIds":["agy-cli/gemini"]}),
+            json!({"type":"agy_adapter", "action":"set_models"}),
         ] {
             let reply = bridge.call(command).await;
             assert_eq!(reply["success"], false, "{reply}");
         }
         assert!(agent.last_full_request("opencode_adapter").is_none());
+        assert!(agent.last_full_request("agy_adapter").is_none());
 
         for (command, ids, hidden) in [
             ("codex_adapter", vec![], "gpt-5"),
+            ("agy_adapter", vec!["gemini"], "gemini-flash"),
             (
                 "opencode_adapter",
                 vec!["opencode/foo-free"],

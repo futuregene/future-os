@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { searchWorkspaceFiles } from "../../integrations/storage/threadStore";
 import { cn } from "../../lib/cn";
 import { EMPTY_EDITOR_ATTR } from "../../lib/editableTarget";
+import { emitFutureEvent } from "../../lib/futureEvents";
 import { useCommittedRef } from "../../lib/useCommittedRef";
 import { useImeEnterGuard } from "../../lib/useImeEnterGuard";
 import { localPathsFromUriList } from "./clipboardAttachments";
@@ -361,7 +362,7 @@ export function MentionEditor({
   skills,
   contextTools = [],
   onContextToolSelect,
-  sessions = [],
+  sessions: sessionOptions,
   disabled,
   triggers = true,
   placeholder,
@@ -431,12 +432,19 @@ export function MentionEditor({
     ...slashGroups.skills.map(skill => ({ kind: "skill" as const, skill })),
   ], [slashGroups]);
   const slashMenuOpen = slashQuery !== null && (contextTools.length > 0 || (skills?.length ?? 0) > 0);
-  const sessionMenuOpen = hashQuery !== null && sessions.length > 0;
+  // Ask once per opening, including when the rail has no other loaded
+  // conversations. Remote and plain editors omit the local session catalogue.
+  const requestingSessions = hashQuery !== null && sessionOptions !== undefined;
+  useEffect(() => {
+    if (requestingSessions)
+      emitFutureEvent("session-mentions-requested", undefined);
+  }, [requestingSessions]);
+  const sessionMenuOpen = requestingSessions && sessionOptions.length > 0;
   // The `#` menu is one list ordered by recency (see `sessionMentionOptions`),
   // unlike the rail's workspace tree — the row most recently worked in leads.
   const sessionItems = useMemo<SessionMentionOption[]>(
-    () => (hashQuery === null ? [] : filterSessionMentions(sessions, hashQuery)),
-    [hashQuery, sessions],
+    () => (hashQuery === null || !sessionOptions ? [] : filterSessionMentions(sessionOptions, hashQuery)),
+    [hashQuery, sessionOptions],
   );
 
   // Live mirror of the skills prop so the imperative restore() can rebuild

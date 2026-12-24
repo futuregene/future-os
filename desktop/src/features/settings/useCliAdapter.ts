@@ -1,13 +1,24 @@
-import type { CliAdapterArgs, CliAdapterStatus } from "../../integrations/agent/providers";
-import { useEffect, useState } from "react";
+import type { CliAdapterArgs } from "../../integrations/agent/providers";
+import { useEffect, useMemo, useState } from "react";
+import { agyAdapter, codexAdapter, opencodeAdapter } from "../../integrations/agent/providers";
 import { onFutureEvent } from "../../lib/futureEvents";
 import { useAsyncResource } from "../../lib/useAsyncResource";
 import { useHostCatalogueInvalidation } from "../remote-peer/remoteHostCatalog";
+import { remoteAgyAdapter, remoteCodexAdapter, remoteOpencodeAdapter } from "../remote-peer/remotePeerClient";
 
-export type AdapterRequest = (...args: CliAdapterArgs) => Promise<CliAdapterStatus>;
+export const CLI_ADAPTERS = ["codex", "opencode", "agy"] as const;
+export type CliAdapter = typeof CLI_ADAPTERS[number];
 
 /** Providers and Models follow the same host, including discovery already in progress. */
-export function useCliAdapter(request: AdapterRequest | null, desktopId?: string, onChanged?: () => void) {
+export function useCliAdapter(adapter: CliAdapter | null, desktopId?: string, onChanged?: () => void) {
+  const request = useMemo(() => {
+    if (!adapter)
+      return null;
+    if (desktopId === undefined)
+      return { codex: codexAdapter, opencode: opencodeAdapter, agy: agyAdapter }[adapter];
+    const remote = { codex: remoteCodexAdapter, opencode: remoteOpencodeAdapter, agy: remoteAgyAdapter }[adapter];
+    return (...args: CliAdapterArgs) => remote(desktopId, ...args);
+  }, [adapter, desktopId]);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);

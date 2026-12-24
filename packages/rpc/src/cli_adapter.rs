@@ -5,6 +5,7 @@
 pub enum CliAdapter {
     Codex,
     OpenCode,
+    Agy,
 }
 
 impl CliAdapter {
@@ -12,6 +13,7 @@ impl CliAdapter {
         match self {
             Self::Codex => "codex_adapter",
             Self::OpenCode => "opencode_adapter",
+            Self::Agy => "agy_adapter",
         }
     }
 
@@ -19,6 +21,7 @@ impl CliAdapter {
         match self {
             Self::Codex => "Codex",
             Self::OpenCode => "OpenCode",
+            Self::Agy => "Antigravity",
         }
     }
 
@@ -43,7 +46,7 @@ impl CliAdapter {
             return false;
         }
         let slug = match self {
-            Self::Codex => id,
+            Self::Codex | Self::Agy => id,
             Self::OpenCode => match id.split_once('/') {
                 Some(("opencode" | "opencode-go", slug)) => slug,
                 _ => return false,
@@ -76,7 +79,7 @@ mod tests {
 
     #[test]
     fn only_set_models_takes_ids_and_requires_an_explicit_selection() {
-        for adapter in [Codex, OpenCode] {
+        for adapter in [Codex, OpenCode, Agy] {
             for action in ["status", "enable", "disable", "recheck", "all_models"] {
                 adapter.validate(action, None).unwrap();
                 assert!(adapter.validate(action, Some(&[])).is_err());
@@ -109,7 +112,7 @@ mod tests {
             "a\nb",
             &"a".repeat(257),
         ] {
-            for adapter in [Codex, OpenCode] {
+            for adapter in [Codex, OpenCode, Agy] {
                 assert!(adapter.parse_args(["set_models", id].into_iter()).is_err());
             }
         }

@@ -414,21 +414,25 @@ it("reports a failed read", async () => {
   await panel.unmount();
 });
 
-it("addresses the paired Agent for Codex and refreshes only that host’s models", async () => {
+it.each([
+  ["codex", "Codex CLI", "remote_peer_codex_adapter"],
+  ["agy", "Antigravity CLI", "remote_agy_adapter"],
+])("addresses the paired Agent for %s and refreshes only that host’s models", async (adapter, title, commandName) => {
   let enabled = false;
   invoke.mockImplementation(async (command, args) => {
-    if (command === "remote_peer_codex_adapter") {
+    if (command === commandName) {
       if (args.action === "enable")
         enabled = true;
       return { enabled, state: enabled ? "ready" : "disabled", modelCount: 2, version: null, checkedAtMs: null };
     }
     return args.command.type === "list_models" ? { models: [] } : hostView();
   });
-  const panel = await mount({ peer: peer({ features: ["provider_management_v1", "codex_adapter_v1"] }) });
-  expect(invoke).toHaveBeenCalledWith("remote_peer_codex_adapter", { action: "status", desktopId: "desktop_a" });
+  const panel = await mount({ peer: peer({ features: ["provider_management_v1", `${adapter}_adapter_v1`] }) });
+  expect(invoke).toHaveBeenCalledWith(commandName, { action: "status", desktopId: "desktop_a" });
   await act(async () => panel.container.querySelector<HTMLButtonElement>("[role=\"switch\"]")!.click());
-  expect(invoke).toHaveBeenCalledWith("remote_peer_codex_adapter", { action: "enable", desktopId: "desktop_a" });
+  expect(invoke).toHaveBeenCalledWith(commandName, { action: "enable", desktopId: "desktop_a" });
   expect(sent("list_models")[0]).toMatchObject({ desktopId: "desktop_a" });
+  expect(panel.text()).toContain(title);
   expect(panel.text()).toContain("Ready");
   expect(panel.button("Choose models")).toBeUndefined();
   expect(panel.text()).not.toContain("OpenCode CLI");

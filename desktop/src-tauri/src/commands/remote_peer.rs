@@ -215,6 +215,15 @@ pub async fn remote_peer_opencode_adapter(
     remote_adapter(&desktop_id, CliAdapter::OpenCode, &action, model_ids).await
 }
 
+#[tauri::command]
+pub async fn remote_agy_adapter(
+    desktop_id: String,
+    action: String,
+    model_ids: Option<Vec<String>>,
+) -> Result<Value, crate::AppError> {
+    remote_adapter(&desktop_id, CliAdapter::Agy, &action, model_ids).await
+}
+
 /// Ask a host whether one thinking level works for the provider its user is
 /// editing.
 ///
@@ -456,6 +465,7 @@ mod tests {
                 remote_peer_upload_file,
                 remote_peer_codex_adapter,
                 remote_peer_opencode_adapter,
+                remote_agy_adapter,
                 remote_peer_request,
             ],
             &[
@@ -489,6 +499,10 @@ mod tests {
                 ),
                 (
                     "remote_peer_opencode_adapter",
+                    serde_json::json!({ "desktopId": "d", "action": "set_models", "modelIds": [1] }),
+                ),
+                (
+                    "remote_agy_adapter",
                     serde_json::json!({ "desktopId": "d", "action": "set_models", "modelIds": [1] }),
                 ),
                 (
@@ -767,7 +781,7 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn codex_adapter_returns_the_paired_agents_snapshot() {
+    async fn cli_adapters_return_the_paired_agents_snapshot() {
         let _lock = crate::remote::test_support::mock_agent_lock();
         let (_home, fx) = start("peer-cmd-codex").await;
         let agent = crate::remote::test_support::ensure_mock_agent();
@@ -783,9 +797,21 @@ mod tests {
             "opencode-go/foo".to_string(),
         ];
         agent.script("opencode_adapter", true, snapshot.clone(), "");
-        let selection =
-            remote_peer_opencode_adapter(desktop_id, "set_models".into(), Some(ids.clone())).await;
+        let selection = remote_peer_opencode_adapter(
+            desktop_id.clone(),
+            "set_models".into(),
+            Some(ids.clone()),
+        )
+        .await;
+        agent.script("agy_adapter", true, snapshot.clone(), "");
+        let agy =
+            remote_agy_adapter(desktop_id, "set_models".into(), Some(vec!["gemini".into()])).await;
         teardown(&fx.pair_id).await;
+
+        assert_eq!(agy.expect("remote Antigravity model selection"), snapshot);
+        let selected = agent.last_full_request("agy_adapter").unwrap();
+        assert_eq!(selected.message, "set_models");
+        assert_eq!(selected.enabled_models, ["gemini"]);
 
         assert_eq!(selection.expect("remote model selection"), snapshot);
         let selected = agent.last_full_request("opencode_adapter").unwrap();

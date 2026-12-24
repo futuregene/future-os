@@ -66,6 +66,7 @@ pub fn advertised_features(terminal: bool) -> Vec<&'static str> {
         "provider_management_v1",
         "codex_adapter_v1",
         "opencode_adapter_v1",
+        "agy_adapter_v1",
         "fork_v1",
         "tasks_v1",
         "task_deps_v1",
@@ -118,8 +119,16 @@ pub fn confirmation(
     pair_id: &str,
     bridge_instance_id: &str,
     features: &[&str],
-    presence: serde_json::Value,
+    mut presence: serde_json::Value,
 ) -> serde_json::Value {
+    // Keep the confirmation under its 1 KiB budget as capabilities grow. The
+    // authenticated envelope already identifies the pair. Keep both copies of
+    // bridgeInstanceId: existing clients explicitly compare them.
+    if let Some(fields) = presence.as_object_mut() {
+        if fields.get("pairId").and_then(serde_json::Value::as_str) == Some(pair_id) {
+            fields.remove("pairId");
+        }
+    }
     serde_json::json!({
         "confirmed": true, "pairId": pair_id, "bridgeInstanceId": bridge_instance_id,
         "features": features, "presence": presence,

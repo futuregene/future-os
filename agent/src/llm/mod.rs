@@ -3,6 +3,7 @@
 //! Uses reqwest for HTTP + SSE streaming, matching Go's OpenAI SDK behavior.
 
 pub(crate) mod adapters;
+pub(crate) mod agy;
 pub(crate) mod codex;
 pub(crate) mod opencode;
 pub mod probe;
@@ -771,6 +772,9 @@ impl LLMProvider for Client {
         if target.route.provider_id == codex::PROVIDER && target.route.base_url == codex::ENDPOINT {
             return Ok(codex::stream(target, request));
         }
+        if target.route.provider_id == agy::PROVIDER && target.route.base_url == agy::ENDPOINT {
+            return agy::stream(target, request).await;
+        }
         if target.route.provider_id == opencode::PROVIDER
             && target.route.base_url == opencode::ENDPOINT
         {
@@ -1352,7 +1356,11 @@ mod tests {
         let registry = std::sync::Arc::new(parking_lot::RwLock::new(
             crate::models::Registry::from_models_and_auth(vec![], "{}"),
         ));
-        for id in ["codex-cli/model", "opencode-cli/opencode-go/model"] {
+        for id in [
+            "agy-cli/model",
+            "codex-cli/model",
+            "opencode-cli/opencode-go/model",
+        ] {
             let client = Client::from_live_model(id.into(), registry.clone());
             let error = client.target_for_request().unwrap_err();
             assert!(error.is::<super::InactiveCliModel>());

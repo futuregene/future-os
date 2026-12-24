@@ -45,12 +45,17 @@ pub(super) async fn initialize(
             Default::default()
         }
     };
-    let (codex, opencode) = tokio::join!(
+    let (codex, opencode, agy) = tokio::join!(
         probe(CliAdapter::Codex, settings.codex_adapter_enabled),
         probe(CliAdapter::OpenCode, settings.opencode_adapter_enabled),
+        probe(CliAdapter::Agy, settings.agy_adapter_enabled),
     );
     cancellation.check()?;
-    for (adapter, discovery) in [(CliAdapter::Codex, codex), (CliAdapter::OpenCode, opencode)] {
+    for (adapter, discovery) in [
+        (CliAdapter::Codex, codex),
+        (CliAdapter::OpenCode, opencode),
+        (CliAdapter::Agy, agy),
+    ] {
         control_plane.restore_adapter(adapter, &settings, &mut model_registry.write(), discovery);
     }
     let all_models = model_registry.read().all_models();

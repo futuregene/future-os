@@ -313,6 +313,26 @@
     }
   },
   "providers": {
+    "agy": {
+      "title": "Antigravity CLI",
+      "hint": "Install agy on the host and sign in. Text input only. The CLI adds time and model metadata and may save conversation history on the host. This setting is shared by all clients and is off by default.",
+      "checked": "Checked {{time}}",
+      "recheck": "Recheck",
+      "unavailable": "Could not read the host’s Antigravity settings. Try again.",
+      "saveFailed": "Could not apply the change. Check the host connection and try again.",
+      "state": {
+        "disabled": "Off",
+        "checking": "Checking…",
+        "ready": "Ready",
+        "not_installed": "Install Antigravity CLI (agy) on the host, sign in, then recheck.",
+        "login_required": "Sign in to Antigravity CLI (agy) on the host, then recheck.",
+        "incompatible": "Update Antigravity CLI on the host, then recheck.",
+        "no_models": "Antigravity returned no models. Check the host configuration.",
+        "timeout": "Antigravity timed out. Check the host’s connection and retry.",
+        "failed": "Could not start Antigravity. Check the CLI on the host and retry.",
+        "conflict": "Another provider uses the ID agy-cli. Resolve the conflict on the host."
+      }
+    },
     "opencode": {
       "title": "OpenCode CLI",
       "hint": "Use OpenCode Go and OpenCode models on the host. Shared by all clients and off by default.",

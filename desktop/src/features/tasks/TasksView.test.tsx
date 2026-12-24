@@ -580,6 +580,7 @@ describe("tasksView", () => {
     // Saving an incomplete form reports what is missing instead of calling out.
     await click(buttonByText(container, "Save"));
     expect(container.textContent).toContain("required");
+    expect(document.activeElement).toBe(field(container, "Name"));
     expect(mocks.invokeCommand).not.toHaveBeenCalledWith("create_task", expect.anything());
 
     await setValue(field(container, "Name") as HTMLInputElement, "my task");
@@ -650,6 +651,16 @@ describe("tasksView", () => {
         trigger: { mode: "daily", time: "09:00" },
       },
     });
+  });
+
+  it("rejects a fractional command deadline instead of silently changing it", async () => {
+    const { container } = await renderView([task({ action: "command", command: "report" })]);
+    await click(rows(container)[0]);
+    await click(buttonByText(container, "Edit"));
+    await setValue(field(container, "Deadline (seconds)") as HTMLInputElement, "0.1");
+    await click(buttonByText(container, "Save"));
+    expect(container.querySelector("[role=alert]")?.textContent).toContain("Deadline (seconds)");
+    expect(mocks.invokeCommand).not.toHaveBeenCalledWith("update_task", expect.anything());
   });
 
   // A command's detail names what runs and for how long, and says nothing
@@ -1045,6 +1056,33 @@ describe("tasksView", () => {
     await click(rows(container)[0]);
     const card = runCard(container, "agent unreachable");
     expect(card?.querySelector("h2, li, strong")).toBeNull();
+  });
+
+  it.each([
+    ["yearly", "Month", "13"],
+    ["yearly", "Day", "0"],
+    ["monthly", "Day of month", "32"],
+    ["monthly", "Day of month", "1.5"],
+    ["interval", "Interval", "-1"],
+    ["interval", "Interval", "2.5"],
+    ["interval", "Interval", "0"],
+    ["interval", "Interval", ""],
+    ["monthly", "Day of month", ""],
+  ])("keeps invalid %s %s value %s out of the schedule", async (mode, label, invalid) => {
+    const { container } = await renderView();
+    await click(rows(container)[0]);
+    await click(buttonByText(container, "Edit"));
+    await setValue(triggerModeSelect(container), mode);
+    const input = field(container, label) as HTMLInputElement;
+    await setValue(input, invalid);
+    expect(input.value).toBe(invalid);
+    await click(buttonByText(container, "Save"));
+    expect(mocks.invokeCommand).not.toHaveBeenCalledWith("update_task", expect.anything());
+    expect(container.querySelector("[role=alert]")?.textContent).toContain(label);
+    expect(document.activeElement).toBe(input);
+    await setValue(input, "2");
+    await click(buttonByText(container, "Save"));
+    expect(mocks.invokeCommand).toHaveBeenCalledWith("update_task", expect.anything());
   });
 
   it("prevents an empty weekly schedule and missing recurring times", async () => {

@@ -32,6 +32,7 @@ pub(super) fn cli_adapter_with(
             "codexAdapterEnabled",
             "codexAdapterModels",
         ),
+        "agy_adapter" => (CliAdapter::Agy, "agyAdapterEnabled", "agyAdapterModels"),
         "opencode_adapter" => (
             CliAdapter::OpenCode,
             "opencodeAdapterEnabled",
@@ -89,7 +90,7 @@ pub(super) fn cli_adapter_with(
             .replace_cli_models(adapter, vec![]);
         if adapter == CliAdapter::Codex {
             codex::reset_runtime();
-        } else {
+        } else if adapter == CliAdapter::OpenCode {
             crate::llm::opencode::reset_runtime();
         }
         publish();

@@ -395,14 +395,14 @@ test("the fusion editor reads and writes on the settings lane", async () => {
   } finally { act(() => h.tree.unmount()); }
 });
 
-test("Codex actions go to the desktop on the settings lane, with the raw status as the reply", async () => {
+test.each(["codex", "agy"] as const)("%s actions go to the desktop on the settings lane, with the raw status as the reply", async adapter => {
   const h = mount();
   try {
     const status = { enabled: true, state: "ready", version: "0.179.0", modelCount: 2, checkedAtMs: 123 };
     for (const action of ["status", "enable", "recheck", "disable"] as const) {
       h.request.mockResolvedValueOnce({ data: status });
-      await expect(h.api.codexAdapter(action)).resolves.toEqual(status);
-      expect(h.request).toHaveBeenCalledWith({ type: "codex_adapter", action }, "settings", 60_000);
+      await expect(h.api[`${adapter}Adapter`](action)).resolves.toEqual(status);
+      expect(h.request).toHaveBeenCalledWith({ type: `${adapter}_adapter`, action }, "settings", 60_000);
     }
   } finally { act(() => h.tree.unmount()); }
 });
@@ -414,10 +414,14 @@ test("adapter settings preserve raw slash IDs, empty selections, and automatic a
     await h.api.opencodeAdapter("set_models", ["opencode/foo-free", "opencode-go/foo"]);
     await h.api.codexAdapter("set_models", []);
     await h.api.opencodeAdapter("all_models");
+    await h.api.agyAdapter("set_models", ["gemini-4-neon-high"]);
+    await h.api.agyAdapter("all_models");
     expect(h.request.mock.calls).toStrictEqual([
       [{ type: "opencode_adapter", action: "set_models", modelIds: ["opencode/foo-free", "opencode-go/foo"] }, "settings", 60_000],
       [{ type: "codex_adapter", action: "set_models", modelIds: [] }, "settings", 60_000],
       [{ type: "opencode_adapter", action: "all_models" }, "settings", 60_000],
+      [{ type: "agy_adapter", action: "set_models", modelIds: ["gemini-4-neon-high"] }, "settings", 60_000],
+      [{ type: "agy_adapter", action: "all_models" }, "settings", 60_000],
     ]);
   } finally { act(() => h.tree.unmount()); }
 });

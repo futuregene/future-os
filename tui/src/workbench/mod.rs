@@ -4573,15 +4573,15 @@ fn floor_char_boundary(text: &str, at: usize) -> usize {
 /// will not find. A row here is the only door spelled where they are already
 /// typing.
 ///
-/// **The order is a name order, not a rank.** These seventeen are a list a reader
+/// **The order is a name order, not a rank.** These commands are a list a reader
 /// reads *for a name they already have in mind* (`/fork`, `/export`), and an
 /// alphabetical column is the only order that answers "where is it?" without
 /// being memorised — the surface's other ordering rules ("most used first",
 /// "what the next message runs with") describe sets that fit on one line, not
-/// seventeen rows. A consequence worth naming: `enter` on an empty query runs the
-/// first row by name (`/approval`), so the top of this list is a letter and not
-/// a recommendation.
-pub const COMMANDS: [(&str, Key); 20] = [
+/// a full menu. A consequence worth naming: `enter` on an empty query runs the
+/// first row by name, so the top of this list is a letter and not a recommendation.
+pub const COMMANDS: [(&str, Key); 21] = [
+    ("/agy", Key::CmdAgy),
     ("/approval", Key::CmdApproval),
     ("/codex", Key::CmdCodex),
     ("/compact", Key::CmdCompact),

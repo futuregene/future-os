@@ -40,6 +40,10 @@ export function opencodeAdapter(...args: CliAdapterArgs) {
   return invokeCommand<CliAdapterStatus>("opencode_adapter", cliAdapterPayload(args));
 }
 
+export function agyAdapter(...args: CliAdapterArgs) {
+  return invokeCommand<CliAdapterStatus>("agy_adapter", cliAdapterPayload(args));
+}
+
 export interface BuiltinProvider {
   id: string;
   name: string;
