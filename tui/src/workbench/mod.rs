@@ -4580,7 +4580,7 @@ fn floor_char_boundary(text: &str, at: usize) -> usize {
 /// "what the next message runs with") describe sets that fit on one line, not
 /// a full menu. A consequence worth naming: `enter` on an empty query runs the
 /// first row by name, so the top of this list is a letter and not a recommendation.
-pub const COMMANDS: [(&str, Key); 21] = [
+pub const COMMANDS: [(&str, Key); 20] = [
     ("/agy", Key::CmdAgy),
     ("/approval", Key::CmdApproval),
     ("/codex", Key::CmdCodex),
@@ -4594,7 +4594,6 @@ pub const COMMANDS: [(&str, Key); 21] = [
     ("/fusion-settings", Key::CmdFusionSettings),
     ("/mouse", Key::CmdMouse),
     ("/opencode", Key::CmdOpenCode),
-    ("/persistent", Key::CmdPersistent),
     ("/pin", Key::CmdPin),
     ("/queue", Key::CmdQueue),
     ("/refresh", Key::CmdRefresh),

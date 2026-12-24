@@ -147,30 +147,6 @@ export interface MobileAttachment {
   contentHash?: string;
 }
 
-/** Server-owned Persistent Mode task, as answered by `get_persistent`. */
-export interface PersistentTask {
-  id: string;
-  revision: number;
-  generation: number;
-  phase: "active" | "waiting" | "paused" | "done" | "stopped";
-  enabled: boolean;
-  objective: string;
-  clarification?: string;
-  progress?: string;
-  rounds: number;
-  spentMicros: number;
-  reservedMicros?: number;
-  softLimitWarned?: boolean;
-  wakeAtMs?: number;
-  pauseReason?: string;
-  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number | null; softCreditLimitMicros?: number | null };
-  finishSummary?: string;
-}
-export interface PersistentSnapshot {
-  enabled: boolean;
-  task?: PersistentTask | null;
-}
-
 /** Per-conversation Computer Use opt-in, as answered by `get_session_computer_use`. */
 export interface SessionComputerUseState {
   enabled: boolean;

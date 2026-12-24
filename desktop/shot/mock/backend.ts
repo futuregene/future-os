@@ -907,7 +907,6 @@ const taskList = tasks.map(task => ({ ...task }));
 // setter mutates it so a click shows the authoritative next snapshot.
 let sessionComputerUseEnabled = new URLSearchParams(window.location.search).get("cua") === "on";
 let globalComputerUseEnabled = new URLSearchParams(window.location.search).get("cuaGlobal") === "on";
-let persistentActive = new URLSearchParams(window.location.search).get("persistent") === "active";
 
 function sessionComputerUseState() {
   const globalEnabled = globalComputerUseEnabled;
@@ -946,25 +945,6 @@ function globalComputerUseStatus() {
       { id: "environment", ok: true, required: true, detail: "/usr/bin/open, /usr/sbin/screencapture available" },
       { id: "future_cli", ok: true, required: false, detail: "/opt/homebrew/bin/future" },
     ],
-  };
-}
-
-function persistentSnapshot() {
-  if (!persistentActive)
-    return { enabled: false, task: null };
-  return {
-    enabled: true,
-    task: {
-      id: "shot_persistent",
-      revision: 1,
-      generation: 1,
-      phase: "active",
-      enabled: true,
-      objective: "持续跟进这个任务",
-      rounds: 2,
-      spentMicros: 120000,
-      limits: { maxRounds: 20, maxDurationMs: 3_600_000 },
-    },
   };
 }
 
@@ -1044,7 +1024,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   app_build_info: () => buildInfo,
   get_app_settings: () => settings,
   update_app_settings: args => patchSettings(args?.input ?? {}),
-  // Session-level Computer Use paired with the composer's Persistent Mode row.
+  // Session-level Computer Use shown in the composer's modes menu.
   // `?cua=on` starts this conversation opted in; toggling keeps mock state so
   // the capture exercises the real button and re-render.
   get_session_computer_use: () => sessionComputerUseState(),
@@ -1059,13 +1039,6 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
   request_computer_use_permissions: () => globalComputerUseStatus(),
   open_computer_use_settings: () => globalComputerUseStatus(),
-  // Captures opt into an active task with `?persistent=active`; otherwise this
-  // reports the idle snapshot the real agent returns.
-  persistent_get: () => persistentSnapshot(),
-  persistent_control: () => {
-    persistentActive = false;
-    return { task: persistentSnapshot().task };
-  },
   get_future_environment: () => ({ environment: "production", platformUrl: "https://api.future-os.cn" }),
   set_future_environment: () => ({ environment: "production", platformUrl: "https://api.future-os.cn" }),
   probe_sandbox: () => ({ available: true, tier: "sandbox", platform: "macos" }),
@@ -1862,11 +1835,6 @@ const handlers: Record<string, (args: any) => unknown> = {
         return fusionSettings;
       case "update_fusion_settings":
         return saveFusionSettings(command.fusionSettings as FusionSettingsPatch);
-      case "get_persistent":
-        return persistentSnapshot();
-      case "persistent_control":
-        persistentActive = false;
-        return { task: persistentSnapshot().task };
       case "get_session_computer_use":
         return sessionComputerUseState();
       case "set_session_computer_use":

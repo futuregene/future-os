@@ -39,7 +39,6 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                     command_id: cmd.id.clone(),
                     busy_policy,
                     app_id: cmd.app_id.clone(),
-                    start_persistent: cmd.persistent["action"] == "start",
                     choice: parse_command_choice(cmd.choice.as_ref()),
                 },
             )
@@ -148,7 +147,6 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                     // overtakes a queue the reader already built.
                     busy_policy: String::new(),
                     app_id: String::new(),
-                    start_persistent: false,
                     // A continuation answers no card: it is the same run, with
                     // no new question put to the reader.
                     choice: None,
@@ -436,7 +434,6 @@ pub(crate) struct RemotePromptOptions {
     /// leaves the thread unbound; a non-empty value binds it so later app
     /// modifications reuse only that app's conversation.
     pub(crate) app_id: String,
-    pub(crate) start_persistent: bool,
     /// The answer a `futureos-choice` card gave this message, already parsed from
     /// the command's own JSON carrier. `None` when the message answered no card
     /// (and, for `edit_queued_run`, when the accepted answer must stay as it is).
@@ -567,13 +564,12 @@ pub(crate) async fn prepare_remote_prompt(
         command_id,
         busy_policy,
         app_id,
-        start_persistent,
         choice,
     } = options;
     // TEMPORARY: the remote layer's own share of a send's wall clock.
     let mut seg = crate::send_probe::Segmenter::new();
-    let (thread, start_persistent) = match crate::store::find_thread_by_agent_session(session_id)? {
-        Some(thread) => (thread, false),
+    let thread = match crate::store::find_thread_by_agent_session(session_id)? {
+        Some(thread) => thread,
         None if !session_id.trim().is_empty() => {
             return Err(crate::Error::Message(format!(
                 "{UNKNOWN_SESSION_CODE}: this conversation is not on this desktop. \
@@ -619,7 +615,7 @@ pub(crate) async fn prepare_remote_prompt(
                     return Err(e);
                 }
             }
-            (thread, start_persistent)
+            thread
         }
     };
     // A session that is already running takes a prompt only from a client that
@@ -653,16 +649,6 @@ pub(crate) async fn prepare_remote_prompt(
     seg.step("remote_thread_and_guard");
     let attachments = crate::remote_host::files::claim_uploads(&upload_references, &thread.id)?;
     seg.step("remote_uploads");
-    // Arm the empty session before persisting a receipt or dispatching the first
-    // turn. A control sent after the ack can miss the turn's activation entirely.
-    if start_persistent {
-        let start = json!({ "action": "start", "rootUserEntryId": "composer" });
-        if let Err(error) = crate::persistent::control(&resolved_session_id, start).await {
-            crate::remote_host::files::rollback_claimed(&attachments);
-            let _ = crate::store::delete_thread(&thread.id);
-            return Err(error);
-        }
-    }
     let prepared = crate::agent_bridge::prepare_prompt_persisted_busy_with_choice(
         &thread,
         message,
@@ -679,9 +665,6 @@ pub(crate) async fn prepare_remote_prompt(
         Ok(prepared) => prepared,
         Err(error) => {
             crate::remote_host::files::rollback_claimed(&attachments);
-            if start_persistent {
-                let _ = crate::store::delete_thread(&thread.id);
-            }
             return Err(error);
         }
     };
@@ -853,7 +836,6 @@ mod tests {
             command_id: "cmd-busy".to_string(),
             busy_policy: policy.to_string(),
             app_id: String::new(),
-            start_persistent: false,
             choice: None,
         };
 
@@ -1027,7 +1009,6 @@ mod tests {
                 command_id: "cmd-draft-session".to_string(),
                 busy_policy: String::new(),
                 app_id: String::new(),
-                start_persistent: false,
                 choice: None,
             },
         )
@@ -1460,7 +1441,6 @@ mod tests {
             command_id: String::new(),
             busy_policy: "enqueue_coalescing".to_string(),
             app_id: app_id.to_string(),
-            start_persistent: false,
             choice: None,
         };
         prepare_remote_prompt("sess-app-bound", "edit alpha".to_string(), options(""))

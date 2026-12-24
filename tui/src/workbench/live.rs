@@ -80,12 +80,11 @@ struct Paging {
 /// ([`super::Workbench::surface_command`]) and this list have to account for
 /// every entry exactly once. That is the check whose absence let five entries
 /// advertise themselves and then answer `Unknown command`.
-pub const APP_COMMANDS: [&str; 24] = [
+pub const APP_COMMANDS: [&str; 23] = [
     "/agy",
     "/codex",
     "/opencode",
     "/fusion",
-    "/persistent",
     "/fusion-log",
     "/fusion-settings",
     "/new",
@@ -1216,24 +1215,6 @@ impl Live {
             self.state_refresh_pending = true;
         }
         match event.r#type.as_str() {
-            "persistent_changed" => {
-                if let (Some(id), Some(question)) = (
-                    event.data["clarificationEntryId"].as_str(),
-                    event
-                        .data
-                        .pointer("/task/clarification")
-                        .and_then(Value::as_str),
-                ) {
-                    if !self.chat.last_message().is_some_and(|m| m.id == id) {
-                        self.chat.add_message(ChatMessage::new(
-                            id.into(),
-                            ChatRole::Assistant,
-                            question,
-                        ));
-                        self.revision = self.revision.wrapping_add(1);
-                    }
-                }
-            }
             "text_chunk" => {
                 self.mark(ActivityKind::Streaming);
                 // A run this client attached to mid-flight never saw its
@@ -2589,86 +2570,6 @@ impl Live {
                     self.set_draft("/fusion ".into(), 8);
                 } else {
                     self.submit(&format!("/fusion {arg}")).await;
-                }
-            }
-            "persistent" => {
-                let mut args = arg.splitn(2, ' ').filter(|s| !s.is_empty());
-                let action = args.next().unwrap_or("status");
-                let rest = args.next().unwrap_or("").trim();
-                let input = match action {
-                    "status" => None,
-                    "on" => Some(if rest.is_empty() {
-                        serde_json::json!({
-                            "action": "start",
-                            "rootUserEntryId": "composer"
-                        })
-                    } else {
-                        serde_json::json!({
-                            "action": "start",
-                            "objective": rest,
-                            "rootUserEntryId": "composer"
-                        })
-                    }),
-                    "answer" => {
-                        if rest.is_empty() {
-                            self.notice = Some(t(self.lang, Key::PersistentUsage).into());
-                            return Outcome::Continue;
-                        }
-                        Some(serde_json::json!({
-                            "action": "start",
-                            "answer": rest,
-                            "rootUserEntryId": "composer"
-                        }))
-                    }
-                    "off" | "pause" | "resume" | "stop" => {
-                        Some(serde_json::json!({"action": action}))
-                    }
-                    "verify" => {
-                        if rest.is_empty() {
-                            self.notice = Some(t(self.lang, Key::PersistentUsage).into());
-                            return Outcome::Continue;
-                        }
-                        Some(serde_json::json!({"action": "setVerification", "verification": rest}))
-                    }
-                    _ => {
-                        self.notice = Some(t(self.lang, Key::PersistentUsage).into());
-                        return Outcome::Continue;
-                    }
-                };
-                let result = match input {
-                    Some(input) => self.client.persistent_control(input).await,
-                    None => self.client.persistent_get().await,
-                };
-                match result {
-                    Ok(data) => {
-                        let text = if let Some(question) = data
-                            .pointer("/task/clarification")
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|question| !question.trim().is_empty())
-                        {
-                            // The live event posts the question as an assistant message.
-                            if matches!(action, "on" | "answer") {
-                                return Outcome::Continue;
-                            }
-                            i18n::render(self.lang, Key::PersistentClarify, &[&question])
-                        } else if data
-                            .pointer("/task/objective")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some_and(|objective| objective.trim().is_empty())
-                            && data.get("enabled").and_then(serde_json::Value::as_bool)
-                                == Some(true)
-                        {
-                            t(self.lang, Key::PersistentAwaiting).into()
-                        } else {
-                            serde_json::to_string_pretty(&data).unwrap_or_default()
-                        };
-                        self.chat.add_message(ChatMessage::new(
-                            format!("persistent-{}", uuid::Uuid::new_v4()),
-                            ChatRole::System,
-                            &text,
-                        ));
-                    }
-                    Err(error) => self.notice = Some(error),
                 }
             }
             "fusion-settings" => {
