@@ -326,16 +326,6 @@
         "guide": "Installation guide",
         "copy": "Copy command"
       },
-      "quota": {
-        "remaining": "{{percent}} left",
-        "reset": "Resets {{time}}",
-        "expired": "Reset time passed. Recheck quota.",
-        "unknown": "Quota unavailable",
-        "apiKey": "Quota not reported for API keys",
-        "weekly": "weekly",
-        "daily": "daily",
-        "fiveHours": "5h"
-      },
       "checked": "Checked {{time}}",
       "recheck": "Recheck",
       "unavailable": "Could not read the host’s Antigravity settings. Try again.",

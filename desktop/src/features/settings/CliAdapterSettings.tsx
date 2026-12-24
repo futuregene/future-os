@@ -1,6 +1,5 @@
-import type { CliAdapterStatus } from "../../integrations/agent/providers";
 import type { CliAdapter } from "./useCliAdapter";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -24,7 +23,6 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
   const diagnostic = !["checking", "disabled", "ready"].includes(state);
   const setup = adapter === "agy" && data?.enabled && !error
     && (state === "login_required" || state === "not_installed" || state === "incompatible");
-  const showQuota = adapter === "agy" && data?.enabled && state === "ready" && !error;
   const message = t(`providers.${adapter}.state.${state}`, { defaultValue: t(`providers.${adapter}.state.failed`) });
   const details = data?.enabled && state !== "checking" && !error
     ? [
@@ -46,9 +44,8 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
           </HelpTip>
         </span>
       )}
-      description={(showQuota || diagnostic || error || failed) && (
+      description={(diagnostic || error || failed) && (
         <div aria-live="polite">
-          {showQuota && <AgyQuota quota={data.agyQuota} />}
           {setup
             ? (
                 <AgySetup
@@ -83,54 +80,6 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
       </div>
     </SettingsRow>
   );
-}
-
-function AgyQuota({ quota }: { quota: CliAdapterStatus["agyQuota"] }) {
-  const { t, i18n } = useTranslation("settings");
-  const limits = quota?.state === "reported" && Array.isArray(quota.limits)
-    ? quota.limits.filter(row => typeof row?.group === "string" && row.group)
-    : [];
-  // Expire each window locally. A reset is not evidence of a full allowance.
-  const [now, setNow] = useState(Date.now);
-  const next = Math.min(...limits.map(({ resetAtMs }) => resetAtMs != null && resetAtMs > now ? resetAtMs : Infinity));
-  useEffect(() => {
-    if (!Number.isFinite(next))
-      return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(next - Date.now(), 2_147_483_647));
-    return () => clearTimeout(timer);
-  }, [next, now]);
-
-  if (quota?.state === "api_key")
-    return t("providers.agy.quota.apiKey");
-  if (!limits.length)
-    return t("providers.agy.quota.unknown");
-  const names: Record<string, string> = {
-    "gemini": "Gemini",
-    "claude": "Claude",
-    "gpt": "GPT",
-    "pro": "Pro",
-    "flash": "Flash",
-    "5h": t("providers.agy.quota.fiveHours"),
-    "weekly": t("providers.agy.quota.weekly"),
-    "daily": t("providers.agy.quota.daily"),
-  };
-  const date = new Intl.DateTimeFormat(i18n.language, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  return limits.map(({ group, remainingFraction: fraction, resetAtMs }) => {
-    const label = group.toLowerCase().replace("claude-gpt", "Claude / GPT").split("-").map(part => names[part] ?? part).join(" ");
-    const reset = typeof resetAtMs === "number" && Number.isFinite(new Date(resetAtMs).getTime()) ? resetAtMs : null;
-    const expired = reset != null && reset <= now;
-    const percent = fraction > 0 && fraction < 0.001 ? "<0.1%" : `${Math.round(fraction * 1000) / 10}%`;
-    const remaining = Number.isFinite(fraction) && fraction >= 0 && fraction <= 1
-      ? t("providers.agy.quota.remaining", { percent })
-      : t("providers.agy.quota.unknown");
-    return (
-      <p className="flex flex-wrap gap-x-2 tabular-nums" key={`${group}-${resetAtMs}`}>
-        <span>{label}</span>
-        <span className="font-medium text-ink">{expired ? t("providers.agy.quota.expired") : remaining}</span>
-        {reset != null && !expired && <span>{t("providers.agy.quota.reset", { time: date.format(reset) })}</span>}
-      </p>
-    );
-  });
 }
 
 function AgySetup({ remote, state, onDone }: { remote: boolean; state: string; onDone: () => void }) {

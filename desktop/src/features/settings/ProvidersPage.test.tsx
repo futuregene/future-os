@@ -657,47 +657,21 @@ it("explains Antigravity media input, tool approval and the separate title model
   expect(mocks.opencodeAdapter.mock.calls).toEqual([["status"]]);
 });
 
-it("expires only the elapsed AGY window, replaces the snapshot on recheck and hides it when off", async () => {
-  vi.useFakeTimers();
-  try {
-    const ready = { enabled: true, state: "ready" };
-    const limits = [
-      { group: "gemini-5h", remainingFraction: 0, resetAtMs: Date.now() + 1000 },
-      { group: "claude-weekly", remainingFraction: 0.625 },
-    ];
-    mocks.agyAdapter.mockResolvedValue({ ...ready, agyQuota: { state: "reported", limits } });
-    const container = await renderPage();
-    expect(container.textContent).toContain("Gemini 5h");
-    expect(container.textContent).toContain("0% left");
-    expect(container.textContent).toContain("Resets ");
-    await act(async () => {
-      vi.advanceTimersByTime(1000);
-    });
-    expect(container.textContent).not.toContain("0% left");
-    expect(container.textContent).toContain("Reset time passed");
-    expect(container.textContent).toContain("62.5% left");
-    mocks.agyAdapter.mockResolvedValue({ ...ready, agyQuota: { state: "api_key" } });
+it("keeps AGY usage out of the provider row while preserving recheck and login guidance", async () => {
+  const ready = { enabled: true, state: "ready" };
+  const limits = [{ group: "gemini-weekly", remainingFraction: 0.72, resetAtMs: Date.now() + 60_000 }];
+  mocks.agyAdapter.mockResolvedValue({ ...ready, agyQuota: { state: "reported", limits } });
+  const container = await renderPage();
+  expect(container.textContent).toContain("Ready");
+  expect(container.textContent).not.toMatch(/72%|Resets |Gemini weekly/);
+  for (const state of ["api_key", "unavailable"]) {
+    mocks.agyAdapter.mockResolvedValue({ ...ready, agyQuota: { state } });
     await act(async () => button(container, "Recheck")!.click());
-    expect(mocks.agyAdapter).toHaveBeenCalledWith("recheck");
-    expect(container.textContent).toContain("Quota not reported for API keys");
-    expect(container.textContent).not.toContain("62.5% left");
-    mocks.agyAdapter.mockResolvedValue({ enabled: false, state: "disabled", agyQuota: { state: "reported", limits } });
-    await act(async () => container.querySelector<HTMLButtonElement>("[role=switch][aria-label='Antigravity CLI']")!.click());
-    expect(container.textContent).not.toContain("62.5% left");
     expect(container.textContent).not.toContain("Quota");
   }
-  finally {
-    vi.useRealTimers();
-  }
-});
-
-it("does not turn unavailable AGY quota into zero or show another adapter's limits", async () => {
-  const ready = { enabled: true, state: "ready" };
-  mocks.agyAdapter.mockResolvedValue({ ...ready, agyQuota: { state: "unavailable" } });
-  mocks.codexAdapter.mockResolvedValue({ ...ready, agyQuota: { state: "reported", limits: [{ group: "gemini", remainingFraction: 1 }] } });
-  const container = await renderPage();
-  expect(container.textContent).toContain("Quota unavailable");
-  expect(container.textContent).not.toContain("% left");
+  mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
+  await act(async () => button(container, "Recheck")!.click());
+  expect(button(container, "Sign in with Google")).toBeDefined();
 });
 
 it("reports a rejected adapter read without leaking the host error or enabling a blind write", async () => {

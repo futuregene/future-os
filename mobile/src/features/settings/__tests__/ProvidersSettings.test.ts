@@ -796,7 +796,7 @@ const bulkSwitch = (adapter: string) => tree.root.findAllByType(Switch)
   .find(node => node.props.accessibilityLabel === `desktopSettings.toggleProvider: desktopSettings.${adapter}.title`)!;
 const openModels = () => act(async () => link("desktopSettings.models").props.onPress());
 
-test("Antigravity shows the paired host’s remaining quota, excluding stale values after reset or recheck", async () => {
+test("Antigravity keeps quota details out of the provider row even after recheck", async () => {
   mockRemote.capabilities.add("agy_adapter_v1");
   const ready = { enabled: true, state: "ready", modelCount: 2 };
   const limits = [
@@ -805,14 +805,13 @@ test("Antigravity shows the paired host’s remaining quota, excluding stale val
   ];
   mockRemote.agyAdapter.mockImplementation(async () => ({ ...ready, agyQuota: { state: "reported", limits } }));
   await openProviders();
-  expect(rendered().join(" ")).toContain("Gemini · desktopSettings.agy.quota.remaining: 0% · desktopSettings.agy.quota.reset:");
-  expect(rendered().join(" ")).toContain("Claude · desktopSettings.agy.quota.expired");
+  expect(rendered().join(" ")).not.toMatch(/desktopSettings\.agy\.quota|0%/);
   expect(rendered().join(" ")).not.toContain("75%");
   for (const state of ["api_key", "unavailable"]) {
     mockRemote.agyAdapter.mockImplementation(async () => ({ ...ready, agyQuota: { state } }));
     await act(async () => button("desktopSettings.agy.recheck").props.onPress());
     expect(mockRemote.agyAdapter).toHaveBeenCalledWith("recheck");
-    expect(rendered()).toContain(`desktopSettings.agy.quota.${state === "api_key" ? "apiKey" : "unknown"}`);
+    expect(rendered().join(" ")).not.toContain("desktopSettings.agy.quota");
     expect(rendered().join(" ")).not.toContain("0%");
   }
   mockRemote.agyAdapter.mockImplementation(async () => ({ enabled: false, state: "disabled", modelCount: 0, agyQuota: { state: "reported", limits } }));

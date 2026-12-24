@@ -441,7 +441,7 @@ it.each([
   expect(sent("list_models")[0]).toMatchObject({ desktopId: "desktop_a" });
   expect(panel.text()).toContain(title);
   expect(panel.text()).toContain("Ready");
-  expect(panel.text().includes("72% left")).toBe(adapter === "agy");
+  expect(panel.text()).not.toContain("72%");
   expect(panel.button("Choose models")).toBeUndefined();
   expect(panel.text()).not.toContain("OpenCode CLI");
   await panel.unmount();
