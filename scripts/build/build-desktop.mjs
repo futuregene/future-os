@@ -97,11 +97,12 @@ if (target === 'universal-apple-darwin' && !prebuiltCli) {
 }
 stage(cli, join(desktop, 'src-tauri', 'binaries', `future-${triple}${extension}`));
 
-// The Windows installer embeds this helper and installs it to the per-user
-// Helpers directory during setup (desktop/src-tauri/windows/installer-hooks.nsh).
-// Build it in its own target dir so it does not contend with the desktop build
-// lock, and stage it where the NSIS hook compiles it from.
-if (triple.includes('windows')) {
+// Package each platform's Computer Use helper with the desktop app. Windows
+// embeds it in the NSIS installer, Linux ships it in the .deb and portable
+// bundle, and macOS carries the signed helper app under Contents/Helpers.
+// Build the native helper in its own target dir so it does not contend with
+// the desktop build lock.
+if (triple.includes('windows') || triple.includes('linux')) {
   const helperTargetDir = join(root, 'target', 'computer-use-helper');
   const helperArgs = [
     'build', '--release', '-p', 'future-computer-use-helper',
@@ -112,6 +113,18 @@ if (triple.includes('windows')) {
   run('cargo', helperArgs);
   const helper = join(helperTargetDir, target || '', 'release', `future-computer-use-helper${extension}`);
   stage(helper, join(desktop, 'src-tauri', 'binaries', `future-computer-use-helper${extension}`));
+}
+if (triple.includes('darwin')) {
+  const staged = join(desktop, 'src-tauri', 'binaries', 'FutureOS Computer Use.app');
+  rmSync(staged, { recursive: true, force: true });
+  const helperEnv = {
+    ...process.env,
+    FUTURE_HELPER_OUT_DIR: join(desktop, 'src-tauri', 'binaries'),
+  };
+  if (!helperEnv.FUTURE_CODESIGN_IDENTITY && helperEnv.SIGNING_IDENTITY) {
+    helperEnv.FUTURE_CODESIGN_IDENTITY = helperEnv.SIGNING_IDENTITY;
+  }
+  run('bash', [join(root, 'scripts', 'build', 'build-computer-use-helper.sh')], false, helperEnv);
 }
 
 if (!tauriArgs.includes('--no-bundle')) {
