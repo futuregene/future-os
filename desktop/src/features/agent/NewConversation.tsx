@@ -37,6 +37,11 @@ export interface NewConversationStart {
   appId?: string;
   attachments?: MessageAttachment[];
   content: string;
+  /**
+   * The new-conversation composer's Computer Use switch was on, for the session
+   * this first message creates. Absent leaves that session on its default (off).
+   */
+  computerUseEnabled?: boolean;
   mode: ConversationMode;
   modelId: string;
   thinkingLevel: string;
@@ -160,6 +165,11 @@ export function NewConversation({
   // The composer + quick-start footer form one card; the composer reports the
   // drag verdict so the ring wraps the whole card, not just its top half.
   const [dragState, setDragState] = useState<ComposerDragState>(null);
+  // Computer Use opt-in for the session the first message creates. The screen
+  // has no agent session yet, so the composer's switch edits this draft and the
+  // first send carries it (`NewConversationStart.computerUseEnabled`). A fresh
+  // screen starts opted out, like a new session does.
+  const [computerUseEnabled, setComputerUseEnabled] = useState(false);
   const workspaceForm = useWorkspaceForm({
     initialWorkspaceForm,
     workspaces,
@@ -294,10 +304,12 @@ export function NewConversation({
       return;
     // Return onStart's promise so the composer clears only after the thread is
     // actually created (see ComposerProps.onSend).
+    const computerUse = computerUseEnabled ? { computerUseEnabled: true } : {};
     if (mode === "workspace" && activeWorkspace) {
       return onStart({
         attachments,
         content,
+        ...computerUse,
         mode,
         modelId: modelId || defaultAgentModelId,
         thinkingLevel,
@@ -308,6 +320,7 @@ export function NewConversation({
     return onStart({
       attachments,
       content,
+      ...computerUse,
       mode: "chat",
       modelId: modelId || defaultAgentModelId,
       thinkingLevel,
@@ -360,6 +373,10 @@ export function NewConversation({
               futureSessionStatus={futureSessionStatus}
               subscriptionActive={subscriptionActive}
               onChangeApprovalTier={onChangeApprovalTier}
+              draftComputerUse={{
+                enabled: computerUseEnabled,
+                onChange: setComputerUseEnabled,
+              }}
               onSend={handleSend}
               preparing={catalogLoading}
               sendBlocked={needsModel}

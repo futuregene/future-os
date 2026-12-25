@@ -1418,6 +1418,7 @@ mod gui {
                 set_default_model,
                 probe_sandbox,
                 probe_windows_sandbox,
+                get_computer_use_setting,
                 get_computer_use_status,
                 set_computer_use_enabled,
                 request_computer_use_permissions,

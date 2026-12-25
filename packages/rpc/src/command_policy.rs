@@ -87,6 +87,7 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "get_agent_info",
     "get_agent_readiness",
     "get_commands",
+    "get_computer_use_setting",
     "get_computer_use_status",
     "get_session_computer_use",
     "get_events_since",
@@ -197,6 +198,7 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
         | "get_agent_info"
         | "get_agent_readiness"
         | "get_commands"
+        | "get_computer_use_setting"
         | "get_computer_use_status"
         | "get_last_assistant_text"
         | "get_runtime_metrics"

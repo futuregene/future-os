@@ -159,6 +159,11 @@ export interface AgentPromptInput {
    * different pick before the run reads it (design §5.8). Absent otherwise.
    */
   choice?: ChoiceAnswer;
+  /**
+   * A new conversation's Computer Use opt-in, carried by its first prompt so
+   * the Host can apply it to the session the prompt creates. Absent elsewhere.
+   */
+  computerUseEnabled?: boolean;
   onAccepted?: () => void;
 }
 
@@ -173,6 +178,7 @@ export async function sendPromptToFutureAgent({
   thinkingLevel,
   busyPolicy,
   choice,
+  computerUseEnabled,
   onAccepted,
 }: AgentPromptInput) {
   const acceptance = onAccepted ? new Channel<null>(() => onAccepted()) : undefined;
@@ -189,6 +195,7 @@ export async function sendPromptToFutureAgent({
       thinkingLevel: thinkingLevel ?? null,
       busyPolicy: busyPolicy ?? "",
       ...(choice ? { choice } : {}),
+      ...(computerUseEnabled !== undefined ? { computerUseEnabled } : {}),
     },
   });
   reportUserMessage();

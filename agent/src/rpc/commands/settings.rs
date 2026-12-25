@@ -73,6 +73,18 @@ pub(crate) fn handle_set_session_computer_use(
     RpcResponse::ok(id, "set_session_computer_use", value)
 }
 
+/// The machine-wide Computer Use switch, read from `settings.json` without
+/// probing or launching the helper. The new-conversation composer needs this
+/// before any Agent session exists so it can offer the per-conversation opt-in;
+/// `get_computer_use_status` is the wrong call for that, because it starts the
+/// helper and asks for OS permissions as soon as the switch is on.
+pub(crate) fn handle_get_computer_use_setting(id: &str) -> String {
+    let value = serde_json::json!({
+        "enabled": crate::computer_use::settings_enabled(),
+    });
+    RpcResponse::ok(id, "get_computer_use_setting", value)
+}
+
 pub(crate) fn handle_get_computer_use_status(id: &str) -> String {
     // Reading a disabled switch must never spawn the helper or touch OS
     // permissions. Only an enabled switch probes the live helper.

@@ -18,6 +18,11 @@ import { writeNewConversationTarget } from "./newConversationTarget";
 
 export interface PendingPrompt {
   attachments?: MessageAttachment[];
+  /**
+   * The new-conversation composer's Computer Use opt-in, carried to the send
+   * that creates the agent session so the Host can apply it before the run.
+   */
+  computerUseEnabled?: boolean;
   id: string;
   content: string;
   /**
@@ -151,6 +156,7 @@ export function useNewConversation({
         restoreComposerDraft(pendingPrompt.targetThreadId, pendingPrompt);
       setPendingPrompt({
         attachments: input.attachments,
+        ...(input.computerUseEnabled ? { computerUseEnabled: true } : {}),
         id: newPendingPromptId(thread.id),
         content: input.content,
         targetThreadId: thread.id,

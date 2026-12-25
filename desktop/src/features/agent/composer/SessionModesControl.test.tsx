@@ -2,7 +2,7 @@
 import type { Root } from "react-dom/client";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invokeCommand } from "../../../integrations/tauri/invoke";
 import { SessionModesControl } from "./SessionModesControl";
 
@@ -136,4 +136,82 @@ it("refreshes Computer Use when the global master switch changes", async () => {
     await Promise.resolve();
   });
   expect(reads()).toBe(2);
+});
+
+describe("new conversation draft mode", () => {
+  async function renderDraft({
+    enabled = false,
+    globalEnabled = true,
+    modelSupportsImages = true,
+  }: {
+    enabled?: boolean;
+    globalEnabled?: boolean;
+    modelSupportsImages?: boolean;
+  } = {}) {
+    const onChange = vi.fn();
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_computer_use_setting")
+        return { enabled: globalEnabled };
+      throw new Error(`unexpected command ${command}`);
+    });
+    const draft = { enabled, modelSupportsImages, onChange };
+    await act(async () => {
+      root.render(<SessionModesControl draft={draft} />);
+      await Promise.resolve();
+    });
+    return {
+      onChange,
+      rerender: async (next: { enabled?: boolean; globalEnabled?: boolean; modelSupportsImages?: boolean }) => {
+        if (next.globalEnabled !== undefined) {
+          invoke.mockImplementationOnce(async () => ({ enabled: next.globalEnabled }));
+        }
+        await act(async () => {
+          root.render(
+            <SessionModesControl
+              draft={{
+                enabled: next.enabled ?? enabled,
+                modelSupportsImages: next.modelSupportsImages ?? modelSupportsImages,
+                onChange,
+              }}
+            />,
+          );
+          await Promise.resolve();
+        });
+      },
+    };
+  }
+
+  it("reads only the saved master switch and never touches a session or the helper", async () => {
+    await renderDraft();
+    expect(trigger().getAttribute("aria-label")).toContain("Computer Use 已关闭");
+    expect(invoke.mock.calls.map(([command]) => command)).not.toContain("get_session_computer_use");
+    expect(invoke.mock.calls.map(([command]) => command)).not.toContain("get_computer_use_status");
+    expect(invoke.mock.calls.filter(([command]) => command === "get_computer_use_setting")).toHaveLength(1);
+  });
+
+  it("toggles the draft opt-in instead of a session", async () => {
+    const { onChange } = await renderDraft();
+    await openMenu();
+    expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
+    const toggle = container.querySelector<HTMLButtonElement>("button[role='switch']")!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle.click());
+    expect(onChange).toHaveBeenCalledWith(true);
+    expect(invoke.mock.calls.map(([command]) => command)).not.toContain("set_session_computer_use");
+  });
+
+  it("shows the draft switch lit when the opt-in and the master switch are both on", async () => {
+    await renderDraft({ enabled: true });
+    expect(trigger().getAttribute("aria-label")).toContain("Computer Use 已开启");
+  });
+
+  it("hides the draft switch while the master switch is off", async () => {
+    await renderDraft({ globalEnabled: false });
+    expect(container.querySelector("[data-testid='session-modes'] button")).toBeNull();
+  });
+
+  it("hides the draft switch when the chosen model cannot see images", async () => {
+    await renderDraft({ modelSupportsImages: false });
+    expect(container.querySelector("[data-testid='session-modes'] button")).toBeNull();
+  });
 });

@@ -107,6 +107,7 @@ export interface AgentThreadProps {
   onChangeApprovalTier: (value: ApprovalTier) => void;
   pendingPrompt: {
     attachments?: MessageAttachment[];
+    computerUseEnabled?: boolean;
     id: string;
     content: string;
     targetThreadId: string;
