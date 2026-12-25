@@ -167,6 +167,10 @@ if [[ -n "$SIGNING_IDENTITY" ]]; then
   echo "    $SIGNING_IDENTITY"
 fi
 
+# Keep the bundled Computer Use helper signed with the same identity as the
+# outer app so Gatekeeper and notarization accept the nested app.
+export FUTURE_CODESIGN_IDENTITY="${SIGNING_IDENTITY:--}"
+
 if [[ "$SKIP_DEPS" != true ]]; then
   echo "==> Installing npm dependencies (desktop)"
   (cd desktop && npm ci)
@@ -237,6 +241,10 @@ APP="$(find target/release/bundle/macos -maxdepth 1 -name '*.app' -print -quit)"
 DMG="$(find target/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)"
 [[ -n "$APP" ]] || fail "Tauri produced no .app bundle"
 [[ -n "$DMG" ]] || fail "Tauri produced no DMG"
+HELPER_APP="$APP/Contents/Helpers/FutureOS Computer Use.app"
+[[ -x "$HELPER_APP/Contents/MacOS/FutureOSComputerUse" ]] \
+  || fail "the app bundle is missing the Computer Use helper at $HELPER_APP"
+codesign --verify --deep --strict "$HELPER_APP"
 
 SIGNED=false
 NOTARIZED=false
