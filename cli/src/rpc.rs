@@ -371,36 +371,6 @@ impl RunClient {
         .await
     }
 
-    /// Persistent Mode snapshot for one session.
-    pub async fn persistent_get(&self, session_id: &str) -> Result<Value, String> {
-        self.execute_command(
-            "persistent_get",
-            RpcCommand::default(),
-            Some(session_id),
-            10,
-        )
-        .await
-    }
-
-    /// Persistent Mode lifecycle control; `payload` is canonical camelCase JSON.
-    pub async fn persistent_control(
-        &self,
-        session_id: &str,
-        payload: Value,
-    ) -> Result<Value, String> {
-        self.execute_command(
-            "persistent_control",
-            RpcCommand {
-                message: payload.to_string(),
-                ..Default::default()
-            },
-            Some(session_id),
-            10,
-        )
-        .await
-    }
-
-    /// `listModels()` — `list_models` → `{models, defaultModel}`.
     pub async fn fusion_settings(
         &self,
         patch: Option<future_fusion::SettingsPatch>,

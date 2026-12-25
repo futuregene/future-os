@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../integrations/storage/files", () => ({
+  copyImageToClipboard: vi.fn(async () => {}),
+  downloadImage: vi.fn(async () => {}),
   exportArtifactFile: (input: { destinationPath: string; sourcePath?: string | null }) => mocks.exportArtifactFile(input),
   prepareImagePreviewUrl: (path: string) => mocks.prepare(path),
 }));
@@ -606,7 +608,7 @@ describe("imagePreview save menu", () => {
       image.dispatchEvent(event);
     });
     expect(event.defaultPrevented).toBe(true);
-    const item = [...document.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "Save Image…");
+    const item = [...document.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "Save Image As…");
     expect(item).toBeTruthy();
     await act(async () => {
       item!.click();

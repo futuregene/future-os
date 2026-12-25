@@ -238,6 +238,21 @@ describe("linkContextMenu", () => {
     expect(panel.style.top).toBe("34px");
     cleanup();
   });
+
+  it("portals the menu to the body so a layout-contained block cannot shift it", () => {
+    // A streamed markdown block carries `contain: layout`, which makes it the
+    // containing block for a `position: fixed` descendant and used to offset
+    // the menu away from the cursor.
+    const { cleanup } = mount(
+      createElement("div", { style: { contain: "layout" } }, createElement(LinkContextMenu, {
+        controller: { close: vi.fn(), layerRef: { current: null }, position: { x: 12, y: 34 } },
+        items: [{ label: "a", onSelect: () => {} }],
+      })),
+    );
+    const panel = document.querySelector(".fixed") as HTMLElement;
+    expect(panel.parentElement).toBe(document.body);
+    cleanup();
+  });
 });
 
 describe("useLinkContextMenu", () => {

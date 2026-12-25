@@ -573,10 +573,6 @@ pub enum Key {
     CmdFusion,
     CmdFusionLog,
     CmdFusionSettings,
-    CmdPersistent,
-    PersistentUsage,
-    PersistentClarify,
-    PersistentAwaiting,
     /// The divider an automatic Persistent Mode continuation draws, naming
     /// the round it starts.
     PersistentAutoRound,
@@ -1156,22 +1152,6 @@ fn pair(key: Key) -> (&'static str, &'static str) {
         FusionMainRole => ("主持人", "Moderator"),
         FusionParticipantRole => ("参与者 {}", "Participant {}"),
         CmdFusionLog => ("查看 Fusion 讨论进度", "Inspect Fusion discussion progress"),
-        CmdPersistent => (
-            "持续执行：围绕一个目标自动连续做多轮，直到完成、需要你决定或达到上限（status / on [目标] / answer <回答> / off / pause / resume / stop / verify <命令>）",
-            "Persistent Mode: keep working toward one goal over multiple rounds until done, you decide, or a limit is hit (status / on [objective] / answer <text> / off / pause / resume / stop / verify <command>)",
-        ),
-        PersistentUsage => (
-            "用法：/persistent [status|on [目标]|answer <回答>|off|pause|resume|stop|verify <命令>]",
-            "Usage: /persistent [status|on [objective]|answer <text>|off|pause|resume|stop|verify <command>]",
-        ),
-        PersistentClarify => (
-            "目标还不够明确：{}（直接在对话中回复即可）",
-            "Goal needs clarification: {} (just reply in the conversation)",
-        ),
-        PersistentAwaiting => (
-            "已开启持续执行，等待下一条消息作为目标",
-            "Persistent Mode is on; send the next message to set the goal",
-        ),
         PersistentAutoRound => ("自动继续 · 第 {} 轮", "Auto-continued · round {}"),
         FusionLogTitle => ("Fusion 讨论记录（只读）", "Fusion discussion record (read-only)"),
         FusionChecking => ("检查主持人", "Checking moderator"),
@@ -1647,7 +1627,7 @@ mod tests {
     /// Every key, in the order [`pair`] lists them. Kept beside the match so a
     /// new key is an obvious addition in two places rather than a silent gap in
     /// the tests above.
-    const ALL_KEYS: [Key; 409] = {
+    const ALL_KEYS: [Key; 405] = {
         use Key::*;
         [
             TabTodo,
@@ -1918,10 +1898,6 @@ mod tests {
             CmdFusion,
             CmdFusionLog,
             CmdFusionSettings,
-            CmdPersistent,
-            PersistentUsage,
-            PersistentClarify,
-            PersistentAwaiting,
             PersistentAutoRound,
             FusionDisabled,
             FusionMainRole,

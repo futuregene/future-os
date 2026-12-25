@@ -187,6 +187,26 @@
         },
         { "shot": "d-settings-environment.png" }
       ]
+    },
+    "settings-computer-use-drag": {
+      "note": "电脑操作页未授权时的拖拽提示：带 permission-drag 的辅助服务下，系统权限卡片里说明打开系统设置后会浮出 FutureOS Computer Use 图标面板。?cua=on&cuaGlobal=on&cuaPerm=missing 让模拟后端报未授权。",
+      "query": "?cua=on&cuaGlobal=on&cuaPerm=missing",
+      "lang": "zh",
+      "steps": [
+        { "wait": 1200 },
+        { "tapText": "lixin" },
+        { "wait": 1200 },
+        { "tapText": "设置" },
+        { "wait": 1500 },
+        {
+          "eval": "(() => { const b = [...document.querySelectorAll('[role=dialog] nav button')].find(x => (x.textContent || '').trim() === '电脑操作'); if (!b) throw new Error('no 电脑操作 nav item'); b.click(); })()"
+        },
+        { "wait": 1200 },
+        {
+          "eval": "(() => { const dialog = document.querySelector('[role=dialog]'); const text = dialog ? dialog.textContent : ''; if (!text.includes('不知道添加哪个应用')) throw new Error('drag hint missing: ' + text.slice(0, 600)); if (!text.includes('拖进')) throw new Error('drag instruction missing'); if (!text.includes('未授权')) throw new Error('missing permission rows'); return 'drag hint shown with missing permissions'; })()"
+        },
+        { "shot": "d-settings-computer-use-drag.png" }
+      ]
     }
   }
 }

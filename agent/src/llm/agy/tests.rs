@@ -389,11 +389,26 @@ fn window_calibration_changes_only_the_current_output_reserve() {
 }
 
 #[test]
-fn subscription_helium_is_visual_without_a_fabricated_rate() {
+fn subscription_helium_uses_the_catalogued_rate_and_media_capabilities() {
     let raw = "gemini-helium-low\tHelium\ngemini-helium-future\tUnknown";
     let rows = catalogue(raw, false);
-    assert!(rows[0].input_modalities().image);
-    assert!(!Pricing::new("", Some(&rows[0])).priced());
+    let m = &rows[0];
+    assert!(m.input_modalities().image && m.input_modalities().audio && m.input_modalities().video);
+    let pricing = Pricing::new("", Some(m));
+    assert!(pricing.priced());
+    let u = crate::types::Usage {
+        prompt_tokens: 1000,
+        completion_tokens: 100,
+        cache_read_tokens: Some(200),
+        ..Default::default()
+    };
+    let parts = pricing.parts(&u);
+    // 800 uncached input * $1.5 + 200 cached * $0.075 + 100 output * $7.5, per million, in CNY.
+    let expected = (800. * 1.5 + 200. * 0.075 + 100. * 7.5) * crate::models::gpt::CNY_PER_USD / 1e6;
+    assert!(
+        (parts[0] + parts[1] + parts[2] - expected).abs() < 1e-12,
+        "{parts:?} {expected}"
+    );
     assert!(!rows[1].input_modalities().image);
-    assert!(!catalogue(raw, true)[0].input_modalities().image);
+    assert_eq!(catalogue(raw, true)[0].cost.output, m.cost.output);
 }

@@ -107,6 +107,29 @@ describe("computerUsePage", () => {
     expect(invokeCommand).toHaveBeenLastCalledWith("get_computer_use_status");
   });
 
+  it("explains the floating drag panel only when the helper advertises permission-drag", async () => {
+    invokeCommand.mockResolvedValueOnce(status({ enabled: true, running: true }));
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    expect(container.textContent).not.toContain("Not sure which app to add?");
+
+    invokeCommand.mockResolvedValueOnce(status({
+      enabled: true,
+      running: true,
+      features: ["session-isolation", "permission-drag"],
+    }));
+    const refresh = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find(button => button.textContent === "Refresh")!;
+    act(() => refresh.click());
+    await flush();
+    expect(container.textContent).toContain("Not sure which app to add?");
+    expect(container.textContent).toContain("floating panel");
+    expect(container.textContent).toContain("drag it into the permission list");
+    // The hint rides inside the permission card, not a separate section that
+    // would still show while the switch is off.
+    expect(container.textContent).toContain("System permissions");
+  });
+
   it("hides the system permission prompts on platforms that need no extra grant", async () => {
     invokeCommand.mockResolvedValueOnce(status({
       enabled: true,
