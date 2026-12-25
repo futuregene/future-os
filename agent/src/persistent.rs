@@ -1,5 +1,14 @@
 //! Agent-side Persistent adapter: durable session state, tools, wakeups and RPC handoff.
 //! Pure transition rules live in `future_persistent`; this module owns I/O and timers.
+//! Shelved for now: every integration point is gated on `ENABLED`, so some of the
+//! adapter is only reached from tests until the client entries are restored.
+#![allow(dead_code)]
+
+/// Persistent Mode is shelved: no client entry can start it and no run may
+/// continue automatically. The adapter stays compiled so it can be restored by
+/// flipping this switch and re-adding the client entries; every integration
+/// point checks it before touching persistent state.
+pub const ENABLED: bool = false;
 
 use std::sync::Arc;
 
@@ -3802,6 +3811,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "Persistent Mode is shelved: automatic activation is gated off in session_prompt"]
     async fn start_on_idle_session_starts_first_round() {
         let mut task = Task::new(
             "old".into(),
@@ -3969,6 +3979,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "Persistent Mode is shelved: automatic activation is gated off in session_prompt"]
     async fn generated_objective_starts_and_keeps_the_original_request_receipt() {
         let mut task = Task::new(
             "old".into(),
@@ -4005,6 +4016,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "Persistent Mode is shelved: automatic activation is gated off in session_prompt"]
     async fn empty_session_auto_start_arms_while_conversation_falls_back_to_last_goal() {
         let make_task = || {
             let mut task = Task::new(
@@ -4609,6 +4621,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "Persistent Mode is shelved: automatic activation is gated off in session_prompt"]
     async fn queue_binds_only_the_activated_edited_prompt() {
         let mut task = running_task();
         task.current_run_id = None;
@@ -4643,6 +4656,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "Persistent Mode is shelved: automatic activation is gated off in session_prompt"]
     async fn start_receipt_allows_immediate_stop() {
         let mut task = running_task();
         task.apply(Control::Stop, now_ms()).unwrap();
@@ -4699,6 +4713,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "Persistent Mode is shelved: automatic activation is gated off in session_prompt"]
     async fn revoked_queued_continuation_cannot_start_after_resume() {
         let mut task = running_task();
         task.current_run_id = None;
@@ -4722,6 +4737,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "Persistent Mode is shelved: automatic activation is gated off in session_prompt"]
     async fn replay_does_not_bind_human_prompt_twice() {
         let mut task = running_task();
         task.current_run_id = None;
@@ -4765,6 +4781,7 @@ mod tests {
         assert!(claim_wake(&mut session, None).unwrap().is_none());
     }
     #[tokio::test]
+    #[ignore = "Persistent Mode is shelved: automatic activation is gated off in session_prompt"]
     async fn failed_prompt_persistence_releases_persistent_binding() {
         let mut task = running_task();
         task.current_run_id = None;

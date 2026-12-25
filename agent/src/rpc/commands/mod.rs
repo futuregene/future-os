@@ -523,8 +523,6 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
                 | "set_tools"
                 | "disable_tools"
                 | "disable_builtin_tools"
-                | "persistent_get"
-                | "persistent_control"
         )
     {
         if let Err(error) = ServerSession::ensure_history_loaded_unlocked(&session) {
@@ -537,8 +535,6 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
     }
     match cmd_type.as_str() {
         "prompt" => run_control::handle_prompt(state, &session, &cmd, id),
-        "persistent_get" => run_control::handle_persistent_get(&session, id),
-        "persistent_control" => run_control::handle_persistent_control(&session, &cmd, id),
         "cancel_queued_run" => run_control::handle_cancel_queued_run(&session, &cmd, id),
         "release_queued_run" => run_control::handle_release_queued_run(&session, &cmd, id),
         "edit_queued_run" => run_control::handle_edit_queued_run(&session, &cmd, id),

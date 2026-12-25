@@ -249,12 +249,10 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   const [draft, setDraft] = useState(false);
   const [draftMode, setDraftMode] = useState<"chat" | "workspace">("chat");
   const [draftWorkspaceId, setDraftWorkspaceId] = useState("");
-  const [draftPersistent, setDraftPersistent] = useState(false);
   const newConversation = async (mode: "chat" | "workspace" = "chat", workspaceId = "") => {
     setSelectedSessionId("");
     setDraftMode(mode);
     setDraftWorkspaceId(workspaceId);
-    setDraftPersistent(false);
     setDraft(true);
   };
   /**
@@ -270,11 +268,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   const [streamingLive, setStreamingLive] = useState(
     new URLSearchParams(window.location.search).get("streaming") === "1",
   );
-  // The conversation's two execution modes. `?persistent=active` and `?cua=on`
-  // seed the first render; the setters keep the menu's toggles authoritative.
-  const [persistentActive, setPersistentActive] = useState(
-    new URLSearchParams(window.location.search).get("persistent") === "active",
-  );
+  // `?cua=on` seeds the first render; the setter keeps the menu's toggle
+  // authoritative.
   const [computerUseEnabled, setComputerUseEnabled] = useState(
     new URLSearchParams(window.location.search).get("cua") === "on",
   );
@@ -483,23 +478,6 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     deleteWorkspace: async () => {},
   };
 
-  const persistentSnapshot = () => persistentActive
-    ? {
-        enabled: true,
-        task: {
-          id: "shot_persistent",
-          revision: 1,
-          generation: 1,
-          phase: "active",
-          enabled: true,
-          objective: "持续跟进这个任务",
-          progress: "已处理 2 个步骤",
-          rounds: 2,
-          spentMicros: 120000,
-          limits: { maxRounds: 20, maxDurationMs: 3_600_000 },
-        },
-      }
-    : { enabled: false, task: null };
   const computerUseState = () => ({
     enabled: computerUseEnabled,
     globalEnabled: true,
@@ -629,8 +607,6 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     draft,
     draftMode,
     draftWorkspaceId,
-    draftPersistent,
-    setDraftPersistent,
     timeline,
     // Read once when the conversation opens, so the panel is drawn without a run
     // having to be in flight.
@@ -688,8 +664,6 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       "fusion_settings_v1",
       "fork_v1",
       "tasks_v1",
-      "persistent_v1",
-      "persistent_prompt_v1",
       "computer_use_v1",
       "computer_use_settings_v1",
       // What the shipping client declares (src/remote/client.ts); the lean
@@ -697,12 +671,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       "lean_events_v1",
     ]),
 
-    // Execution modes on the paired desktop.
-    getPersistent: async () => persistentSnapshot(),
-    controlPersistent: async () => {
-      setPersistentActive(false);
-      return { enabled: false, task: null };
-    },
+    // Computer Use on the paired desktop.
     getSessionComputerUse: async () => computerUseState(),
     setSessionComputerUse: async (_sessionId: string, enabled: boolean) => {
       setComputerUseEnabled(enabled);

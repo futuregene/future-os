@@ -109,6 +109,33 @@ describe("desktop remote app resources", () => {
     })).rejects.toThrow("did not match");
   });
 
+  it("moves inlined deferred scripts after the body markup", async () => {
+    const { loader } = loaderFor({
+      "index.html": [
+        "<!doctype html><html><head>",
+        "<script src=\"./app.js\" defer></script>",
+        "<script type=\"module\" src=\"./mod.js\" defer></script>",
+        "</head><body><main id=\"app\"></main></body></html>",
+      ].join(""),
+      "app.js": "document.getElementById('app').textContent = 'ready';",
+      "mod.js": "export const ok = 1;",
+    });
+    const opened = await openRemoteAppWithResources({
+      scope: "desktop_a",
+      appId: "demo",
+      theme: "dark",
+      loader,
+    });
+    const mainAt = opened.html.indexOf("<main id=\"app\"></main>");
+    const appAt = opened.html.indexOf("document.getElementById('app').textContent = 'ready';");
+    const modAt = opened.html.indexOf("export const ok = 1;");
+    expect(mainAt).toBeGreaterThanOrEqual(0);
+    expect(appAt).toBeGreaterThan(mainAt);
+    expect(opened.html).toContain("<script>document.getElementById('app').textContent = 'ready';</script>");
+    expect(modAt).toBeGreaterThanOrEqual(0);
+    expect(modAt).toBeLessThan(mainAt);
+  });
+
   it("inlines scripts without closing the containing script tag", async () => {
     const bytes = new TextEncoder().encode("const value = '</script>';");
     const hash = sha256(bytes);
