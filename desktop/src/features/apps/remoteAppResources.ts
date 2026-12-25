@@ -328,16 +328,29 @@ export async function assembleRemoteAppHtml(
       return tag;
     return `<style>\n${await inlineCss(css, dirName(logical!))}\n</style>`;
   });
+  // Inlining turns `<script src="..." defer>` into an inline `<script defer>`,
+  // and `defer`/`async` only apply to external scripts: an inlined script runs
+  // immediately while the page is still parsing, so top-level DOM lookups can
+  // see a partial document. Park deferred classic scripts and emit them at the
+  // end of `<body>`; module scripts are deferred by the parser either way.
+  const deferredScripts: string[] = [];
   html = await replaceAsync(
     html,
     /<script\b([^>]+)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi,
     async (tag, before, src, after) => {
-      const attrs = (`${before} ${after}`).replace(/\s+/g, " ").trim();
+      let attrs = (`${before} ${after}`).replace(/\s+/g, " ").trim();
       const logical = resolveRemoteAssetLogical(src, entryDir);
       const js = textAt(logical);
       if (js === null)
         return tag;
       const safe = js.replace(/<\/script/gi, "<\\/script");
+      const isModule = /(?:^|\s)type\s*=\s*(?:"module"|'module'|module)(?=\s|$)/i.test(attrs);
+      const deferred = !isModule && /(?:^|\s)(?:defer|async)(?:=(?:"[^"]*"|'[^']*'|\S+))?(?=\s|$)/i.test(attrs);
+      if (deferred) {
+        attrs = attrs.replace(/(?:^|\s)(?:defer|async)(?:=(?:"[^"]*"|'[^']*'|\S+))?(?=\s|$)/gi, " ").replace(/\s+/g, " ").trim();
+        deferredScripts.push(`<script${attrs ? ` ${attrs}` : ""}>${safe}</script>`);
+        return "";
+      }
       return `<script${attrs ? ` ${attrs}` : ""}>${safe}</script>`;
     },
   );
@@ -350,6 +363,12 @@ export async function assembleRemoteAppHtml(
       return data ? before + data + quote : full;
     },
   );
+  if (deferredScripts.length > 0) {
+    const block = deferredScripts.join("");
+    html = /<\/body\s*>/i.test(html)
+      ? html.replace(/<\/body\s*>/i, match => block + match)
+      : html + block;
+  }
   const script = bridgeScript.replace(/<\/script/gi, "<\\/script");
   const tag = `<script>${script}</script>`;
   if (/<\/head\s*>/i.test(html))
