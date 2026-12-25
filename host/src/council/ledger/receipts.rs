@@ -1,0 +1,197 @@
+use super::*;
+use sha2::{Digest, Sha256};
+
+fn receipt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let mut item = json!({"requestId":row.get::<_,String>(0)?,"status":row.get::<_,String>(1)?});
+    for (i, key) in ["sessionId", "runId", "entryId", "detail"]
+        .iter()
+        .enumerate()
+    {
+        if let Some(value) = row.get::<_, Option<String>>(i + 2)? {
+            item[key] = value.into();
+        }
+    }
+    Ok(item)
+}
+
+pub(super) fn list(db: &Connection) -> Result<Vec<Value>> {
+    // Keep unresolved sends visible even after many unrelated local edits.
+    // Older settled receipts remain addressable by request ID.
+    let mut stmt = db
+        .prepare(
+            "WITH recent AS (SELECT rowid AS seq FROM council_requests ORDER BY rowid DESC LIMIT 200),
+                  unresolved AS (SELECT r.rowid AS seq FROM council_receipts
+                                 JOIN council_requests r ON r.receipt_id=request_id
+                                 WHERE status IN ('pending','unknown'))
+             SELECT id,status,session_id,run_id,entry_id,detail FROM council_requests r
+             JOIN council_receipts ON r.receipt_id=request_id
+             WHERE r.rowid IN (SELECT seq FROM recent UNION SELECT seq FROM unresolved)
+             ORDER BY r.rowid DESC",
+        )
+        .map_err(storage)?;
+    let rows = stmt.query_map([], receipt).map_err(storage)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(storage)
+}
+
+/// Internal reconciliation always uses the original agent-facing request ID.
+pub(crate) fn lookup(db: &Connection, request_id: &str) -> Result<Option<Value>> {
+    db.query_row(
+        "SELECT request_id,status,session_id,run_id,entry_id,detail FROM council_receipts
+         JOIN council_requests ON receipt_id=request_id WHERE id=?",
+        [request_id],
+        receipt,
+    )
+    .optional()
+    .map_err(storage)
+}
+
+// The agent sees only the canonical request ID. The client must instead see
+// its own ID, even if another device won the race with the same answer.
+fn replay(db: &Connection, key: &str) -> Result<Option<Value>> {
+    let mut projection = lookup(db, key)?.ok_or(STORAGE)?;
+    projection["requestId"] = key.into();
+    Ok(Some(projection))
+}
+
+fn fingerprint(request: &Value) -> Result<Vec<u8>> {
+    let mut payload = request.clone();
+    let fields = payload.as_object_mut().ok_or(INVALID)?;
+    // The ID is independently unique. Compare answer content across devices
+    // even when they generated different IDs and arrived at different times.
+    fields.remove("requestId");
+    fields.remove("nowMs");
+    payload.sort_all_objects();
+    Ok(Sha256::digest(payload.to_string().as_bytes()).to_vec())
+}
+
+/// Only None grants permission to proceed. The first statement claims the
+/// writer before reading, including in a deferred transaction. Neither a
+/// process restart nor an inconclusive dispatch releases an answer claim.
+pub(crate) fn reserve(tx: &Transaction<'_>, request: &Value) -> Result<Option<Value>> {
+    let key = id(request, "requestId")?;
+    let op = id(request, "op")?;
+    let digest = fingerprint(request)?;
+    let fresh = tx
+        .execute(
+            "INSERT INTO council_requests(id,fingerprint,receipt_id) VALUES (?1,?2,?1)
+         ON CONFLICT(id) DO NOTHING",
+            params![key, digest],
+        )
+        .map_err(storage)?;
+    if fresh == 0 {
+        let matches: bool = tx
+            .query_row(
+                "SELECT fingerprint=? FROM council_requests WHERE id=?",
+                params![digest, key],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        if !matches {
+            return Err(CONFLICT.into());
+        }
+        return replay(tx, key);
+    }
+    let (session, question) = match op {
+        "answer" => (
+            Some(id(request, "sessionId")?),
+            Some(id(request, "questionId")?),
+        ),
+        "submit" => (optional_id(request, "sessionId")?, None),
+        _ => (None, None),
+    };
+    let inserted = tx.execute(
+        "INSERT INTO council_receipts(request_id,operation,session_id,question_id) VALUES (?,?,?,?)
+         ON CONFLICT(session_id,question_id) DO NOTHING",
+        params![key, op, session, question],
+    ).map_err(storage)?;
+    if inserted == 1 {
+        return Ok(None);
+    }
+    // Alias a duplicate answer to its original request, not a stale copy of
+    // the status. A later reconciliation is visible through either ID.
+    let original: String = tx
+        .query_row(
+            "SELECT request_id FROM council_receipts JOIN council_requests ON id=request_id
+         WHERE session_id=? AND question_id=? AND fingerprint=?",
+            params![session, question, digest],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(storage)?
+        .ok_or(CONFLICT)?;
+    tx.execute(
+        "UPDATE council_requests SET receipt_id=? WHERE id=?",
+        [&original, key],
+    )
+    .map_err(storage)?;
+    replay(tx, key)
+}
+
+fn binding<'a>(prior: &'a Value, incoming: &'a Value, field: &str) -> Result<Option<&'a str>> {
+    let old = optional_id(prior, field)?;
+    let new = optional_id(incoming, field)?;
+    if old.is_some() && new.is_some() && old != new {
+        return Err(CONFLICT.into());
+    }
+    Ok(old.or(new))
+}
+
+pub(crate) fn settle(tx: &Transaction<'_>, incoming: &Value) -> Result<()> {
+    let key = id(incoming, "requestId")?;
+    let status = id(incoming, "status")?;
+    let prior = lookup(tx, key)?.ok_or(NOT_FOUND)?;
+    if prior["requestId"] != key {
+        return Err(CONFLICT.into());
+    }
+    let from = id(&prior, "status")?;
+    if from != status
+        && !matches!(
+            (from, status),
+            ("saved", "pending" | "accepted" | "unknown" | "rejected")
+                | ("pending", "accepted" | "unknown" | "rejected")
+                | ("unknown", "accepted" | "rejected")
+        )
+    {
+        return Err(CONFLICT.into());
+    }
+    let session = binding(&prior, incoming, "sessionId")?;
+    let run = binding(&prior, incoming, "runId")?;
+    let entry = binding(&prior, incoming, "entryId")?;
+    let detail = incoming
+        .get("detail")
+        .map(|_| field(incoming, "detail", 512))
+        .transpose()?;
+    if status == "accepted" && (session.is_none() || run.is_none()) {
+        return Err(INVALID.into());
+    }
+    if from == status && matches!(status, "accepted" | "rejected") {
+        return Ok(());
+    }
+    let detail = if from == status {
+        detail.or_else(|| prior["detail"].as_str())
+    } else {
+        detail
+    };
+    changed(tx.execute(
+        "UPDATE council_receipts SET status=?,session_id=?,run_id=?,entry_id=?,detail=? WHERE request_id=? AND status=?",
+        params![status,session,run,entry,detail,key,from]
+    ).map_err(storage)?)?;
+    // Do not translate 'accepted' into delivered, or an uncertain result into a
+    // failure. Only the original submission can update this work's dispatch.
+    if status != "saved" {
+        let next = if status == "rejected" {
+            "failed"
+        } else {
+            status
+        };
+        tx.execute(
+            "UPDATE council_entries SET status=?1,session_id=?2,run_id=?3,revision=revision+1,
+             updated_at_ms=max(updated_at_ms,CAST(unixepoch('subsec')*1000 AS INTEGER)),seen=0
+             WHERE request_id=?4 AND status IN ('saved','pending','unknown')
+             AND (status<>?1 OR session_id IS NOT ?2 OR run_id IS NOT ?3)",
+            params![next, session, run, key],
+        )
+        .map_err(storage)?;
+    }
+    Ok(())
+}
