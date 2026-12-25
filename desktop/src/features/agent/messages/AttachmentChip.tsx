@@ -7,6 +7,8 @@ import { openPath } from "../../../integrations/storage/threadStore";
 import { emitFutureEvent } from "../../../lib/futureEvents";
 import { FilePreviewOverlay } from "../../filepreview/FilePreviewOverlay";
 import { previewKindForPath } from "../../filepreview/previewKind";
+import { LinkContextMenu } from "../../markdown/renderers/LinkContextMenu";
+import { useImageContextMenu } from "../../markdown/renderers/useImageContextMenu";
 import { useRemoteAttachmentOrigin } from "../../remote-peer/RemoteAttachmentOrigin";
 import { previewRemoteFile } from "../../remote-peer/remotePeerClient";
 
@@ -32,6 +34,16 @@ export function AttachmentChip({ attachment }: { attachment: MessageAttachment }
   const missingMessage = origin
     ? t("attachment.remoteUnavailable", { name: attachment.name })
     : t("attachment.fileMissing", { name: attachment.name });
+  // The pasted/sent image thumbnail uses an `asset:` URL, which the webview's
+  // native menu cannot download on macOS — an app-owned menu saves the original
+  // file through the OS dialog and follows the desktop language.
+  const showsThumbnail = !origin && Boolean(attachment.thumbnail) && !failed;
+  const thumbnailSrc = showsThumbnail && attachment.thumbnail ? convertFileSrc(attachment.thumbnail) : null;
+  const imageMenu = useImageContextMenu({
+    sourcePath: showsThumbnail ? attachment.path : null,
+    src: thumbnailSrc,
+    fallbackName: attachment.name,
+  });
 
   async function openRemote() {
     // A second look at the same file is the cache's job, not another transfer:
@@ -88,12 +100,13 @@ export function AttachmentChip({ attachment }: { attachment: MessageAttachment }
   // A remote image's `thumbnail` is a path on the host's disk: an <img> pointed
   // at it can only fail, after a request this machine has no way to serve. Draw
   // the pill and let the click fetch the bytes instead.
-  if (!origin && attachment.thumbnail && !failed) {
+  if (showsThumbnail) {
     return (
       <>
         <button
           className="inline-flex max-w-64 items-center overflow-hidden rounded-md"
           onClick={handleOpen}
+          onContextMenu={imageMenu.controller.open}
           title={attachment.name}
           type="button"
         >
@@ -101,9 +114,10 @@ export function AttachmentChip({ attachment }: { attachment: MessageAttachment }
             alt={attachment.name}
             className="max-h-64 max-w-64 object-contain"
             onError={() => setFailed(true)}
-            src={convertFileSrc(attachment.thumbnail)}
+            src={thumbnailSrc ?? undefined}
           />
         </button>
+        <LinkContextMenu controller={imageMenu.controller} items={imageMenu.items} />
         {/* Preview the full-size original. If it's gone (moved/reclaimed), toast
             that it's damaged and close — the 96px thumbnail isn't worth previewing. */}
         <FilePreviewOverlay

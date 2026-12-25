@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import { Fragment, useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { MenuPanel } from "../../../components/ui/MenuPanel";
 import { cn } from "../../../lib/cn";
 
@@ -63,7 +64,10 @@ export function LinkContextMenu({
   // effect corrects it before the browser paints, so there's no visible jump.
   const pos = coords ?? position;
 
-  return (
+  // Portal to the body: a `position: fixed` menu is still positioned against
+  // the nearest layout-contained ancestor (`contain: layout` on a streamed
+  // markdown block), which shifted the menu away from the cursor.
+  return createPortal(
     <MenuPanel
       // `font-normal` is load-bearing, not tidiness: the menu is positioned
       // `fixed` but inherits through the DOM, so a link inside bold prose —
@@ -92,6 +96,7 @@ export function LinkContextMenu({
           </button>
         </Fragment>
       ))}
-    </MenuPanel>
+    </MenuPanel>,
+    document.body,
   );
 }

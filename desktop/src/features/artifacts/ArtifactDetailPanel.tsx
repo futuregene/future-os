@@ -27,8 +27,7 @@ import { codeLanguageForPath, isTextReadablePath, previewKindForPath } from "../
 import { HighlightedCode } from "../markdown/HighlightedCode";
 import { MarkdownContent } from "../markdown/MarkdownContent";
 import { LinkContextMenu } from "../markdown/renderers/LinkContextMenu";
-import { useLinkContextMenu } from "../markdown/renderers/useLinkContextMenu";
-import { useSaveImage } from "../markdown/renderers/useSaveImage";
+import { useImageContextMenu } from "../markdown/renderers/useImageContextMenu";
 import { MAX_HIGHLIGHTABLE_CODE_LENGTH, useCodeHighlighter } from "../markdown/useCodeHighlighter";
 
 // pdfjs-dist is ~500KB of the main bundle's eager parse cost while PDF preview
@@ -47,9 +46,10 @@ interface ArtifactDetailPanelProps {
 
 export function ArtifactDetailPanel({ artifact, onBack, onChanged, onOpenApp }: ArtifactDetailPanelProps) {
   const { i18n, t } = useTranslation("artifacts");
-  const { t: tMarkdown } = useTranslation("markdown");
-  const imageMenu = useLinkContextMenu();
-  const saveImage = useSaveImage(artifact.path, artifact.title);
+  const { controller: imageMenu, items: imageMenuItems } = useImageContextMenu({
+    sourcePath: artifact.path ?? null,
+    fallbackName: artifact.title,
+  });
   const [error, setError] = useState<string | null>(null);
   const [savedAppId, setSavedAppId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<"delete" | "export" | "open" | "saveApp" | null>(null);
@@ -425,7 +425,7 @@ export function ArtifactDetailPanel({ artifact, onBack, onChanged, onOpenApp }: 
           )
         : null}
       {artifact.path && imageSrc
-        ? <LinkContextMenu controller={imageMenu} items={[{ label: tMarkdown("image.save"), onSelect: () => void saveImage() }]} />
+        ? <LinkContextMenu controller={imageMenu} items={imageMenuItems} />
         : null}
     </div>
   );

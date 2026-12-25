@@ -95,8 +95,7 @@ fn read_clipboard_image_png() -> Option<Vec<u8>> {
 }
 
 /// WKWebView and WebView2 hand a pasted clipboard image to the page as a
-/// `File`, so the fallback never runs there and those graphs skip arboard's
-/// image support (see the `image-data` feature in Cargo.toml).
+/// `File`, so the fallback never runs there; Linux decodes arboard's RGBA.
 #[cfg(all(feature = "gui", not(target_os = "linux")))]
 fn read_clipboard_image_png() -> Option<Vec<u8>> {
     None
@@ -432,6 +431,100 @@ pub fn export_artifact_file(
     future_host::files::export_artifact_file(destination_path, source_path, content)
 }
 
+/// Upper bound for an image fetched for a context-menu action.
+#[cfg(feature = "gui")]
+const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Decode image bytes into the RGBA bitmap `arboard` expects on every desktop.
+#[cfg(feature = "gui")]
+fn decode_clipboard_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), crate::AppError> {
+    let image = image::load_from_memory(bytes)
+        .map_err(|error| format!("Could not decode the image: {error}"))?;
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok((width, height, rgba.into_raw()))
+}
+
+/// Refuse anything but an http(s) URL before handing it to the HTTP client.
+#[cfg(feature = "gui")]
+fn http_image_url(url: &str) -> Result<&str, crate::AppError> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err(format!("Unsupported image URL: {trimmed}").into());
+    }
+    Ok(trimmed)
+}
+
+/// Fetch a remote image's bytes for the desktop image context menu.
+#[cfg(feature = "gui")]
+async fn fetch_http_image_bytes(url: &str) -> Result<Vec<u8>, crate::AppError> {
+    let url = http_image_url(url)?;
+    let response = reqwest::get(url)
+        .await
+        .map_err(|error| format!("Could not fetch image {url}: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("Could not fetch image {url}: HTTP {}", response.status()).into());
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| format!("Could not read image {url}: {error}"))?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(format!("Image is too large: {url}").into());
+    }
+    Ok(bytes.to_vec())
+}
+
+/// Copy a local image (path) or remote image (url) to the OS clipboard as a
+/// bitmap. Built in Rust because the webview clipboard APIs cannot reliably
+/// read a Tauri `asset:` image on macOS (canvas taint / missing support).
+#[cfg(feature = "gui")]
+#[tauri::command]
+pub async fn copy_image_to_clipboard(
+    path: Option<String>,
+    url: Option<String>,
+) -> Result<(), crate::AppError> {
+    let source_path = path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty());
+    let bytes = match source_path {
+        Some(path) => {
+            ensure_path_allowed(Path::new(path))?;
+            std::fs::read(path).map_err(|error| format!("Could not read image {path}: {error}"))?
+        }
+        None => {
+            let url = url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .ok_or_else(|| "Image source is missing.".to_string())?;
+            fetch_http_image_bytes(url).await?
+        }
+    };
+    let (width, height, rgba) = decode_clipboard_image(&bytes)?;
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| {
+            clipboard.set_image(arboard::ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: rgba.into(),
+            })
+        })
+        .map_err(|error| format!("Could not copy the image to the clipboard: {error}"))?;
+    Ok(())
+}
+
+/// Download a remote image to the destination chosen in the save dialog.
+#[cfg(feature = "gui")]
+#[tauri::command]
+pub async fn download_image(url: String, destination_path: String) -> Result<(), crate::AppError> {
+    let bytes = fetch_http_image_bytes(&url).await?;
+    std::fs::write(&destination_path, bytes)
+        .map_err(|error| format!("Could not save {destination_path}: {error}"))?;
+    Ok(())
+}
+
 #[cfg_attr(feature = "gui", tauri::command)]
 pub fn save_pasted_image(
     bytes: Vec<u8>,
@@ -487,6 +580,51 @@ mod tests {
         assert!(Path::new(value["path"].as_str().unwrap_or_default()).is_file());
         // No clipboard image (text-only or headless desktop) attaches nothing.
         assert!(clipboard_image_attachment_with(|| None).is_none());
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn image_bytes_decode_into_clipboard_rgba_and_urls_are_checked() {
+        let rgba = image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 255])
+            .expect("rgba buffer");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("encode png");
+        let (width, height, bytes) =
+            decode_clipboard_image(&png.into_inner()).expect("decode clipboard image");
+        assert_eq!((width, height), (2, 1));
+        assert_eq!(bytes, vec![255, 0, 0, 255, 0, 255, 0, 255]);
+        assert!(decode_clipboard_image(b"not an image").is_err());
+
+        assert_eq!(
+            http_image_url(" https://example.com/a.png ").expect("https"),
+            "https://example.com/a.png"
+        );
+        assert!(http_image_url("http://example.com/a.png").is_ok());
+        // Local and custom-scheme sources go through the path arm instead.
+        assert!(http_image_url("asset://localhost/a.png").is_err());
+        assert!(http_image_url("file:///tmp/a.png").is_err());
+    }
+
+    #[cfg(feature = "gui")]
+    #[tokio::test]
+    async fn image_download_and_clipboard_copy_validate_their_source() {
+        let destination = std::env::temp_dir().join("future-download-rejected.png");
+        let _ = std::fs::remove_file(&destination);
+        let error = download_image(
+            "file:///tmp/a.png".into(),
+            destination.display().to_string(),
+        )
+        .await
+        .expect_err("non-http url");
+        assert!(error.to_string().contains("Unsupported image URL"));
+        assert!(!destination.exists());
+
+        let error = copy_image_to_clipboard(None, None)
+            .await
+            .expect_err("missing source");
+        assert!(error.to_string().contains("missing"));
     }
 
     #[cfg(feature = "gui")]

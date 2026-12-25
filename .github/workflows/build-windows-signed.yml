@@ -321,6 +321,10 @@ jobs:
           $p = "desktop/src-tauri/binaries/future-$triple.exe"
           Invoke-SignFile -SignTool $signTool -Thumbprint $env:SIGN_THUMBPRINT -Path $p
           Write-Host "signed: $p"
+          $helper = "desktop/src-tauri/binaries/future-computer-use-helper.exe"
+          if (-not (Test-Path $helper)) { throw "Bundled Computer Use helper was not staged at $helper." }
+          Invoke-SignFile -SignTool $signTool -Thumbprint $env:SIGN_THUMBPRINT -Path $helper
+          Write-Host "signed: $helper"
 
       # Guard the bundle boundary itself. Tauri copies externalBin as-is, so a
       # stale staged future.exe would otherwise produce a correctly versioned
@@ -343,6 +347,8 @@ jobs:
           if (-not $agentHelp.Contains('--reset-windows-sandbox')) {
             throw 'Staged future.exe does not support --reset-windows-sandbox.'
           }
+          $helper = "desktop/src-tauri/binaries/future-computer-use-helper.exe"
+          if (-not (Test-Path $helper)) { throw "Bundled Computer Use helper was not staged at $helper." }
 
       - name: Bundle desktop installers
         shell: powershell

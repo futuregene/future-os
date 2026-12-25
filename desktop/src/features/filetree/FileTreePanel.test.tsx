@@ -96,7 +96,8 @@ function rowButton(name: string): HTMLButtonElement | undefined {
 }
 
 function menuItem(label: string): HTMLButtonElement | undefined {
-  const panels = container.querySelectorAll<HTMLElement>("div.z-50");
+  // The menu is portaled to the body so layout containment cannot move it.
+  const panels = document.querySelectorAll<HTMLElement>("div.z-50");
   const panel = panels[panels.length - 1];
   return [...(panel?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
     .find(button => (button.textContent ?? "").trim() === label);

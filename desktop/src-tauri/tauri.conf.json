@@ -50,7 +50,10 @@
     "targets": ["deb", "app", "dmg", "nsis"],
     "externalBin": ["binaries/future"],
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "files": {
+        "Helpers/FutureOS Computer Use.app": "binaries/FutureOS Computer Use.app"
+      }
     },
     "windows": {
       "nsis": {

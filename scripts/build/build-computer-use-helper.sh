@@ -49,6 +49,12 @@ if [[ "$IDENTITY" == "-" ]]; then
   echo "        Set FUTURE_CODESIGN_IDENTITY=\"Developer ID Application: ...\" for a stable TCC identity." >&2
 fi
 echo "  signing $APP_NAME ($IDENTITY)"
-codesign --force --deep --sign "$IDENTITY" --identifier "com.futureos.computer-use" "$APP" >/dev/null
+SIGN_ARGS=(--force --deep --sign "$IDENTITY" --identifier "com.futureos.computer-use")
+if [[ "$IDENTITY" != "-" ]]; then
+  # The helper is nested inside FutureOS.app; notarization requires every nested
+  # executable to carry hardened runtime and a secure timestamp.
+  SIGN_ARGS+=(--options runtime --timestamp)
+fi
+codesign "${SIGN_ARGS[@]}" "$APP" >/dev/null
 codesign --verify --deep --strict "$APP"
 echo "  built $APP"

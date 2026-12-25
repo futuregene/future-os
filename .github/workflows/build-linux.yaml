@@ -170,6 +170,7 @@ jobs:
           mkdir -p "$dir"
           cp "target/release/futureos" "$dir/futureos"
           cp "target/${{ matrix.arch }}-unknown-linux-musl/release/future" "$dir/future"
+          cp "desktop/src-tauri/binaries/future-computer-use-helper" "$dir/future-computer-use-helper"
           chmod +x "$dir"/*
           cp "docs/dist/readme-linux.txt" "$dir/Readme.txt"
           mkdir -p "$dir/licenses/goal"
@@ -203,7 +204,13 @@ jobs:
             echo "The .deb does not contain executable /usr/bin/future." >&2
             exit 1
           }
+          [[ -x "$deb_extract_dir/usr/libexec/futureos/future-computer-use-helper" ]] || {
+            dpkg-deb --contents "$release_deb" >&2
+            echo "The .deb does not contain executable /usr/libexec/futureos/future-computer-use-helper." >&2
+            exit 1
+          }
           tar -tzf "$portable" ./future >/dev/null
+          tar -tzf "$portable" ./future-computer-use-helper >/dev/null
 
       - name: Verify actual deb, portable and CLI payloads
         run: python3 scripts/ci/check-packaged-entrypoints.py linux --version "$FUTURE_VERSION"
