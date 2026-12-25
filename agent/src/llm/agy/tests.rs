@@ -5,6 +5,7 @@ use crate::{
     types::{AgentMessage, ContentBlock, FunctionDef, ToolDef},
 };
 use protocol::{Prompt, Reply};
+use serde_json::json;
 
 pub(super) fn fixture() -> (ResolvedModelTarget, ModelRequest) {
     let m = catalogue("gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)", true).remove(0);
@@ -25,9 +26,6 @@ pub(super) fn fixture() -> (ResolvedModelTarget, ModelRequest) {
         },
     )
 }
-fn result(text: &str) -> Value {
-    json!({"num_turns":1,"status":"SUCCESS","response":text,"usage":{"input_tokens":40,"output_tokens":8,"cache_read_tokens":60,"thinking_tokens":3,"total_tokens":48}})
-}
 #[test]
 fn exact_native_ids_no_invented_prices_or_modalities() {
     let rows=catalogue("gemini-4-neon-high\tNeon (High)\r\ngemini-4-neon-high\tduplicate\n--resume\tbad\n../id\tbad\nnew\tFuture\nwarning",false);
@@ -44,16 +42,6 @@ fn exact_native_ids_no_invented_prices_or_modalities() {
     assert!(Pricing::new("", Some(&rows[0])).priced());
     assert!(!Pricing::new("", Some(&rows[1])).priced());
     assert_eq!(rows[1].declared_output_limit, None);
-}
-#[test]
-fn check_handshake_before_sending_history() {
-    let hello = json!({"event":"init","conversation_id":"a","init":{"model":"m","agent":"name","permission_mode":"strict"}});
-    assert_eq!(protocol::check_init(&hello, "m", "name").unwrap(), "a");
-    for field in ["model", "agent", "permission_mode"] {
-        let mut wrong = hello.clone();
-        wrong["init"][field] = json!("other");
-        assert!(protocol::check_init(&wrong, "m", "name").is_err());
-    }
 }
 #[test]
 fn one_system_section_and_no_reasoning_or_image_payloads() {
@@ -75,16 +63,32 @@ fn one_system_section_and_no_reasoning_or_image_payloads() {
     assert!(Prompt::new(&target, &request).is_err());
 }
 #[test]
-fn no_double_counted_reasoning_or_stream_tail() {
+fn plain_text_without_tools_builds_the_acp_transcript_without_host_server() {
+    let (target, mut request) = fixture();
+    request.tools.clear();
+    let prompt = Prompt::new(&target, &request).unwrap();
+    assert!(!prompt.tools_enabled());
+    let body: Value = serde_json::from_str(&prompt.input_from(0)).unwrap();
+    assert!(body.get("hostServer").is_none());
+    assert_eq!(body["history"][0]["content"][0]["text"], "hello");
+    assert_eq!(body["history"].as_array().unwrap().len(), 1);
+}
+#[test]
+fn reply_stream_tail_and_completion_keep_usage_once() {
     let (t, r) = fixture();
     let mut reply = Reply::default();
     let prompt = Prompt::new(&t, &r).unwrap();
-    let step = json!({"step_type":"agent_response","text_delta":"HEL","usage":{"total_tokens":1}});
-    assert_eq!(reply.step(&step, true).unwrap().len(), 2);
-    let events = reply
-        .finish(&result("HELLO"), &prompt, 1, &mut Default::default())
-        .unwrap();
-    assert!(matches!(&events[0],Event::TextDelta{text,..} if text=="LO"));
+    assert_eq!(reply.delta("HEL", true).unwrap().len(), 2);
+    assert_eq!(reply.delta("LO", true).unwrap().len(), 1);
+    let usage = crate::types::Usage {
+        prompt_tokens: 100,
+        completion_tokens: 8,
+        total_tokens: 108,
+        cache_read_tokens: Some(60),
+        reasoning_tokens: Some(3),
+        ..Default::default()
+    };
+    let events = reply.complete(&prompt, FinishReason::Stop, usage).unwrap();
     let Event::Finish {
         usage: Some(u),
         reason: FinishReason::Stop,
@@ -119,17 +123,11 @@ fn request_scoped_tool_is_never_shown_and_must_be_complete() {
         assert!(reply.delta(chunk, true).unwrap().is_empty());
     }
     assert!(reply
-        .finish(
-            &result("FUTURE_TOOL {}"),
-            &prompt,
-            1,
-            &mut Default::default()
-        )
+        .complete(&prompt, FinishReason::Stop, Default::default())
         .is_err());
-    assert!(reply.step(&json!({"step_type":"tool"}), true).is_err());
 }
 #[test]
-fn error_redaction_incomplete_turns_and_bad_usage() {
+fn error_redaction_keeps_diagnostics_generic() {
     for (message, marker) in [
         (
             "no messages fit within the context token budget",
@@ -140,23 +138,6 @@ fn error_redaction_incomplete_turns_and_bad_usage() {
     ] {
         let msg = protocol::diagnostic(&json!({"error":format!("private: {message}")}));
         assert!(msg.contains(marker) && !msg.contains("private"));
-    }
-    let (t, r) = fixture();
-    let p = Prompt::new(&t, &r).unwrap();
-    for (key, value) in [
-        ("status", json!("ERROR")),
-        ("num_turns", json!(2)),
-        ("usage", json!({})),
-        ("finished_reason", json!("error")),
-    ] {
-        let mut v = result("bad");
-        v[key] = value;
-        v["error"] = json!("HTTP 429 secret-prompt");
-        let err = Reply::default()
-            .finish(&v, &p, 1, &mut Default::default())
-            .unwrap_err()
-            .to_string();
-        assert!(!err.contains("secret-prompt"));
     }
 }
 
@@ -312,30 +293,6 @@ fn numbered_image_snapshots_survive_tool_history_without_base64_text() {
     }
 }
 
-#[test]
-fn stream_json_turn_usage_is_incremental_and_rejects_regression() {
-    let (t, r) = fixture();
-    let prompt = Prompt::new(&t, &r).unwrap();
-    let mut previous = Default::default();
-    for n in 1..=3 {
-        let mut frame = result("ack");
-        frame["num_turns"] = json!(n);
-        for count in frame["usage"].as_object_mut().unwrap().values_mut() {
-            *count = json!(count.as_u64().unwrap() * n);
-        }
-        let events = Reply::default()
-            .finish(&frame, &prompt, n, &mut previous)
-            .unwrap();
-        assert!(
-            matches!(events.last(),Some(Event::Finish{usage:Some(u),..}) if u.prompt_tokens==100 && u.total_tokens==108 && u.reasoning_tokens==Some(3))
-        );
-    }
-    let mut bad = result("bad");
-    bad["num_turns"] = json!(4);
-    assert!(Reply::default()
-        .finish(&bad, &prompt, 4, &mut previous)
-        .is_err());
-}
 #[test]
 fn title_estimate_is_separate_from_known_request_cost() {
     let m = catalogue("gemini-4-argon-low\tArgon", true).remove(0);

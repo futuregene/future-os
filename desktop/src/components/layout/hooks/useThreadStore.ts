@@ -631,6 +631,7 @@ export function useThreadStore(): ThreadStore {
   // list — briefly resurrecting a just-deleted thread and possibly
   // re-selecting it. Newest call wins.
   const refreshStoreGenRef = useRef(0);
+  const removedThreadIdsRef = useRef(new Set<string>());
 
   /**
    * Re-read the scopes the reader has opened, at the depth they were loaded.
@@ -645,7 +646,11 @@ export function useThreadStore(): ThreadStore {
    */
   const refreshStore = useCallback(async (nextActiveThreadId?: string | null, options?: RefreshStoreOptions) => {
     const generation = ++refreshStoreGenRef.current;
-    const removed = new Set(options?.removedThreadIds ?? []);
+    // Deleted rows never come back; keep the removal across later refreshes so
+    // a concurrent or subsequent `threads-updated` re-list cannot rescue one.
+    for (const id of options?.removedThreadIds ?? [])
+      removedThreadIdsRef.current.add(id);
+    const removed = new Set(removedThreadIdsRef.current);
     const archived = new Set(options?.archivedThreadIds ?? []);
     // A workspace that left takes its conversations with it. Archived and
     // deleted read the same here: either way the container is off every list,
