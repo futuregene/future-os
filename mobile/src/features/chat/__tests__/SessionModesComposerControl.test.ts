@@ -1,13 +1,12 @@
 import type { ComponentProps } from "react";
 import type { RemoteControls } from "../../../remote/RemoteContext";
-import type { PersistentSnapshot, SessionComputerUseState } from "../../../remote/types";
+import type { SessionComputerUseState } from "../../../remote/types";
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { Pressable, Text, TextInput } from "react-native";
+import { Pressable, Text } from "react-native";
 import { SessionModesComposerControl } from "../composer/SessionModesComposerControl";
 
 jest.mock("lucide-react-native", () => ({
-  Infinity: () => null,
   MousePointer2: () => null,
   SlidersHorizontal: () => null,
 }));
@@ -21,30 +20,9 @@ jest.mock("../../../theme/ThemeContext", () => ({
 
 const t = ((key: string) => key) as ComponentProps<typeof SessionModesComposerControl>["t"];
 
-function snapshot(overrides: Partial<NonNullable<PersistentSnapshot["task"]>>): PersistentSnapshot {
-  return {
-    enabled: overrides.enabled ?? true,
-    task: {
-      id: "p1",
-      revision: 4,
-      generation: 2,
-      phase: "active",
-      enabled: true,
-      objective: "修复失败的测试",
-      progress: "已修复 2 个",
-      rounds: 3,
-      spentMicros: 12_000_000,
-      limits: { maxRounds: 12, maxDurationMs: 1_800_000 },
-      ...overrides,
-    },
-  };
-}
-
 const cuaOff: SessionComputerUseState = { enabled: false, globalEnabled: true, effective: false };
 
 function controls(
-  getPersistent: jest.Mock,
-  controlPersistent: jest.Mock,
   options?: {
     capabilities?: string[];
     cua?: SessionComputerUseState;
@@ -54,9 +32,7 @@ function controls(
   const cua = options?.cua ?? cuaOff;
   return {
     selectedSessionId: "s1",
-    capabilities: new Set(options?.capabilities ?? ["persistent_v1", "computer_use_v1"]),
-    getPersistent,
-    controlPersistent,
+    capabilities: new Set(options?.capabilities ?? ["computer_use_v1"]),
     getSessionComputerUse: jest.fn(async () => cua),
     setSessionComputerUse: options?.setCua ?? jest.fn(async (_sessionId: string, enabled: boolean) => ({
       enabled,
@@ -82,7 +58,7 @@ function press(tree: ReactTestRenderer, label: string) {
 }
 
 function openMenu(tree: ReactTestRenderer) {
-  act(() => press(tree, "chat.sessionModesTrigger").props.onPress());
+  act(() => press(tree, "chat.sessionModesTriggerComputerUse").props.onPress());
 }
 
 afterEach(() => {
@@ -90,129 +66,33 @@ afterEach(() => {
 });
 
 test("capability gating hides the control from an older host", async () => {
-  const remote = controls(jest.fn(), jest.fn(), { capabilities: [] });
-  const tree = await render(remote);
+  const tree = await render(controls({ capabilities: [] }));
   expect(tree.root.findAllByType(Pressable)).toHaveLength(0);
   act(() => tree.unmount());
 });
 
-test("a draft only offers first-turn Persistent Mode, without contacting a session", async () => {
-  const remote = controls(jest.fn(), jest.fn());
-  remote.selectedSessionId = "";
-  remote.draft = true;
-  remote.setDraftPersistent = jest.fn();
-  const legacy = await render(remote);
-  expect(legacy.root.findAllByType(Pressable)).toHaveLength(0);
-  act(() => legacy.unmount());
-
-  remote.capabilities = new Set([...remote.capabilities, "persistent_prompt_v1"]);
-  for (const enabled of [false, true]) {
-    const tree = await render({ ...remote, draftPersistent: enabled });
-    const status = enabled ? "chat.persistentAwaitingGoal" : "chat.persistentOffStatus";
-    act(() => press(tree, `chat.persistentTitle: ${status}`).props.onPress());
-    const toggle = press(tree, enabled ? "chat.persistentDraftOff" : "chat.persistentStart");
-    expect(toggle.props["aria-checked"]).toBe(enabled);
-    expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseTitle")).toBe(false);
-    act(() => toggle.props.onPress());
-    expect(remote.setDraftPersistent).toHaveBeenLastCalledWith(!enabled);
-    act(() => tree.unmount());
-  }
-  expect(remote.getPersistent).not.toHaveBeenCalled();
-  expect(remote.controlPersistent).not.toHaveBeenCalled();
-  expect(remote.getSessionComputerUse).not.toHaveBeenCalled();
-});
-
-test("one icon opens a menu containing both execution modes", async () => {
-  const tree = await render(controls(jest.fn(async () => snapshot({})), jest.fn()));
-  const triggers = tree.root.findAll(item => item.props.accessibilityLabel === "chat.sessionModesTrigger" && typeof item.props.onPress === "function");
+test("one icon opens a menu containing only Computer Use", async () => {
+  const remote = controls();
+  const tree = await render(remote);
+  const triggers = tree.root.findAll(item => item.props.accessibilityLabel === "chat.sessionModesTriggerComputerUse" && typeof item.props.onPress === "function");
   expect(triggers).toHaveLength(1);
   openMenu(tree);
   expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.sessionModesTitle")).toBe(true);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentTitle")).toBe(true);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentHint")).toBe(true);
   expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseTitle")).toBe(true);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseHint")).toBe(true);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentTitle")).toBe(false);
+  expect((remote as unknown as { getPersistent?: unknown }).getPersistent).toBeUndefined();
+  expect((remote as unknown as { controlPersistent?: unknown }).controlPersistent).toBeUndefined();
   act(() => tree.unmount());
 });
 
-test("an active task opens details and its switch turns the mode off with the revision", async () => {
-  const next = snapshot({ phase: "paused", enabled: false, pauseReason: "user_off" });
-  const getPersistent = jest.fn(async () => snapshot({}));
-  const controlPersistent = jest.fn(async () => next);
-  const tree = await render(controls(getPersistent, controlPersistent));
-
-  openMenu(tree);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "修复失败的测试")).toBe(true);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "12.00")).toBe(false);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentAction.pause")).toBe(false);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentAction.stop")).toBe(false);
-
-  const off = press(tree, "chat.persistentAction.off");
-  await act(async () => {
-    await off.props.onPress();
-  });
-  expect(controlPersistent).toHaveBeenCalledWith("s1", { action: "off", expectedRevision: 4 });
-  act(() => tree.unmount());
-});
-
-test("turning an off resumable task back on resumes it through the switch", async () => {
-  const off = snapshot({ phase: "paused", enabled: false, pauseReason: "user_off" });
-  const getPersistent = jest.fn(async () => off);
-  const controlPersistent = jest.fn(async () => snapshot({}));
-  const tree = await render(controls(getPersistent, controlPersistent));
-
-  openMenu(tree);
-  const resume = press(tree, "chat.persistentAction.resume");
-  expect(resume.props.accessibilityRole).toBe("switch");
-
-  await act(async () => {
-    await resume.props.onPress();
-  });
-  expect(controlPersistent).toHaveBeenCalledWith("s1", { action: "resume", expectedRevision: 4 });
-  act(() => tree.unmount());
-});
-
-test("a completed task starts a fresh run without asking for an objective", async () => {
-  const done = snapshot({ phase: "done", enabled: false });
-  const started = snapshot({ phase: "active", enabled: true, objective: "整理发布说明" });
-  const getPersistent = jest.fn(async () => done);
-  const controlPersistent = jest.fn(async () => started);
-  const tree = await render(controls(getPersistent, controlPersistent));
-
-  openMenu(tree);
-  const start = press(tree, "chat.persistentStart");
-  expect(start.props.accessibilityRole).toBe("switch");
-  expect(start.props["aria-checked"]).toBe(false);
-  await act(async () => {
-    await start.props.onPress();
-  });
-  expect(controlPersistent).toHaveBeenCalledWith("s1", {
-    action: "start",
-    rootUserEntryId: "composer",
-    expectedRevision: 4,
-  });
-  expect(tree.root.findAllByType(TextInput)).toHaveLength(0);
-  act(() => tree.unmount());
-});
-
-test("a clarification question is answered in chat, so the menu only shows the waiting state", async () => {
-  const asking = snapshot({ phase: "active", enabled: true, objective: "", clarification: "你想先处理哪个模块？" });
-  const tree = await render(controls(jest.fn(async () => asking), jest.fn()));
-
-  openMenu(tree);
-  expect(press(tree, "chat.persistentAction.off").props["aria-checked"]).toBe(true);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentNeedsAnswer")).toBe(true);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.persistentClarifyChatHint")).toBe(true);
-  expect(tree.root.findAllByType(TextInput)).toHaveLength(0);
-  act(() => tree.unmount());
-});
-
-test("the same menu toggles the conversation Computer Use opt-in", async () => {
+test("the menu toggles the conversation Computer Use opt-in", async () => {
   const setCua = jest.fn(async (_sessionId: string, enabled: boolean) => ({
     enabled,
     globalEnabled: true,
     effective: enabled,
   }));
-  const tree = await render(controls(jest.fn(async () => snapshot({})), jest.fn(), { setCua }));
+  const tree = await render(controls({ setCua }));
   openMenu(tree);
   const toggle = tree.root.findAll(item => item.props.accessibilityRole === "switch" && item.props.accessibilityLabel.startsWith("chat.computerUse"))[0]!;
   expect(toggle).toBeTruthy();
@@ -225,23 +105,14 @@ test("the same menu toggles the conversation Computer Use opt-in", async () => {
   act(() => tree.unmount());
 });
 
-test("hides Computer Use while the global switch is off", async () => {
-  const tree = await render(controls(jest.fn(async () => snapshot({})), jest.fn(), {
-    cua: { enabled: true, globalEnabled: false, effective: false },
-  }));
-  expect(tree.root.findAll(item => item.props.accessibilityLabel === "chat.sessionModesTriggerPersistent" && typeof item.props.onPress === "function")).toHaveLength(1);
-  act(() => press(tree, "chat.sessionModesTriggerPersistent").props.onPress());
-  expect(tree.root.findAll(item => item.props.accessibilityRole === "switch" && item.props.accessibilityLabel.startsWith("chat.computerUse"))).toHaveLength(0);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseTitle")).toBe(false);
+test("hides the control while the global Computer Use switch is off", async () => {
+  const tree = await render(controls({ cua: { enabled: true, globalEnabled: false, effective: false } }));
+  expect(tree.root.findAllByType(Pressable)).toHaveLength(0);
   act(() => tree.unmount());
 });
 
-test("hides Computer Use when the model does not accept images", async () => {
-  const tree = await render(controls(jest.fn(async () => snapshot({})), jest.fn(), {
-    cua: { enabled: true, globalEnabled: true, effective: true, modelSupportsImages: false },
-  }));
-  act(() => press(tree, "chat.sessionModesTriggerPersistent").props.onPress());
-  expect(tree.root.findAll(item => item.props.accessibilityRole === "switch" && item.props.accessibilityLabel.startsWith("chat.computerUse"))).toHaveLength(0);
-  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.computerUseTitle")).toBe(false);
+test("hides the control when the model does not accept images", async () => {
+  const tree = await render(controls({ cua: { enabled: true, globalEnabled: true, effective: true, modelSupportsImages: false } }));
+  expect(tree.root.findAllByType(Pressable)).toHaveLength(0);
   act(() => tree.unmount());
 });

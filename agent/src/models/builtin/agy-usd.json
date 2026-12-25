@@ -13,6 +13,13 @@
     "outputUsd": 20,
     "cachedUsd": 0.2
   },
+  "gemini-helium": {
+    "context": 1048576,
+    "output": 65536,
+    "inputUsd": 1.5,
+    "outputUsd": 7.5,
+    "cachedUsd": 0.075
+  },
   "gemini-4-hydrogen": {
     "context": 1048576,
     "output": 65536,

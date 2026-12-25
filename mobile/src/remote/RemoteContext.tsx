@@ -40,8 +40,6 @@ import type {
   MobileAttachment,
   PairedDesktop,
   Presence,
-  PersistentSnapshot,
-  PersistentTask,
   RemoteCredentials,
   RemoteModel,
   RemoteSession,
@@ -111,8 +109,6 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   draft: boolean;
   draftMode: "chat" | "workspace";
   draftWorkspaceId: string;
-  draftPersistent: boolean;
-  setDraftPersistent(enabled: boolean): void;
   timeline: TimelineState;
   timelinePending: boolean;
   timelineSyncStatus: import("@future-os/remote-client/syncEngine").TimelineSyncStatus;
@@ -292,8 +288,6 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   ): Promise<QueuedAttachmentUpload[]>;
   /** Request manual context compaction; resolves with the operation to correlate. */
   compactContext(): Promise<{ sessionId: string; operationId: string }>;
-  getPersistent(sessionId: string): Promise<PersistentSnapshot>;
-  controlPersistent(sessionId: string, input: Record<string, unknown>): Promise<PersistentSnapshot>;
   getSessionComputerUse?(sessionId: string): Promise<SessionComputerUseState>;
   setSessionComputerUse?(sessionId: string, enabled: boolean): Promise<SessionComputerUseState>;
   /** Await that operation's terminal outcome (never rejects; `timeout` on expiry). */
@@ -490,7 +484,6 @@ function samePublishedData(previous: RuntimeEntry | undefined, next: RuntimeEntr
     && previous.catalog.approvalTier === next.catalog.approvalTier
     && previous.catalog.sandboxAvailable === next.catalog.sandboxAvailable
     && previous.catalog.sandboxCode === next.catalog.sandboxCode
-    && previous.conversation.draftPersistent === next.conversation.draftPersistent
     && previous.conversation.modelId === next.conversation.modelId
     && previous.conversation.thinkingLevel === next.conversation.thinkingLevel
     && previous.conversation.sessionUsage === next.conversation.sessionUsage;
@@ -702,8 +695,6 @@ function machineSurface(
     draft: runtime?.draft ?? false,
     draftMode: runtime?.draftMode ?? "chat",
     draftWorkspaceId: runtime?.draftWorkspaceId ?? "",
-    draftPersistent: runtime?.draft === true && runtime.conversation.draftPersistent,
-    setDraftPersistent: runtime?.conversation.setDraftPersistent ?? noop,
     streaming: runtime?.streaming ?? false,
     compacting: runtime?.compacting ?? false,
     modelId: runtime?.conversation.modelId ?? "",
@@ -746,23 +737,6 @@ function machineSurface(
     compactContext: runtime?.conversation.compactContext ?? (async () => {
       throw new Error("not_connected");
     }),
-    getPersistent: async (sessionId: string): Promise<PersistentSnapshot> => {
-      const client = runtime?.connection.clientRef.current;
-      if (!client) throw new Error("not_connected");
-      const response = await client.request<PersistentSnapshot>({ type: "get_persistent", sessionId }, "list");
-      if (response.success === false) throw new Error(response.error ?? "persistent_read_failed");
-      return response.data ?? { enabled: false, task: null };
-    },
-    controlPersistent: async (sessionId: string, input: Record<string, unknown>): Promise<PersistentSnapshot> => {
-      const client = runtime?.connection.clientRef.current;
-      if (!client) throw new Error("not_connected");
-      const response = await client.request<{ enabled: boolean; task: PersistentTask }>(
-        { type: "persistent_control", sessionId, persistent: input },
-        "list",
-      );
-      if (response.success === false) throw new Error(response.error ?? "persistent_control_failed");
-      return { enabled: response.data?.enabled ?? false, task: response.data?.task ?? null };
-    },
     getSessionComputerUse: async (sessionId: string): Promise<SessionComputerUseState> => {
       const client = runtime?.connection.clientRef.current;
       if (!client) throw new Error("not_connected");
@@ -1409,7 +1383,6 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     activeRuntime?.conversation.probeGitRepo,
     activeRuntime?.conversation.getGitCommit,
     activeRuntime?.conversation.listSkills,
-    activeRuntime?.conversation.draftPersistent,
     activeRuntime?.conversation.modelId,
     activeRuntime?.conversation.newConversation,
     activeRuntime?.conversation.prepareAttachment,

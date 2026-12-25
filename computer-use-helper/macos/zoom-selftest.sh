@@ -730,7 +730,21 @@ do {
         cuaAssert(FullScreenStreamCapture.startTimeout == 1.5 && FullScreenStreamCapture.freshFrameTimeout == 0.45, "stream start/fresh bounds retained")
     }
 
-    print("SELFTEST PASS: zoom base, consecutive zooms, click mapping, window-scoped zoom, response fields, multibyte JSON, stream latest-frame buffer, freshness barrier, idle stop, pixel-buffer conversion, P2 frame/tree guards, receipts, persist/path, protocol metadata/echo, session isolation, deadline, image handles, screenshot byte pruning, AXObserver cache/invalidation, adaptive click tail, vImage/CoreGraphics scaling, Retina/multi-screen/occlusion, stream boundaries")
+    // ── Permission drag panel: placement, copy, feature advertisement ──
+    let visible = CGRect(x: 0, y: 90, width: 1920, height: 930)
+    let panelFrame = permissionDragPanelFrame(visibleFrame: visible, size: permissionDragPanelSize)
+    cuaAssert(panelFrame.width == permissionDragPanelSize.width && panelFrame.height == permissionDragPanelSize.height, "drag panel keeps its preferred size on a large screen: \(panelFrame)")
+    cuaAssert(panelFrame.maxX == visible.maxX - permissionDragPanelMargin && panelFrame.maxY == visible.maxY - permissionDragPanelMargin, "drag panel hugs the top-right corner so it never covers the permission list: \(panelFrame)")
+    let tinyFrame = permissionDragPanelFrame(visibleFrame: CGRect(x: 0, y: 0, width: 300, height: 200), size: permissionDragPanelSize)
+    cuaAssert(tinyFrame.width <= 300 - permissionDragPanelMargin * 2 && tinyFrame.minX >= permissionDragPanelMargin && tinyFrame.minY >= permissionDragPanelMargin, "drag panel stays inside a tiny screen: \(tinyFrame)")
+    let zhStrings = permissionDragStrings(language: "zh-Hans-CN")
+    let enStrings = permissionDragStrings(language: "en-US")
+    cuaAssert(zhStrings.title.contains("拖") && zhStrings.hint.contains("FutureOS Computer Use"), "Chinese drag copy names the action and the app: \(zhStrings)")
+    cuaAssert(enStrings.title.contains("Drag") && enStrings.hint.contains("FutureOS Computer Use"), "English drag copy names the action and the app: \(enStrings)")
+    let statusFeature = statusPayload()
+    cuaAssert((statusFeature["features"] as? [String])?.contains("permission-drag") == true, "status advertises permission-drag so clients show the hint only against a helper that floats the panel: \(String(describing: statusFeature["features"]))")
+
+    print("SELFTEST PASS: zoom base, consecutive zooms, click mapping, window-scoped zoom, response fields, multibyte JSON, stream latest-frame buffer, freshness barrier, idle stop, pixel-buffer conversion, P2 frame/tree guards, receipts, persist/path, protocol metadata/echo, session isolation, deadline, image handles, screenshot byte pruning, AXObserver cache/invalidation, adaptive click tail, vImage/CoreGraphics scaling, Retina/multi-screen/occlusion, stream boundaries, permission drag panel")
 } catch {
     FileHandle.standardError.write(Data("SELFTEST ERROR: \(error)\n".utf8))
     exit(1)

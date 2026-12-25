@@ -1,15 +1,15 @@
 import type { TFunction } from "i18next";
 import type { RemoteControls } from "../../../remote/RemoteContext";
-import type { PersistentSnapshot, SessionComputerUseState } from "../../../remote/types";
-import { Infinity as InfinityIcon, MousePointer2, SlidersHorizontal } from "lucide-react-native";
+import type { SessionComputerUseState } from "../../../remote/types";
+import { MousePointer2, SlidersHorizontal } from "lucide-react-native";
 import { useCallback, useEffect, useState } from "react";
 import { AppState, Modal, Pressable, Text, View } from "react-native";
 import { useTheme } from "../../../theme/ThemeContext";
 
 /**
- * One compact icon for the phone composer's two execution modes: Persistent
- * Mode and Computer Use. The host owns the task and schedule; this surface only
- * reads snapshots and sends explicit actions or toggles.
+ * One compact icon for the phone composer's Computer Use switch. Persistent
+ * Mode is shelved and no longer offered here. The host owns the switch; this
+ * surface only reads a snapshot and sends an explicit toggle.
  */
 export function SessionModesComposerControl({
   disabled,
@@ -22,28 +22,13 @@ export function SessionModesComposerControl({
 }) {
   const { colors } = useTheme();
   const sessionId = remote.selectedSessionId;
-  const draft = remote.draft && !sessionId;
-  const persistentSupported = draft
-    ? remote.capabilities?.has("persistent_prompt_v1") === true
-    : !!sessionId && remote.capabilities?.has("persistent_v1") === true
-      && typeof remote.getPersistent === "function";
   const computerUseSupported = !!sessionId && remote.capabilities?.has("computer_use_v1") === true
     && typeof remote.getSessionComputerUse === "function"
     && typeof remote.setSessionComputerUse === "function";
-  const [snapshot, setSnapshot] = useState<PersistentSnapshot | null>(null);
   const [computerUse, setComputerUse] = useState<SessionComputerUseState | null>(null);
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [computerUseBusy, setComputerUseBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const loadPersistent = useCallback(() => {
-    if (!persistentSupported || !sessionId) {
-      setSnapshot(null);
-      return;
-    }
-    void remote.getPersistent(sessionId).then(setSnapshot).catch(() => setSnapshot(null));
-  }, [remote, sessionId, persistentSupported]);
 
   const loadComputerUse = useCallback(() => {
     if (!computerUseSupported || !sessionId || !remote.getSessionComputerUse) {
@@ -55,63 +40,26 @@ export function SessionModesComposerControl({
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial snapshot read is the external subscription
-    loadPersistent();
     loadComputerUse();
     const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") {
-        loadPersistent();
+      if (state === "active")
         loadComputerUse();
-      }
     });
     return () => sub.remove();
-  }, [loadComputerUse, loadPersistent]);
+  }, [loadComputerUse]);
 
   const showComputerUse = computerUseSupported && computerUse?.globalEnabled === true && computerUse?.modelSupportsImages !== false;
 
-  if (!persistentSupported && !showComputerUse)
+  if (!showComputerUse)
     return null;
 
-  const task = draft ? null : snapshot?.task;
-  const on = draft ? remote.draftPersistent : !!task && (task.phase === "active" || task.phase === "waiting") && task.enabled;
-  const paused = task?.phase === "paused" && task.enabled;
-  const resumable = task?.phase === "paused" && !task.enabled;
-  const taskShowing = !!task && task.phase !== "done" && task.phase !== "stopped";
-  const awaitingObjective = on && !task?.objective?.trim();
-  const clarification = task?.clarification;
-
-  const control = async (input: Record<string, unknown>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await remote.controlPersistent(sessionId, input);
-      setSnapshot(next);
-      // One tap opens Persistent Mode. Any clarification question is posted
-      // into the conversation, so the menu closes and the user just replies.
-      setOpen(false);
-      return next;
-    }
-    catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("chat.persistentFailed"));
-      return null;
-    }
-    finally {
-      setBusy(false);
-    }
-  };
-
-  const enabled = on || paused;
-  const togglePersistent = () => {
-    if (draft) {
-      remote.setDraftPersistent(!enabled);
-      setOpen(false);
-      return;
-    }
-    void control({
-      action: enabled ? "off" : resumable ? "resume" : "start",
-      ...(!enabled && !resumable ? { rootUserEntryId: "composer" } : {}),
-      expectedRevision: task?.revision,
-    });
-  };
+  const computerUseOn = computerUse?.effective === true;
+  const computerUseStatus = !computerUse
+    ? t("chat.computerUseUnavailable")
+    : computerUseOn
+      ? t("chat.computerUseOn")
+      : t("chat.computerUseOff");
+  const computerUseHint = t("chat.computerUseHint");
 
   const toggleComputerUse = async () => {
     if (!computerUse || !remote.setSessionComputerUse)
@@ -129,57 +77,23 @@ export function SessionModesComposerControl({
     }
   };
 
-  const label = awaitingObjective
-    ? clarification
-      ? t("chat.persistentNeedsAnswer")
-      : t("chat.persistentAwaitingGoal")
-    : task?.phase === "waiting"
-      ? t("chat.persistentWaiting")
-      : task?.phase === "paused"
-        ? t("chat.persistentPaused")
-        : task?.phase === "done"
-          ? t("chat.persistentDone")
-          : task?.phase === "stopped"
-            ? t("chat.persistentOffStatus")
-            : task
-              ? t("chat.persistentActive")
-              : t("chat.persistentOffStatus");
-  const persistentStatus = persistentSupported ? label : t("chat.persistentUnavailable");
-  const computerUseOn = computerUse?.effective === true;
-  const computerUseStatus = !computerUse
-    ? t("chat.computerUseUnavailable")
-    : computerUseOn
-      ? t("chat.computerUseOn")
-      : t("chat.computerUseOff");
-  const computerUseHint = t("chat.computerUseHint");
-  const lit = enabled || (showComputerUse && computerUseOn);
-
   return (
     <>
       <Pressable
-        accessibilityLabel={draft
-          ? `${t("chat.persistentTitle")}: ${persistentStatus}`
-          : showComputerUse
-            ? t("chat.sessionModesTrigger", {
-                persistent: persistentStatus,
-                computerUse: computerUseStatus,
-              })
-            : t("chat.sessionModesTriggerPersistent", { persistent: persistentStatus })}
+        accessibilityLabel={t("chat.sessionModesTriggerComputerUse", { computerUse: computerUseStatus })}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         disabled={disabled}
         onPress={() => {
-          if (!open) {
-            loadPersistent();
+          if (!open)
             loadComputerUse();
-          }
           setOpen(true);
         }}
         style={{ paddingHorizontal: 6, alignItems: "center", opacity: disabled ? 0.4 : 1 }}
       >
         <View>
-          <SlidersHorizontal color={lit ? colors.accent : colors.inkSoft} size={18} />
-          {lit && (
+          <SlidersHorizontal color={computerUseOn ? colors.accent : colors.inkSoft} size={18} />
+          {computerUseOn && (
             <View
               style={{
                 position: "absolute",
@@ -199,104 +113,37 @@ export function SessionModesComposerControl({
           <Pressable onPress={() => {}} style={{ backgroundColor: colors.surface, borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 18, gap: 10 }}>
             <Text style={{ color: colors.ink, fontSize: 17, fontWeight: "600" }}>{t("chat.sessionModesTitle")}</Text>
 
-            {persistentSupported && (
-              <View style={{ gap: 6 }}>
-                <Pressable
-                  accessibilityLabel={enabled
-                    ? draft ? t("chat.persistentDraftOff") : t("chat.persistentAction.off")
-                    : resumable ? t("chat.persistentAction.resume") : t("chat.persistentStart")}
-                  accessibilityRole="switch"
-                  aria-checked={enabled}
-                  accessibilityState={{ disabled: disabled || busy }}
-                  disabled={disabled || busy}
-                  onPress={togglePersistent}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6, opacity: disabled || busy ? 0.5 : 1 }}
+            <View style={{ gap: 4 }}>
+              <Pressable
+                accessibilityLabel={computerUseOn ? t("chat.computerUseToggleOn") : t("chat.computerUseToggleOff")}
+                accessibilityRole="switch"
+                aria-checked={computerUse?.enabled === true}
+                accessibilityState={{ disabled: disabled || !computerUse }}
+                disabled={disabled || computerUseBusy || !computerUse}
+                onPress={() => void toggleComputerUse()}
+                style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6, opacity: disabled || !computerUse ? 0.5 : 1 }}
+              >
+                <MousePointer2 color={computerUseOn ? colors.accent : colors.inkSoft} size={18} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.ink, fontWeight: "600" }}>{t("chat.computerUseTitle")}</Text>
+                  <Text style={{ color: computerUseOn ? colors.accent : colors.inkMuted, fontSize: 12 }}>{computerUseStatus}</Text>
+                </View>
+                <View
+                  style={{
+                    width: 34,
+                    height: 20,
+                    borderRadius: 10,
+                    backgroundColor: computerUse?.enabled === true ? colors.accent : colors.line,
+                    justifyContent: "center",
+                    paddingHorizontal: 2,
+                    alignItems: computerUse?.enabled === true ? "flex-end" : "flex-start",
+                  }}
                 >
-                  <InfinityIcon color={enabled ? colors.accent : colors.inkSoft} size={18} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: colors.ink, fontWeight: "600" }}>{t("chat.persistentTitle")}</Text>
-                    <Text style={{ color: enabled ? colors.accent : colors.inkMuted, fontSize: 12 }}>{persistentStatus}</Text>
-                  </View>
-                  <View
-                    style={{
-                      width: 34,
-                      height: 20,
-                      borderRadius: 10,
-                      backgroundColor: enabled ? colors.accent : colors.line,
-                      justifyContent: "center",
-                      paddingHorizontal: 2,
-                      alignItems: enabled ? "flex-end" : "flex-start",
-                    }}
-                  >
-                    <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface }} />
-                  </View>
-                </Pressable>
-                <Text style={{ color: colors.inkMuted, fontSize: 12 }}>
-                  {t(draft ? "chat.persistentDraftHint" : "chat.persistentHint")}
-                </Text>
-                {taskShowing && (
-                  <>
-                    {task?.objective ? <Text style={{ color: colors.ink }}>{task.objective}</Text> : null}
-                    {awaitingObjective && (
-                      <Text style={{ color: colors.inkMuted }}>
-                        {clarification ? t("chat.persistentClarifyChatHint") : t("chat.persistentAwaitingHint")}
-                      </Text>
-                    )}
-                    {task?.progress ? <Text style={{ color: colors.inkMuted }}>{task.progress}</Text> : null}
-                    <Text style={{ color: colors.inkMuted }}>
-                      {task?.rounds}
-                      /
-                      {task?.limits.maxRounds}
-                      {" · "}
-                      {(task!.spentMicros / 1_000_000).toFixed(2)}
-                      {" Credits"}
-                      {task!.reservedMicros ? ` + ${(task!.reservedMicros / 1_000_000).toFixed(2)} reserved` : ""}
-                      {typeof task!.limits.maxCreditsMicros === "number" ? ` / ${(task!.limits.maxCreditsMicros / 1_000_000).toFixed(2)}` : ""}
-                      {task!.softLimitWarned ? " · soft limit" : ""}
-                    </Text>
-                    {task?.pauseReason ? <Text style={{ color: colors.inkMuted }}>{task.pauseReason}</Text> : null}
-                  </>
-                )}
-              </View>
-            )}
-
-            {persistentSupported && showComputerUse && (
-              <View style={{ backgroundColor: colors.line, height: 1 }} />
-            )}
-
-            {showComputerUse && (
-              <View style={{ gap: 4 }}>
-                <Pressable
-                  accessibilityLabel={computerUseOn ? t("chat.computerUseToggleOn") : t("chat.computerUseToggleOff")}
-                  accessibilityRole="switch"
-                  aria-checked={computerUse?.enabled === true}
-                  accessibilityState={{ disabled: disabled || !computerUse }}
-                  disabled={disabled || computerUseBusy || !computerUse}
-                  onPress={() => void toggleComputerUse()}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6, opacity: disabled || !computerUse ? 0.5 : 1 }}
-                >
-                  <MousePointer2 color={computerUseOn ? colors.accent : colors.inkSoft} size={18} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: colors.ink, fontWeight: "600" }}>{t("chat.computerUseTitle")}</Text>
-                    <Text style={{ color: computerUseOn ? colors.accent : colors.inkMuted, fontSize: 12 }}>{computerUseStatus}</Text>
-                  </View>
-                  <View
-                    style={{
-                      width: 34,
-                      height: 20,
-                      borderRadius: 10,
-                      backgroundColor: computerUse?.enabled === true ? colors.accent : colors.line,
-                      justifyContent: "center",
-                      paddingHorizontal: 2,
-                      alignItems: computerUse?.enabled === true ? "flex-end" : "flex-start",
-                    }}
-                  >
-                    <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface }} />
-                  </View>
-                </Pressable>
-                <Text style={{ color: colors.inkMuted, fontSize: 12 }}>{computerUseHint}</Text>
-              </View>
-            )}
+                  <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface }} />
+                </View>
+              </Pressable>
+              <Text style={{ color: colors.inkMuted, fontSize: 12 }}>{computerUseHint}</Text>
+            </View>
 
             {error && <Text style={{ color: colors.danger }}>{error}</Text>}
           </Pressable>
