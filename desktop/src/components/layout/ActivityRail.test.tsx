@@ -233,6 +233,26 @@ describe("activity rail conversation hierarchy", () => {
     }
   });
 
+  it("hides the load-more row when the scope reports no rows left", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const p: ComponentProps<typeof ActivityRail> = {
+      ...props([thread("chat-row")]),
+      threadScopeHasMore: () => true,
+      threadScopeRemaining: () => 0,
+    };
+    act(() => root.render(<ActivityRail {...p} />));
+    await flushAsync();
+    try {
+      expect(container.querySelector("[data-testid='rail-load-more']")).toBeNull();
+    }
+    finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it("keeps the workspace header's name on its first-level title column", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);

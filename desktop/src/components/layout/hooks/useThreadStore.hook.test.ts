@@ -277,6 +277,34 @@ describe("useThreadStore", () => {
     h.unmount();
   });
 
+  it("keeps a deleted open thread removed when a later refresh races it", async () => {
+    const h = await mountStore();
+    let releaseFirst!: (page: ReturnType<typeof pageOf>) => void;
+    listThreadsPage.mockReturnValueOnce(new Promise<ReturnType<typeof pageOf>>((resolve) => {
+      releaseFirst = resolve;
+    }));
+    listThreadsPage.mockResolvedValue(pageOf([thread("t2")]));
+    let firstRefresh!: Promise<void>;
+    act(() => {
+      firstRefresh = h.current.refreshStore(undefined, { removedThreadIds: ["t1"] });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listThreadsPage).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await h.current.refreshStore();
+    });
+    expect(h.current.threads.map(t => t.id)).toEqual(["t2"]);
+    expect(h.current.activeThreadId).toBe("t2");
+    await act(async () => {
+      releaseFirst(pageOf([thread("t2")]));
+      await firstRefresh;
+    });
+    h.unmount();
+  });
+
   /**
    * Archiving the conversation that is open.
    *
