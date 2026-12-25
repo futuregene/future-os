@@ -6,16 +6,17 @@ import { useTranslation } from "react-i18next";
 import { Overlay } from "../../../components/ui/Overlay";
 import { useImageGallery } from "../imageGallery";
 import { LinkContextMenu } from "./LinkContextMenu";
-import { useLinkContextMenu } from "./useLinkContextMenu";
-import { useSaveImage } from "./useSaveImage";
+import { useImageContextMenu } from "./useImageContextMenu";
 
 /**
  * A source-keyed instance prevents an old load/error from poisoning a new URL.
  * Linked images leave activation to their enclosing anchor, never nest buttons.
  *
  * `sourcePath` is the local file behind an `asset:` preview URL: when present,
- * the image's right-click menu offers "Save Image…" through the OS save dialog
- * (the webview's native download does nothing for custom-scheme URLs).
+ * the image's right-click menu saves the original through the OS save dialog
+ * instead of relying on the webview's native menu (whose "Download Image" does
+ * nothing for custom-scheme URLs on macOS). Remote images get the same
+ * app-owned menu so the buttons and language match on every platform.
  */
 export function MarkdownImageView(props: { alt: string; src: string; sourcePath?: string; title?: string; linked?: boolean; width?: number }) {
   return <ImageView key={props.src} {...props} />;
@@ -33,8 +34,11 @@ function ImageView({ alt, src, sourcePath, title, linked = false, width }: { alt
   const [preview, setPreview] = useState<OpenPreview | null>(null);
   const gallery = useImageGallery();
   const galleryId = useId();
-  const menu = useLinkContextMenu();
-  const saveImage = useSaveImage(sourcePath, alt);
+  const { controller: menu, items: menuItems } = useImageContextMenu({
+    sourcePath,
+    src,
+    fallbackName: alt || title,
+  });
 
   // Join this document's gallery. Registration happens per mounted picture, so
   // the Map's insertion order is the order the reply drew them — the same order
@@ -85,14 +89,14 @@ function ImageView({ alt, src, sourcePath, title, linked = false, width }: { alt
               aria-label={t("image.preview", { name: alt || title || t("image.defaultName") })}
               className="block max-w-full cursor-zoom-in rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               onClick={openPreview}
-              onContextMenu={sourcePath ? menu.open : undefined}
+              onContextMenu={menu.open}
               type="button"
             >
               {image}
             </button>
           )}
-      {sourcePath && !linked
-        ? <LinkContextMenu controller={menu} items={[{ label: t("image.save"), onSelect: () => void saveImage() }]} />
+      {!linked
+        ? <LinkContextMenu controller={menu} items={menuItems} />
         : null}
       {!linked && preview && createPortal(
         <ImageLightbox images={preview.images} index={preview.index} onClose={() => setPreview(null)} />,
@@ -111,8 +115,11 @@ function ImageLightbox({ images, index: initialIndex, onClose }: OpenPreview & {
   const lastStepRef = useRef(0);
   const count = images.length;
   const current = images[index] ?? images[0]!;
-  const menu = useLinkContextMenu();
-  const saveImage = useSaveImage(current.sourcePath, current.alt || current.title);
+  const { controller: menu, items: menuItems } = useImageContextMenu({
+    sourcePath: current.sourcePath,
+    src: current.src,
+    fallbackName: current.alt || current.title,
+  });
   const step = useCallback((delta: number) => {
     if (count < 2)
       return;
@@ -201,14 +208,12 @@ function ImageLightbox({ images, index: initialIndex, onClose }: OpenPreview & {
             if (image.naturalHeight)
               image.style.width = `min(${2 * image.naturalWidth}px, (100vh - 1.5rem) * ${image.naturalWidth / image.naturalHeight})`;
           }}
-          onContextMenu={current.sourcePath ? menu.open : undefined}
+          onContextMenu={menu.open}
           onError={onClose}
           src={current.src}
         />
       </Overlay>
-      {current.sourcePath
-        ? <LinkContextMenu controller={menu} items={[{ label: t("image.save"), onSelect: () => void saveImage() }]} />
-        : null}
+      <LinkContextMenu controller={menu} items={menuItems} />
     </div>
   );
 }

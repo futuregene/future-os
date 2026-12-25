@@ -1289,6 +1289,8 @@ mod gui {
                 import_ephemeral_attachment,
                 delete_temp_attachment,
                 export_artifact_file,
+                copy_image_to_clipboard,
+                download_image,
                 initialize_app_store,
                 get_app_settings,
                 update_app_settings,

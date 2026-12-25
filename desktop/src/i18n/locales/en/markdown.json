@@ -7,9 +7,13 @@
     "retry": "Retry image",
     "preview": "Enlarge {{name}}",
     "defaultName": "image",
-    "save": "Save Image…",
+    "save": "Save Image As…",
     "saveTitle": "Save Image",
-    "saveFailed": "Couldn't save image: {{detail}}"
+    "saveFailed": "Couldn't save image: {{detail}}",
+    "copy": "Copy Image",
+    "copyLink": "Copy Image Link",
+    "copyFailed": "Couldn't copy image: {{detail}}",
+    "copyLinkFailed": "Couldn't copy image link: {{detail}}"
   },
   "embed": {
     "artifactPayloadInvalid": "artifact payload is invalid",

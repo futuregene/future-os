@@ -100,13 +100,14 @@ async function openCardMenu(index = 0) {
  * index, never across the whole container.
  */
 function menuItemIn(cardIndex: number, label: string): HTMLButtonElement | undefined {
-  const panel = container.querySelectorAll<HTMLElement>("div.z-50")[cardIndex];
+  // The menu is portaled to the body so layout containment cannot move it.
+  const panel = document.querySelectorAll<HTMLElement>("div.z-50")[cardIndex];
   return [...(panel?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
     .find(button => (button.textContent ?? "").trim() === label);
 }
 
 function menuItem(label: string): HTMLButtonElement | undefined {
-  const panels = container.querySelectorAll<HTMLElement>("div.z-50");
+  const panels = document.querySelectorAll<HTMLElement>("div.z-50");
   const panel = panels[panels.length - 1];
   return [...(panel?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
     .find(button => (button.textContent ?? "").trim() === label);

@@ -6,8 +6,7 @@ import { prepareImagePreviewUrl } from "../../integrations/storage/files";
 import { cn } from "../../lib/cn";
 import { useAsyncResource } from "../../lib/useAsyncResource";
 import { LinkContextMenu } from "../markdown/renderers/LinkContextMenu";
-import { useLinkContextMenu } from "../markdown/renderers/useLinkContextMenu";
-import { useSaveImage } from "../markdown/renderers/useSaveImage";
+import { useImageContextMenu } from "../markdown/renderers/useImageContextMenu";
 import {
   clampScale,
   clampTranslation,
@@ -75,8 +74,7 @@ export function ImagePreview({
   navigation?: ImageNavigation;
 }) {
   const { t } = useTranslation("markdown");
-  const menu = useLinkContextMenu();
-  const saveImage = useSaveImage(path, name);
+  const { controller: menu, items: menuItems } = useImageContextMenu({ sourcePath: path, fallbackName: name });
   const { data: src, error, loading } = useAsyncResource<string | null>(
     () => prepareImagePreviewUrl(path),
     [path],
@@ -346,7 +344,7 @@ export function ImagePreview({
             />
           )
         : null}
-      <LinkContextMenu controller={menu} items={[{ label: t("image.save"), onSelect: () => void saveImage() }]} />
+      <LinkContextMenu controller={menu} items={menuItems} />
     </>
   );
 }

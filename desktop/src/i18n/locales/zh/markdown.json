@@ -7,9 +7,13 @@
     "retry": "重新加载图片",
     "preview": "放大查看{{name}}",
     "defaultName": "图片",
-    "save": "保存图片…",
+    "save": "将图像另存为…",
     "saveTitle": "保存图片",
-    "saveFailed": "保存图片失败：{{detail}}"
+    "saveFailed": "保存图片失败：{{detail}}",
+    "copy": "复制图像",
+    "copyLink": "复制图像链接",
+    "copyFailed": "复制图像失败：{{detail}}",
+    "copyLinkFailed": "复制图像链接失败：{{detail}}"
   },
   "embed": {
     "artifactPayloadInvalid": "artifact 数据无效",
