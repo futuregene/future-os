@@ -194,6 +194,7 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         "probe_sandbox" => return settings::handle_probe_sandbox(id),
         "probe_windows_sandbox" => return settings::handle_probe_windows_sandbox(id),
         "reset_windows_sandbox" => return settings::handle_reset_windows_sandbox(id),
+        "get_computer_use_setting" => return settings::handle_get_computer_use_setting(id),
         "get_computer_use_status" => return settings::handle_get_computer_use_status(id),
         "set_computer_use_enabled" => return settings::handle_set_computer_use_enabled(&cmd, id),
         "request_computer_use_permissions" => {

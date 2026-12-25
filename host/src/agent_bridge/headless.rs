@@ -200,6 +200,7 @@ async fn run_prepared_prompt_inner(
         thinking_level,
         busy_policy,
         choice,
+        computer_use_enabled: None,
     };
     let (agent_accepted_tx, agent_accepted_rx) = tokio::sync::oneshot::channel();
     // Poll acceptance alongside the prompt in this task. A spawned JoinHandle

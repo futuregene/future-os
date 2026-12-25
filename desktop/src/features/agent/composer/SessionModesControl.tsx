@@ -15,34 +15,68 @@ export interface SessionComputerUseState {
 }
 
 /**
+ * New-conversation mode: no agent session exists until the first message
+ * creates one, so the switch edits a draft opt-in that the first prompt carries
+ * to the session it creates (see `ComposerSendPayload.computerUseEnabled`).
+ */
+export interface DraftComputerUseState {
+  enabled: boolean;
+  /** Whether the selected model declares image input; Computer Use needs vision. */
+  modelSupportsImages?: boolean;
+  onChange: (enabled: boolean) => void;
+}
+
+/**
  * One compact icon for the conversation's Computer Use switch. Persistent Mode
  * is shelved and no longer reachable from the composer. The global Computer Use
  * setting remains the outer gate.
+ *
+ * With `draft` instead of `sessionId` (the new-conversation screen) the switch
+ * edits the caller's draft opt-in, and reads only the saved master switch —
+ * never the status probe, which would launch the helper before the reader asked
+ * for anything.
  */
 export function SessionModesControl({
   sessionId,
+  draft,
   disabled,
 }: {
-  sessionId: string;
+  sessionId?: string;
+  draft?: DraftComputerUseState;
   disabled?: boolean;
 }) {
   const { i18n } = useTranslation("agent");
   const zh = i18n.language.startsWith("zh");
-  const [computerUse, setComputerUse] = useState<SessionComputerUseState | null>(null);
+  const [sessionComputerUse, setSessionComputerUse] = useState<SessionComputerUseState | null>(null);
+  const [draftGlobalEnabled, setDraftGlobalEnabled] = useState<boolean | null>(null);
   const [computerUseBusy, setComputerUseBusy] = useState(false);
+  const draftMode = draft !== undefined;
 
   const loadComputerUse = useCallback(() => {
-    invokeCommand<SessionComputerUseState>("get_session_computer_use", { sessionId })
+    if (sessionId) {
+      invokeCommand<SessionComputerUseState>("get_session_computer_use", { sessionId })
+        .then((next) => {
+          if (next && typeof next.enabled === "boolean")
+            setSessionComputerUse(next);
+        })
+        .catch(() => setSessionComputerUse(null));
+      return;
+    }
+    if (!draftMode)
+      return;
+    invokeCommand<{ enabled: boolean }>("get_computer_use_setting")
       .then((next) => {
         if (next && typeof next.enabled === "boolean")
-          setComputerUse(next);
+          setDraftGlobalEnabled(next.enabled);
       })
-      .catch(() => setComputerUse(null));
-  }, [sessionId]);
+      .catch(() => setDraftGlobalEnabled(null));
+  }, [draftMode, sessionId]);
 
   useEffect(() => {
     loadComputerUse();
     const onAgentEvent = (raw: Event) => {
+      if (!sessionId)
+        return;
       const detail = (raw as CustomEvent<{
         sessionId?: string;
         eventType?: string;
@@ -52,7 +86,7 @@ export function SessionModesControl({
         return;
       if (detail.eventType === "session_computer_use_changed") {
         const payload = detail.payload;
-        setComputerUse({
+        setSessionComputerUse({
           enabled: !!payload.enabled,
           globalEnabled: !!payload.globalEnabled,
           effective: !!payload.effective,
@@ -62,19 +96,38 @@ export function SessionModesControl({
     };
     const onFocus = () => loadComputerUse();
     const onGlobalChange = () => loadComputerUse();
-    window.addEventListener("future:agent-event", onAgentEvent);
+    if (sessionId)
+      window.addEventListener("future:agent-event", onAgentEvent);
     window.addEventListener("focus", onFocus);
     window.addEventListener("future:computer-use-changed", onGlobalChange);
     return () => {
-      window.removeEventListener("future:agent-event", onAgentEvent);
+      if (sessionId)
+        window.removeEventListener("future:agent-event", onAgentEvent);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("future:computer-use-changed", onGlobalChange);
     };
   }, [loadComputerUse, sessionId]);
 
+  // In draft mode the opt-in and the model's capability come from the caller;
+  // only the machine-wide switch is read here.
+  const computerUse: SessionComputerUseState | null = sessionId
+    ? sessionComputerUse
+    : draft && draftGlobalEnabled !== null
+      ? {
+          enabled: draft.enabled,
+          globalEnabled: draftGlobalEnabled,
+          effective: draft.enabled && draftGlobalEnabled,
+          modelSupportsImages: draft.modelSupportsImages,
+        }
+      : null;
+
   const toggleComputerUse = async () => {
     if (!computerUse)
       return;
+    if (!sessionId) {
+      draft?.onChange(!computerUse.enabled);
+      return;
+    }
     setComputerUseBusy(true);
     try {
       const next = await invokeCommand<SessionComputerUseState>("set_session_computer_use", {
@@ -82,7 +135,7 @@ export function SessionModesControl({
         enabled: !computerUse.enabled,
       });
       if (next && typeof next.enabled === "boolean")
-        setComputerUse(next);
+        setSessionComputerUse(next);
     }
     finally {
       setComputerUseBusy(false);
@@ -94,11 +147,9 @@ export function SessionModesControl({
     return null;
 
   const computerUseOn = computerUse.effective === true;
-  const computerUseStatus = !computerUse
-    ? (zh ? "不可用" : "unavailable")
-    : computerUseOn
-      ? (zh ? "已开启" : "on")
-      : (zh ? "已关闭" : "off");
+  const computerUseStatus = computerUseOn
+    ? (zh ? "已开启" : "on")
+    : (zh ? "已关闭" : "off");
   const computerUseTitle = computerUseOn
     ? (zh ? "此会话已启用 Computer Use；点击关闭" : "Computer Use is enabled for this session; click to turn off")
     : (zh ? "为此会话开启 Computer Use" : "Turn on Computer Use for this session");

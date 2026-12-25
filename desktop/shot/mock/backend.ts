@@ -1032,6 +1032,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     sessionComputerUseEnabled = Boolean(args?.enabled);
     return sessionComputerUseState();
   },
+  get_computer_use_setting: () => ({ enabled: globalComputerUseEnabled }),
   get_computer_use_status: () => globalComputerUseStatus(),
   set_computer_use_enabled: (args) => {
     globalComputerUseEnabled = Boolean(args?.enabled);
@@ -1840,6 +1841,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       case "set_session_computer_use":
         sessionComputerUseEnabled = command.enabled === true;
         return sessionComputerUseState();
+      case "get_computer_use_setting":
+        return { enabled: globalComputerUseEnabled };
       case "get_computer_use_status":
         return globalComputerUseStatus();
       case "set_computer_use_enabled":

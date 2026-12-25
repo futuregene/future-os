@@ -32,6 +32,13 @@ export interface ComposerSendPayload {
   attachments: MessageAttachment[];
   content: string;
   /**
+   * A new conversation's draft Computer Use opt-in, when its switch was turned
+   * on before the first message. There is no agent session to write it to yet,
+   * so the send carries it and the Host applies it to the session the prompt
+   * creates, before the run starts. Absent on every other send.
+   */
+  computerUseEnabled?: boolean;
+  /**
    * The answer a `futureos-choice` card gave this message, when it came from one.
    *
    * `content` already reads `[question → answer]`, so a send works without this.
@@ -260,6 +267,16 @@ interface ComposerProps {
    */
   /** The agent session whose Computer Use switch the modes control shows. */
   sessionId?: string;
+  /**
+   * New-conversation Computer Use opt-in. The new-conversation screen has no
+   * agent session yet, so its composer edits the draft value here instead of
+   * the session's; the first message carries it to the session it creates
+   * (`ComposerSendPayload.computerUseEnabled`). Absent on every other composer.
+   */
+  draftComputerUse?: {
+    enabled: boolean;
+    onChange: (enabled: boolean) => void;
+  };
   onQueue?: (payload: ComposerSendPayload) => boolean;
   /**
    * This conversation's send queue — the other answer to "a send while the run is
@@ -320,6 +337,7 @@ function ComposerImpl({
   triggers = true,
   controls = "full",
   sessionId,
+  draftComputerUse,
   onQueue,
   onEnqueue,
   queueCount = 0,
@@ -1203,7 +1221,14 @@ function ComposerImpl({
                 onChangeApprovalTier={onChangeApprovalTier}
                 sessionModes={sessionId
                   ? <SessionModesControl sessionId={sessionId} disabled={disabled} />
-                  : undefined}
+                  : draftComputerUse
+                    ? (
+                        <SessionModesControl
+                          disabled={disabled}
+                          draft={{ ...draftComputerUse, modelSupportsImages: supportsImages }}
+                        />
+                      )
+                    : undefined}
                 sending={sending}
                 onAbort={onAbort}
                 handleAttachFiles={handleAttachFiles}

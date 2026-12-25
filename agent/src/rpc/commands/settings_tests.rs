@@ -350,6 +350,30 @@ fn session_computer_use_reports_model_image_support() {
     assert_eq!(get["data"]["modelSupportsImages"], false, "{get}");
 }
 
+/// The composer on the new-conversation screen asks for the master switch
+/// before any session exists. It must read the saved setting only — never the
+/// helper, which `get_computer_use_status` launches once the switch is on.
+#[test]
+fn computer_use_setting_reads_the_master_switch_without_a_session() {
+    let home = TestHome::new();
+    let state = make_app_state();
+
+    write_computer_use_setting(&home, true);
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_computer_use_setting"),
+    ));
+    assert_eq!(resp["success"], true, "{resp}");
+    assert_eq!(resp["data"], serde_json::json!({ "enabled": true }));
+
+    write_computer_use_setting(&home, false);
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_computer_use_setting"),
+    ));
+    assert_eq!(resp["data"], serde_json::json!({ "enabled": false }));
+}
+
 #[test]
 fn set_auto_retry_works() {
     let state = make_app_state();

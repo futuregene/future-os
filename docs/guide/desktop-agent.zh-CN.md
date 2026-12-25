@@ -34,7 +34,7 @@ Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据�
 
 ### Antigravity CLI (`agy-cli`)
 
-主机需安装 [Antigravity CLI](https://antigravity.google/docs/install?tab=cli) 1.6.3 或更新的 1.x，单独安装桌面应用不够。运行 `agy` 登录，用 `agy models` 确认可用模型。在提供商页开启，或执行 `future models agy enable`。用 `future models agy status --json` 查看目录，`future models agy set_models <id>` 选用模型。TUI 对应 `/agy`。保留目录中的完整 ID 和推理档位，例如目录列出 `gemini-4-neon-high` 时，调用名为 `agy-cli/gemini-4-neon-high`，不叠加其他档位或改选其他模型。
+主机需安装 [Antigravity CLI](https://antigravity.google/docs/install?tab=cli) 1.6.3 或更新的 1.x，单独安装桌面应用不够。运行 `agy` 登录，用 `agy models` 确认可用模型。在提供商页开启，或执行 `future models agy enable`。用 `future models agy status --json` 查看目录，`future models agy set_models <id>` 选用模型。TUI 对应 `/agy`。模型和思考档位分开选择：目录中的 `gemini-4-neon-high` 会归并为模型 `gemini-4-neon` 和思考档位 `high`，运行时引用为 `agy-cli/gemini-4-neon`，档位由会话的思考等级决定。旧组合引用（如 `agy-cli/gemini-4-neon-high`）仍会解析到基础模型并恢复对应档位。
 
 FutureOS 管理会话历史。模型、工具、系统指令、历史和附件前缀一致时复用本会话的独占进程，只追加新消息和媒体。最多保留 4 个空闲进程，普通会话闲置 5 分钟后回收，长会话 15 分钟，优先淘汰较小的会话。切换 CLI 账号后请重新检查。重新检查会释放空闲进程，不中断正在推理的请求。复用进程不等于命中缓存：实际命中率用最终用量的缓存读取总和除以输入总和。逐请求记录中 `agyContinued`、`agyFragments` 和 `agyNativeCompaction` 分别表示续接、分段数和检测到的原生压缩。
 
@@ -42,11 +42,11 @@ FutureOS 管理会话历史。模型、工具、系统指令、历史和附件�
 
 [套餐用量](https://antigravity.google/docs/cli/commands/usage/)：启用或重新检查会复用一次 `agy usage --json` 探测，不发送推理。`future models agy status --json` 的 `agyQuota` 是上次检查时的快照。仅接受能识别的模型组、剩余比例 `remainingFraction` 和可选的重置时间 `resetAtMs`。`reported` 表示有可解析的记录，不代表包含全部组。`api_key` 表示此登录方式不支持套餐查询，`unavailable` 表示无法取得或解析，不等于零。未登录或未启用时可能没有这个字段。套餐剩余量与 API 估价、缓存命中率互不等价。
 
-额外积分：工具和媒体使用 [ACP](https://antigravity.google/docs/ide/extensions/acp/)，不能仅依靠命令行覆盖全局设置。每次 ACP 请求会检查主机 `~/.gemini/antigravity-cli/settings.json` 中的 `useG1Credits`（未设置时官方默认关闭）。如果已启用或无法安全检查，就不发起请求。请在原生 `agy` 的 `/config` 中确认 **Use AI Credits** 关闭。不会替你改设置。这不免除 API Key 或云项目本身的计费。
+额外积分：所有请求统一使用 [ACP](https://antigravity.google/docs/ide/extensions/acp/)，不能仅依靠命令行覆盖全局设置。每次请求会检查主机 `~/.gemini/antigravity-cli/settings.json` 中的 `useG1Credits`（未设置时官方默认关闭）。如果已启用或无法安全检查，就不发起请求。请在原生 `agy` 的 `/config` 中确认 **Use AI Credits** 关闭。不会替你改设置。这不免除 API Key 或云项目本身的计费。
 
 内联媒体按实际发送的二进制大小计算：单个文件最多 20 MiB，每次 ACP 请求合计最多 30 MiB。续接仅计算新增附件，重建需计算全部重发附件。文件符合大小要求也可能超过模型可用上下文。按请求记录的 `agyContextUsed` 和 `agyContextWindow` 仅取有效的原生占用量和窗口值，不是累计输入、缓存命中率或自动压缩阈值。
 
-纯文本且关闭工具时使用 `stream-json`，按累计用量差值记账。其他请求走 ACP，历史作为内嵌上下文传递。新进程首次带媒体时先提交不含业务数据的控制步骤。**CLI 仍可能另用模型生成标题，本机或服务端也可能留存记录。** 标题用量不含在主请求估价中。若不能接受，请勿启用。
+所有请求统一通过 ACP 发送，历史作为内嵌上下文传递；新进程首次请求带媒体或分段历史时先提交不含业务数据的控制步骤。**CLI 仍可能另用模型生成标题，本机或服务端也可能留存记录。** 标题用量不含在主请求估价中。若不能接受，请勿启用。
 
 发送历史前核验自定义 Agent。临时本机 MCP 接口只提供工具定义，不能执行操作。FutureOS 取消原生工具执行，接收并校验整批调用，按主机权限审批和执行。已识别的 Gemini 档位支持图片、WAV/MP3、MP4。支持的音视频附件在接受消息时保留快照。不会自动上传普通 PDF 文件。
 
@@ -60,7 +60,7 @@ FutureOS 管理会话历史。模型、工具、系统指令、历史和附件�
 {"unit":"USD/1M_tokens","models":{"gemini-4-neon":{"base":{"inputUsd":3,"outputUsd":15,"cachedUsd":0.15}}}}
 ```
 
-`agy` 1.6.3 单条文本约 192,000 字节时可能截断。长输入按 UTF-8 边界编号分段，每段最多 156,000 字节。独立工作目录中的 `PreInvocation` 钩子在中间步骤推理前停止，逐段确认；不执行会话文字，也不将其提升为系统指令。首次获得真实用量前，原生端可能淘汰较早的历史。为此，单次新增或重建的序列化文本，ACP 限 560,000 字节（另扣媒体开销），纯文本限 1,120,000 字节。带工具历史的冷启动超限时可尝试一次本地证据压缩。仍放不下时需要拆分输入或压缩会话，不再静默省略早期轮次。
+`agy` 1.6.3 单条文本约 192,000 字节时可能截断。长输入按 UTF-8 边界编号分段，每段最多 156,000 字节。独立工作目录中的 `PreInvocation` 钩子在中间步骤推理前停止，逐段确认；不执行会话文字，也不将其提升为系统指令。首次获得真实用量前，原生端可能淘汰较早的历史。为此，单次新增或重建的序列化文本统一限 560,000 字节（另扣媒体开销）。带工具历史的冷启动超限时可尝试一次本地证据压缩。仍放不下时需要拆分输入或压缩会话，不再静默省略早期轮次。
 
 Gemini API 档位报告 1,048,576 Token，但不保证全程保留原文。原生端可能更早压缩；高负载 ACP 续问会在可见请求中保留最新问题或其首尾，避免摘要只剩文件名。其他路由在 ACP 返回窗口前，Neon 和 Helium 默认 512,000，其余默认 128,000，尊重用户较小的上限。输出仍是软预算：Carbon 和 Argon 为 32,768，3.1 Pro 为 65,535，其他目录内 Gemini 模型为 65,536。模型发现不发起推理。
 
