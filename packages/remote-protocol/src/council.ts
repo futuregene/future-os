@@ -30,7 +30,20 @@ export interface CouncilProject {
   participation: CouncilParticipation;
   paused: boolean;
 }
+export interface CouncilArtifact { id: string; title: string }
+export interface CouncilPreview extends CouncilArtifact {
+  workId: string;
+  revision: number;
+  runId: string;
+  digest: string;
+  mime: 'text/plain' | 'image/png' | 'image/jpeg';
+  /** UTF-8 plain text or standard base64 for raster images; never HTML or a URL. */
+  content: string;
+}
 export interface CouncilEntry {
+  artifacts?: CouncilArtifact[];
+  artifactId?: string;
+  artifactDigest?: string;
   id: string;
   revision: number;
   projectId?: string;
@@ -113,7 +126,32 @@ export interface CouncilTrial {
   status: 'candidate' | 'shadow' | 'trial' | 'stable' | 'rejected' | 'revoked';
   evidence: string;
 }
+export interface CouncilReference { id: string; title: string }
+export interface CouncilAttention {
+  sessionId: string;
+  questionId: string;
+  untilMs: number;
+  kind?: 'decision' | 'invitation';
+  dueMs?: number;
+}
+export interface CouncilPhasePreference {
+  projectId: string;
+  phase: CouncilPhase;
+  participation: CouncilParticipation;
+  revision: number;
+}
+export interface CouncilSuggestion {
+  reason: 'explicit' | 'reference' | 'name' | 'ambiguous' | 'none';
+  projectId?: string;
+  sessionId?: string;
+  alternatives: string[];
+  model?: string;
+}
 export interface CouncilSnapshot {
+  attention?: CouncilAttention[];
+  phasePreferences?: CouncilPhasePreference[];
+  suggestion?: CouncilSuggestion;
+  preview?: CouncilPreview;
   signedIn: boolean;
   enabled: boolean;
   /** Opaque lifetime of an account/host binding, never a secret. */
@@ -140,13 +178,17 @@ export type CouncilMutation =
   | { op: 'saveEntry'; kind: 'idea'; text: string; projectId?: string }
   | { op: 'mark'; id: string; revision: number; seen?: boolean; pinned?: boolean; folded?: boolean }
   | { op: 'feedback'; sourceId: string; revision: number; buildId: string; text: string }
-  | { op: 'resolveWork'; id: string; revision: number; outcome: 'delivered' | 'verified' | 'rework' | 'failed'; buildId: string; evidence: string }
+  | { op: 'resolveWork'; id: string; revision: number; outcome: 'delivered' | 'verified' | 'rework' | 'failed'; buildId: string; evidence: string; artifactId?: string; artifactDigest?: string }
   | { op: 'answer'; sessionId: string; questionId: string; selectedIds: string[]; text: string }
-  | { op: 'submit'; projectId?: string; sessionId?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string }
+  | ({ op: 'snooze' } & CouncilAttention)
+  | ({ op: 'phaseParticipation' } & CouncilPhasePreference)
+  | { op: 'submit'; projectId?: string; sessionId?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
   | { op: 'saveMemory'; memory: Omit<CouncilMemory, 'id' | 'revision' | 'state'> & { id?: string; revision?: number } }
   | { op: 'saveDuty'; duty: Pick<CouncilDuty, 'projectId' | 'title' | 'sourceId' | 'target' | 'check' | 'freshnessMs' | 'expiresAtMs'> & { id?: string; revision?: number } }
   | { op: 'controlDuty'; id: string; revision: number; action: 'activate' | 'pause' | 'resume' | 'end' }
   | { op: 'savePolicy'; policy: CouncilPolicy }
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string }
+  | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
+  | { op: 'suggest'; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });
