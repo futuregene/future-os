@@ -412,8 +412,45 @@ async function testInlinedDeferredScriptsRunAfterTheBody() {
   }
 }
 
+function writeDeferredScriptOrderApp(home, id) {
+  const dir = join(home, id);
+  writeFile(join(dir, "app.json"), JSON.stringify({ id, title: `Defer order ${id}` }));
+  writeFile(
+    join(dir, "index.html"),
+    [
+      "<!doctype html><html><head>",
+      '<script src="large.js" defer></script>',
+      '<script src="small.js" defer></script>',
+      "</head><body>",
+      '<div id="root"></div>',
+      "</body></html>",
+    ].join(""),
+  );
+  // Reading the large file takes longer than the tiny one, so the two
+  // inlined scripts must not be parked in read-completion order.
+  writeFile(join(dir, "large.js"), "window.large = 1;\n// " + "x".repeat(2_000_000) + "\n");
+  writeFile(join(dir, "small.js"), 'window.small = "small";');
+}
+
+async function testDeferredScriptsKeepOrderWhenTheEarlierFileReadsSlower() {
+  const host = await startHost();
+  try {
+    writeDeferredScriptOrderApp(host.home, "defer-order");
+    const bundle = await getBundle(host, "defer-order", "t1", "dark");
+    const largeAt = bundle.html.indexOf("window.large = 1;");
+    const smallAt = bundle.html.indexOf('window.small = "small";');
+    const bodyEnd = bundle.html.indexOf("</body>");
+    assert.ok(largeAt >= 0 && smallAt >= 0, "both deferred scripts inlined");
+    assert.ok(smallAt > largeAt, "deferred scripts keep document order across uneven reads");
+    assert.ok(smallAt < bodyEnd, "deferred scripts stay inside body");
+  } finally {
+    await stopHost(host);
+  }
+}
+
 await testReusesStaticBuildAndInjectsCurrentToken();
 await testInvalidatesOnSourceManifestBackendAndUnload();
 await testEvictsLruWithinEntryAndByteLimits();
 await testInlinedDeferredScriptsRunAfterTheBody();
+await testDeferredScriptsKeepOrderWhenTheEarlierFileReadsSlower();
 console.log("remote bundle cache tests passed");
