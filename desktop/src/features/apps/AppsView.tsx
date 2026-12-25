@@ -6,7 +6,7 @@ import type { AppFrameHandle } from "./AppFrame";
 import type { AppsSnapshot, AppSummary } from "./appsClient";
 import type { KeptAliveFrames } from "./keptAlive";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Activity, ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
+import { Activity, ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -192,6 +192,7 @@ function AppsViewInner({
       noteModule("apps");
   }, [active]);
   const [query, setQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const capablePeers = useMemo(
     () => remotePeers.filter(peer => peer.features.includes("apps_v1")),
     [remotePeers],
@@ -1228,12 +1229,29 @@ function AppsViewInner({
       <div className="relative ml-auto w-64">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-muted" />
         <TextInput
+          ref={searchInputRef}
           aria-label={t("search")}
-          className="h-8 pl-8"
+          className={cn("h-8 pl-8", query && "pr-8")}
           onChange={event => setQuery(event.target.value)}
           placeholder={t("search")}
           value={query}
         />
+        {query
+          ? (
+              <button
+                aria-label={t("clearSearch")}
+                className="absolute right-2 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded text-ink-muted hover:bg-surface-subtle hover:text-ink-soft"
+                onClick={() => {
+                  setQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                title={t("clearSearch")}
+                type="button"
+              >
+                <X className="size-3.5" />
+              </button>
+            )
+          : null}
       </div>
       <Button
         aria-label={t("guide.open")}

@@ -306,6 +306,19 @@ describe("app list", () => {
     expect(container.querySelector("div.group")).toBeNull();
   });
 
+  it("clears the search text from the clear button once something is typed", async () => {
+    view(snapshot(APPS));
+    expect(container.querySelector("button[aria-label='Clear search']")).toBeNull();
+    type("nebula");
+    const clear = container.querySelector<HTMLButtonElement>("button[aria-label='Clear search']")!;
+    expect(clear).not.toBeNull();
+    await click(clear);
+    const input = container.querySelector<HTMLInputElement>("input[aria-label]")!;
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+    expect(container.textContent).toContain("Trade OS");
+  });
+
   it("shows the empty state when no app exists", () => {
     view(snapshot([]));
     expect(container.textContent).toContain("No apps yet");
