@@ -149,6 +149,7 @@ impl<'a> PagedReply<'a> {
                         | "list_session_files"
                         | "list_git_commits"
                         | "list_settings_models"
+                        | "council_request"
                         | "list_providers"
                         | "list_available_skills"
                         | "list_skills"

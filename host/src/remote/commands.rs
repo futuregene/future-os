@@ -676,6 +676,7 @@ mod bridge_tests {
                 "compaction_v1",
                 "fusion_v1",
                 "fusion_settings_v1",
+                "council_v1",
                 "computer_use_v1",
                 "computer_use_settings_v1",
                 "provider_management_v1",

@@ -675,6 +675,13 @@ pub async fn get_fusion(
 }
 
 #[tauri::command]
+pub async fn council_request(
+    input: serde_json::Value,
+) -> Result<serde_json::Value, crate::AppError> {
+    future_host::council::local(input).await
+}
+
+#[tauri::command]
 pub async fn get_fusion_settings() -> Result<serde_json::Value, crate::AppError> {
     future_host::fusion::settings().await
 }

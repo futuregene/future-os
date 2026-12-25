@@ -1263,6 +1263,7 @@ mod gui {
                 set_ui_language,
                 get_agent_status,
                 get_fusion,
+                council_request,
                 get_fusion_settings,
                 update_fusion_settings,
                 get_session_computer_use,

@@ -123,7 +123,7 @@ pub async fn future_login(key: &str, base_url: &str) -> Result<bool, AppError> {
 
 /// FutureGene logout: drop the key, keep `base_url`.
 pub async fn future_logout() -> Result<bool, AppError> {
-    send_config_write(
+    let changed = send_config_write(
         set_auth_command(AuthUpdate {
             provider: crate::auth_store::FUTURE_PROVIDER_ID.to_string(),
             clear_key: true,
@@ -131,7 +131,9 @@ pub async fn future_logout() -> Result<bool, AppError> {
         }),
         "set_auth",
     )
-    .await
+    .await?;
+    crate::council::sign_out().await;
+    Ok(changed)
 }
 
 /// Set (or clear, when `base_url` is empty) a built-in provider's Base URL
