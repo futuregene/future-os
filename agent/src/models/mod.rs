@@ -273,6 +273,9 @@ impl Model {
 
     pub(crate) fn matches_reference(&self, id: &str) -> bool {
         matches_qualified_id(&self.provider, &self.id, id)
+            || (self.provider == agy::PROVIDER
+                && self.base_url == agy::ENDPOINT
+                && agy::legacy_variant_level(id, &self.id).is_some())
             || (self.id == id && CliAdapter::for_reference(id).is_none())
     }
 
@@ -1850,6 +1853,17 @@ impl Registry {
             .active_user_models()
             .chain(self.builtin.iter())
             .find(|m| matches_qualified_id(&m.provider, &m.id, id))
+            .cloned()
+        {
+            self.apply_override(&mut model);
+            return Some(model);
+        }
+        // Legacy AGY references name a combined model/level variant; resolve
+        // them to the split base model while the session restores the level.
+        if let Some(mut model) = self
+            .active_user_models()
+            .chain(self.builtin.iter())
+            .find(|m| m.matches_reference(id))
             .cloned()
         {
             self.apply_override(&mut model);

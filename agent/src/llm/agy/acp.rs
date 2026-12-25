@@ -436,6 +436,80 @@ fn compacted(previous: u64, current: Option<u64>, total: i64, updates: usize) ->
     updates > 1 && current.is_some_and(|used| used > 0 && used < previous && used < total as u64)
 }
 
+fn config_option<'a>(options: &'a Value, id: &str) -> Option<&'a Value> {
+    options
+        .as_array()?
+        .iter()
+        .find(|option| option["id"] == id && option["type"] == "select")
+}
+
+fn config_values<'a>(options: &'a Value, id: &str) -> Option<Vec<&'a str>> {
+    config_option(options, id)?
+        .get("options")?
+        .as_array()?
+        .iter()
+        .map(|option| option["value"].as_str())
+        .collect()
+}
+
+fn current_config<'a>(options: &'a Value, id: &str) -> Option<&'a str> {
+    config_option(options, id)?.get("currentValue")?.as_str()
+}
+
+enum Selection {
+    /// ACP exposes model and thought_level as separate select config options.
+    Config { level: Option<String> },
+    /// Older ACP only exposes combined model IDs through set_model.
+    Combined { model_id: String },
+}
+
+fn selection(new: &Value, id: &str, effort: Option<&str>) -> Result<Selection> {
+    let options = &new["configOptions"];
+    if let Some(models) = config_values(options, "model") {
+        ensure!(models.contains(&id), "unavailable agy model");
+        if let Some(level) = effort {
+            let levels = config_values(options, "thought_level")
+                .context("agy does not expose a thinking level selector")?;
+            ensure!(levels.contains(&level), "unavailable agy thinking level");
+        }
+        return Ok(Selection::Config {
+            level: effort.map(str::to_owned),
+        });
+    }
+    let available: Vec<&str> = new["models"]["availableModels"]
+        .as_array()
+        .map(|rows| rows.iter().filter_map(|m| m["modelId"].as_str()).collect())
+        .unwrap_or_default();
+    let combined = if let Some(level) = effort {
+        let variant = format!("{id}-{level}");
+        if available.contains(&variant.as_str()) {
+            variant
+        } else {
+            ensure!(available.contains(&id), "unavailable agy model");
+            id.to_owned()
+        }
+    } else {
+        let high = format!("{id}-high");
+        let current = new["models"]["currentModelId"].as_str().unwrap_or_default();
+        if available.contains(&high.as_str()) {
+            high
+        } else if available.contains(&id) {
+            id.to_owned()
+        } else if crate::llm::agy::split_variant(current).is_some_and(|(base, _)| base == id) {
+            current.to_owned()
+        } else {
+            available
+                .iter()
+                .find(|model| {
+                    crate::llm::agy::split_variant(model).is_some_and(|(base, _)| base == id)
+                })
+                .map(|model| (*model).to_owned())
+                .context("unavailable agy model")?
+        }
+    };
+    Ok(Selection::Combined { model_id: combined })
+}
+
 pub(super) struct Client {
     pub child: super::owned::Owned,
     title_pending: bool,
@@ -446,7 +520,14 @@ pub(super) struct Client {
     capabilities: Value,
 }
 impl Client {
-    pub async fn start(path: &Path, dir: &Path, agent: &str, id: &str, p: &Prompt) -> Result<Self> {
+    pub async fn start(
+        path: &Path,
+        dir: &Path,
+        agent: &str,
+        id: &str,
+        effort: Option<&str>,
+        p: &Prompt,
+    ) -> Result<Self> {
         // ACP silently falls back to the stock agent for an unrecognized name.
         // Its session/new reply omits agent identity. Check the positive startup
         // marker from this child (private, empty directory) before sending input.
@@ -490,12 +571,10 @@ impl Client {
             .rpc(2, "session/new", json!({"cwd":dir,"mcpServers":servers}))
             .await?;
         ensure!(
-            new["modes"]["currentModeId"] == "default"
-                && new["models"]["availableModels"]
-                    .as_array()
-                    .is_some_and(|rows| rows.iter().any(|m| m["modelId"] == id)),
-            "unexpected agy mode or unavailable model"
+            new["modes"]["currentModeId"] == "default",
+            "unexpected agy mode"
         );
+        let choice = selection(&new, id, effort)?;
         let startup = super::bounded(tokio::fs::File::open(&log).await?, 1024 * 1024).await?;
         verify_agent(&startup)?;
         pipe.session = new["sessionId"]
@@ -508,12 +587,43 @@ impl Client {
             || caps["session_capabilities"]["close"].is_object();
         child.pipe = Some(pipe);
         let pipe = child.pipe.as_mut().context("missing ACP pipe")?;
-        pipe.rpc(
-            3,
-            "session/set_model",
-            json!({"sessionId":pipe.session,"modelId":id}),
-        )
-        .await?;
+        match choice {
+            Selection::Config { level } => {
+                let r = pipe
+                    .rpc(
+                        3,
+                        "session/set_config_option",
+                        json!({"sessionId":pipe.session,"configId":"model","value":id}),
+                    )
+                    .await?;
+                ensure!(
+                    current_config(&r["configOptions"], "model") == Some(id),
+                    "agy did not select the requested model"
+                );
+                if let Some(level) = level {
+                    let r = pipe
+                        .rpc(
+                            4,
+                            "session/set_config_option",
+                            json!({"sessionId":pipe.session,"configId":"thought_level","value":level}),
+                        )
+                        .await?;
+                    ensure!(
+                        current_config(&r["configOptions"], "thought_level")
+                            == Some(level.as_str()),
+                        "agy did not select the requested thinking level"
+                    );
+                }
+            }
+            Selection::Combined { model_id } => {
+                pipe.rpc(
+                    3,
+                    "session/set_model",
+                    json!({"sessionId":pipe.session,"modelId":model_id}),
+                )
+                .await?;
+            }
+        }
         Ok(Self {
             child,
             _schemas,
@@ -529,7 +639,7 @@ impl Client {
         pipe.active = true;
         let r = pipe
             .rpc(
-                turn + 3,
+                turn + 4,
                 "session/prompt",
                 json!({"sessionId":pipe.session,"prompt":[{"type":"text","text":body}]}),
             )
@@ -579,7 +689,7 @@ impl Client {
             json!({"type":"resource","resource":{"uri":format!("file:///futureos-{turn}.txt"),"mimeType":"text/plain","text":input}}),
         ];
         blocks.extend_from_slice(&p.images[media..]);
-        let id = turn + 3;
+        let id = turn + 4;
         pipe.send(
             id,
             "session/prompt",
@@ -761,6 +871,43 @@ mod tests {
             [Event::TextStart{id: answer},Event::TextDelta{..}] if answer!=id));
         assert_eq!(reply.text, "answer");
     }
+    #[test]
+    fn selects_split_model_and_level_options_or_legacy_variants() {
+        let new = json!({
+            "models":{
+                "availableModels":[{"modelId":"gemini-helium-high"},{"modelId":"gemini-helium-low"}],
+                "currentModelId":"gemini-helium-high"
+            },
+            "configOptions":[
+                {"id":"model","type":"select","currentValue":"gemini-helium",
+                 "options":[{"value":"gemini-helium"},{"value":"gemini-4-hydrogen"}]},
+                {"id":"thought_level","type":"select","currentValue":"high",
+                 "options":[{"value":"low"},{"value":"high"}]}
+            ]
+        });
+        let config = selection(&new, "gemini-helium", Some("low")).unwrap();
+        assert!(matches!(config, Selection::Config { level: Some(level) } if level == "low"));
+        assert!(selection(&new, "gemini-helium", Some("xhigh")).is_err());
+        assert!(selection(&new, "gemini-4-carbon", None).is_err());
+        let default = selection(&new, "gemini-helium", None).unwrap();
+        assert!(matches!(default, Selection::Config { level: None }));
+
+        let old = json!({
+            "models":{
+                "availableModels":[{"modelId":"gemini-helium-high"},{"modelId":"gemini-helium-low"}],
+                "currentModelId":"gemini-helium-high"
+            }
+        });
+        let high = selection(&old, "gemini-helium", None).unwrap();
+        assert!(
+            matches!(high, Selection::Combined { model_id } if model_id == "gemini-helium-high")
+        );
+        let low = selection(&old, "gemini-helium", Some("low")).unwrap();
+        assert!(matches!(low, Selection::Combined { model_id } if model_id == "gemini-helium-low"));
+        assert!(selection(&old, "gemini-helium", Some("medium")).is_err());
+        assert!(selection(&old, "gemini-4-hydrogen", None).is_err());
+    }
+
     #[test]
     fn credits_default_off_and_recheck_fail_closed_without_echoing_settings() {
         let dir = tempfile::tempdir().unwrap();

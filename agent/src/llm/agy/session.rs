@@ -85,28 +85,35 @@ struct Text {
     previous: Usage,
 }
 impl Text {
-    async fn start(path: &Path, dir: &Path, agent: &str, id: &str) -> Result<Self> {
+    async fn start(
+        path: &Path,
+        dir: &Path,
+        agent: &str,
+        id: &str,
+        effort: Option<&str>,
+    ) -> Result<Self> {
         let log = dir.join("print.log");
-        let mut child = command(path, dir)
-            .env("FUTURE_AGY_STAGE", stage::path(dir))
-            .arg("--log-file")
-            .arg(&log)
-            .args([
-                "--no-server",
-                "--print-timeout",
-                "1h",
-                "--disable-slash-commands",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--agent",
-                agent,
-                "--model",
-                id,
-                "--settings",
-                &settings(dir).to_string(),
-            ])
+        let mut cmd = command(path, dir);
+        cmd.env("FUTURE_AGY_STAGE", stage::path(dir));
+        cmd.arg("--log-file").arg(&log).args([
+            "--no-server",
+            "--print-timeout",
+            "1h",
+            "--disable-slash-commands",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--agent",
+            agent,
+            "--model",
+            id,
+        ]);
+        if let Some(level) = effort {
+            cmd.args(["--effort", level]);
+        }
+        let mut child = cmd
+            .args(["--settings", &settings(dir).to_string()])
             .stdin(Stdio::piped())
             .spawn()?;
         let mut lines = BufReader::new(child.stdout.take().context("missing stdout")?);
@@ -201,7 +208,14 @@ struct Worker {
     replay_bytes: usize,
 }
 impl Worker {
-    async fn start(path: &Path, id: &str, p: &Prompt, acp: bool, key: [u8; 32]) -> Result<Self> {
+    async fn start(
+        path: &Path,
+        id: &str,
+        effort: Option<&str>,
+        p: &Prompt,
+        acp: bool,
+        key: [u8; 32],
+    ) -> Result<Self> {
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
         {
@@ -216,9 +230,9 @@ impl Worker {
         std::fs::write(agents.join(format!("{agent}.md")), p.agent(&agent))?;
         stage::install(&workspace)?;
         let transport = if acp {
-            Transport::Acp(acp::Client::start(path, &workspace, &agent, id, p).await?)
+            Transport::Acp(acp::Client::start(path, &workspace, &agent, id, effort, p).await?)
         } else {
-            Transport::Text(Text::start(path, &workspace, &agent, id).await?)
+            Transport::Text(Text::start(path, &workspace, &agent, id, effort).await?)
         };
         Ok(Self {
             transport,
@@ -326,6 +340,7 @@ pub(super) async fn run(
     session: String,
     path: &Path,
     id: &str,
+    effort: Option<&str>,
     mut p: Prompt,
     out: &mut Output,
 ) -> Result<()> {
@@ -343,6 +358,7 @@ pub(super) async fn run(
     let key = hash(&(
         binding.generation(),
         id,
+        effort,
         path,
         acp,
         p.agent("host"),
@@ -386,7 +402,7 @@ pub(super) async fn run(
     let mut worker = match reused {
         Some((w, _)) => w,
         None => {
-            let worker = Worker::start(path, id, &p, acp, key).await?;
+            let worker = Worker::start(path, id, effort, &p, acp, key).await?;
             // A fresh CLI can load a different login during startup. Never send
             // any part of the transcript until its route is still confirmed.
             binding.verify(path).await?;

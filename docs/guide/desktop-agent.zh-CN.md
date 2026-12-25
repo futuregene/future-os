@@ -34,7 +34,7 @@ Unix socket 旁的 `.owner.lock` 是端点租约文件，独立于 Agent 数据�
 
 ### Antigravity CLI (`agy-cli`)
 
-主机需安装 [Antigravity CLI](https://antigravity.google/docs/install?tab=cli) 1.6.3 或更新的 1.x，单独安装桌面应用不够。运行 `agy` 登录，用 `agy models` 确认可用模型。在提供商页开启，或执行 `future models agy enable`。用 `future models agy status --json` 查看目录，`future models agy set_models <id>` 选用模型。TUI 对应 `/agy`。保留目录中的完整 ID 和推理档位，例如目录列出 `gemini-4-neon-high` 时，调用名为 `agy-cli/gemini-4-neon-high`，不叠加其他档位或改选其他模型。
+主机需安装 [Antigravity CLI](https://antigravity.google/docs/install?tab=cli) 1.6.3 或更新的 1.x，单独安装桌面应用不够。运行 `agy` 登录，用 `agy models` 确认可用模型。在提供商页开启，或执行 `future models agy enable`。用 `future models agy status --json` 查看目录，`future models agy set_models <id>` 选用模型。TUI 对应 `/agy`。模型和思考档位分开选择：目录中的 `gemini-4-neon-high` 会归并为模型 `gemini-4-neon` 和思考档位 `high`，运行时引用为 `agy-cli/gemini-4-neon`，档位由会话的思考等级决定。旧组合引用（如 `agy-cli/gemini-4-neon-high`）仍会解析到基础模型并恢复对应档位。
 
 FutureOS 管理会话历史。模型、工具、系统指令、历史和附件前缀一致时复用本会话的独占进程，只追加新消息和媒体。最多保留 4 个空闲进程，普通会话闲置 5 分钟后回收，长会话 15 分钟，优先淘汰较小的会话。切换 CLI 账号后请重新检查。重新检查会释放空闲进程，不中断正在推理的请求。复用进程不等于命中缓存：实际命中率用最终用量的缓存读取总和除以输入总和。逐请求记录中 `agyContinued`、`agyFragments` 和 `agyNativeCompaction` 分别表示续接、分段数和检测到的原生压缩。
 

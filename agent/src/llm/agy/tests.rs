@@ -32,9 +32,15 @@ fn result(text: &str) -> Value {
 fn exact_native_ids_no_invented_prices_or_modalities() {
     let rows=catalogue("gemini-4-neon-high\tNeon (High)\r\ngemini-4-neon-high\tduplicate\n--resume\tbad\n../id\tbad\nnew\tFuture\nwarning",false);
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].id, "gemini-4-neon-high");
+    assert_eq!(rows[0].id, "gemini-4-neon");
+    assert_eq!(rows[0].name, "Antigravity · Neon");
+    assert_eq!(rows[0].thinking_levels, ["high"]);
+    assert!(rows[0].reasoning);
+    assert_eq!(rows[0].default_thinking_level.as_deref(), Some("high"));
     assert_eq!(rows[0].context_window, 512_000);
+    assert_eq!(rows[1].id, "new");
     assert_eq!(rows[1].input, ["text"]);
+    assert!(rows[1].thinking_levels.is_empty());
     assert!(Pricing::new("", Some(&rows[0])).priced());
     assert!(!Pricing::new("", Some(&rows[1])).priced());
     assert_eq!(rows[1].declared_output_limit, None);
@@ -157,13 +163,103 @@ fn error_redaction_incomplete_turns_and_bad_usage() {
 #[test]
 fn gemini_budgets_use_the_route_and_exact_variant() {
     let rows=catalogue("gemini-4-neon-xhigh\tNeon\ngemini-4-argon-low\tArgon\ngemini-3.1-pro-high\tPro\ngemini-4-neon-unknown\tOther", true);
+    assert_eq!(rows[0].id, "gemini-4-neon");
+    assert_eq!(rows[0].thinking_levels, ["xhigh"]);
+    assert_eq!(rows[0].default_thinking_level, None);
     assert_eq!(rows[0].context_window, 1_048_576);
     assert!(rows[0].input_modalities().image);
     assert_eq!(rows[0].declared_output_limit, Some(65536));
     assert_eq!(rows[1].declared_output_limit, Some(32768));
     assert_eq!(rows[2].declared_output_limit, Some(65535));
+    assert_eq!(rows[3].id, "gemini-4-neon-unknown");
     assert_eq!(rows[3].declared_output_limit, None);
     assert!(!rows[3].input_modalities().image);
+}
+
+#[test]
+fn groups_combined_variants_into_model_and_thinking_levels() {
+    let raw = "gemini-helium-high\tGemini Helium (High)\n\
+               gemini-helium-xhigh\tGemini Helium (XHigh)\n\
+               gemini-helium-medium\tGemini Helium (Medium)\n\
+               gemini-helium-low\tGemini Helium (Low)\n\
+               gemini-helium-high\tGemini Helium (High) duplicate\n\
+               gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n\
+               gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n\
+               gemini-4-neon-high\tGemini 4 Neon (High)\n\
+               standalone\tStandalone";
+    let rows = catalogue(raw, false);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].id, "gemini-helium");
+    assert_eq!(rows[0].name, "Antigravity · Gemini Helium");
+    assert_eq!(rows[0].thinking_levels, ["low", "medium", "high", "xhigh"]);
+    assert!(rows[0].reasoning);
+    assert_eq!(rows[0].default_thinking_level.as_deref(), Some("high"));
+    assert_eq!(rows[0].context_window, 512_000);
+    assert_eq!(rows[1].id, "gemini-4-hydrogen");
+    assert_eq!(rows[1].thinking_levels, ["medium", "high"]);
+    assert_eq!(rows[1].default_thinking_level.as_deref(), Some("high"));
+    assert_eq!(rows[2].id, "gemini-4-neon");
+    assert_eq!(rows[2].name, "Antigravity · Gemini 4 Neon");
+    assert_eq!(rows[2].thinking_levels, ["high"]);
+    assert_eq!(rows[2].default_thinking_level.as_deref(), Some("high"));
+    assert_eq!(rows[3].id, "standalone");
+    assert!(rows[3].thinking_levels.is_empty());
+    assert!(!rows[3].reasoning);
+    assert_eq!(rows[3].default_thinking_level, None);
+
+    let no_high = catalogue(
+        "gemini-helium-medium\tGemini Helium (Medium)\ngemini-helium-low\tGemini Helium (Low)",
+        true,
+    );
+    assert_eq!(no_high[0].id, "gemini-helium");
+    assert_eq!(no_high[0].thinking_levels, ["low", "medium"]);
+    assert_eq!(no_high[0].default_thinking_level, None);
+}
+
+#[test]
+fn legacy_variant_references_map_to_base_models_and_levels() {
+    let m = catalogue(
+        "gemini-helium-high\tGemini Helium (High)\ngemini-helium-xhigh\tGemini Helium (XHigh)",
+        true,
+    )
+    .remove(0);
+    assert_eq!(m.id, "gemini-helium");
+    for reference in [
+        "agy-cli/gemini-helium",
+        "agy-cli/gemini-helium-high",
+        "agy-cli/gemini-helium-xhigh",
+        "gemini-helium",
+        "gemini-helium-high",
+    ] {
+        assert!(m.matches_reference(reference), "{reference}");
+    }
+    for reference in [
+        "codex/gemini-helium-high",
+        "agy-cli/gemini-4-hydrogen-high",
+        "agy-cli/gemini-helium-unknown",
+        "other",
+    ] {
+        assert!(!m.matches_reference(reference), "{reference}");
+    }
+    assert_eq!(
+        legacy_variant_level("agy-cli/gemini-helium-xhigh", "gemini-helium"),
+        Some("xhigh")
+    );
+    assert_eq!(
+        legacy_variant_level("gemini-helium-low", "gemini-helium"),
+        Some("low")
+    );
+    assert_eq!(
+        legacy_variant_level("codex/gemini-helium-low", "gemini-helium"),
+        None
+    );
+    assert!(selection_matches("gemini-helium", "gemini-helium-high"));
+    assert!(selection_matches("gemini-helium", "gemini-helium"));
+    assert!(!selection_matches("gemini-helium", "gemini-helium-unknown"));
+    assert_eq!(effort("default"), None);
+    assert_eq!(effort("off"), None);
+    assert_eq!(effort("high"), Some("high"));
+    assert_eq!(effort("xhigh"), Some("xhigh"));
 }
 #[test]
 fn long_prompt_cny_rate_includes_cache_in_threshold_but_not_twice() {
@@ -393,6 +489,9 @@ fn subscription_helium_uses_the_catalogued_rate_and_media_capabilities() {
     let raw = "gemini-helium-low\tHelium\ngemini-helium-future\tUnknown";
     let rows = catalogue(raw, false);
     let m = &rows[0];
+    assert_eq!(m.id, "gemini-helium");
+    assert_eq!(m.thinking_levels, ["low"]);
+    assert_eq!(m.name, "Antigravity · Helium");
     assert!(m.input_modalities().image && m.input_modalities().audio && m.input_modalities().video);
     let pricing = Pricing::new("", Some(m));
     assert!(pricing.priced());
