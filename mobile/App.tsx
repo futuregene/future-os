@@ -1,8 +1,11 @@
 import { StatusBar } from "expo-status-bar";
+import { AppAlert } from "./src/components/appAlerts";
+import i18n from "./src/i18n";
 import { AppDialogHost } from "./src/components/AppDialogHost";
 import { useEffect, useState, useSyncExternalStore, type PropsWithChildren } from "react";
 import { ActivityIndicator, Animated, Easing, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
+import { CouncilScreen } from "./src/features/council/CouncilScreen";
 import { ChatScreen } from "./src/features/chat/ChatScreen";
 import { PairingScreen } from "./src/screens/PairingScreen";
 import { AppsScreen } from "./src/screens/AppsScreen";
@@ -48,7 +51,7 @@ function AppContent() {
   const styles = useStyles();
   const { colors } = useTheme();
   const remote = useRemote();
-  const [screen, setScreen] = useState<"main" | "desktops" | "pair" | "apps">("main");
+  const [screen, setScreen] = useState<"main" | "desktops" | "pair" | "apps" | { council: string }>("main");
   const showDesktops = () => setScreen("desktops");
   // A device page's task runs can link to the conversation they ran in: the chat
   // belongs to this app, so leave the list and open the session there.
@@ -80,6 +83,17 @@ function AppContent() {
       </View>
     );
   }
+  if (typeof screen === "object") return <CouncilScreen
+    desktopId={screen.council}
+    onSwitch={council => setScreen({ council })}
+    onBack={() => setScreen("main")}
+    onOpenSession={sessionId => {
+      setScreen("main");
+      void openSessionOnDesktop(screen.council, sessionId).catch(() => {
+        AppAlert.alert(i18n.t("desktopSettings.council"), i18n.t("desktopSettings.councilOpenFailed"));
+      });
+    }}
+  />;
   if (screen === "desktops") return <DesktopsScreen onAdd={() => setScreen("pair")} onBack={() => setScreen("main")} onOpenConversation={openFromDevices} />;
   if (screen === "pair") return <PairingScreen onBack={showDesktops} onPaired={() => setScreen("main")} />;
   if (screen === "apps") return <AppsScreen onBack={() => setScreen("main")} />;
@@ -107,6 +121,7 @@ function AppContent() {
           active={!inChat}
           onManageDesktops={showDesktops}
           onOpenApps={() => setScreen("apps")}
+          onOpenCouncil={council => setScreen({ council })}
         />
       </View>
       {inChat && (

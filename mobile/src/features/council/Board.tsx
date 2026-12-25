@@ -1,0 +1,123 @@
+import { useState } from "react";
+import { Text, View, useWindowDimensions } from "react-native";
+import { Archive, PackageOpen, ScrollText } from "lucide-react-native";
+import type { CouncilEntry } from "@future-os/remote-protocol";
+import { SelectionSheet } from "../../components/SelectionSheet";
+import { Action, Card, Content, Field, Pick, labels, time, useInk, useStyles, useWords } from "./ui";
+import { answerKey, isResult, projectFor, questions, type ScreenProps, type Tab } from "./routes";
+import { DutyRow, needsAttention } from "./Duties";
+
+export function EntryRow({ entry, push }: Pick<ScreenProps, "push"> & { entry: CouncilEntry }) {
+  const w = useWords(); const s = useStyles(); const l = labels(w);
+  return <Card onPress={() => push({ page: "entry", entry })}>
+    <Text style={s.hint}>{entry.pinned ? `${w("置顶", "Pinned")} · ` : ""}{l[entry.kind]} · {l[entry.status]} {entry.buildId} {entry.seen && w("· 已阅", "· Read")}</Text>
+    <Text numberOfLines={3} style={s.title}>{entry.title}</Text>
+    {entry.evidence && <Text numberOfLines={2} style={s.text}>{entry.evidence}</Text>}
+    <Text style={s.hint}>{time(entry.updatedAtMs)}  ›</Text>
+  </Card>;
+}
+
+export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
+  const w = useWords(); const s = useStyles(); const ink = useInk(); const l = labels(w);
+  const { width, fontScale } = useWindowDimensions();
+  const [filter, setFilter] = useState<"all" | "questions" | "results" | "seen" | "approval">("all");
+  const [projectId, setProjectId] = useState("");
+  const [query, setQuery] = useState("");
+  const [tray, setTray] = useState(false);
+  const [limit, setLimit] = useState(30);
+  const all = !!c.journal.all;
+  const canTile = width >= 360 && fontScale <= 1.1 && s.text.fontSize <= 17;
+  const tiles = all && !!c.journal.tiles && canTile;
+  const data = c.data;
+  const batch = questions(data);
+  const live = data.sessions.filter(x => ["approval", "failed", "waiting", "running"].includes(x.status));
+  const approvals = live.filter(x => x.status === "approval");
+  const unassigned = data.sessions.filter(x => !projectFor(data, x.id));
+  const results = data.entries.filter(isResult);
+  const recent = results.filter(x => !x.folded && (!x.seen || x.pinned));
+  const duties = data.duties.filter(d => d.state !== "ended");
+  const gaps = duties.filter(needsAttention);
+  const folded = data.entries.filter(x => x.folded);
+  const needle = query.trim().toLocaleLowerCase();
+  const matches = (...parts: (string | undefined)[]) => !needle || parts.some(p => p?.toLocaleLowerCase().includes(needle));
+  const projectMatch = (id?: string) => {
+    const p = data.projects.find(item => item.id === id);
+    return !!p && matches(p.name, p.goal, p.description, p.brief);
+  };
+  const include = (id?: string) => !projectId || id === projectId;
+  const show = (next: typeof filter) => { setQuery(""); setProjectId(""); setFilter(next); c.preference({ all: true }); };
+  const sessionRow = (x: typeof data.sessions[number]) => <Card key={x.id} onPress={() => push({ page: "session", sessionId: x.id })}>
+    <Text style={x.status === "approval" || x.status === "failed" ? s.warn : s.hint}>{l[x.status]} · {projectFor(data, x.id)?.name ?? x.cwd}</Text>
+    <Text style={s.title}>{x.title}</Text>
+    <Text numberOfLines={2} style={s.text}>{x.summary || w("暂无新进展", "No new progress")}</Text>
+    <Text style={s.hint}>{time(x.updatedAtMs)}</Text>
+  </Card>;
+  if (tab === "projects") return <Content>
+    <Text accessibilityRole="header" style={s.hero}>{w("项目", "Projects")}</Text>
+    <Action primary label={w("开始一件新工作", "Start new work")} onPress={() => push({ page: "compose", target: {} })} />
+    {!data.projects.length && <Text style={s.hint}>{w("从一次委托开始，无需先建项目。", "Start with an assignment. No project form required.")}</Text>}
+    {data.projects.map(p => <Card key={p.id} onPress={() => push({ page: "project", projectId: p.id })}>
+      <Text style={s.title}>{p.name}</Text><Text style={s.text}>{p.goal || p.description}</Text>
+      <Text style={s.hint}>{p.paused ? w("已暂停", "Paused") : l[p.participation]} · {w("成果", "Results")} {results.filter(x => x.projectId === p.id).length} · {w("照看", "Duties")} {duties.filter(d => d.projectId === p.id).length}</Text>
+    </Card>)}
+    <Text style={s.title}>{w("未归属的会话", "Unassigned conversations")}</Text>
+    {unassigned.slice(0, limit).map(sessionRow)}
+    {unassigned.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
+  </Content>;
+  if (tab === "activity") {
+    const rank = ["approval", "failed", "waiting", "running"];
+    const work = data.entries.filter(x => x.kind === "work" && !isResult(x) && x.status !== "verified");
+    const inWork = new Set(work.map(x => x.runId).filter(Boolean));
+    return <Content>
+      <View style={s.row}><Text accessibilityRole="header" style={[s.hero, s.fill]}>{w("运行中", "Activity")}</Text><Action label={w("查回执", "Receipts")} onPress={() => push({ page: "receipts" })} /></View>
+      {!live.length && !work.length && <Text style={s.hint}>{w("暂无新进展", "No new progress")}</Text>}
+      {live.sort((a, b) => rank.indexOf(a.status) - rank.indexOf(b.status)).filter(x => x.status !== "running" || !x.runId || !inWork.has(x.runId)).map(sessionRow)}
+      {work.map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
+    </Content>;
+  }
+  const filters = { all: w("全部", "All"), questions: w("待决定", "Decisions"), results: w("成果", "Results"), seen: w("已阅", "Read"), approval: w("授权", "Permissions") };
+  const shownBatch = all ? batch.filter(x => ["all", "questions"].includes(filter) && include(x.projectId) && (projectMatch(x.projectId) || matches(x.session.title, x.session.question?.title, x.session.question?.context))) : batch.slice(0, 3);
+  const entries = all ? data.entries.filter(x => !x.folded && include(x.projectId) && (filter === "all" || (filter === "seen" && x.seen) || (filter === "results" && isResult(x))) && (matches(x.title, x.text, x.buildId, x.evidence) || projectMatch(x.projectId))).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)) : recent.slice(0, 3);
+  const permissions = all ? approvals.filter(x => ["all", "approval"].includes(filter) && include(projectFor(data, x.id)?.id) && matches(x.title, x.summary)) : approvals;
+  return <Content>
+    {!all && <>
+      <Text style={s.hint}>{new Date(c.synced).toLocaleDateString()}</Text>
+      <Text accessibilityRole="header" style={s.hero}>{!c.fresh || !c.online || c.aging ? w("上次同步时", "At last sync") : !data.agentAvailable ? w("等待 Agent 连接", "Waiting for the agent") : approvals.length ? w("有操作需要你授权", "Your permission is needed") : batch.length ? w("有件事，想听听你的选择。", "A choice for you.") : recent.length ? w("有新成果可以看了。", "New results are ready.") : w("暂时没有需要你决定的事", "No decisions right now")}</Text>
+      <View style={s.wrap}>
+        <Action label={`${batch.length} ${w("待定", "to decide")} ›`} onPress={() => show("questions")} />
+        <Action label={`${results.length} ${w("成果", "results")} ›`} onPress={() => show("results")} />
+        <Action danger={!!gaps.length} label={`${duties.length} ${w("照看", "duties")}${gaps.length ? ` · ${w("缺证或异常", "check")} ${gaps.length}` : ""} ›`} onPress={() => push({ page: "duties" })} />
+        {!!approvals.length && <Action label={`${approvals.length} ${w("需授权", "permissions")} ›`} onPress={() => show("approval")} />}
+      </View>
+    </>}
+    <View style={s.wrap}><ScrollText size={18} color={ink.accent} /><Text style={s.title}>{all ? w("全部奏折", "All items") : w("今日奏折", "Today")}</Text>
+      <Action label={all ? w("今日", "Today") : w("全部奏折", "All items")} onPress={() => all ? c.preference({ all: false }) : show("all")} />
+      {!!shownBatch.length && <Action label={w("逐件看 →", "Review →")} onPress={() => push({ page: "focus", batch: shownBatch })} />}
+    </View>
+    {all && <>
+      <Field label={w("搜索目标、决定、成果或项目", "Search goals, decisions, results or projects")} value={query} onChangeText={setQuery} />
+      <Pick title={w("项目", "Project")} value={projectId} onSelect={setProjectId} options={[{ value: "", label: w("所有项目", "All projects") }, ...data.projects.map(x => ({ value: x.id, label: x.name }))]} />
+      <View style={s.wrap}>{(Object.keys(filters) as (keyof typeof filters)[]).map(f => <Action key={f} label={filters[f]} selected={filter === f} onPress={() => setFilter(f)} />)}
+        {canTile && <Action label={tiles ? w("单列", "List") : w("双列", "Grid")} onPress={() => c.preference({ tiles: !tiles })} />}
+        <Action icon={<Archive size={16} color={ink.accent} />} label={`${w("牌堆", "Stack")} ${folded.length}`} onPress={() => setTray(true)} />
+      </View>
+      {tray && <SelectionSheet visible title={w("牌堆", "Stack")} selectedValue={null} closeLabel={w("关闭", "Close")} emptyLabel={w("没有收起的记录", "No folded items")} onClose={() => setTray(false)}
+        options={folded.map(x => ({ label: x.title, value: x.id, description: l[x.status] }))} onSelect={id => { const entry = folded.find(x => x.id === id); if (entry) push({ page: "entry", entry }); }} />}
+    </>}
+    {permissions.map(sessionRow)}
+    <View style={tiles ? s.tiles : s.group}>{shownBatch.map(item => <View key={answerKey(item)} style={tiles && s.tile}>
+      <Card onPress={() => push({ page: "focus", batch: [item] })}>
+        <Text style={s.hint}>{w("待决定", "Decision")} · {projectFor(data, item.session.id)?.name ?? item.session.title}</Text>
+        <Text style={s.title}>{item.session.question?.title}</Text>
+        {!!item.session.question?.context && <Text style={s.text} numberOfLines={3}>{item.session.question.context}</Text>}
+        <Text style={s.actionText}>{c.journal.drafts[answerKey(item)] ? w("继续草稿 →", "Continue draft →") : w("看方案 →", "Compare →")}</Text>
+      </Card>
+    </View>)}</View>
+    {!all && batch.length > shownBatch.length && <Action label={w(`另有 ${batch.length - shownBatch.length} 件`, `${batch.length - shownBatch.length} more decisions`)} onPress={() => show("questions")} />}
+    {!all && !!entries.length && <View style={s.row}><PackageOpen size={19} color={ink.accent} /><Text style={s.title}>{w("新成果", "New results")}</Text></View>}
+    <View style={tiles ? s.tiles : s.group}>{entries.slice(0, limit).map(entry => <View key={entry.id} style={tiles && s.tile}><EntryRow entry={entry} push={push} /></View>)}</View>
+    {entries.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
+    {!all && gaps.slice(0, 2).map(duty => <DutyRow key={duty.id} duty={duty} push={push} />)}
+    {!shownBatch.length && !permissions.length && !entries.length && (all || !gaps.length) && <Text style={s.hint}>{all ? w("没有匹配的记录", "No matching records") : w("可以先记个想法，例如：整理本周进展。", "Try saving an idea, like ‘Summarize this week’s progress.’")}</Text>}
+  </Content>;
+}

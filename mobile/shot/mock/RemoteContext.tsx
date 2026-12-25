@@ -1,3 +1,5 @@
+import { councilShotRequest } from "./council";
+import { shotLanguage } from "./language";
 import { applyFusionSettings, fusionSettingsModels, initialFusionSettings } from "../../../scripts/screenshots/fixtures/fusion-settings";
 import type { FusionSettingsPatch } from "@future-os/thread-projection";
 import { fusionProgressFixture } from "../../../scripts/screenshots/fixtures/fusion-progress";
@@ -224,6 +226,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   // already draws a merged list — the picker's "all desktops", a machine glyph per
   // row — but the default demo is one machine, which is the one shape that page
   // cannot show.
+  const councilDemo = new URLSearchParams(window.location.search).get("council") === "1";
+  const councilRequest = useMemo(() => councilShotRequest(shotLanguage === "zh"), []);
   const fleetDemo = new URLSearchParams(window.location.search).get("fleet") === "1";
   // `?single=1` leaves the phone with one pairing. It is the state where the
   // list has no other machine to fall back to, so `?held=1&single=1` is the one
@@ -499,6 +503,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
 
   const value = withFallback({
     // Connection
+    councilRequest,
     desktopReadable: !connectionDropped && !pairingRevoked && !heldByAnother,
     phase: pairingRevoked ? "revoked" : connectionDropped ? "stopped" : "ready",
     error: null,
@@ -662,6 +667,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       "compaction_v1",
       "fusion_v1",
       "fusion_settings_v1",
+      ...(councilDemo ? ["council_v1"] : []),
       "fork_v1",
       "tasks_v1",
       "computer_use_v1",

@@ -1,0 +1,142 @@
+import type { CouncilMemory, CouncilPhase, CouncilProject } from "@future-os/remote-protocol";
+import { useState } from "react";
+import { Text, View } from "react-native";
+import { Action, Card, Content, Field, Pick, confirmAction, labels, time, useStyles, useWords } from "./ui";
+import { isResult, projectFor, questions, type ScreenProps } from "./routes";
+import { EntryRow } from "./Board";
+import { DutyRow } from "./Duties";
+
+export function SessionDetail({ c, push, sessionId }: ScreenProps & { sessionId: string }) {
+  const s = useStyles(); const w = useWords(); const l = labels(w);
+  const session = c.data.sessions.find(x => x.id === sessionId);
+  const p = projectFor(c.data, sessionId);
+  const question = questions(c.data).find(item => item.session.id === sessionId);
+  return <Content>
+    <Text style={s.hero}>{session?.title ?? sessionId}</Text>
+    {session && <Card>
+      <Text style={s.hint}>{l[session.status]} · {time(session.updatedAtMs)}</Text>
+      <Text style={s.text}>{session.summary || w("暂无新进展", "No new progress")}</Text>
+      <Text selectable style={s.hint}>{c.host} · {session.cwd} · {session.model}</Text>
+      {!!session.runId && <Text selectable style={s.hint}>Run · {session.runId}</Text>}
+      {question && <Action primary label={w("查看问题", "Review question")} onPress={() => push({ page: "focus", batch: [question] })} />}
+      <Action label={session.status === "approval" ? w("前往原会话授权", "Review permission in chat") : w("打开原会话", "Open conversation")} disabled={!c.online} onPress={() => c.openSession(sessionId)} />
+      {!question && session.status !== "approval" && <Action label={w("在此继续", "Continue here")} onPress={() => push({ page: "compose", target: { projectId: p?.id, sessionId } })} />}
+    </Card>}
+    <Pick title={w("所属项目", "Project membership")} value={p?.id ?? ""} disabled={c.blocked("assign")} options={[
+      { label: w("未归属", "Unassigned"), value: "" }, ...c.data.projects.map(x => ({ label: x.name, value: x.id, description: x.goal })),
+    ]} onSelect={value => {
+      if (value === (p?.id ?? "")) return;
+      confirmAction(w, w("调整会话归属？历史记录不会移动。", "Reassign conversation? History will not move."), `${c.host} · ${session?.title ?? sessionId}\n${p?.name ?? "—"} → ${c.data.projects.find(x => x.id === value)?.name ?? "—"}`,
+        () => void c.send({ op: "assign", sessionId, projectId: value || null, previousProjectId: p?.id ?? null }));
+    }} />
+    {c.data.entries.filter(x => x.sessionId === sessionId).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
+  </Content>;
+}
+
+export function Project({ c, projectId, push, back }: ScreenProps & { projectId: string }) {
+  const s = useStyles(); const w = useWords(); const l = labels(w);
+  const p = c.data.projects.find(x => x.id === projectId);
+  const [edit, setEdit] = useState<CouncilProject>();
+  if (!p) return <Content><Text style={s.warn}>{w("此项目不再可用", "Project no longer available")}</Text></Content>;
+  const entries = c.data.entries.filter(x => x.projectId === projectId);
+  const duties = c.data.duties.filter(x => x.projectId === projectId);
+  const batch = questions(c.data).filter(x => x.projectId === projectId);
+  function save({ id, revision, name, description, goal, brief, paused }: CouncilProject) {
+    void c.send({ op: "saveProject", id, revision, name, description, goal, brief, paused }).then(r => { if (r) setEdit(undefined); });
+  }
+  return <Content>
+    <Text style={s.hero}>{p.name}</Text>
+    <Text style={s.text}>{p.goal || p.description}</Text>
+    {p.paused && <Text style={s.warn}>{w("暂停新派工；已有运行可能继续。", "New work paused. Existing runs may continue.")}</Text>}
+    <View style={s.wrap}>
+      <Action primary label={w("新工作", "New work")} onPress={() => push({ page: "compose", target: { projectId } })} />
+      {!!batch.length && <Action label={`${w("待决定", "Decisions")} ${batch.length}`} onPress={() => push({ page: "focus", batch })} />}
+      <Action label={w("项目记忆", "Memory")} onPress={() => push({ page: "memory", projectId })} />
+    </View>
+    {entries.filter(isResult).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
+    {duties.map(duty => <DutyRow key={duty.id} duty={duty} push={push} />)}
+    <Action label={w("＋ 拟定长期职责", "+ Draft ongoing duty")} onPress={() => push({ page: "dutyForm", projectId })} />
+    <Card>
+      <Text style={s.title}>{w("我想参与哪里", "How I participate")}</Text>
+      <Text style={s.hint}>{w("项目偏好，不改变工具权限。", "Project preference only. Tool permissions stay unchanged.")}</Text>
+      <View style={s.wrap}>{(["delegate", "decisions", "explore", "lead"] as const).map(participation => <Action key={participation} label={l[participation]} selected={participation === p.participation}
+        disabled={c.blocked("participation")} onPress={() => void c.send({ op: "participation", id: p.id, revision: p.revision, participation })} />)}</View>
+    </Card>
+    <Card>
+      <Text style={s.title}>{w("简报与范围", "Brief and scope")} · v{p.revision}</Text>
+      {edit ? <>
+        <Field label={w("名称", "Name")} value={edit.name} onChangeText={name => setEdit({ ...edit, name })} />
+        <Field label={w("描述", "Description")} value={edit.description} onChangeText={description => setEdit({ ...edit, description })} />
+        <Field multiline label={w("目标", "Goal")} value={edit.goal} onChangeText={goal => setEdit({ ...edit, goal })} />
+        <Field multiline label={w("简报", "Brief")} value={edit.brief} onChangeText={brief => setEdit({ ...edit, brief })} />
+        {edit.revision !== p.revision && <Text style={s.warn}>{w("项目有新版本，请先核对。", "Project changed. Review the new revision.")}</Text>}
+        <Action primary disabled={edit.revision !== p.revision || !edit.name.trim() || c.blocked("saveProject")} label={w("保存", "Save")} onPress={() => save(edit)} />
+        <Action label={w("取消", "Cancel")} onPress={() => setEdit(undefined)} />
+      </> : <>
+        {!!p.description && <Text style={s.hint}>{p.description}</Text>}
+        {!!p.brief && <Text selectable style={s.text}>{p.brief}</Text>}
+        <View style={s.wrap}><Action label={w("编辑", "Edit")} onPress={() => setEdit(p)} />
+          <Action disabled={c.blocked("saveProject")} label={p.paused ? w("恢复项目", "Resume") : w("暂停项目", "Pause")} onPress={() => confirmAction(w,
+            p.paused ? w("恢复项目？照看需单独恢复。", "Resume project? Resume duties separately.") : w("暂停新派工和照看？不终止运行。", "Pause new work and duties? Runs won’t stop."), `${c.host} · ${p.name}`, () => save({ ...p, paused: !p.paused }))} />
+        </View>
+      </>}
+    </Card>
+    <Text style={s.title}>{w("项目会话", "Project conversations")}</Text>
+    {p.sessionIds.map(id => <Action key={id} label={c.data.sessions.find(x => x.id === id)?.title ?? id} onPress={() => push({ page: "session", sessionId: id })} />)}
+    <Pick title={w("归入会话", "Assign a conversation")} value="" disabled={c.blocked("assign")} options={c.data.sessions.filter(x => !p.sessionIds.includes(x.id)).map(x => ({ label: x.title, value: x.id, description: projectFor(c.data, x.id)?.name ?? x.cwd }))}
+      onSelect={sessionId => confirmAction(w, w("变更归属？", "Change membership?"), `${c.host} · ${c.data.sessions.find(x => x.id === sessionId)?.title} → ${p.name}`,
+        () => void c.send({ op: "assign", sessionId, projectId, previousProjectId: projectFor(c.data, sessionId)?.id ?? null }))} />
+    {entries.filter(x => !isResult(x)).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
+    <Action danger disabled={!!p.sessionIds.length || !!entries.length || duties.some(x => x.state !== "ended") || c.blocked("removeProject")} label={w("删除空项目", "Remove empty project")} onPress={() => confirmAction(w, w("删除项目及记忆？", "Delete project and memory?"), `${c.host} · ${p.name}`, () => {
+      void c.send({ op: "removeProject", id: projectId, projectId, revision: p.revision }).then(r => { if (r) back(); });
+    })} />
+  </Content>;
+}
+
+type MemoryForm = Extract<import("@future-os/remote-protocol").CouncilMutation, { op: "saveMemory" }>["memory"];
+export function Memory({ c, projectId }: ScreenProps & { projectId: string }) {
+  const w = useWords(); const s = useStyles(); const l = labels(w);
+  const [form, setForm] = useState<MemoryForm>();
+  const p = c.data.projects.find(x => x.id === projectId);
+  const names = { decision: w("决定", "Decision"), fact: w("事实", "Fact"), preference: w("偏好", "Preference"), experience: w("经验", "Experience"), active: w("有效", "Active"), stale: w("过期", "Stale"), disputed: w("有争议", "Disputed"), superseded: w("已替代", "Superseded"), candidate: w("候选", "Candidate") };
+  const items = c.data.memories.filter(x => x.projectId === projectId && x.access === "shareable");
+  function edit(x: CouncilMemory) {
+    const { id, revision, kind, source, text, required, topic, phases, workId, build, validFrom, validUntil } = x;
+    setForm({ id, revision, projectId, kind, source, text, required, topic, phases, workId, build, validFrom, validUntil, access: "shareable" });
+  }
+  function togglePhase(phase: CouncilPhase) {
+    if (!form) return;
+    const phases = form.phases ?? [];
+    const next = phases.includes(phase) ? phases.filter(v => v !== phase) : [...phases, phase];
+    setForm({ ...form, phases: next.length ? next : undefined });
+  }
+  return <Content>
+    <Text style={s.hero}>{w("项目记忆", "Project memory")}</Text>
+    <Text style={s.hint}>{p?.name} · {w("仅显示可共享的记录。请勿写入密钥；记忆不授予权限。", "Only shareable records are visible. No secrets. Memory grants no permissions.")}</Text>
+    {form ? <Card>
+      <View style={s.wrap}>{(["decision", "fact", "preference", "experience"] as const).map(kind => <Action key={kind} selected={kind === form.kind} label={names[kind]} onPress={() => setForm({ ...form, kind })} />)}</View>
+      <Field multiline label={w("内容", "Content")} value={form.text} onChangeText={text => setForm({ ...form, text })} />
+      <Field label={w("来源依据", "Source")} value={form.source} onChangeText={source => setForm({ ...form, source })} />
+      <Field label={w("主题（可选）", "Topic (optional)")} value={form.topic ?? ""} onChangeText={topic => setForm({ ...form, topic: topic || undefined })} />
+      <Field label={w("构建范围（可选）", "Build (optional)")} value={form.build ?? ""} onChangeText={build => setForm({ ...form, build: build || undefined })} />
+      <Pick title={w("限定工作", "Work scope")} value={form.workId ?? ""} onSelect={v => setForm({ ...form, workId: v || undefined })} options={[{ label: w("整个项目", "Whole project"), value: "" }, ...c.data.entries.filter(x => x.projectId === projectId && x.kind === "work").map(x => ({ label: x.title, value: x.id }))]} />
+      <Text style={s.hint}>{w("适用阶段（不选表示全部）", "Phases (none selected means all)")}</Text>
+      <View style={s.wrap}>{(["plan", "implement", "review"] as const).map(v => <Action key={v} label={l[v]} selected={!!form.phases?.includes(v)} onPress={() => togglePhase(v)} />)}</View>
+      <Action selected={form.required} label={w("派工前必须核对", "Required before dispatch")} onPress={() => setForm({ ...form, required: !form.required })} />
+      <Pick title={w("有效期", "Validity")} value={form.validUntil ? String(form.validUntil) : ""} options={[...(form.validUntil ? [{ label: time(form.validUntil), value: String(form.validUntil) }] : []), { value: "", label: w("长期", "No expiry") }, ...[7, 30, 90].map(n => ({ label: `${n} ${w("天", "days")}`, value: String(n) }))]}
+        onSelect={value => setForm({ ...form, validUntil: !value ? undefined : Number(value) > 90 ? Number(value) : Date.now() + Number(value) * 86400000 })} />
+      <Action primary label={w("保存可共享记忆", "Save shareable memory")} disabled={!form.source.trim() || !form.text.trim() || c.blocked("saveMemory")} onPress={() => {
+        void c.send({ op: "saveMemory", memory: form }).then(r => { if (r) setForm(undefined); });
+      }} />
+      <Action label={w("取消", "Cancel")} onPress={() => setForm(undefined)} />
+    </Card> : <Action primary label={w("添加记忆", "Add memory")} onPress={() => setForm({ projectId, text: "", source: "", kind: "decision", access: "shareable", required: false })} />}
+    {c.memoryProject !== projectId ? <Text style={s.hint}>{w("正在核对项目记忆…", "Checking project memory…")}</Text> : items.map(x => <Card key={x.id}>
+      <Text style={s.hint}>{names[x.kind]} · {names[x.state]} · v{x.revision} {x.required && w("· 必须核对", "· Required")}</Text>
+      <Text selectable style={s.text}>{x.text}</Text><Text selectable style={s.hint}>{w("来源", "Source")} · {x.source}</Text>
+      <Text style={s.hint}>{[x.topic, x.build, x.workId, x.phases?.map(v => l[v]).join(" / "), x.validUntil && time(x.validUntil)].filter(Boolean).join(" · ")}</Text>
+      <View style={s.wrap}><Action label={w("纠正", "Correct")} onPress={() => edit(x)} disabled={!!form} />
+        <Action danger label={w("忘记", "Forget")} disabled={!!form || c.blocked("forgetMemory")} onPress={() => confirmAction(w, w("忘记此记忆？已发送的内容无法收回。", "Forget memory? Already sent content cannot be recalled."), `${c.host} · ${p?.name}`, () => void c.send({ op: "forgetMemory", id: x.id, projectId, revision: x.revision }))} />
+      </View>
+    </Card>)}
+  </Content>;
+}

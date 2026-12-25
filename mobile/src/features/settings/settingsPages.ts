@@ -10,7 +10,7 @@
  * Native and every page into a test that only reads data.
  */
 export const TITLED_SETTINGS_PAGES = [
-  "permission", "reply", "storage", "computerUse", "models", "fusion", "skills", "tasks", "language", "appearance", "providers", "followAccount",
+  "permission", "reply", "storage", "computerUse", "models", "fusion", "council", "skills", "tasks", "language", "appearance", "providers", "followAccount",
 ] as const;
 
 export type TitledSettingsPage = (typeof TITLED_SETTINGS_PAGES)[number];

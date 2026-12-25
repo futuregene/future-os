@@ -1,0 +1,108 @@
+import { useState, type PropsWithChildren, type ReactNode } from "react";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
+import { useTranslation } from "react-i18next";
+import { ChevronDown, Mountain } from "lucide-react-native";
+import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
+import { SelectionSheet, type SelectionSheetOption } from "../../components/SelectionSheet";
+import { AppAlert } from "../../components/appAlerts";
+
+export type Words = (zh: string, en: string) => string;
+export function useWords(): Words {
+  const { i18n } = useTranslation();
+  return i18n?.language?.startsWith("zh") ? (zh => zh) : ((_, en) => en);
+}
+
+const paper = {
+  light: { page: "#F7F6F1", card: "#FFFEFA", ink: "#202F2C", muted: "#52645F", accent: "#1C5147", line: "#DADCD3", wash: "#E4EFE9", warning: "#944211", seal: "#B9492E" },
+  dark: { page: "#141E20", card: "#1D2B2D", ink: "#ECF1E9", muted: "#B0C3BB", accent: "#A0DECA", line: "#3E514D", wash: "#27443D", warning: "#FFBD89", seal: "#B9492E" },
+};
+export const useInk = () => paper[useTheme().scheme];
+export const useStyles = createThemedStyles(theme => {
+  const c = paper[theme.scheme];
+  const serif = Platform.select({ ios: "Georgia", default: "serif" });
+  return StyleSheet.create({
+    screen: { flex: 1, backgroundColor: c.page },
+    fill: { flex: 1, minWidth: 0 },
+    row: { flexDirection: "row", alignItems: "center", gap: 8 },
+    wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
+    group: { gap: 12 },
+    panel: { padding: 14, borderWidth: 1, borderColor: c.line, backgroundColor: c.card, borderRadius: 17, gap: 9 },
+    head: { flexDirection: "row", alignItems: "center", backgroundColor: c.card, paddingHorizontal: 6, borderBottomWidth: 1, borderColor: c.line, minHeight: 58 },
+    foot: { borderTopWidth: 1, borderColor: c.line, paddingVertical: 7, paddingHorizontal: 12, gap: 4, backgroundColor: c.card },
+    seal: { backgroundColor: c.seal, padding: 4, borderRadius: 8 },
+    brand: { fontFamily: serif, fontSize: theme.font(19), fontWeight: "700", color: c.ink, flexShrink: 1 },
+    hero: { fontFamily: serif, fontSize: theme.font(25), fontWeight: "700", color: c.ink },
+    title: { color: c.ink, fontSize: theme.font(17), fontWeight: "700", flexShrink: 1 },
+    text: { color: c.ink, fontSize: theme.font(16), lineHeight: theme.leading(24), flexShrink: 1 },
+    hint: { color: c.muted, fontSize: theme.font(13), lineHeight: theme.leading(20), flexShrink: 1 },
+    warn: { color: c.warning, fontSize: theme.font(14), fontWeight: "600", flexShrink: 1 },
+    note: { backgroundColor: c.wash, paddingHorizontal: 12, paddingVertical: 8, gap: 4 },
+    action: { minHeight: 48, minWidth: 48, paddingHorizontal: 10, paddingVertical: 6, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 13, flexShrink: 1 },
+    actionText: { fontWeight: "600", color: c.accent, fontSize: theme.font(15), flexShrink: 1 },
+    picked: { backgroundColor: c.wash, borderWidth: 1, borderColor: c.accent },
+    primary: { backgroundColor: c.accent, paddingHorizontal: 15 },
+    onPrimary: { color: c.page },
+    disabled: { opacity: 0.48 },
+    field: { paddingHorizontal: 12, paddingVertical: 10, color: c.ink, backgroundColor: c.card, borderRadius: 13, borderWidth: 1, borderColor: c.line, minHeight: 48, fontSize: theme.font(16) },
+    inputBar: { flexDirection: "row", alignItems: "center", padding: 3, borderRadius: 18, borderWidth: 1, borderColor: c.line, backgroundColor: c.card },
+    flat: { borderWidth: 0, paddingHorizontal: 4, flex: 1 },
+    tiles: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 10 },
+    tile: { width: "48%" },
+    touch: { minHeight: 48, minWidth: 48, justifyContent: "center", alignItems: "center" },
+    pressed: { opacity: 0.65 },
+  });
+});
+
+export function Content({ children }: PropsWithChildren) {
+  const { width } = useWindowDimensions();
+  return <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: width < 360 ? 12 : 17, gap: 12, width: "100%", maxWidth: 760, alignSelf: "center" }}>{children}</ScrollView>;
+}
+export function Brand() {
+  const s = useStyles(); const w = useWords();
+  return <View style={s.row}><View style={s.seal}><Mountain size={20} color="white" /></View><Text style={s.brand}>{w("军机处", "Council")}</Text></View>;
+}
+export function Action({ label, onPress, disabled, primary, selected, icon, danger, testID }: {
+  label: string; onPress(): void; disabled?: boolean; primary?: boolean; selected?: boolean; icon?: ReactNode; danger?: boolean; testID?: string;
+}) {
+  const s = useStyles();
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected, disabled }} testID={testID}
+    disabled={disabled} onPress={onPress} style={({ pressed }) => [s.action, selected && s.picked, primary && s.primary, disabled && s.disabled, pressed && s.pressed]}>
+    {icon}<Text style={[s.actionText, primary && s.onPrimary, danger && s.warn]}>{label}</Text>
+  </Pressable>;
+}
+export function Field({ label, ...props }: TextInputProps & { label: string }) {
+  const s = useStyles(); const c = useInk();
+  return <View><Text style={s.hint}>{label}</Text><TextInput accessibilityLabel={label} placeholderTextColor={c.muted}
+    style={[s.field, props.multiline && { minHeight: 86, textAlignVertical: "top" }]} {...props} /></View>;
+}
+export function Card({ children, onPress, label }: PropsWithChildren<{ onPress?(): void; label?: string }>) {
+  const s = useStyles();
+  return onPress ? <Pressable accessibilityLabel={label} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [s.panel, pressed && s.pressed]}>{children}</Pressable>
+    : <View style={s.panel}>{children}</View>;
+}
+export function Pick({ title, value, options, onSelect, disabled }: {
+  title: string; value: string; options: SelectionSheetOption[]; onSelect(value: string): void; disabled?: boolean;
+}) {
+  const w = useWords(); const s = useStyles(); const c = useInk();
+  const [open, setOpen] = useState(false);
+  const label = options.find(o => o.value === value)?.label ?? (value || w("请选择", "Choose"));
+  return <View><Text style={s.hint}>{title}</Text>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${title} · ${label}`} disabled={disabled} onPress={() => setOpen(true)} style={[s.field, s.row, disabled && s.disabled]}>
+      <Text style={[s.text, s.fill]}>{label}</Text><ChevronDown size={18} color={c.accent} />
+    </Pressable>
+    {open && <SelectionSheet visible title={title} options={options} selectedValue={value} onSelect={onSelect} onClose={() => setOpen(false)}
+      closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用选项", "No available options")} searchPlaceholder={options.length > 7 ? w("搜索", "Search") : undefined} />}
+  </View>;
+}
+export function confirmAction(w: Words, title: string, target: string, onPress: () => void) {
+  AppAlert.alert(title, target, [{ text: w("取消", "Cancel"), style: "cancel" }, { text: w("确认", "Confirm"), onPress }]);
+}
+export const time = (ms: number) => new Date(ms).toLocaleString();
+export const labels = (w: Words) => ({
+  delegate: w("委托执行", "Delegate"), decisions: w("关键决策", "Key decisions"), explore: w("一起探索", "Explore together"), lead: w("我主导", "I lead"),
+  plan: w("规划", "Plan"), implement: w("执行", "Implement"), review: w("复核", "Review"),
+  running: w("进行中", "Running"), approval: w("需要授权", "Needs permission"), waiting: w("等待回复", "Waiting"), completed: w("运行结束", "Run ended"), idle: w("空闲", "Idle"),
+  saved: w("已保存", "Saved"), pending: w("待送达", "Pending"), accepted: w("已送达", "Received"), rejected: w("未接收", "Rejected"), unknown: w("待核对", "Unconfirmed"),
+  delivered: w("已交付", "Delivered"), verified: w("已验收", "Verified"), rework: w("需返工", "Rework"), failed: w("失败", "Failed"),
+  work: w("工作", "Work"), result: w("成果", "Result"), feedback: w("反馈", "Feedback"), idea: w("想法", "Idea"),
+});

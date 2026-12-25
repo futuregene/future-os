@@ -2,7 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncE
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
-import { Archive, ArrowLeft, Blocks, Boxes, CalendarClock, Check, KeyRound, MessageSquare, MessagesSquare, Monitor, ShieldCheck, type LucideIcon } from "lucide-react-native";
+import { Archive, ArrowLeft, Blocks, Boxes, CalendarClock, Check, KeyRound, MessageSquare, MessagesSquare, Monitor, Mountain, ShieldCheck, type LucideIcon } from "lucide-react-native";
 import { Button } from "../../components/Button";
 import { LanguageSettings } from "../../i18n/LanguageSettings";
 import { getTaskFinishedReminders, initializeTaskFinishedReminders, setTaskFinishedReminders, subscribeTaskFinishedReminders } from "../../notifications/preferences";
@@ -18,6 +18,7 @@ import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
 import { ComputerUseSettingsPage } from "./ComputerUseSettingsPage";
 import { CustomProviderPage } from "./CustomProviderPage";
 import { FollowAccountPage } from "./FollowAccountPage";
+import { CouncilSettings } from "../council/Gate";
 import { FusionSettingsPage } from "./FusionSettingsPage";
 import { ModelsSettingsPage } from "./ModelsSettingsPage";
 import { ProviderKeyPage } from "./ProviderKeyPage";
@@ -206,6 +207,8 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
         return skillsSupported;
       case "tasks":
         return tasksSupported;
+      case "council":
+        return remote.capabilities?.has("council_v1") === true;
       case "fusion":
         return remote.capabilities?.has("fusion_settings_v1") === true;
       default:
@@ -297,6 +300,8 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
         return <ProviderKeyPage key={page.provider.id} provider={page.provider} onSaved={goBackFromEditor} />;
       case "providerForm":
         return <CustomProviderPage key={page.provider?.id ?? "new"} onDone={goBackFromEditor} provider={page.provider} />;
+      case "council":
+        return deviceId ? <CouncilSettings desktopId={deviceId} key={deviceId} /> : null;
       case "fusion":
         return <FusionSettingsPage />;
       case "models":
@@ -480,7 +485,7 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
   function renderDeviceHome() {
     function entry(name: TitledSettingsPage, Icon: LucideIcon, detail?: string) {
       const supportedPage = searchableDevicePage(name);
-      const needsUpdate = !supportedPage && (name === "computerUse" || name === "fusion");
+      const needsUpdate = !supportedPage && (name === "computerUse" || name === "fusion" || name === "council");
       return <SettingsLink
         label={t(`desktopSettings.${name}`)}
         disabled={!remote.desktopOnline || !supportedPage}
@@ -524,6 +529,7 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
                 <SettingsGroup>
                   {entry("reply", MessageSquare)}
                   {entry("storage", Archive, archive ? t("desktopSettings.archiveAfter", { days: resource.data?.autoArchiveIdleDays ?? 30 }) : undefined)}
+                  {entry("council", Mountain)}
                   {entry("tasks", CalendarClock)}
                 </SettingsGroup>
               </SettingsSection>
