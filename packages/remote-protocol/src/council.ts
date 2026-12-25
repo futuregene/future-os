@@ -1,0 +1,152 @@
+/** The host owns the entire projection. Never combine two hosts' identities. */
+export type CouncilParticipation = 'delegate' | 'decisions' | 'explore' | 'lead';
+export type CouncilPhase = 'plan' | 'implement' | 'review';
+export interface CouncilQuestion {
+  id: string;
+  title: string;
+  context: string;
+  mode: 'single' | 'multi';
+  options: { id: string; label: string; note?: string }[];
+}
+export interface CouncilSession {
+  id: string;
+  title: string;
+  cwd: string;
+  updatedAtMs: number;
+  status: 'running' | 'approval' | 'waiting' | 'completed' | 'failed' | 'idle' | 'unknown';
+  question?: CouncilQuestion;
+  summary?: string;
+  runId?: string;
+  model?: string;
+}
+export interface CouncilProject {
+  id: string;
+  revision: number;
+  name: string;
+  description: string;
+  goal: string;
+  brief: string;
+  sessionIds: string[];
+  participation: CouncilParticipation;
+  paused: boolean;
+}
+export interface CouncilEntry {
+  id: string;
+  revision: number;
+  projectId?: string;
+  sessionId?: string;
+  runId?: string;
+  kind: 'idea' | 'work' | 'result' | 'feedback';
+  title: string;
+  text: string;
+  updatedAtMs: number;
+  status: 'saved' | 'pending' | 'accepted' | 'unknown' | 'delivered' | 'verified' | 'rework' | 'failed';
+  accept?: string;
+  evidence?: string;
+  buildId?: string;
+  sourceId?: string;
+  pinned?: boolean;
+  seen?: boolean;
+  folded?: boolean;
+}
+export interface CouncilReceipt {
+  requestId: string;
+  status: 'saved' | 'pending' | 'accepted' | 'unknown' | 'rejected';
+  sessionId?: string;
+  runId?: string;
+  entryId?: string;
+  detail?: string;
+}
+export interface CouncilDuty {
+  id: string;
+  projectId: string;
+  revision: number;
+  title: string;
+  sourceId: string;
+  target: string;
+  check: string;
+  freshnessMs: number;
+  expiresAtMs: number;
+  state: 'draft' | 'active' | 'paused' | 'expired' | 'ended';
+  health: 'unknown' | 'suspect' | 'deviated' | 'recovering' | 'healthy';
+  coverage: 'baseline' | 'fresh' | 'missing';
+  lastCheckMs?: number;
+  evidence?: string;
+}
+export interface CouncilIncident {
+  id: string;
+  dutyId: string;
+  openedAtMs: number;
+  closedAtMs?: number;
+  evidence: string;
+}
+export interface CouncilMemory {
+  id: string;
+  projectId: string;
+  revision: number;
+  kind: 'decision' | 'fact' | 'experience' | 'preference';
+  text: string;
+  source: string;
+  access: 'localOnly' | 'shareable';
+  state: 'candidate' | 'active' | 'disputed' | 'stale' | 'superseded';
+  required: boolean;
+  validFrom?: number;
+  validUntil?: number;
+  workId?: string;
+  phases?: CouncilPhase[];
+  build?: string;
+  topic?: string;
+}
+export interface CouncilPolicy {
+  revision: number;
+  mode: 'fixed' | 'suggest' | 'auto';
+  coordinatorModel: string;
+  profiles: { model: string; phases: CouncilPhase[]; localOnly: boolean }[];
+  learning: 'off' | 'observe' | 'propose' | 'managed';
+  frozen: boolean;
+}
+export interface CouncilTrial {
+  id: string;
+  revision: number;
+  projectId: string;
+  title: string;
+  status: 'candidate' | 'shadow' | 'trial' | 'stable' | 'rejected' | 'revoked';
+  evidence: string;
+}
+export interface CouncilSnapshot {
+  signedIn: boolean;
+  enabled: boolean;
+  /** Opaque lifetime of an account/host binding, never a secret. */
+  scopeId: string;
+  projects: CouncilProject[];
+  sessions: CouncilSession[];
+  entries: CouncilEntry[];
+  receipts: CouncilReceipt[];
+  duties: CouncilDuty[];
+  incidents: CouncilIncident[];
+  memories: CouncilMemory[];
+  policy: CouncilPolicy;
+  trials: CouncilTrial[];
+  models: string[];
+  receipt?: CouncilReceipt;
+  agentAvailable: boolean;
+}
+export type CouncilMutation =
+  | { op: 'enable'; enabled: boolean }
+  | { op: 'saveProject'; id?: string; revision?: number; name: string; description: string; goal: string; brief: string; paused: boolean }
+  | { op: 'assign'; sessionId: string; projectId: string | null; previousProjectId: string | null }
+  | { op: 'participation'; id: string; revision: number; participation: CouncilParticipation }
+  | { op: 'removeProject' | 'forgetEntry' | 'forgetMemory'; id: string; revision: number; projectId: string }
+  | { op: 'saveEntry'; kind: 'idea'; text: string; projectId?: string }
+  | { op: 'mark'; id: string; revision: number; seen?: boolean; pinned?: boolean; folded?: boolean }
+  | { op: 'feedback'; sourceId: string; revision: number; buildId: string; text: string }
+  | { op: 'resolveWork'; id: string; revision: number; outcome: 'delivered' | 'verified' | 'rework' | 'failed'; buildId: string; evidence: string }
+  | { op: 'answer'; sessionId: string; questionId: string; selectedIds: string[]; text: string }
+  | { op: 'submit'; projectId?: string; sessionId?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string }
+  | { op: 'saveMemory'; memory: Omit<CouncilMemory, 'id' | 'revision' | 'state'> & { id?: string; revision?: number } }
+  | { op: 'saveDuty'; duty: Pick<CouncilDuty, 'projectId' | 'title' | 'sourceId' | 'target' | 'check' | 'freshnessMs' | 'expiresAtMs'> & { id?: string; revision?: number } }
+  | { op: 'controlDuty'; id: string; revision: number; action: 'activate' | 'pause' | 'resume' | 'end' }
+  | { op: 'savePolicy'; policy: CouncilPolicy }
+  | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
+export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string }
+  | (CouncilMutation & { requestId: string; scopeId: string });
