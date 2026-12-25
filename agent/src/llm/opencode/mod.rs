@@ -644,7 +644,13 @@ async fn dispatch(
         .generate(prompt.value, output)
         .await
         .map_err(|error| anyhow::anyhow!("{}: {error}", target.model_id))?;
-    protocol::finish(&target, &request, &data)
+    match data {
+        server::NativeReply::Complete(data) => protocol::finish(&target, &request, &data),
+        server::NativeReply::Unfinished(reason) => Ok(vec![Event::Finish {
+            reason,
+            usage: None,
+        }]),
+    }
 }
 
 fn is_tool_batch(events: &[Event]) -> bool {
@@ -713,6 +719,18 @@ pub(super) async fn stream(
                         tokio::join!(output.deliver(events), worker.release(false));
                     }
                     return;
+                }
+                Some(Ok(ref events))
+                    if matches!(
+                        events.last(),
+                        Some(Event::Finish {
+                            reason: super::schema::FinishReason::Cancelled
+                                | super::schema::FinishReason::Incomplete,
+                            ..
+                        })
+                    ) =>
+                {
+                    worker.release(true).await
                 }
                 Some(Ok(ref events)) => {
                     worker.release(false).await;

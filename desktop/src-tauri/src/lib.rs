@@ -1265,8 +1265,6 @@ mod gui {
                 get_fusion,
                 get_fusion_settings,
                 update_fusion_settings,
-                persistent_get,
-                persistent_control,
                 get_session_computer_use,
                 set_session_computer_use,
                 check_app_update,

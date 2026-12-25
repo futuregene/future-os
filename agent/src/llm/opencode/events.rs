@@ -82,18 +82,22 @@ impl Block {
             .context("stream disagrees with completed message")?;
         self.text.truncate(self.sent);
         self.append(tail, reasoning, false, events)?;
-        if self.sent > 0 {
+        events.extend(self.end(reasoning));
+        Ok(())
+    }
+
+    fn end(&self, reasoning: bool) -> Option<Event> {
+        (self.sent > 0).then(|| {
             let id = self.id.clone();
-            events.push(if reasoning {
+            if reasoning {
                 Event::ReasoningEnd {
                     id,
                     provider_metadata: Default::default(),
                 }
             } else {
                 Event::TextEnd { id }
-            });
-        }
-        Ok(())
+            }
+        })
     }
 }
 
@@ -160,6 +164,14 @@ impl Stream {
         Ok(events)
     }
 
+    /// Close only blocks already delivered; don't flush buffered tool frames.
+    pub(super) fn end_prefix(&self) -> impl Iterator<Item = Event> {
+        self.reasoning
+            .end(true)
+            .into_iter()
+            .chain(self.text.end(false))
+    }
+
     pub(super) fn finish(&mut self, data: &Value, guard: bool) -> Result<Vec<Event>> {
         ensure!(
             self.assistant.as_deref().is_none_or(|a| data["id"] == a),
@@ -191,6 +203,26 @@ impl Stream {
         self.text.finish(text, false, &mut events)?;
         Ok(events)
     }
+}
+
+#[test]
+fn an_unconfirmed_reply_closes_only_its_delivered_prefix() {
+    let mut stream = Stream::default();
+    let mut events = vec![];
+    stream
+        .reasoning
+        .append("partial", true, true, &mut events)
+        .unwrap();
+    stream
+        .text
+        .append("<tool_call", false, true, &mut events)
+        .unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [Event::ReasoningStart { .. }, Event::ReasoningDelta { .. }]
+    ));
+    let events: Vec<_> = stream.end_prefix().collect();
+    assert!(matches!(events.as_slice(), [Event::ReasoningEnd { .. }]));
 }
 
 #[test]

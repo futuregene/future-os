@@ -551,8 +551,6 @@ describe("usePromptOutbox sendMessage", () => {
     draft?: boolean;
     draftMode?: "chat" | "workspace";
     draftWorkspaceId?: string;
-    draftPersistent?: boolean;
-    persistentPromptSupported?: boolean;
     modelId?: string;
     fileTransferSupported?: boolean;
     promptReceiptSupported?: boolean;
@@ -592,8 +590,6 @@ describe("usePromptOutbox sendMessage", () => {
         draft: opts.draft ?? true,
         draftMode: opts.draftMode ?? "chat",
         draftWorkspaceId: opts.draftWorkspaceId ?? "",
-        draftPersistent: opts.draftPersistent,
-        persistentPromptSupported: opts.persistentPromptSupported,
         modelId: opts.modelId ?? "provider/model",
         thinkingLevel: "medium",
         fileTransferSupported: opts.fileTransferSupported ?? true,
@@ -634,24 +630,6 @@ describe("usePromptOutbox sendMessage", () => {
     };
   }
 
-  it.each(["chat", "workspace"] as const)("arms only the first %s prompt and saves the intent before sending", async draftMode => {
-    const requestRetry = jest.fn(async () => {
-      const pending = await loadPendingPrompt(credentials.pairId);
-      return { data: ack(), pending };
-    });
-    const h = await mountSend({ draftMode, draftWorkspaceId: "ws-1", draftPersistent: true, persistentPromptSupported: true, requestRetry });
-    h.selectedRef.current = "";
-    await act(async () => h.result.sendMessage("ship it"));
-    expect(h.requestRetry).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: "", persistent: { action: "start" },
-      ...(draftMode === "workspace" ? { workspaceId: "ws-1" } : {}),
-    }), "");
-    expect((await requestRetry.mock.results[0]!.value).pending.startPersistent).toBe(true);
-    await act(async () => h.result.sendMessage("again"));
-    expect(h.requestRetry.mock.calls[1]![0]).not.toHaveProperty("persistent");
-    await act(async () => h.renderer.unmount());
-  });
-
   it("places a programmatic send in the workspace it names before the draft state renders", async () => {
     const requestRetry = jest.fn(async () => ({ data: ack() }));
     // The closure still carries the pre-render draft: no draft, chat mode.
@@ -678,14 +656,6 @@ describe("usePromptOutbox sendMessage", () => {
     expect(request.sessionId).toBe("");
     expect(request).not.toHaveProperty("mode");
     expect(request).not.toHaveProperty("workspaceId");
-    await act(async () => h.renderer.unmount());
-  });
-
-  it("does not silently downgrade a persistent draft after a host change", async () => {
-    const h = await mountSend({ draftPersistent: true, persistentPromptSupported: false });
-    h.selectedRef.current = "";
-    await act(async () => { await expect(h.result.sendMessage("hi")).rejects.toThrow("persistent_unsupported_desktop"); });
-    expect(h.requestRetry).not.toHaveBeenCalled();
     await act(async () => h.renderer.unmount());
   });
 
