@@ -208,6 +208,10 @@ agent 解析 `auth.json` 时会先读 `~/.future/agent/auth.json`，只有该文
 
 桌面和 `future host` 从这里读取计划并记录运行。`future task` 读写同一个数据库，但不执行任务。它与项目内的 Goal 账本不同，也不在 `future data backup` 范围内。见[定时任务](../architecture/tasks.zh-CN.md)和[备份范围](data-backup.zh-CN.md)。
 
+## `~/.future/council/` — 军机处
+
+执行主机按平台及账号分别维护 SQLite 账本，保存项目归属、回执、记忆和长期职责等记录。Agent 的原始会话不存放在这里。见[军机处](council.zh-CN.md)。
+
 ## `~/.future/apps/` — 本地应用
 
 由 `future-host` 的应用监督器（`host/src/apps/`）和它启动的唯一一个

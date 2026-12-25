@@ -241,6 +241,10 @@ pairing instead of minting a new invitation. An explicit unpair removes both.
 
 Desktop and `future host` read schedules and record runs here. `future task` uses the same database but does not execute tasks. It is separate from the project Goal ledger and is not covered by `future data backup`. See [Scheduled tasks](../architecture/tasks.md) and [Backup coverage](data-backup.md).
 
+## `~/.future/council/` — Council
+
+The executing host owns one SQLite ledger per platform/account, including project membership, receipts, memory and responsibility records. This is not the Agent's conversation store. See [Council](council.md).
+
 ## `~/.future/apps/` — local apps
 
 Owned by `future-host`'s app supervisor (`host/src/apps/`) and the single
