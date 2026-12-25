@@ -1,3 +1,4 @@
+import type { CouncilRequest } from "@future-os/remote-protocol";
 import type { FusionSettingsPatch } from "@future-os/thread-projection";
 import type { MockEntry } from "./data";
 import { fusionProgressFixture } from "../../../scripts/screenshots/fixtures/fusion-progress";
@@ -14,6 +15,7 @@ import { fusionProgressFixture } from "../../../scripts/screenshots/fixtures/fus
 import { applyFusionSettings, fusionSettingsModels, initialFusionSettings } from "../../../scripts/screenshots/fixtures/fusion-settings";
 import fusionFixture from "../../../scripts/screenshots/fixtures/fusion.json";
 import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot, appsStatus } from "./apps";
+import { councilShot } from "./council";
 import {
   appSettings,
   autoRoundEntries,
@@ -883,6 +885,11 @@ function peerList(): typeof remotePeers {
   if (typeof window === "undefined")
     return remotePeers;
   const params = new URLSearchParams(window.location.search);
+  if (params.has("council")) {
+    return remotePeers.map((peer, index) => index === 0
+      ? { ...peer, features: [...peer.features, "council_v1"], control: params.get("peers") === "held" ? "standby" as const : "active" as const }
+      : peer);
+  }
   if (params.has("remoteApps")) {
     return remotePeers.map((peer, index) => index === 0
       ? { ...peer, features: [...peer.features, "apps_v1", "apps_edit_v1", "apps_manage_v1"] }
@@ -991,6 +998,7 @@ function demoAdapter(adapter: "codex" | "opencode" | "agy") {
 }
 
 const handlers: Record<string, (args: any) => unknown> = {
+  council_request: ({ input }: { input: CouncilRequest }) => councilShot(input),
   get_fusion_settings: () => fusionSettings,
   update_fusion_settings: args => saveFusionSettings(args.input as FusionSettingsPatch),
   get_fusion: (args) => {
@@ -1826,6 +1834,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       return { sessionId: String(command.sessionId ?? ""), threadId: "th_forest" };
     }
     switch (command.type) {
+      case "council_request":
+        return councilShot(command.councilRequest as CouncilRequest, args.desktopId);
       case "list_apps":
         return appsSnapshot();
       case "app_status":

@@ -439,6 +439,13 @@ vi.mock("./hooks/useRemotePeers", () => ({
     refreshPeers: mocks.hooks.refreshRemotePeerLabels,
   }),
 }));
+vi.mock("../../features/council/useCouncil", () => ({
+  useCouncil: (signedIn: boolean) => ({ enabled: signedIn && mocks.store.councilEnabled === true }),
+}));
+vi.mock("../../features/council/CouncilView", async () => {
+  const { createElement } = await import("react");
+  return { CouncilView: ({ onSettings }: { onSettings: () => void }) => createElement("button", { "data-child": "council", "onClick": onSettings }) };
+});
 vi.mock("../../features/apps/useApps", () => ({
   // The shell decides when the list is active; this suite only hands it a
   // snapshot so the palette's app rows and open request can be measured.
@@ -1232,6 +1239,24 @@ describe("app shell layout", () => {
     act(() => railButton(view.container, "rail:tasks").click());
     expect(view.container.querySelector("[data-child=\"tasks-view\"]")).not.toBeNull();
     expect(view.container.querySelector("[data-child=\"context-panel\"]")).toBeNull();
+    view.unmount();
+  });
+
+  it("opens Council without conversation panels, routes settings and leaves on sign-out", async () => {
+    const view = mount(<AppShell />);
+    expect(children.activityRail).toMatchObject({ councilEnabled: false });
+    mocks.store.councilEnabled = true;
+    view.rerender(<AppShell />);
+    expect(children.activityRail).toMatchObject({ councilEnabled: true });
+    act(() => rail().onChange("council"));
+    await waitForView(view.container, "[data-child=council]");
+    expect(view.container.querySelector("[data-child=context-panel], [data-child=activity-rail], [data-child=agent-thread]")).toBeNull();
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-child=council]")!.click());
+    expect(children.settingsDialog).toMatchObject({ initialTab: "council", open: true });
+    mocks.store.futureSessionStatus = "signed_out";
+    view.rerender(<AppShell />);
+    expect(view.container.querySelector("[data-child=council]")).toBeNull();
+    expect(children.activityRail).toMatchObject({ councilEnabled: false });
     view.unmount();
   });
 

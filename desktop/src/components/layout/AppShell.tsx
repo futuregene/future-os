@@ -32,6 +32,7 @@ import { appThreadContext, callAppAction, ensureAppWorkspace, warmApps } from ".
 import { useApps } from "../../features/apps/useApps";
 import { useAppsSetup } from "../../features/apps/useAppsSetup";
 import { useRemoteApps } from "../../features/apps/useRemoteApps";
+import { useCouncil } from "../../features/council/useCouncil";
 import { COMMANDS, isCommandId } from "../../features/keyboard/catalog";
 import { runCommand, useCommand } from "../../features/keyboard/commands";
 import { useShortcutDispatcher } from "../../features/keyboard/useDispatcher";
@@ -147,6 +148,7 @@ export type { AgentConnectionState } from "./hooks/useAgentConnection";
  * they are on screen before the first frame can be drawn.
  */
 const SkillsView = lazy(async () => ({ default: (await import("../../features/skills/SkillsView")).SkillsView }));
+const CouncilView = lazy(async () => ({ default: (await import("../../features/council/CouncilView")).CouncilView }));
 const TasksView = lazy(async () => ({ default: (await import("../../features/tasks/TasksView")).TasksView }));
 const RemoteHubView = lazy(async () => ({ default: (await import("../../features/remote/RemoteHubView")).RemoteHubView }));
 const AppsView = lazy(async () => ({ default: (await import("../../features/apps/AppsView")).AppsView }));
@@ -471,6 +473,13 @@ function ReadyAppShell({
     sessionsRemaining: remoteSessionsRemaining,
     loadMoreSessions: loadMoreRemoteSessions,
   } = useRemotePeers(true);
+  const councilActive = section === "council" && centerMode !== "new-chat";
+  const authenticated = futureSessionStatus === "authenticated";
+  const council = useCouncil(authenticated, futureEmail, remotePeers, councilActive);
+  useEffect(() => {
+    if (councilActive && !authenticated)
+      setSection("chat");
+  }, [authenticated, councilActive]);
   // Remote apps follow the same gate as local ones and are only listed while
   // the palette is open. The hook shares its short-lived list cache with the
   // Apps view, so choosing a remote row does not ask the host a second time.
@@ -513,7 +522,7 @@ function ReadyAppShell({
   // the two the panel is drawing, `rightPanelOpen` whether it is on screen.
   const rightPanelFloating = !rightPanelAvailable;
   const rightPanelOpen = rightPanelAvailable ? rightExpanded : rightDrawerOpen;
-  const showLeftPanel = leftExpanded && canShowLeftPanel(windowWidth);
+  const showLeftPanel = !councilActive && leftExpanded && canShowLeftPanel(windowWidth);
   const leftPanel = useLeftPanelWidth(rightPanelOpen && rightPanelAvailable);
   const centerRef = useRef<HTMLElement>(null);
   /**
@@ -967,6 +976,7 @@ function ReadyAppShell({
       // beside them would describe whichever conversation happened to be active
       // before, which is not what the tasks view is about.
       || section === "tasks"
+      || councilActive
       // The apps page is a surface of its own; the context panel would
       // describe whichever conversation was last active.
       || section === "apps";
@@ -2365,6 +2375,7 @@ function ReadyAppShell({
     active: section,
     activeThreadId: centerMode === "new-chat" ? null : activeThreadId,
     appsEnabled: appSettings.appsEnabled,
+    councilEnabled: council.enabled,
     remotePeers,
     remoteCatalogs,
     remoteSessionsRemaining,
@@ -2718,7 +2729,7 @@ function ReadyAppShell({
                               subscriptionActive={subscriptionActive}
                             />
                           )
-                        : section === "apps"
+                        : section === "apps" || councilActive
                           ? null
                           : section === "skill"
                             ? (
@@ -2954,6 +2965,30 @@ function ReadyAppShell({
                                           onRestoreArchived={handleRestoreThread}
                                         />
                                       )}
+                      {councilActive && authenticated && (
+                        <Suspense fallback={null}>
+                          <CouncilView
+                            council={council}
+                            workspacePaths={council.target
+                              ? (remoteCatalogs.find(catalog => catalog.desktopId === council.peer?.desktopId)?.workspaces ?? [])
+                                  .filter(workspace => workspace.kind === "user" && !workspace.archived)
+                                  .map(workspace => workspace.path)
+                              : userWorkspaces.filter(workspace => !workspace.archivedAt && !workspace.deletedAt).map(workspace => workspace.path)}
+                            onExit={() => handleSectionChange(activeRemote || activeThread?.mode !== "workspace" ? "chat" : "workspace")}
+                            onSettings={() => {
+                              setSettingsTab("council");
+                              setSettingsOpen(true);
+                            }}
+                            onRemote={() => handleSectionChange("remote")}
+                            onTakeOver={takeOverRemotePeer}
+                            onOpenRemote={openRemoteSession}
+                            onOpenLocal={(thread) => {
+                              selectThread(thread);
+                              handleSelectThread(thread);
+                            }}
+                          />
+                        </Suspense>
+                      )}
                       {appsMounted || section === "apps"
                         ? (
                             <div
@@ -3202,6 +3237,7 @@ function ReadyAppShell({
         />
         <Suspense fallback={null}>
           <SettingsDialog
+            council={council}
             appSettings={appSettings}
             appsSetup={{
               status: appsSetup.status,
