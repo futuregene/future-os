@@ -180,6 +180,10 @@ try {
         $p = Join-Path "$Root\desktop\src-tauri\binaries" "future-$triple.exe"
         Invoke-SignFile -SignTool $signTool -Thumbprint $signThumbprint -Path $p -TimestampUrl $TimestampUrl
         Write-Host "    signed: $p"
+        $helper = Join-Path "$Root\desktop\src-tauri\binaries" "future-computer-use-helper.exe"
+        if (-not (Test-Path $helper)) { throw "Bundled Computer Use helper was not staged at $helper." }
+        Invoke-SignFile -SignTool $signTool -Thumbprint $signThumbprint -Path $helper -TimestampUrl $TimestampUrl
+        Write-Host "    signed: $helper"
     }
 
     Invoke-Native { npm run tauri -- bundle @tauriArgs }

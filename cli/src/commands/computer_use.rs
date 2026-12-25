@@ -3,9 +3,7 @@
 
 use crate::output::Output;
 use base64::Engine;
-#[cfg(target_os = "macos")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const HELP: &str = r#"future computer-use — screen and mouse/keyboard control helper
 
@@ -147,6 +145,57 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
+fn remove_installed_helper(dest: &Path) -> Result<(), String> {
+    if !dest.exists() {
+        return Ok(());
+    }
+    // A running helper keeps its executable image open on Windows. Ask it to
+    // exit, retry briefly, then fall back to renaming the image aside (Windows
+    // permits renaming a running executable even when deletion is denied).
+    if dest == future_agent::computer_use::installed_helper_app_path() {
+        let status = future_agent::computer_use::status(false);
+        if status.running {
+            let _ = future_agent::computer_use::call(&serde_json::json!({"command": "shutdown"}));
+        }
+    }
+    let mut last_error = None;
+    for attempt in 0..20 {
+        let result = if dest.is_dir() {
+            std::fs::remove_dir_all(dest)
+        } else {
+            std::fs::remove_file(dest)
+        };
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                last_error = Some(error.to_string());
+                if attempt < 19 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let name = dest
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("future-computer-use-helper.exe");
+        let aside = dest.with_file_name(format!("{name}.old-{}", std::process::id()));
+        if std::fs::rename(dest, &aside).is_ok() {
+            let _ = std::fs::remove_file(&aside);
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "remove old helper {}: {}",
+        dest.display(),
+        last_error.unwrap_or_else(|| "unknown error".into())
+    ))
+}
+
 fn cmd_install(args: &[String], out: &Output) -> Result<(), String> {
     if !future_agent::computer_use::platform_supported() {
         return Err("Computer Use helper installation is not supported on this platform".into());
@@ -222,13 +271,7 @@ fn cmd_install(args: &[String], out: &Output) -> Result<(), String> {
         if !executable.is_file() {
             return Err(format!("helper binary not found: {}", executable.display()));
         }
-        if dest.is_dir() {
-            std::fs::remove_dir_all(&dest)
-                .map_err(|e| format!("remove old helper {}: {e}", dest.display()))?;
-        } else if dest.exists() {
-            std::fs::remove_file(&dest)
-                .map_err(|e| format!("remove old helper {}: {e}", dest.display()))?;
-        }
+        remove_installed_helper(&dest)?;
         std::fs::copy(&executable, &dest)
             .map_err(|e| format!("copy {} to {}: {e}", executable.display(), dest.display()))?;
         #[cfg(unix)]
@@ -424,5 +467,28 @@ pub async fn computer_use(
         Some(other) => Err(format!(
             "Unknown command: {other}\nRun 'future computer-use --help' for usage."
         )),
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_an_installed_helper_clears_a_regular_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "futureos-helper-install-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper = dir.join("future-computer-use-helper.exe");
+        std::fs::write(&helper, b"old").unwrap();
+
+        remove_installed_helper(&helper).unwrap();
+        assert!(!helper.exists());
+        // Missing destination is already in the desired state.
+        remove_installed_helper(&helper).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
