@@ -173,6 +173,35 @@ test("first open downloads every resource, assembles the inlined page and caches
   expect(meta.resources.map(resource => resource.path).sort()).toEqual(resources.map(resource => resource.path));
 });
 
+test("moves inlined deferred scripts after the body markup", async () => {
+  const app = makeApp({
+    "index.html": [
+      "<!doctype html><html><head>",
+      '<script src="app.js" defer></script>',
+      '<script type="module" src="mod.js" defer></script>',
+      "</head><body>",
+      '<main id="app"></main>',
+      "</body></html>",
+    ].join(""),
+    "app.js": 'document.getElementById("app").textContent = "ready";',
+    "mod.js": "export const ok = 1;",
+  });
+  const bundle = await openRemoteAppWithResources({
+    scope: "desktop-a",
+    appId: "demo",
+    theme: "dark",
+    loader: makeLoader(app),
+  });
+  const mainAt = bundle.html.indexOf('<main id="app"></main>');
+  const appAt = bundle.html.indexOf('document.getElementById("app").textContent = "ready";');
+  const modAt = bundle.html.indexOf("export const ok = 1;");
+  expect(mainAt).toBeGreaterThanOrEqual(0);
+  expect(appAt).toBeGreaterThan(mainAt);
+  expect(bundle.html).toContain('<script>document.getElementById("app").textContent = "ready";</script>');
+  expect(modAt).toBeGreaterThanOrEqual(0);
+  expect(modAt).toBeLessThan(mainAt);
+});
+
 test("reopening an unchanged app reuses cached resources and injects the fresh token and theme", async () => {
   const app = makeApp(baseFiles);
   const loader = makeLoader(app);

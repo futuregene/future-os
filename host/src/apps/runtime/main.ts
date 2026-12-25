@@ -2840,14 +2840,28 @@ async function buildRemoteBundle(
     if (css === null) return tag;
     return "<style>\n" + await inlineCss(css, dirname(file), appDir, sharedDir, rawDeps) + "\n</style>";
   });
+  // Inlining turns `<script src="..." defer>` into an inline `<script defer>`,
+  // and `defer`/`async` only apply to external scripts: an inlined script runs
+  // immediately while the page is still parsing, so its top-level DOM lookups
+  // can see a partial document. Park deferred classic scripts and emit them at
+  // the end of `<body>` instead; module scripts are deferred by the parser
+  // whether inline or external, so they stay where they are.
+  const deferredScripts: string[] = [];
   html = await replaceAsync(html, /<script\b([^>]*)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, async (_tag, before, src, after) => {
-    const attrs = (before + " " + after).replace(/\s+/g, " ").trim();
+    let attrs = (before + " " + after).replace(/\s+/g, " ").trim();
     const file = assetFile(appDir, src, dirname(entryFile), sharedDir);
     if (!file) return _tag;
     await readRemoteBundleStat(file, rawDeps);
     const js = await readFile(file, "utf8").catch(() => null);
     if (js === null) return _tag;
     const safe = js.replace(/<\/script/gi, "<\\/script");
+    const isModule = /(?:^|\s)type\s*=\s*(?:"module"|'module'|module)(?=\s|$)/i.test(attrs);
+    const deferred = !isModule && /(?:^|\s)(?:defer|async)(?:=(?:"[^"]*"|'[^']*'|\S+))?(?=\s|$)/i.test(attrs);
+    if (deferred) {
+      attrs = attrs.replace(/(?:^|\s)(?:defer|async)(?:=(?:"[^"]*"|'[^']*'|\S+))?(?=\s|$)/gi, " ").replace(/\s+/g, " ").trim();
+      deferredScripts.push("<script" + (attrs ? " " + attrs : "") + ">" + safe + "</script>");
+      return "";
+    }
     return "<script" + (attrs ? " " + attrs : "") + ">" + safe + "</script>";
   });
   html = await replaceAsync(html, /(<img\b[^>]*?\bsrc\s*=\s*["'])([^"']+)(["'])/gi, async (full, before, src, quote) => {
@@ -2856,6 +2870,12 @@ async function buildRemoteBundle(
     const data = await assetDataUrl(file, rawDeps);
     return data ? before + data + quote : full;
   });
+  if (deferredScripts.length > 0) {
+    const block = deferredScripts.join("");
+    html = /<\/body\s*>/i.test(html)
+      ? html.replace(/<\/body\s*>/i, (match) => block + match)
+      : html + block;
+  }
   const script = remoteBridgeScript(id, REMOTE_BUNDLE_TOKEN_PLACEHOLDER, theme).replace(/<\/script/gi, "<\\/script");
   const tag = "<script>" + script + "</script>";
   if (/<\/head\s*>/i.test(html)) html = html.replace(/<\/head\s*>/i, tag + "</head>");
