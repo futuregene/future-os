@@ -19,7 +19,7 @@ use super::{
 };
 use crate::models::Model;
 use anyhow::{ensure, Context, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -326,11 +326,6 @@ impl Output {
             .await
             .map_err(|_| anyhow::anyhow!("stream closed"))
     }
-}
-fn settings(dir: &Path) -> Value {
-    json!({"trustedWorkspaces":[dir],"agentMode":"","allowNonWorkspaceAccess":false,
-        "toolPermission":"strict","disableSlashCommands":true,"useG1Credits":false,
-        "permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)","unsandboxed(*)"]}})
 }
 async fn dispatch(
     session: String,

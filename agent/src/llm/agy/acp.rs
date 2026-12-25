@@ -23,7 +23,7 @@ use tokio::{
 // Inspect only this public preference, never CLI auth files or environment keys.
 pub(super) fn check_credits(path: &Path) -> Result<()> {
     use std::io::Read;
-    const INVALID: &str = "cannot verify agy Use AI Credits; check Antigravity CLI settings before using tools or media";
+    const INVALID: &str = "cannot verify agy Use AI Credits; check Antigravity CLI settings before using the provider";
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         // The CLI schema defaults this switch to off.
@@ -53,7 +53,7 @@ pub(super) fn check_credits(path: &Path) -> Result<()> {
             .any(|k| k.eq_ignore_ascii_case("useG1Credits")),
         INVALID
     );
-    ensure!(!prefs.credits, "agy Use AI Credits is enabled; turn it off in agy /config before using tools or media to avoid spending credits beyond your plan");
+    ensure!(!prefs.credits, "agy Use AI Credits is enabled; turn it off in agy /config before using Antigravity CLI to avoid spending credits beyond your plan");
     Ok(())
 }
 
