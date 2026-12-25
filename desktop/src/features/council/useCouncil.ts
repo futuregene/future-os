@@ -1,10 +1,12 @@
-import type { CouncilMutation, CouncilReceipt, CouncilSnapshot } from "@future-os/remote-protocol";
+import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
 import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { usePolling } from "../../lib/usePolling";
 import { peerBadgeText } from "../remote-peer/peerIcons";
 import { councilError, councilRequest, operationKey, peerKey, targetIssue } from "./client";
+
+type Inspection = Omit<Extract<CouncilRequest, { op: "preview" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "suggest" }>, "scopeId">;
 
 interface Book {
   scopeId: string;
@@ -159,6 +161,31 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     return current?.book.pending.has(key) || current?.book.answered.has(key);
   };
 
+  // Read on demand only. A preview or suggestion must never replace the live
+  // projection (in particular, its receipts and project-scoped memory).
+  async function inspect<T>(request: Inspection, read: (view: CouncilSnapshot) => T | Promise<T>): Promise<T> {
+    if (!current?.enabled || !snapshot || !writable || sendingRef.current)
+      throw new Error("COUNCIL_BLOCKED");
+    const token = epochRef.current;
+    try {
+      const view = await councilRequest(target, peer, { ...request, scopeId: current.scopeId });
+      const value = await read(view);
+      if (token !== epochRef.current)
+        throw new Error("COUNCIL_STALE");
+      return value;
+    }
+    catch (error) {
+      if (token === epochRef.current && councilError(error) === "access") {
+        invalidate();
+        readingRef.current = false;
+        setProjection(undefined);
+        setFailure("access");
+        refresh();
+      }
+      throw error;
+    }
+  }
+
   async function mutate(change: CouncilMutation, draftKey?: string): Promise<CouncilReceipt | undefined> {
     if (!current || !writable || sendingRef.current || locked(change))
       return;
@@ -227,6 +254,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     notice,
     busy,
     refresh,
+    inspect,
     mutate,
     writable,
     canSend,

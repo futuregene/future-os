@@ -4,11 +4,29 @@ import type { CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol
 // has its own independent fixture; ?peers=held exercises the control gate.
 const hosts = new Map<string, CouncilSnapshot>();
 
+function reportVersions(en: boolean) {
+  return [
+    {
+      id: "e49d63b2a8a78f048bafc4b4590029603a5a4165ee8bf98af15d62f24cd83479",
+      title: "PDF r3",
+      digest: en ? "eafafee7562e54e8e8f78758fbd8f5733cde14fe58893e681ce7c3ca95b62f5d" : "c25f7c92be9e53c8ca2befbd36f0346029d369d484da299b047fab622d5adc13",
+      content: en ? "Quarterly report · Revision 3\n\nReturn visits rose from 32% to 38%, up six percentage points.\nScope: twelve monthly reports, deduplicated by customer." : "季度经营简报 · 第三版\n\n本季度回访率从 32% 升至 38%，提高了 6 个百分点。\n统计范围：12 份月报，已按客户去重。",
+    },
+    {
+      id: "db77fd01af957221a4989b64b3770a83a3c56068405b9f0e9408feae57fd17e4",
+      title: "PDF r2",
+      digest: en ? "3f6280eb6d179a4f8c364fc63e136488a66beb6e29480025d9b51678d5d15107" : "1e3ab83b540274ab785702bcadbf49ac75ff8d016d1e66e55469fefce67d49fe",
+      content: en ? "Quarterly report · Revision 2\n\nReturn visits reached 38%.\nScope: twelve monthly reports." : "季度经营简报 · 第二版\n\n本季度回访率达到 38%。\n统计范围：12 份月报。",
+    },
+  ];
+}
+
 export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
   const say = (zh: string, english: string) => en ? english : zh;
   const now = Date.UTC(2026, 11, 25, 7, 30);
   const title = say("山行编辑部", "Summit editorial");
   const shop = say("商家端", "Merchant app");
+  const versions = reportVersions(en);
   return {
     scopeId: `shot-${host}`,
     enabled: true,
@@ -55,7 +73,7 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
       },
     ],
     entries: [
-      { id: "report", kind: "work", revision: 2, status: "delivered", buildId: "PDF r3", projectId: "store", sessionId: "search", runId: "report-run", updatedAtMs: now, title: say("季度经营简报", "Quarterly business report"), text: say("回访率提高了 6 个百分点。", "Return visits rose six percentage points."), evidence: say("抽查 12 张月报，数据一致。", "Checked against twelve monthly reports.") },
+      { id: "report", kind: "work", artifacts: versions.map(({ id, title }) => ({ id, title })), artifactId: versions[0]!.id, artifactDigest: versions[0]!.digest, revision: 2, status: "delivered", buildId: "PDF r3", projectId: "store", sessionId: "search", runId: "report-run", updatedAtMs: now, title: say("季度经营简报", "Quarterly business report"), text: say("回访率提高了 6 个百分点。", "Return visits rose six percentage points."), evidence: say("抽查 12 张月报，数据一致。", "Checked against twelve monthly reports.") },
       { id: "lake", kind: "result", revision: 1, status: "verified", buildId: "Web r4", projectId: "issue", sessionId: "cover", updatedAtMs: now, title: say("湖畔路线 · 春日特辑", "Lakeside walk · Spring edition"), text: say("从北岸沿湖步行至松林。", "Walk from the north shore to the pine grove."), evidence: say("步行 4.6 公里，约 80 分钟。", "4.6 km on foot, about 80 minutes.") },
       ...Array.from({ length: 12 }, (_, index) => ({ id: `note-${index}`, kind: "idea" as const, revision: 1, status: "saved" as const, updatedAtMs: now - index * 3600000, title: `${say("春刊编辑笔记", "Editorial notes")} ${index + 1}`, projectId: "issue", text: say("保留原版作为排版对照。", "Keep the original for comparison.") })),
     ],
@@ -103,12 +121,31 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     if (project)
       project.participation = input.participation;
   }
+  if (input.op === "snooze") {
+    state.attention = (state.attention ?? []).filter(item => item.sessionId !== input.sessionId || item.questionId !== input.questionId);
+    if (input.untilMs)
+      state.attention.push({ sessionId: input.sessionId, questionId: input.questionId, kind: input.kind, untilMs: input.untilMs });
+  }
+  if (input.op === "phaseParticipation") {
+    state.phasePreferences = (state.phasePreferences ?? []).filter(item => item.projectId !== input.projectId || item.phase !== input.phase);
+    state.phasePreferences.push({ projectId: input.projectId, phase: input.phase, participation: input.participation, revision: input.revision + 1 });
+  }
   if (input.op === "controlDuty") {
     const duty = state.duties.find(item => item.id === input.id);
     if (duty)
       duty.state = input.action === "pause" ? "paused" : input.action === "end" ? "ended" : "active";
   }
   const result = structuredClone(state);
+  if (input.op === "preview") {
+    const item = state.entries.find(row => row.id === input.id && row.revision === input.revision);
+    const selected = reportVersions(params.get("lang") === "en").find(row => row.id === input.artifactId);
+    if (item?.runId && selected && item.artifacts?.some(a => a.id === selected.id))
+      result.preview = { ...selected, workId: item.id, revision: item.revision, runId: item.runId, mime: "text/plain" };
+  }
+  if (input.op === "suggest") {
+    const projectId = input.projectId ?? state.projects.find(p => input.text.includes(p.name))?.id;
+    result.suggestion = { projectId, reason: input.projectId ? "explicit" : projectId ? "name" : "none", alternatives: [], model: state.models[0] };
+  }
   if (input.op === "status" || !state.enabled)
     Object.assign(result, { projects: [], sessions: [], entries: [], receipts: [], duties: [], memories: [], models: [] });
   if ("requestId" in input)

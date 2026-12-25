@@ -3,11 +3,13 @@ import type { Reference } from "./navigation";
 import type { Board } from "./useCouncil";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { councilError, councilRequest } from "./client";
-import { reference } from "./navigation";
+import { councilError } from "./client";
+import { reference, sameReference } from "./navigation";
 
-export function Routing({ board, projectId, text, phase, intent, refs, onChange, crossProject, onShare, onChoose }: {
+export function Routing({ board, invalid, projectId, text, phase, intent, refs, onChange, crossProject, onShare, onChoose, onModel }: {
   board: Board;
+  invalid: boolean;
+  onModel?: (model: string) => void;
   projectId?: string;
   text: string;
   phase: CouncilPhase;
@@ -24,21 +26,35 @@ export function Routing({ board, projectId, text, phase, intent, refs, onChange,
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ suggestion: CouncilSuggestion; query: string }>();
   const references: CouncilReference[] = refs.map(({ id, title }) => ({ id, title }));
-  const query = JSON.stringify([projectId, text, phase, intent, refs]);
-  const suggestion = result?.query === query ? result.suggestion : undefined;
+  const query = JSON.stringify([projectId, text, phase, intent, refs, board.snapshot.policy.revision]);
+  const suggestion = !invalid && result?.query === query ? result.suggestion : undefined;
+  const model = suggestion?.model;
   const candidates = suggestion?.projectId ? [suggestion.projectId] : suggestion?.alternatives ?? [];
   const crosses = refs.some(item => !projectId || item.projectId !== projectId);
   async function suggest() {
     setBusy(true);
     setError("");
+    setResult(undefined);
     try {
-      const response = await councilRequest(board.target, board.peer, { op: "suggest", scopeId: board.snapshot.scopeId, projectId, text, phase, intent, references });
-      if (response.suggestion)
-        setResult({ suggestion: response.suggestion, query });
-      else setError("loadError");
+      const response = await board.inspect({ op: "suggest", projectId, text, phase, intent, references }, (view) => {
+        const route = view.suggestion;
+        if (!route || !Array.isArray(route.alternatives) || (route.model && !view.models.includes(route.model))
+          || view.policy.revision !== board.snapshot.policy.revision || refs.some(ref => !view.entries.some(item => sameReference(ref, item)))) {
+          throw new Error("COUNCIL_STALE");
+        }
+        const ids = route.projectId ? [route.projectId] : route.alternatives;
+        if ((projectId && route.projectId !== projectId) || ids.some(id => !view.projects.some(p => p.id === id))
+          || (route.sessionId && (!route.projectId || !view.projects.find(p => p.id === route.projectId)?.sessionIds.includes(route.sessionId)
+            || !view.sessions.some(s => s.id === route.sessionId && !s.question && s.status !== "approval")))) {
+          throw new Error("COUNCIL_STALE");
+        }
+        return route;
+      });
+      setResult({ suggestion: response, query });
     }
     catch (error) {
-      setError(councilError(error));
+      const code = councilError(error);
+      setError(code === "unconfirmed" ? "loadError" : code);
     }
     finally {
       setBusy(false);
@@ -63,14 +79,14 @@ export function Routing({ board, projectId, text, phase, intent, refs, onChange,
             <option key={item.id} value={item.id}>{[projects.find(p => p.id === item.projectId)?.name, item.title, item.buildId].filter(Boolean).join(" · ")}</option>
           ))}
         </select>
-        <button type="button" className="cc-sub" disabled={busy || !board.writable || !text.trim()} onClick={() => void suggest()}>{t(busy ? "checking" : "suggest")}</button>
+        <button type="button" className="cc-sub" disabled={busy || invalid || !board.writable || !text.trim()} onClick={() => void suggest()}>{t(busy ? "checking" : "suggest")}</button>
       </div>
       {!!refs.length && (
         <div className="cc-row">
           {refs.map(item => <button type="button" className="cc-sub" key={item.id} onClick={() => onChange(refs.filter(ref => ref.id !== item.id))}>{t("removeRef", { title: item.title })}</button>)}
           {crosses && projectId && (
             <label>
-              <input type="checkbox" checked={crossProject} onChange={e => onShare(e.target.checked)} />
+              <input type="checkbox" disabled={invalid || !board.writable} checked={crossProject} onChange={e => onShare(e.target.checked)} />
               {t("cross", { project: projects.find(p => p.id === projectId)?.name })}
             </label>
           )}
@@ -80,14 +96,19 @@ export function Routing({ board, projectId, text, phase, intent, refs, onChange,
       {error && <small role="alert">{t(error)}</small>}
       {suggestion && (
         <div className="cc-row">
-          <small>{[t(`suggestion.${suggestion.reason}`), suggestion.model].filter(Boolean).join(" · ")}</small>
+          <small>{t(`suggestion.${suggestion.reason}`)}</small>
+          {model && onModel && (
+            <button type="button" className="cc-sub" disabled={!board.writable || !board.snapshot.models.includes(model)} onClick={() => onModel(model)}>
+              {t("useModel", { model })}
+            </button>
+          )}
           {candidates.map((id) => {
             const project = projects.find(p => p.id === id);
             const session = sessions.find(item => item.id === suggestion.sessionId && project?.sessionIds.includes(item.id));
-            if (!project)
-              return null;
+            if (!project || (suggestion.sessionId && (!session || session.question || session.status === "approval")))
+              return <small key={id}>{t("conflict")}</small>;
             const destination = [project.name, session?.title].filter(Boolean).join(" · ");
-            return onChoose
+            return onChoose && (id !== projectId || session)
               ? (
                   <button
                     key={id}

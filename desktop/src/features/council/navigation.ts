@@ -25,7 +25,9 @@ export function owner(board: Board, sessionId: string) {
 export function questionFor(board: Board, session: CouncilSession): Question | null {
   if (session.status !== "waiting" || !session.question?.id || !session.question.options?.length)
     return null;
-  const reminder = board.snapshot.attention?.find(item => item.sessionId === session.id && item.questionId === session.question?.id);
+  const reminder = board.snapshot.attention?.find(item => item.sessionId === session.id && item.questionId === session.question?.id
+    && Number.isSafeInteger(item.untilMs) && item.untilMs <= 8640000000000000 && item.untilMs > (board.at ?? 0)
+    && (item.dueMs === undefined || item.untilMs < item.dueMs));
   return { ...session, question: session.question, project: owner(board, session.id), reminder };
 }
 
@@ -38,11 +40,19 @@ export function invitation(item: Question) {
 }
 
 export function delivered(item: CouncilEntry) {
-  return !!item.buildId && !!item.evidence && (item.status === "delivered" || item.status === "verified");
+  return !!item.buildId?.trim() && !!item.evidence?.trim() && (item.status === "delivered" || item.status === "verified");
+}
+
+export function sourceWork(item: CouncilEntry, entries: CouncilEntry[]) {
+  if (!item.sourceId || !item.runId || !item.sessionId)
+    return;
+  return entries.find(source => source.kind === "work" && item.sourceId === source.id
+    && source.projectId === item.projectId && source.sessionId === item.sessionId && source.runId === item.runId);
 }
 
 export function needsReview(item: CouncilEntry, entries: CouncilEntry[]) {
-  return item.kind === "result" && item.status === "saved" && entries.some(source => item.sourceId === source.id && source.status === "accepted" && source.runId === item.runId);
+  const source = sourceWork(item, entries);
+  return item.kind === "result" && item.status === "saved" && source?.status === "accepted";
 }
 
 export function attention(duty: CouncilDuty) {
@@ -56,13 +66,14 @@ export function dutyState(duty: CouncilDuty) {
 }
 
 // The draft pins its source version locally. Only the agreed id/title pair is sent.
-export type Reference = Pick<CouncilEntry, "id" | "title" | "projectId" | "revision" | "buildId">;
+export type Reference = Pick<CouncilEntry, "id" | "title" | "projectId" | "revision" | "buildId" | "sessionId" | "runId">;
 
 export function reference(item: CouncilEntry): Reference {
-  const { id, title, projectId, revision, buildId } = item;
-  return { id, title, projectId, revision, buildId };
+  const { id, title, projectId, revision, buildId, sessionId, runId } = item;
+  return { id, title, projectId, revision, buildId, sessionId, runId };
 }
 
 export function sameReference(saved: Reference, item: CouncilEntry) {
-  return saved.id === item.id && saved.title === item.title && saved.projectId === item.projectId && saved.revision === item.revision && saved.buildId === item.buildId;
+  return saved.id === item.id && saved.title === item.title && saved.projectId === item.projectId && saved.revision === item.revision
+    && saved.buildId === item.buildId && saved.runId === item.runId && saved.sessionId === item.sessionId;
 }

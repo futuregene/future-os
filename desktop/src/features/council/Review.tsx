@@ -6,7 +6,7 @@ import { formatDateTime } from "../../lib/date";
 import { invitation, questionFor, questionKey } from "./navigation";
 import { useCouncilDraft } from "./useCouncil";
 
-type Progress = "later" | "accepted" | "pending";
+type Progress = "later" | "snoozed" | "accepted" | "pending";
 
 function Decision({ desk, item, next, advance }: { desk: Desk; item: Question; next: boolean; advance: (progress: Progress) => void }) {
   const { board } = desk;
@@ -19,7 +19,8 @@ function Decision({ desk, item, next, advance }: { desk: Desk; item: Question; n
   const fresh = current && questionFor(board, current);
   const stale = !fresh || questionKey(fresh) !== key;
   const answer = { op: "answer" as const, sessionId: item.id, questionId: question.id, ...draft };
-  const locked = stale || fresh?.project?.paused || board.locked(answer) || board.busy;
+  const reminder = { op: "snooze" as const, sessionId: item.id, questionId: question.id, untilMs: 0 };
+  const locked = stale || fresh?.project?.paused || board.locked(answer) || board.locked(reminder) || board.busy;
   const pick = (id: string) => {
     const ids = draft.selectedIds;
     const selectedIds = ids.includes(id) ? ids.filter(value => value !== id) : question.mode === "multi" ? [...ids, id] : [id];
@@ -31,9 +32,9 @@ function Decision({ desk, item, next, advance }: { desk: Desk; item: Question; n
   }, []);
 
   async function snooze(untilMs: number) {
-    const receipt = await board.mutate({ op: "snooze", sessionId: item.id, questionId: question.id, untilMs, kind: invitation(item) ? "invitation" : "decision", dueMs: fresh?.reminder?.dueMs });
+    const receipt = await board.mutate({ ...reminder, untilMs, kind: invitation(fresh ?? item) ? "invitation" : "decision", dueMs: fresh?.reminder?.dueMs });
     if (receipt?.status === "saved" && untilMs)
-      advance("later");
+      advance("snoozed");
   }
 
   async function send() {
@@ -87,7 +88,7 @@ function Decision({ desk, item, next, advance }: { desk: Desk; item: Question; n
           <textarea aria-label={t("supplement")} placeholder={t("supplement")} rows={3} disabled={locked} value={draft.text} onChange={e => update({ ...draft, text: e.target.value })} />
           <small>{t("answerHint")}</small>
           <div className="cc-row">
-            {fresh?.reminder
+            {!stale && fresh?.reminder
               ? (
                   <>
                     <small>{t("remindAt", { time: formatDateTime(new Date(fresh.reminder.untilMs).toISOString(), i18n.language) })}</small>
@@ -125,6 +126,7 @@ export function Review({ desk, questions }: { desk: Desk; questions: Question[] 
       <div className="cc-wrap cc-tight cc-panel cc-detail cc-stack">
         <h1>{t("batchEnd")}</h1>
         <p>{t("summary", { accepted: done.filter(s => s === "accepted").length, pending: done.filter(s => s === "pending").length, later: done.filter(s => s === "later").length })}</p>
+        {done.includes("snoozed") && <p>{t("deferred", { n: done.filter(s => s === "snoozed").length })}</p>}
         <button type="button" className="cc-primary" onClick={desk.back}>{t("back")}</button>
       </div>
     );

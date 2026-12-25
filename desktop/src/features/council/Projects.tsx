@@ -115,13 +115,15 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
         <summary>{t("phasePrefs")}</summary>
         {(["plan", "implement", "review"] as const).map((phase) => {
           const preference = snapshot.phasePreferences?.find(p => p.projectId === id && p.phase === phase);
+          const change = { op: "phaseParticipation" as const, phase, projectId: id, revision: preference?.revision ?? 0, participation: preference?.participation ?? participation };
           return (
             <label className="cc-pad" key={phase}>
               {t(phase)}
               <select
-                disabled={!board.writable}
+                aria-label={t(phase)}
+                disabled={!board.writable || board.locked(change)}
                 value={preference?.participation ?? ""}
-                onChange={e => void board.mutate({ op: "phaseParticipation", phase, projectId: id, revision: preference?.revision ?? 0, participation: e.target.value as CouncilProject["participation"] })}
+                onChange={e => void board.mutate({ ...change, participation: e.target.value as CouncilProject["participation"] })}
               >
                 <option disabled value="">
                   {t("projectDefault")}

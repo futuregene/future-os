@@ -8,6 +8,7 @@ import { listThreads } from "../../integrations/storage/threadStore";
 import { isMacOS } from "../../lib/platform";
 import { startWindowDrag } from "../../lib/windowDrag";
 import { ActivityList, All, Today } from "./Briefs";
+import { targetIssue } from "./client";
 import { Composer } from "./Composer";
 import { DutyDetail, DutyForm, DutyList } from "./Duties";
 import { EntryDetail, Receipts } from "./Entries";
@@ -128,11 +129,13 @@ function Surface({ council, workspacePaths = [], onExit, onRemote, onTakeOver, o
     else if (detail && detail.kind !== "review") {
       rootRef.current?.querySelector<HTMLElement>(".cc-layer:not([hidden]) .cc-back-button")?.focus();
     }
+  }, [detail, pages.length, problem]);
+  useLayoutEffect(() => {
     const next = ++generationRef.current;
     return () => {
       generationRef.current = next + 1;
     };
-  }, [detail, pages.length, problem]);
+  }, [detail, problem, snapshot, peer?.bridgeInstanceId]);
   function navigate(next: Tab) {
     openersRef.current = [];
     setError("");
@@ -151,8 +154,10 @@ function Surface({ council, workspacePaths = [], onExit, onRemote, onTakeOver, o
     setPages(pages.slice(0, -1));
   }
   async function conversation(id: string) {
-    if (problem || !id)
+    if (problem || !id || targetIssue(peer, council.target) || snapshot?.sessions.filter(item => item.id === id).length !== 1) {
+      setError("conflict");
       return;
+    }
     if (peer) {
       onOpenRemote(peer.desktopId, id);
       return;
@@ -161,9 +166,9 @@ function Surface({ council, workspacePaths = [], onExit, onRemote, onTakeOver, o
     const rows = await listThreads().catch(() => []);
     if (token !== generationRef.current)
       return;
-    const thread = rows.find(item => item.agentSessionId === id && item.status === "active");
-    if (thread)
-      onOpenLocal(thread);
+    const threads = rows.filter(item => item.agentSessionId === id && item.status === "active");
+    if (threads.length === 1)
+      onOpenLocal(threads[0]!);
     else setError("noThread");
   }
   const desk: Desk | undefined = snapshot && council.enabled && council.book ? { board: { ...council, snapshot, book: council.book }, workspacePaths, go, back, conversation } : undefined;

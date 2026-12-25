@@ -91,9 +91,13 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
   const { projects, sessions, models } = board.snapshot;
   const project = projects.find(item => item.id === target.projectId);
   const session = sessions.find(item => item.id === target.sessionId);
-  const empty = { text: "", accept: "", model: "", phase: "implement" as CouncilPhase, intent: initialIntent, refs: (entry ? [reference(entry)] : []) as Reference[], crossProject: false };
+  const empty = { text: "", accept: "", model: "", phase: "implement" as CouncilPhase, intent: initialIntent, refs: (entry ? [reference(entry)] : []) as Reference[] };
   const [draft, update] = useCouncilDraft(board, draftKey, empty);
-  const { text, accept, model, phase, intent, refs, crossProject } = draft;
+  const { text, accept, model, phase, intent, refs } = draft;
+  // A draft can outlive its recipient selection. Sharing consent cannot.
+  const [consent, setConsent] = useState<{ refs: Reference[]; receiver: string }>();
+  const receiver = JSON.stringify([project?.revision, session?.model, board.peer?.bridgeInstanceId, board.snapshot.policy.revision]);
+  const crossProject = consent?.refs === refs && consent.receiver === receiver;
   const stale = refs.some(ref => !board.snapshot.entries.some(item => sameReference(ref, item)));
   const crossing = refs.some(ref => !project || ref.projectId !== project.id);
   const references = refs.length ? refs.map(({ id, title }) => ({ id, title })) : undefined;
@@ -116,6 +120,7 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
     }
     const receipt = await board.mutate(mutation, draftKey);
     if (receipt?.status === (work ? "accepted" : "saved")) {
+      setConsent(undefined);
       update({ ...empty, intent });
       expand(false);
     }
@@ -127,14 +132,26 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
         <div className="cc-compose-options cc-row">
           <label>
             {t("phase")}
-            <select value={phase} onChange={e => update({ ...draft, phase: e.target.value as CouncilPhase })}>
+            <select
+              value={phase}
+              onChange={(e) => {
+                setConsent(undefined);
+                update({ ...draft, phase: e.target.value as CouncilPhase });
+              }}
+            >
               {["plan", "implement", "review"].map(item => <option key={item} value={item}>{t(item)}</option>)}
             </select>
           </label>
           {!session && (
             <label>
               {t("model")}
-              <select value={model} onChange={e => update({ ...draft, model: e.target.value })}>
+              <select
+                value={model}
+                onChange={(e) => {
+                  setConsent(undefined);
+                  update({ ...draft, model: e.target.value });
+                }}
+              >
                 <option value="">{t("defaultModel")}</option>
                 {models.map(item => <option key={item}>{item}</option>)}
               </select>
@@ -145,15 +162,23 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
       )}
       {work && expanded && (
         <Routing
+          key={JSON.stringify([board.peer?.bridgeInstanceId, board.problem])}
           board={board}
+          invalid={invalid || stale}
           projectId={project?.id}
           text={text}
           phase={phase}
           intent={intent}
           refs={refs}
           crossProject={crossProject}
-          onShare={share => update({ ...draft, crossProject: share })}
-          onChange={next => update({ ...draft, refs: next, crossProject: false })}
+          onShare={share => setConsent(share ? { refs, receiver } : undefined)}
+          onChange={next => update({ ...draft, refs: next })}
+          onModel={session
+            ? undefined
+            : (value) => {
+                setConsent(undefined);
+                update({ ...draft, model: value });
+              }}
           onChoose={select && !session && !target.cwd
             ? (projectId, sessionId) => {
                 const next = { projectId, sessionId, cwd: "" };
@@ -161,7 +186,7 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
                 const prior = board.book.drafts.get(key) as typeof draft | undefined;
                 if (prior && (prior.text || prior.accept || prior.model || prior.refs.length))
                   return false;
-                board.book.drafts.set(key, { ...draft, model: sessionId ? "" : model, crossProject: false });
+                board.book.drafts.set(key, { ...draft, model: sessionId ? "" : model });
                 select(next);
                 return true;
               }
@@ -188,6 +213,7 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
           aria-label={t("intentLabel")}
           value={intent}
           onChange={(e) => {
+            setConsent(undefined);
             setIntent(e.target.value as Intent);
             update({ ...draft, intent: e.target.value as Intent });
             if (e.target.value === "duty" && !project)

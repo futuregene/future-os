@@ -58,8 +58,12 @@ export async function councilRequest(target: string, peer: RemotePeer | undefine
 }
 
 export function operationKey(change: CouncilMutation) {
-  if (change.op === "answer")
+  if (change.op === "answer" || change.op === "snooze")
     return JSON.stringify([change.op, change.sessionId, change.questionId]);
+  if (change.op === "phaseParticipation")
+    return JSON.stringify([change.op, change.projectId, change.phase, change.revision]);
+  if (change.op === "resolveWork")
+    return JSON.stringify([change.op, change.id, change.revision]);
   if (change.op === "submit")
     return JSON.stringify([change.op, change.projectId, change.sessionId, change.cwd, change.text.trim()]);
   return JSON.stringify(change);

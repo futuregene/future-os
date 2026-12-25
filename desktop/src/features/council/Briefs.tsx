@@ -69,7 +69,7 @@ export function Today({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => 
   const { board, go } = desk;
   const { sessions, entries, duties } = board.snapshot;
   const allQuestions = questionsFor(desk);
-  const questions = allQuestions.filter(item => !item.reminder || item.reminder.untilMs <= (board.at ?? 0));
+  const questions = allQuestions.filter(item => !item.reminder);
   const deferred = allQuestions.length - questions.length;
   const review = entries.filter(item => !item.seen && !item.folded && needsReview(item, entries));
   const approvals = sessions.filter(item => item.status === "approval");
@@ -184,14 +184,16 @@ export function All({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => vo
     ...sessions.map((session) => {
       const item = questionFor(board, session);
       const title = item?.question.title ?? session.title;
-      const state = item?.reminder ? t("later") : item ? t(invitation(item) ? "invite" : "decision") : t(`state.${session.status}`);
+      const state = item ? [t(invitation(item) ? "invite" : "decision"), item.reminder && t("snoozed")].filter(Boolean).join(" · ") : t(`state.${session.status}`);
       return {
         id: `session:${session.id}`,
         projectId: owner(board, session.id)?.id,
         state,
         title,
         body: item?.question.context || session.summary,
-        decision: !!item,
+        decision: !!item && !invitation(item),
+        invite: !!item && invitation(item),
+        deferred: !!item?.reminder,
         seen: false,
         output: false,
         pinned: false,
@@ -205,6 +207,8 @@ export function All({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => vo
       title: entry.title,
       body: entry.evidence || entry.text,
       decision: false,
+      invite: false,
+      deferred: false,
       seen: entry.seen,
       output: delivered(entry),
       pinned: !!entry.pinned,
@@ -213,7 +217,8 @@ export function All({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => vo
   ].sort((a, b) => Number(b.pinned) - Number(a.pinned));
   const visible = cards.filter((card) => {
     const group = projects.find(p => p.id === card.projectId);
-    return (!project || project === card.projectId) && (filter !== "decision" || card.decision) && (filter !== "output" || card.output) && (filter !== "unseen" || !card.seen)
+    return (!project || project === card.projectId) && (filter !== "decision" || card.decision) && (filter !== "invite" || card.invite)
+      && (filter !== "snoozed" || card.deferred) && (filter !== "output" || card.output) && (filter !== "unseen" || !card.seen)
       && [card.title, card.body, group?.name, group?.goal].join(" ").toLowerCase().includes(query.trim().toLowerCase());
   });
   return (
@@ -226,7 +231,7 @@ export function All({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => vo
           {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
         <select aria-label={t("filter")} value={filter} onChange={e => setFilter(e.target.value)}>
-          {["", "decision", "output", "unseen"].map(value => <option value={value} key={value}>{t(value || "seeAll")}</option>)}
+          {["", "decision", "invite", "snoozed", "output", "unseen"].map(value => <option value={value} key={value}>{t(value || "seeAll")}</option>)}
         </select>
         <input aria-label={t("search")} className="cc-grow" type="search" placeholder={t("search")} value={query} onChange={e => setQuery(e.target.value)} />
         <button type="button" onClick={() => go({ kind: "pile" })}>

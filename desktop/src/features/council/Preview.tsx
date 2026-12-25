@@ -1,0 +1,154 @@
+import type { CouncilArtifact, CouncilEntry, CouncilMutation, CouncilPreview } from "@future-os/remote-protocol";
+import type { Board } from "./useCouncil";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { canPreview, checkedPreview } from "./proof";
+import { Confirm } from "./Shared";
+
+type Resolution = Extract<CouncilMutation, { op: "resolveWork" }>;
+
+function Outcome({ entry, board, previews }: { entry: CouncilEntry; board: Board; previews: CouncilPreview[] }) {
+  const { t } = useTranslation("council");
+  const { id, revision } = entry;
+  const [outcome, setOutcome] = useState<Resolution["outcome"]>(entry.status === "delivered" ? "verified" : "delivered");
+  const [buildId, setBuildId] = useState(entry.buildId ?? "");
+  const [evidence, setEvidence] = useState("");
+  const [selected, setSelected] = useState("");
+  const fixed = outcome === "verified" || (outcome === "rework" && !!entry.buildId);
+  const build = fixed ? entry.buildId ?? "" : buildId.trim();
+  const existing = build === entry.buildId && (entry.artifactId !== undefined || entry.artifactDigest !== undefined);
+  const required = existing && (outcome === "verified" || outcome === "delivered");
+  const choose = outcome === "delivered" && !required;
+  const proof = required
+    ? previews.find(item => item.id === entry.artifactId && item.digest === entry.artifactDigest)
+    : choose && selected ? previews.find(item => item.id === selected) : undefined;
+  const missing = !proof && (required || (choose && !!selected));
+  const change: Resolution = {
+    op: "resolveWork",
+    id,
+    revision,
+    buildId: build,
+    evidence,
+    outcome,
+    ...(proof && { artifactId: proof.id, artifactDigest: proof.digest }),
+  };
+  return (
+    <details>
+      <summary>{t("recordOutcome")}</summary>
+      <div className="cc-stack">
+        <p>{t("outcomeHint")}</p>
+        <select aria-label={t("outcome")} value={outcome} onChange={e => setOutcome(e.target.value as typeof outcome)}>
+          {["delivered", "verified", "rework", "failed"].map(value => <option key={value} value={value} disabled={value === "verified" && entry.status !== "delivered"}>{t(`state.${value}`)}</option>)}
+        </select>
+        <input aria-label={t("build")} placeholder={t("build")} disabled={fixed} value={fixed ? build : buildId} onChange={e => setBuildId(e.target.value)} />
+        {choose && (!!previews.length || selected) && (
+          <label>
+            {t("bindPreview")}
+            <select value={selected} onChange={e => setSelected(e.target.value)}>
+              <option value="">{t("manualEvidence")}</option>
+              {selected && !proof && <option value={selected} disabled>{t("missingProof")}</option>}
+              {previews.map(item => <option key={item.id} value={item.id}>{`${item.title} · ${item.digest.slice(0, 12)}`}</option>)}
+            </select>
+          </label>
+        )}
+        {missing && <small className="cc-warn">{t("missingProof")}</small>}
+        <textarea aria-label={t("evidence")} placeholder={t("evidence")} value={evidence} onChange={e => setEvidence(e.target.value)} />
+        <Confirm
+          key={JSON.stringify(change)}
+          label={t(`state.${outcome}`)}
+          disabled={missing || !board.writable || !build.trim() || !evidence.trim() || board.locked(change)}
+          detail={[board.host, entry.title, build, proof?.title, proof?.digest].filter(Boolean).join(" · ")}
+          onConfirm={() => void board.mutate(change)}
+        />
+      </div>
+    </details>
+  );
+}
+
+/** At most two run-bound previews are held, only for this detail and connection. */
+export function WorkEvidence({ board, entry }: { board: Board; entry: CouncilEntry }) {
+  const { t } = useTranslation("council");
+  const [previews, setPreviews] = useState<CouncilPreview[]>([]);
+  const [loaded, setLoaded] = useState<string[]>([]);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState(false);
+  const { artifacts = [], id, revision, artifactId, artifactDigest } = entry;
+  const available = artifacts.filter(item => canPreview(entry, item));
+  const bound = available.find(item => item.id === artifactId);
+  function close(key: string) {
+    setPreviews(items => items.filter(item => item.id !== key));
+    setLoaded(ids => ids.filter(value => value !== key));
+  }
+  async function toggle(artifact: CouncilArtifact) {
+    setError(false);
+    if (previews.some(p => p.id === artifact.id)) {
+      close(artifact.id);
+      return;
+    }
+    if (busy || previews.length >= 2 || !board.writable)
+      return;
+    setBusy(artifact.id);
+    try {
+      const proof = await board.inspect({ op: "preview", id, revision, artifactId: artifact.id }, view => checkedPreview(entry, artifact, view));
+      setPreviews(items => [...items, proof]);
+    }
+    catch {
+      setError(true);
+    }
+    finally {
+      setBusy("");
+    }
+  }
+  return (
+    <>
+      <section className="cc-stack cc-divider">
+        <h3>{t("files")}</h3>
+        {!entry.buildId?.trim() && <small>{t("noBuild")}</small>}
+        {artifactDigest && <small className="cc-digest">{t("boundDigest", { digest: artifactDigest })}</small>}
+        {(!available.length || (artifactId && !bound)) && <small>{t("noPreview")}</small>}
+        {!!available.length && (
+          <>
+            <div className="cc-row">
+              {available.map((item) => {
+                const opened = previews.some(p => p.id === item.id);
+                return (
+                  <button type="button" key={item.id} className="cc-sub" aria-pressed={opened} disabled={!board.writable || !!busy || (!opened && previews.length >= 2)} onClick={() => void toggle(item)}>
+                    {busy === item.id ? t("checking") : t(bound === item ? "openBound" : "openPreview", { title: item.title })}
+                  </button>
+                );
+              })}
+            </div>
+            <small>{t(available.length > 1 ? "compareHint" : "fileHint")}</small>
+          </>
+        )}
+        {error && <small role="alert" className="cc-warn">{t("invalidPreview")}</small>}
+        {!!previews.length && (
+          <div className="cc-previews">
+            {previews.map(item => (
+              <figure key={item.id} className="cc-stack">
+                <figcaption><b>{item.title}</b></figcaption>
+                {item.mime === "text/plain"
+                  ? <pre dir="auto">{item.content}</pre>
+                  : (
+                      <img
+                        src={`data:${item.mime};base64,${item.content}`}
+                        alt={item.title}
+                        onLoad={() => setLoaded(ids => [...ids, item.id])}
+                        onError={() => {
+                          close(item.id);
+                          setError(true);
+                        }}
+                      />
+                    )}
+                <small className="cc-digest">{t("digest", { digest: item.digest })}</small>
+              </figure>
+            ))}
+          </div>
+        )}
+      </section>
+      {entry.runId && entry.sessionId && ["accepted", "delivered", "verified", "rework", "failed"].includes(entry.status) && (
+        <Outcome entry={entry} board={board} previews={previews.filter(p => p.mime === "text/plain" || loaded.includes(p.id))} />
+      )}
+    </>
+  );
+}
