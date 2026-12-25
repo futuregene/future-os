@@ -97,6 +97,23 @@ if (target === 'universal-apple-darwin' && !prebuiltCli) {
 }
 stage(cli, join(desktop, 'src-tauri', 'binaries', `future-${triple}${extension}`));
 
+// The Windows installer embeds this helper and installs it to the per-user
+// Helpers directory during setup (desktop/src-tauri/windows/installer-hooks.nsh).
+// Build it in its own target dir so it does not contend with the desktop build
+// lock, and stage it where the NSIS hook compiles it from.
+if (triple.includes('windows')) {
+  const helperTargetDir = join(root, 'target', 'computer-use-helper');
+  const helperArgs = [
+    'build', '--release', '-p', 'future-computer-use-helper',
+    '--manifest-path', join(root, 'Cargo.toml'),
+    '--target-dir', helperTargetDir,
+  ];
+  if (target) helperArgs.push('--target', target);
+  run('cargo', helperArgs);
+  const helper = join(helperTargetDir, target || '', 'release', `future-computer-use-helper${extension}`);
+  stage(helper, join(desktop, 'src-tauri', 'binaries', `future-computer-use-helper${extension}`));
+}
+
 if (!tauriArgs.includes('--no-bundle')) {
   // All build options except the runner and mismatch override also apply to
   // `tauri bundle`; Cargo-only arguments stay on the compilation invocation.
