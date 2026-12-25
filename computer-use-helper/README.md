@@ -59,6 +59,15 @@ main binaries. `make build-computer-use-helper` and
 `make install-computer-use-helper` remain available on their own; `make
 uninstall` removes an installed helper.
 
+Desktop packages also ship the helper so a fresh install satisfies the
+Computer Use prerequisites without running `make install`:
+
+- Windows NSIS installers copy the helper into `%LOCALAPPDATA%\FutureOS\Helpers\`.
+- Linux `.deb` packages install it to `/usr/libexec/futureos/`; the portable
+tarball places it next to `futureos`.
+- The macOS app bundle carries `FutureOS Computer Use.app` under
+  `Contents/Helpers/`, signed with the app's identity.
+
 ## Protocol (v1)
 
 One JSON object per line; requests are `{"command": ...}`.

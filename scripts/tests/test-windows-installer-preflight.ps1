@@ -15,8 +15,12 @@ $null = New-Item -ItemType Directory -Path $root
 # Isolate the user-scoped Agent lock from a developer's real FutureOS data.
 $previousHome = $env:HOME
 $previousFutureHome = $env:FUTURE_HOME
+$previousLocalAppData = $env:LOCALAPPDATA
 $env:HOME = $root
 $env:FUTURE_HOME = $null
+# Sandbox the Computer Use helper install target for the fixture `future.exe`.
+$env:LOCALAPPDATA = Join-Path $root 'localappdata'
+$null = New-Item -ItemType Directory -Force -Path $env:LOCALAPPDATA
 $processes = [Collections.Generic.List[Diagnostics.Process]]::new()
 $preflight = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\desktop\src-tauri\windows\installer-preflight.ps1'))
 $powershell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -152,8 +156,11 @@ try {
     if ($newFixtureHash -eq $fixtureHash) { throw 'Old and new fixtures must differ' }
     & (Join-Path $PSScriptRoot 'test-windows-update-launcher.ps1') -Fixture $fixture
     Write-Host 'Windows update observer recovery regressions passed.'
+    $helperPayload = Join-Path $root 'bundled-helper.exe'
+    [IO.File]::WriteAllText($helperPayload, 'fixture computer use helper payload')
+    $helperHash = (Get-FileHash -LiteralPath $helperPayload).Hash
     $installer = Join-Path $root 'preflight-setup.exe'
-    & $MakeNsis /V2 /WX /INPUTCHARSET UTF8 "/DTEST_OUTFILE=$installer" "/DTEST_FIXTURE=$newFixture" (Join-Path $PSScriptRoot 'windows-installer-preflight.nsi')
+    & $MakeNsis /V2 /WX /INPUTCHARSET UTF8 "/DTEST_OUTFILE=$installer" "/DTEST_FIXTURE=$newFixture" "/DTEST_HELPER=$helperPayload" (Join-Path $PSScriptRoot 'windows-installer-preflight.nsi')
     if ($LASTEXITCODE -ne 0) { throw 'NSIS compilation failed' }
 
     Write-Host 'Testing fresh install...'
@@ -163,6 +170,9 @@ try {
     Assert-Equal (Test-Path (Join-Path $fresh 'headless-probe.marker')) $true 'Fresh install probes unified headless entry'
     Assert-Equal (Get-FileHash -LiteralPath (Join-Path $fresh 'future.exe')).Hash $newFixtureHash 'Fresh install writes new Agent'
     Assert-Equal (Get-FileHash -LiteralPath (Join-Path $fresh 'futureos.exe')).Hash $newFixtureHash 'Fresh install writes new desktop'
+    $installedHelper = Join-Path $env:LOCALAPPDATA 'FutureOS\Helpers\future-computer-use-helper.exe'
+    Assert-Equal (Test-Path -LiteralPath $installedHelper) $true 'Fresh install installs Computer Use helper'
+    Assert-Equal (Get-FileHash -LiteralPath $installedHelper).Hash $helperHash 'Installed helper matches bundled payload'
 
     Write-Host 'Testing reinstall with sandbox metadata and no installed CLI...'
     $capabilityState = Join-Path $root '.future\windows-capabilities.json'
@@ -427,5 +437,6 @@ try {
     }
     $env:HOME = $previousHome
     $env:FUTURE_HOME = $previousFutureHome
+    $env:LOCALAPPDATA = $previousLocalAppData
     Remove-Item -LiteralPath $root -Recurse -Force
 }

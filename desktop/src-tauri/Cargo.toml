@@ -148,8 +148,13 @@ rand = "0.8"
 # Workspace file `@`-mention picker: gitignore-aware directory walk + fuzzy rank.
 ignore = "0.4"
 fuzzy-matcher = "0.3"
-# Cross-platform native resource-manager clipboard paths (Finder/Explorer/Linux file managers).
-arboard = { version = "3.6", default-features = false, optional = true }
+# Cross-platform native clipboard: file lists (Finder/Explorer/Linux file
+# managers) and bitmap images (pasted-image read on Linux, copy-image menu on
+# every desktop). `image-data` is enabled everywhere now that the image menu
+# copies bitmaps across platforms.
+arboard = { version = "3.6", default-features = false, features = [
+    "image-data",
+], optional = true }
 # Embedded terminal, Desktop half (see docs/internals/desktop/embedded-terminal.md):
 # the loopback-only HTTP/WebSocket listener the app's own webview talks to — the
 # opencode transport model. The PTY registry itself lives in `future-host`
@@ -194,12 +199,3 @@ objc2-foundation = { version = "0.3.2", optional = true, features = ["NSData", "
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "6.0", default-features = false, features = ["tokio", "proxy"], optional = true }
-# WebKitGTK hands the webview an empty `DataTransfer` for a clipboard image, so
-# the composer reads the pasteboard image through arboard instead (see
-# `commands/files.rs::read_native_clipboard_image`). `image-data` is enabled
-# only here: macOS/Windows webviews already deliver the image as a pasted `File`,
-# and arboard's image support would pull an extra image-format dependency (tiff)
-# into those graphs for a path they never take.
-arboard = { version = "3.6", default-features = false, features = [
-    "image-data",
-], optional = true }

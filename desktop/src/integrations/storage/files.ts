@@ -72,6 +72,22 @@ export async function exportArtifactFile(input: {
   });
 }
 
+/** Copy a local image (path) or remote image (url) to the OS clipboard as a bitmap. */
+export async function copyImageToClipboard(input: { path?: string | null; url?: string | null }) {
+  return invokeCommand<void>("copy_image_to_clipboard", {
+    path: input.path ?? null,
+    url: input.url ?? null,
+  });
+}
+
+/** Fetch a remote image and write its bytes to a user-chosen destination. */
+export async function downloadImage(input: { url: string; destinationPath: string }) {
+  return invokeCommand<void>("download_image", {
+    destinationPath: input.destinationPath,
+    url: input.url,
+  });
+}
+
 export async function savePastedImage(input: { bytes: number[]; extension: string }) {
   return invokeCommand<{ name: string; path: string }>("save_pasted_image", {
     bytes: input.bytes,

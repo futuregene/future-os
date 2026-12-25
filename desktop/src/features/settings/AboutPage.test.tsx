@@ -89,14 +89,12 @@ describe("aboutPage", () => {
     expect(container.querySelector("[data-testid=wechat-card]")).not.toBeNull();
   });
 
-  it("keeps the usage-statistics switch at the bottom of the about page", () => {
+  it("hides the usage-statistics switch on the about page for now", () => {
     const onChange = vi.fn(() => Promise.resolve());
     const container = mount({ telemetryEnabled: true, onChangeTelemetryEnabled: onChange });
-    const toggle = container.querySelector("[role=switch]") as HTMLButtonElement;
 
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(container.textContent).toContain("Send usage statistics");
-    act(() => toggle.click());
-    expect(onChange).toHaveBeenCalledWith(false);
+    expect(container.querySelector("[role=switch]")).toBeNull();
+    expect(container.textContent).not.toContain("Send usage statistics");
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

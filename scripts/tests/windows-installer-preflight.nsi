@@ -8,6 +8,9 @@ Var FailAfterCopy
 Var FailHealth
 !define MAINBINARYNAME "futureos"
 !define FUTUREOS_TEST_DIAGNOSTICS
+!ifdef TEST_HELPER
+!define FUTUREOS_COMPUTER_USE_HELPER_SOURCE "${TEST_HELPER}"
+!endif
 !include "..\..\desktop\src-tauri\windows\installer-hooks.nsh"
 Name "FutureOS preflight regression"
 OutFile "${TEST_OUTFILE}"

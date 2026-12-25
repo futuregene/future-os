@@ -6,6 +6,11 @@
 Var FutureOSRestorePending
 Var FutureOSRestoreFailed
 !define FUTUREOS_PREFLIGHT_SCRIPT "${__FILEDIR__}\installer-preflight.ps1"
+; Built by scripts/build/build-desktop.mjs before tauri bundle; the offline
+; fixture test overrides this with its own harmless placeholder file.
+!ifndef FUTUREOS_COMPUTER_USE_HELPER_SOURCE
+!define FUTUREOS_COMPUTER_USE_HELPER_SOURCE "${__FILEDIR__}\..\binaries\future-computer-use-helper.exe"
+!endif
 ; Tauri includes hooks BEFORE MUI_LANGUAGE defines LANG_*; use Windows LCIDs.
 
 LangString FutureOSInstallRunning 1033 "FutureOS is still running in:$\r$\n$INSTDIR$\r$\n$\r$\nThe background service (future.exe, or legacy future-agent.exe) can keep running after the window closes. Setup must close this installation's desktop and any verified Agent using the same FutureOS data before continuing.$\r$\n$\r$\nSave your work and wait for tasks to finish. Closing an Agent, including one from another installation directory, will interrupt its tasks and sessions.$\r$\n$\r$\nYes: close the old programs and continue.$\r$\nNo: check again after you close them yourself.$\r$\nCancel: stop setup without replacing files."
@@ -220,6 +225,32 @@ futureos_preinstall_backup_failed:
 futureos_preinstall_sidecars_removed:
 !macroend
 
+; Install the bundled Computer Use helper into the per-user directory the
+; Agent and CLI launch from, so a fresh install enables Computer Use without a
+; manual `future computer-use install`. Best effort: a failure must not roll
+; back the application install.
+!macro FutureOSInstallComputerUseHelper
+  !if /FileExists "${FUTUREOS_COMPUTER_USE_HELPER_SOURCE}"
+    Push $R0
+    Push $R1
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\future-computer-use-helper.exe" "${FUTUREOS_COMPUTER_USE_HELPER_SOURCE}"
+    ; An older running helper keeps its executable image open on Windows; ask
+    ; it to exit before the CLI replaces the installed copy.
+    nsExec::ExecToStack /TIMEOUT=10000 '"$INSTDIR\future.exe" computer-use stop'
+    Pop $R1
+    Pop $R0
+    nsExec::ExecToStack /TIMEOUT=30000 '"$INSTDIR\future.exe" computer-use install --from "$PLUGINSDIR\future-computer-use-helper.exe"'
+    Pop $R1
+    Pop $R0
+    StrCmp $R1 0 futureos_computer_use_installed
+    DetailPrint "Computer Use helper installation failed (exit $R1)."
+futureos_computer_use_installed:
+    Pop $R1
+    Pop $R0
+  !endif
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   ; Run bounded --help/--version probes for both new executables. These return
   ; before GUI/Agent initialization but still detect missing DLLs, corrupt files
@@ -251,6 +282,7 @@ futureos_postinstall_lease_released:
   !insertmacro FutureOSDeleteExecutableBackup "future-desktop.exe"
   !insertmacro FutureOSDeleteExecutableBackup "future-agent.exe"
   StrCpy $FutureOSRestorePending 0
+  !insertmacro FutureOSInstallComputerUseHelper
 !macroend
 
 Function FutureOSRestoreAfterFailure

@@ -86,11 +86,21 @@ def main():
                 deb_root = root / "deb"
                 run("extract-deb", ["dpkg-deb", "--extract", deb, deb_root], timeout=120)
                 roots = {"deb": deb_root / "usr/bin"}
+                deb_helper = deb_root / "usr/libexec/futureos/future-computer-use-helper"
+                require(deb_helper.is_file() and os.access(deb_helper, os.X_OK),
+                        f"The .deb is missing executable Computer Use helper: {deb_helper}")
                 for name, path in [("portable", portable), ("cli", cli)]:
                     destination = root / name
                     with tarfile.open(path, "r:gz") as bundle:
                         bundle.extractall(destination, filter="data")
                     roots[name] = destination
+                portable_helper = roots["portable"] / "future-computer-use-helper"
+                require(portable_helper.is_file() and os.access(portable_helper, os.X_OK),
+                        f"The portable bundle is missing executable Computer Use helper: {portable_helper}")
+                summary["helpers"] = [
+                    {"name": "deb", "path": str(deb_helper.relative_to(deb_root))},
+                    {"name": "portable", "path": portable_helper.name},
+                ]
                 for name, directory in roots.items():
                     probe(f"{name}-cli-version", directory / "future", ["--version"], version, home)
                     probe(f"{name}-agent-help", directory / "future", ["agent", "--help"],

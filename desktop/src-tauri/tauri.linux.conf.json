@@ -2,7 +2,9 @@
   "bundle": {
     "linux": {
       "deb": {
-        "files": {}
+        "files": {
+          "/usr/libexec/futureos/future-computer-use-helper": "binaries/future-computer-use-helper"
+        }
       }
     }
   }

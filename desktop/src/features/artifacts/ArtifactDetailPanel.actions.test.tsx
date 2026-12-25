@@ -332,7 +332,7 @@ describe("artifactDetailPanel image context menu", () => {
       img.dispatchEvent(event);
     });
     expect(event.defaultPrevented).toBe(true);
-    const item = [...document.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "Save Image…");
+    const item = [...document.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "Save Image As…");
     expect(item).toBeTruthy();
     await act(async () => {
       item!.click();

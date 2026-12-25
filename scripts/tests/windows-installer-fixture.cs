@@ -88,6 +88,24 @@ internal static class InstallerFixture
         {
             Thread.Sleep(Timeout.Infinite);
         }
+        if (args.Length >= 2 && args[0] == "computer-use" && args[1] == "stop")
+        {
+            return 0;
+        }
+        if (args.Length == 4 && args[0] == "computer-use" && args[1] == "install" && args[2] == "--from")
+        {
+            // Mirror the installer hook's helper install without touching the
+            // real per-user directory: the test points LOCALAPPDATA at a sandbox.
+            string localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (string.IsNullOrEmpty(localAppData))
+            {
+                localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            }
+            string helperDir = Path.Combine(localAppData, "FutureOS", "Helpers");
+            Directory.CreateDirectory(helperDir);
+            File.Copy(args[3], Path.Combine(helperDir, "future-computer-use-helper.exe"), true);
+            return 0;
+        }
         return File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fail-cleanup")) ? 1 : 0;
     }
 }
