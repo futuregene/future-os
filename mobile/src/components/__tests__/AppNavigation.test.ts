@@ -4,6 +4,7 @@ import App from "../../../App";
 import { SessionsScreen } from "../../screens/SessionsScreen";
 import { AppsScreen } from "../../screens/AppsScreen";
 import { ChatScreen } from "../../features/chat/ChatScreen";
+import { CouncilScreen } from "../../features/council/CouncilScreen";
 import { DesktopsScreen } from "../../screens/DesktopsScreen";
 import { PairingScreen } from "../../screens/PairingScreen";
 import { markShareLanded } from "../../share/shareInbox";
@@ -44,6 +45,7 @@ jest.mock("../../screens/SessionsScreen", () => ({
   },
 }));
 jest.mock("../../screens/AppsScreen", () => ({ AppsScreen: () => null }));
+jest.mock("../../features/council/CouncilScreen", () => ({ CouncilScreen: () => null }));
 jest.mock("../../features/chat/ChatScreen", () => ({ ChatScreen: () => null }));
 jest.mock("../../screens/DesktopsScreen", () => ({ DesktopsScreen: () => null }));
 jest.mock("../../screens/PairingScreen", () => ({ PairingScreen: () => null }));
@@ -163,6 +165,23 @@ test("the list's Apps destination opens the Apps screen and returns to the list"
     expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(1);
     expect(tree.root.findAllByType(AppsScreen)).toHaveLength(0);
   } finally { act(() => tree.unmount()); }
+});
+
+test("Council keeps the selected host until an explicit switch and returns to the list", () => {
+  let tree!: ReactTestRenderer;
+  act(() => { tree = create(createElement(App)); });
+  try {
+    act(() => tree.root.findByType(SessionsScreen).props.onOpenCouncil("peer-one"));
+    expect(tree.root.findByType(CouncilScreen).props.desktopId).toBe("peer-one");
+    expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(0);
+    act(() => tree.root.findByType(CouncilScreen).props.onSwitch("peer-two"));
+    expect(tree.root.findByType(CouncilScreen).props.desktopId).toBe("peer-two");
+    act(() => tree.root.findByType(CouncilScreen).props.onBack());
+    expect(tree.root.findAllByType(CouncilScreen)).toHaveLength(0);
+    expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(1);
+  } finally {
+    act(() => tree.unmount());
+  }
 });
 
 test("pairing returns to device management before the conversation list", () => {
