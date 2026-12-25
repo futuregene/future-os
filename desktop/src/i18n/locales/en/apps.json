@@ -3,6 +3,7 @@
   "count_one": "{{count}} app",
   "count_other": "{{count}} apps",
   "search": "Search apps",
+  "clearSearch": "Clear search",
   "showMore": "{{count}} more apps",
   "refresh": "Refresh",
   "desktopSwitcher": {
