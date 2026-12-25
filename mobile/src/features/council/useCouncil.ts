@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
-import type { CouncilMutation, CouncilReceipt, CouncilSnapshot } from "@future-os/remote-protocol";
+import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemoteControls } from "../../remote/RemoteContext";
 import { randomId } from "../../remote/codec";
 import { readJournal, reconcile, storageKey, writeJournal, type Draft, type Journal } from "./journal";
@@ -11,13 +11,14 @@ export function problem(w: Words, code: string) {
   if (/SCOPE|AUTH|SIGN_IN|LOGIN|DISABLED|ACCESS/.test(code)) return w("账号或授权已变更，请重新核对。", "Account or access changed. Check access again.");
   if (/AGENT|BUSY|PAUSED/.test(code)) return w("当前无法派工，请核对会话、项目和 Agent 状态。", "Cannot dispatch. Check the conversation, project and agent.");
   if (/DUTY_BLOCKED/.test(code)) return w("此会话仍是照看来源，请先处理相关职责。", "A duty still uses this conversation. Resolve it first.");
+  if (/LIMIT/.test(code)) return w("已达到主机上限，请先清理旧记录。", "Host limit reached. Clear older records first.");
   if (/MODEL/.test(code)) return w("模型不可用，请检查模型池和阶段限制。", "Model unavailable. Check the pool and phase limits.");
   if (/TRIAL/.test(code)) return w("尚未满足试验条件，请核对证据与策略。", "Trial requirements not met. Check evidence and policy.");
   if (/MEMORY/.test(code)) return w("请先核对项目记忆的来源和适用范围。", "Check project memory sources and scope first.");
   return w("主机未接受此操作，请检查范围和输入。", "Host declined this action. Check the scope and input.");
 }
 const errorCode = (error: unknown) => error instanceof Error ? error.message.match(/\bCOUNCIL_[A-Z_]+\b/)?.[0] : undefined;
-export type Controller = ReturnType<typeof useCouncil> & { data: CouncilSnapshot; journal: Journal; host: string; openSession(id: string): void };
+export type Controller = ReturnType<typeof useCouncil> & { data: CouncilSnapshot; journal: Journal; host: string; canOpen(id: string): boolean; openSession(id: string): void };
 
 /** One mounted instance per authority. A mutation supersedes any old read;
  * a refresh never races the receipt, and reconnects only perform reads. */
@@ -36,6 +37,8 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   const [notice, setNotice] = useState("");
   const [memoryProject, setMemoryProject] = useState<string>();
   const writing = useRef(false);
+  const inspecting = useRef(false);
+  const currentData = useRef<CouncilSnapshot | undefined>(undefined);
   const generation = useRef(0);
   const alive = useRef(false);
   const connected = useRef(false);
@@ -64,6 +67,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   const ready = !!journal;
   const apply = useCallback((reply: CouncilSnapshot, memoryFor?: string) => {
     if (reply.scopeId !== scopeId || !reply.enabled || !reply.signedIn) {
+      currentData.current = undefined;
       setData(undefined);
       setFresh(false);
       void recheck();
@@ -74,7 +78,10 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       const next = reconcile(current, reply.receipt ? [reply.receipt, ...reply.receipts] : reply.receipts);
       if (next !== current) void save(next);
     }
-    setData(reply);
+    // Every accepted snapshot is a new authority check, even if a transport
+    // returned a cached object. Do not re-enable a prior preview or dialog.
+    currentData.current = { ...reply };
+    setData(currentData.current);
     setMemoryProject(memoryFor);
     setSynced(Date.now());
     setAging(false);
@@ -83,6 +90,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   }, [scopeId, recheck, save]);
   const refresh = useCallback(async () => {
     if (!online || !ready || writing.current || !alive.current) return;
+    currentData.current = undefined;
     const seq = ++generation.current;
     setLoading(true);
     try {
@@ -108,13 +116,13 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     }, 0);
     const foreground = AppState.addEventListener("change", state => {
       if (state === "active") void refresh();
-      else { generation.current += 1; setFresh(false); setLoading(false); }
+      else { currentData.current = undefined; generation.current += 1; setFresh(false); setLoading(false); }
     });
     // Reconcile uncertain sends by their original IDs; never replay their bodies.
     const poll = setInterval(() => {
       if (local.current?.pending.length && AppState.currentState === "active" && !writing.current) void refresh();
     }, 20_000);
-    return () => { connected.current = false; generation.current += 1; clearTimeout(start); clearInterval(poll); foreground.remove(); };
+    return () => { currentData.current = undefined; connected.current = false; generation.current += 1; clearTimeout(start); clearInterval(poll); foreground.remove(); };
   }, [online, refresh]);
   const locked = !online || !fresh || busy || loading || !journal || storageError;
   const blocked = (slot: string) => locked || !!journal?.pending.some(item => item.slot === slot);
@@ -126,19 +134,46 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     else drafts[slot] = { ...(drafts[slot] ?? { text: "" }), ...patch, version: randomId("draft") };
     void save({ ...current, drafts });
   }
-  function moveDraft(from: string, to: string) {
+  function moveDraft(from: string, to: string, patch?: Partial<Draft>) {
     const current = local.current;
-    if (!current || current.drafts[to] || !current.drafts[from] || current.pending.some(p => p.slot === from)) return;
-    const drafts = { ...current.drafts, [to]: current.drafts[from] };
+    if (!current || current.drafts[to] || !current.drafts[from] || current.pending.some(p => p.slot === from || p.slot === to)) return false;
+    const drafts = { ...current.drafts, [to]: { ...current.drafts[from], ...patch } };
     delete drafts[from];
     void save({ ...current, drafts });
+    return true;
   }
   function preference(patch: Pick<Journal, "all" | "tiles">) {
     if (local.current) void save({ ...local.current, ...patch });
   }
+  // One-shot reads are never journaled or installed as the shared projection.
+  // A newer snapshot, backgrounding, or authority change invalidates the reply.
+  const live = () => !!data && data === currentData.current && connected.current && alive.current && !writing.current && !inspecting.current;
+  type Query = Omit<Extract<CouncilRequest, { op: "preview" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "suggest" }>, "scopeId">;
+  async function inspect(input: Query) {
+    if (!live() || locked) return;
+    const seq = generation.current;
+    inspecting.current = true;
+    setBusy(true); setNotice("");
+    try {
+      const reply = await request(desktopId, { ...input, scopeId });
+      if (seq !== generation.current) return;
+      if (reply.scopeId !== scopeId || !reply.enabled || !reply.signedIn) { apply(reply); return; }
+      return reply;
+    } catch (error) {
+      if (seq !== generation.current) return;
+      const code = errorCode(error);
+      if (code && /SCOPE|AUTH|DISABLED|FORBIDDEN|ACCESS/.test(code)) {
+        currentData.current = undefined; setData(undefined); setFresh(false); void recheck();
+      } else if (code && /STALE|CONFLICT|NOT_FOUND/.test(code)) void refresh();
+    } finally {
+      inspecting.current = false;
+      if (alive.current) setBusy(false);
+    }
+  }
   async function send(mutation: CouncilMutation, slot: string = mutation.op): Promise<CouncilReceipt | undefined> {
     const current = local.current;
-    if (!current || blocked(slot) || writing.current || !alive.current || !connected.current || current.pending.some(p => p.slot === slot)) return;
+    if (!current || blocked(slot) || !live() || current.pending.some(p => p.slot === slot)
+        || current.drafts[slot]?.version !== journal?.drafts[slot]?.version) return;
     writing.current = true;
     setBusy(true); setNotice("");
     const seq = ++generation.current;
@@ -165,12 +200,12 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       const code = errorCode(error);
       // A storage or projection error can happen *after* the effect. Keep
       // the reservation unless the host positively refused admission.
-      if (code && /^(CONFLICT|INVALID|STALE|NOT_FOUND|SCOPE|AUTH_REQUIRED|DISABLED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(code.slice("COUNCIL_".length))) {
+      if (code && ((mutation.op === "snooze" && code === "COUNCIL_LIMIT") || /^(CONFLICT|INVALID|STALE|NOT_FOUND|SCOPE|AUTH_REQUIRED|DISABLED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(code.slice("COUNCIL_".length)))) {
         release();
         setNotice(problem(w, code));
         checkAfter = /CONFLICT|STALE|NOT_FOUND|SCOPE/.test(code);
-        if (/SCOPE|AUTH|SIGN_IN|LOGIN|DISABLED|ACCESS/.test(code)) { setData(undefined); setFresh(false); void recheck(); }
-      } else setFresh(false);
+        if (/SCOPE|AUTH|SIGN_IN|LOGIN|DISABLED|ACCESS/.test(code)) { currentData.current = undefined; setData(undefined); setFresh(false); void recheck(); }
+      } else { currentData.current = undefined; setFresh(false); }
     } finally {
       writing.current = false;
       if (alive.current) {
@@ -179,6 +214,6 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       }
     }
   }
-  return { data, journal, send, edit, moveDraft, preference, refresh, fresh, aging, locked, blocked, busy, loading, synced, notice, memoryProject,
+  return { data, journal, send, inspect, live, edit, moveDraft, preference, refresh, fresh, aging, locked, blocked, busy, loading, synced, notice, memoryProject,
     dismiss: () => setNotice(""), storageError, restore, online };
 }

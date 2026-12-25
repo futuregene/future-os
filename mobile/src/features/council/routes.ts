@@ -1,9 +1,10 @@
-import type { CouncilEntry, CouncilProject, CouncilSession, CouncilSnapshot } from "@future-os/remote-protocol";
+import { useEffect, useState } from "react";
+import type { CouncilAttention, CouncilEntry, CouncilProject, CouncilSession, CouncilSnapshot } from "@future-os/remote-protocol";
 import { slot } from "./journal";
 import type { Controller } from "./useCouncil";
 
 export type Tab = "today" | "projects" | "activity";
-export type Question = { session: CouncilSession; projectId?: string };
+export type Question = { session: CouncilSession; projectId?: string; invitation: boolean; reminder?: CouncilAttention };
 export type Target = { projectId?: string; sessionId?: string; cwd?: string; workId?: string; buildId?: string };
 export type Route =
   | { page: "compose"; target: Target }
@@ -19,7 +20,30 @@ export const answerKey = ({ session, projectId }: Question) => slot("answer", pr
 export const projectFor = (data: CouncilSnapshot, sessionId: string): CouncilProject | undefined =>
   data.projects.find(project => project.sessionIds.includes(sessionId));
 export function questions(data: CouncilSnapshot): Question[] {
-  return data.sessions.filter(session => session.question && session.status !== "approval").map(session => ({ session, projectId: projectFor(data, session.id)?.id }));
+  return data.sessions.filter(session => session.question && session.status !== "approval").map(session => {
+    const project = projectFor(data, session.id);
+    const reminder = data.attention?.find(a => a.sessionId === session.id && a.questionId === session.question?.id);
+    const invitation = reminder?.kind ? reminder.kind === "invitation" : project?.participation === "explore";
+    return { session, projectId: project?.id, invitation, reminder };
+  }).sort((a, b) => (a.reminder?.dueMs ?? Infinity) - (b.reminder?.dueMs ?? Infinity) || Number(a.invitation) - Number(b.invitation));
+}
+export function wakeAt({ reminder }: Question) {
+  return Math.min(reminder?.untilMs ?? 0, reminder?.dueMs ?? Infinity);
+}
+// The screen can stay mounted across a reminder boundary without a host refresh.
+export function useReminderClock(items: Question[], synced: number) {
+  const [clock, tick] = useState(Date.now);
+  const now = Math.max(clock, synced);
+  const wake = items.reduce((min, item) => {
+    const cutoff = (item.reminder?.dueMs ?? 0) - 3_600_000;
+    return Math.min(min, cutoff > now ? cutoff : Infinity, wakeAt(item) > now ? wakeAt(item) : Infinity);
+  }, Infinity);
+  useEffect(() => {
+    if (!Number.isFinite(wake)) return;
+    const timer = setTimeout(() => tick(Date.now()), Math.max(1, Math.min(2_147_483_647, wake - Date.now())));
+    return () => clearTimeout(timer);
+  }, [wake, now]);
+  return now;
 }
 export const isResult = (e: CouncilEntry) => e.kind === "result" || (e.kind === "work" && (e.status === "verified" || e.status === "delivered"));
 export function currentQuestion(data: CouncilSnapshot, original: Question) {

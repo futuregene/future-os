@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { createElement, useEffect } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { Switch, Text, TextInput } from "react-native";
+import { StyleSheet, Switch, Text, TextInput } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
-import { councilScene } from "../../../../shot/mock/council";
+import type { CouncilPreview, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
+import { councilScene, councilShotRequest } from "../../../../shot/mock/council";
+import { checkedPreview } from "../Preview";
+import { referenceScope } from "../Routing";
 import { CouncilScreen } from "../CouncilScreen";
 import { CouncilEntryPoint, CouncilSettings } from "../Gate";
 import { Action, Card } from "../ui";
@@ -27,7 +30,7 @@ jest.mock("../../../remote/RemoteContext", () => ({ useRemoteControls: () => moc
 jest.mock("../../../remote/codec", () => ({ randomId: () => `id-${++mockId}` }));
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ i18n: { get language() { return mockLanguage; } } }) }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 24, bottom: 34, left: 0, right: 0 }) }));
-jest.mock("lucide-react-native", () => Object.fromEntries("ChevronDown ChevronRight ChevronLeft Ellipsis X Activity ArrowUp Folder Plus ScrollText RefreshCw Archive Mountain PackageOpen".split(" ").map(name => [name, name])));
+jest.mock("lucide-react-native", () => Object.fromEntries("Check ChevronDown ChevronRight ChevronLeft Ellipsis X Activity ArrowUp Folder Plus ScrollText RefreshCw Archive Mountain PackageOpen".split(" ").map(name => [name, name])));
 let tree: ReactTestRenderer;
 const api = mockRemote.councilRequest;
 const messages = () => tree.root.findAllByType(Text).map(node => node.props.children).flat().join(" ");
@@ -43,6 +46,7 @@ beforeEach(async () => {
   jest.useFakeTimers();
   await AsyncStorage.clear();
   response = councilScene(false);
+  props.onOpenSession.mockClear();
   mockLanguage = "en";
   mockRemote.capabilities = new Set(["council_v1"]);
   mockRemote.desktopOnline = mockRemote.desktopReadable = true;
@@ -273,4 +277,288 @@ test("pending is not accepted; rejected retains text; changed project, expired q
   expect(questions({ ...response, sessions: [{ ...session, status: "approval" }] })).toEqual([]);
   expect(needsAttention(response.duties[0]!)).toBe(true);
   expect(needsAttention({ ...response.duties[0]!, health: "healthy", coverage: "missing" })).toBe(true);
+});
+
+async function openCard(title: string) {
+  const row = tree.root.findAllByType(Card).find(x => x.findAllByType(Text).some(t => t.props.children === title))!;
+  await act(async () => row.props.onPress());
+}
+async function pick(label: string, ...ids: string[]) {
+  await press(label);
+  for (const id of ids) await act(async () => tree.root.findByType(SelectionSheet).props.onSelect(id));
+  const sheet = tree.root.findAllByType(SelectionSheet)[0];
+  if (sheet) await act(async () => sheet.props.onClose());
+}
+async function compose(text: string) {
+  await mount(createElement(CouncilScreen, props));
+  await act(async () => field("Local draft").props.onChangeText(text));
+  await press("Review target and content");
+}
+
+test("snoozing an invitation keeps the answer draft, finishes a fixed batch and can be undone in All", async () => {
+  await mount(createElement(CouncilScreen, props));
+  expect(messages()).toContain("1 invitation");
+  expect(messages()).not.toContain("1 to decide");
+  await press("Review →");
+  await act(async () => field("Add a note").props.onChangeText("later draft"));
+  const untilMs = Date.now() + 3_600_000;
+  const reminder = { sessionId: "cover", questionId: "cover-1", kind: "invitation" as const, untilMs };
+  const next = { ...response.sessions[0]!, id: "late", question: { ...response.sessions[0]!.question!, title: "Late arrival" } };
+  response = { ...response, attention: [reminder], sessions: [...response.sessions, next] };
+  await press("Snooze for 1 hour");
+  expect(api.mock.calls.at(-1)).toEqual(["mac", { op: "snooze", scopeId: "shot", requestId: expect.any(String), ...reminder }]);
+  expect(messages()).toContain("Received 0 · Unconfirmed 0 · Snoozed 1 · Skipped 0");
+  await press("Back");
+  expect(messages()).not.toContain("Which cover");
+  expect(messages()).toContain("Late arrival");
+  expect(messages()).toContain("1 to decide");
+  await press("Snoozed 1 ›");
+  expect(messages()).toContain("Which cover");
+  expect(messages()).not.toContain("Late arrival");
+  await press("Review →");
+  expect(field("Add a note").props.value).toBe("later draft");
+  response = { ...response, attention: [] };
+  await press("Unsnooze");
+  expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ op: "snooze", sessionId: "cover", questionId: "cover-1", untilMs: 0 });
+  expect(api.mock.calls.some(([, r]) => r.op === "answer")).toBe(false);
+});
+
+test("snoozes use exact question versions, wake on time, and never mask native permissions or a deadline", async () => {
+  const now = Date.now();
+  const session = response.sessions[0]!;
+  response.sessions.push({ ...session, id: "other", status: "approval", title: "Native access" });
+  response.attention = [
+    { sessionId: "cover", questionId: "old", untilMs: now + 4_000_000 },
+    { sessionId: "other", questionId: "cover-1", untilMs: now + 4_000_000 },
+    { sessionId: "cover", questionId: "cover-1", untilMs: now + 1000, dueMs: now + 100_000, kind: "decision" },
+  ];
+  await mount(createElement(CouncilScreen, props));
+  expect(messages()).toContain("Native access");
+  expect(messages()).toContain("1 permission");
+  expect(messages()).not.toContain("Which cover");
+  await act(async () => jest.advanceTimersByTime(1010));
+  expect(messages()).toContain("Which cover");
+  await press("Review →");
+  expect(action("Snooze for 1 hour").props.disabled).toBe(true);
+  expect(messages()).toContain("miss the deadline");
+  expect(api.mock.calls).toHaveLength(2);
+});
+
+test("phase overrides use project and phase scoped CAS, never the global project revision", async () => {
+  response.phasePreferences = [{ projectId: "other", phase: "plan", revision: 8, participation: "delegate" }, { projectId: "atlas", phase: "review", revision: 4, participation: "lead" }];
+  await mount(createElement(CouncilScreen, props));
+  await act(async () => tree.root.findAll(x => x.props.accessibilityRole === "tab" && typeof x.props.onPress === "function")[1]!.props.onPress());
+  await openCard("Trail journal");
+  await pick("Plan · Project default · Explore together", "decisions");
+  await pick("Review · I lead", "delegate");
+  expect(api.mock.calls.slice(2)).toEqual([[
+    "mac", { op: "phaseParticipation", projectId: "atlas", scopeId: "shot", phase: "plan", participation: "decisions", revision: 0, requestId: expect.any(String) },
+  ], [
+    "mac", { op: "phaseParticipation", projectId: "atlas", scopeId: "shot", phase: "review", participation: "delegate", revision: 4, requestId: expect.any(String) },
+  ]]);
+});
+
+test("only opt-in suggest sends the current draft and reference labels; confirmation moves the text but does not dispatch", async () => {
+  response.models = ["studio/model"];
+  await compose("Spring page proofs");
+  await pick("References · 0", "proof");
+  expect(api.mock.calls).toHaveLength(2);
+  expect(action("Send").props.disabled).toBe(true);
+  const references = [{ id: "proof", title: "Spring page proofs" }];
+  api.mockResolvedValueOnce({ ...response, suggestion: { reason: "reference", projectId: "atlas", model: "studio/model", alternatives: [] } });
+  await press("Suggest project and model");
+  expect(api.mock.calls.at(-1)).toEqual(["mac", { op: "suggest", scopeId: "shot", phase: "implement", intent: "delegate", text: "Spring page proofs", references }]);
+  expect(messages()).toContain("New work");
+  expect(messages()).toContain("studio/model");
+  expect(action("Send").props.disabled).toBe(true);
+  await press("Confirm suggestion");
+  expect(field("Delegate once").props.value).toBe("Spring page proofs");
+  expect(api.mock.calls).toHaveLength(3);
+  expect(action("Send").props.disabled).toBeFalsy();
+  await press("Send");
+  expect(api.mock.calls.at(-1)).toEqual(["mac", { op: "submit", scopeId: "shot", phase: "implement", projectId: "atlas", text: "Spring page proofs", references,
+    model: "studio/model", intent: "delegate", accept: "", requestId: expect.any(String) }]);
+});
+
+test("an ambiguous suggestion or an earlier draft cannot redirect a send", async () => {
+  await compose("Which one?");
+  api.mockResolvedValueOnce({ ...response, suggestion: { reason: "ambiguous", alternatives: ["atlas", "elsewhere"] } });
+  await press("Suggest project and model");
+  expect(messages()).toContain("Several matches");
+  expect(action("Confirm suggestion")).toBeUndefined();
+  api.mockResolvedValueOnce({ ...response, suggestion: { reason: "name", projectId: "atlas", alternatives: [] } });
+  await press("Suggest project and model");
+  expect(action("Confirm suggestion")).toBeDefined();
+  await act(async () => field("Delegate once").props.onChangeText("Actually, somewhere else"));
+  expect(action("Confirm suggestion")).toBeUndefined();
+  expect(messages()).toContain("New work");
+  expect(api.mock.calls).toHaveLength(4);
+});
+
+test("cross-project sharing needs a named project and separate consent reset by receiver or multi-selection changes", async () => {
+  response.projects.push({ ...response.projects[0]!, id: "b", name: "Photo desk", sessionIds: ["photos"] });
+  response.sessions.push({ ...response.sessions[1]!, id: "photos", title: "Photo edits" });
+  response.entries.push({ ...response.entries[0]!, id: "second", title: "Second", projectId: "b", text: "do not disclose" });
+  await compose("Compare these");
+  await pick("References · 0", "proof", "second");
+  expect(action("Send").props.disabled).toBe(true);
+  expect(action("Allow cross-project references once")).toBeUndefined();
+  await pick("Project · New work", "b");
+  expect(action("Send").props.disabled).toBe(true);
+  await press("Allow cross-project references once");
+  expect(action("Send").props.disabled).toBeFalsy();
+  await pick("References · 2", "second", "second");
+  expect(action("Send").props.disabled).toBe(true);
+  await press("Allow cross-project references once");
+  const alert = jest.spyOn(AppAlert, "alert").mockImplementation(() => {});
+  await pick("Conversation · New conversation", "photos");
+  await act(async () => alert.mock.calls[0]?.[2]?.[1]?.onPress?.());
+  expect(action("Send").props.disabled).toBe(true);
+  await press("Allow cross-project references once");
+  await press("Send");
+  expect(api.mock.calls.slice(2)).toEqual([["mac", { op: "submit", scopeId: "shot", phase: "implement", projectId: "b", sessionId: "photos", intent: "delegate", accept: "",
+    text: "Compare these", crossProject: true, references: [{ id: "proof", title: "Spring page proofs" }, { id: "second", title: "Second" }], requestId: expect.any(String) }]]);
+  expect(referenceScope(response, [{ id: "second", title: "Outdated", projectId: "b" }], { projectId: "b" }).stale).toBe(true);
+});
+
+function proof(id: string, title: string, content: string): CouncilPreview {
+  return { workId: "proof", revision: 2, runId: "proof-run", id, title, mime: "text/plain", content, digest: createHash("sha256").update(content).digest("hex") };
+}
+const a = proof("a".repeat(64), "First", "First revision");
+const b = proof("b".repeat(64), "Second", "Second revision");
+function setupProof(bound: boolean) {
+  const entry = response.entries[0]!;
+  entry.artifacts = [a, b].map(({ id, title }) => ({ id, title }));
+  if (bound) { entry.artifactId = a.id; entry.artifactDigest = a.digest; }
+  else { entry.status = "accepted"; delete entry.buildId; }
+  return entry;
+}
+
+test("two independent previews can be compared; only the chosen digest and ID are bound to a delivery", async () => {
+  const alert = jest.spyOn(AppAlert, "alert").mockImplementation(() => {});
+  setupProof(false);
+  await mount(createElement(CouncilScreen, props));
+  await press("All items");
+  await openCard("Spring page proofs");
+  expect(messages()).toContain("No build recorded");
+  expect(api.mock.calls).toHaveLength(2);
+  api.mockResolvedValueOnce({ ...response, preview: a }).mockResolvedValueOnce({ ...response, preview: b });
+  await press("Preview 1 · First");
+  await press("Preview 2 · Second");
+  expect(api.mock.calls.slice(2)).toEqual([a, b].map(p => ["mac", { op: "preview", scopeId: "shot", id: "proof", revision: 2, artifactId: p.id }]));
+  expect(messages()).toContain(a.content);
+  expect(messages()).toContain(b.content);
+  expect(messages()).toContain(a.digest);
+  await press("Select this version");
+  await act(async () => field("Build ID").props.onChangeText("r4"));
+  await act(async () => field("Evidence and environment").props.onChangeText("Tested print margins"));
+  expect(action("Record outcome").props.disabled).toBeFalsy();
+  await press("Record outcome");
+  expect(alert.mock.calls[0]?.[1]).toContain(a.digest);
+  await act(async () => alert.mock.calls[0]?.[2]?.[1]?.onPress?.());
+  expect(api.mock.calls.at(-1)?.[1]).toEqual({ op: "resolveWork", scopeId: "shot", id: "proof", revision: 2, outcome: "delivered", buildId: "r4", evidence: "Tested print margins", artifactId: a.id, artifactDigest: a.digest, requestId: expect.any(String) });
+  expect(JSON.stringify(await readJournal(storageKey("mac", "shot")))).not.toContain(a.content);
+});
+
+test("a bound build needs the same preview and digest before verification; a different version or swapped bytes fails closed", async () => {
+  const alert = jest.spyOn(AppAlert, "alert").mockImplementation(() => {});
+  setupProof(true);
+  await mount(createElement(CouncilScreen, props));
+  await openCard("Spring page proofs");
+  await act(async () => field("Evidence and environment").props.onChangeText("Proof checked"));
+  expect(action("Record outcome").props.disabled).toBe(true);
+  api.mockResolvedValueOnce({ ...response, preview: b }).mockResolvedValueOnce({ ...response, preview: { ...a, content: "Changed" } }).mockResolvedValueOnce({ ...response, preview: a });
+  await press("Preview 2 · Second");
+  expect(action("Record outcome").props.disabled).toBe(true);
+  await press("Preview 1 · First · bound");
+  expect(messages()).not.toContain("Changed");
+  expect(action("Record outcome").props.disabled).toBe(true);
+  await press("Preview 1 · First · bound");
+  expect(action("Record outcome").props.disabled).toBeFalsy();
+  await press("Record outcome");
+  await act(async () => alert.mock.calls[0]?.[2]?.[1]?.onPress?.());
+  expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ op: "resolveWork", id: "proof", revision: 2, outcome: "verified", buildId: "r3", artifactId: a.id, artifactDigest: a.digest });
+});
+
+test("preview identity, account, exact run, current projection, byte digest, MIME and raster bounds are checked", () => {
+  const entry = setupProof(true);
+  const checkPreview = (preview: CouncilPreview, delta: Partial<CouncilSnapshot> = {}) => checkedPreview({ ...response, preview, ...delta }, "shot", entry, preview.id);
+  expect(checkPreview(a)).toEqual(a);
+  for (const delta of [{ workId: "other" }, { id: "other" }, { runId: "other" }, { title: "other" }, { revision: 3 }, { digest: b.digest }, { content: "other" }]) {
+    expect(checkPreview({ ...a, ...delta })).toBeUndefined();
+  }
+  for (const delta of [{ scopeId: "other" }, { enabled: false }, { signedIn: false }, { entries: [] }, { entries: [{ ...entry, sessionId: "other" }] }, { entries: [{ ...entry, revision: 3 }] }]) {
+    expect(checkPreview(a, delta)).toBeUndefined();
+  }
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+  const image = (): CouncilPreview => ({ ...b, content: png.toString("base64"), digest: createHash("sha256").update(png).digest("hex"), mime: "image/png" });
+  expect(checkPreview(image())).toBeDefined();
+  expect(checkPreview({ ...image(), mime: "image/jpeg" })).toBeUndefined();
+  expect(checkPreview({ ...image(), content: "https://example.invalid/" })).toBeUndefined();
+  png.writeUInt32BE(0x7fffffff, 16);
+  expect(checkPreview(image())).toBeUndefined();
+  expect(checkPreview({ ...b, mime: "text/html" as CouncilPreview["mime"] })).toBeUndefined();
+  expect(checkPreview(proof(b.id, b.title, "大".repeat(30000)))).toBeUndefined();
+});
+
+test("stale preview cannot revive after refresh and the shot host serves valid read-only proofs", async () => {
+  const shot = councilShotRequest(true);
+  response = await shot("mac", { op: "snapshot", scopeId: "shot" });
+  const entry = response.entries[0]!;
+  const request = { op: "preview" as const, id: entry.id, revision: entry.revision, artifactId: entry.artifactId! };
+  const reply = await shot("mac", { ...request, scopeId: "shot" });
+  expect(checkedPreview(reply, "shot", entry, entry.artifactId!)?.digest).toBe(entry.artifactDigest);
+  await mount(createElement(Harness));
+  let resolve!: (value: CouncilSnapshot) => void;
+  api.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  let read!: Promise<CouncilSnapshot | undefined>;
+  await act(async () => { read = controller.inspect(request); });
+  response = { ...response, entries: [] };
+  await act(async () => controller.refresh());
+  await act(async () => { resolve(reply); expect(await read).toBeUndefined(); });
+  expect(controller.data?.entries).toEqual([]);
+  expect(controller.journal?.pending).toEqual([]);
+});
+
+test("the host selector stays single-line with separation and a 48pt target; a retained link cannot open on another host", async () => {
+  await mount(createElement(CouncilScreen, props));
+  const host = tree.root.findAll(x => x.props.accessibilityLabel === "Execution host · Studio" && typeof x.props.onPress === "function")[0]!;
+  expect(StyleSheet.flatten(host.props.style)).toMatchObject({ minHeight: 48, minWidth: 48 });
+  expect(StyleSheet.flatten(host.props.style).marginLeft).toBeGreaterThan(0);
+  expect(host.findByType(Text).props.numberOfLines).toBe(1);
+  await openCard("Spring page proofs");
+  const link = action("Open source conversation and files").props.onPress;
+  await act(async () => link());
+  expect(props.onOpenSession).toHaveBeenCalledWith("press");
+  await act(async () => tree.update(createElement(CouncilScreen, { ...props, desktopId: "missing" })));
+  await act(async () => link());
+  expect(props.onOpenSession).toHaveBeenCalledTimes(1);
+});
+
+test("a moved suggested session and a reply for a different account cannot be applied", async () => {
+  await compose("A local note");
+  const suggestion = { reason: "reference" as const, projectId: "atlas", sessionId: "press", alternatives: [] };
+  api.mockResolvedValueOnce({ ...response, projects: [{ ...response.projects[0]!, sessionIds: [] }], suggestion });
+  await press("Suggest project and model");
+  expect(action("Confirm suggestion")).toBeUndefined();
+  expect(messages()).toContain("Suggestion unavailable");
+  api.mockResolvedValueOnce({ ...response, scopeId: "foreign", suggestion });
+  await press("Suggest project and model");
+  expect(action("Confirm suggestion")).toBeUndefined();
+  expect(api.mock.calls.some(([, r]) => "requestId" in r)).toBe(false);
+  expect((await readJournal(storageKey("mac", "foreign"))).drafts).toEqual({});
+  expect(Object.values((await readJournal(storageKey("mac", "shot"))).drafts)[0]?.text).toEqual("A local note");
+});
+
+test("a saved excerpt with a missing source does not claim delivery or open a different conversation", async () => {
+  const original = response.entries[0]!;
+  response.entries = [{ ...original, status: "saved", kind: "result", buildId: undefined, sessionId: "missing" }];
+  await mount(createElement(CouncilScreen, props));
+  await openCard(original.title);
+  expect(messages()).toContain("Run excerpt · not delivered");
+  expect(messages()).toContain("No separate preview");
+  expect(action("Record outcome")).toBeUndefined();
+  expect(action("Open source conversation and files").props.disabled).toBe(true);
+  await press("Open source conversation and files");
+  expect(props.onOpenSession).not.toHaveBeenCalled();
 });

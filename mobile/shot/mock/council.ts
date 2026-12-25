@@ -1,3 +1,4 @@
+import sha256 from "sha256-universal";
 import type { CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 
 /** Opt-in screenshot data only. The production bundle never imports shot/. */
@@ -24,9 +25,25 @@ export function councilScene(zh: boolean): CouncilSnapshot {
 }
 export function councilShotRequest(zh: boolean) {
   const scene = councilScene(zh);
+  const proof = scene.entries[0]!;
+  const versions = [
+    { id: "a".repeat(64), title: zh ? "第三版 · 春刊扉页" : "R3 · Frontispiece", content: zh ? "山行 · 春\n\n雾散后，山路才露出第一道弯。" : "Spring on the trail\n\nAs the mist lifts, the first bend appears." },
+    { id: "b".repeat(64), title: zh ? "第二版 · 春刊扉页" : "R2 · Frontispiece", content: zh ? "山行 · 春\n\n清晨的山路，薄雾未散。" : "Spring on the trail\n\nMorning mist lingers over the path." },
+  ].map(v => {
+    const hash = sha256(); hash.update(new TextEncoder().encode(v.content));
+    return { ...v, digest: hash.digest("hex") };
+  });
+  proof.artifacts = versions.map(({ id, title }) => ({ id, title }));
+  proof.artifactId = versions[0]!.id; proof.artifactDigest = versions[0]!.digest;
   return async (_desktopId: string, request: CouncilRequest): Promise<CouncilSnapshot> => {
     if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [] };
+    if (request.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
     if (request.op === "snapshot") return scene;
+    if (request.op === "preview" && request.id === proof.id && request.revision === proof.revision) {
+      const item = versions.find(v => v.id === request.artifactId);
+      if (item) return { ...scene, preview: { ...item, workId: proof.id, revision: proof.revision, runId: proof.runId!, mime: "text/plain" } };
+    }
+    if (request.op === "suggest") return { ...scene, suggestion: { reason: "name", projectId: "atlas", alternatives: [] } };
     throw new Error("COUNCIL_READ_ONLY");
   };
 }

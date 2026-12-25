@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import { Action, Card, Content, Field, Pick, confirmAction, labels, time, useStyles, useWords } from "./ui";
 import { isResult, projectFor, questions, type ScreenProps } from "./routes";
+import { slot } from "./journal";
 import { EntryRow } from "./Board";
 import { DutyRow } from "./Duties";
 
@@ -19,7 +20,7 @@ export function SessionDetail({ c, push, sessionId }: ScreenProps & { sessionId:
       <Text selectable style={s.hint}>{c.host} · {session.cwd} · {session.model}</Text>
       {!!session.runId && <Text selectable style={s.hint}>Run · {session.runId}</Text>}
       {question && <Action primary label={w("查看问题", "Review question")} onPress={() => push({ page: "focus", batch: [question] })} />}
-      <Action label={session.status === "approval" ? w("前往原会话授权", "Review permission in chat") : w("打开原会话", "Open conversation")} disabled={!c.online} onPress={() => c.openSession(sessionId)} />
+      <Action label={session.status === "approval" ? w("前往原会话授权", "Review permission in chat") : w("打开原会话", "Open conversation")} disabled={!c.canOpen(sessionId)} onPress={() => c.openSession(sessionId)} />
       {!question && session.status !== "approval" && <Action label={w("在此继续", "Continue here")} onPress={() => push({ page: "compose", target: { projectId: p?.id, sessionId } })} />}
     </Card>}
     <Pick title={w("所属项目", "Project membership")} value={p?.id ?? ""} disabled={c.blocked("assign")} options={[
@@ -41,6 +42,9 @@ export function Project({ c, projectId, push, back }: ScreenProps & { projectId:
   const entries = c.data.entries.filter(x => x.projectId === projectId);
   const duties = c.data.duties.filter(x => x.projectId === projectId);
   const batch = questions(c.data).filter(x => x.projectId === projectId);
+  const decisions = batch.filter(x => !x.invitation);
+  const invitations = batch.filter(x => x.invitation);
+  const modes = ["delegate", "decisions", "explore", "lead"] as const;
   function save({ id, revision, name, description, goal, brief, paused }: CouncilProject) {
     void c.send({ op: "saveProject", id, revision, name, description, goal, brief, paused }).then(r => { if (r) setEdit(undefined); });
   }
@@ -50,7 +54,8 @@ export function Project({ c, projectId, push, back }: ScreenProps & { projectId:
     {p.paused && <Text style={s.warn}>{w("暂停新派工；已有运行可能继续。", "New work paused. Existing runs may continue.")}</Text>}
     <View style={s.wrap}>
       <Action primary label={w("新工作", "New work")} onPress={() => push({ page: "compose", target: { projectId } })} />
-      {!!batch.length && <Action label={`${w("待决定", "Decisions")} ${batch.length}`} onPress={() => push({ page: "focus", batch })} />}
+      {!!decisions.length && <Action label={`${w("待决定", "Decisions")} ${decisions.length}`} onPress={() => push({ page: "focus", batch: decisions })} />}
+      {!!invitations.length && <Action label={`${w("共创邀请", "Invitations")} ${invitations.length}`} onPress={() => push({ page: "focus", batch: invitations })} />}
       <Action label={w("项目记忆", "Memory")} onPress={() => push({ page: "memory", projectId })} />
     </View>
     {entries.filter(isResult).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
@@ -59,8 +64,20 @@ export function Project({ c, projectId, push, back }: ScreenProps & { projectId:
     <Card>
       <Text style={s.title}>{w("我想参与哪里", "How I participate")}</Text>
       <Text style={s.hint}>{w("项目偏好，不改变工具权限。", "Project preference only. Tool permissions stay unchanged.")}</Text>
-      <View style={s.wrap}>{(["delegate", "decisions", "explore", "lead"] as const).map(participation => <Action key={participation} label={l[participation]} selected={participation === p.participation}
+      <Text style={s.hint}>{w("项目默认", "Project default")}</Text>
+      <View style={s.wrap}>{modes.map(participation => <Action key={participation} label={l[participation]} selected={participation === p.participation}
         disabled={c.blocked("participation")} onPress={() => void c.send({ op: "participation", id: p.id, revision: p.revision, participation })} />)}</View>
+      {(["plan", "implement", "review"] as const).map(phase => {
+        const pref = c.data.phasePreferences?.find(x => x.projectId === projectId && x.phase === phase);
+        const key = slot("phaseParticipation", projectId, phase);
+        const revision = pref?.revision ?? 0;
+        return <Pick key={`${phase}:${revision}`} title={l[phase]} disabled={c.blocked(key)} value={pref?.participation ?? ""}
+          options={[...(!pref ? [{ value: "", label: `${w("跟随项目", "Project default")} · ${l[p.participation]}` }] : []), ...modes.map(value => ({ value, label: l[value] }))]}
+          onSelect={value => {
+            const participation = modes.find(m => m === value);
+            if (participation && participation !== pref?.participation) void c.send({ op: "phaseParticipation", projectId, phase, participation, revision }, key);
+          }} />;
+      })}
     </Card>
     <Card>
       <Text style={s.title}>{w("简报与范围", "Brief and scope")} · v{p.revision}</Text>

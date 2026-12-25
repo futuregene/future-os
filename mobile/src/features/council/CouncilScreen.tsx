@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Activity, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ScrollText, X } from "lucide-react-native";
@@ -27,7 +27,7 @@ export function CouncilScreen(props: Props) {
   const desktop = desktops.find(item => item.desktopId === props.desktopId);
   // DesktopScope otherwise falls back to the open machine for an unknown ID.
   if (!desktop) return <Unavailable onBack={props.onBack} />;
-  return <DesktopScope key={desktop.pairId} desktopId={desktop.desktopId}><BoundScreen {...props} /></DesktopScope>;
+  return <DesktopScope key={JSON.stringify([desktop.desktopId, desktop.pairId])} desktopId={desktop.desktopId}><BoundScreen {...props} /></DesktopScope>;
 }
 function Unavailable({ onBack }: Pick<Props, "onBack">) {
   const w = useWords(); const insets = useSafeAreaInsets();
@@ -81,7 +81,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, onSwitch, onBack }
   const route = stack[stack.length - 1];
   const remote = gate.remote;
   const projectId = route?.page === "memory" ? route.projectId : undefined;
-  const state = useCouncil(desktopId, scopeId, gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh);
+  const state = useCouncil(desktopId, scopeId, gate.desktopOnline && gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh);
   const push = (r: Route) => { Keyboard.dismiss(); setStack(old => [...old, r]); };
   const back = () => { Keyboard.dismiss(); if (route) setStack(old => old.slice(0, -1)); else onBack(); };
   useEffect(() => {
@@ -94,8 +94,12 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, onSwitch, onBack }
     return () => sub.remove();
   });
   const agentAvailable = !!state.data?.agentAvailable && remote.agentAvailable !== false;
-  const c: Controller | undefined = state.data && state.journal ? {
-    ...state, data: { ...state.data, agentAvailable }, journal: state.journal, host: gate.target, openSession: onOpenSession,
+  const data = useMemo(() => state.data && { ...state.data, agentAvailable }, [state.data, agentAvailable]);
+  const canOpen = (id: string) => !!id && state.online && state.fresh && !state.busy && !state.loading && gate.allowed && gate.readable && !!desktopId
+    && data?.scopeId === scopeId && remote.desktops.some(x => x.desktopId === desktopId) && data.sessions.some(x => x.id === id);
+  const c: Controller | undefined = data && state.journal ? {
+    ...state, data, journal: state.journal, host: gate.target, canOpen,
+    openSession: id => { if (canOpen(id) && state.live()) onOpenSession(id); },
   } : undefined;
   const common = c && { c, push, back };
   const menuItems = {
@@ -128,8 +132,8 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, onSwitch, onBack }
     <View style={s.head}>
       <Pressable accessibilityRole="button" accessibilityLabel={w("返回", "Back")} style={s.touch} onPress={back}><ChevronLeft size={22} color={ink.ink} /></Pressable>
       <Brand />
-      <Pressable accessibilityRole="button" accessibilityLabel={`${w("执行主机", "Execution host")} · ${gate.target}`} onPress={() => setMenu("devices")} style={[s.row, s.fill, { minHeight: 48, justifyContent: "flex-end" }]}>
-        <Text numberOfLines={2} style={s.actionText}>{w("远程", "Remote")} · {gate.target}</Text><ChevronDown size={15} color={ink.accent} />
+      <Pressable accessibilityRole="button" accessibilityLabel={`${w("执行主机", "Execution host")} · ${gate.target}`} onPress={() => setMenu("devices")} style={[s.row, s.fill, s.device]}>
+        <Text numberOfLines={1} ellipsizeMode="middle" style={s.deviceName}>{gate.target}</Text><ChevronDown size={15} color={ink.accent} />
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>
     </View>
@@ -190,7 +194,7 @@ function Detail({ route, ...props }: ScreenProps & { route: Route }) {
       {c.data.receipts.map(r => <Card key={r.requestId}><Text style={s.title}>{l[r.status]} · {c.data.entries.find(x => x.id === r.entryId)?.title ?? r.entryId}</Text>
         <Text selectable style={s.hint}>{r.requestId}</Text>
         {!!r.runId && <Text selectable style={s.hint}>Run · {r.runId}</Text>}
-        {r.sessionId && <Action label={w("原会话", "Conversation")} disabled={!c.online} onPress={() => c.openSession(r.sessionId!)} />}
+        {r.sessionId && <Action label={w("原会话", "Conversation")} disabled={!c.canOpen(r.sessionId)} onPress={() => c.openSession(r.sessionId!)} />}
       </Card>)}
     </Content>;
     case "drafts": return <Content>

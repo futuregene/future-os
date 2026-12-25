@@ -26,9 +26,11 @@ export const useStyles = createThemedStyles(theme => {
     row: { flexDirection: "row", alignItems: "center", gap: 8 },
     wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
     group: { gap: 12 },
-    panel: { padding: 14, borderWidth: 1, borderColor: c.line, backgroundColor: c.card, borderRadius: 17, gap: 9 },
+    panel: { minHeight: 48, padding: 14, borderWidth: 1, borderColor: c.line, backgroundColor: c.card, borderRadius: 17, gap: 9 },
     head: { flexDirection: "row", alignItems: "center", backgroundColor: c.card, paddingHorizontal: 6, borderBottomWidth: 1, borderColor: c.line, minHeight: 58 },
     foot: { borderTopWidth: 1, borderColor: c.line, paddingVertical: 7, paddingHorizontal: 12, gap: 4, backgroundColor: c.card },
+    device: { minHeight: 48, minWidth: 48, marginLeft: 14, justifyContent: "flex-end", gap: 4 },
+    deviceName: { color: c.accent, fontWeight: "500", fontSize: theme.font(13), flexShrink: 1 },
     seal: { backgroundColor: c.seal, padding: 4, borderRadius: 8 },
     brand: { fontFamily: serif, fontSize: theme.font(19), fontWeight: "700", color: c.ink, flexShrink: 1 },
     hero: { fontFamily: serif, fontSize: theme.font(25), fontWeight: "700", color: c.ink },
@@ -59,7 +61,7 @@ export function Content({ children }: PropsWithChildren) {
 }
 export function Brand() {
   const s = useStyles(); const w = useWords();
-  return <View style={s.row}><View style={s.seal}><Mountain size={20} color="white" /></View><Text style={s.brand}>{w("军机处", "Council")}</Text></View>;
+  return <View style={[s.row, { flexShrink: 1 }]}><View style={s.seal}><Mountain size={20} color="white" /></View><Text numberOfLines={1} style={s.brand}>{w("军机处", "Council")}</Text></View>;
 }
 export function Action({ label, onPress, disabled, primary, selected, icon, danger, testID }: {
   label: string; onPress(): void; disabled?: boolean; primary?: boolean; selected?: boolean; icon?: ReactNode; danger?: boolean; testID?: string;

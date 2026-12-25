@@ -4,13 +4,13 @@ import { Archive, PackageOpen, ScrollText } from "lucide-react-native";
 import type { CouncilEntry } from "@future-os/remote-protocol";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { Action, Card, Content, Field, Pick, labels, time, useInk, useStyles, useWords } from "./ui";
-import { answerKey, isResult, projectFor, questions, type ScreenProps, type Tab } from "./routes";
+import { answerKey, isResult, projectFor, questions, useReminderClock, wakeAt, type ScreenProps, type Tab } from "./routes";
 import { DutyRow, needsAttention } from "./Duties";
 
 export function EntryRow({ entry, push }: Pick<ScreenProps, "push"> & { entry: CouncilEntry }) {
   const w = useWords(); const s = useStyles(); const l = labels(w);
   return <Card onPress={() => push({ page: "entry", entry })}>
-    <Text style={s.hint}>{entry.pinned ? `${w("置顶", "Pinned")} · ` : ""}{l[entry.kind]} · {l[entry.status]} {entry.buildId} {entry.seen && w("· 已阅", "· Read")}</Text>
+    <Text style={s.hint}>{entry.pinned ? `${w("置顶", "Pinned")} · ` : ""}{entry.kind === "result" && entry.status === "saved" ? w("运行摘要 · 非交付", "Run excerpt · not delivered") : `${l[entry.kind]} · ${l[entry.status]}`} {entry.buildId} {entry.seen && w("· 已阅", "· Read")}</Text>
     <Text numberOfLines={3} style={s.title}>{entry.title}</Text>
     {entry.evidence && <Text numberOfLines={2} style={s.text}>{entry.evidence}</Text>}
     <Text style={s.hint}>{time(entry.updatedAtMs)}  ›</Text>
@@ -20,7 +20,7 @@ export function EntryRow({ entry, push }: Pick<ScreenProps, "push"> & { entry: C
 export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
   const w = useWords(); const s = useStyles(); const ink = useInk(); const l = labels(w);
   const { width, fontScale } = useWindowDimensions();
-  const [filter, setFilter] = useState<"all" | "questions" | "results" | "seen" | "approval">("all");
+  const [filter, setFilter] = useState<"all" | "questions" | "invitations" | "later" | "results" | "seen" | "approval">("all");
   const [projectId, setProjectId] = useState("");
   const [query, setQuery] = useState("");
   const [tray, setTray] = useState(false);
@@ -30,6 +30,11 @@ export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
   const tiles = all && !!c.journal.tiles && canTile;
   const data = c.data;
   const batch = questions(data);
+  const now = useReminderClock(batch, c.synced);
+  const today = batch.filter(x => wakeAt(x) <= now);
+  const later = batch.length - today.length;
+  const invitations = batch.filter(x => x.invitation).length;
+  const decisions = batch.length - invitations;
   const live = data.sessions.filter(x => ["approval", "failed", "waiting", "running"].includes(x.status));
   const approvals = live.filter(x => x.status === "approval");
   const unassigned = data.sessions.filter(x => !projectFor(data, x.id));
@@ -75,19 +80,22 @@ export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
       {work.map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
     </Content>;
   }
-  const filters = { all: w("全部", "All"), questions: w("待决定", "Decisions"), results: w("成果", "Results"), seen: w("已阅", "Read"), approval: w("授权", "Permissions") };
-  const shownBatch = all ? batch.filter(x => ["all", "questions"].includes(filter) && include(x.projectId) && (projectMatch(x.projectId) || matches(x.session.title, x.session.question?.title, x.session.question?.context))) : batch.slice(0, 3);
+  const filters = { all: w("全部", "All"), questions: w("待决定", "Decisions"), invitations: w("共创邀请", "Invitations"), later: w("稍后", "Snoozed"), results: w("成果", "Results"), seen: w("已阅", "Read"), approval: w("授权", "Permissions") };
+  const shownBatch = all ? batch.filter(x => (filter === "all" || filter === (x.invitation ? "invitations" : "questions") || (filter === "later" && wakeAt(x) > now))
+    && include(x.projectId) && (projectMatch(x.projectId) || matches(x.session.title, x.session.question?.title, x.session.question?.context))) : today.slice(0, 3);
   const entries = all ? data.entries.filter(x => !x.folded && include(x.projectId) && (filter === "all" || (filter === "seen" && x.seen) || (filter === "results" && isResult(x))) && (matches(x.title, x.text, x.buildId, x.evidence) || projectMatch(x.projectId))).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)) : recent.slice(0, 3);
   const permissions = all ? approvals.filter(x => ["all", "approval"].includes(filter) && include(projectFor(data, x.id)?.id) && matches(x.title, x.summary)) : approvals;
   return <Content>
     {!all && <>
       <Text style={s.hint}>{new Date(c.synced).toLocaleDateString()}</Text>
-      <Text accessibilityRole="header" style={s.hero}>{!c.fresh || !c.online || c.aging ? w("上次同步时", "At last sync") : !data.agentAvailable ? w("等待 Agent 连接", "Waiting for the agent") : approvals.length ? w("有操作需要你授权", "Your permission is needed") : batch.length ? w("有件事，想听听你的选择。", "A choice for you.") : recent.length ? w("有新成果可以看了。", "New results are ready.") : w("暂时没有需要你决定的事", "No decisions right now")}</Text>
+      <Text accessibilityRole="header" style={s.hero}>{!c.fresh || !c.online || c.aging ? w("上次同步时", "At last sync") : !data.agentAvailable ? w("等待 Agent 连接", "Waiting for the agent") : approvals.length ? w("有操作需要你授权", "Your permission is needed") : today.some(x => !x.invitation) ? w("有件事，想听听你的选择。", "A choice for you.") : today.length ? w("一起选一选？", "An invitation to collaborate") : later ? w("还有问题留到稍后", "Some questions are snoozed") : recent.length ? w("有新结果可以看了。", "New results to review.") : w("暂时没有需要你决定的事", "No decisions right now")}</Text>
       <View style={s.wrap}>
-        <Action label={`${batch.length} ${w("待定", "to decide")} ›`} onPress={() => show("questions")} />
-        <Action label={`${results.length} ${w("成果", "results")} ›`} onPress={() => show("results")} />
+        {(!!decisions || !invitations) && <Action label={`${decisions} ${w("待定", "to decide")} ›`} onPress={() => show("questions")} />}
+        {!!invitations && <Action label={`${invitations} ${w("邀请", invitations === 1 ? "invitation" : "invitations")} ›`} onPress={() => show("invitations")} />}
+        {!!later && <Action label={`${w("其中稍后", "Snoozed")} ${later} ›`} onPress={() => show("later")} />}
+        <Action label={`${results.length} ${w("成果", results.length === 1 ? "result" : "results")} ›`} onPress={() => show("results")} />
         <Action danger={!!gaps.length} label={`${duties.length} ${w("照看", "duties")}${gaps.length ? ` · ${w("缺证或异常", "check")} ${gaps.length}` : ""} ›`} onPress={() => push({ page: "duties" })} />
-        {!!approvals.length && <Action label={`${approvals.length} ${w("需授权", "permissions")} ›`} onPress={() => show("approval")} />}
+        {!!approvals.length && <Action label={`${approvals.length} ${w("需授权", approvals.length === 1 ? "permission" : "permissions")} ›`} onPress={() => show("approval")} />}
       </View>
     </>}
     <View style={s.wrap}><ScrollText size={18} color={ink.accent} /><Text style={s.title}>{all ? w("全部奏折", "All items") : w("今日奏折", "Today")}</Text>
@@ -107,17 +115,19 @@ export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
     {permissions.map(sessionRow)}
     <View style={tiles ? s.tiles : s.group}>{shownBatch.map(item => <View key={answerKey(item)} style={tiles && s.tile}>
       <Card onPress={() => push({ page: "focus", batch: [item] })}>
-        <Text style={s.hint}>{w("待决定", "Decision")} · {projectFor(data, item.session.id)?.name ?? item.session.title}</Text>
+        <Text style={s.hint}>{item.invitation ? w("共创邀请", "Invitation") : w("待决定", "Decision")} · {projectFor(data, item.session.id)?.name ?? item.session.title}</Text>
+        {wakeAt(item) > now && <Text style={s.hint}>{w("稍后至", "Snoozed until")} {time(wakeAt(item))}</Text>}
+        {item.reminder?.dueMs !== undefined && <Text style={s.warn}>{w("截止", "Due")} {time(item.reminder.dueMs)}</Text>}
         <Text style={s.title}>{item.session.question?.title}</Text>
         {!!item.session.question?.context && <Text style={s.text} numberOfLines={3}>{item.session.question.context}</Text>}
         <Text style={s.actionText}>{c.journal.drafts[answerKey(item)] ? w("继续草稿 →", "Continue draft →") : w("看方案 →", "Compare →")}</Text>
       </Card>
     </View>)}</View>
-    {!all && batch.length > shownBatch.length && <Action label={w(`另有 ${batch.length - shownBatch.length} 件`, `${batch.length - shownBatch.length} more decisions`)} onPress={() => show("questions")} />}
+    {!all && today.length > shownBatch.length && <Action label={w(`另有 ${today.length - shownBatch.length} 件`, `${today.length - shownBatch.length} more items`)} onPress={() => show("all")} />}
     {!all && !!entries.length && <View style={s.row}><PackageOpen size={19} color={ink.accent} /><Text style={s.title}>{w("新成果", "New results")}</Text></View>}
     <View style={tiles ? s.tiles : s.group}>{entries.slice(0, limit).map(entry => <View key={entry.id} style={tiles && s.tile}><EntryRow entry={entry} push={push} /></View>)}</View>
     {entries.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
     {!all && gaps.slice(0, 2).map(duty => <DutyRow key={duty.id} duty={duty} push={push} />)}
-    {!shownBatch.length && !permissions.length && !entries.length && (all || !gaps.length) && <Text style={s.hint}>{all ? w("没有匹配的记录", "No matching records") : w("可以先记个想法，例如：整理本周进展。", "Try saving an idea, like ‘Summarize this week’s progress.’")}</Text>}
+    {(all || !later) && !shownBatch.length && !permissions.length && !entries.length && (all || !gaps.length) && <Text style={s.hint}>{all ? w("没有匹配的记录", "No matching records") : w("可以先记个想法，例如：整理本周进展。", "Try saving an idea, like ‘Summarize this week’s progress.’")}</Text>}
   </Content>;
 }
