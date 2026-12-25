@@ -70,6 +70,26 @@ function writeBigImageApp(home, id) {
   writeFile(join(dir, "big.bin"), Buffer.alloc(100_000, 97));
 }
 
+function writeDeferredScriptApp(home, id) {
+  const dir = join(home, id);
+  writeFile(join(dir, "app.json"), JSON.stringify({ id, title: `Defer ${id}` }));
+  writeFile(
+    join(dir, "index.html"),
+    [
+      "<!doctype html><html><head>",
+      '<script src="first.js" defer></script>',
+      '<script src="second.js" async></script>',
+      '<script type="module" src="module.js" defer></script>',
+      "</head><body>",
+      '<div id="root"></div>',
+      "</body></html>",
+    ].join(""),
+  );
+  writeFile(join(dir, "first.js"), 'window.first = "first";');
+  writeFile(join(dir, "second.js"), 'window.second = "second";');
+  writeFile(join(dir, "module.js"), 'window.module = "module";');
+}
+
 async function startHost(env = {}) {
   const home = mkdtempSync(join(tmpdir(), "future-remote-cache-"));
   const token = "host-token-test";
@@ -371,7 +391,29 @@ async function testEvictsLruWithinEntryAndByteLimits() {
   }
 }
 
+async function testInlinedDeferredScriptsRunAfterTheBody() {
+  const host = await startHost();
+  try {
+    writeDeferredScriptApp(host.home, "defer-demo");
+    const bundle = await getBundle(host, "defer-demo", "t1", "dark");
+    const rootAt = bundle.html.indexOf('<div id="root"></div>');
+    const firstAt = bundle.html.indexOf('window.first = "first";');
+    const secondAt = bundle.html.indexOf('window.second = "second";');
+    const moduleAt = bundle.html.indexOf('window.module = "module";');
+    const bodyEnd = bundle.html.indexOf("</body>");
+    assert.ok(rootAt >= 0 && firstAt > rootAt, bundle.html);
+    assert.ok(secondAt > firstAt, "deferred scripts keep document order");
+    assert.ok(firstAt < bodyEnd && secondAt < bodyEnd, "deferred scripts stay inside body");
+    assert.ok(bundle.html.includes('<script>window.first = "first";</script>'));
+    assert.ok(bundle.html.includes('<script>window.second = "second";</script>'));
+    assert.ok(moduleAt >= 0 && moduleAt < rootAt, "module scripts stay in place");
+  } finally {
+    await stopHost(host);
+  }
+}
+
 await testReusesStaticBuildAndInjectsCurrentToken();
 await testInvalidatesOnSourceManifestBackendAndUnload();
 await testEvictsLruWithinEntryAndByteLimits();
+await testInlinedDeferredScriptsRunAfterTheBody();
 console.log("remote bundle cache tests passed");
