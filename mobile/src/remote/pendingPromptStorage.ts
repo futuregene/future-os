@@ -25,8 +25,6 @@ export interface PendingPrompt {
    * record so a redelivery after a dropped link binds the same app.
    */
   appId?: string;
-  /** First-turn opt-in travels with the command, including after a restart. */
-  startPersistent?: boolean;
   attachments: MobileAttachment[];
   modelId: string;
   thinkingLevel: ThinkingLevel;
@@ -67,7 +65,6 @@ async function loadPendingPromptDirect(pairId?: string): Promise<PendingPrompt |
       typeof value.workspaceId !== "string" ||
       (value.busyPolicy !== undefined && typeof value.busyPolicy !== "string") ||
       (value.appId !== undefined && typeof value.appId !== "string") ||
-      (value.startPersistent !== undefined && typeof value.startPersistent !== "boolean") ||
       typeof value.createdAt !== "number"
     ) {
       return null;

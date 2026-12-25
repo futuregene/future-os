@@ -142,7 +142,7 @@ fn only_cli_routes_with_explicit_metadata_are_imported() {
         .unwrap()
         .contains("do not forward"));
     r["providerID"] = json!("opencode");
-    assert_eq!(model(&r).unwrap().id, "opencode/demo-free");
+    assert!(model(&r).is_none(), "public opencode/ models are rejected");
     for (k, v) in [
         ("providerID", json!("deepseek")),
         ("type", json!("image")),
@@ -404,7 +404,7 @@ fn both_routes_preserve_only_the_host_instructions_and_transcript() {
         content: vec![ContentBlock::text("actual question")],
         ..Default::default()
     });
-    for id in ["opencode/demo-free", "opencode-go/demo"] {
+    for id in ["opencode-go/demo"] {
         target.model_id = id.into();
         for prompt in ["", "Host rules"] {
             request.system_prompt = prompt.into();
@@ -502,8 +502,18 @@ fi
     let rows = catalog(&cli).await.unwrap();
     assert_eq!(
         rows.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-        ["opencode-go/sub", "opencode/public"]
+        ["opencode-go/sub"]
     );
+}
+
+#[test]
+fn public_free_models_are_never_imported() {
+    let row = row();
+    let mut public = row.clone();
+    public["providerID"] = json!("opencode");
+    public["id"] = json!("deepseek-v4.1-flash-free");
+    assert!(model(&public).is_none());
+    assert_eq!(model(&row).unwrap().id, "opencode-go/demo-free");
 }
 
 #[test]
@@ -527,4 +537,47 @@ fn tool_maps_have_a_stable_wire_prefix_without_reordering_arrays() {
         second.tools["fos_read"]["input"]["required"],
         json!(["z", "a"])
     );
+}
+
+#[test]
+fn discovery_distinguishes_login_from_visibility_of_a_public_catalog() {
+    let fixture = |connections: Value| json!({"data":[{"id":"unrelated","connections":[{"type":"credential"}]},{"id":"opencode","connections":connections},{"id":"opencode-go","connections":[]}]});
+    assert_eq!(connected(&fixture(json!([]))), Some(false));
+    assert_eq!(
+        connected(&fixture(
+            json!([{"type":"credential","status":{"status":"needs_auth"}}])
+        )),
+        Some(false)
+    );
+    assert_eq!(
+        connected(&fixture(json!([{"type":"credential"}]))),
+        Some(true)
+    );
+    assert_eq!(connected(&fixture(json!([{"type":"env"}]))), Some(true));
+    assert_eq!(connected(&json!({})), None);
+    assert_eq!(connected(&fixture(json!([{"type":"future-method"}]))), None);
+    let go = Model {
+        id: "opencode-go/demo".into(),
+        ..Default::default()
+    };
+    let (state, rows) = checked_catalog(None, vec![go.clone()], Some(false));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "opencode-go/demo");
+    assert_eq!(state.state, "ready");
+    assert_eq!(
+        checked_catalog(None, vec![], Some(false)).0.state,
+        "login_required"
+    );
+    let (status, stale) = checked_catalog(None, vec![go.clone()], None);
+    assert_eq!(status.state, "failed");
+    assert!(stale.is_empty());
+    assert_eq!(
+        checked_catalog(None, vec![go.clone()], Some(true)).0.state,
+        "ready"
+    );
+    assert_eq!(
+        checked_catalog(None, vec![], Some(true)).0.state,
+        "no_models"
+    );
+    assert_eq!(checked_catalog(None, vec![], None).0.state, "failed");
 }

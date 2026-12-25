@@ -1,6 +1,7 @@
 //! A private, authenticated OpenCode child, never the user's unauthenticated
 //! HTTP endpoint. The CLI keeps its own login. No prompt or API key in argv.
 use super::{command, events, Output, ResolvedModelTarget};
+use crate::llm::schema::FinishReason;
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
@@ -477,9 +478,7 @@ impl Worker {
         let warm = server.is_some();
         let mut server = match server {
             Some(server) => server,
-            None => timeout(Duration::from_secs(15), Server::start(&path))
-                .await
-                .context("private server startup timed out")??,
+            None => start_with_retry(Duration::from_secs(15), || Server::start(&path)).await?,
         };
         server.locations += 1;
         tracing::debug!(
@@ -678,7 +677,11 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) async fn generate(&mut self, mut body: Value, output: &mut Output) -> Result<Value> {
+    pub(super) async fn generate(
+        &mut self,
+        mut body: Value,
+        output: &mut Output,
+    ) -> Result<NativeReply> {
         let started = std::time::Instant::now();
         if self.steps == 0 {
             let (verified, child) = tokio::join!(self.verify_plugin(), self.identity());
@@ -777,29 +780,13 @@ impl Worker {
                 &Value::Null,
             )
             .await?;
-        let data = match native_reply(&self.model, current_step(&messages, &id)?) {
-            Ok(data) => data,
-            Err(err) => {
-                let why = err.to_string();
-                if why.starts_with("provider.free-limit:")
-                    || why.starts_with("provider.go-active:")
-                    || why.starts_with("provider.go-limit:")
-                {
-                    // Like OpenCode's chooser, re-read the live catalogue after a
-                    // refusal. Never issue another inference or change selection.
-                    if let Ok(Ok(rows)) = timeout(
-                        Duration::from_secs(2),
-                        self.server.at("model", &self.dir.path().join("workspace")),
-                    )
-                    .await
-                    {
-                        if let Some(id) = zero_price_alternative(&self.model, &rows) {
-                            bail!("{why}. Zero-price option to select manually (Settings → Models): opencode-cli/{id}. Access not guaranteed")
-                        }
-                    }
-                }
-                return Err(err);
+        let reply = native_reply(&self.model, current_step(&messages, &id)?)?;
+        let NativeReply::Complete(data) = reply else {
+            // Do not reconcile unconfirmed content or checkpoint this transport.
+            for event in stream.end_prefix() {
+                output.send(event).await?;
             }
+            return Ok(reply);
         };
         let reconciled = match stream.finish(&data, guard) {
             Ok(events) => events,
@@ -820,7 +807,24 @@ impl Worker {
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned);
         }
-        Ok(data)
+        Ok(NativeReply::Complete(data))
+    }
+}
+
+async fn start_with_retry<T, F>(budget: Duration, mut start: impl FnMut() -> F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    match timeout(budget, start()).await {
+        Ok(result) => result,
+        Err(_) => {
+            // The timed-out child is dropped with the startup future. No
+            // prompt or session has been submitted on either connection.
+            tracing::debug!("retrying OpenCode private server startup once");
+            timeout(budget, start())
+                .await
+                .context("private server startup timed out")?
+        }
     }
 }
 
@@ -841,28 +845,6 @@ fn active_plugin(plugins: &Value, dir: &Path) -> bool {
             .is_some_and(|p| same_directory(p, dir))
 }
 
-// A hint only, not a fallback. Do not suggest another model in the refused
-// pool, a paid speed variant, a contributor program, or an unknown price.
-fn zero_price_alternative(selected: &Value, rows: &Value) -> Option<String> {
-    let other = match selected["providerID"].as_str()? {
-        "opencode" => "opencode-go",
-        "opencode-go" => "opencode",
-        _ => return None,
-    };
-    let slug = selected["id"].as_str()?;
-    rows.as_array()?
-        .iter()
-        .filter(|r| r["providerID"] == other)
-        .filter_map(super::model)
-        .filter(|m| {
-            m.compat.get("openCodeFree") == Some(&Value::Bool(true))
-                && m.id.ends_with("-free")
-                && !m.id.contains("contributor")
-        })
-        .map(|m| m.id)
-        .min_by_key(|id| (id.split_once('/').map(|(_, v)| v) != Some(slug), id.clone()))
-}
-
 // Never forward arbitrary errors, request bodies, headers, account IDs or URLs.
 // Free is a catalogue price, not a guarantee of access. Classify only signals
 // actually present on this route, never infer account-wide exhaustion.
@@ -879,7 +861,7 @@ fn provider_diagnostic(error: &Value, http: Option<u16>) -> Option<String> {
         ),
         "provider.go-limit" => (
             "provider.go-limit",
-            "Go plan allowance reached; wait or select a free model",
+            "Go plan allowance reached; wait or check your OpenCode Go plan",
         ),
         "provider.go-access" => (
             "provider.go-access",
@@ -910,7 +892,7 @@ fn provider_diagnostic(error: &Value, http: Option<u16>) -> Option<String> {
             let action = if message.contains("opencode go is active") {
                 "OpenCode Go is active; select a Go model explicitly"
             } else {
-                "free usage limited on this route; retry later or choose another provider"
+                "the public free route is not supported by this adapter; choose an OpenCode Go model"
             };
             ("provider.free-limit", action)
         }
@@ -954,9 +936,28 @@ fn current_step<'a>(messages: &'a Value, id: &str) -> Result<&'a [Value]> {
     Ok(&rows[..boundary])
 }
 
-fn native_reply(model: &Value, messages: &[Value]) -> Result<Value> {
+#[derive(Debug)]
+pub(super) enum NativeReply {
+    Complete(Value),
+    Unfinished(FinishReason),
+}
+
+fn native_reply(model: &Value, messages: &[Value]) -> Result<NativeReply> {
+    let interrupted = messages
+        .iter()
+        .find(|m| m["type"] == "idle")
+        .is_some_and(|m| m["outcome"] == "interrupted");
+    let unfinished = |interrupted| {
+        Ok(NativeReply::Unfinished(if interrupted {
+            FinishReason::Cancelled
+        } else {
+            FinishReason::Incomplete
+        }))
+    };
     let mut replies = messages.iter().filter(|m| m["type"] == "assistant");
-    let reply = replies.next().context("missing assistant reply")?;
+    let Some(reply) = replies.next() else {
+        return unfinished(interrupted);
+    };
     ensure!(
         replies.next().is_none(),
         "unexpected additional OpenCode steps"
@@ -970,13 +971,17 @@ fn native_reply(model: &Value, messages: &[Value]) -> Result<Value> {
     if let Some(message) = provider_diagnostic(&reply["error"], None) {
         bail!("{message}")
     }
-    ensure!(
-        matches!(
+    if interrupted || reply["error"]["type"] == "aborted" {
+        return unfinished(true);
+    }
+    if !reply["error"].is_null()
+        || !matches!(
             reply["finish"].as_str(),
             Some("stop" | "tool-calls" | "length")
-        ) && reply["error"].is_null(),
-        "generation did not finish; check model access and quota"
-    );
+        )
+    {
+        return unfinished(false);
+    }
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut calls = Vec::new();
@@ -991,9 +996,9 @@ fn native_reply(model: &Value, messages: &[Value]) -> Result<Value> {
             _ => bail!("unexpected OpenCode action"),
         }
     }
-    Ok(
+    Ok(NativeReply::Complete(
         json!({"id":reply["id"],"text":text,"reasoning":reasoning,"calls":calls,"finish":reply["finish"],"tokens":reply["tokens"],"cost":reply["cost"]}),
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -1115,11 +1120,17 @@ mod tests {
         let marker = json!({"type":"user","text":"current"});
         let idle = json!({"type":"idle"});
         let read = |messages: Value| native_reply(&model, current_step(&messages, "current")?);
-        let reply = read(json!([idle, new, marker, idle, old])).unwrap();
+        let NativeReply::Complete(reply) = read(json!([idle, new, marker, idle, old])).unwrap()
+        else {
+            panic!("current response should be complete");
+        };
         assert_eq!(reply["text"], "new answer");
         assert_eq!(reply["tokens"]["input"], 50);
+        assert!(matches!(
+            read(json!([idle, marker, {"type":"idle","outcome":"interrupted"}, old])).unwrap(),
+            NativeReply::Unfinished(FinishReason::Incomplete)
+        ));
         for messages in [
-            json!([idle, marker, idle, old]),
             json!([idle, new, old, marker]),
             json!([idle,new,{"type":"user","text":"foreign"},old,marker]),
             json!([idle, old]),
@@ -1161,7 +1172,11 @@ mod tests {
     fn native_messages_are_bound_to_one_response_and_exact_model() {
         let model = json!({"id":"a-free","providerID":"opencode","variant":"low"});
         let mut reply = json!({"model":model,"type":"assistant","finish":"stop","content":[{"type":"reasoning","text":"hidden"},{"type":"text","text":"yes"}],"cost":0,"tokens":{"input":12}});
-        let data = native_reply(&model, &[json!({"type":"idle"}), reply.clone()]).unwrap();
+        let NativeReply::Complete(data) =
+            native_reply(&model, &[json!({"type":"idle"}), reply.clone()]).unwrap()
+        else {
+            panic!("matching response should be complete");
+        };
         assert_eq!(data["text"], "yes");
         assert_eq!(data["tokens"]["input"], 12);
         assert!(native_reply(&model, &[reply.clone(), reply.clone()]).is_err());
@@ -1184,11 +1199,88 @@ mod tests {
         assert!(error.contains("Go is active") && !error.contains("do not echo"));
     }
     #[test]
+    fn confirmed_interrupt_does_not_publish_tools_or_guess_quota() {
+        let model = json!({"providerID":"opencode-go","id":"demo"});
+        let mut reply = json!({"type":"assistant","id":"step","model":model,
+            "content":[{"type":"tool","name":"read"}],"finish":"tool-calls","error":{"type":"aborted"}});
+        assert!(matches!(
+            native_reply(&model, &[reply.clone()]).unwrap(),
+            NativeReply::Unfinished(FinishReason::Cancelled)
+        ));
+        reply["error"] = Value::Null;
+        let idle = json!({"type":"idle","outcome":"interrupted"});
+        assert!(matches!(
+            native_reply(&model, &[idle.clone(), reply.clone()]).unwrap(),
+            NativeReply::Unfinished(FinishReason::Cancelled)
+        ));
+        assert!(matches!(
+            native_reply(&model, std::slice::from_ref(&idle)).unwrap(),
+            NativeReply::Unfinished(FinishReason::Cancelled)
+        ));
+        reply["finish"] = Value::Null;
+        assert!(matches!(
+            native_reply(&model, &[reply.clone()]).unwrap(),
+            NativeReply::Unfinished(FinishReason::Incomplete)
+        ));
+        reply["error"] = json!({"type":"provider.auth","message":"private"});
+        let error = native_reply(&model, &[idle, reply])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("access refused") && !error.contains("private"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cold_start_retries_once_only_on_timeout() {
+        let mut attempts = 0;
+        let result = start_with_retry(Duration::from_millis(1), || {
+            attempts += 1;
+            let first = attempts == 1;
+            async move {
+                if first {
+                    std::future::pending().await
+                } else {
+                    Ok("ready")
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, "ready");
+        assert_eq!(attempts, 2);
+
+        let mut attempts = 0;
+        let error = start_with_retry::<(), _>(Duration::from_millis(1), || {
+            attempts += 1;
+            std::future::pending()
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(attempts, 2);
+        assert_eq!(error.to_string(), "private server startup timed out");
+
+        let mut attempts = 0;
+        let error = start_with_retry::<(), _>(Duration::from_secs(1), || {
+            attempts += 1;
+            async { bail!("private server did not require authentication") }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert_eq!(
+            error.to_string(),
+            "private server did not require authentication"
+        );
+    }
+
+    #[test]
     fn quota_diagnostics_are_route_specific_and_redacted() {
         let mut error = json!({"type":"provider.free-limit", "statusCode":429,"retryAfterSeconds":60,
             "message":"free usage limit; private", "headers":{"X":"private"},"accountID":"private"});
         let msg = provider_diagnostic(&error, None).unwrap();
-        for part in ["provider.free-limit", "this route", "HTTP 429"] {
+        for part in ["provider.free-limit", "OpenCode Go model", "HTTP 429"] {
             assert!(msg.contains(part));
         }
         assert!(!msg.contains("private"));
@@ -1229,33 +1321,6 @@ mod tests {
     }
 
     #[test]
-    fn suggestions_require_a_live_zero_rate_across_all_tiers_and_never_edit_selection() {
-        let current = json!({"providerID":"opencode","id":"example-free"});
-        let free = json!({"type":"chat","providerID":"opencode-go","enabled":true,"id":"example-free","limit":{"context":90000},"cost":[{"input":0,"output":0,"cache":{"read":0,"write":0}}]});
-        let mut paid = free.clone();
-        paid["cost"].as_array_mut().unwrap().push(json!({"tier":{"type":"context","size":100},"input":1,"output":0,"cache":{"read":0,"write":0}}));
-        let mut missing = free.clone();
-        missing["cost"] = Value::Null;
-        let mut off = free.clone();
-        off["enabled"] = json!(false);
-        let mut contributor = free.clone();
-        contributor["id"] = json!("iceman-contributor-free");
-        let mut same = free.clone();
-        same["providerID"] = json!("opencode");
-        assert!(
-            zero_price_alternative(&current, &json!([paid, missing, off, contributor, same]))
-                .is_none()
-        );
-        let mut other = free.clone();
-        other["id"] = json!("alpha-free");
-        assert_eq!(
-            zero_price_alternative(&current, &json!([other, free])).as_deref(),
-            Some("opencode-go/example-free")
-        );
-        assert_eq!(current["providerID"], "opencode");
-    }
-
-    #[test]
     fn accept_only_a_numeric_loopback_port() {
         assert_eq!(
             address(r#"{"url":"http://127.0.0.1:4012"}"#).unwrap(),
@@ -1287,8 +1352,6 @@ mod tests {
         target.generation.thinking_level = "none".into();
         assert_eq!(model_ref(&target).unwrap()["variant"], "none");
         target.model_id = "opencode/foo".into();
-        assert_eq!(model_ref(&target).unwrap()["providerID"], "opencode");
-        target.model_id = "other/foo".into();
         assert!(model_ref(&target).is_err());
     }
 }

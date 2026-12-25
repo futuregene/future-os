@@ -3570,6 +3570,175 @@ async fn queued_images_freeze_per_submission_and_survive_reload() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn ordinary_attachments_and_context_cannot_opt_in_to_an_agy_pdf_read() {
+    let fixture = run_fixture(ScriptedProvider::new(vec![]), "pdf-opt-in");
+    let attachment = crate::types::Attachment {
+        path: fixture
+            .workspace()
+            .join("missing.pdf")
+            .to_string_lossy()
+            .into_owned(),
+        kind: "file".into(),
+        ..Default::default()
+    };
+    for (model, text) in [
+        ("agy-cli/unavailable", "read /agy-pdf"),
+        ("mock", "/agy-pdf read"),
+    ] {
+        let media = fixture
+            .session
+            .freeze_media(
+                std::slice::from_ref(&attachment),
+                model,
+                PromptText::new(text, "/agy-pdf read"),
+            )
+            .unwrap();
+        assert!(media.pdfs.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queued_audio_video_keep_each_revision_through_dispatch_and_interrupted_recovery() {
+    use crate::types::{Attachment, ContentBlock};
+    for interrupted in [false, true] {
+        let provider = ScriptedProvider::new(vec![text_turn("seen")]);
+        let fixture = run_fixture(provider.clone(), "media-snapshots");
+        let attachment = |kind: &str, name: &str| Attachment {
+            kind: kind.into(),
+            path: fixture
+                .workspace()
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+            ..Default::default()
+        };
+        let inputs = vec![
+            attachment("file", "sound.mp3"),
+            attachment("file", "notes.txt"),
+            attachment("video", "movie.mp4"),
+        ];
+        let bad = [
+            attachment("audio", "unknown.xyz"),
+            attachment("video", "unknown.xyz"),
+        ];
+        let mut session = fixture.session;
+        session.model = "future/gpt-6.3-astra".into();
+        session
+            .model_registry
+            .write()
+            .test_insert(crate::models::Model {
+                id: "gpt-6.3-astra".into(),
+                provider: "future".into(),
+                context_window: 128_000,
+                api: "openai-responses".into(),
+                api_key: "fixture".into(),
+                input: vec!["text".into(), "audio".into(), "video".into()],
+                output: vec!["text".into()],
+                ..Default::default()
+            });
+        let supports = session
+            .model_registry
+            .read()
+            .request_model_input_modalities(&session.model);
+        assert!(supports.audio && supports.video);
+        let manager = session.session_manager.clone();
+        let id = session.session_id.clone();
+        if interrupted {
+            let mut saved = crate::session::Session::new(".", &session.model);
+            saved.id = id.clone();
+            saved.entries.push(crate::session::SessionEntry::new_user(
+                "user",
+                serde_json::json!("prior"),
+            ));
+            manager.save(&saved).unwrap();
+        }
+        let held = session.runtime.begin(Some("held"), None).unwrap();
+        let enqueue = |session: &mut ServerSession, files: &[Attachment]| {
+            session.enqueue_prompt(
+                "compare",
+                &[],
+                files,
+                None,
+                "request-media",
+                crate::runtime::BusyPolicy::EnqueueIfBusy,
+            )
+        };
+        for att in &bad {
+            std::fs::write(&att.path, b"unsupported").unwrap();
+            let err = enqueue(&mut session, std::slice::from_ref(att)).unwrap_err();
+            assert!(err.to_string().contains("Cannot snapshot"));
+        }
+        assert!(
+            enqueue(&mut session, &inputs).is_err(),
+            "missing media must fail before acceptance"
+        );
+        let capture = |version: u8| {
+            std::fs::write(&inputs[0].path, vec![version; 8192]).unwrap();
+            std::fs::write(&inputs[2].path, vec![version + 10; 8192]).unwrap();
+            [
+                crate::utils::audio_data_url_for_model(&inputs[0].path).unwrap(),
+                crate::utils::video_data_url_for_model(&inputs[2].path).unwrap(),
+            ]
+        };
+        let mut expected = capture(1).to_vec();
+        let ack = enqueue(&mut session, &inputs).unwrap();
+        expected.extend(capture(2));
+        session
+            .edit_queued_run_with_attachments(&ack.run_id, "compare all", None, inputs.clone())
+            .unwrap();
+        std::fs::remove_file(&inputs[0].path).unwrap();
+        std::fs::remove_file(&inputs[2].path).unwrap();
+        assert_eq!(
+            enqueue(&mut session, &inputs).unwrap().accepted_state,
+            crate::runtime::RunAcceptedState::Existing
+        );
+        let check = |messages: &[AgentMessage]| {
+            let user = messages
+                .iter()
+                .find(|m| m.display_text() == "compare all")
+                .unwrap();
+            let urls: Vec<_> = user
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Audio { audio_url } => audio_url.url.clone(),
+                    ContentBlock::Video { video_url } => video_url.url.clone(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(urls, expected);
+            assert!(user.text().contains("notes.txt"));
+            assert!(!user.text().contains("sound.mp3"));
+            assert!(!user.text().contains("movie.mp4"));
+            assert_eq!(
+                user.metadata.as_ref().unwrap()["attachments"][0]["path"],
+                inputs[0].path
+            );
+        };
+        if interrupted {
+            session.scheduled_snapshots.clear();
+            manager
+                .storage()
+                .unwrap()
+                .recover_queued_receipts(Some(&id), false)
+                .unwrap();
+        } else {
+            session.runtime.begin_finalizing(&held);
+            session.runtime.finish(&held);
+            session.start_next_scheduled().unwrap();
+            wait_for_run_end(&session).await;
+            check(&provider.requests.lock().unwrap()[0].messages);
+        }
+        capture(3);
+        let loaded = manager.load(&id).unwrap();
+        check(&crate::session::entries_to_agent_messages(
+            &loaded.entries,
+            supports,
+        ));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn queued_run_prompt_uses_accepted_model_and_thinking() {
     let provider = ScriptedProvider::new(vec![text_turn("done")]);
     let fixture = run_fixture(provider.clone(), "frozen-prompt");

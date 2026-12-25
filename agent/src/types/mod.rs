@@ -710,6 +710,9 @@ impl AgentMessage {
     pub(crate) const FUSION_REPORT_PREFIX_KEY: &'static str = "fusion_report_prefix_entry_id";
     /// Image blocks are the accepted copies, not a cache of mutable paths.
     pub(crate) const FROZEN_IMAGES_KEY: &'static str = "_future_frozen_images";
+    /// Audio/video admission is final, including path-only inputs on models
+    /// without that modality. Only older entries may hydrate from live paths.
+    pub(crate) const FROZEN_AV_KEY: &'static str = "_future_frozen_av";
     pub const JOURNAL_ENTRY_ID_KEY: &'static str = "_future_journal_entry_id";
     /// Recovery synthesises messages for tool calls whose result never reached
     /// the journal (see `session::repair`). Their own ID is invented and is
@@ -931,13 +934,13 @@ pub struct TextContent {
 }
 
 /// A local file attached to a prompt (GUI). The Agent preserves the absolute
-/// path supplied by the caller. Image bytes are frozen separately at admission;
+/// path supplied by the caller. Images and supported audio/video are frozen at admission;
 /// ordinary files remain live references.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Attachment {
     #[serde(default)]
     pub path: String,
-    /// "image" | "file".
+    /// "image" | "audio" | "video" | "file".
     #[serde(default)]
     pub kind: String,
     #[serde(default)]

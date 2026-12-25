@@ -16,7 +16,7 @@ import Darwin
 // newline-delimited JSON. It deliberately does not depend on AppleScript /
 // Automation permissions: screenshot + AX + CGEvent cover the contract.
 
-let helperVersion = "1.5.1"
+let helperVersion = "1.6.0"
 let protocolVersion = 1
 
 // Screenshot edge contract shared with the Agent tool schema and the native
@@ -152,6 +152,7 @@ let helperEpochValue: String = UUID().uuidString.lowercased()
 let protocolFeatureNames: [String] = [
     "session-isolation", "helper-epoch", "target", "deadline",
     "image-handle", "include-image", "ax-observer", "vimage-scale",
+    "permission-drag",
 ]
 var lastRequestMsValue: Double = 0
 var lastCaptureBackend = "screenshot_manager"
@@ -3707,6 +3708,11 @@ func scrollAt(_ point: CGPoint?, dy: Int32, dx: Int32) {
 func statusPayload() -> [String: Any] {
     let ax = AXIsProcessTrusted()
     let sr = CGPreflightScreenCaptureAccess()
+    if ax && sr {
+        // Both grants are in place (for example after the user accepted the
+        // system prompt), so the drag hint panel no longer applies.
+        DispatchQueue.main.async { dismissPermissionDragPanel() }
+    }
     let bounds = CGDisplayBounds(CGMainDisplayID())
     var payload: [String: Any] = [
         "ok": true,
@@ -3737,7 +3743,7 @@ func statusPayload() -> [String: Any] {
     return payload
 }
 
-func openSystemSettings(pane: String) -> [String: Any] {
+func openSystemSettings(pane: String, showDragPanel: Bool = true) -> [String: Any] {
     let target: String
     switch pane.lowercased() {
     case "accessibility":
@@ -3748,7 +3754,215 @@ func openSystemSettings(pane: String) -> [String: Any] {
     if let url = URL(string: target) {
         NSWorkspace.shared.open(url)
     }
-    return ["ok": true, "opened": target]
+    // Only an app bundle can be dragged into a permission list; an unbundled
+    // development binary has no identity for macOS to add.
+    let dragPanel = showDragPanel && Bundle.main.bundleURL.pathExtension.lowercased() == "app"
+    if dragPanel {
+        bringUpPermissionDragPanel()
+    }
+    return ["ok": true, "opened": target, "dragPanel": dragPanel]
+}
+
+// The TCC identity that needs the permission is this helper bundle, not
+// FutureOS or Terminal. A pane with an empty list gives no clue which app to
+// add, so opening it also floats a small non-activating panel holding this
+// app's own icon: the user drags it straight into the pane's list (System
+// Settings accepts a public.file-url drop there, as the + picker does).
+let permissionDragPanelSize = NSSize(width: 372, height: 140)
+let permissionDragPanelMargin: CGFloat = 24
+let permissionDragPanelLifetime: TimeInterval = 120
+
+/// Top-right corner of the usable screen area, so the panel never covers the
+/// permission list (which sits in the middle of the System Settings window).
+func permissionDragPanelFrame(visibleFrame: CGRect, size: CGSize) -> CGRect {
+    let margin = permissionDragPanelMargin
+    let width = min(size.width, max(120, visibleFrame.width - margin * 2))
+    let height = min(size.height, max(80, visibleFrame.height - margin * 2))
+    let x = max(visibleFrame.minX + margin, visibleFrame.maxX - width - margin)
+    let y = max(visibleFrame.minY + margin, visibleFrame.maxY - height - margin)
+    return CGRect(x: x, y: y, width: width, height: height)
+}
+
+func permissionDragStrings(language: String) -> (title: String, hint: String) {
+    if language.lowercased().hasPrefix("zh") {
+        return (
+            "把图标拖进权限列表",
+            "把 FutureOS Computer Use 图标拖进系统设置的列表，或点列表下方的 ＋ 选择它。"
+        )
+    }
+    return (
+        "Drag the icon into the list",
+        "Drag the FutureOS Computer Use icon into the System Settings list, or click + below the list and choose it."
+    )
+}
+
+final class PermissionDragIconView: NSView {
+    var appURL: URL
+    var icon: NSImage
+    var dragImage: NSImage
+    private var dragging = false
+
+    init(frame: NSRect, appURL: URL, icon: NSImage) {
+        self.appURL = appURL
+        self.icon = icon
+        let copy = (icon.copy() as? NSImage) ?? icon
+        copy.size = NSSize(width: 56, height: 56)
+        self.dragImage = copy
+        super.init(frame: frame)
+        toolTip = appURL.deletingPathExtension().lastPathComponent
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let iconSize = icon.size
+        let iconRect = NSRect(
+            x: (bounds.width - iconSize.width) / 2,
+            y: (bounds.height - iconSize.height) / 2,
+            width: iconSize.width,
+            height: iconSize.height
+        )
+        icon.draw(in: iconRect)
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
+        path.lineWidth = 1.5
+        path.setLineDash([5, 4], count: 2, phase: 0)
+        NSColor.controlAccentColor.setStroke()
+        path.stroke()
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        dragging = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !dragging else { return }
+        dragging = true
+        let item = NSDraggingItem(pasteboardWriter: appURL as NSURL)
+        let side = max(bounds.width, bounds.height)
+        let origin = convert(event.locationInWindow, from: nil)
+        let frame = NSRect(x: origin.x - side / 2, y: origin.y - side / 2, width: side, height: side)
+        item.setDraggingFrame(frame, contents: dragImage)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+}
+
+extension PermissionDragIconView: NSDraggingSource {
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        return .copy
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        if operation.contains(.copy) {
+            // Dropped on the list (System Settings may still ask for
+            // authentication); the panel has done its job.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                dismissPermissionDragPanel()
+            }
+        }
+    }
+}
+
+var permissionDragPanel: NSPanel?
+var permissionDragGeneration = 0
+/// The drag source must outlive the panel's content view while a session is
+/// in-flight: keep the icon view strongly until the panel is dismissed.
+var permissionDragIconView: PermissionDragIconView?
+
+func dismissPermissionDragPanel() {
+    permissionDragGeneration += 1
+    permissionDragPanel?.orderOut(nil)
+    permissionDragPanel = nil
+    permissionDragIconView = nil
+}
+
+func showPermissionDragPanelOnMain(language: String) {
+    permissionDragGeneration += 1
+    let generation = permissionDragGeneration
+    permissionDragPanel?.orderOut(nil)
+    let appURL = Bundle.main.bundleURL
+    let sourceIcon = NSWorkspace.shared.icon(forFile: appURL.path)
+    let icon = (sourceIcon.copy() as? NSImage) ?? sourceIcon
+    icon.size = NSSize(width: 64, height: 64)
+
+    let panel = NSPanel(
+        contentRect: NSRect(origin: .zero, size: permissionDragPanelSize),
+        styleMask: [.titled, .closable, .nonactivatingPanel],
+        backing: .buffered,
+        defer: false
+    )
+    panel.title = appURL.deletingPathExtension().lastPathComponent
+    panel.isFloatingPanel = true
+    panel.level = .floating
+    panel.becomesKeyOnlyIfNeeded = true
+    panel.hidesOnDeactivate = false
+    panel.isReleasedWhenClosed = false
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+    let content = NSView(frame: NSRect(origin: .zero, size: permissionDragPanelSize))
+    let iconSide: CGFloat = 84
+    let iconView = PermissionDragIconView(
+        frame: NSRect(x: 20, y: (permissionDragPanelSize.height - iconSide) / 2, width: iconSide, height: iconSide),
+        appURL: appURL,
+        icon: icon
+    )
+    content.addSubview(iconView)
+
+    let strings = permissionDragStrings(language: language)
+    let textX: CGFloat = 120
+    let textWidth = permissionDragPanelSize.width - textX - 20
+    let title = NSTextField(labelWithString: strings.title)
+    title.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    title.textColor = .labelColor
+    title.lineBreakMode = .byTruncatingTail
+    title.frame = NSRect(x: textX, y: 0, width: textWidth, height: 20)
+    content.addSubview(title)
+
+    let hint = NSTextField(wrappingLabelWithString: strings.hint)
+    hint.font = NSFont.systemFont(ofSize: 11)
+    hint.textColor = .secondaryLabelColor
+    hint.preferredMaxLayoutWidth = textWidth
+    let hintHeight = ceil(hint.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: textWidth, height: 10_000)).height ?? 48)
+    // Title and hint are centred vertically as one block beside the icon.
+    let gap: CGFloat = 6
+    let bottom = (permissionDragPanelSize.height - (20 + gap + hintHeight)) / 2
+    hint.frame = NSRect(x: textX, y: bottom, width: textWidth, height: hintHeight)
+    title.frame = NSRect(x: textX, y: bottom + hintHeight + gap, width: textWidth, height: 20)
+    content.addSubview(hint)
+
+    panel.contentView = content
+    panel.setFrameOrigin(permissionDragPanelFrame(
+        visibleFrame: (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900),
+        size: panel.frame.size
+    ).origin)
+    panel.orderFrontRegardless()
+    permissionDragPanel = panel
+    permissionDragIconView = iconView
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + permissionDragPanelLifetime) {
+        if permissionDragGeneration == generation {
+            dismissPermissionDragPanel()
+        }
+    }
+}
+
+func bringUpPermissionDragPanel() {
+    let lang = Locale.preferredLanguages.first ?? "en"
+    DispatchQueue.main.async {
+        showPermissionDragPanelOnMain(language: lang)
+    }
+}
+
+/// Close the drag panel when the helper is asked to stop so a stale panel never
+/// outlives the process it belongs to. Called from the shutdown path.
+func tearDownPermissionDragPanel() {
+    if Thread.isMainThread {
+        dismissPermissionDragPanel()
+    } else {
+        DispatchQueue.main.sync { dismissPermissionDragPanel() }
+    }
 }
 
 func requestPermissions() -> [String: Any] {
@@ -3756,6 +3970,9 @@ func requestPermissions() -> [String: Any] {
     _ = AXIsProcessTrustedWithOptions(axOpts)
     _ = CGRequestScreenCaptureAccess()
     usleep(350_000)
+    if Bundle.main.bundleURL.pathExtension.lowercased() == "app" {
+        bringUpPermissionDragPanel()
+    }
     return statusPayload()
 }
 
@@ -4170,7 +4387,11 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
         case "request_permissions", "requestpermissions":
             return requestPermissions()
         case "open_settings", "opensettings":
-            return openSystemSettings(pane: string(req, "pane") ?? "screen_recording")
+            let showDragPanel = (req["showDragPanel"] as? Bool) ?? true
+            return openSystemSettings(
+                pane: string(req, "pane") ?? "screen_recording",
+                showDragPanel: showDragPanel
+            )
         case "frontmost":
             return ["ok": true, "frontmost": frontmostInfo()]
         case "wait":
@@ -4525,6 +4746,7 @@ func dispatchRequest(_ req: [String: Any], command: String) -> [String: Any] {
             if #available(macOS 14.0, *) {
                 FullScreenStreamCapture.shared.stopNow()
             }
+            tearDownPermissionDragPanel()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { exit(0) }
             return ["ok": true, "text": "shutting down"]
         default:

@@ -793,7 +793,7 @@ mod tests {
         agent.script("codex_adapter", true, snapshot.clone(), "");
         let result = remote_peer_codex_adapter(desktop_id.clone(), "recheck".into(), None).await;
         let ids = vec![
-            "opencode/foo-free".to_string(),
+            "opencode-go/bar-free".to_string(),
             "opencode-go/foo".to_string(),
         ];
         agent.script("opencode_adapter", true, snapshot.clone(), "");

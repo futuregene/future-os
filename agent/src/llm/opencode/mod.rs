@@ -120,12 +120,12 @@ fn zero_priced(prices: &[Value]) -> bool {
         })
 }
 
+// Only the paid OpenCode Go group is imported. The unauthenticated public
+// `opencode/` free models cannot be driven through FutureOS's replaced system
+// prompt, so they are excluded from discovery and selection entirely.
 fn model(row: &Value) -> Option<Model> {
     let provider = row["providerID"].as_str()?;
-    if row["type"] != "chat"
-        || row["enabled"] != true
-        || !matches!(provider, "opencode" | "opencode-go")
-    {
+    if row["type"] != "chat" || row["enabled"] != true || provider != "opencode-go" {
         return None;
     }
     let slug = row["id"].as_str()?;
@@ -160,11 +160,7 @@ fn model(row: &Value) -> Option<Model> {
         .as_str()
         .filter(|s| !s.is_empty())
         .unwrap_or(slug);
-    let family = if provider == "opencode-go" {
-        "OpenCode Go"
-    } else {
-        "OpenCode"
-    };
+    let family = "OpenCode Go";
     let prices = row["cost"].as_array();
     let price = prices
         .and_then(|rows| rows.iter().find(|v| v["tier"].is_null()))
@@ -216,7 +212,7 @@ async fn catalog_snapshot(path: &Path) -> Result<(Vec<Model>, bool)> {
     let ids: std::collections::HashSet<_> = std::str::from_utf8(&list)?
         .lines()
         .map(str::trim)
-        .filter(|id| id.starts_with("opencode/") || id.starts_with("opencode-go/"))
+        .filter(|id| id.starts_with("opencode-go/"))
         .collect();
     let result: Value = serde_json::from_slice(&metadata)?;
     let mut rows: Vec<_> = result["data"]
@@ -228,7 +224,9 @@ async fn catalog_snapshot(path: &Path) -> Result<(Vec<Model>, bool)> {
         .collect();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     rows.dedup_by(|a, b| a.id == b.id);
-    let complete = rows.len() == ids.len() && rows.iter().any(|m| m.id.starts_with("opencode-go/"));
+    // A list with no Go models is not yet a complete Go catalogue: retry a
+    // public-only cold start the same way the old public list was retried.
+    let complete = !rows.is_empty() && rows.len() == ids.len();
     Ok((rows, complete))
 }
 
@@ -254,6 +252,66 @@ async fn catalog(path: &Path) -> Result<Vec<Model>> {
     Ok(rows)
 }
 
+// OpenCode v2 advertises public models even without a connection. Go may
+// use the ordinary OpenCode account; a third-party login is not sufficient.
+// Read only integration metadata, never auth files, labels or connection IDs.
+fn connected(value: &Value) -> Option<bool> {
+    let mut unknown = false;
+    for row in value["data"].as_array()? {
+        if !matches!(row["id"].as_str(), Some("opencode" | "opencode-go")) {
+            continue;
+        }
+        let Some(connections) = row["connections"].as_array() else {
+            unknown = true;
+            continue;
+        };
+        for item in connections {
+            if !item.is_object() {
+                unknown = true;
+                continue;
+            }
+            match (item["type"].as_str(), &item["status"]) {
+                (Some("credential" | "env"), Value::Null) => return Some(true),
+                (_, status) if status["status"] == "needs_auth" => (),
+                _ => unknown = true,
+            }
+        }
+    }
+    (!unknown).then_some(false)
+}
+
+async fn connection(path: &Path) -> Option<bool> {
+    let raw = timeout(
+        Duration::from_secs(3),
+        output(path, &["api", "GET", "/api/integration"], 4 * 1024 * 1024),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    connected(&serde_json::from_slice(&raw).ok()?)
+}
+
+fn checked_catalog(
+    version: Option<String>,
+    rows: Vec<Model>,
+    connected: Option<bool>,
+) -> (Status, Vec<Model>) {
+    if connected.is_none() {
+        // A missing or malformed integration snapshot cannot authorize Go,
+        // even if a previous account's catalogue is still loaded by the CLI.
+        return (Status::checked("failed", version), Vec::new());
+    }
+    let state = if !rows.is_empty() {
+        "ready"
+    } else if connected == Some(false) {
+        // No Go models and no login: nothing to import, ask to connect.
+        "login_required"
+    } else {
+        "no_models"
+    };
+    (Status::checked(state, version), rows)
+}
+
 pub(crate) async fn discover() -> (Status, Vec<Model>) {
     let Some(path) = executable() else {
         return (Status::checked("not_installed", None), vec![]);
@@ -270,13 +328,25 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
             "requires OpenCode v2"
         );
         version = Some(v.to_owned());
-        catalog(&path).await
+        // Let one CLI initialize its local store first. Competing cold starts
+        // can fail before the server announces readiness. Re-read a missing
+        // connection after warming the catalogue rather than caching a race.
+        let initial = connection(&path).await;
+        let models = catalog(&path).await?;
+        // Also detect logout while the catalogue was warming. A late failed
+        // probe must not revive a previously authenticated model list.
+        let latest = connection(&path).await;
+        let login = match (initial, latest) {
+            (Some(false), None) => Some(false),
+            (_, value) => value,
+        };
+        Ok::<_, anyhow::Error>((models, login))
     };
     let (state, models) = match timeout(Duration::from_secs(15), probe).await {
         Err(_) => ("timeout", vec![]),
+        Ok(Err(_)) if version.is_some() => ("failed", vec![]),
         Ok(Err(_)) => ("incompatible", vec![]),
-        Ok(Ok(rows)) if rows.is_empty() => ("no_models", rows),
-        Ok(Ok(rows)) => ("ready", rows),
+        Ok(Ok((rows, login))) => return checked_catalog(version, rows, login),
     };
     (Status::checked(state, version), models)
 }
@@ -574,7 +644,13 @@ async fn dispatch(
         .generate(prompt.value, output)
         .await
         .map_err(|error| anyhow::anyhow!("{}: {error}", target.model_id))?;
-    protocol::finish(&target, &request, &data)
+    match data {
+        server::NativeReply::Complete(data) => protocol::finish(&target, &request, &data),
+        server::NativeReply::Unfinished(reason) => Ok(vec![Event::Finish {
+            reason,
+            usage: None,
+        }]),
+    }
 }
 
 fn is_tool_batch(events: &[Event]) -> bool {
@@ -643,6 +719,18 @@ pub(super) async fn stream(
                         tokio::join!(output.deliver(events), worker.release(false));
                     }
                     return;
+                }
+                Some(Ok(ref events))
+                    if matches!(
+                        events.last(),
+                        Some(Event::Finish {
+                            reason: super::schema::FinishReason::Cancelled
+                                | super::schema::FinishReason::Incomplete,
+                            ..
+                        })
+                    ) =>
+                {
+                    worker.release(true).await
                 }
                 Some(Ok(ref events)) => {
                     worker.release(false).await;

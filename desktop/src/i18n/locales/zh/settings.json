@@ -308,13 +308,23 @@
       "text": "文本",
       "image": "图片",
       "audio": "音频",
-      "video": "视频"
+      "video": "视频",
+      "mp4": "MP4 视频"
     }
   },
   "providers": {
     "agy": {
       "title": "Antigravity CLI",
-      "hint": "请在主机上安装 agy 并登录。仅支持文本输入。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。此设置由所有客户端共享，默认关闭。",
+      "hint": "请在主机上安装 agy 并登录。已验证的 Gemini 模型支持图片、音频和 MP4 视频，具体以主机在「模型」中列出的输入类型为准。工具调用由 FutureOS 审批。为避免消耗套餐外积分，使用 ACP 前请在 agy /config 中关闭 Use AI Credits。隐私提醒：在 ACP 模式下，CLI 可能会自动将你的输入（包括媒体附件）另发给其他模型生成标题。费用估算不含这些标题请求。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。所有客户端共享此设置，默认关闭。",
+      "setup": {
+        "local": "请登录本机的 Antigravity CLI。在浏览器完成 Google 授权后，模型列表会自动刷新。",
+        "paired": "请在配对电脑的终端运行下方命令，完成登录后回到这里点「重新检查」。",
+        "signIn": "使用 Google 登录",
+        "waiting": "等待 Google 授权…",
+        "fallback": "未确认登录。请在本机终端运行 agy login，完成授权后点「重新检查」。",
+        "guide": "安装指南",
+        "copy": "复制命令"
+      },
       "checked": "上次检查：{{time}}",
       "recheck": "重新检查",
       "unavailable": "无法读取主机的 Antigravity 设置，请重试。",
@@ -334,7 +344,10 @@
     },
     "opencode": {
       "title": "OpenCode CLI",
-      "hint": "使用主机上的 OpenCode Go 和 OpenCode 模型。所有客户端共享，默认关闭。",
+      "hint": "使用主机上的 OpenCode Go 模型。所有客户端共享，默认关闭。",
+      "setup": {
+        "local": "请在 OpenCode 应用中连接账号，或在终端运行下方命令，完成后点「重新检查」。"
+      },
       "checked": "上次检查：{{time}}",
       "recheck": "重新检查",
       "unavailable": "无法读取主机的 OpenCode 设置，请重试。",
@@ -355,6 +368,12 @@
     "codex": {
       "title": "Codex CLI",
       "hint": "使用主机上的 Codex 账号，所有客户端共享，默认关闭。「超强」和「持续」的实际行为由 Codex CLI 决定。",
+      "setup": {
+        "local": "请在浏览器中登录 Codex，完成后自动刷新模型列表。",
+        "signIn": "登录 Codex",
+        "waiting": "等待 Codex 授权…",
+        "fallback": "未确认登录。请在本机终端运行 codex login，完成后点「重新检查」。"
+      },
       "checked": "上次检查：{{time}}",
       "recheck": "重新检查",
       "unavailable": "无法读取主机的 Codex 设置，请重试。",
@@ -695,6 +714,8 @@
     "degradation": "降级",
     "degradationNone": "无",
     "lastRequest": "最近一次请求",
-    "refresh": "刷新"
+    "refresh": "刷新",
+    "dragHintTitle": "不知道添加哪个应用？",
+    "dragHint": "点「打开系统设置」后，屏幕上会浮出一个带 FutureOS Computer Use 图标的小面板：把图标拖进权限列表即可添加正确的应用（也可以点列表下方的 ＋ 手动选择它）。"
   }
 }

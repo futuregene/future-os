@@ -18,24 +18,7 @@ vi.mock("./remotePeerClient", () => ({ requestRemotePeer: vi.fn() }));
 const request = vi.mocked(requestRemotePeer);
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const peer = { connected: true, features: ["persistent_v1", "computer_use_v1"] } as unknown as RemotePeer;
-
-function persistentSnapshot(phase: "active" | "paused" | "done", enabled: boolean, overrides: Record<string, unknown> = {}) {
-  return {
-    enabled,
-    task: {
-      revision: 9,
-      phase,
-      enabled,
-      objective: "整理发布说明",
-      progress: "已写完 2 节",
-      rounds: 2,
-      spentMicros: 3_000_000,
-      limits: { maxRounds: 10, maxDurationMs: 1_800_000 },
-      ...overrides,
-    },
-  };
-}
+const peer = { connected: true, features: ["computer_use_v1"] } as unknown as RemotePeer;
 
 let container: HTMLDivElement;
 let root: Root;
@@ -55,18 +38,12 @@ afterEach(() => {
 async function render({
   cua = { enabled: false, globalEnabled: true, effective: false },
   features = peer.features,
-  persistent = persistentSnapshot("active", true),
-  control = persistentSnapshot("paused", true),
 }: {
   cua?: { enabled: boolean; globalEnabled: boolean; effective: boolean; modelSupportsImages?: boolean };
   features?: string[];
-  persistent?: unknown;
-  control?: unknown;
 } = {}) {
   const activePeer = { connected: true, features } as unknown as RemotePeer;
   request.mockImplementation(async (_desktopId, command) => {
-    if (command.type === "get_persistent")
-      return persistent;
     if (command.type === "get_session_computer_use")
       return cua;
     if (command.type === "set_session_computer_use") {
@@ -76,8 +53,6 @@ async function render({
         effective: command.enabled === true && cua.globalEnabled,
       };
     }
-    if (command.type === "persistent_control")
-      return control;
     return {};
   });
   await act(async () => {
@@ -97,16 +72,17 @@ function trigger() {
   return container.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']")!;
 }
 
-it("puts Persistent Mode and Computer Use behind one icon on the remote composer", async () => {
+it("offers only the Computer Use switch and no Persistent Mode entry", async () => {
   await render();
   expect(container.querySelectorAll("button[aria-haspopup='menu']")).toHaveLength(1);
   await act(async () => trigger().click());
   expect(container.textContent).toContain("sessionModes");
-  expect(container.textContent).toContain("persistentTitle");
-  expect(container.textContent).toContain("persistentTip");
   expect(container.textContent).toContain("computerUse");
   expect(container.textContent).toContain("computerUseHint");
-  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(2);
+  expect(container.textContent).not.toContain("persistentTitle");
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
+  expect(request.mock.calls.filter(([, command]) => command.type === "get_persistent")).toHaveLength(0);
+  expect(request.mock.calls.filter(([, command]) => command.type === "persistent_control")).toHaveLength(0);
 });
 
 it("toggles the remote session Computer Use switch through the new command", async () => {
@@ -122,73 +98,28 @@ it("toggles the remote session Computer Use switch through the new command", asy
   expect(toggle.getAttribute("aria-checked")).toBe("true");
 });
 
-it("controls the remote persistent task from the same switch without pause or stop actions", async () => {
+it("refreshes Computer Use on focus", async () => {
   await render();
-  await act(async () => trigger().click());
-  const labels = [...container.querySelectorAll<HTMLButtonElement>("button")]
-    .map(button => button.textContent?.trim());
-  expect(labels).not.toContain("persistentPause");
-  expect(labels).not.toContain("persistentStop");
-  const toggle = container.querySelector<HTMLButtonElement>("button[role='switch'][aria-label*='persistentOff']")!;
-  await act(async () => toggle.click());
-  expect(request).toHaveBeenCalledWith(
-    "d1",
-    { type: "persistent_control", sessionId: "s1", persistent: { action: "off", expectedRevision: 9 } },
-    "list",
-  );
-});
-
-it("starts a remote persistent task with a single toggle without an objective", async () => {
-  await render({
-    persistent: persistentSnapshot("done", false),
-    control: persistentSnapshot("active", true, { objective: "整理发布说明" }),
+  expect(request.mock.calls.filter(([, command]) => command.type === "get_session_computer_use")).toHaveLength(1);
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+    await Promise.resolve();
   });
-  await act(async () => trigger().click());
-  const start = [...container.querySelectorAll<HTMLButtonElement>("button")]
-    .find(button => button.getAttribute("aria-label")?.includes("persistentStart"));
-  expect(start?.getAttribute("aria-checked")).toBe("false");
-  await act(async () => start!.click());
-  expect(request).toHaveBeenCalledWith(
-    "d1",
-    {
-      type: "persistent_control",
-      sessionId: "s1",
-      persistent: { action: "start", rootUserEntryId: "composer", expectedRevision: 9 },
-    },
-    "list",
-  );
+  expect(request.mock.calls.filter(([, command]) => command.type === "get_session_computer_use")).toHaveLength(2);
 });
 
-it("shows a remote clarification as a chat state, not a menu input", async () => {
-  await render({
-    persistent: persistentSnapshot("active", true, { objective: "", clarification: "你想先处理哪个模块？" }),
-    control: persistentSnapshot("active", true, { objective: "修复桌面设置页" }),
-  });
-  await act(async () => trigger().click());
-  expect(container.textContent).toContain("persistentNeedsAnswer");
-  expect(container.textContent).toContain("persistentClarifyChatHint");
-  expect(container.querySelector("input")).toBeNull();
-});
-
-it("refreshes both modes when the menu opens and hides Computer Use on an older host", async () => {
+it("hides the control on a host without the Computer Use capability", async () => {
   await render({ features: ["persistent_v1"] });
-  expect(request.mock.calls.filter(([, command]) => command.type === "get_session_computer_use")).toHaveLength(0);
-  await act(async () => trigger().click());
-  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
-  expect(request.mock.calls.filter(([, command]) => command.type === "get_persistent")).toHaveLength(2);
+  expect(container.querySelector("button")).toBeNull();
+  expect(request).not.toHaveBeenCalled();
 });
 
 it("hides remote Computer Use while the global setting is off", async () => {
   await render({ cua: { enabled: true, globalEnabled: false, effective: false } });
-  expect(trigger().getAttribute("aria-label")).toContain("sessionModesTriggerPersistent");
-  await act(async () => trigger().click());
-  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
-  expect(container.textContent).not.toContain("computerUse");
+  expect(container.querySelector("button")).toBeNull();
 });
 
 it("hides remote Computer Use when the model does not accept images", async () => {
   await render({ cua: { enabled: true, globalEnabled: true, effective: true, modelSupportsImages: false } });
-  await act(async () => trigger().click());
-  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
-  expect(container.textContent).not.toContain("computerUse");
+  expect(container.querySelector("button")).toBeNull();
 });

@@ -445,6 +445,13 @@ export const refreshedSessionUsage = {
   openCodePartial: false,
   estimatePartial: false,
   costCny: 1.3904,
+  // ACP title requests are outside the main model's reported estimate.
+  ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).has("agyUsage") && {
+    estimatePartial: true,
+    providerCredits: undefined,
+    openCodeCostUsd: undefined,
+    openCodePartial: undefined,
+  }),
   costInputCny: 0.8736,
   costOutputCny: 0.2372,
   costCacheReadCny: 0.1751,
@@ -2094,7 +2101,6 @@ export const remotePeers: MockPeer[] = [
       // that decides whether they are asked for at all (the real host declares
       // it; a host that did not would have a commands-only menu).
       "skills_v1",
-      "persistent_v1",
       "computer_use_v1",
       "computer_use_settings_v1",
     ],

@@ -394,8 +394,6 @@ export function useDesktopRuntime({
     draft,
     draftMode,
     draftWorkspaceId,
-    draftPersistent: conversation.draftPersistent,
-    persistentPromptSupported: connection.capabilities.has("persistent_prompt_v1"),
     modelId: conversation.modelId,
     thinkingLevel: conversation.thinkingLevel,
     fileTransferSupported: connection.fileTransferSupported,

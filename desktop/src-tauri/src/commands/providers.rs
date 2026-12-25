@@ -196,7 +196,7 @@ mod tests {
             .await
             .is_err());
         agent.script("opencode_adapter", true, snapshot.clone(), "");
-        let ids = vec!["opencode/foo-free".to_string()];
+        let ids = vec!["opencode-go/bar-free".to_string()];
         assert_eq!(
             opencode_adapter("set_models".into(), Some(ids.clone()))
                 .await

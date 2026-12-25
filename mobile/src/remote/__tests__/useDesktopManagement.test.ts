@@ -411,13 +411,13 @@ test("adapter settings preserve raw slash IDs, empty selections, and automatic a
   const h = mount();
   try {
     h.request.mockResolvedValue({ data: {} });
-    await h.api.opencodeAdapter("set_models", ["opencode/foo-free", "opencode-go/foo"]);
+    await h.api.opencodeAdapter("set_models", ["opencode-go/bar-free", "opencode-go/foo"]);
     await h.api.codexAdapter("set_models", []);
     await h.api.opencodeAdapter("all_models");
     await h.api.agyAdapter("set_models", ["gemini-4-neon-high"]);
     await h.api.agyAdapter("all_models");
     expect(h.request.mock.calls).toStrictEqual([
-      [{ type: "opencode_adapter", action: "set_models", modelIds: ["opencode/foo-free", "opencode-go/foo"] }, "settings", 60_000],
+      [{ type: "opencode_adapter", action: "set_models", modelIds: ["opencode-go/bar-free", "opencode-go/foo"] }, "settings", 60_000],
       [{ type: "codex_adapter", action: "set_models", modelIds: [] }, "settings", 60_000],
       [{ type: "opencode_adapter", action: "all_models" }, "settings", 60_000],
       [{ type: "agy_adapter", action: "set_models", modelIds: ["gemini-4-neon-high"] }, "settings", 60_000],

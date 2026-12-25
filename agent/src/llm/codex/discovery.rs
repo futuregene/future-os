@@ -18,6 +18,7 @@ pub(crate) struct Status {
     // Never serialize raw discovery models (including their route and headers).
     discovered: Vec<Model>,
     pub(crate) selection: Option<Vec<String>>,
+    pub(crate) agy_quota: Option<Value>,
 }
 
 impl Default for Status {
@@ -28,6 +29,7 @@ impl Default for Status {
             version: None,
             discovered: Vec::new(),
             selection: None,
+            agy_quota: None,
             checked_at_ms: None,
             generation: 0,
         }
@@ -92,6 +94,8 @@ impl Status {
                     && m.compat.get("openCodeFree")==Some(&Value::Bool(true));
                 let configured = registry.cli_override(m);
                 let m = configured.as_ref().unwrap_or(m);
+                let calibrated=super::super::agy::calibrated(m);
+                let m=calibrated.as_ref().unwrap_or(m);
                 let media = m.input_modalities();
                 json!({
                     "id": m.id,
@@ -106,11 +110,15 @@ impl Status {
                 })
             })
             .collect();
-        json!({
+        let mut status = json!({
             "enabled": self.enabled, "state": self.state, "version": self.version,
             "checkedAtMs": self.checked_at_ms, "modelCount": count,
             "allModels": self.selection.is_none(), "models": models,
-        })
+        });
+        if let Some(quota) = &self.agy_quota {
+            status["agyQuota"] = quota.clone();
+        }
+        status
     }
 }
 
@@ -238,10 +246,11 @@ async fn check(status: &mut Status) -> Result<Vec<Model>> {
     status.state = "incompatible";
     let mut server = Server::connect(binary).await?;
     status.version.clone_from(&server.version);
+    status.state = "failed";
     let account = server
         .call("account/read", json!({"refreshToken":false}))
         .await?;
-    if account["account"].is_null() && account["requiresOpenaiAuth"] != false {
+    if !super::account_available(&account) {
         status.state = "login_required";
         return Ok(vec![]);
     }
@@ -250,6 +259,7 @@ async fn check(status: &mut Status) -> Result<Vec<Model>> {
         status.state = "no_models";
         return Ok(vec![]);
     };
+    status.state = "incompatible";
     let target = ResolvedModelTarget::from_model(first, String::new(), None, None)?;
     let request = ModelRequest {
         model: first.id.clone(),
@@ -289,7 +299,12 @@ pub(crate) async fn discover() -> (Status, Vec<Model>) {
     };
     let models = match tokio::time::timeout(Duration::from_secs(10), check(&mut status)).await {
         Ok(Ok(models)) => models,
-        Ok(Err(_)) => vec![], // Do not forward server errors containing local account details.
+        Ok(Err(e)) => {
+            if e.is::<super::LoginRequired>() {
+                status.state = "login_required";
+            }
+            vec![] // Never expose account diagnostics.
+        }
         Err(_) => {
             status.state = "timeout";
             vec![]

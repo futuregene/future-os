@@ -220,8 +220,54 @@ fn installed_version(dir: &Path) -> Option<u32> {
     )
 }
 
+/// Merge bundled files over an installed starter: only files matching the
+/// recorded baseline are replaced, so user edits survive while untouched files
+/// still pick up bundled fixes. Returns whether any file changed, whether a
+/// user-modified file was preserved, and the next baseline map.
+fn merge_bundled_files(
+    dir: &Path,
+    app: &DefaultApp,
+    baseline: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(bool, bool, serde_json::Map<String, serde_json::Value>), Error> {
+    let current = installed_fingerprints(dir, app);
+    let mut next = serde_json::Map::new();
+    let mut changed = false;
+    let mut preserved = false;
+    for (name, contents) in app.files {
+        let bundled = source_fingerprint(name, contents);
+        let base = baseline.get(*name).and_then(serde_json::Value::as_str);
+        let now = current.get(*name).and_then(serde_json::Value::as_str);
+        let user_modified = match (base, now) {
+            (Some(base), Some(now)) => base != now,
+            // Deleted or user-created files are edits too.
+            (Some(_), None) | (None, Some(_)) => true,
+            // A file newly added to the bundle.
+            (None, None) => false,
+        };
+        if user_modified {
+            preserved = true;
+            if let Some(base) = base {
+                next.insert((*name).to_string(), serde_json::json!(base));
+            }
+            continue;
+        }
+        let path = dir.join(name);
+        let existing = std::fs::read_to_string(&path).ok();
+        if existing.as_deref() != Some(*contents) {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, contents)?;
+            changed = true;
+        }
+        next.insert((*name).to_string(), serde_json::json!(bundled));
+    }
+    Ok((changed, preserved, next))
+}
+
 /// Refresh an existing starter app when the bundled manifest version is newer.
-/// `data/` and files the user added are kept; bundled files are replaced.
+/// `data/` and files the user added are kept; untouched bundled files are
+/// replaced while user-modified files stay as they are.
 fn update_outdated_one(root: &Path, app: &DefaultApp) -> Result<bool, Error> {
     let dir = manifest::app_dir(root, app.id);
     if !dir.is_dir() {
@@ -245,22 +291,21 @@ fn update_outdated_one(root: &Path, app: &DefaultApp) -> Result<bool, Error> {
         }
         return Ok(false);
     }
-    if let Some((_, customized, files)) = read_state(&dir) {
-        // A customized (or previously preserved) starter keeps its source. A
-        // later edit after this decision is still protected by the baseline.
-        if customized || !matches_fingerprints(&dir, app, &files) {
-            let baseline = if customized {
-                files
-            } else {
-                installed_fingerprints(&dir, app)
-            };
-            write_state(&dir, bundled, true, baseline)?;
-            return Ok(false);
-        }
+    let Some((_, customized, files)) = read_state(&dir) else {
+        // Installs that predate source tracking have no baseline to compare
+        // against, so keep their source intact instead of overwriting edits.
+        write_state(&dir, bundled, true, serde_json::Map::new())?;
+        return Ok(false);
+    };
+    // Older preserved apps recorded the installed files themselves as the
+    // baseline; keep their whole source rather than guessing what was edited.
+    if customized && matches_fingerprints(&dir, app, &files) {
+        write_state(&dir, bundled, true, files)?;
+        return Ok(false);
     }
-    write_files(&dir, app)?;
-    write_state(&dir, bundled, false, bundled_fingerprints(app))?;
-    Ok(true)
+    let (changed, preserved, next_files) = merge_bundled_files(&dir, app, &files)?;
+    write_state(&dir, bundled, preserved, next_files)?;
+    Ok(changed)
 }
 
 /// Install every starter app whose directory does not exist yet, and refresh
@@ -509,12 +554,115 @@ mod tests {
         manifest["version"] = serde_json::json!(bundled - 1);
         std::fs::write(&manifest_path, serde_json::to_string(&manifest).unwrap()).unwrap();
 
+        assert_eq!(
+            install_missing_at(&root).expect("check update"),
+            vec!["token-usage".to_string()]
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("server.ts")).unwrap(),
+            custom
+        );
+        // Untouched files still receive the bundled version.
+        let updated_manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        assert_eq!(updated_manifest["version"], serde_json::json!(bundled));
+        // The applied bundled version is recorded, so scans stay a no-op.
+        assert!(install_missing_at(&root).expect("second check").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn customized_starter_updates_only_unmodified_files() {
+        let root = std::env::temp_dir().join(format!(
+            "futureos-default-apps-merge-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        install_missing_at(&root).expect("install");
+        let app = DEFAULT_APPS
+            .iter()
+            .find(|app| app.id == "daily-toolkit")
+            .expect("daily-toolkit starter");
+        let dir = manifest::app_dir(&root, app.id);
+        let bundled = bundled_version(app);
+        let bundled_file = |name: &str| {
+            app.files
+                .iter()
+                .find(|(file, _)| *file == name)
+                .map(|(_, contents)| *contents)
+                .unwrap()
+        };
+        // Simulate a user edit to index.html and an untouched old app.js from
+        // the previous bundled version (its baseline hash matches old content).
+        let old_app_js = "// old bundled app.js\n";
+        let custom_index = "<!-- personalized index -->\n";
+        std::fs::write(dir.join("app.js"), old_app_js).unwrap();
+        std::fs::write(dir.join("index.html"), custom_index).unwrap();
+        let (_, customized, mut files) = read_state(&dir).expect("state");
+        assert!(!customized);
+        files.insert(
+            "app.js".to_string(),
+            serde_json::Value::String(source_fingerprint("app.js", old_app_js)),
+        );
+        write_state(&dir, bundled, false, files).unwrap();
+        let manifest_path = dir.join("app.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest["version"] = serde_json::json!(bundled - 1);
+        std::fs::write(&manifest_path, serde_json::to_string(&manifest).unwrap()).unwrap();
+
+        assert_eq!(
+            install_missing_at(&root).expect("update"),
+            vec!["daily-toolkit".to_string()]
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("app.js")).unwrap(),
+            bundled_file("app.js")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("index.html")).unwrap(),
+            custom_index
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("style.css")).unwrap(),
+            bundled_file("style.css")
+        );
+        let (_, customized, _) = read_state(&dir).expect("state after merge");
+        assert!(customized);
+        assert!(install_missing_at(&root).expect("second check").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_starter_without_state_is_preserved_across_bundled_updates() {
+        let root = std::env::temp_dir().join(format!(
+            "futureos-default-apps-legacy-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        install_missing_at(&root).expect("install");
+        let app = DEFAULT_APPS
+            .iter()
+            .find(|app| app.id == "token-usage")
+            .expect("token-usage starter");
+        let dir = manifest::app_dir(&root, app.id);
+        let bundled = bundled_version(app);
+        let custom = "// legacy personalized source\n";
+        std::fs::write(dir.join("server.ts"), custom).unwrap();
+        let manifest_path = dir.join("app.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest["version"] = serde_json::json!(bundled - 1);
+        std::fs::write(&manifest_path, serde_json::to_string(&manifest).unwrap()).unwrap();
+        std::fs::remove_file(state_path(&dir)).unwrap();
+
         assert!(install_missing_at(&root).expect("check update").is_empty());
         assert_eq!(
             std::fs::read_to_string(dir.join("server.ts")).unwrap(),
             custom
         );
-        // The applied bundled version is recorded, so scans stay a no-op.
+        let (_, customized, _) = read_state(&dir).expect("state recorded");
+        assert!(customized);
         assert!(install_missing_at(&root).expect("second check").is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }

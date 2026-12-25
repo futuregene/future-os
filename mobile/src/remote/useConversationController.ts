@@ -95,7 +95,6 @@ export function useConversationController({
   closeConversation,
 }: ConversationControllerOptions) {
   const [modelId, setModelId] = useState("");
-  const [draftPersistent, setDraftPersistent] = useState(false);
   const [thinkingLevel, setThinkingLevelState] = useState<ThinkingLevel>(DEFAULT_THINKING_LEVEL);
   // Session token usage + amount, refreshed by every get_state read (open,
   // run settle, reconnect). Null until the first read for this session.
@@ -235,7 +234,6 @@ export function useConversationController({
       setSelectedSessionId("");
       selectedRef.current = "";
       setDraft(true);
-      setDraftPersistent(false);
       setDraftMode(mode);
       setDraftWorkspaceId(workspaceId);
       ensureDraftTimeline();
@@ -709,8 +707,6 @@ export function useConversationController({
   );
 
   return {
-    draftPersistent,
-    setDraftPersistent,
     modelId,
     thinkingLevel,
     sessionUsage,

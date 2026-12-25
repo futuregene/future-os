@@ -525,7 +525,15 @@ fn drop_kind_from_entry(
             let mut blocks = content_blocks(entry);
             let before = blocks.len();
             blocks.retain(|block| {
-                if block_kind(block) == "image_url" {
+                if matches!(
+                    block_kind(block),
+                    "image_url"
+                        | "audio_url"
+                        | "video_url"
+                        | "input_audio"
+                        | "input_video"
+                        | "input_video_reference"
+                ) {
                     return false;
                 }
                 !(block_kind(block) == "text"
@@ -537,6 +545,7 @@ fn drop_kind_from_entry(
             let mut removed = (before - blocks.len()) as u64;
             if let Some(meta) = entry.meta.as_mut().and_then(|meta| meta.as_object_mut()) {
                 meta.remove(crate::types::AgentMessage::FROZEN_IMAGES_KEY);
+                meta.remove(crate::types::AgentMessage::FROZEN_AV_KEY);
                 if meta.remove("attachments").is_some() {
                     removed = removed.max(1);
                 }

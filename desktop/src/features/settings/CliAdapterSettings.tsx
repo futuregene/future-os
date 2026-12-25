@@ -1,8 +1,12 @@
 import type { CliAdapter } from "./useCliAdapter";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { HelpTip } from "../../components/ui/HelpTip";
+import { useCopyState } from "../../components/ui/useCopyState";
+import { signInAgy, signInCodex } from "../../integrations/agent/providers";
+import { openExternalUrl } from "../../integrations/storage/files";
 import { formatDateTime } from "../../lib/date";
 import { SettingsRow, Switch } from "./SettingsPrimitives";
 import { useCliAdapter } from "./useCliAdapter";
@@ -17,6 +21,8 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
   const { data, error, pending, failed, reload, change } = useCliAdapter(adapter, desktopId, onChanged);
   const state = pending || !data ? "checking" : data.state;
   const diagnostic = !["checking", "disabled", "ready"].includes(state);
+  const setup = data?.enabled && !error
+    && (state === "login_required" || state === "not_installed" || state === "incompatible");
   const message = t(`providers.${adapter}.state.${state}`, { defaultValue: t(`providers.${adapter}.state.failed`) });
   const details = data?.enabled && state !== "checking" && !error
     ? [
@@ -38,9 +44,22 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
           </HelpTip>
         </span>
       )}
-      description={(diagnostic || error || failed) && (
+      description={(setup || diagnostic || error || failed) && (
         <div aria-live="polite">
-          {diagnostic && !error ? <p className="text-danger">{message}</p> : null}
+          {setup
+            ? (
+                <CliSetup
+                  adapter={adapter}
+                  key={`${desktopId ?? "local"}:${state}`}
+                  remote={desktopId !== undefined}
+                  state={state}
+                  onDone={() => {
+                    reload();
+                    onChanged?.();
+                  }}
+                />
+              )
+            : diagnostic && !error ? <p className="text-danger">{message}</p> : null}
           {error || failed ? <p className="text-danger">{t(error ? `providers.${adapter}.unavailable` : `providers.${adapter}.saveFailed`)}</p> : null}
         </div>
       )}
@@ -61,5 +80,63 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
         />
       </div>
     </SettingsRow>
+  );
+}
+
+function CliSetup({ adapter, remote, state, onDone }: { adapter: CliAdapter; remote: boolean; state: string; onDone: () => void }) {
+  const { t } = useTranslation("settings");
+  const { copy, copiedKey } = useCopyState();
+  const [waiting, setWaiting] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const login = state === "login_required";
+  const command = { codex: "codex login", opencode: "opencode auth login opencode", agy: "agy login" }[adapter];
+  const install = {
+    codex: "https://developers.openai.com/codex/cli/",
+    opencode: "https://opencode.ai/docs/",
+    agy: "https://antigravity.google/docs/install?tab=cli",
+  }[adapter];
+  const help = login
+    ? remote ? "providers.agy.setup.paired" : `providers.${adapter}.setup.local`
+    : `providers.${adapter}.state.${state}`;
+
+  async function start() {
+    setFailed(false);
+    try {
+      if (!login) {
+        await openExternalUrl(install);
+        return;
+      }
+      if (remote || waiting || adapter === "opencode")
+        return;
+      setWaiting(true);
+      if (await (adapter === "codex" ? signInCodex() : signInAgy()))
+        onDone();
+      else
+        setFailed(true);
+    }
+    catch {
+      setFailed(true);
+    }
+    finally {
+      setWaiting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1.5 py-1">
+      <p>{t(help)}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        {((!remote && adapter !== "opencode") || !login) && (
+          <Button disabled={waiting} onClick={() => void start()} size="xs" variant={login ? "primary" : "secondary"}>
+            {login ? t(`providers.${adapter}.setup.${waiting ? "waiting" : "signIn"}`) : t("providers.agy.setup.guide")}
+          </Button>
+        )}
+        <Button size="xs" onClick={() => void copy(command)} variant="ghost">
+          <code className="select-text text-ink">{command}</code>
+          {copiedKey ? t("common:copied") : t("providers.agy.setup.copy")}
+        </Button>
+      </div>
+      {failed && <p role="alert" className="wrap-break-word text-danger">{login ? t(`providers.${adapter}.setup.fallback`) : install}</p>}
+    </div>
   );
 }

@@ -129,7 +129,7 @@ function type(container: HTMLElement, value: string) {
 
 describe("host CLI models", () => {
   const rows = [
-    { id: "opencode/foo-free", label: "Foo", free: true, supportsImages: true, supportsAudio: true, supportsVideo: true },
+    { id: "opencode-go/bar-free", label: "Foo", free: true, supportsImages: true, supportsAudio: true, supportsVideo: true },
     { id: "opencode-go/bar", label: "Bar", free: false },
   ];
 
@@ -161,9 +161,9 @@ describe("host CLI models", () => {
     expect(toggle("Bar").getAttribute("aria-checked")).toBe("true");
     expect(toggle("Foo").getAttribute("aria-checked")).toBe("false");
     expect(container.textContent).toContain("Free");
-    expect(container.textContent).toContain("opencode/foo-free · Text Image Audio Video");
-    expect(container.querySelector("option[value='opencode-cli/opencode/foo-free']")).toBeNull();
-    type(container, "foo-free");
+    expect(container.textContent).toContain("opencode-go/bar-free · Text Image Audio Video");
+    expect(container.querySelector("option[value='opencode-cli/opencode-go/bar-free']")).toBeNull();
+    type(container, "bar-free");
     await click("OpenCode CLI");
     expect(mocks.opencodeAdapter).toHaveBeenCalledWith("set_models", [rows[0]!.id, rows[1]!.id]);
     expect(toggle("Foo").getAttribute("aria-checked")).toBe("true");
@@ -182,16 +182,17 @@ describe("host CLI models", () => {
 
   it("keeps Antigravity selection independent when another adapter has the same model ID", async () => {
     mocks.agyAdapter.mockResolvedValue({ enabled: true, state: "ready", models: [
-      { id: "shared", label: "Gemini", enabled: false, supportsImages: false },
-      { id: "other", label: "Flash", enabled: true },
+      { id: "shared", label: "Gemini", enabled: false, supportsImages: true, supportsAudio: true, supportsVideo: true },
+      { id: "other", label: "Flash", enabled: true, supportsImages: true },
     ] });
     mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready", models: [{ id: "shared", label: "Other", enabled: true }] });
     const onChangeVisibility = vi.fn();
-    const container = await renderPage({ modelOptions: [model({ provider: "agy-cli", id: "other" })], onChangeVisibility });
+    const container = await renderPage({ modelOptions: [model({ provider: "agy-cli", id: "other", supportsVideo: true })], onChangeVisibility });
     expect(sectionTitles(container)).toContain("Antigravity CLI");
     expect(switches(container)).toHaveLength(5);
-    expect(container.textContent).toContain("shared · Text");
-    expect(container.textContent).not.toContain("Image");
+    expect(container.querySelector("[title='Gemini']")?.nextElementSibling?.textContent).toBe("shared · Text Image Audio MP4 video");
+    expect(container.querySelector("[title='Flash']")?.nextElementSibling?.textContent).toBe("other · Text Image");
+    expect(container.querySelector("[title='Other']")?.nextElementSibling?.textContent).toBe("shared · Text");
     await act(async () => switches(container).find(node => node.getAttribute("aria-label") === "Gemini")!.click());
     expect(mocks.agyAdapter).toHaveBeenCalledWith("set_models", ["shared", "other"]);
     expect(mocks.opencodeAdapter.mock.calls).toEqual([["status"]]);

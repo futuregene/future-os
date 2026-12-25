@@ -160,7 +160,7 @@ fn cli_selection_filters_requests_and_lists_without_losing_discovery_or_override
     let path = home.models_path();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, json!({"providers": {
-        "opencode-cli": {"models":[{"id":"opencode/foo-free","contextWindow":123456}, {"id":"opencode-go/foo","name":"Configured Go"}]},
+        "opencode-cli": {"models":[{"id":"opencode-go/bar-free","contextWindow":123456}, {"id":"opencode-go/foo","name":"Configured Go"}]},
         "other": {"models":[{"id":"opencode-cli/opencode-go/foo"}]}
     }}).to_string()).unwrap();
     let state = make_app_state();
@@ -180,14 +180,14 @@ fn cli_selection_filters_requests_and_lists_without_losing_discovery_or_override
             |a| Ok(fake_discovery(a, ids)),
         ))
     };
-    let free = "opencode-cli/opencode/foo-free";
+    let free = "opencode-cli/opencode-go/bar-free";
     let paid = "opencode-cli/opencode-go/foo";
     assert_eq!(action(oc, "status", &[])["data"]["enabled"], false);
     assert_eq!(action(oc, "recheck", &[])["data"]["state"], "disabled");
     assert!(!home.settings_path().exists());
     assert!(!state.model_registry.read().is_model_available(paid));
     enable(codex, &["zero", "another"]);
-    let initial = enable(oc, &["opencode/foo-free", "opencode-go/foo"]);
+    let initial = enable(oc, &["opencode-go/bar-free", "opencode-go/foo"]);
     assert_eq!(initial["data"]["version"], "1.2.3");
     assert_eq!(initial["data"]["allModels"], true);
     assert_eq!(initial["data"]["modelCount"], 2);
@@ -196,13 +196,13 @@ fn cli_selection_filters_requests_and_lists_without_losing_discovery_or_override
         false,
         "a missing Codex price is not a free offer"
     );
-    let selected = action(oc, "set_models", &["opencode/foo-free"]);
+    let selected = action(oc, "set_models", &["opencode-go/bar-free"]);
     assert_eq!(selected["data"]["modelCount"], 1);
     assert_eq!(selected["data"]["allModels"], false);
     assert_eq!(
         selected["data"]["models"],
         json!([
-            {"id":"opencode/foo-free","label":"Label: opencode/foo-free","enabled":true,"free":true,"supportsImages":true,"supportsAudio":false,"supportsVideo":false,
+            {"id":"opencode-go/bar-free","label":"Label: opencode-go/bar-free","enabled":true,"free":true,"supportsImages":true,"supportsAudio":false,"supportsVideo":false,
              "contextWindow":123456,"inputLimit":null,"outputLimit":null,"outputReserve":16384},
             {"id":"opencode-go/foo","label":"Configured Go","enabled":false,"free":false,"supportsImages":true,"supportsAudio":false,"supportsVideo":false,
              "contextWindow":64000,"inputLimit":null,"outputLimit":null,"outputReserve":16000}
@@ -232,7 +232,7 @@ fn cli_selection_filters_requests_and_lists_without_losing_discovery_or_override
         .filter(|m| m["provider"] == "opencode-cli")
         .collect();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["id"], "opencode/foo-free");
+    assert_eq!(rows[0]["id"], "opencode-go/bar-free");
     for command in ["set_model", "set_default_model"] {
         let mut cmd = make_cmd(command);
         cmd.model_id = paid.into();
@@ -254,13 +254,19 @@ fn cli_selection_filters_requests_and_lists_without_losing_discovery_or_override
         Some(vec!["zero".to_string()])
     );
     assert_eq!(settings.opencode_adapter_models, Some(vec![]));
-    assert_eq!(enable(oc, &["opencode/foo-free"])["data"]["modelCount"], 0);
+    assert_eq!(
+        enable(oc, &["opencode-go/bar-free"])["data"]["modelCount"],
+        0
+    );
     assert_eq!(action(oc, "all_models", &[])["data"]["modelCount"], 1);
     assert!(read_json(&home.settings_path())
         .get("opencodeAdapterModels")
         .is_none());
     let rechecked = cli_adapter_with(&state, "2", &adapter_cmd(oc, "recheck", &[]), |a| {
-        Ok(fake_discovery(a, &["opencode/foo-free", "opencode/new"]))
+        Ok(fake_discovery(
+            a,
+            &["opencode-go/bar-free", "opencode-go/new"],
+        ))
     });
     assert_eq!(parse_response(&rechecked)["data"]["modelCount"], 2);
     assert_eq!(action(codex, "status", &[])["data"]["modelCount"], 1);
@@ -274,20 +280,20 @@ fn cli_selection_during_recheck_applies_immediately_and_to_new_discoveries() {
     let oc = "opencode_adapter";
     let cmd = |action| adapter_cmd(oc, action, &[]);
     cli_adapter_with(&state, "1", &cmd("enable"), |a| {
-        Ok(fake_discovery(a, &["opencode/old"]))
+        Ok(fake_discovery(a, &["opencode-go/old"]))
     });
     let result = cli_adapter_with(&state, "2", &cmd("recheck"), |a| {
-        let change = adapter_cmd(oc, "set_models", &["opencode/new"]);
+        let change = adapter_cmd(oc, "set_models", &["opencode-go/new"]);
         let reply = parse_response(&handle_command_internal(&state, change));
         assert_eq!(reply["data"]["state"], "checking");
         assert_eq!(reply["data"]["modelCount"], 0);
         assert!(!state
             .model_registry
             .read()
-            .is_model_available("opencode-cli/opencode/old"));
+            .is_model_available("opencode-cli/opencode-go/old"));
         Ok(fake_discovery(
             a,
-            &["opencode/new", "opencode/old", "opencode/later"],
+            &["opencode-go/new", "opencode-go/old", "opencode-go/later"],
         ))
     });
     assert_eq!(parse_response(&result)["data"]["modelCount"], 1);
@@ -295,7 +301,7 @@ fn cli_selection_during_recheck_applies_immediately_and_to_new_discoveries() {
     assert!(settings.opencode_adapter_enabled);
     assert_eq!(
         settings.opencode_adapter_models,
-        Some(vec!["opencode/new".to_string()])
+        Some(vec!["opencode-go/new".to_string()])
     );
     let fresh = crate::rpc::ControlPlane::default();
     let mut registry = crate::models::Registry::from_models_and_auth(vec![], "{}");
@@ -304,21 +310,21 @@ fn cli_selection_during_recheck_applies_immediately_and_to_new_discoveries() {
         adapter,
         &settings,
         &mut registry,
-        fake_discovery(adapter, &["opencode/new", "opencode/later"]),
+        fake_discovery(adapter, &["opencode-go/new", "opencode-go/later"]),
     );
-    assert!(registry.is_model_available("opencode-cli/opencode/new"));
-    assert!(!registry.is_model_available("opencode-cli/opencode/later"));
+    assert!(registry.is_model_available("opencode-cli/opencode-go/new"));
+    assert!(!registry.is_model_available("opencode-cli/opencode-go/later"));
     std::fs::write(home.settings_path(), "invalid").unwrap();
     let failed = parse_response(&handle_command_internal(&state, cmd("all_models")));
     assert_eq!(failed["success"], false);
     assert!(state
         .model_registry
         .read()
-        .is_model_available("opencode-cli/opencode/new"));
+        .is_model_available("opencode-cli/opencode-go/new"));
     assert!(!state
         .model_registry
         .read()
-        .is_model_available("opencode-cli/opencode/later"));
+        .is_model_available("opencode-cli/opencode-go/later"));
 }
 
 #[test]
@@ -1592,7 +1598,7 @@ fn agy_selection_survives_disable_without_affecting_other_adapters() {
         ))
     };
     assert_eq!(action("status", &[])["data"]["state"], "disabled");
-    enable("opencode_adapter", &["opencode/demo"]);
+    enable("opencode_adapter", &["opencode-go/demo"]);
     enable("codex_adapter", &["demo"]);
     assert_eq!(
         enable(command, &["demo-low", "demo-high"])["data"]["modelCount"],
@@ -1610,7 +1616,7 @@ fn agy_selection_survives_disable_without_affecting_other_adapters() {
     assert!(!available("agy-cli/demo-high"));
     action("disable", &[]);
     assert!(!available("agy-cli/demo-low"));
-    assert!(available("opencode-cli/opencode/demo") && available("codex-cli/demo"));
+    assert!(available("opencode-cli/opencode-go/demo") && available("codex-cli/demo"));
     let settings = crate::config::load_settings(&home.settings_path()).unwrap();
     assert!(
         !settings.agy_adapter_enabled

@@ -656,10 +656,10 @@ impl ServerSession {
         if self.service_work.is_closed() {
             return;
         }
-        // Persistent continuation is decided from the committed terminal.
-        // Enqueue before the ordinary boundary so a waiting human prompt keeps
-        // priority, while an empty queue can start the continuation immediately.
-        self.advance_persistent_after_run(&finished.run_id);
+        // Persistent Mode is shelved; no automatic continuation is scheduled.
+        if crate::persistent::ENABLED {
+            self.advance_persistent_after_run(&finished.run_id);
+        }
         // The turn boundary: whatever waited behind the run that just ended is
         // drained here, and its wait was that run's — a long turn does not age
         // out the messages written into it.
@@ -674,6 +674,9 @@ impl ServerSession {
 
     pub(crate) fn arm_persistent_timer(&self, until_ms: i64, generation: u64) {
         self.cancel_persistent_timer();
+        if !crate::persistent::ENABLED {
+            return;
+        }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -699,6 +702,9 @@ impl ServerSession {
         run_id: &str,
     ) {
         self.cancel_persistent_deadline_timer();
+        if !crate::persistent::ENABLED {
+            return;
+        }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -752,6 +758,7 @@ impl ServerSession {
         }
     }
 
+    #[allow(dead_code)] // Shelved with Persistent Mode; scheduled continuations are gated off.
     pub(crate) fn cancel_queued_persistent(&mut self) {
         for request in self.scheduler.queued() {
             if self
@@ -801,6 +808,9 @@ impl ServerSession {
 
     fn on_persistent_deadline(&mut self, generation: u64, run_id: &str) {
         self.cancel_persistent_deadline_timer();
+        if !crate::persistent::ENABLED {
+            return;
+        }
         match crate::persistent::pause_at_deadline(
             &self.session_manager,
             &self.session_id,
@@ -823,6 +833,9 @@ impl ServerSession {
     }
 
     fn on_persistent_wake(&mut self, generation: u64) {
+        if !crate::persistent::ENABLED {
+            return;
+        }
         match crate::persistent::claim_wake(self, Some(generation)) {
             Ok(Some((message, ticket_id))) => {
                 if let Err(error) = self.enqueue_persistent_continuation(&message, Some(&ticket_id))
@@ -3098,7 +3111,7 @@ mod tests {
         split.record_request([1., 0., 0., 0.], true, Some(0.));
         assert_eq!(split.reported().provider_credits, Some(0.));
         assert!(!split.reported().credits_partial);
-        let oc = crate::agent::Pricing::new("opencode-cli/opencode/free", None);
+        let oc = crate::agent::Pricing::new("opencode-cli/opencode-go/demo", None);
         let mut usage = crate::types::Usage::default();
         oc.record_session(&mut split, &usage, [0.; 4]);
         usage.provider_metadata = Some(serde_json::Map::from_iter([(

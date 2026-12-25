@@ -48,7 +48,7 @@ impl CliAdapter {
         let slug = match self {
             Self::Codex | Self::Agy => id,
             Self::OpenCode => match id.split_once('/') {
-                Some(("opencode" | "opencode-go", slug)) => slug,
+                Some(("opencode-go", slug)) => slug,
                 _ => return false,
             },
         };
@@ -99,13 +99,13 @@ mod tests {
             .parse_args(["set_models", "gpt-5.4"].into_iter())
             .unwrap();
         OpenCode
-            .parse_args(["set_models", "opencode/foo-free", "opencode-go/foo"].into_iter())
+            .parse_args(["set_models", "opencode-go/foo"].into_iter())
             .unwrap();
         for id in [
             "",
+            "opencode/foo-free",
             "codex-cli/a",
-            "opencode-cli/opencode/foo",
-            "opencode/",
+            "opencode-cli/opencode-go/foo",
             "opencode/../x",
             "-x",
             "x y",

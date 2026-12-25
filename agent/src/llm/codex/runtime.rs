@@ -116,7 +116,7 @@ async fn account(server: &mut Server) -> Result<Value> {
         .call("account/read", json!({"refreshToken":false}))
         .await?;
     ensure!(
-        !value["account"].is_null() || value["requiresOpenaiAuth"] == false,
+        super::account_available(&value),
         "run codex login on the host"
     );
     Ok(value)
@@ -138,13 +138,30 @@ pub(super) async fn acquire(binary: PathBuf, epoch: u64, session: String) -> Res
     fresh(binary, epoch, session).await
 }
 
+async fn connect_account(binary: &Path, epoch: u64) -> Result<(Server, Value)> {
+    ensure!(generation() == epoch, "Codex adapter was reset");
+    let mut server = Server::connect(binary.to_path_buf()).await?;
+    let account = account(&mut server).await?;
+    Ok((server, account))
+}
+
 pub(super) async fn fresh(binary: PathBuf, epoch: u64, session: String) -> Result<Lease> {
     let stamp = Stamp::read(&binary);
-    // Never replay a turn on failure. A stale or dead process can be replaced
-    // here because it has not yet received any of this inference's input.
-    ensure!(generation() == epoch, "Codex adapter was reset");
-    let mut server = Server::connect(binary).await?;
-    let account = account(&mut server).await?;
+    // Startup and account discovery have not submitted any inference input.
+    // Retry only their known transient failures and use a new app-server so
+    // a late reply cannot cross the retry boundary.
+    let (server, account) = match connect_account(&binary, epoch).await {
+        Err(error)
+            if error.is::<super::RoutingTimeout>()
+                || error.downcast_ref::<super::RpcTimeout>().is_some_and(|e| {
+                    matches!(e.method.as_str(), "initialize" | "account/read")
+                }) =>
+        {
+            tracing::debug!(%error, "retrying Codex app-server startup once");
+            connect_account(&binary, epoch).await?
+        }
+        result => result?,
+    };
     Ok(Lease {
         server,
         generation: epoch,
@@ -436,6 +453,71 @@ mod tests {
     #[cfg(unix)]
     use super::super::TEST_POOL;
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cold_account_setup_retries_routing_timeout_once_but_not_authentication() {
+        use std::os::unix::fs::PermissionsExt;
+        let _serial = TEST_POOL.lock().await;
+        for (mode, attempts) in [("recover", 2), ("timeout", 2), ("login", 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let binary = dir.path().join("fake-codex");
+            std::fs::write(binary.with_extension("mode"), mode).unwrap();
+            std::fs::write(&binary, r#"#!/bin/sh
+set -eu
+read_msg() { IFS= read -r line; printf '%s\n' "$line" >> "$0.requests"; }
+read_msg
+printf '%s\n' '{"id":1,"result":{}}'
+read_msg
+read_msg
+mode=$(cat "$0.mode")
+if [ "$mode" = login ]; then
+    printf '%s\n' '{"id":2,"error":{"code":401,"message":"private account data"}}'
+elif [ "$mode" = timeout ] || [ ! -f "$0.retried" ]; then
+    : > "$0.retried"
+    printf '%s\n' '{"id":2,"error":{"message":"workspace routing discovery timed out: private account data"}}'
+else
+    printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+fi
+"#).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let result = fresh(binary.clone(), generation(), String::new()).await;
+            if mode == "recover" {
+                assert!(
+                    result.is_ok(),
+                    "routing timeout should recover on a new child"
+                );
+            } else {
+                let error = result.err().expect("startup should fail");
+                assert_eq!(
+                    error.is::<super::super::LoginRequired>(),
+                    mode == "login",
+                    "{error}"
+                );
+                assert_eq!(
+                    error.is::<super::super::RoutingTimeout>(),
+                    mode == "timeout",
+                    "{error}"
+                );
+                assert!(!error.to_string().contains("private account data"));
+            }
+            let requests = std::fs::read_to_string(binary.with_extension("requests")).unwrap();
+            let methods: Vec<String> = requests
+                .lines()
+                .map(|line| {
+                    serde_json::from_str::<Value>(line).unwrap()["method"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(
+                methods,
+                ["initialize", "initialized", "account/read"].repeat(attempts),
+                "{mode}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn forgetting_a_session_releases_only_its_own_parked_thread() {
