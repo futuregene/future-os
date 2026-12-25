@@ -1,18 +1,20 @@
 //! Local Agent boundary for Council. Neither the desktop mirror nor a client's
 //! copy of a card is authority for an answer. The ledger owns admission and
 //! retries; this module never resubmits to find out what happened.
+mod catalog;
 mod choice;
+pub(crate) use catalog::sessions_page;
 #[cfg(test)]
 mod tests;
 
 use crate::agent_client::{connect_agent, AgentClient};
 use crate::{agent_bridge, agent_commands as cmd, store};
+use future_agent::rpc::council::{bounded, reply_text, revision, ANSWER_V1, SUBMIT_V1};
 use future_rpc::decode;
 use future_rpc::payloads::{
     GetStatePayload as State, SessionEntryPayload as Entry, SessionSummaryPayload as Summary,
 };
 use future_rpc::proto::{RpcCommand, RpcResponse};
-use futures::{stream, StreamExt};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -23,7 +25,6 @@ const UNAVAILABLE: &str = "COUNCIL_AGENT_UNAVAILABLE";
 const UNKNOWN: &str = "COUNCIL_UNKNOWN";
 const NOT_FOUND: &str = "COUNCIL_NOT_FOUND";
 const MODEL: &str = "COUNCIL_MODEL_UNAVAILABLE";
-const SESSION_LIMIT: usize = future_rpc::session_deletion::MAX_DELETE_SESSIONS; // One presence batch.
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -46,6 +47,8 @@ async fn execute(agent: &mut AgentClient, command: RpcCommand) -> Result<RpcResp
         // A transport interruption or an ambiguous scheduler failure isn't a
         // negative acknowledgement. Only explicit pre-admission failures are.
         Err(match reply.error_code.as_str() {
+            "council_stale" => STALE,
+            "invalid_busy_policy" => UNAVAILABLE,
             "duplicate_request_conflict" => "COUNCIL_CONFLICT",
             "queue_full" | "queue_memory_limit" | "session_busy" | "deleting"
             | "request_too_large" | "invalid_run_id" => "COUNCIL_REJECTED",
@@ -85,6 +88,7 @@ async fn catalog(agent: &mut AgentClient) -> Result<Vec<Summary>> {
 struct Source {
     database: String,
     generation: String,
+    revision: Option<i64>,
 }
 
 // A session may belong to a non-GUI client and have no mirror. When a mirror
@@ -150,15 +154,6 @@ fn idle(state: &State) -> bool {
         && state.pending_approvals.is_empty()
 }
 
-fn bounded(state: &State) -> bool {
-    state.permission_level == "none"
-        || (state.permission_level == "workspace"
-            && matches!(
-                state.sandbox_tier.as_deref(),
-                Some("manual" | "sandbox" | "auto")
-            ))
-}
-
 // A backward page can include 150 process rows and tool outputs. A forward
 // page past the end returns just the display count. Fetch exactly its last
 // row, checking the watermark again so a new turn cannot leave an old card.
@@ -185,53 +180,18 @@ async fn last_entry(agent: &mut AgentClient, id: &str) -> Result<Option<Entry>> 
     Ok(page.entries.pop())
 }
 
-fn reply_text(entry: &Entry) -> Option<String> {
-    if entry.role != "assistant"
-        || entry.kind != "assistant"
-        || entry
-            .blocks
-            .iter()
-            .any(|b| !matches!(b.kind.as_str(), "text" | "reasoning"))
-    {
-        return None;
-    }
-    let mut text = String::new();
-    for block in entry.blocks.iter().filter(|b| b.kind == "text") {
-        text.push_str(block.text.as_deref()?);
-    }
-    (!text.trim().is_empty()).then_some(text)
-}
-
 fn question(source: &Source, state: &State, entry: &Entry, text: &str) -> Option<choice::Question> {
-    if !idle(state)
-        || !bounded(state)
-        || state.interrupted_run.is_some()
-        || state.event_journal_error.is_some()
-        || entry.run.as_ref()?.status.as_deref() != Some("completed")
-        || !key_ok(&entry.id)
-    {
+    if !key_ok(&entry.id) || !key_ok(entry.run_id.as_deref()?) {
         return None;
     }
-    let run = entry.run_id.as_deref().filter(|id| key_ok(id))?;
-    // Same words on another host, after a restore or even one run later are
-    // not the same question. Include the complete reply, not a title preview.
-    let revision = identity(
-        "q",
-        &[
-            &source.database,
-            &source.generation,
-            state.session_id.as_deref()?,
-            &state.cwd,
-            &state.model,
-            // Also fence a new user turn that finished between the last-row
-            // read and get_state, leaving the session idle again.
-            &state.query_count.to_string(),
-            run,
-            &entry.id,
-            text,
-        ],
-    );
-    choice::parse(text, revision)
+    let id = revision(
+        &source.database,
+        &source.generation,
+        source.revision?,
+        state,
+        Some((entry, text)),
+    )?;
+    choice::parse(text, id)
 }
 
 async fn project(mut agent: AgentClient, source: &Source, row: Summary) -> Result<Option<Value>> {
@@ -296,49 +256,11 @@ async fn project(mut agent: AgentClient, source: &Source, row: Summary) -> Resul
 }
 
 pub(crate) async fn sessions() -> Result<Vec<Value>> {
-    let mut agent = client().await?;
-    let mut rows = catalog(&mut agent).await?;
-    rows.sort_by_key(|s| std::cmp::Reverse((s.is_streaming, s.updated_at_ms)));
-    rows.truncate(SESSION_LIMIT);
-    if rows.is_empty() {
-        return Ok(Vec::new());
-    }
-    let presence = agent_bridge::session_presence_with_client(
-        &mut agent,
-        rows.iter().map(|s| s.id.clone()).collect(),
-    )
-    .await
-    .map_err(|_| UNAVAILABLE)?;
-    let source = Source {
-        database: presence.database_id,
-        generation: presence.restore_generation,
-    };
-    rows.retain(|s| {
-        presence
-            .sessions
-            .iter()
-            .any(|p| p.session_id == s.id && p.status == "present")
-    });
-    let mut reads = stream::iter(rows)
-        .map(|row| project(agent.clone(), &source, row))
-        .buffered(4);
-    let mut sessions = Vec::new();
-    let mut failure = None;
-    while let Some(result) = reads.next().await {
-        match result {
-            Ok(Some(session)) => sessions.push(session),
-            Ok(None) => (),
-            // A single corrupt or unavailable session must not take the
-            // entire inbox down, nor may we publish it without verification.
-            Err(e) => failure = Some(e),
-        }
-    }
-    if sessions.is_empty() {
-        if let Some(error) = failure {
-            return Err(error);
-        }
-    }
-    Ok(sessions)
+    sessions_for(&[]).await
+}
+
+pub(crate) async fn sessions_for(tracked: &[String]) -> Result<Vec<Value>> {
+    sessions_page(tracked, 0).await
 }
 
 async fn source_for(agent: &mut AgentClient, id: &str) -> Result<Source> {
@@ -351,6 +273,7 @@ async fn source_for(agent: &mut AgentClient, id: &str) -> Result<Source> {
     Ok(Source {
         database: presence.database_id,
         generation: presence.restore_generation,
+        revision: None,
     })
 }
 
@@ -410,7 +333,11 @@ pub(crate) async fn submit(
     {
         return Err(NOT_FOUND.into());
     }
-    let source = source_for(&mut agent, session_id).await?;
+    let source = catalog::presence(&mut agent, &[session_id.to_owned()])
+        .await?
+        .remove(session_id)
+        .ok_or(NOT_FOUND)?;
+    let storage_revision = source.revision.ok_or(UNAVAILABLE)?;
     if !visible(session_id, &source).map_err(|_| UNAVAILABLE)? {
         return Err(NOT_FOUND.into());
     }
@@ -419,9 +346,8 @@ pub(crate) async fn submit(
     } else {
         None
     };
-    // Last RPC before prompt: never queue an old decision against a visibly
-    // busy session. Agent has no compare-and-prompt primitive; Council's
-    // ledger serializes competing Council clients, not other Agent callers.
+    // These reads establish what the host means to submit. Only the Agent
+    // can compare that expectation and start a run under one session lock.
     let current = state(&mut agent, session_id, "").await?;
     if !normal(&current) {
         return Err(NOT_FOUND.into());
@@ -442,17 +368,26 @@ pub(crate) async fn submit(
     if current.event_journal_error.is_some() {
         return Err(UNAVAILABLE.into());
     }
-    let (message, choice) = if let Some(input) = answer {
+    let (message, choice, policy, expectation) = if let Some(input) = answer {
         let entry = entry.ok_or(STALE)?;
         let reply = reply_text(&entry).ok_or(STALE)?;
         let q = question(&source, &current, &entry, &reply).ok_or(STALE)?;
+        let expected = q.id.clone();
         let (message, choice) = q.answer(input, text)?;
-        (message, Some(choice))
+        (message, Some(choice), ANSWER_V1, expected)
     } else {
         if !current.pending_approvals.is_empty() {
             return Err("COUNCIL_BUSY".into());
         }
-        (text.into(), None)
+        let expected = revision(
+            &source.database,
+            &source.generation,
+            storage_revision,
+            &current,
+            None,
+        )
+        .ok_or(STALE)?;
+        (text.into(), None, SUBMIT_V1, expected)
     };
     let run = run_key(&source, session_id, request_id);
     let mut prompt = cmd::prompt_command_with_choice(
@@ -461,13 +396,18 @@ pub(crate) async fn submit(
         session_id.into(),
         vec![],
         Some(run.clone()),
-        "enqueue_if_busy",
+        policy,
         choice,
     );
     prompt.client_request_id = run.clone();
+    prompt.entry_id = expectation;
     let receipt = execute(&mut agent, prompt).await?;
     decode::decode_prompt_ack(&receipt)
-        .filter(|ack| ack.run_id == run)
+        .filter(|ack| {
+            ack.run_id == run
+                && (answer.is_none()
+                    || ack.accepted_state == future_rpc::payloads_ext::RunAcceptedState::Running)
+        })
         .map(|ack| ack.run_id)
         .ok_or_else(|| UNKNOWN.into())
 }

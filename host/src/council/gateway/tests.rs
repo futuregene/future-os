@@ -16,7 +16,12 @@ fn source() -> Source {
     Source {
         database: "test-agent-database".into(),
         generation: "test-generation".into(),
+        revision: Some(7),
     }
+}
+
+fn present(id: &str) -> Value {
+    json!({"databaseId":"test-agent-database","restoreGeneration":"test-generation","sessions":[{"sessionId":id,"status":"present","revision":7}]})
 }
 
 fn summary(id: &str) -> Value {
@@ -109,6 +114,7 @@ fn single_pick_has_a_readable_answer_even_without_supplement() {
 async fn real_wire_projection_and_answer_use_authoritative_labels_and_original_destination() {
     let _home = TestHome::new("council-answer");
     let mock = mock_agent();
+    mock.default_data("get_session_presence", present("s"));
     mock.push_typed_data("list_sessions", json!({"sessions":[summary("s")]}));
     mock.push_typed_data("get_state", current("s"));
     tail(&mock, last(CARD));
@@ -143,7 +149,12 @@ async fn real_wire_projection_and_answer_use_authoritative_labels_and_original_d
     assert_eq!(picked.selected_ids, ["c", "a"]);
     assert_eq!(sent.client_request_id, run);
     assert_eq!(sent.requested_run_id, run);
-    assert_eq!(sent.busy_policy, "enqueue_if_busy");
+    assert_eq!(sent.busy_policy, ANSWER_V1);
+    assert_eq!(sent.entry_id, input["questionId"]);
+    assert!(mock
+        .requests_of("get_session_presence")
+        .iter()
+        .all(|p| p.mode == ANSWER_V1));
     assert!(sent.model_id.is_empty() && sent.model_context.is_empty());
     for forbidden in [
         "set_model",
@@ -164,6 +175,7 @@ async fn real_wire_projection_and_answer_use_authoritative_labels_and_original_d
 async fn stale_or_partial_history_and_competing_agent_turns_never_dispatch() {
     let _home = TestHome::new("council-stale");
     let mock = mock_agent();
+    mock.default_data("get_session_presence", present("s"));
     mock.default_data("list_sessions", json!({"sessions":[summary("s")] }));
     mock.default_data("get_state", current("s"));
     tail(&mock, last(CARD));
@@ -193,6 +205,9 @@ async fn stale_or_partial_history_and_competing_agent_turns_never_dispatch() {
         ("isStreaming", json!(true)),
         ("model", json!("other/model")),
         ("cwd", json!("changed")),
+        ("permissionLevel", json!("none")),
+        ("sandboxTier", json!("sandbox")),
+        ("agentInstanceId", json!("other")),
     ] {
         let mut s = current("s");
         s[field] = changed;
@@ -200,7 +215,12 @@ async fn stale_or_partial_history_and_competing_agent_turns_never_dispatch() {
         tail(&mock, last(CARD));
         assert_eq!(answer().await.unwrap_err(), STALE, "{field}");
     }
-    mock.push_data("get_session_presence",json!({"databaseId":"test-agent-database","restoreGeneration":"new","sessions":[{"sessionId":"s","status":"present"}]}));
+    mock.push_data("get_session_presence",json!({"databaseId":"test-agent-database","restoreGeneration":"new","sessions":[{"sessionId":"s","status":"present","revision":7}]}));
+    tail(&mock, last(CARD));
+    assert_eq!(answer().await.unwrap_err(), STALE);
+    let mut changed = present("s");
+    changed["sessions"][0]["revision"] = json!(8);
+    mock.push_data("get_session_presence", changed);
     tail(&mock, last(CARD));
     assert_eq!(answer().await.unwrap_err(), STALE);
     mock.push_data("get_session_entries", json!({"entries":[],"total":10}));
@@ -242,6 +262,7 @@ async fn archive_source_and_automation_exclusions_also_apply_to_direct_submit() 
     mock.push_data("get_state", bot);
     mock.push_data("get_state", goal);
     for id in ["archived", "foreign", "task", "bot", "worker", "missing"] {
+        mock.default_data("get_session_presence", present(id));
         assert_eq!(
             submit(id, "req", "go", None).await.unwrap_err(),
             NOT_FOUND,
@@ -255,6 +276,7 @@ async fn archive_source_and_automation_exclusions_also_apply_to_direct_submit() 
 async fn lost_ack_only_reconciles_the_exact_run_and_never_replays_a_prompt() {
     let _home = TestHome::new("council-lookup");
     let mock = mock_agent();
+    mock.default_data("get_session_presence", present("s"));
     mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
     mock.default_data("get_state", current("s"));
     mock.push(
@@ -294,6 +316,7 @@ async fn lost_ack_only_reconciles_the_exact_run_and_never_replays_a_prompt() {
 async fn existing_session_must_be_safe_and_the_prompt_ack_must_be_exact() {
     let _home = TestHome::new("council-guards");
     let mock = mock_agent();
+    mock.default_data("get_session_presence", present("s"));
     mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
     mock.default_data("get_state", current("s"));
     for (field, changed) in [
@@ -348,16 +371,17 @@ async fn existing_session_must_be_safe_and_the_prompt_ack_must_be_exact() {
     );
     let messages = mock.requests_of("prompt");
     assert_eq!(messages.len(), 3);
-    assert!(messages
-        .iter()
-        .all(|p| p.message == "hello" && p.choice.is_none()));
+    assert!(messages.iter().all(|p| p.message == "hello"
+        && p.choice.is_none()
+        && p.busy_policy == SUBMIT_V1
+        && !p.entry_id.is_empty()));
 }
 
 #[tokio::test]
 async fn session_scan_is_bounded_and_a_bad_row_cannot_hide_live_work() {
     let _home = TestHome::new("council-limit");
     let mock = mock_agent();
-    let mut rows = (0..SESSION_LIMIT + 5)
+    let mut rows = (0..catalog::BATCH + 5)
         .map(|n| summary(&format!("s{n}")))
         .collect::<Vec<_>>();
     let mut live = summary("running");
@@ -373,7 +397,7 @@ async fn session_scan_is_bounded_and_a_bad_row_cannot_hide_live_work() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["runId"], "active");
     assert_eq!(rows[0]["status"], "running");
-    assert_eq!(mock.requests_of("get_state").len(), SESSION_LIMIT);
+    assert_eq!(mock.requests_of("get_state").len(), catalog::BATCH + 1);
     assert!(mock.requests_of("get_session_entries").is_empty());
 }
 
@@ -430,4 +454,100 @@ async fn new_session_is_fresh_exactly_modelled_and_bounded_before_any_prompt() {
     assert_eq!(create(cwd, "work", None).await.unwrap_err(), STALE);
     assert_eq!(mock.requests_of("set_permission_level").len(), 1);
     assert!(mock.requests_of("prompt").is_empty());
+}
+
+#[tokio::test]
+async fn no_unconditional_fallback_on_legacy_agent_or_admission_refusal() {
+    let _home = TestHome::new("council-version");
+    let mock = mock_agent();
+    mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
+    mock.default_data("get_state", current("s"));
+    // A peer without revision support is read-only, even if the reply is a card.
+    tail(&mock, last(CARD));
+    assert!(sessions().await.unwrap()[0].get("question").is_none());
+    assert_eq!(
+        submit("s", "legacy", "go", None).await.unwrap_err(),
+        UNAVAILABLE
+    );
+    assert!(mock.requests_of("prompt").is_empty());
+    mock.default_data("get_session_presence", present("s"));
+    tail(&mock, last(CARD));
+    let q = sessions().await.unwrap()[0]["question"]["id"].clone();
+    let input = json!({"op":"answer","sessionId":"s","questionId":q,"selectedIds":["a"],"text":""});
+    for (code, expected) in [
+        ("invalid_busy_policy", UNAVAILABLE),
+        ("council_stale", STALE),
+    ] {
+        tail(&mock, last(CARD));
+        mock.push("prompt", Reply::RejectCode(code, "not public".into()));
+        assert_eq!(
+            submit("s", code, "", Some(&input)).await.unwrap_err(),
+            expected
+        );
+    }
+    tail(&mock, last(CARD));
+    mock.push_data(
+        "prompt",
+        json!({"run_id":run_key(&source(),"s","queued"), "run_epoch":0,"accepted_state":"queued"}),
+    );
+    assert_eq!(
+        submit("s", "queued", "", Some(&input)).await.unwrap_err(),
+        UNKNOWN
+    );
+    let sent = mock.requests_of("prompt");
+    assert_eq!(sent.len(), 3);
+    assert!(sent
+        .iter()
+        .all(|p| p.busy_policy == ANSWER_V1 && p.entry_id == q));
+}
+
+#[tokio::test]
+async fn active_and_tracked_sessions_have_independent_bounded_pages() {
+    let _home = TestHome::new("council-paged");
+    let mock = mock_agent();
+    let mut rows = Vec::new();
+    let mut tracked = Vec::new();
+    for n in 0..(catalog::BATCH * 2 + 1) {
+        let id = format!("active-{n}");
+        let mut live = summary(&id);
+        live["isStreaming"] = json!(true);
+        rows.push(live);
+        let id = format!("old-{n}");
+        let mut old = summary(&id);
+        old["updatedAtMs"] = json!(1);
+        rows.push(old);
+        tracked.push(id);
+    }
+    for row in &rows {
+        let id = row["id"].as_str().unwrap();
+        let mut state = current(id);
+        if row["isStreaming"] == true {
+            state["isStreaming"] = json!(true);
+        } else {
+            state["pendingApprovals"] = json!([{}]);
+        }
+        mock.push_state_for_session(id, Reply::Data(state.to_string()));
+    }
+    // Even a tracked active row beyond the first tracked page must use the
+    // active budget. Otherwise older idle project work can hide a live run.
+    tracked.push("active-0".into());
+    mock.default_data("list_sessions", json!({"sessions":rows}));
+    let first = sessions_for(&tracked).await.unwrap();
+    assert!(first.iter().any(|s| s["id"] == "active-0"));
+    assert_eq!(first.len(), catalog::BATCH * 4);
+    assert!(first
+        .iter()
+        .any(|s| s["id"] == "active-40" && s["status"] == "running"));
+    assert!(first
+        .iter()
+        .any(|s| s["id"] == "old-40" && s["status"] == "approval"));
+    let second = sessions_page(&tracked, 1).await.unwrap();
+    assert_eq!(second.len(), 2);
+    assert_eq!(second[0]["id"], "old-64");
+    assert_eq!(second[1]["id"], "active-64");
+    assert!(mock
+        .requests_of("get_session_presence")
+        .iter()
+        .all(|p| p.session_ids.len() <= catalog::BATCH));
+    assert!(mock.requests_of("get_session_entries").is_empty());
 }

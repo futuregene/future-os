@@ -156,7 +156,10 @@ pub(crate) fn cmd_reclaim_run_journals(state: &AppState, cmd: &RpcCommand, id: &
 }
 
 pub(crate) fn cmd_session_presence(state: &AppState, cmd: &RpcCommand, id: &str) -> String {
-    match state.session_manager.session_presence(&cmd.session_ids) {
+    match state
+        .session_manager
+        .session_presence_snapshot(&cmd.session_ids, cmd.mode == crate::rpc::council::ANSWER_V1)
+    {
         Ok(data) => RpcResponse::ok(id, "get_session_presence", data),
         Err(error) => RpcResponse::build_fail(id, "get_session_presence", &error.to_string()),
     }

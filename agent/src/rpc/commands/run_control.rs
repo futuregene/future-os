@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use crate::rpc::{
-    AppState, ApprovalDecision, ApprovalDecisionStatus, RpcCommand, RpcResponse, ServerSession,
+    council, AppState, ApprovalDecision, ApprovalDecisionStatus, RpcCommand, RpcResponse,
+    ServerSession,
 };
 
 pub(crate) fn handle_prompt(
@@ -39,7 +40,24 @@ pub(crate) fn handle_prompt(
             serde_json::json!({"busy_reason":"history_reset","retryable":true}),
         );
     }
-    let busy_policy = match crate::runtime::BusyPolicy::parse(&cmd.busy_policy) {
+    let policy = match cmd.busy_policy.as_str() {
+        council::ANSWER_V1 | council::SUBMIT_V1 => {
+            if council::check(state, &sess, cmd).is_err() {
+                return RpcResponse::build_fail_code(
+                    id,
+                    "prompt",
+                    "council_stale",
+                    "Council prompt no longer current",
+                    serde_json::json!({}),
+                );
+            }
+            // Answers proved there is no running, finishing, queued or
+            // compacting work. Keep this write guard through immediate start.
+            Ok(crate::runtime::BusyPolicy::EnqueueIfBusy)
+        }
+        other => crate::runtime::BusyPolicy::parse(other),
+    };
+    let busy_policy = match policy {
         Ok(policy) => policy,
         Err(error) => {
             return RpcResponse::build_fail_code(

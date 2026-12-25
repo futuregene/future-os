@@ -1,0 +1,176 @@
+//! Conditional Council prompt admission. `busy_policy` is deliberately a
+//! discriminator, not an optional hint: an older Agent's BusyPolicy::parse
+//! rejects it before enqueue. Never register these as generic queue policies.
+use super::{AppState, RpcCommand, ServerSession};
+use anyhow::{ensure, Context, Result};
+use future_rpc::payloads::{
+    GetStatePayload as State, SessionEntriesPage, SessionEntryPayload as Entry,
+};
+use serde_json::json;
+
+#[cfg(test)]
+mod tests;
+
+pub const ANSWER_V1: &str = "council_answer_v1";
+pub const SUBMIT_V1: &str = "council_submit_v1";
+
+pub fn bounded(state: &State) -> bool {
+    state.permission_level == "none"
+        || (state.permission_level == "workspace"
+            && matches!(
+                state.sandbox_tier.as_deref(),
+                Some("manual" | "sandbox" | "auto")
+            ))
+}
+
+pub fn reply_text(entry: &Entry) -> Option<String> {
+    if entry.role != "assistant" || entry.kind != "assistant" {
+        return None;
+    }
+    let mut text = String::new();
+    for block in &entry.blocks {
+        match block.kind.as_str() {
+            "text" => text.push_str(block.text.as_deref()?),
+            "reasoning" => (),
+            _ => return None,
+        }
+    }
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Shared with the host. A revision is an expectation, not a capability:
+/// only the authenticated host can decide which card and options to offer.
+/// A missing answer cannot be mistaken for a free-form continuation.
+pub fn revision(
+    database: &str,
+    generation: &str,
+    storage_revision: i64,
+    state: &State,
+    answer: Option<(&Entry, &str)>,
+) -> Option<String> {
+    if database.is_empty()
+        || generation.is_empty()
+        || storage_revision < 0
+        || state.agent_instance_id.is_empty()
+        || !bounded(state)
+        || state.event_journal_error.is_some()
+        || !state.pending_approvals.is_empty()
+    {
+        return None;
+    }
+    let (kind, tail) = if let Some((entry, text)) = answer {
+        if state.is_streaming
+            || state.is_compacting
+            || state.active_run.is_some()
+            || state.interrupted_run.is_some()
+            || state.queued_count != 0
+            || !state.queued_runs.is_empty()
+            || entry.run.as_ref()?.status.as_deref() != Some("completed")
+            || entry.id.is_empty()
+            || entry.run_id.as_deref()?.is_empty()
+            || !crate::prompt::reply_offers_choice(text)
+        {
+            return None;
+        }
+        (ANSWER_V1, json!([entry.run_id, entry.id, text]))
+    } else {
+        (SUBMIT_V1, serde_json::Value::Null)
+    };
+    let digest = crate::session::compaction_ops::canonical_hash(&json!([
+        kind,
+        database,
+        generation,
+        storage_revision,
+        state.agent_instance_id,
+        state.session_id.as_deref()?,
+        state.parent_session_id,
+        state.created_by,
+        state.source_meta,
+        state.cwd,
+        state.model,
+        state.thinking_level,
+        state.query_count,
+        state.permission_level,
+        state.sandbox_tier,
+        state.context_files_enabled,
+        state.custom_system_prompt,
+        state.append_system_prompt,
+        tail
+    ]))
+    .ok()?;
+    Some(format!("q_{digest}"))
+}
+
+/// Read one bounded display row, exactly as the host did. A fragmented or
+/// partial reply cannot be used to admit an answer.
+fn last_entry(sess: &ServerSession) -> Result<Entry> {
+    let read = |offset| {
+        sess.session_manager
+            .read_history_page(&sess.session_id, None, Some(offset), Some(1), None)
+    };
+    let total = read(i64::MAX)?["total"].as_i64().context("missing count")?;
+    ensure!(total > 0);
+    let mut page: SessionEntriesPage = serde_json::from_value(read(total - 1)?)?;
+    ensure!(
+        page.total == Some(total)
+            && page.next_offset == total
+            && !page.has_more
+            && page.fragment.is_none()
+            && !page.truncated
+            && page.entries.len() == 1
+    );
+    page.entries.pop().context("missing reply")
+}
+
+/// Called with the same session write guard held through enqueue and start.
+/// Runtime completion and scheduler delivery are distinct: even if get_state
+/// says idle, the old task or its scheduler slot can still defer a prompt.
+pub(super) fn check(state: &AppState, sess: &ServerSession, cmd: &RpcCommand) -> Result<()> {
+    let answering = cmd.busy_policy == ANSWER_V1;
+    ensure!(answering == cmd.choice.is_some() && !cmd.entry_id.is_empty());
+    ensure!(
+        sess.session_id == cmd.session_id
+            && sess.history_loaded
+            && !sess.ephemeral
+            && !sess.deleting
+    );
+    ensure!(!cmd.requested_run_id.is_empty() && cmd.requested_run_id == cmd.client_request_id);
+    if answering {
+        ensure!(
+            sess.runtime.snapshot().is_none()
+                && !sess.runtime.has_owned_task()
+                && sess.scheduler.active().is_none()
+                && sess.scheduler.queued().is_empty()
+                && !sess
+                    .compaction_in_progress
+                    .load(std::sync::atomic::Ordering::Acquire)
+        );
+        ensure!(sess
+            .session_manager
+            .unterminated_run_id(&sess.session_id)?
+            .is_none());
+    }
+    let snapshot = super::session_state(state, sess, None);
+    let entry = answering.then(|| last_entry(sess)).transpose()?;
+    let reply = entry.as_ref().and_then(reply_text);
+    let answer = match &entry {
+        Some(row) => Some((row, reply.as_deref().context("not a reply")?)),
+        None => None,
+    };
+    let source = sess
+        .session_manager
+        .session_presence_snapshot(std::slice::from_ref(&sess.session_id), true)?;
+    let row = &source["sessions"][0];
+    ensure!(row["sessionId"] == sess.session_id && row["status"] == "present");
+    let expected = revision(
+        source["databaseId"].as_str().context("missing database")?,
+        source["restoreGeneration"]
+            .as_str()
+            .context("missing generation")?,
+        row["revision"].as_i64().context("missing revision")?,
+        &snapshot,
+        answer,
+    );
+    ensure!(expected.as_deref() == Some(cmd.entry_id.as_str()));
+    Ok(())
+}

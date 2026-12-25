@@ -1,0 +1,203 @@
+use super::*;
+use crate::rpc::commands::test_support::*;
+use crate::rpc::handle_command_internal;
+use crate::session::{SessionEntry, RUN_STATE_COMPLETED};
+use serde_json::Value;
+use std::sync::atomic::Ordering;
+
+const CARD: &str = "```futureos-choice\ntitle: Which?\noption: a | First\noption: b | Second\n```";
+
+fn send(state: &AppState, cmd: RpcCommand) -> Value {
+    parse_response(&handle_command_internal(state, cmd))
+}
+
+fn fixture() -> (AppState, RpcCommand) {
+    let state = make_app_state();
+    let session = state.get_session("default").unwrap();
+    let mut user = SessionEntry::new_user("user", json!("choose"));
+    let mut reply = SessionEntry::new_assistant(json!([{"type":"text","text":CARD}]), vec![]);
+    for entry in [&mut user, &mut reply] {
+        entry.meta = Some(json!({"run_id":"first"}));
+    }
+    let terminal = SessionEntry::run_terminal("first", RUN_STATE_COMPLETED, 2, 100, None);
+    save_via(&state, "default", "mock", vec![user, reply, terminal]);
+    {
+        let mut sess = session.write();
+        sess.set_permission_level("workspace");
+        sess.set_sandbox_policy(crate::sandbox::SandboxPolicy::from_mode("manual"));
+        std::fs::create_dir_all(&sess.cwd).unwrap();
+        sess.history_loaded = false;
+    }
+    let mut presence = make_cmd("get_session_presence");
+    presence.session_ids = vec!["default".into()];
+    presence.mode = ANSWER_V1.into();
+    let source = &send(&state, presence)["data"];
+    let snapshot: State =
+        serde_json::from_value(send(&state, make_cmd("get_state"))["data"].clone()).unwrap();
+    let entry = last_entry(&session.read()).unwrap();
+    assert_eq!(reply_text(&entry).as_deref(), Some(CARD));
+    let mut cmd = make_cmd("prompt");
+    cmd.busy_policy = ANSWER_V1.into();
+    cmd.client_request_id = "council_one".into();
+    cmd.requested_run_id = cmd.client_request_id.clone();
+    cmd.message = "[Which? → First]".into();
+    cmd.choice = Some(serde_json::from_value(json!({"mode":"single","title":"Which?","options":[{"id":"a","label":"First"},{"id":"b","label":"Second"}],"selectedIds":["a"]})).unwrap());
+    cmd.entry_id = revision(
+        source["databaseId"].as_str().unwrap(),
+        source["restoreGeneration"].as_str().unwrap(),
+        source["sessions"][0]["revision"].as_i64().unwrap(),
+        &snapshot,
+        Some((&entry, CARD)),
+    )
+    .expect("completed card");
+    (state, cmd)
+}
+
+fn rejected(state: &AppState, cmd: RpcCommand) {
+    let id = cmd.client_request_id.clone();
+    let response = send(state, cmd);
+    assert_eq!(response["error_code"], "council_stale", "{response}");
+    let session = state.get_session("default").unwrap();
+    assert!(!session.read().scheduler.knows_request(&id));
+    assert!(session.read().scheduler.queued().is_empty());
+    assert!(state
+        .session_manager
+        .queued_receipt("default", &id)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn accepted_immediately_and_competing_answer_cannot_queue() {
+    let (state, cmd) = fixture();
+    let mut other = cmd.clone();
+    other.client_request_id = "council_two".into();
+    other.requested_run_id = other.client_request_id.clone();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let compete = |cmd: RpcCommand| {
+        let state = state.clone();
+        let barrier = barrier.clone();
+        tokio::task::spawn_blocking(move || {
+            barrier.wait();
+            let id = cmd.client_request_id.clone();
+            (id, send(&state, cmd))
+        })
+    };
+    let (one, two) = tokio::join!(compete(cmd), compete(other));
+    let (one, two) = (one.unwrap(), two.unwrap());
+    let ((winner, accepted), (loser, denied)) = if one.1["success"] == true {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert_eq!(accepted["data"]["accepted_state"], "running", "{accepted}");
+    assert_eq!(accepted["data"]["run_id"], winner);
+    assert_eq!(denied["error_code"], "council_stale", "{denied}");
+    let session = state.get_session("default").unwrap();
+    assert!(!session.read().scheduler.knows_request(&loser));
+    assert!(session.read().scheduler.queued().is_empty());
+    assert!(state
+        .session_manager
+        .queued_receipt("default", &loser)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn ordinary_prompt_winning_admission_cannot_be_followed_by_a_stale_answer() {
+    let (state, cmd) = fixture();
+    let mut plain = make_cmd("prompt");
+    plain.message = "moving on".into();
+    let response = send(&state, plain);
+    assert_eq!(response["data"]["accepted_state"], "running", "{response}");
+    rejected(&state, cmd);
+}
+
+#[tokio::test]
+async fn an_idle_runtime_is_not_enough_during_scheduler_or_task_handoff() {
+    let (state, cmd) = fixture();
+    let session = state.get_session("default").unwrap();
+    let scheduler = session.read().scheduler.clone();
+    scheduler
+        .accept(
+            "old",
+            Some("previous"),
+            crate::runtime::BusyPolicy::EnqueueIfBusy,
+            json!({}),
+        )
+        .unwrap();
+    scheduler.start_next(1).unwrap();
+    assert!(session.read().runtime.snapshot().is_none());
+    rejected(&state, cmd.clone());
+    scheduler.finish_active("previous").unwrap();
+    session.read().runtime.test_hold_task_slot();
+    rejected(&state, cmd);
+}
+
+#[test]
+fn restored_database_cannot_accept_the_original_answer() {
+    let (state, cmd) = fixture();
+    state
+        .session_manager
+        .test_execute("UPDATE storage_meta SET value='restored' WHERE key='restore_generation'");
+    rejected(&state, cmd);
+}
+
+#[test]
+fn refuses_changed_authority_permission_and_transcript_after_comparison() {
+    let (mut state, cmd) = fixture();
+    let session = state.get_session("default").unwrap();
+    state.agent_instance_id.push('2');
+    rejected(&state, cmd.clone());
+    state.agent_instance_id.pop();
+    session.write().set_permission_level("all");
+    rejected(&state, cmd.clone());
+    session.write().set_permission_level("none");
+    rejected(&state, cmd.clone());
+    session.write().set_permission_level("workspace");
+    session
+        .write()
+        .set_sandbox_policy(crate::sandbox::SandboxPolicy::from_mode("sandbox"));
+    rejected(&state, cmd.clone());
+    session
+        .write()
+        .set_sandbox_policy(crate::sandbox::SandboxPolicy::from_mode("manual"));
+    session.write().model.push('2');
+    rejected(&state, cmd.clone());
+    session.write().model.pop();
+    session
+        .read()
+        .compaction_in_progress
+        .store(true, Ordering::Release);
+    rejected(&state, cmd.clone());
+    session
+        .read()
+        .compaction_in_progress
+        .store(false, Ordering::Release);
+    state
+        .session_manager
+        .test_execute("UPDATE sessions SET revision=revision+1");
+    rejected(&state, cmd.clone());
+    state
+        .session_manager
+        .append_entries("default", &[SessionEntry::new_user("user", json!("newer"))])
+        .unwrap();
+    rejected(&state, cmd);
+}
+
+#[test]
+fn unknown_version_and_incomplete_guards_do_not_fall_back_to_ordinary_prompt() {
+    let (state, cmd) = fixture();
+    // The original generic parser is also the behavior of an older Agent.
+    assert!(crate::runtime::BusyPolicy::parse(ANSWER_V1).is_err());
+    assert!(crate::runtime::BusyPolicy::parse(SUBMIT_V1).is_err());
+    let mut next = cmd.clone();
+    next.busy_policy = "council_answer_v2".into();
+    assert_eq!(send(&state, next)["error_code"], "invalid_busy_policy");
+    let mut missing = cmd.clone();
+    missing.entry_id.clear();
+    rejected(&state, missing);
+    let mut missing = cmd;
+    missing.choice = None;
+    rejected(&state, missing);
+}
