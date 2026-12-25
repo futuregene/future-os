@@ -186,6 +186,8 @@ export function RailLoadMoreRow({
   testId?: string;
 }) {
   const { t } = useTranslation("layout");
+  if (count <= 0)
+    return null;
   return (
     <button
       className="flex h-7 w-full items-center rounded-md text-xs text-ink-muted transition-colors hover:bg-surface-subtle hover:text-ink-soft disabled:opacity-50"
