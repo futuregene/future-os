@@ -10,7 +10,10 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS council_verifications(
         seq INTEGER PRIMARY KEY, work TEXT NOT NULL REFERENCES council_entries(id) ON DELETE CASCADE,
         revision INTEGER NOT NULL, at_ms INTEGER NOT NULL, outcome TEXT NOT NULL,
-        build TEXT NOT NULL, UNIQUE(work,revision));").map_err(storage)
+        build TEXT NOT NULL, UNIQUE(work,revision));
+        CREATE TABLE IF NOT EXISTS council_reconciliations(
+        request TEXT PRIMARY KEY REFERENCES council_receipts(request_id) ON DELETE CASCADE,
+        checked_ms INTEGER NOT NULL);").map_err(storage)
 }
 
 pub(super) fn handoff(tx: &Transaction<'_>, work: &str, phase: &str, at: i64) -> Result<()> {
@@ -70,7 +73,7 @@ fn process_outcomes(db: &mut Connection) -> Result<()> {
         if bound {
             // An explicit verdict applies only to its matching source and target.
             // More clicks on the same run are not independent passing windows.
-            let evidence = evidence.chars().take(1024).collect::<String>();
+            let evidence = evidence.trim().chars().take(1024).collect::<String>();
             care::observe(
                 db,
                 &json!({"sourceId":source,"target":build,"atMs":at,
@@ -80,14 +83,12 @@ fn process_outcomes(db: &mut Connection) -> Result<()> {
         }
         // Run identity comes from the actual execution, never from the picker.
         // Missing telemetry is not a zero-cost, independently judged trial.
-        if let Ok(Some(record)) = crate::store::get_run(&run) {
-            if let (Some(provider), Some(id)) = (record.model_provider, record.model_id) {
-                let model = format!("{provider}/{id}");
-                policy::reflect(
-                    db,
-                    &json!({"runId":run,"projectId":project,"phase":phase,"atMs":at,"model":model,"outcome":outcome}),
-                )?;
+        if let Some((model, cost)) = results::telemetry(db, &run)? {
+            let mut sample = json!({"runId":run,"projectId":project,"phase":phase,"atMs":at,"model":model,"outcome":outcome});
+            if let Some(cost) = cost {
+                sample["costMicros"] = cost.into();
             }
+            policy::reflect(db, &sample)?;
         }
         db.execute(
             "DELETE FROM council_verifications WHERE revision=?1 AND work=?2",
@@ -98,6 +99,36 @@ fn process_outcomes(db: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+// Do not let the newest eight unknown requests starve older lost receipts.
+fn claim_checks(tx: &Transaction<'_>, at: i64) -> Result<Vec<(String, String)>> {
+    require_enabled(tx)?;
+    let mut stmt = tx
+        .prepare(
+            "SELECT r.request_id,r.session_id FROM council_receipts r
+         LEFT JOIN council_reconciliations c ON c.request=r.request_id
+         WHERE r.status IN ('pending','unknown') AND r.session_id IS NOT NULL
+          AND (c.checked_ms IS NULL OR c.checked_ms<=?1)
+         ORDER BY c.checked_ms, r.rowid LIMIT 8",
+        )
+        .map_err(storage)?;
+    let rows = stmt
+        .query_map([at - 30000], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    for (id, _) in &rows {
+        tx.execute(
+            "INSERT INTO council_reconciliations(request,checked_ms) VALUES(?,?)
+            ON CONFLICT(request) DO UPDATE SET checked_ms=excluded.checked_ms",
+            params![id, at],
+        )
+        .map_err(storage)?;
+    }
+    Ok(rows)
+}
+
 /// An interrupted submission can only be reconciled by an exact Agent receipt.
 /// Unknown results stay visible. No retry here can issue another prompt.
 async fn reconcile(who: &Account) -> Result<()> {
@@ -106,28 +137,22 @@ async fn reconcile(who: &Account) -> Result<()> {
             return Ok(Vec::new());
         }
         refresh(db)?;
-        let mut stmt = db
-            .prepare(
-                "SELECT r.request_id,r.session_id FROM council_receipts r
-            WHERE r.status IN ('pending','unknown') AND r.session_id IS NOT NULL
-            ORDER BY r.rowid DESC LIMIT 8",
-            )
-            .map_err(storage)?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(storage)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)
+        mutate(db, |tx| claim_checks(tx, now()))
     })
     .await?;
+    results::refresh(who).await?;
     for (request, session) in pending {
         who.check()?;
         if let Ok(Ok(Some(run))) =
             tokio::time::timeout(Duration::from_secs(4), gateway::lookup(&session, &request)).await
         {
-            database(who,move|db|mutate(db,|tx|{
-                require_enabled(tx)?;
-                ledger::settle(tx,&json!({"requestId":request,"sessionId":session,"runId":run,"status":"accepted"}))
-            })).await?;
+            database(who, move |db| {
+                mutate(db, |tx| {
+                    require_enabled(tx)?;
+                    let accepted = json!({"requestId":request,"sessionId":session,"runId":run,"status":"accepted"});
+                    ledger::settle(tx, &accepted)
+                })
+            }).await?;
         }
     }
     Ok(())
@@ -170,4 +195,40 @@ pub(crate) fn start() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checking_unknown_submissions_rotates_and_does_not_issue_a_new_request() {
+        let mut db = open(Path::new(":memory:")).unwrap();
+        db.execute("UPDATE council_settings SET enabled=1", [])
+            .unwrap();
+        for n in 0..10 {
+            let id = format!("request-{n}");
+            mutate(&mut db, |tx| {
+                ledger::reserve(tx, &json!({"op":"submit","requestId":id,"sessionId":"s"}))?;
+                ledger::settle(tx, &json!({"requestId":id,"status":"unknown"}))
+            })
+            .unwrap();
+        }
+        let first = mutate(&mut db, |tx| claim_checks(tx, 100_000)).unwrap();
+        let rest = mutate(&mut db, |tx| claim_checks(tx, 101_000)).unwrap();
+        assert_eq!(first.len(), 8);
+        assert_eq!(rest.len(), 2);
+        assert!(rest.iter().all(|item| !first.contains(item)));
+        assert!(mutate(&mut db, |tx| claim_checks(tx, 102_000))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            mutate(&mut db, |tx| claim_checks(tx, 130_000)).unwrap(),
+            first
+        );
+        let state = ledger::snapshot(&db).unwrap();
+        let receipts = items(&state, "receipts").unwrap();
+        assert_eq!(receipts.len(), 10);
+        assert!(receipts.iter().all(|r| r["status"] == "unknown"));
+    }
 }

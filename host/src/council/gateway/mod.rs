@@ -305,12 +305,29 @@ pub(crate) async fn lookup(session_id: &str, request_id: &str) -> Result<Option<
     Ok(found.then_some(run))
 }
 
-pub(crate) async fn submit(
+#[cfg(test)]
+async fn submit(
     session_id: &str,
     request_id: &str,
     text: &str,
     answer: Option<&Value>,
 ) -> Result<String> {
+    submit_checked(session_id, request_id, text, answer, |_| async { Ok(()) }).await
+}
+
+/// Run the host's final scope check after all discovery RPCs. The source run
+/// comes from the same Agent entry used to reconstruct the accepted choice.
+pub(super) async fn submit_checked<F, Fut>(
+    session_id: &str,
+    request_id: &str,
+    text: &str,
+    answer: Option<&Value>,
+    check: F,
+) -> Result<String>
+where
+    F: FnOnce(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
     if !key_ok(session_id)
         || !key_ok(request_id)
         || text.len() > 256 * 1024
@@ -368,6 +385,7 @@ pub(crate) async fn submit(
     if current.event_journal_error.is_some() {
         return Err(UNAVAILABLE.into());
     }
+    let parent = entry.as_ref().and_then(|e| e.run_id.clone());
     let (message, choice, policy, expectation) = if let Some(input) = answer {
         let entry = entry.ok_or(STALE)?;
         let reply = reply_text(&entry).ok_or(STALE)?;
@@ -401,6 +419,7 @@ pub(crate) async fn submit(
     );
     prompt.client_request_id = run.clone();
     prompt.entry_id = expectation;
+    check(parent).await?;
     let receipt = execute(&mut agent, prompt).await?;
     decode::decode_prompt_ack(&receipt)
         .filter(|ack| {

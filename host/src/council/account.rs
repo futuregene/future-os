@@ -47,6 +47,9 @@ fn path_for(root: &Path, platform: &str, user: &str) -> PathBuf {
 }
 
 fn root() -> Result<PathBuf> {
+    if let Some(dir) = future_rpc::home::future_home_override() {
+        return Ok(dir.join("council"));
+    }
     Ok(future_app_settings::app_dir()
         .map_err(|_| "COUNCIL_STORAGE")?
         .parent()
@@ -81,6 +84,69 @@ impl Account {
         }
         Ok(())
     }
+}
+
+// The public handle survives a host restart for local drafts, but never reuses
+// an old login after credential rotation. Only a salted, host-private binding
+// is stored; the handle itself is random and grants no authority.
+fn binding(scope: &str, stamp: &[u8; 32]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"council-login-v1")
+        .chain_update(scope.as_bytes())
+        .chain_update(stamp)
+        .finalize()
+        .into()
+}
+
+pub(super) fn init(db: &rusqlite::Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS council_login(
+        id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL, binding BLOB NOT NULL);",
+    )
+    .map_err(super::storage)
+}
+
+pub(super) fn remember(tx: &rusqlite::Transaction<'_>, account: &Account) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO council_login(id,scope,binding) VALUES(1,?,?)",
+        rusqlite::params![
+            account.scope,
+            binding(&account.scope, &account.stamp).as_slice()
+        ],
+    )
+    .map_err(super::storage)?;
+    Ok(())
+}
+
+fn recover(path: &Path, stamp: &[u8; 32]) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    if !path.is_file() {
+        return Ok(None);
+    }
+    if path.is_symlink() || path.parent().is_none_or(Path::is_symlink) {
+        return Err(super::STORAGE.into());
+    }
+    let db = super::ledger::open(path)?;
+    init(&db)?;
+    if !super::enabled(&db)? {
+        return Ok(None);
+    }
+    let old = db
+        .query_row(
+            "SELECT scope,binding FROM council_login WHERE id=1",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()
+        .map_err(super::storage)?;
+    if let Some((scope, value)) = old {
+        if Uuid::parse_str(&scope).is_ok() && binding(&scope, stamp).as_slice() == value {
+            return Ok(Some(scope));
+        }
+    }
+    drop(db);
+    super::disable_on_logout(path)?;
+    Ok(None)
 }
 
 /// Refresh once across simultaneous phone and desktop reads. No DB transaction
@@ -121,12 +187,17 @@ pub(super) async fn verified() -> Result<Option<Account>> {
         format!("id:{}", profile.user_id)
     };
     let path = path_for(&dir, &platform, &user);
+    let scope = if let Some(old) = cache.as_ref().filter(|old| old.path == path) {
+        old.scope.clone()
+    } else {
+        let location = path.clone();
+        crate::runtime::run_blocking(move || recover(&location, &stamp))
+            .await
+            .map_err(|_| super::STORAGE)??
+            .unwrap_or_else(|| Uuid::new_v4().to_string())
+    };
     let account = Account {
-        scope: cache
-            .as_ref()
-            .filter(|old| old.path == path)
-            .map(|old| old.scope.clone())
-            .unwrap_or_else(|| Uuid::new_v4().to_string()),
+        scope,
         path,
         stamp,
         checked: Instant::now(),
@@ -147,6 +218,28 @@ pub(crate) async fn sign_out() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_preserves_draft_scope_but_changed_credentials_disarm_the_host() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("db");
+        let who = Account {
+            path: path.clone(),
+            scope: Uuid::new_v4().to_string(),
+            stamp: [1; 32],
+            checked: Instant::now(),
+        };
+        let mut db = super::super::open(&path).unwrap();
+        let tx = db.transaction().unwrap();
+        remember(&tx, &who).unwrap();
+        tx.execute("UPDATE council_settings SET enabled=1", [])
+            .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(recover(&path, &who.stamp).unwrap(), Some(who.scope));
+        assert!(recover(&path, &[2; 32]).unwrap().is_none());
+        assert!(!super::super::enabled(&db).unwrap());
+        assert!(recover(&path, &who.stamp).unwrap().is_none());
+    }
 
     #[test]
     fn account_and_platform_are_distinct_and_paths_are_opaque() {

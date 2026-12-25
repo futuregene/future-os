@@ -7,7 +7,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+mod candidates;
 mod retrieval;
+pub(super) use candidates::{capture_verdict, discard_suggestion};
 pub(crate) use retrieval::resolve;
 
 #[cfg(test)]
@@ -206,7 +208,12 @@ fn advance(tx: &Transaction<'_>, project: &str, remove: bool) -> Result<(), Stri
     Ok(())
 }
 
-fn save(tx: &Transaction<'_>, memory: &Value, now: i64) -> Result<String, String> {
+fn save(
+    tx: &Transaction<'_>,
+    memory: &Value,
+    now: i64,
+    candidate_id: Option<&str>,
+) -> Result<String, String> {
     validate(memory)?;
     let project = key(&memory["projectId"])?;
     let start = memory
@@ -227,7 +234,12 @@ fn save(tx: &Transaction<'_>, memory: &Value, now: i64) -> Result<String, String
         .map(|v| scope_key(project, "build", v));
     let local = memory["access"] == "localOnly";
     let (item, revision) = match (memory.get("id"), memory.get("revision")) {
-        (None, None) => (Uuid::new_v4().to_string(), 1),
+        (None, None) => (
+            candidate_id
+                .map(str::to_owned)
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            1,
+        ),
         (Some(id), Some(_)) => (key(id)?.to_owned(), check_head(tx, project, memory)? + 1),
         _ => return Err(INVALID.into()),
     };
@@ -248,7 +260,7 @@ fn save(tx: &Transaction<'_>, memory: &Value, now: i64) -> Result<String, String
         "INSERT INTO council_memory_versions
          (project_id, item_id, revision, recorded_at, valid_from, valid_until,
           work_key, build_key, phases, required, local_only, state, body)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             project,
             item,
@@ -261,6 +273,11 @@ fn save(tx: &Transaction<'_>, memory: &Value, now: i64) -> Result<String, String
             phases,
             memory["required"] == true,
             local,
+            if candidate_id.is_some() {
+                "candidate"
+            } else {
+                "active"
+            },
             body
         ],
     )
@@ -274,7 +291,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, request: &Value) -> Result<Value, Stri
     let request_id = key(&request["requestId"])?;
     let now = number(&request["nowMs"])?;
     let item = match request["op"].as_str() {
-        Some("saveMemory") => save(tx, &request["memory"], now)?,
+        Some("saveMemory") => save(tx, &request["memory"], now, None)?,
         Some("forgetMemory") => {
             let project = key(&request["projectId"])?;
             let item = key(&request["id"])?;

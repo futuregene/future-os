@@ -4524,6 +4524,15 @@ mod bridge_tests {
         assert_eq!(reply["success"], json!(false), "got: {reply}");
         assert_eq!(reply["error"], json!("superseded"));
 
+        // A remote Council mutation is a business command too. Enabling it
+        // must not bypass the gate even if the client claims a login scope.
+        let reply = bridge.call(json!({
+            "id":unique("cmd"),"type":"council_request",
+            "councilRequest":{"op":"enable","enabled":true,"requestId":"enable","scopeId":"not-a-login"}
+        })).await;
+        assert_eq!(reply["success"], false, "{reply}");
+        assert_eq!(reply["error"], "superseded");
+
         // The one command a standby device may speak.
         let reply = bridge
             .call(json!({ "id": unique("cmd"), "type": "takeover" }))
@@ -4532,6 +4541,18 @@ mod bridge_tests {
         assert_eq!(reply["data"]["control"], json!("active"));
         assert_eq!(reply["data"]["previous"], json!(other));
         assert!(SUPERVISOR.in_control(&bridge.pair_id));
+
+        // The same connection now reaches the Council handler. Control does
+        // not imply a platform login or disclosure of the previous inbox.
+        let status = bridge
+            .call(json!({
+                "id":unique("cmd"),"type":"council_request","councilRequest":{"op":"status"}
+            }))
+            .await;
+        assert_eq!(status["success"], true, "{status}");
+        assert_eq!(status["data"]["signedIn"], false);
+        assert_eq!(status["data"]["enabled"], false);
+        assert_eq!(status["data"]["sessions"], json!([]));
 
         // …and business commands work again, from the same connection.
         let reply = bridge

@@ -60,6 +60,9 @@ fn fingerprint(request: &Value) -> Result<Vec<u8>> {
     // even when they generated different IDs and arrived at different times.
     fields.remove("requestId");
     fields.remove("nowMs");
+    // The host checks the current login handle before opening this account's
+    // database. Rotating that handle on restart must not orphan a receipt.
+    fields.remove("scopeId");
     payload.sort_all_objects();
     Ok(Sha256::digest(payload.to_string().as_bytes()).to_vec())
 }
@@ -176,6 +179,12 @@ pub(crate) fn settle(tx: &Transaction<'_>, incoming: &Value) -> Result<()> {
         "UPDATE council_receipts SET status=?,session_id=?,run_id=?,entry_id=?,detail=? WHERE request_id=? AND status=?",
         params![status,session,run,entry,detail,key,from]
     ).map_err(storage)?)?;
+    // A proven pre-admission rejection did not consume the question. Preserve
+    // its request/receipt for replay, but allow an explicit corrected answer
+    // under a fresh id. Never release an uncertain or accepted claim.
+    if status == "rejected" && from != "unknown" {
+        tx.execute("UPDATE council_receipts SET question_id=NULL WHERE request_id=? AND operation='answer'", [key]).map_err(storage)?;
+    }
     // Do not translate 'accepted' into delivered, or an uncertain result into a
     // failure. Only the original submission can update this work's dispatch.
     if status != "saved" {

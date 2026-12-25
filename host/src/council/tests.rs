@@ -143,6 +143,29 @@ fn only_a_matching_human_verdict_reaches_the_observer_and_rework_reopens_it() {
             "{outcome}"
         );
     }
+    let private = memory::snapshot_for_ui(&db, &pid, true).unwrap();
+    let notes = items(&private, "memories").unwrap();
+    assert_eq!(notes.len(), 1, "one corrected candidate per work");
+    let note = &notes[0];
+    assert_eq!(note["state"], "candidate");
+    assert!(note["text"].as_str().unwrap().contains("rework"));
+    assert_eq!(memory::snapshot(&db, &pid).unwrap()["memories"], json!([]));
+    let query = json!({"projectId":pid,"workId":"another","phase":"review","destination":"local","nowMs":at+20,"topics":["review"],"optionalSlots":6});
+    assert_eq!(memory::resolve(&db, &query).unwrap()["items"], json!([]));
+    write(
+        &mut db,
+        json!({"op":"forgetMemory","projectId":pid,"id":note["id"],"revision":note["revision"]}),
+    );
+    let rev = ledger::snapshot(&db).unwrap()["entries"][0]["revision"].clone();
+    write(
+        &mut db,
+        json!({"op":"resolveWork","id":work,"revision":rev,"buildId":"build42","outcome":"failed","evidence":"different evidence"}),
+    );
+    assert_eq!(
+        memory::snapshot_for_ui(&db, &pid, true).unwrap()["memories"],
+        json!([]),
+        "forgotten suggestions cannot regenerate on another verdict"
+    );
 }
 
 #[test]

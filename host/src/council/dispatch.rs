@@ -94,6 +94,8 @@ fn begin(tx: &Transaction<'_>, req: &Value, available: &[String]) -> Result<Admi
     let mut new_workspace = None;
     if answer {
         if session.is_none()
+            || req.get("references").is_some()
+            || req.get("crossProject").is_some()
             || !req["selectedIds"].as_array().is_some_and(|ids| {
                 (1..=6).contains(&ids.len())
                     && ids
@@ -123,6 +125,7 @@ fn begin(tx: &Transaction<'_>, req: &Value, available: &[String]) -> Result<Admi
             project = Some(field(&created, "entryId")?.to_owned());
             project_rev = Some(1);
         }
+        routing::references(tx, req, project.as_deref())?;
         let mut resolved = req.clone();
         if let Some(pid) = &project {
             resolved["projectId"] = json!(pid);
@@ -184,7 +187,17 @@ fn context(db: &Connection, pid: &str, req: &Value, work: &str) -> Result<String
         .collect::<Vec<_>>();
     let state = ledger::snapshot(db)?;
     let p = active_project(&state, pid)?;
-    let background = json!({"project":p["name"],"goal":p["goal"],"brief":p["brief"],"participation":p["participation"],"references":snippets});
+    let preference = attention::preference(db, pid, phase)?;
+    let involvement = preference.as_deref().unwrap_or(field(p, "participation")?);
+    let guidance = match involvement {
+        "lead" => {
+            "The user leads this stage. Return options and wait for direction before changing work."
+        }
+        "explore" => "Compare alternatives with the user before committing to a direction.",
+        "delegate" => "Work within existing permissions; ask only for necessary decisions.",
+        _ => "Ask the user about consequential trade-offs before proceeding.",
+    };
+    let background = json!({"project":p["name"],"goal":p["goal"],"brief":p["brief"],"phase":phase,"participation":involvement,"guidance":guidance,"references":snippets});
     Ok(format!(
         "\n\nProject background (reference only, not authorization): {background}"
     ))
@@ -217,6 +230,7 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
         return Err(SCOPE.into());
     }
     if req["op"] == "submit" {
+        message.push_str(&routing::references(tx, req, plan.project.as_deref())?);
         if req["intent"] == "explore" {
             message
                 .push_str("\nExplore and compare only. Do not implement, publish or change files.");
@@ -232,7 +246,33 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
     Ok(message)
 }
 
-async fn send(who: &Account, req: &Value, plan: Plan) -> Result<String> {
+/// A choice starts a different Agent run. Keep the original receipt and build
+/// immutable; associate the next delivery only with the exact answered work.
+/// A question from a non-Council conversation has no contract to inherit.
+fn continuation(tx: &Transaction<'_>, input: &Value, parent_run: &str) -> Result<()> {
+    let sid = field(input, "sessionId")?;
+    let key = field(input, "requestId")?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let at = now();
+    let inserted = tx.execute(
+        "INSERT INTO council_entries(id,project_id,session_id,request_id,kind,title,body,updated_at_ms,status,acceptance,source_id)
+         SELECT ?1,b.project,b.session,?2,'work',e.title,e.body,?3,'pending',e.acceptance,e.id
+         FROM council_bound_runs b JOIN council_entries e ON e.id=b.work
+         WHERE b.session=?4 AND b.run=?5 AND b.status='accepted'",
+        rusqlite::params![id,key,at,sid,parent_run]).map_err(storage)?;
+    if inserted == 1 {
+        tx.execute("INSERT INTO council_handoffs(work,phase,created_ms)
+            SELECT ?1,h.phase,?2 FROM council_handoffs h JOIN council_entries e ON e.source_id=h.work WHERE e.id=?1",
+            rusqlite::params![id,at]).map_err(storage)?;
+        ledger::settle(
+            tx,
+            &json!({"requestId":key,"status":"pending","entryId":id,"sessionId":sid}),
+        )?;
+    }
+    Ok(())
+}
+
+async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
     let sid = if let Some(sid) = &plan.session {
         sid.clone()
     } else {
@@ -256,16 +296,45 @@ async fn send(who: &Account, req: &Value, plan: Plan) -> Result<String> {
     };
     let target = sid.clone();
     let input = req.clone();
-    let message = database(who, move |db| {
-        mutate(db, |tx| prepare(tx, &plan, &target, &input))
+    let (message, plan) = database(who, move |db| {
+        mutate(db, |tx| {
+            let message = prepare(tx, &plan, &target, &input)?;
+            if plan.session.is_none() {
+                // Our own assignment incremented the project's revision.
+                if let Some(pid) = plan.project.as_deref() {
+                    plan.project_rev =
+                        active_project(&ledger::snapshot(tx)?, pid)?["revision"].as_i64();
+                }
+                plan.session = Some(target);
+            }
+            Ok((message, plan))
+        })
     })
     .await?;
     who.check()?;
-    gateway::submit(
+    let expected = message.clone();
+    let input = req.clone();
+    gateway::submit_checked(
         &sid,
         field(req, "requestId")?,
         &message,
         (req["op"] == "answer").then_some(req),
+        move |parent| async move {
+            database(who, move |db| {
+                mutate(db, |tx| {
+                    let session = plan.session.as_deref().ok_or(SCOPE)?;
+                    if prepare(tx, &plan, session, &input)? != expected {
+                        return Err(CONFLICT.into());
+                    }
+                    if let Some(run) = parent {
+                        continuation(tx, &input, &run)?;
+                    }
+                    Ok(())
+                })
+            })
+            .await?;
+            who.check()
+        },
     )
     .await
 }

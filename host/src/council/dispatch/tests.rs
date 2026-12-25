@@ -84,6 +84,34 @@ fn same_question_has_one_winner_even_after_reopening_and_empty_supplement() {
 }
 
 #[test]
+fn new_login_recovers_the_claim_but_only_definite_rejection_allows_a_new_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(&tmp.path().join("db")).unwrap();
+    setup(&mut db);
+    let mut q = json!({"op":"answer","sessionId":"s1","questionId":"question-1","selectedIds":["invalid"],"text":"","requestId":"phone","scopeId":"first","nowMs":now()});
+    admit(&mut db, &q);
+    mutate(&mut db, |tx| {
+        ledger::settle(tx, &json!({"requestId":"phone","status":"rejected"}))
+    })
+    .unwrap();
+    q["scopeId"] = "second".into();
+    let Admission::Existing(receipt) = mutate(&mut db, |tx| begin(tx, &q, &[])).unwrap() else {
+        panic!("replayed a rejected request")
+    };
+    assert_eq!(receipt["status"], "rejected");
+    q["requestId"] = "retry".into();
+    q["selectedIds"] = json!(["first"]);
+    admit(&mut db, &q);
+    mutate(&mut db, |tx| {
+        ledger::settle(tx, &json!({"requestId":"retry","status":"unknown"}))
+    })
+    .unwrap();
+    q["requestId"] = "another".into();
+    q["selectedIds"] = json!(["second"]);
+    assert!(matches!(mutate(&mut db, |tx| begin(tx, &q, &[])),Err(code) if code==CONFLICT));
+}
+
+#[test]
 fn a_moved_session_cannot_receive_a_stale_handoff() {
     let tmp = tempfile::tempdir().unwrap();
     let mut db = open(&tmp.path().join("db")).unwrap();

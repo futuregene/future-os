@@ -279,6 +279,30 @@ async fn exercise_council() {
         json!([{"id":"short","label":"Brief"},{"id":"long","label":"Detailed"}])
     );
     assert!(!q["id"].as_str().unwrap().is_empty());
+    let pid = view["projects"][0]["id"].as_str().unwrap();
+    let work_id = first["entryId"].as_str().unwrap();
+    let original = entry(&view, work_id);
+    let advice = local(json!({"op":"suggest","scopeId":scope,"phase":"plan","text":"Compare again", "intent":"explore",
+        "references":[{"id":work_id,"title":original["title"]}]})).await.unwrap();
+    assert_eq!(advice["suggestion"]["projectId"], pid);
+    assert!(
+        advice["suggestion"]["sessionId"].is_null(),
+        "do not preselect a conversation waiting for a decision"
+    );
+    let until = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 60_000;
+    let reminder = json!({"op":"snooze","scopeId":scope,"sessionId":sid,"questionId":q["id"],"requestId":"later","untilMs":until});
+    let later = local(reminder.clone()).await.unwrap();
+    assert_eq!(later["attention"][0]["questionId"], q["id"]);
+    assert_eq!(later["sessions"][0]["question"], *q);
+    let participation=local(json!({"op":"phaseParticipation","scopeId":scope,"projectId":pid,"requestId":"preference","phase":"plan","participation":"lead","revision":0})).await.unwrap();
+    assert_eq!(
+        participation["phasePreferences"][0]["participation"],
+        "lead"
+    );
     let answer = json!({"op":"answer", "scopeId":scope, "requestId":"answer", "sessionId":sid,
         "questionId":q["id"], "selectedIds":["long"], "text":""});
     let answered = local(answer.clone()).await.unwrap();
@@ -310,4 +334,63 @@ async fn exercise_council() {
     assert_eq!(last["status"], "completed");
     assert_eq!(last["summary"], DONE);
     assert!(last.get("question").is_none(), "{last}");
+    let mut stale = reminder;
+    stale["requestId"] = "late-phone".into();
+    assert_eq!(local(stale).await.unwrap_err().to_string(), "COUNCIL_STALE");
+    let original = entry(&final_view, work_id);
+    assert_eq!(original["runId"], run);
+    assert_eq!(
+        original["status"], "accepted",
+        "neither an Agent reply nor a choice verifies a build"
+    );
+    let followup_id = second["entryId"]
+        .as_str()
+        .expect("answer continues the same contract");
+    let continuation = entry(&final_view, followup_id);
+    assert_eq!(continuation["sourceId"], work_id);
+    assert_eq!(continuation["runId"], next);
+    assert_eq!(continuation["accept"], original["accept"]);
+    let work_id = followup_id;
+    let artifact = continuation["artifacts"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing proof: {continuation}"));
+    let preview = local(json!({"op":"preview","scopeId":scope,"artifactId":artifact,"id":work_id,"revision":continuation["revision"]})).await.unwrap();
+    assert_eq!(preview["preview"]["content"], DONE);
+    assert_eq!(preview["preview"]["runId"], next);
+    let digest = &preview["preview"]["digest"];
+    assert_eq!(digest.as_str().unwrap().len(), 64);
+    let delivered=local(json!({"op":"resolveWork","scopeId":scope,"requestId":"delivery","id":work_id,"revision":continuation["revision"],"buildId":"report-v1","outcome":"delivered","evidence":"Report available for review","artifactId":artifact,"artifactDigest":digest})).await.unwrap();
+    let report = entry(&delivered, work_id);
+    assert_eq!(report["status"], "delivered");
+    let invalid = json!({"op":"resolveWork","scopeId":scope,"requestId":"wrong-build","id":work_id,"revision":report["revision"],"buildId":"report-v2","outcome":"verified","evidence":"Different version"});
+    assert_eq!(
+        local(invalid).await.unwrap_err().to_string(),
+        "COUNCIL_CONFLICT"
+    );
+    let feedback=local(json!({"op":"feedback","scopeId":scope,"requestId":"feedback","sourceId":work_id,"revision":report["revision"],"buildId":"report-v1","text":"Add a contents page"})).await.unwrap();
+    assert_eq!(entry(&feedback, work_id)["status"], "delivered");
+    assert_eq!(
+        entry(&feedback, feedback["receipt"]["entryId"].as_str().unwrap())["sourceId"],
+        work_id
+    );
+    let closed = local(json!({"op":"enable","scopeId":scope,"requestId":"off","enabled":false}))
+        .await
+        .unwrap();
+    assert_eq!(closed["projects"], json!([]));
+    assert_eq!(
+        local(json!({"op":"snapshot","scopeId":scope}))
+            .await
+            .unwrap_err()
+            .to_string(),
+        "COUNCIL_DISABLED"
+    );
+}
+
+fn entry<'a>(view: &'a Value, id: &str) -> &'a Value {
+    view["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == id)
+        .unwrap()
 }

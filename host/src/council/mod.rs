@@ -1,12 +1,16 @@
 //! Council's authority is the executing host, not the window or the currently
 //! selected conversation. Local and paired readers enter through the same gate.
 mod account;
+mod artifacts;
+mod attention;
 mod care;
 mod dispatch;
 mod gateway;
 mod ledger;
 mod memory;
 mod policy;
+mod results;
+mod routing;
 mod watch;
 
 use std::path::Path;
@@ -115,10 +119,14 @@ fn disable_on_logout(path: &Path) -> Result<()> {
 
 fn open(path: &Path) -> Result<Connection> {
     let db = ledger::open(path)?;
+    account::init(&db)?;
     care::init(&db)?;
     memory::init(&db)?;
     policy::init(&db)?;
+    attention::init(&db)?;
     watch::init(&db)?;
+    results::init(&db)?;
+    artifacts::init(&db)?;
     Ok(db)
 }
 
@@ -159,8 +167,10 @@ fn project_view(db: &mut Connection, scope: &str, local: bool, project: &str) ->
     require_enabled(&tx)?;
     let mut view = status(scope, true);
     merge(&mut view, ledger::snapshot(&tx)?)?;
+    artifacts::project(&tx, &mut view)?;
     merge(&mut view, care::snapshot(&tx)?)?;
     merge(&mut view, policy::snapshot(&tx)?)?;
+    merge(&mut view, attention::snapshot(&tx, now())?)?;
     if !project.is_empty() {
         check_project(&view, project)?;
         let memories = if local {
@@ -237,11 +247,19 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
             policy::apply(tx, req)?;
             Ok(receipt)
         }
-        "participation" | "mark" | "feedback" | "forgetEntry" => ledger::apply(tx, req),
+        "participation" | "mark" | "feedback" => ledger::apply(tx, req),
+        "forgetEntry" => {
+            let receipt = ledger::apply(tx, req)?;
+            memory::discard_suggestion(tx, field(req, "id")?)?;
+            Ok(receipt)
+        }
+        "snooze" | "phaseParticipation" => attention::apply(tx, req),
         "saveEntry" if req["kind"] == "idea" => ledger::apply(tx, req),
         "resolveWork" => {
+            artifacts::bind(tx, req)?;
             let receipt = ledger::apply(tx, req)?;
             watch::outcome(tx, req)?;
+            memory::capture_verdict(tx, req)?;
             Ok(receipt)
         }
         "saveDuty" => {
@@ -280,7 +298,17 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
     }
 }
 
+#[cfg(test)]
 fn store(db: &mut Connection, req: &Value, local: bool) -> Result<Value> {
+    store_bound(db, req, local, None)
+}
+
+fn store_bound(
+    db: &mut Connection,
+    req: &Value,
+    local: bool,
+    binding: Option<&Account>,
+) -> Result<Value> {
     mutate(db, |tx| {
         if req["op"] != "enable" {
             require_enabled(tx)?;
@@ -289,14 +317,31 @@ fn store(db: &mut Connection, req: &Value, local: bool) -> Result<Value> {
             return Ok(receipt);
         }
         let receipt = apply(tx, req, local)?;
+        if req["op"] == "enable" {
+            if req["enabled"] == true {
+                if let Some(account) = binding {
+                    account.check()?;
+                    account::remember(tx, account)?;
+                }
+            } else {
+                tx.execute("DELETE FROM council_login", [])
+                    .map_err(storage)?;
+            }
+        }
         ledger::settle(tx, &receipt)?;
         Ok(receipt)
     })
 }
 
-async fn catalogue() -> (Result<Vec<Value>>, Vec<String>) {
+async fn catalogue(tracked: &[String]) -> (Result<Vec<Value>>, Vec<String>) {
     let (sessions, models) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(14), gateway::sessions()),
+        tokio::time::timeout(Duration::from_secs(14), async {
+            if tracked.is_empty() {
+                gateway::sessions().await
+            } else {
+                gateway::sessions_for(tracked).await
+            }
+        }),
         tokio::time::timeout(
             Duration::from_secs(6),
             crate::agent_bridge::list_agent_models()
@@ -320,7 +365,15 @@ async fn snapshot(
     project: String,
     receipt: Option<Value>,
 ) -> Result<Value> {
-    let (sessions, models) = catalogue().await;
+    let focus = project.clone();
+    let tracked = database(who,move|db| {
+        require_enabled(db)?;
+        let mut query = db.prepare("SELECT session_id FROM council_memberships ORDER BY project_id=?1 DESC, rowid DESC LIMIT 512").map_err(storage)?;
+        let rows = query.query_map([focus],|r| r.get::<_,String>(0)).map_err(storage)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)
+    }).await?;
+    let ((sessions, models), captured) = tokio::join!(catalogue(&tracked), results::refresh(who));
+    captured?;
     let scope = who.scope.clone();
     let mut view = database(who, move |db| {
         watch::refresh(db)?;
@@ -363,6 +416,53 @@ async fn request(mut req: Value, local: bool) -> Result<Value> {
     if !on && op != "enable" {
         return Err(DISABLED.into());
     }
+    if op == "preview" {
+        let mut view = snapshot(&who, local, String::new(), None).await?;
+        view["preview"] = database(&who, move |db| {
+            let tx = db.transaction().map_err(storage)?;
+            artifacts::preview(&tx, &req)
+        })
+        .await?;
+        who.check()?;
+        return Ok(view);
+    }
+    if op == "suggest" {
+        // Recommendations are read only. Do not let an input carry a permit,
+        // an acceptance contract, or a request id into shadow accounting.
+        let mut view = snapshot(&who, local, String::new(), None).await?;
+        let models = items(&view, "models")?
+            .iter()
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        let mut suggestion = database(&who, move |db| {
+            let tx = db.transaction().map_err(storage)?;
+            require_enabled(&tx)?;
+            let mut suggested = routing::suggest(&tx, &req)?;
+            let query = json!({"op":"submit","phase":req["phase"]});
+            if let Ok(route) = policy::select_scoped(&tx, &query, &models, &[], None) {
+                if let Some(model) = route.suggestion.or(route.selected) {
+                    suggested["model"] = model.into();
+                }
+            }
+            tx.rollback().map_err(storage)?;
+            Ok(suggested)
+        })
+        .await?;
+        if let Some(sid) = suggestion["sessionId"].as_str() {
+            if !items(&view, "sessions")?
+                .iter()
+                .any(|s| s["id"] == sid && s["question"].is_null() && s["status"] != "approval")
+            {
+                suggestion
+                    .as_object_mut()
+                    .ok_or(STORAGE)?
+                    .remove("sessionId");
+            }
+        }
+        who.check()?;
+        view["suggestion"] = suggestion;
+        return Ok(view);
+    }
     if op == "snapshot" {
         let pid = req
             .get("projectId")
@@ -377,10 +477,19 @@ async fn request(mut req: Value, local: bool) -> Result<Value> {
     let mut receipt = if matches!(op.as_str(), "submit" | "answer") {
         dispatch::execute(&who, req).await?
     } else {
-        if op == "assign" && !req["projectId"].is_null() {
-            by_id(&gateway::sessions().await?, field(&req, "sessionId")?)?;
+        if op == "snooze" || (op == "assign" && !req["projectId"].is_null()) {
+            let sid = field(&req, "sessionId")?;
+            let sessions = gateway::sessions_for(&[sid.to_owned()]).await?;
+            let session = by_id(&sessions, sid)?;
+            if op == "snooze"
+                && (session["status"] != "waiting"
+                    || session["question"]["id"] != field(&req, "questionId")?)
+            {
+                return Err("COUNCIL_STALE".into());
+            }
         }
-        database(&who, move |db| store(db, &req, local)).await?
+        let account = who.clone();
+        database(&who, move |db| store_bound(db, &req, local, Some(&account))).await?
     };
     // Different devices can alias one identical answer. Acknowledge this
     // device's own id; the canonical receipt remains in the durable list.
