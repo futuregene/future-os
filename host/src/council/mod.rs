@@ -222,7 +222,8 @@ fn snapshot_view(
     merge(&mut view, care::snapshot(&tx)?)?;
     merge(&mut view, policy::snapshot(&tx)?)?;
     merge(&mut view, learning::snapshot(&tx)?)?;
-    merge(&mut view, attention::snapshot(&tx, now())?)?;
+    let reminders = attention::for_reader(&tx, &view["sessions"], now())?;
+    merge(&mut view, reminders)?;
     if !project.is_empty() {
         check_project(&view, project)?;
         let memories = if local {

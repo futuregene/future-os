@@ -5,7 +5,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
-use super::{field, storage, Result, CONFLICT, INVALID};
+use super::{field, storage, Result, CONFLICT, INVALID, STORAGE};
 
 #[cfg(test)]
 mod tests;
@@ -84,6 +84,37 @@ pub(super) fn snapshot(db: &Connection, now: i64) -> Result<Value> {
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(storage)?;
     Ok(json!({"attention":attention,"phasePreferences":phases}))
+}
+
+/// A snooze hides a question temporarily; waking it must not erase the
+/// recorded deadline. Keep deadline-only rows out of the active snooze set.
+/// Bind to the projected question ID, including the project epoch.
+pub(super) fn for_reader(db: &Connection, sessions: &Value, at: i64) -> Result<Value> {
+    let mut view = snapshot(db, at)?;
+    let mut stmt = db
+        .prepare_cached(
+            "SELECT due_ms FROM council_attention_snoozes WHERE session_id=?1 AND question_id=?2
+         AND until_ms<=?3 AND due_ms IS NOT NULL AND purge_ms>?3",
+        )
+        .map_err(storage)?;
+    let rows = view["attention"].as_array_mut().ok_or(STORAGE)?;
+    for item in sessions.as_array().ok_or(STORAGE)? {
+        if item["status"] != "waiting" {
+            continue;
+        }
+        let Some(question) = item["question"]["id"].as_str() else {
+            continue;
+        };
+        let session = field(item, "id")?;
+        let due = stmt
+            .query_row(params![session, question, at], |row| row.get::<_, i64>(0))
+            .optional()
+            .map_err(storage)?;
+        if let Some(due) = due {
+            rows.push(json!({"sessionId":session,"questionId":question,"dueMs":due,"untilMs":0}));
+        }
+    }
+    Ok(view)
 }
 
 fn id<'a>(req: &'a Value, key: &str) -> Result<&'a str> {

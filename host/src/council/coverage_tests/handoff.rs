@@ -498,6 +498,11 @@ async fn preview_reads_only_the_selected_work_and_a_negative_verdict_uses_its_ac
     let preview = json!({"op":"preview","id":work["id"],"revision":work["revision"],"artifactId":work["artifacts"][0]["id"]});
     let before = mock.requests().len();
     let inspected = send(scope, preview.clone()).await.unwrap();
+    let mut local_request = preview.clone();
+    local_request["scopeId"] = scope.to_string().into();
+    let local_result = local(local_request).await.unwrap();
+    assert!(local_result.get("_councilPageEpoch").is_none());
+    assert_eq!(local_result["preview"], inspected["preview"]);
     assert_eq!(mock.requests().len(), before);
     assert_eq!(inspected["entries"], json!([work]));
     assert_eq!(inspected["preview"]["content"], "Search results");

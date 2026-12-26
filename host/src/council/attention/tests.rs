@@ -153,6 +153,32 @@ fn a_woken_or_cancelled_reminder_does_not_let_an_old_client_skip_the_deadline() 
 }
 
 #[test]
+fn a_known_deadline_remains_visible_after_wake_only_for_the_same_live_question() {
+    let mut db = memory();
+    let mut input = snooze("first", "s", "v1", 150);
+    input["dueMs"] = json!(200);
+    store(&mut db, input).unwrap();
+    let mut view = json!({"sessions":[{"id":"s","status":"waiting","question":{"id":"v1"}},
+        {"id":"other","status":"waiting","question":{"id":"v1"}},
+        {"id":"queue","status":"waiting"}]});
+    let read = |v: &Value, at| for_reader(&db, &v["sessions"], at).unwrap()["attention"].clone();
+    assert_eq!(read(&view, 130)[0]["untilMs"], 150);
+    let awake = read(&view, 150);
+    assert_eq!(
+        awake,
+        json!([{"sessionId":"s","questionId":"v1","dueMs":200,"untilMs":0}])
+    );
+    assert_eq!(
+        read(&view, 210),
+        awake,
+        "overdue is not the same as answered"
+    );
+    view["sessions"][0]["question"]["id"] = "v2".into();
+    assert_eq!(read(&view, 150), json!([]));
+    assert_eq!(read(&json!({"sessions":[]}), 150), json!([]));
+}
+
+#[test]
 fn invalid_native_approval_and_bad_timestamps_are_not_snoozable() {
     let mut db = memory();
     for (field, bad) in [
