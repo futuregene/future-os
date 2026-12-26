@@ -52,6 +52,11 @@ pub fn reply_text(entry: &Entry) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
+fn completed_choice(entry: &Entry, text: &str) -> bool {
+    entry.run.as_ref().and_then(|run| run.status.as_deref()) == Some("completed")
+        && crate::prompt::reply_offers_choice(text)
+}
+
 /// Shared with the host. A revision is an expectation, not a capability:
 /// only the authenticated host can decide which card and options to offer.
 /// A missing answer cannot be mistaken for a free-form continuation.
@@ -79,10 +84,9 @@ pub fn revision(
         return None;
     }
     let (kind, tail) = if let Some((entry, text)) = answer {
-        if entry.run.as_ref()?.status.as_deref() != Some("completed")
-            || entry.id.is_empty()
+        if entry.id.is_empty()
             || entry.run_id.as_deref()?.is_empty()
-            || !crate::prompt::reply_offers_choice(text)
+            || !completed_choice(entry, text)
         {
             return None;
         }
@@ -115,14 +119,17 @@ pub fn revision(
     Some(format!("q_{digest}"))
 }
 
-/// Read one bounded display row, exactly as the host did. A fragmented or
-/// partial reply cannot be used to admit an answer.
-fn last_entry(sess: &ServerSession) -> Result<Entry> {
+/// Read one bounded display row, exactly as the host did. Only an empty
+/// history has no row; a partial reply cannot rule out a pending choice.
+fn last_entry(sess: &ServerSession) -> Result<Option<Entry>> {
     let read = |offset| {
         sess.session_manager
             .read_history_page(&sess.session_id, None, Some(offset), Some(1), None)
     };
     let total = read(i64::MAX)?["total"].as_i64().context("missing count")?;
+    if total == 0 {
+        return Ok(None);
+    }
     ensure!(total > 0);
     let mut page: SessionEntriesPage = serde_json::from_value(read(total - 1)?)?;
     ensure!(
@@ -133,7 +140,7 @@ fn last_entry(sess: &ServerSession) -> Result<Entry> {
             && !page.truncated
             && page.entries.len() == 1
     );
-    page.entries.pop().context("missing reply")
+    Ok(page.entries.pop())
 }
 
 /// Restrict only the immediate run. Its permission is copied at acceptance;
@@ -214,11 +221,16 @@ pub(super) fn check(state: &AppState, sess: &ServerSession, cmd: &RpcCommand) ->
         ensure!(sess.source_meta["initialModel"] == sess.model);
     }
     let snapshot = super::session_state(state, sess, None);
-    let entry = answering.then(|| last_entry(sess)).transpose()?;
-    let reply = entry.as_ref().and_then(reply_text);
-    let answer = match &entry {
-        Some(row) => Some((row, reply.as_deref().context("not a reply")?)),
-        None => None,
+    // A submit revision can be current even when the last turn now needs
+    // an answer. Check the display row under the enqueue lock on every path.
+    let entry = last_entry(sess)?;
+    let text = entry.as_ref().and_then(reply_text);
+    let reply = entry.as_ref().zip(text.as_deref());
+    let answer = if answering {
+        Some(reply.context("not a reply")?)
+    } else {
+        ensure!(!reply.is_some_and(|(row, text)| completed_choice(row, text)));
+        None
     };
     let source = sess
         .session_manager

@@ -12,24 +12,39 @@ fn send(state: &AppState, cmd: RpcCommand) -> Value {
 }
 
 fn fixture() -> (AppState, RpcCommand) {
+    let state = with_reply(CARD, RUN_STATE_COMPLETED);
+    let cmd = answer(&state);
+    (state, cmd)
+}
+
+fn with_reply(text: &str, status: &str) -> AppState {
+    with_history(turn("first", text, status))
+}
+
+fn turn(id: &str, text: &str, status: &str) -> Vec<SessionEntry> {
+    let mut user = SessionEntry::new_user("user", json!("choose"));
+    let mut reply = SessionEntry::new_assistant(json!([{"type":"text","text":text}]), vec![]);
+    for entry in [&mut user, &mut reply] {
+        entry.meta = Some(json!({"run_id":id}));
+    }
+    let terminal = SessionEntry::run_terminal(id, status, 2, 100, None);
+    vec![user, reply, terminal]
+}
+
+fn with_history(entries: Vec<SessionEntry>) -> AppState {
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
-    let mut user = SessionEntry::new_user("user", json!("choose"));
-    let mut reply = SessionEntry::new_assistant(json!([{"type":"text","text":CARD}]), vec![]);
-    for entry in [&mut user, &mut reply] {
-        entry.meta = Some(json!({"run_id":"first"}));
-    }
-    let terminal = SessionEntry::run_terminal("first", RUN_STATE_COMPLETED, 2, 100, None);
-    save_via(&state, "default", "mock", vec![user, reply, terminal]);
+    let fresh = entries.is_empty();
+    save_via(&state, "default", "mock", entries);
     {
         let mut sess = session.write();
         sess.set_permission_level("workspace");
         sess.set_sandbox_policy(crate::sandbox::SandboxPolicy::from_mode("manual"));
         std::fs::create_dir_all(&sess.cwd).unwrap();
-        sess.history_loaded = false;
+        // New sessions start loaded. Only persisted histories need restoration.
+        sess.history_loaded = fresh;
     }
-    let cmd = answer(&state);
-    (state, cmd)
+    state
 }
 
 fn answer(state: &AppState) -> RpcCommand {
@@ -40,7 +55,7 @@ fn answer(state: &AppState) -> RpcCommand {
     let source = &send(state, presence)["data"];
     let snapshot: State =
         serde_json::from_value(send(state, make_cmd("get_state"))["data"].clone()).unwrap();
-    let entry = last_entry(&session.read()).unwrap();
+    let entry = last_entry(&session.read()).unwrap().unwrap();
     assert_eq!(reply_text(&entry).as_deref(), Some(CARD));
     let mut cmd = make_cmd("prompt");
     cmd.busy_policy = ANSWER_V2.into();
@@ -140,7 +155,10 @@ async fn an_idle_runtime_is_not_enough_during_scheduler_or_task_handoff() {
     rejected(&state, cmd);
 }
 
-fn submission(state: &AppState, mut cmd: RpcCommand) -> RpcCommand {
+fn submission(state: &AppState) -> RpcCommand {
+    let mut cmd = make_cmd("prompt");
+    cmd.client_request_id = "council_one".into();
+    cmd.requested_run_id = cmd.client_request_id.clone();
     let source = state
         .session_manager
         .session_presence_snapshot(&["default".into()], true)
@@ -148,7 +166,6 @@ fn submission(state: &AppState, mut cmd: RpcCommand) -> RpcCommand {
     let snapshot: State =
         serde_json::from_value(send(state, make_cmd("get_state"))["data"].clone()).unwrap();
     cmd.busy_policy = SUBMIT_V2.into();
-    cmd.choice = None;
     cmd.message = "Discuss this".into();
     cmd.entry_id = revision(
         source["databaseId"].as_str().unwrap(),
@@ -162,9 +179,52 @@ fn submission(state: &AppState, mut cmd: RpcCommand) -> RpcCommand {
 }
 
 #[tokio::test]
+async fn current_submit_revision_cannot_skip_an_ordinary_chats_question() {
+    let (state, answer) = fixture();
+    // Even a host that just re-read the revision cannot submit past the card.
+    rejected(&state, submission(&state));
+    let response = send(&state, answer);
+    assert_eq!(response["data"]["accepted_state"], "running", "{response}");
+}
+
+#[tokio::test]
+async fn submit_allows_fresh_sessions_and_only_the_last_visible_reply_matters() {
+    let mut history = turn("first", CARD, RUN_STATE_COMPLETED);
+    history.extend(turn("second", "Done", RUN_STATE_COMPLETED));
+    for state in [
+        with_history(vec![]),
+        with_history(vec![SessionEntry::session_info(
+            json!({}),
+            "mock".into(),
+            String::new(),
+        )]),
+        with_history(history),
+        with_reply(CARD, crate::session::RUN_STATE_CANCELLED),
+    ] {
+        let response = send(&state, submission(&state));
+        assert_eq!(response["data"]["accepted_state"], "running", "{response}");
+    }
+}
+
+#[tokio::test]
+async fn empty_history_is_not_an_answer_target_and_a_fragment_is_not_empty_history() {
+    let (_, answer) = fixture();
+    let state = with_history(vec![]);
+    let mut cmd = submission(&state);
+    cmd.busy_policy = ANSWER_V2.into();
+    cmd.choice = answer.choice;
+    rejected(&state, cmd);
+
+    // The card is beyond the first fragment of the bounded display row.
+    let text = format!("{}\n{CARD}", "x".repeat(2 * 1024 * 1024));
+    let state = with_reply(&text, RUN_STATE_COMPLETED);
+    rejected(&state, submission(&state));
+}
+
+#[tokio::test]
 async fn guarded_submit_cannot_queue_during_task_handoff_but_chat_still_can() {
-    let (state, cmd) = fixture();
-    let cmd = submission(&state, cmd);
+    let state = with_reply("Done", RUN_STATE_COMPLETED);
+    let cmd = submission(&state);
     let session = state.get_session("default").unwrap();
     session.read().runtime.test_hold_task_slot();
     rejected(&state, cmd);
@@ -176,8 +236,8 @@ async fn guarded_submit_cannot_queue_during_task_handoff_but_chat_still_can() {
 
 #[tokio::test]
 async fn guarded_submit_rechecks_every_busy_boundary_after_host_discovery() {
-    let (state, cmd) = fixture();
-    let cmd = submission(&state, cmd);
+    let state = with_reply("Done", RUN_STATE_COMPLETED);
+    let cmd = submission(&state);
     let session = state.get_session("default").unwrap();
     let compacting = session.read().compaction_in_progress.clone();
     compacting.store(true, Ordering::Release);
@@ -214,7 +274,9 @@ fn a_brief_requires_a_complete_choice_and_never_includes_private_reasoning_or_to
     let (state, _) = fixture();
     let snapshot: State =
         serde_json::from_value(send(&state, make_cmd("get_state"))["data"].clone()).unwrap();
-    let mut entry = last_entry(&state.get_session("default").unwrap().read()).unwrap();
+    let mut entry = last_entry(&state.get_session("default").unwrap().read())
+        .unwrap()
+        .unwrap();
     let mut extra = entry.blocks[0].clone();
     extra.kind = "reasoning".into();
     extra.text = Some("private deliberation".into());

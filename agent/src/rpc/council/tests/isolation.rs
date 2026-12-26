@@ -66,30 +66,41 @@ fn registry(id: &str) -> Registry {
     )
 }
 
-fn ready() -> (AppState, RpcCommand, Arc<Probe>) {
-    let (state, cmd) = fixture();
+fn ready(text: &str, created_by: &str) -> (AppState, RpcCommand, Arc<Probe>) {
+    let state = with_reply(text, RUN_STATE_COMPLETED);
     *state.model_registry.write() = registry("selected");
     let probe = Arc::new(Probe::default());
     {
         let session = state.get_session("default").unwrap();
         let mut sess = session.write();
         sess.model = "test/selected".into();
-        sess.created_by = "council".into();
-        sess.source_meta = json!({"initialModel":sess.model});
+        sess.created_by = created_by.into();
+        if created_by == "council" {
+            sess.source_meta = json!({"initialModel":sess.model});
+        }
         sess.set_tools(&["write".into()]);
         let mut agent = sess.agent_loop.try_write().unwrap();
         agent.model_ref = sess.model.clone();
         agent.model = "selected".into();
         agent.provider = probe.clone();
     }
-    let mut cmd = submission(&state, cmd);
+    let mut cmd = submission(&state);
     cmd.busy_policy = READ_ONLY_V2.into();
     (state, cmd, probe)
 }
 
 #[tokio::test]
+async fn read_only_submit_cannot_skip_a_question_even_outside_council() {
+    for created_by in ["", "council"] {
+        let (state, cmd, probe) = ready(CARD, created_by);
+        rejected(&state, cmd);
+        assert!(probe.0.lock().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn tool_free_snapshot_resists_unrequested_writes_without_mutating_chat() {
-    let (state, cmd, probe) = ready();
+    let (state, cmd, probe) = ready("Done", "council");
     assert_tool_free(&state, cmd, &probe, "workspace").await;
 }
 
@@ -125,7 +136,7 @@ async fn assert_tool_free(state: &AppState, cmd: RpcCommand, probe: &Probe, leve
 
 #[tokio::test]
 async fn a_restricted_answer_keeps_its_card_guard_and_cannot_downgrade() {
-    let (state, _, probe) = ready();
+    let (state, _, probe) = ready(CARD, "council");
     state
         .get_session("default")
         .unwrap()
@@ -142,7 +153,7 @@ async fn a_restricted_answer_keeps_its_card_guard_and_cannot_downgrade() {
 
 #[test]
 fn no_tool_injection_or_model_fallback_before_admission() {
-    let (state, cmd, probe) = ready();
+    let (state, cmd, probe) = ready("Done", "council");
     let mut fusion = cmd.clone();
     fusion.message = "  /fusion examine".into();
     rejected(&state, fusion);
@@ -158,7 +169,7 @@ fn no_tool_injection_or_model_fallback_before_admission() {
     session.write().source_meta["initialModel"] = json!("test/other");
     // Even rebuilding the guard after an intervening turn cannot replace the
     // identity the host selected when creating a Council session.
-    rejected(&state, submission(&state, cmd.clone()));
+    rejected(&state, submission(&state));
     session.write().source_meta["initialModel"] = json!("test/selected");
     session.read().agent_loop.try_write().unwrap().model_ref = "test/other".into();
     rejected(&state, cmd.clone());
