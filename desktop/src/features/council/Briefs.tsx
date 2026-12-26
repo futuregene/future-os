@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { DutyList } from "./Duties";
+import { PracticeBriefs, ProjectInvite } from "./GettingStarted";
 import { attention, delivered, invitation, needsReview, owner, questionFor, questionKey } from "./navigation";
 import { Row } from "./Shared";
 
@@ -127,12 +128,15 @@ export function Today({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => 
             </button>
           ))}
           {questions.slice(0, 2).map(item => <QuestionCard key={questionKey(item)} item={item} desk={desk} />)}
-          {!board.snapshot.partial && !questions.length && !approvals.length && !review.length && <div className="cc-panel cc-pad"><p>{t(offline ? "agentOffline" : "example")}</p></div>}
+          {!allQuestions.length && !approvals.length && !review.length && !outputs.length && (offline
+            ? <div className="cc-panel cc-pad"><p>{t("agentOffline")}</p></div>
+            : <PracticeBriefs book={board.book} />)}
           {questions.length > 2 && <button className="cc-link" type="button" onClick={() => navigate("all")}>{t("more", { n: questions.length - 2 })}</button>}
           {review.slice(0, 2).map(entry => <Row key={entry.id} title={entry.title} note={t("reviewResult")} onClick={() => go({ kind: "entry", entry })} />)}
           {entries.filter(e => e.pinned && !e.folded && !delivered(e) && !review.includes(e)).map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => go({ kind: "entry", entry })} />)}
         </section>
         <section>
+          <ProjectInvite desk={desk} open={() => navigate("projects")} />
           <div className="cc-head cc-row">
             <h2>
               <Package size={18} />

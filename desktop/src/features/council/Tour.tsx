@@ -1,64 +1,142 @@
 import { councilTour } from "@future-os/remote-protocol";
-import { ArrowLeft, ArrowRight, Check, Clock3, FileText, FolderOpen, Split, Stamp } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { ArrowRight, Check } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Landscape } from "./Briefs";
 
-const icons = { start: FileText, brief: Split, project: FolderOpen, watch: Clock3, result: Stamp };
+const targets = {
+  start: ".cc-brand",
+  compose: ".cc-footer .cc-compose",
+  brief: "[data-tip=today]",
+  project: "[data-tip=projects]",
+  watch: "[data-tip=activity]",
+  more: "[data-tip=settings]",
+};
 
-/** One illustrated example at a time. The reader, not a timer, turns pages. */
+// The spotlight is relative to the Council pane, not the window. Sidebar
+// resizing and narrow windows can move the nav to a second row.
+function position(layer: HTMLElement, target: HTMLElement, ring: HTMLElement, card: HTMLElement) {
+  const bounds = layer.getBoundingClientRect();
+  const rect = target.getBoundingClientRect();
+  const cx = (rect.left + rect.right) / 2 - bounds.left;
+  const x = Math.max(3, rect.left - bounds.left - 5);
+  const y = Math.max(3, rect.top - bounds.top - 5);
+  const bottom = Math.min(bounds.height - 3, rect.bottom - bounds.top + 5);
+  const above = y > bounds.height - bottom;
+  const room = above ? y : bounds.height - bottom;
+  const width = card.offsetWidth;
+  const left = Math.max(12, Math.min(cx - width / 2, bounds.width - width - 12));
+  const arrow = Math.max(22, Math.min(cx - left, width - 22));
+  Object.assign(ring.style, {
+    left: `${x}px`,
+    top: `${y}px`,
+    height: `${bottom - y}px`,
+    width: `${Math.min(rect.right - bounds.left + 5, bounds.width - 3) - x}px`,
+  });
+  card.dataset.side = above ? "above" : "below";
+  card.style.setProperty("--tip-arrow", `${arrow}px`);
+  card.style.setProperty("--tip-height", `${Math.max(0, room - 30)}px`);
+  card.style.left = `${left}px`;
+  card.style.top = above ? "auto" : `${bottom + 15}px`;
+  card.style.bottom = above ? `${bounds.height - y + 15}px` : "auto";
+}
+
+/** Like the Apps guide, but don't allow a click through to a real submission. */
 export function Tour({ close }: { close: () => void }) {
   const { t, i18n } = useTranslation("council");
   const [index, setIndex] = useState(0);
   const steps = councilTour(i18n.language.startsWith("zh"));
   const step = steps[index]!;
-  const Icon = icons[step.key];
   const last = index === steps.length - 1;
-  const headingRef = useRef<HTMLHeadingElement>(null);
+  const titleId = useId();
+  const layerRef = useRef<HTMLDivElement>(null);
+  const ringRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
-    headingRef.current?.focus({ preventScroll: true });
-  }, [index]);
+    const layer = layerRef.current!;
+    const root = layer.parentElement!;
+    const ring = ringRef.current!;
+    const card = cardRef.current!;
+    const anchor = root.querySelector<HTMLElement>(targets[step.key])!;
+    const footer = anchor.closest<HTMLElement>(".cc-footer");
+    const offset = footer?.scrollTop;
+    if (footer)
+      footer.scrollTop = footer.scrollHeight;
+    // A visible question is more useful than a tab. With an empty inbox,
+    // another tab or a scrolled list, point at the always-present entry.
+    const measure = () => {
+      const question = step.key === "brief" && root.querySelector<HTMLElement>(".cc-task");
+      let target = anchor;
+      if (question) {
+        const r = question.getBoundingClientRect();
+        const clip = question.closest(".cc-scroll")!.getBoundingClientRect();
+        if (r.height > 0 && r.top >= clip.top && r.bottom <= clip.bottom && layer.clientHeight - r.height > 510)
+          target = question;
+      }
+      position(layer, target, ring, card);
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(layer);
+    observer?.observe(anchor);
+    observer?.observe(root.querySelector(".cc-bar")!);
+    window.addEventListener("resize", measure);
+    titleRef.current!.focus({ preventScroll: true });
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+      if (footer)
+        footer.scrollTop = offset!;
+    };
+  }, [step.key]);
+  const next = () => last ? close() : setIndex(index + 1);
+  const back = () => setIndex(Math.max(0, index - 1));
   return (
-    <div className="cc-scroll cc-tour" data-step={step.key} key={step.key}>
-      <section className="cc-wrap cc-tight cc-panel" aria-label={t("tour.open")}>
-        <div className="cc-row">
-          <small>{t("tour.position", { n: index + 1, total: steps.length })}</small>
-          <div className="cc-progress" aria-hidden="true">{steps.map((page, i) => <span key={page.key} className={i <= index ? "cc-filled" : ""} />)}</div>
-          <button className="cc-end" type="button" onClick={close}>{t("tour.skip")}</button>
-        </div>
-        <div className="cc-story">
-          <div className="cc-paper-scene">
-            <Landscape />
-            <div className="cc-illustration" aria-hidden="true">
-              <span />
-              <span />
-              <Icon size={48} strokeWidth={1.4} />
-              <Check size={20} />
-            </div>
-            <div className="cc-example">
-              <small>{t("tour.example")}</small>
-              <b>{step.example}</b>
-              <small>{step.action}</small>
-            </div>
+    <div
+      className="cc-tour"
+      data-step={step.key}
+      ref={layerRef}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing)
+          return;
+        if (e.key === "ArrowRight")
+          next();
+        if (e.key === "ArrowLeft")
+          back();
+        if (e.key === "Tab") {
+          const buttons = cardRef.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+          const first = buttons[0]!;
+          const end = buttons[buttons.length - 1]!;
+          if (e.shiftKey && (e.target === first || e.target === titleRef.current)) {
+            e.preventDefault();
+            end.focus();
+          }
+          else if (!e.shiftKey && e.target === end) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }}
+    >
+      <div className="cc-tour-ring" ref={ringRef} aria-hidden="true" />
+      <div className="cc-tour-tip" ref={cardRef} role="dialog" aria-labelledby={titleId} aria-describedby={`${titleId}-body`}>
+        <div className="cc-tour-inner" key={step.key}>
+          <div className="cc-row">
+            <small>{t("tour.position", { n: index + 1, total: steps.length })}</small>
+            <div className="cc-progress" aria-hidden="true">{steps.map((page, i) => <span key={page.key} className={i <= index ? "cc-filled" : ""} />)}</div>
+            <button type="button" className="cc-end" onClick={close}>{t("tour.skip")}</button>
           </div>
-          <div>
-            <h1 tabIndex={-1} ref={headingRef}>{step.title}</h1>
-            <p>{step.body}</p>
-          </div>
-        </div>
-        <div className="cc-row">
-          {index > 0 && (
-            <button type="button" onClick={() => setIndex(index - 1)}>
-              <ArrowLeft size={16} />
-              {t("tour.previous")}
+          <h3 ref={titleRef} id={titleId} tabIndex={-1}>{step.title}</h3>
+          <p id={`${titleId}-body`}>{step.body}</p>
+          <div className="cc-row">
+            {index > 0 && <button type="button" onClick={back}>{t("tour.previous")}</button>}
+            <button className="cc-primary cc-end" type="button" onClick={next}>
+              {t(last ? "tour.done" : "tour.next")}
+              {last ? <Check size={16} /> : <ArrowRight size={16} />}
             </button>
-          )}
-          <button type="button" className="cc-primary cc-end" onClick={last ? close : () => setIndex(index + 1)}>
-            {t(last ? "tour.done" : "tour.next")}
-            <ArrowRight size={16} />
-          </button>
+          </div>
         </div>
-      </section>
+      </div>
     </div>
   );
 }

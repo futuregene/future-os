@@ -1,4 +1,16 @@
 {
+  "start": {
+    "example": "Example {{n}}",
+    "hint": "Try a choice. Nothing is sent or counted as work.",
+    "show": "Show examples",
+    "hide": "Hide examples",
+    "ideas": "Turn conversations into projects",
+    "preview": "Review suggestions from your recent conversations.",
+    "explain": "Based on conversation titles and folders. Edit a name, choose conversations and confirm. Original conversations and files stay in place.",
+    "name": "Project name",
+    "taken": "That project name is taken. Pick another.",
+    "create": "Create project ({{n}})"
+  },
   "brand": "Council",
   "estimate": {
     "title": "Compare estimates",
@@ -36,7 +48,7 @@
   "conflict": "Changed or already handled. Go back to see the latest version.",
   "submitChanged": "Your draft is saved. Check for a new question or a change of project before sending again.",
   "blocked": "Work is paused, restricted or waiting for a reply. Check the original conversation.",
-  "modelError": "Check which assistants are available for this step in work settings.",
+  "modelError": "Check which models are available for this step in Council settings.",
   "invalid": "Check the input, scope and time limits.",
   "unconfirmed": "Receipt not confirmed. Check it before sending again.",
   "loadError": "Could not sync. Check the connection and refresh.",
@@ -237,7 +249,21 @@
   "scopeEdit": "Review scope or correct",
   "addMemory": "Add memory",
   "models": "Models and roles",
-  "policyHint": "Choose models and roles for new conversations. Existing conversations keep their model.",
+  "policyHint": "These choices apply to new conversations on this host. Existing conversations keep their model.",
+  "modeHint": {
+    "fixed": "Use the coordinator for every phase, or the host default if none is set.",
+    "suggest": "Keep the coordinator or host default. Council only suggests the first eligible model for each phase.",
+    "auto": "Use the first eligible model for each phase. If none qualifies, Council can’t start that phase automatically. The coordinator is not a fallback."
+  },
+  "phaseModels": "Assign by phase",
+  "phaseHint": "Changing a phase switches to Automatic and replaces its model list. Use advanced settings to keep multiple candidates.",
+  "noAssignment": "Not assigned",
+  "profiles": "Advanced · Model eligibility and local access",
+  "profileHint": "Checked models appear in priority order. Select the phases each model can handle. These limits also apply to the coordinator and manual choices.",
+  "localHint": "Host-local only requires the host to verify that the model runs locally. New phase assignments don’t add this restriction.",
+  "localModel": "{{model}} · Local only",
+  "policyError": "Check model availability and assign each selected model a phase. Automatic needs at least one model.",
+  "resetPolicy": "Discard changes",
   "coordinator": "Coordinator model",
   "mode": "How to choose a model",
   "modeLabel": {
@@ -333,8 +359,7 @@
     "skip": "Skip",
     "previous": "Back",
     "next": "Next",
-    "done": "Done",
-    "example": "Example"
+    "done": "Done"
   },
   "partial": "Some conversations haven’t synced. There may be more to review. Refresh in a moment.",
   "returnBrief": "Back to brief",

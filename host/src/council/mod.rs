@@ -8,6 +8,7 @@ mod briefs;
 mod care;
 #[cfg(test)]
 mod coverage_tests;
+mod create;
 mod dispatch;
 mod gateway;
 mod learning;
@@ -286,9 +287,19 @@ fn validate_source(state: &Value, duty: &Value) -> Result<()> {
     Ok(())
 }
 
+fn check_duty(state: &Value, session: &str) -> Result<()> {
+    if items(state, "duties")?
+        .iter()
+        .any(|d| d["sourceId"] == session && d["state"] != "ended")
+    {
+        return Err("COUNCIL_DUTY_BLOCKED".into());
+    }
+    Ok(())
+}
+
 /// Only explicitly selected user actions get into this dispatcher. Observation,
 /// settlement, policy evidence and activation permits have no wire operation.
-fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
+fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Result<Value> {
     let op = field(req, "op")?;
     let at = req["nowMs"].as_i64().ok_or(INVALID)?;
     match op {
@@ -305,14 +316,11 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
             }
             Ok(receipt)
         }
+        "createFromSessions" => create::apply(tx, req, probed),
         "assign" => {
             let sid = field(req, "sessionId")?;
-            if req["projectId"] != req["previousProjectId"]
-                && items(&care::snapshot(tx)?, "duties")?
-                    .iter()
-                    .any(|d| d["sourceId"] == sid && d["state"] != "ended")
-            {
-                return Err("COUNCIL_DUTY_BLOCKED".into());
+            if req["projectId"] != req["previousProjectId"] {
+                check_duty(&care::snapshot(tx)?, sid)?;
             }
             ledger::apply(tx, req)
         }
@@ -395,7 +403,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
 
 #[cfg(test)]
 fn store(db: &mut Connection, req: &Value, local: bool) -> Result<Value> {
-    store_bound(db, req, local, None)
+    store_bound(db, req, local, None, &[])
 }
 
 fn store_bound(
@@ -403,6 +411,7 @@ fn store_bound(
     req: &Value,
     local: bool,
     binding: Option<&Account>,
+    probed: &[Value],
 ) -> Result<Value> {
     mutate(db, |tx| {
         if req["op"] != "enable" {
@@ -411,7 +420,7 @@ fn store_bound(
         if let Some(receipt) = ledger::reserve(tx, req)? {
             return Ok(receipt);
         }
-        let receipt = apply(tx, req, local)?;
+        let receipt = apply(tx, req, local, probed)?;
         if req["op"] == "enable" {
             if req["enabled"] == true {
                 if let Some(account) = binding {
@@ -486,7 +495,10 @@ async fn snapshot(
 /// negative result under the original id so a reconnect can unlock the draft.
 /// A concurrent writer may already have won; its receipt always takes priority.
 fn decline_probe(db: &mut Connection, req: &Value) -> Result<Value> {
-    if !matches!(req["op"].as_str(), Some("snooze" | "assign")) {
+    if !matches!(
+        req["op"].as_str(),
+        Some("snooze" | "assign" | "createFromSessions")
+    ) {
         return Err(INVALID.into());
     }
     mutate(db, |tx| {
@@ -639,13 +651,20 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     } else if matches!(op.as_str(), "submit" | "answer") {
         dispatch::execute(&who, req).await?
     } else {
-        if op == "snooze" || (op == "assign" && !req["projectId"].is_null()) {
-            let sid = field(&req, "sessionId")?;
-            let Ok(Ok(sessions)) = tokio::time::timeout(
-                Duration::from_secs(12),
-                gateway::sessions_for(&[sid.to_owned()]),
-            )
-            .await
+        let ids = match op.as_str() {
+            "createFromSessions" => create::selection(&req)?
+                .into_iter()
+                .map(|(id, _)| id.to_owned())
+                .collect(),
+            "assign" if req["projectId"].is_null() => Vec::new(),
+            "snooze" | "assign" => vec![field(&req, "sessionId")?.to_owned()],
+            _ => Vec::new(),
+        };
+        let probed = if ids.is_empty() {
+            Vec::new()
+        } else {
+            let Ok(Ok(sessions)) =
+                tokio::time::timeout(Duration::from_secs(12), gateway::sessions_for(&ids)).await
             else {
                 let refusal = database(&who, move |db| decline_probe(db, &req)).await?;
                 let scope = who.scope.clone();
@@ -657,19 +676,27 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
                 view["receipt"] = refusal;
                 return Ok(view);
             };
-            let session = by_id(&sessions, sid)?;
-            if op == "snooze" {
-                let input = req.clone();
-                let current = database(&who, move |db| binding::check(db, &input)).await?;
-                if session["status"] != "waiting"
-                    || session["question"]["id"] != field(&current, "questionId")?
-                {
-                    return Err("COUNCIL_STALE".into());
+            if op == "createFromSessions" {
+                sessions
+            } else {
+                let session = by_id(&sessions, &ids[0])?;
+                if op == "snooze" {
+                    let input = req.clone();
+                    let current = database(&who, move |db| binding::check(db, &input)).await?;
+                    if session["status"] != "waiting"
+                        || session["question"]["id"] != field(&current, "questionId")?
+                    {
+                        return Err("COUNCIL_STALE".into());
+                    }
                 }
+                Vec::new()
             }
-        }
+        };
         let account = who.clone();
-        database(&who, move |db| store_bound(db, &req, local, Some(&account))).await?
+        database(&who, move |db| {
+            store_bound(db, &req, local, Some(&account), &probed)
+        })
+        .await?
     };
     // Different devices can alias one identical answer. Acknowledge this
     // device's own id; the canonical receipt remains in the durable list.

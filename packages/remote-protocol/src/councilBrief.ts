@@ -1,45 +1,44 @@
 import type { CouncilDuty, CouncilEntry, CouncilPhase, CouncilQuestion, CouncilSession, CouncilSnapshot } from './council';
 
-/** The native clients share the story and its meaning, not a webview or a timer. */
-export const councilTourKey = 'futureos.council.intro.1';
+/** Shared copy for the six live controls. Each surface owns its anchors. */
+export const councilTourKey = 'futureos.council.tips.1';
 
-export function councilTour(zh: boolean) {
+export function councilTour(zh: boolean, mobile = false) {
   const say = (cn: string, en: string) => zh ? cn : en;
   return [
     {
       key: 'start',
       title: say('事情交给我，时间留给你。', 'Hand off the work. Keep your time.'),
-      body: say('军机处帮你照看几件事，把需要你拿主意的放在一起。想亲自做的部分，随时可以接回来。', 'Council keeps an eye on your projects and brings decisions to you. Take back the parts you enjoy at any time.'),
-      example: say('为春刊选一张封面', 'Pick a cover for the spring issue'),
-      action: say('先说说你想做什么', 'Start with what you want'),
+      body: say('军机处把几个项目里需要你拿主意的事放在一起。助手跟进工作，你来决定哪些部分想亲自做。', 'Council brings decisions from your projects together. Your assistant follows up while you choose where to take part.'),
+    },
+    {
+      key: 'compose',
+      title: say('从这里交代一件事', 'Start with a request'),
+      body: mobile
+        ? say('试着写「帮我比较两份报价」。点左边的＋选择只记下来、一起想，还是交给助手做。', 'Try “Compare two quotes for me.” Tap + to save an idea, explore it together or delegate it.')
+        : say('比如「帮我比较两份报价，先别下单」。点＋选项目，发出前看一眼交给了谁。', 'Try “Compare two quotes, but don’t order yet.” Use + to choose the project and check the destination before sending.'),
     },
     {
       key: 'brief',
-      title: say('一张奏折，讲清一件事', 'One brief, one decision'),
-      body: say('打开奏折，看为什么要选、各有什么代价。想看前因后果，可以去原会话，再回到这里。选好后，点提交才会发出。', 'Open a brief to compare options. Visit the conversation for details, then come right back. Your choice stays a draft until you submit.'),
-      example: say('印 600 本，哪种方案更合适？', 'Which option works for 600 copies?'),
-      action: say('先试算，再选择', 'Compare before choosing'),
+      title: say('打开奏折，看看怎么选', 'Open a brief to decide'),
+      body: say('先看各个方案的差别。想了解来龙去脉，可以去原会话再回来。选项会留着，点提交才发出。', 'Compare options or visit the conversation for details. Your choice stays here when you return. Only Submit sends it.'),
     },
     {
       key: 'project',
-      title: say('把相关的事放在一起', 'Keep related work together'),
-      body: say('在「项目」里看目标、记下重要决定。你可以和助手一起想方案，把具体制作交给它。', 'Open Projects to set a goal and remember decisions. You can plan together and hand off production.'),
-      example: say('春刊 · 先看样刊，不直接付印', 'Spring issue · Proof before printing'),
-      action: say('选你想参与的部分', 'Choose where to join in'),
+      title: say('让助手记住项目约定', 'Keep project decisions together'),
+      body: say('在「项目」里写下目标，把下次还要用的决定存进记忆。换个会话，也不用从头讲起。', 'Set a goal in Projects and save decisions in memory so the next conversation can pick up where you left off.'),
     },
     {
       key: 'watch',
-      title: say('不用一直盯着进度', 'No need to keep checking'),
-      body: say('「运行中」告诉你哪些事还在做。想长期照看一件事，先定好看什么、看到哪天，再开启。没有新消息，不代表一切正常。', 'Activity shows work in progress. For ongoing checks, choose what to watch and when to stop, then turn them on. Missing reports are not an all-clear.'),
-      example: say('印前检查 · 还没收到报告', 'Print check · Waiting for a report'),
-      action: say('随时可以暂停', 'Pause at any time'),
+      title: say('想知道做到哪儿了？', 'See what needs attention'),
+      body: say('在「运行中」看哪些事还在做，哪些在等你。遇到需要授权的操作，回原会话确认。', 'Activity shows what’s in progress and what’s waiting for you. Review permission requests in the original conversation.'),
     },
     {
-      key: 'result',
-      title: say('看过成果，再说好不好', 'Review the actual result'),
-      body: say('点开成果，对照原来的要求。哪里不合适，就在这一版上留言。想知道助手建议怎么改进工作方式，可以看「分工与改进」。', 'Open a result and check it against your request. Leave feedback on that version. Look in the work settings for suggested improvements.'),
-      example: say('第三版 · 把标题再放大一点', 'Third proof · Make the title larger'),
-      action: say('从今天的奏折开始', 'Start with today’s briefs'),
+      key: 'more',
+      title: say('按你的方式一起工作', 'Choose how to work together'),
+      body: mobile
+        ? say('点「军机处设置」给不同工作选模型。想再看一遍提示，选「军机处使用指南」。', 'Choose Council settings to assign models to different tasks. Choose Council guide to replay these tips.')
+        : say('在「军机处设置」里选模型、查看改进建议。想再看一遍提示，点旁边的问号。', 'Open Council settings to choose models and review suggestions. Use the question mark nearby to replay these tips.'),
     },
   ] as const;
 }

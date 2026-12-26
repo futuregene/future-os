@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode, type Ref } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Mountain } from "lucide-react-native";
@@ -85,9 +85,9 @@ export function Disclosure({ label, children }: PropsWithChildren<{ label: strin
     {open && children}
   </View>;
 }
-export function Brand() {
+export function Brand({ ref, onLayout }: { ref?: Ref<ComponentRef<typeof View>>; onLayout?: () => void }) {
   const s = useStyles(); const w = useWords();
-  return <View style={[s.row, { flexShrink: 1 }]}><View style={s.seal}><Mountain size={20} color="white" /></View><Text numberOfLines={1} style={s.brand}>{w("军机处", "Council")}</Text></View>;
+  return <View ref={ref} onLayout={onLayout} style={[s.row, { flexShrink: 1 }]}><View style={s.seal}><Mountain size={20} color="white" /></View><Text numberOfLines={1} style={s.brand}>{w("军机处", "Council")}</Text></View>;
 }
 export function Action({ label, onPress, disabled, primary, selected, icon, danger, testID }: {
   label: string; onPress(): void; disabled?: boolean; primary?: boolean; selected?: boolean; icon?: ReactNode; danger?: boolean; testID?: string;

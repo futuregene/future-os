@@ -1,10 +1,13 @@
 import type { CouncilPolicy, CouncilTrial } from "@future-os/remote-protocol";
 import type { Council } from "./useCouncil";
+import { councilPhaseModel, councilPolicyValid, councilSetPhaseModel } from "@future-os/remote-protocol";
+import { ClipboardList, Layers, ListChecks, PenLine, ShieldCheck, Sprout } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Switch } from "../../components/ui/Switch";
 import { Confirm, HostPicker, Phases, Status } from "./Shared";
 import "./council.css";
+import "./council-settings.css";
 
 const actions = {
   candidate: ["shadow", "reject"],
@@ -80,79 +83,141 @@ function Improvements({ council }: { council: Council }) {
   });
 }
 
-function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }) {
+const roles = [["plan", ClipboardList], ["implement", PenLine], ["review", ListChecks]] as const;
+
+export function Policy({ council, policy, hidden }: { council: Council; policy: CouncilPolicy; hidden?: boolean }) {
   const { t } = useTranslation("council");
   const [draft, setDraft] = useState(policy);
-  const models = council.snapshot!.models;
-  const choices = Array.from(new Set([...models, ...draft.profiles.map(p => p.model), draft.coordinatorModel].filter(Boolean)));
-  const invalid = draft.profiles.some(p => !p.phases.length || !models.includes(p.model)) || (!!draft.coordinatorModel && !models.includes(draft.coordinatorModel));
+  // The board keeps this revision's draft while the reader moves back and forth.
+  if (hidden)
+    return null;
+  const { models, trials, improvements } = council.snapshot!;
+  const choices = Array.from(new Set([...draft.profiles.map(p => p.model), ...models, draft.coordinatorModel].filter(Boolean)));
+  const options = choices.map(model => (
+    <option key={model} value={model} disabled={!models.includes(model)}>
+      {draft.profiles.some(p => p.model === model && p.localOnly) ? t("localModel", { model }) : model}
+    </option>
+  ));
+  const invalid = !councilPolicyValid(draft, models);
+  const dirty = JSON.stringify(policy) !== JSON.stringify(draft);
+  const save = { op: "savePolicy", policy: draft } as const;
+  const freeze = { op: "savePolicy", policy: { ...policy, frozen: !policy.frozen } } as const;
+  function editProfile(next: CouncilPolicy["profiles"][number]) {
+    setDraft({ ...draft, profiles: draft.profiles.map(p => p.model === next.model ? next : p) });
+  }
   return (
-    <div className="cc-stack">
-      <h2 className="cc-divider">{t("improve.title")}</h2>
-      <Improvements council={council} />
-      <h3>{t("learning")}</h3>
-      <small>{t("learningHint")}</small>
-      <select aria-label={t("learning")} value={draft.learning} onChange={event => setDraft({ ...draft, learning: event.target.value as CouncilPolicy["learning"] })}>
-        {["off", "observe", "propose", "managed"].map(mode => <option key={mode} value={mode}>{t(`modeLabel.${mode}`)}</option>)}
-      </select>
-      <details className="cc-advanced">
-        <summary>{t("models")}</summary>
-        <div className="cc-stack">
-          <small>{t("policyHint")}</small>
-          <label>
-            {t("coordinator")}
-            <select value={draft.coordinatorModel} onChange={event => setDraft({ ...draft, coordinatorModel: event.target.value })}>
-              <option value="">{t("defaultModel")}</option>
-              {choices.map(model => <option key={model} disabled={!models.includes(model)}>{model}</option>)}
-            </select>
-          </label>
+    <div className="cc-stack cc-policy">
+      <section className="cc-stack cc-panel cc-pad cc-models">
+        <div>
+          <h2>
+            <Layers size={19} />
+            {t("models")}
+          </h2>
+          <p>{t("policyHint")}</p>
+        </div>
+        <div className="cc-model-grid">
           <label>
             {t("mode")}
-            <select value={draft.mode} onChange={event => setDraft({ ...draft, mode: event.target.value as CouncilPolicy["mode"] })}>
+            <select aria-label={t("mode")} value={draft.mode} onChange={event => setDraft({ ...draft, mode: event.target.value as CouncilPolicy["mode"] })}>
               {["fixed", "suggest", "auto"].map(mode => <option key={mode} value={mode}>{t(`modeLabel.${mode}`)}</option>)}
             </select>
           </label>
-          {choices.map((model) => {
-            const profile = draft.profiles.find(p => p.model === model);
-            const rest = draft.profiles.filter(p => p.model !== model);
-            return (
-              <div key={model} className="cc-panel cc-pad cc-stack">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={!!profile}
-                    disabled={!profile && !models.includes(model)}
-                    onChange={e => setDraft({ ...draft, profiles: e.target.checked ? [...rest, { model, phases: ["implement"], localOnly: true }] : rest })}
-                  />
-                  {model}
-                </label>
-                {profile && (
-                  <>
-                    <Phases value={profile.phases} onChange={phases => setDraft({ ...draft, profiles: [...rest, { ...profile, phases }] })} />
-                    <label>
-                      <input type="checkbox" checked={profile.localOnly} onChange={e => setDraft({ ...draft, profiles: [...rest, { ...profile, localOnly: e.target.checked }] })} />
-                      {t("localOnly")}
-                    </label>
-                  </>
-                )}
-              </div>
-            );
-          })}
-          {!models.length && <small>{t("noModels")}</small>}
+          <label>
+            {t("coordinator")}
+            <select aria-label={t("coordinator")} value={draft.coordinatorModel} onChange={event => setDraft({ ...draft, coordinatorModel: event.target.value })}>
+              <option value="">{t("defaultModel")}</option>
+              {options}
+            </select>
+          </label>
         </div>
-      </details>
-      <div className="cc-row">
-        <button className="cc-primary" type="button" disabled={!council.writable || invalid} onClick={() => void council.mutate({ op: "savePolicy", policy: draft })}>{t("savePolicy")}</button>
-        <Confirm label={t(policy.frozen ? "unfreeze" : "freeze")} detail={council.host} disabled={!council.writable} onConfirm={() => void council.mutate({ op: "savePolicy", policy: { ...policy, frozen: !policy.frozen } })} />
-        <small>{t("revision", { n: policy.revision })}</small>
-      </div>
-      {invalid && <small>{t("modelError")}</small>}
-      {!!council.snapshot!.trials.length && (
+        <small>{t(`modeHint.${draft.mode}`)}</small>
+        <div className="cc-divider">
+          <h3>{t("phaseModels")}</h3>
+          <small>{t("phaseHint")}</small>
+        </div>
+        <div className="cc-model-grid cc-roles">
+          {roles.map(([phase, Icon]) => (
+            <label key={phase}>
+              <span className="cc-row">
+                <Icon size={17} />
+                {t(phase)}
+              </span>
+              <select aria-label={t(phase)} value={councilPhaseModel(draft, phase)} onChange={event => setDraft(councilSetPhaseModel(draft, phase, event.target.value))}>
+                <option value="">{t("noAssignment")}</option>
+                {options}
+              </select>
+            </label>
+          ))}
+        </div>
+        {!models.length && <small className="cc-warn">{t("noModels")}</small>}
+        <details className="cc-advanced cc-profiles">
+          <summary>{t("profiles")}</summary>
+          <div className="cc-stack">
+            <small>{t("profileHint")}</small>
+            <small className="cc-row">
+              <ShieldCheck size={16} />
+              {t("localHint")}
+            </small>
+            {choices.map((model) => {
+              const profile = draft.profiles.find(p => p.model === model);
+              const rest = draft.profiles.filter(p => p.model !== model);
+              return (
+                <div key={model} className="cc-panel cc-pad cc-stack">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!!profile}
+                      disabled={!profile && !models.includes(model)}
+                      onChange={e => setDraft({ ...draft, profiles: e.target.checked ? [...rest, { model, phases: ["implement"], localOnly: true }] : rest })}
+                    />
+                    {model}
+                  </label>
+                  {profile && (
+                    <>
+                      <Phases value={profile.phases} onChange={phases => editProfile({ ...profile, phases })} />
+                      <label>
+                        <input type="checkbox" checked={profile.localOnly} onChange={e => editProfile({ ...profile, localOnly: e.target.checked })} />
+                        {t("localOnly")}
+                      </label>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </details>
+      </section>
+      <section className="cc-stack cc-panel cc-pad cc-learning">
+        <div className="cc-row">
+          <h2 className="cc-grow">
+            <Sprout size={19} />
+            {t("learning")}
+          </h2>
+          <select aria-label={t("learning")} value={draft.learning} onChange={event => setDraft({ ...draft, learning: event.target.value as CouncilPolicy["learning"] })}>
+            {["off", "observe", "propose", "managed"].map(mode => <option key={mode} value={mode}>{t(`modeLabel.${mode}`)}</option>)}
+          </select>
+        </div>
+        <small>{t("learningHint")}</small>
+        <Confirm label={t(policy.frozen ? "unfreeze" : "freeze")} detail={council.host} disabled={!council.writable || dirty || council.locked(freeze)} onConfirm={() => void council.mutate(freeze)} />
+      </section>
+      {!!improvements?.length && (
+        <>
+          <h2>{t("improve.title")}</h2>
+          <Improvements council={council} />
+        </>
+      )}
+      {!!trials.length && (
         <details className="cc-advanced">
           <summary>{t("trials")}</summary>
-          {council.snapshot!.trials.map(trial => <Trial key={`${trial.id}:${trial.revision}`} trial={trial} council={council} />)}
+          {trials.map(trial => <Trial key={`${trial.id}:${trial.revision}`} trial={trial} council={council} />)}
         </details>
       )}
+      <div className="cc-row cc-save-policy">
+        <small className="cc-grow">{[council.host, t("revision", { n: policy.revision })].join(" · ")}</small>
+        {invalid && <small className="cc-warn" role="alert">{t("policyError")}</small>}
+        {dirty && <button type="button" onClick={() => setDraft(policy)}>{t("resetPolicy")}</button>}
+        <button className="cc-primary" type="button" disabled={!council.writable || invalid || !dirty || council.locked(save)} onClick={() => void council.mutate(save)}>{t("savePolicy")}</button>
+      </div>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { DutyList } from "./Duties";
+import { ProjectIdeas } from "./GettingStarted";
 import { Memory } from "./Memory";
 import { delivered, owner, questionFor } from "./navigation";
 import { Confirm, RecordDetails, Row, SourceLink } from "./Shared";
@@ -32,6 +33,7 @@ export function Projects({ desk }: { desk: Desk }) {
           </button>
         ))}
       </div>
+      <ProjectIdeas desk={desk} />
       {!!unassigned.length && (
         <>
           <h2 className="cc-heading">{t("unassigned")}</h2>

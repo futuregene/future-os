@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import { Action, useInk, useStyles, useWords } from "./ui";
 
-export function Estimate({ question }: { question: CouncilQuestion }) {
+export function Estimate({ question, example }: { question: CouncilQuestion; example?: boolean }) {
   const [index, choose] = useState(0);
   const [details, expand] = useState(false);
   const s = useStyles(); const ink = useInk(); const w = useWords();
@@ -16,7 +16,7 @@ export function Estimate({ question }: { question: CouncilQuestion }) {
   return <View style={[s.note, { borderRadius: 14, paddingHorizontal: 10 }]}>
     <View style={s.wrap}>
       <Text style={s.title}>{w("算一算", "Compare estimates")}</Text>
-      <Text style={s.hint}>{w("试算不会替你选择。要采用这个数量，请写在补充里。", "Estimates don’t select an option. To use a quantity, add it to your note.")}</Text>
+      {!example && <Text style={s.hint}>{w("试算不会替你选择。要采用这个数量，请写在补充里。", "Estimates don’t select an option. To use a quantity, add it to your note.")}</Text>}
     </View>
     <View style={s.wrap}>
       <Text style={s.text}>{quantity}</Text>

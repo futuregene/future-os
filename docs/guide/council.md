@@ -8,7 +8,19 @@
 
 Sign in and turn on Council in Settings. On a phone or another computer, pair first and choose the computer that will do the work. Its name appears on the page. Switching computers does not move existing work.
 
-Watch the short introduction or skip it. The examples do not send messages or start real work. To replay it, open the guide from Council’s help entry.
+On your first visit, tips highlight one control at a time on the actual screen. Choose **Next** to continue, go back a step or skip the guide. The tips never send messages or start work.
+
+To replay, select **?** at the top right on either desktop, or **⋯ → Council guide** on your phone. If you start from a brief, you return to your place with your selections and note intact.
+
+### Try a practice brief
+
+When connected with no outstanding briefs, approvals or results to review, look for three cards marked **Example**. Try changing the print run from 100 to 600 copies. Pick a printer to see the tradeoff. Nothing is sent, ordered or added to your workload. Choose **Hide examples** or **Show examples** at any time on that page.
+
+### Turn conversations into projects
+
+Open **Projects** to see suggestions based on the titles and folders of loaded conversations. For example, “Spring issue: Cover photo” and “Spring issue: Proofs” could belong to “Spring issue”. Rename the project, uncheck unrelated conversations, then choose **Create project** and confirm. **Nothing is created until you confirm.** Files and conversation histories stay in place. No work is started.
+
+Suggestions exclude conversations already assigned, in progress or waiting on you. If none qualify, you can start with a new request. If a member has changed or moved, refresh and check your selection again. You won’t need to undo a partial import.
 
 ## Start with one request
 
@@ -51,9 +63,19 @@ Open a result and check the request and version. When two previews are available
 - **Ongoing checks:** Set what to watch, how often you need a report and when to stop. No report is not an all-clear. Writing a requirement does not schedule an automatic check. Pausing a project pauses its active checks and blocks new assignments. It does not undo previous actions or stop independent schedules. Resume checks separately.
 - **Work settings:** Keep the default assistant or choose different ones to plan, produce and review work. Check where a suggested improvement came from and what it will change before adopting it. You can withdraw it without changing completed work.
 
+## Choose models for different work
+
+On either desktop, select the gear in Council. On mobile, choose **⋯ → Council settings**. Check the work computer shown at the top and choose from its available models. Saving affects new conversations only.
+
+- **Fixed** uses the coordinator (called the default model on mobile), or the computer default when unset.
+- **Suggest** recommends a model for the phase without switching from your default unless you choose it.
+- **Assign by phase** lets you choose separate models for planning, implementation and review. A quick pick enables Automatic and replaces the candidates for that phase. Automatic uses the first eligible model for that phase. If none qualify, the coordinator is not a fallback. Check the other two phases before saving.
+
+Expand advanced settings for multiple candidates or local-only restrictions, then save your choices. Setting three roles does not run all three models on every request.
+
 ## Want to avoid repeating a mistake?
 
-Open work settings, choose the option to suggest improvements and save. For example, if you sent two proofs back for changes, Council may ask whether the assistant should check each requirement against the current proof before handing it over. Look at how many assignments led to the suggestion and decide whether to try it. Choose observation instead if you only want to record results.
+Open Council settings, choose the option to suggest improvements and save. For example, if you sent two proofs back for changes, Council may ask whether the assistant should check each requirement against the current proof before handing it over. Look at how many assignments led to the suggestion and decide whether to try it. Choose observation instead if you only want to record results.
 
 The change affects only new work in the same project and stage. It stops after six attempts or 30 days, whichever comes first, or sooner if there is rework, a failure or an interruption. You can withdraw it at any time. It cannot publish a result, change your requirements or apply itself to other projects.
 

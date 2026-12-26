@@ -47,6 +47,7 @@ export function lockKey(change: CouncilMutation) {
     case "saveMemory": return JSON.stringify([change.op, change.memory.projectId, change.memory.id]);
     case "saveDuty": return JSON.stringify([change.op, change.duty.projectId, change.duty.id]);
     case "controlDuty": return JSON.stringify([change.op, change.id]);
+    case "createFromSessions": return JSON.stringify([change.op]);
     case "saveProject": return JSON.stringify([change.op, change.id]);
     case "savePolicy": return JSON.stringify([change.op, change.policy.revision, change.policy.frozen]);
     case "feedback": return JSON.stringify([change.op, change.sourceId, change.revision]);
@@ -99,6 +100,7 @@ export class Book {
   private readonly changed: () => void;
   private last: string | null;
   private nextReceipt?: string;
+  examplesHidden = false; // Device view preference for this visit, never sent or written to the journal.
   storageError = false;
 
   constructor(scopeId: string, storage: string, changed: () => void) {
