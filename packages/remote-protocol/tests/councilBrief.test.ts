@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import type { CouncilEntry, CouncilEstimate, CouncilQuestion, CouncilSession, CouncilSnapshot } from '../src/council';
+import { councilEstimate } from '../src/council';
+import { councilBrief, councilIsDelivery, councilNeedsAttention, councilPick, councilTour, councilTourKey } from '../src/councilBrief';
+
+const q: CouncilQuestion = { id: 'q', title: 'Paper?', context: 'Next issue', background: 'Use a print proof.', phase: 'plan', mode: 'single', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] };
+const s: CouncilSession = { id: 's', runId: 'last', title: 'Pricing', cwd: 'studio', status: 'waiting', updatedAtMs: 10, question: q };
+const entry: CouncilEntry = { id: 'w', revision: 1, title: 'Cover', text: 'Pick a finish', accept: 'Under budget', updatedAtMs: 1, projectId: 'p', sessionId: 's', runId: 'last', kind: 'work', status: 'accepted' };
+const project = { id: 'p', name: 'Magazine', revision: 1, goal: 'Publish', brief: 'Print 500', description: '', sessionIds: ['s'], participation: 'decisions' as const, paused: false };
+const view: CouncilSnapshot = { enabled: true, signedIn: true, scopeId: 'one', sessions: [s], projects: [project], entries: [entry], receipts: [], incidents: [], duties: [], memories: [], models: [], trials: [], agentAvailable: true, policy: { learning: 'off', frozen: false, mode: 'fixed', profiles: [], coordinatorModel: '', revision: 1 } };
+
+describe('Council native brief contract', () => {
+  it('keeps the same user journey in both languages', () => {
+    expect(councilTourKey).toBeTruthy();
+    const en = councilTour(false);
+    const zh = councilTour(true);
+    expect(en.map(x => x.key)).toEqual(['start', 'brief', 'project', 'watch', 'result']);
+    expect(zh.map(x => x.key)).toEqual(en.map(x => x.key));
+    expect(zh[0].title).toBe('事情交给我，时间留给你。');
+    en.forEach((step, i) => expect(step.body).not.toBe(zh[i]!.body));
+  });
+  it('never treats picking or an estimate as submission', () => {
+    expect(councilPick(q, [], 'b')).toEqual(['b']);
+    expect(councilPick(q, ['a'], 'b')).toEqual(['b']);
+    expect(councilPick(q, ['a'], 'a')).toEqual([]);
+    expect(councilPick({ ...q, mode: 'multi' }, ['a'], 'b')).toEqual(['a', 'b']);
+    expect(councilPick(q, ['a'], 'x')).toEqual(['a']);
+    expect(councilPick(q, ['x'], 'a')).toEqual(['x']);
+    expect(councilPick({ ...q, options: [q.options[0]!, q.options[0]!] }, [], 'a')).toEqual([]);
+  });
+  it('returns a usable summary with current evidence only', () => {
+    expect(councilBrief(view, s)).toEqual({ sourceTitle: 'Pricing', projectName: 'Magazine', request: 'Pick a finish', accept: 'Under budget', goal: 'Publish', brief: 'Print 500', background: q.background, phase: 'plan', kind: 'decision' });
+    const reminder = { sessionId: 's', questionId: 'q', untilMs: 1, kind: 'decision' as const, dueMs: 3 };
+    const pref = { projectId: 'p', phase: 'plan' as const, revision: 1, participation: 'explore' as const };
+    const overrides = { ...view, phasePreferences: [{ ...pref, projectId: 'other' }, { ...pref, phase: 'review' as const }, pref] };
+    expect(councilBrief(overrides, s).kind).toBe('invitation');
+    expect(councilBrief({ ...overrides, attention: [{ ...reminder, sessionId: 'x' }, { ...reminder, questionId: 'old' }, reminder] }, s)).toMatchObject({ kind: 'decision', dueMs: 3 });
+    const explicit: CouncilSession = { ...s, question: { ...q, kind: 'invitation', phase: undefined, background: q.title } };
+    expect(councilBrief({ ...view, sessions: [explicit] }, explicit).kind).toBe('invitation');
+    expect(councilBrief({ ...view, sessions: [explicit] }, explicit).background).toBeUndefined();
+    expect(councilBrief({ ...view, projects: [{ ...project, participation: 'explore' }] }, s).kind).toBe('invitation');
+    expect(councilBrief({ ...view, projects: [] }, s).goal).toBeUndefined();
+    expect(councilBrief({ ...view, entries: [entry, entry] }, s).request).toBeUndefined();
+    const unbound = { ...s, runId: undefined };
+    expect(councilBrief({ ...view, sessions: [unbound] }, unbound).request).toBeUndefined();
+    for (const change of [{ kind: 'feedback' as const }, { runId: 'yesterday' }, { projectId: 'p2' }, { sessionId: 'x' }]) {
+      expect(councilBrief({ ...view, entries: [{ ...entry, ...change }] }, s).request).toBeUndefined();
+    }
+  });
+  it('does not cross a changed authority, approval, owner or turn', () => {
+    for (const patch of [{ enabled: false }, { signedIn: false }, { scopeId: '' }, { sessions: [] }, { sessions: [s, s] }, { projects: [project, project] }, { sessions: [{ ...s, status: 'approval' as const }] }, { sessions: [{ ...s, runId: 'x' }] }, { sessions: [{ ...s, question: undefined }] }]) {
+      expect(councilBrief({ ...view, ...patch }, s)).toEqual({ sourceTitle: s.title, kind: 'decision' });
+    }
+    expect(councilBrief(view, { ...s, question: undefined }).projectName).toBeUndefined();
+    expect(councilBrief(view, { ...s, status: 'approval' }).projectName).toBeUndefined();
+  });
+  it('distinguishes a delivered version from a report or monitoring gap', () => {
+    const result = { ...entry, buildId: 'v', evidence: 'proof', status: 'verified' as const };
+    expect(councilIsDelivery(result)).toBe(true);
+    expect(councilIsDelivery({ ...result, kind: 'result', status: 'delivered' })).toBe(true);
+    expect(councilIsDelivery(entry)).toBe(false);
+    expect(councilIsDelivery({ ...result, buildId: '' })).toBe(false);
+    expect(councilIsDelivery({ ...result, evidence: undefined })).toBe(false);
+    expect(councilIsDelivery({ ...result, kind: 'idea' })).toBe(false);
+    const duty = { id: 'd', projectId: 'p', revision: 1, title: 'Watch', sourceId: 's', target: 't', check: 'test', freshnessMs: 10, expiresAtMs: 100, state: 'active', health: 'healthy', coverage: 'fresh' } as const;
+    expect(councilNeedsAttention(duty)).toBe(false);
+    expect(councilNeedsAttention({ ...duty, coverage: 'missing' })).toBe(true);
+    expect(councilNeedsAttention({ ...duty, health: 'suspect' })).toBe(true);
+    expect(councilNeedsAttention({ ...duty, state: 'expired' })).toBe(true);
+    expect(councilNeedsAttention({ ...duty, state: 'paused' })).toBe(false);
+  });
+  it('falls back to text on inconsistent or malformed calculations', () => {
+    const row = { id: 'a', fixed: 1, each: 2, totals: [3, 5] };
+    const brief: CouncilEstimate = { kind: 'estimate-v1', quantity: 'copies', source: 'quote', unit: 'USD', levels: [1, 2], series: [row, { ...row, id: 'b' }] };
+    expect(councilEstimate(q)).toBeUndefined();
+    expect(councilEstimate({ ...q, brief })).toEqual(brief);
+    expect(councilEstimate({ ...q, mode: 'multi', brief })).toBeUndefined();
+    for (const patch of [{ kind: 'unknown' }, { quantity: ' ' }, { source: '<' }, { unit: 'x'.repeat(25) }, { levels: null }, { levels: [1] }, { levels: [1, 2, 3, 4, 5, 6] }, { levels: [1, 1] }, { levels: [-1, 2] }, { series: null }, { series: [row] }]) {
+      expect(councilEstimate({ ...q, brief: { ...brief, ...patch } as CouncilEstimate })).toBeUndefined();
+    }
+    for (const patch of [{ id: 'x' }, { each: -1 }, { fixed: 2.5 }, { totals: null }, { totals: [] }, { totals: [2, 5] }, { totals: [3, Infinity] }]) {
+      expect(councilEstimate({ ...q, brief: { ...brief, series: [{ ...row, ...patch }, brief.series[1]] } as CouncilEstimate })).toBeUndefined();
+    }
+  });
+});

@@ -10,6 +10,10 @@ export interface CouncilEstimate {
   series: { id: string; fixed: number; each: number; totals: number[] }[];
 }
 export interface CouncilQuestion {
+  /** Short prose preceding the question. Never interpreted as a command. */
+  background?: string;
+  phase?: CouncilPhase;
+  kind?: 'decision' | 'invitation';
   brief?: CouncilEstimate;
   id: string;
   title: string;
@@ -170,7 +174,19 @@ export interface CouncilSuggestion {
   alternatives: string[];
   model?: string;
 }
+export interface CouncilImprovement {
+  id: string;
+  projectId: string;
+  phase: CouncilPhase;
+  kind: 'handoff' | 'verification' | 'simplify';
+  sampleCount: number;
+  problemCount: number;
+  revision: number;
+  state: 'suggested' | 'active' | 'withdrawn';
+}
 export interface CouncilSnapshot {
+  partial?: boolean;
+  improvements?: CouncilImprovement[];
   attention?: CouncilAttention[];
   phasePreferences?: CouncilPhasePreference[];
   suggestion?: CouncilSuggestion;
@@ -193,6 +209,7 @@ export interface CouncilSnapshot {
   agentAvailable: boolean;
 }
 export type CouncilMutation =
+  | { op: 'improvement'; id: string; revision: number; action: 'adopt' | 'withdraw' }
   | { op: 'enable'; enabled: boolean }
   | { op: 'saveProject'; id?: string; revision?: number; name: string; description: string; goal: string; brief: string; paused: boolean }
   | { op: 'assign'; sessionId: string; projectId: string | null; previousProjectId: string | null }

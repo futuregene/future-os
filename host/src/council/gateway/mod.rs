@@ -3,7 +3,7 @@
 //! retries; this module never resubmits to find out what happened.
 mod catalog;
 mod choice;
-pub(crate) use catalog::sessions_page;
+pub(crate) use catalog::{discover, sessions_page};
 #[cfg(test)]
 mod tests;
 
@@ -257,6 +257,7 @@ async fn project(mut agent: AgentClient, source: &Source, row: Summary) -> Resul
     Ok(Some(value))
 }
 
+#[cfg(test)]
 pub(crate) async fn sessions() -> Result<Vec<Value>> {
     sessions_for(&[]).await
 }

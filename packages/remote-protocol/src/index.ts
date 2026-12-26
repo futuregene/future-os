@@ -1,5 +1,6 @@
 export * from "./types";
 export * from "./council";
+export * from "./councilBrief";
 export * from "./command.generated";
 export * from "./codec";
 export * from "./json";

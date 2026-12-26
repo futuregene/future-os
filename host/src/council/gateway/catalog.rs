@@ -119,10 +119,18 @@ fn select(mut rows: Vec<Summary>, tracked: &[String], page: usize) -> Vec<Summar
 }
 
 pub(crate) async fn sessions_page(tracked: &[String], page: usize) -> Result<Vec<Value>> {
+    Ok(discover(tracked, page).await?.0)
+}
+
+pub(crate) async fn discover(tracked: &[String], page: usize) -> Result<(Vec<Value>, bool)> {
     let mut agent = client().await?;
-    let rows = select(catalog(&mut agent).await?, tracked, page);
+    let catalog = catalog(&mut agent).await?;
+    let total = catalog.len();
+    let rows = select(catalog, tracked, page);
+    let mut partial = rows.len() < total;
     let ids = rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
     let sources = presence(&mut agent, &ids).await?;
+    partial |= sources.len() != ids.len();
     let mut reads = stream::iter(rows.into_iter().filter_map(|row| {
         let source = sources.get(&row.id)?;
         Some(project(agent.clone(), source, row))
@@ -144,5 +152,6 @@ pub(crate) async fn sessions_page(tracked: &[String], page: usize) -> Result<Vec
             return Err(error);
         }
     }
-    Ok(sessions)
+    partial |= failure.is_some() || sessions.iter().any(|s| s["status"] == "unknown");
+    Ok((sessions, partial))
 }

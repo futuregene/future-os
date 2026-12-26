@@ -4,6 +4,7 @@ mod account;
 mod artifacts;
 mod attention;
 mod binding;
+mod briefs;
 mod care;
 mod dispatch;
 mod gateway;
@@ -189,6 +190,7 @@ fn snapshot_view(
     let mut view = status(scope, true);
     merge(&mut view, ledger::snapshot(&tx)?)?;
     binding::project(&tx, &mut sessions)?;
+    briefs::enrich(&tx, &mut sessions)?;
     view["sessions"] = Value::Array(sessions);
     let receipts = view["receipts"].as_array_mut().ok_or(STORAGE)?;
     for id in pending {
@@ -369,15 +371,9 @@ fn store_bound(
     })
 }
 
-async fn catalogue(tracked: &[String]) -> (Result<Vec<Value>>, Vec<String>) {
+async fn catalogue(tracked: &[String]) -> (Result<(Vec<Value>, bool)>, Vec<String>) {
     let (sessions, models) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(14), async {
-            if tracked.is_empty() {
-                gateway::sessions().await
-            } else {
-                gateway::sessions_for(tracked).await
-            }
-        }),
+        tokio::time::timeout(Duration::from_secs(14), gateway::discover(tracked, 0)),
         tokio::time::timeout(
             Duration::from_secs(6),
             crate::agent_bridge::list_agent_models()
@@ -413,20 +409,15 @@ async fn snapshot(
     captured?;
     let scope = who.scope.clone();
     let available = sessions.is_ok();
+    let (sessions, partial) = sessions.unwrap_or_else(|_| (Vec::new(), true));
     let mut view = database(who, move |db| {
         watch::refresh(db)?;
-        snapshot_view(
-            db,
-            &scope,
-            local,
-            &project,
-            sessions.unwrap_or_default(),
-            &pending,
-        )
+        snapshot_view(db, &scope, local, &project, sessions, &pending)
     })
     .await?;
     who.check()?;
     view["agentAvailable"] = available.into();
+    view["partial"] = partial.into();
     view["models"] = json!(models);
     if let Some(receipt) = receipt {
         view["receipt"] = receipt;

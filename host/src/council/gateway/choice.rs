@@ -13,6 +13,8 @@ pub(super) struct Question {
     pub id: String,
     pub(super) title: String,
     context: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    background: Option<String>,
     mode: &'static str,
     options: Vec<OptionRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,14 +135,54 @@ pub(super) fn parse(text: &str, revision: String) -> Option<Question> {
     } else {
         None
     };
+    let background = background(text, &title, &context);
     Some(Question {
         brief,
+        background,
         id: revision,
         title,
         context,
         mode,
         options,
     })
+}
+
+// Keep the author's short explanation, not arbitrary markdown, tool output,
+// or data blocks. Do not cut off a qualifying clause to fit a character limit.
+fn background(text: &str, title: &str, context: &str) -> Option<String> {
+    let (before, _) = text.rsplit_once("```futureos-choice")?;
+    let explanation = before
+        .split_once("```futureos-estimate")
+        .map_or(before, |(s, _)| s)
+        .trim();
+    if explanation.is_empty()
+        || explanation == title
+        || explanation == context
+        || explanation.chars().count() > 480
+        || explanation.contains(['<', '>', '`', '@', '/', '\\'])
+        || explanation
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r'))
+    {
+        return None;
+    }
+    let lower = explanation.to_ascii_lowercase();
+    if [
+        "authorization:",
+        "password=",
+        "api_key",
+        "access_token",
+        "bearer ",
+        "private key",
+        "sk-",
+        "github_pat_",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+    {
+        return None;
+    }
+    Some(explanation.to_owned())
 }
 
 impl Question {
@@ -189,5 +231,38 @@ impl Question {
             selected_ids,
         };
         Ok((message, choice))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::background;
+    #[test]
+    fn context_preserves_ordinary_prose_but_not_private_or_executable_blocks() {
+        let extract =
+            |s: &str| background(&format!("{s}\n```futureos-choice\n"), "title", "summary");
+        assert_eq!(
+            extract("One batch is late.\nUse the first proof.").as_deref(),
+            Some("One batch is late.\nUse the first proof.")
+        );
+        assert_eq!(
+            extract("A quote.\n```futureos-estimate\n{}\n```").as_deref(),
+            Some("A quote.")
+        );
+        for hidden in [
+            "",
+            "title",
+            "summary",
+            "<html>",
+            "`command`",
+            "a@b",
+            "/home/me",
+            "a\tb",
+            "Bearer hidden",
+            &"x".repeat(481),
+        ] {
+            assert!(extract(hidden).is_none());
+        }
+        assert_eq!(background("other", "", ""), None);
     }
 }
