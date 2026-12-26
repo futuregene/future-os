@@ -93,7 +93,7 @@
 | 文档 | 内容 |
 |---|---|
 | [Workbench TUI 规格](tui/workbench-spec.zh-CN.md)（[English](tui/workbench-spec.md)） | 历史设计记录：布局、键鼠、类型与当时的验收命令。现行操作见 [TUI 指南](guide/tui.zh-CN.md) |
-| [工作台实施计划（历史）](tui/workbench-redesign.zh-CN.md)（[en](tui/workbench-redesign.md)） | [差距分析](tui/dsh-tui-parity.zh-CN.md)、分步计划和[当时的验证记录](tui/verification.zh-CN.md) |
+| [工作台截图与验证](tui/verification.zh-CN.md)（[en](tui/verification.md)） | 旧版截图索引与复现步骤。当前操作见 [TUI 指南](guide/tui.zh-CN.md) |
 | [没进表的界面文案](tui/i18n-homeless-strings.zh-CN.md) （[English](tui/i18n-homeless-strings.md)） | 当 workbench 绘制了取自 `workbench/i18n.rs` 之外的文案时会失败的检查：它读什么、看不见什么、顺带冻住的既有纯英文文案，以及在引入这张表之前离开的分支要移植的清单 |
 
 ## Wiki（面向用户的应用指南）
@@ -131,16 +131,9 @@ DMG、Windows 便携 zip 与 Linux 便携 tarball。它们是**活文档**——
 历史审计快照；其结论仅适用于记录的日期/commit，不代表当前源码。保留
 溯源用途——不要为对齐当前代码而改写。
 
-- [2026-11-02 分支合并核查](archives/verification/2026-11-02-dev-huichen-merge-triage.zh-CN.md) — 当时的冲突与提交归属，不是当前操作流程。
-- [bughunt/](archives/bughunt/README.zh-CN.md) — bug 狩猎证据与修复记录
-  （agent / apps / cli / goal-tui），含模型输出溯源 JSON
-- [verification/](archives/verification/errors-outdated-missing.zh-CN.md) —
-  带日期的文档↔源码核验快照：事实清单、错误/过时/缺失清单、
-  [文档↔代码不符审计](archives/verification/doc-code-mismatches.zh-CN.md)、
-  沙箱/E2EE/延迟审计，以及移动端快照：[Markdown 展示审计](archives/verification/markdown-rendering-audit.zh-CN.md)、
-  [浏览器同步测量](archives/verification/streaming-sync-browser-measurement.zh-CN.md)、
-  [缓存重开测量](archives/verification/streaming-sync-warm-measurement.zh-CN.md) 与性能/问题报告、去身份测量 JSON
-
+- 模型目录：[回归测试使用的来源样本](archives/bughunt/model-output-provenance-20260911.json)和[未匹配记录](archives/bughunt/model-output-unmatched-20260911.json)。
+- 安全核查：[Unix 沙箱](archives/verification/unix-sandbox-audit-2026-09-14.zh-CN.md)、[远程端到端加密](archives/verification/remote-e2ee-20260913.zh-CN.md)。
+- 移动端验证：[Markdown 渲染](archives/verification/markdown-rendering-audit.zh-CN.md)、[浏览器同步](archives/verification/streaming-sync-browser-measurement.zh-CN.md)、[缓存重开](archives/verification/streaming-sync-warm-measurement.zh-CN.md)、[性能与能耗](archives/verification/performance-energy-2026-09-16.zh-CN.md)、[缓存和调度](archives/verification/remaining-performance-2026-09-16.zh-CN.md)。
 - [testing/](archives/testing/) — 被取代的覆盖率战役任务记录快照，整体移出
   `testing/`；同属非用户文档仅英文例外
 
@@ -157,9 +150,7 @@ DMG、Windows 便携 zip 与 Linux 便携 tarball。它们是**活文档**——
 
 ## 审计（`audits/`）
 
-预留给进行中的文档↔代码审计报告；已完成的带日期报告归档到
-`archives/verification/`（例如 2026-09-16 的
-[文档↔代码不符审计](archives/verification/doc-code-mismatches.zh-CN.md)）。
+`audits/` 用于正在进行的文档核查。结论落实后更新对应指南；只有仍需复现或追溯的证据才放入 `archives/verification/`。一次性排查和交接记录可从 Git 历史查阅。
 
 ## 测试任务记录（`testing/`）
 
