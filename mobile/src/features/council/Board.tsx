@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { Text, View, useWindowDimensions } from "react-native";
 import { Archive, PackageOpen, ScrollText } from "lucide-react-native";
-import type { CouncilEntry } from "@future-os/remote-protocol";
+import { councilProjectIdeas, type CouncilEntry } from "@future-os/remote-protocol";
+import { Examples, ProjectIdea, type ExampleState } from "./GettingStarted";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { Action, Card, Content, Field, Pick, labels, time, useInk, useStyles, useWords } from "./ui";
 import { answerKey, isResult, projectFor, questions, useReminderClock, wakeAt, type ScreenProps, type Tab } from "./routes";
@@ -17,7 +18,7 @@ export function EntryRow({ entry, push }: Pick<ScreenProps, "push"> & { entry: C
   </Card>;
 }
 
-export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
+export function Board({ c, push, tab, openProjects, examplesHidden, hideExamples }: ScreenProps & ExampleState & { tab: Tab; openProjects(): void }) {
   const w = useWords(); const s = useStyles(); const ink = useInk(); const l = labels(w);
   const { width, fontScale } = useWindowDimensions();
   const [filter, setFilter] = useState<"all" | "questions" | "invitations" | "later" | "results" | "seen" | "approval">("all");
@@ -30,6 +31,7 @@ export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
   const tiles = all && !!c.journal.tiles && canTile;
   const data = c.data;
   const batch = useMemo(() => questions(data), [data]);
+  const ideas = useMemo(() => councilProjectIdeas(data), [data]);
   const now = useReminderClock(batch, c.synced);
   const today = batch.filter(x => wakeAt(x) <= now);
   const later = batch.length - today.length;
@@ -67,6 +69,11 @@ export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
       <Text style={s.title}>{p.name}</Text><Text style={s.text}>{p.goal || p.description}</Text>
       <Text style={s.hint}>{p.paused ? w("已暂停", "Paused") : l[p.participation]} · {w("成果", "Results")} {results.filter(x => x.projectId === p.id).length} · {w("照看", "Duties")} {duties.filter(d => d.projectId === p.id).length}</Text>
     </Card>)}
+    {!!ideas.length && <View testID="council-project-ideas" style={s.group}>
+      <Text style={s.title}>{w("建议创建的项目", "Suggested projects")}</Text>
+      <Text style={s.hint}>{w("按标题和文件夹整理。确认后才会创建，不移动原会话。", "Grouped by title and folder. Confirm to create a project. History stays in place.")}</Text>
+      {ideas.map(idea => <ProjectIdea key={JSON.stringify([idea.name, idea.sessions.map(x => [x.id, x.submitStamp])])} c={c} {...idea} />)}
+    </View>}
     {!!unassigned.length && <Text style={s.title}>{w("未归属的会话", "Unassigned conversations")}</Text>}
     {unassigned.slice(0, limit).map(sessionRow)}
     {unassigned.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
@@ -127,7 +134,7 @@ export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
         options={folded.map(x => ({ label: x.title, value: x.id, description: l[x.status] }))} onSelect={id => { const entry = folded.find(x => x.id === id); if (entry) push({ page: "entry", entry }); }} />}
     </>}
     {permissions.map(sessionRow)}
-    <View style={tiles ? s.tiles : s.group}>{shownBatch.map(item => <View key={answerKey(item)} style={tiles && s.tile}>
+    {!!shownBatch.length && <View style={tiles ? s.tiles : s.group}>{shownBatch.map(item => <View key={answerKey(item)} style={tiles && s.tile}>
       <Card onPress={() => push({ page: "focus", batch: [item] })}>
         <Text style={s.hint}>{item.invitation ? w("一起选", "Invitation") : w("待决定", "Decision")} · {projectFor(data, item.session.id)?.name ?? item.session.title}</Text>
         {wakeAt(item) > now && <Text style={s.hint}>{w("稍后至", "Snoozed until")} {time(wakeAt(item))}</Text>}
@@ -136,13 +143,15 @@ export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
         {!!item.session.question?.context && <Text style={s.text} numberOfLines={3}>{item.session.question.context}</Text>}
         <Text style={s.actionText}>{c.journal.drafts[answerKey(item)] ? w("继续草稿 →", "Continue draft →") : w("打开奏折 →", "Open brief →")}</Text>
       </Card>
-    </View>)}</View>
+    </View>)}</View>}
     {!all && today.length > shownBatch.length && <Action label={w(`另有 ${today.length - shownBatch.length} 件`, `${today.length - shownBatch.length} more items`)} onPress={() => show("all")} />}
     {!all && review.slice(0, 2).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
     {!all && !!entries.length && <View style={s.row}><PackageOpen size={19} color={ink.accent} /><Text style={s.title}>{w("新成果", "New results")}</Text></View>}
-    <View style={tiles ? s.tiles : s.group}>{entries.slice(0, limit).map(entry => <View key={entry.id} style={tiles && s.tile}><EntryRow entry={entry} push={push} /></View>)}</View>
+    {!!entries.length && <View style={tiles ? s.tiles : s.group}>{entries.slice(0, limit).map(entry => <View key={entry.id} style={tiles && s.tile}><EntryRow entry={entry} push={push} /></View>)}</View>}
     {entries.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
     {!all && gaps.slice(0, 2).map(duty => <DutyRow key={duty.id} duty={duty} push={push} />)}
-    {!data.partial && (all || (!later && !review.length)) && !shownBatch.length && !permissions.length && !entries.length && (all || !gaps.length) && <Text style={s.hint}>{all ? w("没有匹配的记录", "No matching records") : w("可以先记个想法，例如：整理本周进展。", "Try saving an idea, like ‘Summarize this week’s progress.’")}</Text>}
+    {all && !data.partial && !shownBatch.length && !permissions.length && !entries.length && <Text style={s.hint}>{w("没有匹配的记录", "No matching records")}</Text>}
+    {!all && !data.projects.length && <Action testID="council-open-projects" label={ideas.length ? w("查看建议项目 →", "See suggested projects →") : w("前往项目 →", "Go to projects →")} onPress={openProjects} />}
+    {!all && c.online && c.fresh && data.agentAvailable && !batch.length && !approvals.length && !review.length && !recent.length && <Examples examplesHidden={examplesHidden} hideExamples={hideExamples} />}
   </Content>;
 }
