@@ -52,23 +52,28 @@ fn begin(tx: &Transaction<'_>, req: &Value, available: &[String]) -> Result<Admi
     admit_request(tx, req, available, None)
 }
 
+pub(super) fn check_confirmed(db: &Connection, session: &str, request: &str) -> Result<()> {
+    let unconfirmed: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM council_receipts
+             WHERE session_id=? AND request_id<>? AND operation IN ('submit','answer')
+             AND status IN ('pending','unknown'))",
+            [session, request],
+            |r| r.get(0),
+        )
+        .map_err(storage)?;
+    if unconfirmed {
+        return Err(CONFLICT.into());
+    }
+    Ok(())
+}
+
 fn read_only(db: &Connection, req: &Value, project: Option<&str>, state: &Value) -> Result<bool> {
     if req["op"] == "answer" {
         // The Agent may have already produced a card while the original host
         // acknowledgement is still missing. Never infer that this is a plain
         // chat turn. Refuse without consuming a claim, including on recheck.
-        let unconfirmed: bool = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM council_receipts
-             WHERE session_id=? AND request_id<>? AND operation IN ('submit','answer')
-             AND status IN ('pending','unknown'))",
-                [field(req, "sessionId")?, field(req, "requestId")?],
-                |r| r.get(0),
-            )
-            .map_err(storage)?;
-        if unconfirmed {
-            return Err(CONFLICT.into());
-        }
+        check_confirmed(db, field(req, "sessionId")?, field(req, "requestId")?)?;
     }
     if req["intent"] == "explore" {
         return Ok(true);

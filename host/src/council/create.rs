@@ -1,0 +1,71 @@
+//! One explicit project creation, one reservation. Agent rows come from the
+//! host probe, never the request; project bindings are read under the write lock.
+use super::*;
+
+pub(super) fn selection(req: &Value) -> Result<Vec<(&str, &str)>> {
+    field(req, "name")?;
+    let rows = req["sessions"]
+        .as_array()
+        .filter(|rows| (1..=8).contains(&rows.len()))
+        .ok_or(INVALID)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut selected = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = field(row, "id")?;
+        if !gateway::key_ok(id) || !seen.insert(id) {
+            return Err(INVALID.into());
+        }
+        selected.push((id, field(row, "stamp")?));
+    }
+    Ok(selected)
+}
+
+pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Result<Value> {
+    let selected = selection(req)?;
+    let name = field(req, "name")?.trim();
+    let key = name.to_lowercase();
+    for project in items(&ledger::membership(tx)?, "projects")? {
+        if project["name"]
+            .as_str()
+            .ok_or(STORAGE)?
+            .trim()
+            .to_lowercase()
+            == key
+        {
+            return Err(CONFLICT.into());
+        }
+    }
+    let request = field(req, "requestId")?;
+    let duties = care::snapshot(tx)?;
+    let receipt = ledger::apply(
+        tx,
+        &json!({"op":"saveProject", "requestId":request,
+        "name":name,"description":"","goal":"","brief":"","paused":false}),
+    )?;
+    for (id, stamp) in selected {
+        let mut row = by_id(probed, id)?.clone();
+        if !matches!(
+            row["status"].as_str(),
+            Some("idle" | "completed" | "failed")
+        ) || !row["question"].is_null()
+        {
+            return Err("COUNCIL_STALE".into());
+        }
+        // Recompute the exact snapshot stamp, including the membership epoch.
+        // A move away and back must invalidate even an otherwise idle session.
+        binding::project(tx, std::slice::from_mut(&mut row))?;
+        if row["submitStamp"] != stamp {
+            return Err("COUNCIL_STALE".into());
+        }
+        check_duty(&duties, id)?;
+        dispatch::check_confirmed(tx, id, request)?;
+        // The ledger compares against actual membership before writing, even
+        // if the caller supplied a valid stamp from an already-owned session.
+        ledger::apply(
+            tx,
+            &json!({"op":"assign","requestId":request,"sessionId":id,
+            "projectId":receipt["entryId"],"previousProjectId":null}),
+        )?;
+    }
+    Ok(receipt)
+}
