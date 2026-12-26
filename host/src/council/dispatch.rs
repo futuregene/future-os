@@ -53,6 +53,23 @@ fn begin(tx: &Transaction<'_>, req: &Value, available: &[String]) -> Result<Admi
 }
 
 fn read_only(db: &Connection, req: &Value, project: Option<&str>, state: &Value) -> Result<bool> {
+    if req["op"] == "answer" {
+        // The Agent may have already produced a card while the original host
+        // acknowledgement is still missing. Never infer that this is a plain
+        // chat turn. Refuse without consuming a claim, including on recheck.
+        let unconfirmed: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM council_receipts
+             WHERE session_id=? AND request_id<>? AND operation IN ('submit','answer')
+             AND status IN ('pending','unknown'))",
+                [field(req, "sessionId")?, field(req, "requestId")?],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        if unconfirmed {
+            return Err(CONFLICT.into());
+        }
+    }
     if req["intent"] == "explore" {
         return Ok(true);
     }
@@ -332,6 +349,14 @@ fn continuation(tx: &Transaction<'_>, input: &Value, parent_run: &str) -> Result
          FROM council_bound_runs b JOIN council_entries e ON e.id=b.work
          WHERE b.session=?4 AND b.run=?5 AND b.status='accepted'",
         rusqlite::params![id,key,at,sid,parent_run]).map_err(storage)?;
+    if inserted != 1 && parent_run.starts_with("council_") {
+        // A plain conversation can have multiple answered questions without
+        // acquiring a work contract. Only that exact recorded case may skip it.
+        let standalone:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM council_receipts WHERE session_id=? AND run_id=? AND status='accepted' AND operation='answer' AND entry_id IS NULL)",[sid,parent_run],|row|row.get(0)).map_err(storage)?;
+        if !standalone {
+            return Err(CONFLICT.into());
+        }
+    }
     if inserted == 1 {
         tx.execute("INSERT INTO council_handoffs(work,phase,created_ms)
             SELECT ?1,h.phase,?2 FROM council_handoffs h JOIN council_entries e ON e.source_id=h.work WHERE e.id=?1",
@@ -404,8 +429,13 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                     if let Some(run) = parent {
                         let previous=tx.query_row("SELECT t.phase,t.read_only FROM council_receipts r JOIN council_turn_limits t ON r.request_id=t.request WHERE r.session_id=? AND r.run_id=? AND r.status='accepted'",rusqlite::params![session,run],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?))).optional().map_err(storage)?;
                         if let Some((phase,limited))=previous {
-                            if limited && !plan.read_only {return Err(CONFLICT.into());}
+                            let preference = plan.project.as_deref().map(|pid|attention::preference(tx,pid,&phase)).transpose()?.flatten();
+                            if !plan.read_only && (limited || matches!(preference.as_deref(),Some("lead"|"explore"))) {return Err(CONFLICT.into());}
                             tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,?,?)",rusqlite::params![key,phase,plan.read_only]).map_err(storage)?;
+                        } else if run.starts_with("council_") {
+                            return Err(CONFLICT.into());
+                        } else {
+                            tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,'review',?)",rusqlite::params![key,plan.read_only]).map_err(storage)?;
                         }
                         continuation(tx, &input, &run)?;
                     } else {

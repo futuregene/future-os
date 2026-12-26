@@ -434,6 +434,24 @@ async fn snapshot(
     Ok(view)
 }
 
+/// The catalogue read failed before any change was admitted. Record that
+/// negative result under the original id so a reconnect can unlock the draft.
+/// A concurrent writer may already have won; its receipt always takes priority.
+fn decline_probe(db: &mut Connection, req: &Value) -> Result<Value> {
+    if !matches!(req["op"].as_str(), Some("snooze" | "assign")) {
+        return Err(INVALID.into());
+    }
+    mutate(db, |tx| {
+        require_enabled(tx)?;
+        if let Some(previous) = ledger::reserve(tx, req)? {
+            return Ok(previous);
+        }
+        let refusal = json!({"requestId":req["requestId"],"status":"rejected","detail":"COUNCIL_AGENT_UNAVAILABLE"});
+        ledger::settle(tx, &refusal)?;
+        Ok(refusal)
+    })
+}
+
 async fn request(mut req: Value, local: bool) -> Result<Value> {
     if !req.is_object() || req.to_string().len() > 128 * 1024 {
         return Err(INVALID.into());
@@ -565,7 +583,22 @@ async fn request(mut req: Value, local: bool) -> Result<Value> {
     } else {
         if op == "snooze" || (op == "assign" && !req["projectId"].is_null()) {
             let sid = field(&req, "sessionId")?;
-            let sessions = gateway::sessions_for(&[sid.to_owned()]).await?;
+            let Ok(Ok(sessions)) = tokio::time::timeout(
+                Duration::from_secs(12),
+                gateway::sessions_for(&[sid.to_owned()]),
+            )
+            .await
+            else {
+                let refusal = database(&who, move |db| decline_probe(db, &req)).await?;
+                let scope = who.scope.clone();
+                let mut view = database(&who, move |db| {
+                    snapshot_view(db, &scope, local, "", Vec::new(), &[])
+                })
+                .await?;
+                who.check()?;
+                view["receipt"] = refusal;
+                return Ok(view);
+            };
             let session = by_id(&sessions, sid)?;
             if op == "snooze" {
                 let input = req.clone();

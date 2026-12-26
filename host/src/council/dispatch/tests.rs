@@ -166,6 +166,64 @@ fn an_answer_cannot_remove_the_original_tool_boundary() {
 }
 
 #[test]
+fn pending_or_unknown_exploration_must_be_reconciled_before_answer_admission() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    let request = setup(&mut db);
+    let plan = admit(&mut db, &request);
+    assert!(plan.read_only);
+    db.execute(
+        "INSERT INTO council_turn_limits(request,phase,read_only) VALUES('r1','plan',1)",
+        [],
+    )
+    .unwrap();
+    let question = json!({"op":"answer","sessionId":"s1","questionId":scoped(&db),"selectedIds":["first"],"text":"","requestId":"reply","nowMs":now()});
+    for status in ["pending", "unknown"] {
+        mutate(&mut db, |tx| {
+            ledger::settle(tx, &json!({"requestId":"r1","status":status}))
+        })
+        .unwrap();
+        let result = mutate(&mut db, |tx| begin(tx, &question, &[]));
+        assert!(
+            matches!(result, Err(ref code) if code == CONFLICT),
+            "parent {status} must not let the answer start"
+        );
+        assert!(
+            ledger::lookup(&db, "reply").unwrap().is_none(),
+            "must not consume the question"
+        );
+    }
+    mutate(&mut db, |tx|ledger::settle(tx,&json!({"requestId":"r1","sessionId":"s1","runId":"council_parent","status":"accepted"}))).unwrap();
+    let reply = admit(&mut db, &question);
+    assert!(reply.read_only);
+    mutate(&mut db, |tx| continuation(tx, &question, "council_parent")).unwrap();
+    let work = ledger::lookup(&db, "reply").unwrap().unwrap()["entryId"].clone();
+    let view = ledger::snapshot(&db).unwrap();
+    let row = by_id(items(&view, "entries").unwrap(), work.as_str().unwrap()).unwrap();
+    assert_eq!(row["sourceId"], plan.receipt["entryId"]);
+}
+
+#[test]
+fn rejected_reminder_is_durable_but_never_owns_the_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("council.db");
+    let mut db = open(&path).unwrap();
+    setup(&mut db);
+    let id = scoped(&db);
+    let reminder = json!({"op":"snooze","sessionId":"s1","questionId":id,"untilMs":now()+60000,"requestId":"reminder","nowMs":now()});
+    let refusal = decline_probe(&mut db, &reminder).unwrap();
+    assert_eq!(refusal["status"], "rejected");
+    drop(db);
+    let mut db = open(&path).unwrap();
+    assert_eq!(store(&mut db, &reminder, false).unwrap(), refusal);
+    assert_eq!(
+        attention::snapshot(&db, now()).unwrap()["attention"],
+        json!([])
+    );
+    let answer = json!({"op":"answer","sessionId":"s1","questionId":id,"selectedIds":["first"],"text":"","requestId":"answer","nowMs":now()});
+    assert_eq!(admit(&mut db, &answer).receipt["status"], "pending");
+}
+
+#[test]
 fn a_hidden_receipt_can_be_looked_up_by_alias_after_other_clients_edit() {
     let mut db = open(Path::new(":memory:")).unwrap();
     setup(&mut db);
