@@ -1,75 +1,40 @@
 # Scheduled tasks
 
-A scheduled task is a reusable piece of work: a prompt, a working directory and a
-model, run on a trigger you choose. Open **Scheduled tasks** in the left panel to
-create them, watch their runs, and edit or disable them.
+Open **Scheduled tasks** in the desktop sidebar to run a prompt or a command on a schedule. Desktop or `future host` must be running to execute it. A phone or CLI can manage tasks but does not execute them.
 
-> **Scheduled tasks run with full permission and never ask for approval.** They
-> are for work you have already decided is safe to run unattended. If a task
-> needs to touch untrusted content, give it a folder of its own rather than your
-> whole home directory.
+> **Both actions run with full permission, without asking for approval.** The working directory sets the starting location, not a sandbox. Only schedule work you trust to run unattended.
 
-## Create one
+## Create a task
 
-Click **New scheduled task** and fill in:
+Choose **New scheduled task**, name it and select one action:
 
-- **Name** and **Prompt** — what the task does. The prompt is versioned, so an
-  edit keeps the version it replaced.
-- **Working directory** — the folder the task works in.
-- **Model** and **Thinking level** — the models enabled on the **Models** page.
-- **Conversation type** — a **Workspace** conversation filed under the working
-  directory (the default), or a **Chat** conversation in its own temporary
-  workspace.
-- **Conversation after the run** — **Keep** the conversation (default), or
-  **Delete** it once the run settles. A deleted conversation still leaves the
-  run's status, summary and full answer on the run.
-- **Time zone** — the clock the trigger times are read on. Leave it on this
-  machine's zone to follow whichever computer runs the task; if that cannot be
-  read, `Asia/Shanghai` is used.
-- **Trigger** — one of:
-  - **Once on a date** — a single run at a date and time.
-  - **Every N minutes** — anchored to a fixed grid, so runs do not drift.
-  - **Every day / Every week / Every month / Once a year** at a wall-clock time.
-    Months without the chosen day run on the last day of the month, so a
-    monthly task on day 31 runs on the 30th in April.
-  - **Manual (legacy)** — only for a task that already is manual; a new task must
-    pick a real trigger.
+| Action | What to supply | What the run records |
+|---|---|---|
+| Prompt | Instructions, model and thinking level. The form defaults to Chat; choose Workspace to work in a particular directory. | A conversation, the prompt version and the answer. Model usage may incur charges. |
+| Command | A shell command, working directory and optional timeout (default one hour). | Exit code, standard output and errors. No model call or conversation. A nonzero exit or timeout fails the run. |
 
-**Save** stores the task; **Enable** / **Disable** turns a trigger on or off
-without deleting anything. **Delete** stops the task but keeps the runs and the
-conversations it already created.
+Commands run through `sh -c` on macOS/Linux and `cmd /C` on Windows. Use the host's shell syntax and paths, not the phone's.
 
-## Runs
+For prompts, start a new conversation per run or reuse one to continue earlier work. Only new conversations can be deleted automatically after each run. The saved answer remains in the run history.
 
-The right-hand list shows the run ledger: each run's status (queued, running,
-done, failed, skipped), the prompt version it used and its result summary.
+## Choose when to run
 
-- **Open** jumps to the conversation the run created.
-- A run's full answer stays readable even after its conversation is deleted.
+- **Once** on a specified date, **at an interval** (such as 30 seconds or two hours), or **daily, weekly, monthly or yearly**. A missing calendar day falls on the month's last day: April 30 for a monthly task set to the 31st.
+- **Time zone** is saved with the schedule. If omitted, the host resolves its zone when saving, falling back to `Asia/Shanghai`. Changing the machine's zone later does not move the schedule.
+- The desktop and phone forms require a schedule for a new task. Existing manual tasks can stay manual. The CLI also accepts `--manual`, the default when no trigger is supplied.
 
-Runs are executed by the desktop app (or `future host`) while it is running. If
-FutureOS is closed, a due task waits and runs when it is open again — a phone or
-the CLI can queue a request, but neither executes the task.
+Save the task. Disable it to suspend scheduled runs without deleting it. If the host was closed, it checks overdue tasks on return; it does not replay every missed interval. A task never runs two copies of itself concurrently.
 
-## From the command line
+## Run and inspect from the CLI
+
+Example for a Unix shell, from the project directory:
 
 ```bash
-future task list [--all]
-future task add --name "Nightly review" --prompt "Review new issues" \
-  --cwd ~/project --model <model> --daily --time 09:00
-future task run "Nightly review" --wait
-future task runs "Nightly review"
-future task output <run-id>
+future task add --name "Daily review" --prompt "Review new issues" \
+  --cwd "$PWD" --daily --time 09:00 --timezone Asia/Shanghai
+future task show "Daily review"
+future task run "Daily review" --wait
+future task runs "Daily review"
 ```
 
-`future task` covers the same tasks: `--every`, `--at`, `--weekly`, `--monthly`
-and `--yearly` for the other triggers, `--timezone` for the clock,
-`--session new|existing` and `--session-retention keep|delete` for the
-conversation, and `prompt log` / `prompt apply` / `prompt revert` for the version
-history. See [[CLI (future)|CLI]].
-
-## See also
-
-- [[Using FutureOS|Using-FutureOS]] — the app layout and approval modes.
-- [[Approvals and sandboxing|Sandbox]] — what full permission means.
-- [[CLI (future)|CLI]] — `future task` in full.
+`run` requests an extra run. Use `future task output <run-id>` with the ID from `runs`. For prompt revisions use `future task prompt log`, `apply` or `revert`. See [[CLI|CLI]] for a command task and the two timeout settings, and [[Approvals and sandboxing|Sandbox]] for permission modes.

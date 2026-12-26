@@ -6,9 +6,9 @@ Open Settings from the bottom-left of the window: when the left panel is collaps
 |---|---|
 | **App** | Appearance, Keyboard shortcuts |
 | **Conversation** | Permissions, Replies, Storage |
-| **Models and skills** | Providers, Models, Skills |
+| **Models and skills** | Providers, Models, Skills, Apps, Computer Use, Fusion |
 | **Account** | Account, Check for updates, About |
-| **Debug** | Reset, Fusion (test builds also include **Environment**) |
+| **Debug** | Reset (test builds also include **Environment**) |
 
 There is a **search box** at the top of the navigation: type a setting name or a page name and each result names the page it lives on; Enter opens the first one, Esc only clears the box. Typing a page name (say "Storage") gives you that page itself, not every row inside it.
 
@@ -72,8 +72,7 @@ Both rows on this page are the same on every client, because they describe the r
 - **Choice cards** (on by default) — let a reply close with a card of options you can tick. While off, the card is not drawn at all **and** the agent is never told the format exists, so no reply offers one; a conversation from before you turned it off shows its cards again once it is on. Design: [choice cards](../../design/choice-cards.md).
 - **Generate a title after the first answer** (on by default) — title a new conversation from its first successful answer only; later answers do not trigger it, and it does not compact the conversation.
 
-> **Who changes when you upgrade to this version.** The default for choice cards went from off to on (2026-11-20). So: **a machine where you never touched this switch will start showing choice cards** after the upgrade, and **a machine where you did turn them off stays off** — that machine's settings hold an explicit `false`, which the new default does not overwrite. Seeing no change there is correct, not a setting that failed to apply.
-> To turn them off: desktop **Settings → Conversation → Replies → Choice cards**; phone **Settings → the paired desktop → Replies → Choice cards**; a headless remote host **Remote → that computer → Automation (on that desktop) → Choice cards**. While off, new replies carry no card and the agent is no longer told the format exists.
+An explicit opt-out survives upgrades. On a phone, change choice cards under **Settings → the paired desktop → Replies**. For a headless host, use **Remote → that computer → Automation**.
 
 ### Storage
 
@@ -124,6 +123,20 @@ The model selector in the input box draws from the same list and shows which pro
 
 Installing, upgrading and removing skills themselves happen on the **Skills** page in the left panel. See [[Skills]].
 
+### Apps
+
+On by default on a fresh install. Check the TypeScript runtime, `future-app` skill and starter apps here. Turning Apps off hides the sidebar entry and stops the service. See the [local apps guide](../../guide/apps.md).
+
+### Computer Use
+
+Off by default. It lets the model see the screen and use the mouse and keyboard. Enable the global switch here, check the helper and OS permissions, then select a model that accepts images and opt in beside the composer. You can do this before the first message in a new conversation. If the button is missing, check the global switch and model first.
+
+**Full access skips per-app consent.** Choose Manual or Sandboxed first if you want to decide yourself. On a phone, this setting appears only for a paired host that supports it and controls that host.
+
+### Fusion
+
+Configures `/fusion` discussions: once enabled, `/fusion` starts a discussion between multiple models; turning it off does not stop a discussion already under way. The host frames the question and writes the summary, and 2–5 participant roles each pick their own model and thinking level; the same model can appear in several roles with different thinking levels.
+
 ---
 
 ## Account
@@ -147,7 +160,7 @@ Checks whether a newer version of FutureOS is available, then downloads and inst
 
 ## Debug
 
-**Reset** and **Fusion** are available in all builds. Test builds also include **Environment**.
+**Reset** is available in all builds. Test builds also include **Environment**.
 
 ### Reset
 
@@ -159,12 +172,6 @@ Organizing the database is not here: it does not wipe anything, and it has moved
 ### Environment (test builds only)
 
 Switches sign-in and API addresses between the **production** and **test** environment; switching signs you out and restarts the app, so you sign in again in the new environment.
-
-### Fusion
-
-Configures `/fusion` discussions: once enabled, `/fusion` starts a discussion between multiple models; turning it off does not stop a discussion already under way. The host frames the question and writes the summary, and 2–5 participant roles each pick their own model and thinking level; the same model can appear in several roles with different thinking levels.
-
----
 
 ## On the phone
 

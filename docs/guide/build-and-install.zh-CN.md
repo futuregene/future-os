@@ -204,7 +204,7 @@ make package-desktop    # 命名后的 .deb 与便携包位于仓库根目录
 
 无需 `make` —— 下面的 PowerShell 命令与 make 目标一一对应。在仓库根目录执行。
 
-**终端栈** —— 等价于 `make install-cli install-skills`：只需统一 `future` CLI（agent/tui/channel/goal
+**终端栈（不含独立的电脑操作辅助程序）** —— 只需统一 `future` CLI（agent/tui/channel/goal
 已内嵌其中），技能由 CLI 自行安装：
 
 ```powershell
@@ -216,7 +216,7 @@ $bin = "$env:USERPROFILE\.future\bin"
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
 Copy-Item target\release\future.exe $bin
 
-# 内置技能 —— make install-skills 使用符号链接；Windows 上改用 CLI 安装
+# 内置技能 —— Windows 下 make install-skills 从子模块复制；也可用 CLI 安装
 & "$bin\future.exe" skills install
 ```
 
@@ -293,21 +293,8 @@ FutureOS 内置一组精选技能——面向常见任务（深度研究、浏�
 长程目标编排 `/future-goal` 等）的专用指令。它们维护在
 [future-skills](https://github.com/futuregene/future-skills) 仓库：
 
-```bash
-make install-skills                          # 从内置 skills/ 子模块符号链接
-# 或从平台目录安装：
-future skills install                        # 安装当前全部内置 future-* 技能
-future init                                  # 安装技能并在 macOS/Linux 上链接本地命令
-```
-
-> 技能以符号链接放入 `~/.future/agent/skills/`，agent 会自动发现。用 `future skills list` 查看可用技能，`future skills update` 升级。
-
-## 验证
-
-```bash
-make test        # 全部 8 个套件：agent、channels、CLI、app-settings、TUI、GUI、GUI Rust、mobile
-make lint        # 全量 lint：agent、channels、TUI、CLI、GUI（含 stylelint）、mobile
-```
+- **普通安装**：`future init` 或 `future skills install-builtin` 从平台目录补装没有安装或卸载记录的内置技能。恢复已卸载技能请用 `future skills install <name>`，见[技能指南](../wiki/zh/Skills.md)。
+- **从源码安装**：`make install-skills` 使用 `skills/builtin/` 子模块内容。Windows 复制文件；macOS/Linux 会替换 `~/.future/agent/skills/` 中的同名目录并建立符号链接。先备份同名的本地改动。
 
 ## 开发（源码方式）
 
@@ -315,9 +302,9 @@ make lint        # 全量 lint：agent、channels、TUI、CLI、GUI（含 stylel
 
 ```bash
 make build          # 构建 GUI + 统一 CLI（不安装到系统；agent/tui/channel/goal 内嵌于 future，GUI 自带 sidecar）
-make lint           # 全量 lint：agent、channels、TUI、CLI、GUI（含 stylelint）、mobile
+make lint           # Rust 工作区、桌面前端（含 stylelint）、移动端
 make fmt            # cargo fmt --all（整个 Rust workspace，含 desktop/src-tauri）
-make test           # 全部 8 个套件：agent、channels、CLI、app-settings、TUI、GUI、GUI Rust、mobile
+make test           # 执行根 Makefile 的 test 目标列出的测试套件
 make clean          # 清理构建产物（已安装二进制请用 make uninstall 删除）
 ```
 
@@ -364,7 +351,7 @@ make setup
 make run-desktop
 ```
 
-`make setup` 安装 JavaScript workspace、初始化内置技能。`make run-desktop` 通过平台开发脚本构建/暂存真正的 CLI 并启动 Desktop（没有 CLI 产物时脚本写入仅供编译的占位文件，运行时会拒绝空占位文件），由应用内置完整 Agent，无需单独运行 `future agent`。若本地 IPC 或显式 `FUTURE_AGENT_GRPC_ADDR` 地址存在兼容 Agent，则连接它而不接管其退出。设置 `FUTURE_DESKTOP_AGENT_MODE=external` 可仅连接外部服务，请在另一个终端用相同 FutureOS home 启动匹配的 Agent。脚本不改写旧运行记录，也不会根据旧 PID 文件结束进程。`BUILD_CLI=0` 跳过 CLI 构建，`DESKTOP_DEV_PORT` 选择 Vite 端口，`RUN_CHECKS=1` 只执行静态检查，`DRY_RUN=1` 只打印配置。内嵌与独立 Agent 日志使用 `agent/logs/agent.log`，Desktop 使用 `app/logs/desktop.log`，前台 Host 使用 `app/logs/host.log`（[日志说明](logging.zh-CN.md)）。socket 规则见[目录布局](directory-layout.zh-CN.md)。
+`make setup` 安装 JavaScript workspace、初始化 `skills` 子模块。`make run-desktop` 通过平台开发脚本构建/暂存真正的 CLI 并启动 Desktop（没有 CLI 产物时脚本写入仅供编译的占位文件，运行时会拒绝空占位文件），由应用内置完整 Agent，无需单独运行 `future agent`。若本地 IPC 或显式 `FUTURE_AGENT_GRPC_ADDR` 地址存在兼容 Agent，则连接它而不接管其退出。设置 `FUTURE_DESKTOP_AGENT_MODE=external` 可仅连接外部服务，请在另一个终端用相同 FutureOS home 启动匹配的 Agent。脚本不改写旧运行记录，也不会根据旧 PID 文件结束进程。`BUILD_CLI=0` 跳过 CLI 构建，`DESKTOP_DEV_PORT` 选择 Vite 端口，`RUN_CHECKS=1` 只执行静态检查，`DRY_RUN=1` 只打印配置。内嵌与独立 Agent 日志使用 `agent/logs/agent.log`，Desktop 使用 `app/logs/desktop.log`，前台 Host 使用 `app/logs/host.log`（[日志说明](logging.zh-CN.md)）。socket 规则见[目录布局](directory-layout.zh-CN.md)。
 Android 与 iOS 还需要各自的 SDK 和模拟器或真机，详见[移动端指南](../internals/mobile/README.md)。
 
 ### Proto

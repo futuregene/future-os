@@ -55,11 +55,11 @@ future --help
 alias future="/Applications/FutureOS.app/Contents/MacOS/future"
 ```
 
-### agent 必须在运行
+### 哪些命令需要 Agent？
 
-大部分命令都要连接 FutureOS 的 agent(后台服务)。如果**桌面应用已打开**,agent 就已经在运行。否则,用 `future agent` 启动 agent(或直接运行 `future-agent` 二进制,二者是同一套代码;打开桌面应用也会自动拉起 agent)。
+`future run`、会话查询和 `future tui` 需要正在运行的 Agent。先打开桌面端，或在另一个终端运行 `future host` 或 `future agent`。**TUI 只连接，不会启动或重启 Agent。** 默认通过每用户本地 IPC 连接；用 `future doctor` 排查连接问题。
 
-`future config`、`future auth login` 和 `future auth logout` 在 Agent 未运行时也能直接使用，配置写入 `~/.future/agent/`。技能目录/安装命令也不要求 Agent 在线。TUI 保留独立 Agent 启动方式；桌面默认在自身进程中运行完整 Agent，或连接兼容外部服务。退出内置宿主也会停止 CLI/TUI 的任务，见 [Desktop Agent 指南](../../guide/desktop-agent.zh-CN.md)。`future doctor` 可诊断连接；默认通过每用户本地 IPC 发现，不是始终开放的 TCP 端口。
+桌面端会内置 Agent，或连接兼容的外部服务。退出内置宿主会中断使用它的 CLI/TUI 任务，不会停止外部 Agent。见 [Desktop Agent 指南](../../guide/desktop-agent.zh-CN.md)。`future config` 的交互式配置、`future auth login`、`future auth logout`、技能列表和安装可在 Agent 停止时使用。
 
 ---
 
@@ -71,7 +71,7 @@ alias future="/Applications/FutureOS.app/Contents/MacOS/future"
 future init
 ```
 
-安装所有内置技能。在 macOS 和 Linux 上,还会把 `future`(若存在,连同 `future-agent`)链接到 `~/.future/bin/`,并提示 PATH 配置。
+补装内置技能，不会重新安装你主动卸载过的技能。见 [[技能|Skills]]。在 macOS 和 Linux 上,还会把 `future`(若存在,连同 `future-agent`)链接到 `~/.future/bin/`,并提示 PATH 配置。
 
 ### `config` —— 配置模型提供商，以及读写全局设置
 
@@ -142,7 +142,8 @@ future run "介绍一下这个项目"
 | 写法 | 作用 |
 |---|---|
 | `--model <model>` | 选择模型。支持 `model:thinking`,例如 `sonnet:high`。 |
-| `--thinking <level>` | 思考级别:`off`、`minimal`、`low`、`medium`、`high`、`xhigh`。 |
+| `--thinking <level>` | `default` 不发送思考参数。其他档位取决于模型：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`、`persistent`。 |
+| `--computer-use` | 为会话开启电脑操作。还需打开全局开关，并使用支持图片输入的模型，见 [[设置|Settings]]。 |
 | `@<path>` | 把某个文件的内容包含进 prompt。 |
 | `--message-file <path>` | 把文件内文**当作**消息本身发出，逐字不变：不包 `<file>` 外壳、不截断也不裁空白。与 `@<path>` 和位置消息互斥；供脚本与 agent 之间的派发使用。 |
 | `--continue`、`-c` | 继续最近的会话。 |
@@ -189,7 +190,7 @@ agent 之间转达需要的就是这个，否则目标会话（以及从首轮�
 ```bash
 future skills list             # 列出目录中的技能(已装 + 可用)
 future skills install <name>   # 安装指定技能
-future skills install-builtin  # 按目录分类安装 builtin/ 下的技能
+future skills install-builtin  # 补装没有安装或卸载记录的内置技能
 future skills uninstall <name> # 卸载已安装的技能
 future skills update           # 升级所有已安装技能
 ```
@@ -333,19 +334,21 @@ future remote peers [list]                 # 本机连接的远程桌面
 
 ### `task` —— 定时任务
 
+`future task add` 要求提供 `--name`、`--cwd` 和一种动作。`--prompt` 或 `--prompt-file` 交给 Agent；`--command` 直接交给系统 shell。两者均为完全权限。桌面端或 `future host` 执行任务，CLI 只排队。
+
 ```bash
-future task list [--all]
-future task add --name "Nightly review" --prompt "Review new issues" \
-  --cwd ~/project --model <model> --thinking high --daily --time 09:00
-future task runs "Nightly review"          # 运行台账
-future task output <run-id>                # 某次运行的完整回答
+future task add --name "Git status" --command "git status --short" --cwd "$PWD" --manual --timeout 1m
+future task run "Git status" --wait --timeout 2m
+future task runs "Git status"
 ```
 
-定时任务 = 可复用的 prompt + 触发方式，触发时或手动请求时以完全权限运行。
-其他触发方式为 `--every`、`--at`、`--weekly`、`--monthly`、`--yearly`；
-`--timezone` 指定墙钟时间按哪个时区读取。运行由桌面（或 host）的 tick 循环执行，
-不由本命令执行，所以 `future task run` 只是排队，`--wait` 等待结果。
-见 [[定时任务|Scheduled-Tasks]]。
+第一条的 `--timeout` 限制命令执行时间；第二条只限制 CLI 等多久，等待超时不等于取消任务。触发方式和提示词示例见 [[定时任务|Scheduled-Tasks]]，完整参数见 `future task --help`。
+
+### 应用、电脑操作与日志
+
+- `future app list` 列出本机应用，`future app status` 查看服务状态。见[应用指南](../../guide/apps.zh-CN.md)。
+- `future computer-use status --json` 检查总开关、辅助程序和系统权限，不会替会话开启电脑操作。
+- `future logs status` 列出日志位置；`future logs path --component agent` 只打印 Agent 日志路径。见[诊断日志](../../guide/logging.zh-CN.md)。
 
 ### `data` —— 离线备份与恢复
 

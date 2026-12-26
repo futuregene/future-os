@@ -58,11 +58,11 @@ To make it easier to run from anywhere, add its folder to your `PATH`, or set up
 alias future="/Applications/FutureOS.app/Contents/MacOS/future"
 ```
 
-### The agent must be running
+### Which commands need an agent?
 
-Most commands connect to the FutureOS agent (the background service). If the **desktop app is open**, the agent is already running. Otherwise, start the agent with `future agent` (or the `future-agent` binary directly — both are the same code), or open the desktop app, which starts it automatically.
+`future run`, session queries and `future tui` need a running agent. Open the desktop app or run `future host` or `future agent` in another terminal first. **The TUI only attaches; it never starts or restarts an agent.** Connections default to per-user local IPC. Use `future doctor` to diagnose connectivity.
 
-`future config`, `future auth login`, and `future auth logout` also work with the agent stopped, writing configuration under `~/.future/agent/`. Skill catalog/install commands do not require an agent either. The TUI retains independent Agent startup; Desktop hosts the complete Agent in process or attaches to a compatible external service. Exiting an embedded owner also stops CLI/TUI work; see the [Desktop Agent guide](../../guide/desktop-agent.md). `future doctor` diagnoses connectivity; default discovery is per-user local IPC, not an always-open TCP port.
+Desktop embeds an agent or attaches to a compatible external service. Quitting an embedded owner interrupts CLI/TUI work on that agent, but does not stop an external agent. See the [Desktop Agent guide](../../guide/desktop-agent.md). Interactive `future config`, `future auth login`, `future auth logout`, skill listing and installation also work with the agent stopped.
 
 ---
 
@@ -74,7 +74,7 @@ Most commands connect to the FutureOS agent (the background service). If the **d
 future init
 ```
 
-Installs all built-in skills. On macOS and Linux, also links `future` (and `future-agent` when available) into `~/.future/bin/` and prints a PATH setup hint.
+Adds missing built-ins without reinstalling skills you removed. See [[Skills]]. On macOS and Linux, also links `future` (and `future-agent` when available) into `~/.future/bin/` and prints a PATH setup hint.
 
 ### `config` — configure a model provider, and read/write global settings
 
@@ -152,7 +152,8 @@ Useful options and forms:
 | Form | What it does |
 |---|---|
 | `--model <model>` | Choose the model. Supports `model:thinking`, e.g. `sonnet:high`. |
-| `--thinking <level>` | Thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`. |
+| `--thinking <level>` | `default` sends no thinking parameter. Model-dependent levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent`. |
+| `--computer-use` | Opt the session into Computer Use. Requires the global switch and an image-capable model; see [[Settings]]. |
 | `@<path>` | Include a file's contents in the prompt. |
 | `--message-file <path>` | Send the file's contents **as** the message, verbatim: no `<file>` wrapper, nothing trimmed. Mutually exclusive with `@<path>` and a message argument; use it for scripted and agent-to-agent dispatch. |
 | `--continue`, `-c` | Continue the most recent session. |
@@ -203,7 +204,7 @@ printed in full. Use `--no-title` to turn the behaviour off.
 ```bash
 future skills list             # list catalog skills (installed + available)
 future skills install <name>   # install a specific skill
-future skills install-builtin  # install skills from builtin/ (catalogue classification)
+future skills install-builtin  # add built-ins with no previous install or uninstall
 future skills uninstall <name> # remove an installed skill
 future skills update           # upgrade all installed skills
 ```
@@ -373,20 +374,21 @@ do.
 
 ### `task` — scheduled tasks
 
+`future task add` requires `--name`, `--cwd` and one action. Use `--prompt` or `--prompt-file` for an agent task, or `--command` for a shell command. Both run with full permission. Desktop or `future host` executes the task; the CLI only queues it.
+
 ```bash
-future task list [--all]
-future task add --name "Nightly review" --prompt "Review new issues" \
-  --cwd ~/project --model <model> --thinking high --daily --time 09:00
-future task runs "Nightly review"          # the run ledger
-future task output <run-id>                # a run's full answer
+future task add --name "Git status" --command "git status --short" --cwd "$PWD" --manual --timeout 1m
+future task run "Git status" --wait --timeout 2m
+future task runs "Git status"
 ```
 
-A scheduled task is a reusable prompt plus a trigger, run at full permission when
-the trigger fires or on demand. `--every`, `--at`, `--weekly`, `--monthly` and
-`--yearly` are the other triggers; `--timezone` says which clock the wall-clock
-times are read on. Runs are executed by the desktop (or host) tick loop, not by
-this command, so `future task run` queues and `--wait` blocks for the result. See
-[[Scheduled tasks|Scheduled-Tasks]].
+The first `--timeout` limits command execution. The second limits how long the CLI waits; a wait timeout does not cancel the task. See [[Scheduled tasks|Scheduled-Tasks]] for triggers and a prompt example, or `future task --help` for all options.
+
+### Apps, Computer Use and logs
+
+- `future app list` lists local apps; `future app status` checks the service. See the [Apps guide](../../guide/apps.md).
+- `future computer-use status --json` checks the global switch, helper and OS permissions without opting a session in.
+- `future logs status` lists log locations. `future logs path --component agent` prints just the agent log path. See [Rust diagnostics](../../guide/logging.md).
 
 ### `data` — offline backup and recovery
 
