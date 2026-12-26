@@ -6,21 +6,22 @@
 
 ## First visit
 
-Sign in and turn on Council in Settings. On a phone or another computer, pair first and choose the computer that will do the work. Its name appears on the page. Switching computers does not move existing work.
+Sign in, open **Settings → Council**, choose the work computer and enable Council. On a phone, open the paired computer’s settings. Opening settings alone never starts a scan.
 
-On your first visit, tips highlight one control at a time on the actual screen. Choose **Next** to continue, go back a step or skip the guide. The tips never send messages or start work.
+### Review your projects first
 
-To replay, select **?** at the top right on either desktop, or **⋯ → Council guide** on your phone. If you start from a brief, you return to your place with your selections and note intact.
+The first visit on this computer starts with **Organizing conversation history**. Council walks the available ordinary conversations across workspaces. The work computer reads your messages and the assistant’s replies and groups them by subject locally. It does not call an external model or consume model credits. Pairing another phone does not require another scan.
+
+- **Progress:** The counters show processed conversations and distinct messages read. Long conversations use excerpts from the beginning, middle and end. Excluded conversations, partial reads and read failures are reported separately. Council does not read the bodies of deleted, archived or inaccessible conversations.
+- **Results:** Projects opens automatically when the scan finishes. Existing projects remain in place. Page through the suggestions. “One more proof” and “Those two printers” might both discuss the spring issue. Different wording can lead to separate suggestions. Large topics are also divided into batches of up to eight conversations.
+- **Your choice:** Rename a group, uncheck unrelated conversations, then choose **Create project** and confirm. Original conversations and files stay where they are. Already assigned conversations are not reassigned. Busy, waiting or unverified conversations are read-only. Stale suggestions are hidden or refused.
+- **Come back later:** Skip to Today and rescan from Projects whenever you like. Turning Council off clears suggestions, not confirmed projects.
+
+On your first visit to Today, tips highlight one control at a time. Go forward, back or skip. Replay via **?** on either desktop or **⋯ → Council guide** on mobile. Tips never send messages or start work.
 
 ### Try a practice brief
 
 When connected with no outstanding briefs, approvals or results to review, look for three cards marked **Example**. Try changing the print run from 100 to 600 copies. Pick a printer to see the tradeoff. Nothing is sent, ordered or added to your workload. Choose **Hide examples** or **Show examples** at any time on that page.
-
-### Turn conversations into projects
-
-Open **Projects** to see suggestions based on the titles and folders of loaded conversations. For example, “Spring issue: Cover photo” and “Spring issue: Proofs” could belong to “Spring issue”. Rename the project, uncheck unrelated conversations, then choose **Create project** and confirm. **Nothing is created until you confirm.** Files and conversation histories stay in place. No work is started.
-
-Suggestions exclude conversations already assigned, in progress or waiting on you. If none qualify, you can start with a new request. If a member has changed or moved, refresh and check your selection again. You won’t need to undo a partial import.
 
 ## Start with one request
 
@@ -65,7 +66,7 @@ Open a result and check the request and version. When two previews are available
 
 ## Choose models for different work
 
-On either desktop, select the gear in Council. On mobile, choose **⋯ → Council settings**. Check the work computer shown at the top and choose from its available models. Saving affects new conversations only.
+Open **Settings → Council**. The gear on either desktop opens that tab. On mobile, **⋯ → Council settings** opens the same settings on the selected computer. Check the work computer shown at the top and choose from its available models. Saving affects new conversations only.
 
 - **Fixed** uses the coordinator (called the default model on mobile), or the computer default when unset.
 - **Suggest** recommends a model for the phase without switching from your default unless you choose it.
@@ -75,7 +76,7 @@ Expand advanced settings for multiple candidates or local-only restrictions, the
 
 ## Want to avoid repeating a mistake?
 
-Open Council settings, choose the option to suggest improvements and save. For example, if you sent two proofs back for changes, Council may ask whether the assistant should check each requirement against the current proof before handing it over. Look at how many assignments led to the suggestion and decide whether to try it. Choose observation instead if you only want to record results.
+Open **Settings → Council**, choose the option to suggest improvements and save. For example, if you sent two proofs back for changes, Council may ask whether the assistant should check each requirement against the current proof before handing it over. Look at how many assignments led to the suggestion and decide whether to try it. Choose observation instead if you only want to record results.
 
 The change affects only new work in the same project and stage. It stops after six attempts or 30 days, whichever comes first, or sooner if there is rework, a failure or an interruption. You can withdraw it at any time. It cannot publish a result, change your requirements or apply itself to other projects.
 
