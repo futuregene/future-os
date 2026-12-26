@@ -29,7 +29,7 @@ export function useSaveImage(
       const destinationPath = await save({
         defaultPath: sourcePath
           ? pathBasename(sourcePath) || fallbackName || t("image.defaultName")
-          : imageNameFromUrl(sourceUrl) || fallbackName || t("image.defaultName"),
+          : imageNameFromUrl(sourceUrl) || suggestedName(fallbackName) || t("image.defaultName"),
         title: t("image.saveTitle"),
       });
       if (!destinationPath)
@@ -48,14 +48,27 @@ export function useSaveImage(
   }, [sourcePath, fallbackName, sourceUrl, t]);
 }
 
-/** The file name a remote image URL implies, or "" when it has none. */
+/** URL segments and Markdown alt text can both contain directory separators. */
+function suggestedName(value?: string) {
+  const name = pathBasename(value ?? "").replace(/[\p{Cc}:*?"<>|]/gu, "_").trim();
+  return name === "." || name === ".." ? "" : name;
+}
+
 function imageNameFromUrl(url: string | null | undefined) {
   if (!url)
     return "";
+  let segment: string;
   try {
-    return decodeURIComponent(pathBasename(new URL(url).pathname));
+    segment = new URL(url).pathname.split("/").at(-1) ?? "";
   }
   catch {
-    return pathBasename(url);
+    return "";
+  }
+  try {
+    return suggestedName(decodeURIComponent(segment));
+  }
+  catch {
+    // A literal '%' must not bring the query string back into the filename.
+    return suggestedName(segment);
   }
 }
