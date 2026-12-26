@@ -23,25 +23,30 @@ pub(in crate::council) struct Read {
 }
 
 pub(in crate::council) async fn ids() -> Result<Vec<String>> {
+    catalogue(false).await
+}
+
+pub(in crate::council) async fn catalogue(routine: bool) -> Result<Vec<String>> {
     // list_sessions with an empty cwd already enumerates all workspaces.
     // The inbox's class and presence batch sizes are not catalogue limits.
     let mut seen = HashSet::new();
     Ok(catalog(&mut client().await?)
         .await?
         .into_iter()
+        .filter(|row| !routine || (!row.is_streaming && row.parent_session_id.is_none()))
         .map(|row| row.id)
         .filter(|id| seen.insert(id.clone()))
         .collect())
 }
 
 pub(in crate::council) async fn read(id: &str) -> Result<Option<Read>> {
-    inspect(id, true).await
+    inspect(id, Inspection::Scan).await
 }
 
 pub(in crate::council) async fn verify(
     id: &str,
 ) -> Result<Option<(String, Option<String>, String)>> {
-    Ok(inspect(id, false)
+    Ok(inspect(id, Inspection::Verify)
         .await?
         .map(|row| (row.title, row.stamp, row.version)))
 }
@@ -65,7 +70,23 @@ async fn normal_state(agent: &mut AgentClient, id: &str) -> Result<Option<State>
     }
 }
 
-async fn inspect(id: &str, full: bool) -> Result<Option<Read>> {
+#[derive(Clone, Copy)]
+enum Inspection<'a> {
+    Scan,
+    Verify,
+    Routine(Option<&'a str>),
+    Recheck,
+}
+
+pub(in crate::council) async fn routine(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
+    inspect(id, Inspection::Routine(seen)).await
+}
+
+pub(in crate::council) async fn recheck(id: &str) -> Result<Option<Read>> {
+    inspect(id, Inspection::Recheck).await
+}
+
+async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     if !key_ok(id) {
         return Err(INVALID.into());
     }
@@ -73,25 +94,50 @@ async fn inspect(id: &str, full: bool) -> Result<Option<Read>> {
     let Some(before) = source(&mut agent, id).await? else {
         return Ok(None);
     };
+    let rev = before.revision.ok_or(UNAVAILABLE)?;
+    let version = identity(
+        "history",
+        &[&before.database, &before.generation, id, &rev.to_string()],
+    );
+    if matches!(mode, Inspection::Routine(Some(seen)) if seen == version) {
+        return Ok(None);
+    }
     let Some(mut current) = normal_state(&mut agent, id).await? else {
         return Ok(None);
     };
+    let routine = matches!(mode, Inspection::Routine(_) | Inspection::Recheck);
+    let admissible = |s: &State| {
+        s.created_by != "council"
+            && s.parent_session_id.is_none()
+            && revision(&before.database, &before.generation, rev, s, None).is_some()
+    };
+    if routine && !admissible(&current) {
+        return Ok(None);
+    }
     let mut sample = Sample::default();
-    let mut eligible = true;
-    if full {
-        eligible = sample.scan(&mut agent, id).await?;
+    let eligible = match mode {
+        Inspection::Scan => sample.scan(&mut agent, id).await?,
+        Inspection::Routine(_) => sample.bounded(&mut agent, id).await?,
+        Inspection::Recheck => eligible_tail(&mut agent, id).await?,
+        Inspection::Verify => true,
+    };
+    if !matches!(mode, Inspection::Verify) {
         // A pending approval or queue can change without a history write.
         let Some(fresh) = normal_state(&mut agent, id).await? else {
             return Ok(None);
         };
-        if fresh.agent_instance_id != current.agent_instance_id {
+        if fresh.agent_instance_id != current.agent_instance_id || (routine && !admissible(&fresh))
+        {
             return Err(STALE.into());
         }
         current = fresh;
     }
-    let rev = before.revision.ok_or(UNAVAILABLE)?;
     let mut stamp = revision(&before.database, &before.generation, rev, &current, None);
-    if !eligible || (!full && stamp.is_some() && !eligible_tail(&mut agent, id).await?) {
+    if !eligible
+        || (matches!(mode, Inspection::Verify)
+            && stamp.is_some()
+            && !eligible_tail(&mut agent, id).await?)
+    {
         stamp = None;
     }
     let Some(after) = source(&mut agent, id).await? else {
@@ -103,15 +149,11 @@ async fn inspect(id: &str, full: bool) -> Result<Option<Read>> {
     {
         return Err(STALE.into());
     }
-    let version = identity(
-        "history",
-        &[&before.database, &before.generation, id, &rev.to_string()],
-    );
     Ok(Some(Read {
         title: current
             .session_name
             .as_deref()
-            .unwrap_or(id)
+            .unwrap_or(if routine { "" } else { id })
             .chars()
             .take(120)
             .collect(),
@@ -180,6 +222,31 @@ struct Sample {
 }
 
 impl Sample {
+    // Never replay a large conversation in the periodic worker. Only a complete
+    // single display page can rule out conflicting topics and sensitive text.
+    async fn bounded(&mut self, agent: &mut AgentClient, id: &str) -> Result<bool> {
+        const LIMIT: i64 = 64;
+        let rows = page(
+            agent,
+            cmd::get_session_entries_page_command(id.into(), 0, LIMIT),
+        )
+        .await?;
+        if rows.has_more
+            || rows.truncated
+            || rows.fragment.is_some()
+            || rows.next_offset > LIMIT
+            || rows.total != Some(rows.next_offset)
+            || rows.next_offset != rows.entries.len() as i64
+        {
+            self.user.partial = true;
+            return Ok(false);
+        }
+        for row in &rows.entries {
+            self.push(row);
+        }
+        Ok(assignable(rows.entries.last()))
+    }
+
     async fn scan(&mut self, agent: &mut AgentClient, id: &str) -> Result<bool> {
         let mut offset = 0;
         let mut total = None;

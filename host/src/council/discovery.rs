@@ -2,6 +2,7 @@
 //! stay on the selected host. Only a short topic, session ids and version fences
 //! survive a run. Verify visibility again for every page, even after a restart.
 mod cluster;
+pub(super) mod organize;
 #[cfg(test)]
 mod tests;
 

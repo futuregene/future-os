@@ -252,6 +252,51 @@ async fn never_publish_removed_foreign_or_replaced_histories() {
     assert!(verify("s").await.unwrap().is_none());
 }
 
+#[tokio::test]
+async fn routine_excludes_non_user_work_active_sessions_and_partial_evidence() {
+    let _home = TestHome::new("discovery-routine");
+    let mock = mock_agent();
+    mock.default_data("get_session_presence", presence());
+    let summary = |id: &str, parent: Option<&str>, streaming: bool| json!({"id":id,"model":"future/test","cwd":"/work","updatedAtMs":1,"isStreaming":streaming,"queryCount":1,"parentSessionId":parent});
+    mock.default_data("list_sessions", json!({"sessions":[summary("s",None,false),summary("stream",None,true),summary("child",Some("s"),false)]}));
+    assert_eq!(catalogue(true).await.unwrap(), ["s"]);
+    for (field, value) in [
+        ("createdBy", json!("council")),
+        ("createdBy", json!("task")),
+        ("parentSessionId", json!("parent")),
+        ("pendingApprovals", json!([{}])),
+        ("isStreaming", json!(true)),
+        ("queuedCount", json!(1)),
+        ("sourceMeta", json!({"taskId":"t"})),
+    ] {
+        let mut state = current();
+        state[field] = value;
+        mock.push_data("get_state", state);
+        assert!(routine("s", None).await.unwrap().is_none(), "{field}");
+    }
+    assert!(mock.requests_of("get_session_entries").is_empty());
+    mock.default_data("get_state", current());
+    let topic = entry("u", "user", "Project Orion");
+    mock.push_data("get_session_entries", rows(vec![topic.clone()], 1, 65));
+    let big = routine("s", None).await.unwrap().unwrap();
+    assert!(big.partial && big.stamp.is_none() && big.user.is_empty());
+    assert!(routine("s", Some(&big.version)).await.unwrap().is_none());
+    assert_eq!(mock.requests_of("get_session_entries").len(), 1);
+    let card = entry(
+        "a",
+        "assistant",
+        "```futureos-choice\noption: a | Here\noption: b | There\n```",
+    );
+    mock.push_data("get_session_entries", rows(vec![topic.clone(), card], 2, 2));
+    assert!(routine("s", None).await.unwrap().unwrap().stamp.is_none());
+    mock.push_data("get_session_entries", rows(vec![topic], 1, 1));
+    mock.push_data("get_state", current());
+    let mut changed = current();
+    changed["createdBy"] = json!("council");
+    mock.push_data("get_state", changed);
+    assert_eq!(routine("s", None).await.err().as_deref(), Some(STALE));
+}
+
 #[test]
 fn sampling_is_bounded_utf8_safe_and_spans_the_whole_conversation() {
     let sample = || {

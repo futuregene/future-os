@@ -138,15 +138,18 @@ fn claim_checks(tx: &Transaction<'_>, at: i64) -> Result<Vec<(String, String)>> 
 
 /// An interrupted submission can only be reconciled by an exact Agent receipt.
 /// Unknown results stay visible. No retry here can issue another prompt.
-async fn reconcile(who: &Account) -> Result<()> {
+async fn reconcile(who: &Account) -> Result<bool> {
     let pending = database(who, |db| {
         if !enabled(db)? {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         refresh(db)?;
-        mutate(db, |tx| claim_checks(tx, now()))
+        mutate(db, |tx| claim_checks(tx, now())).map(Some)
     })
     .await?;
+    let Some(pending) = pending else {
+        return Ok(false);
+    };
     results::refresh(who).await?;
     for (request, session) in pending {
         who.check()?;
@@ -162,7 +165,7 @@ async fn reconcile(who: &Account) -> Result<()> {
             }).await?;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(super) fn has_pending(db: &Connection) -> Result<bool> {
@@ -193,22 +196,36 @@ pub(crate) fn start() {
 }
 
 async fn monitor() {
+    let mut index = gateway::badge::Index::default();
     while !crate::request_scope::is_stopping() {
         tokio::time::sleep(Duration::from_secs(45)).await;
         if crate::request_scope::is_stopping() {
             break;
         }
-        wake().await;
+        wake(&mut index).await;
     }
 }
 
-async fn wake() {
+pub(super) async fn wake(index: &mut gateway::badge::Index) {
     if !crate::future_home_root().join("council").is_dir() {
         return;
     }
     if let Ok(Some(who)) = account::verified().await {
-        if who.path.is_file() && reconcile(&who).await.is_err() {
-            tracing::warn!(event = "council", "Council reconciliation deferred");
+        if !who.path.is_file() {
+            return;
+        }
+        match reconcile(&who).await {
+            Ok(false) => return,
+            Err(_) => {
+                tracing::warn!(event = "council", "Council reconciliation deferred");
+                return;
+            }
+            Ok(true) => {}
+        }
+        // The badge is advisory; a slow Agent must not hold the scheduler.
+        let _ = tokio::time::timeout(Duration::from_secs(12), index.refresh(&who)).await;
+        if discovery::organize::tick(&who).await.is_err() {
+            tracing::warn!(event = "council", "Council organization deferred");
         }
     }
 }
@@ -254,7 +271,8 @@ mod tests {
         mock.default_data("get_state", get_state_payload("s", false));
         mock.default_data("get_session_presence",json!({"databaseId":"test-agent-database","restoreGeneration":"test-generation","sessions":[{"sessionId":"s","status":"present","revision":7}]}));
         who.prepare_directory().unwrap();
-        wake().await;
+        let mut index = gateway::badge::Index::default();
+        wake(&mut index).await;
         assert!(!who.path.exists());
         let mut db = open(&who.path).unwrap();
         for id in ["seen", "absent"] {
@@ -264,7 +282,7 @@ mod tests {
             })
             .unwrap();
         }
-        wake().await;
+        wake(&mut index).await;
         assert!(mock.requests_of("get_state").is_empty());
         db.execute("UPDATE council_settings SET enabled=1", [])
             .unwrap();
@@ -274,7 +292,7 @@ mod tests {
         let mut response = get_state_payload("s", false);
         response["requestedRun"] = json!({"runId":run,"status":"completed"});
         mock.push_run_state(&run, response);
-        wake().await;
+        wake(&mut index).await;
         let seen = ledger::lookup(&db, "seen").unwrap().unwrap();
         assert_eq!(seen["status"], "accepted");
         assert_eq!(seen["runId"], run);
@@ -283,7 +301,7 @@ mod tests {
             "unknown"
         );
         let probes = mock.requests_of("get_state").len();
-        wake().await;
+        wake(&mut index).await;
         assert_eq!(mock.requests_of("get_state").len(), probes);
         db.execute(
             "ALTER TABLE council_reconciliations RENAME COLUMN checked_ms TO missing",
@@ -291,7 +309,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reconcile(&who).await.unwrap_err(), STORAGE);
-        wake().await;
+        wake(&mut index).await;
         assert_eq!(
             ledger::lookup(&db, "absent").unwrap().unwrap()["status"],
             "unknown"
@@ -299,7 +317,7 @@ mod tests {
         assert!(mock.requests_of("prompt").is_empty());
         sign_out().await;
         crate::auth_store::clear_future_key().unwrap();
-        wake().await;
+        wake(&mut index).await;
         assert_eq!(mock.requests_of("get_state").len(), probes);
     }
 

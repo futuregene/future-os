@@ -87,7 +87,7 @@ pub(super) async fn presence(
 
 // Independent budgets prevent even a very busy host from starving old
 // project decisions. Caller order prioritizes a focused project/session.
-fn select(mut rows: Vec<Summary>, tracked: &[String], page: usize) -> Vec<Summary> {
+pub(super) fn select(mut rows: Vec<Summary>, tracked: &[String], page: usize) -> Vec<Summary> {
     let mut rank = HashMap::new();
     for (i, id) in tracked.iter().enumerate() {
         rank.entry(id.as_str()).or_insert(i);

@@ -285,6 +285,134 @@ fn stop(word: &str) -> bool {
     COMMON.contains(word)
 }
 
+/// Automation is deliberately narrower than review clustering. Never derive a
+/// project from an assistant reply, a title, a Han window or a fuzzy overlap.
+pub(super) struct Topic {
+    pub name: String,
+    pub strong: bool,
+}
+
+fn mentions(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    text.match_indices(name).any(|(i, _)| {
+        (!name.starts_with(word) || !text[..i].ends_with(word))
+            && (!name.ends_with(word) || !text[i + name.len()..].starts_with(word))
+    })
+}
+
+pub(super) fn topic<'a>(
+    user: &str,
+    assistant: &str,
+    title: &str,
+    names: impl Iterator<Item = &'a str>,
+) -> Option<Topic> {
+    let body = user.to_ascii_lowercase();
+    let context = format!("{body}\n{assistant}\n{title}").to_ascii_lowercase();
+    if unsafe_line(&context)
+        || context.contains("```")
+        || context.contains(char::is_numeric)
+        || [
+            "private",
+            "confidential",
+            "sensitive",
+            "do not",
+            "don't",
+            "instead of",
+            "compare",
+            "不要",
+            "不是",
+            "对比",
+            "隐私",
+            "私密",
+            "保密",
+            "机密",
+            "敏感",
+        ]
+        .iter()
+        .any(|word| context.contains(word))
+    {
+        return None;
+    }
+    let mut subjects = Subjects::default();
+    subjects.scan(user, Source::User);
+    // Include protected projects and duplicates in the veto. In particular,
+    // never spin up a look-alike of a project we could not assign into.
+    let mut known = names.filter(|name| mentions(&context, name));
+    let existing = known.next();
+    if known.next().is_some() {
+        return None;
+    }
+    let mut candidates = subjects.0.values().filter(|t| {
+        !t.fragment
+            && !t.label.contains(' ')
+            && (t.named
+                || (t.label.starts_with(char::is_uppercase) && t.label.len() >= 5)
+                || (!t.label.is_ascii() && t.label.len() >= 12))
+    });
+    let generic = |key: &str| {
+        stop(key)
+            || matches!(
+                key,
+                "named"
+                    | "management"
+                    | "planning"
+                    | "proposal"
+                    | "release"
+                    | "roadmap"
+                    | "status"
+                    | "budget"
+                    | "timeline"
+                    | "meeting"
+                    | "finance"
+                    | "团队"
+                    | "管理"
+                    | "计划"
+                    | "工作"
+                    | "项目"
+            )
+    };
+    if let Some(key) = existing {
+        // Whole names only. Reject generic stop words, unrelated references,
+        // and a title or assistant identifying a different project.
+        if !mentions(&body, key)
+            || !key.split_whitespace().any(|w| !generic(w) && w.len() >= 4)
+            || (key.chars().all(han) && subjects.0.get(key).is_none_or(|t| t.fragment))
+            || candidates.any(|t| !mentions(key, &t.key))
+        {
+            return None;
+        }
+        return Some(Topic {
+            name: key.into(),
+            strong: true,
+        });
+    }
+    let t = candidates.next()?;
+    if candidates.next().is_some()
+        || t.key.len() < 4
+        || t.key.contains('-')
+        || generic(&t.key)
+        || (t.label.is_ascii() && !t.label.chars().any(|c| c.is_ascii_uppercase()))
+    {
+        return None;
+    }
+    // CamelCase by itself is not an explicit naming declaration. One chat
+    // needs an actual project marker or repeated distinctive user evidence.
+    let explicit = t.named
+        && body.match_indices(&t.key).any(|(i, _)| {
+            let before = body[..i].trim_end_matches([' ', ':', '：']);
+            let after = body[i + t.key.len()..].trim_start();
+            ["project", "项目", "项目名", "项目名称"]
+                .iter()
+                .any(|marker| before.ends_with(marker))
+                || after.starts_with("项目")
+                || after.starts_with("project")
+        });
+    Some(Topic {
+        name: t.label.clone(),
+        strong: explicit || (t.user >= 2 && t.named),
+    })
+}
+
 pub(super) fn extract(doc: Document) -> Features {
     let mut subjects = Subjects::default();
     subjects.scan(&doc.user, Source::User);
