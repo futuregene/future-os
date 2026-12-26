@@ -1001,6 +1001,10 @@ mod tests {
     fn serializes_concurrent_terminal_and_sandbox_mutations() {
         let fixture = tempfile::tempdir().unwrap();
         let home = fixture.path();
+        // Registry creation and the one-time sandbox migration belong to setup;
+        // keeping them outside the pair below leaves only the eight mutations
+        // contesting the shared file lock and its serialized persistence.
+        initialize_sandbox_mcp(home).unwrap();
         std::thread::scope(|scope| {
             for index in 0..8 {
                 scope.spawn(move || {
