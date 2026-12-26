@@ -59,7 +59,8 @@ function imageNameFromUrl(url: string | null | undefined) {
     return "";
   let segment: string;
   try {
-    segment = new URL(url).pathname.split("/").at(-1) ?? "";
+    const { pathname } = new URL(url);
+    segment = pathname.slice(pathname.lastIndexOf("/") + 1);
   }
   catch {
     return "";
