@@ -19,6 +19,12 @@ fn setup(db: &mut Connection) -> Value {
     json!({"op":"submit","sessionId":"s1","projectId":p["entryId"],"text":"measure switching", "intent":"explore","phase":"plan","accept":"100 identical queries", "requestId":"r1","nowMs":now()})
 }
 
+fn scoped(db: &Connection) -> Value {
+    let mut sessions = [json!({"id":"s1","question":{"id":"q_example"}})];
+    binding::project(db, &mut sessions).unwrap();
+    sessions[0]["question"]["id"].clone()
+}
+
 fn admit(db: &mut Connection, input: &Value) -> Plan {
     let Admission::New(plan) = mutate(db, |tx| begin(tx, input, &[])).unwrap() else {
         panic!("unexpected replay")
@@ -67,7 +73,7 @@ fn same_question_has_one_winner_even_after_reopening_and_empty_supplement() {
     let path = tmp.path().join("db");
     let mut db = open(&path).unwrap();
     setup(&mut db);
-    let mut q = json!({"op":"answer","sessionId":"s1","questionId":"question-1","selectedIds":["second"],"text":"","requestId":"phone","nowMs":now()});
+    let mut q = json!({"op":"answer","sessionId":"s1","questionId":scoped(&db),"selectedIds":["second"],"text":"","requestId":"phone","nowMs":now()});
     let p = admit(&mut db, &q);
     assert_eq!(p.receipt["status"], "pending");
     drop(db);
@@ -88,7 +94,7 @@ fn new_login_recovers_the_claim_but_only_definite_rejection_allows_a_new_answer(
     let tmp = tempfile::tempdir().unwrap();
     let mut db = open(&tmp.path().join("db")).unwrap();
     setup(&mut db);
-    let mut q = json!({"op":"answer","sessionId":"s1","questionId":"question-1","selectedIds":["invalid"],"text":"","requestId":"phone","scopeId":"first","nowMs":now()});
+    let mut q = json!({"op":"answer","sessionId":"s1","questionId":scoped(&db),"selectedIds":["invalid"],"text":"","requestId":"phone","scopeId":"first","nowMs":now()});
     admit(&mut db, &q);
     mutate(&mut db, |tx| {
         ledger::settle(tx, &json!({"requestId":"phone","status":"rejected"}))
@@ -109,6 +115,90 @@ fn new_login_recovers_the_claim_but_only_definite_rejection_allows_a_new_answer(
     q["requestId"] = "another".into();
     q["selectedIds"] = json!(["second"]);
     assert!(matches!(mutate(&mut db, |tx| begin(tx, &q, &[])),Err(code) if code==CONFLICT));
+}
+
+#[test]
+fn implicit_default_must_respect_locality_and_phase_and_policy_is_pinned() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    let mut req = setup(&mut db);
+    req.as_object_mut().unwrap().remove("sessionId");
+    let mut p = policy::snapshot(&db).unwrap()["policy"].clone();
+    p["profiles"] = json!([{"model":"host/local","phases":["plan"],"localOnly":true},{"model":"host/code","phases":["implement"],"localOnly":false}]);
+    write(&mut db, json!({"op":"savePolicy","policy":p}));
+    for model in ["host/local", "host/code"] {
+        let result = mutate(&mut db, |tx| {
+            admit_request(tx, &req, &[model.to_owned()], Some(model))
+        });
+        assert!(matches!(result,Err(e) if e=="COUNCIL_MODEL_UNAVAILABLE"));
+    }
+    let mut live = req;
+    live["sessionId"] = "s1".into();
+    let plan = admit(&mut db, &live);
+    let mut next = policy::snapshot(&db).unwrap()["policy"].clone();
+    next["frozen"] = true.into();
+    write(&mut db, json!({"op":"savePolicy","policy":next}));
+    assert_eq!(
+        mutate(&mut db, |tx| prepare(tx, &plan, "s1", &live)).unwrap_err(),
+        CONFLICT
+    );
+}
+
+#[test]
+fn an_answer_cannot_remove_the_original_tool_boundary() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    let request = setup(&mut db);
+    let plan = admit(&mut db, &request);
+    assert!(plan.read_only);
+    mutate(&mut db, |tx| {
+        tx.execute(
+            "INSERT INTO council_turn_limits(request,phase,read_only) VALUES('r1','plan',1)",
+            [],
+        )
+        .map_err(storage)?;
+        ledger::settle(
+            tx,
+            &json!({"requestId":"r1","status":"accepted","sessionId":"s1","runId":"run"}),
+        )
+    })
+    .unwrap();
+    let input = json!({"op":"answer","sessionId":"s1","questionId":scoped(&db),"selectedIds":["first"],"text":"go ahead","phase":"implement","requestId":"reply","nowMs":now()});
+    assert!(admit(&mut db, &input).read_only);
+}
+
+#[test]
+fn a_hidden_receipt_can_be_looked_up_by_alias_after_other_clients_edit() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    setup(&mut db);
+    let mut input = json!({"op":"answer","sessionId":"s1","questionId":scoped(&db),"selectedIds":["first"],"text":"","requestId":"original","nowMs":now()});
+    admit(&mut db, &input);
+    input["requestId"] = "alias".into();
+    mutate(&mut db, |tx| {
+        assert!(ledger::reserve(tx, &input)?.is_some());
+        ledger::settle(
+            tx,
+            &json!({"requestId":"original","status":"accepted","sessionId":"s1","runId":"run"}),
+        )?;
+        for n in 0..201 {
+            let req = json!({"op":"enable","enabled":true,"requestId":format!("edit{n}")});
+            ledger::reserve(tx, &req)?;
+            ledger::settle(tx, &ledger::apply(tx, &req)?)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let view = snapshot_view(
+        &mut db,
+        "account",
+        false,
+        "",
+        vec![],
+        &["alias".into(), "unknown".into()],
+    )
+    .unwrap();
+    let receipts = items(&view, "receipts").unwrap();
+    assert_eq!(receipts.len(), 201);
+    assert_eq!(receipts.last().unwrap()["requestId"], "alias");
+    assert_eq!(receipts.last().unwrap()["runId"], "run");
 }
 
 #[test]

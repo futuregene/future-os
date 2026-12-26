@@ -2,6 +2,7 @@ use super::*;
 use crate::test_support::agent::{
     get_state_payload, mock_agent, seed_thread, seed_workspace, MockAgentGuard, Reply, TestHome,
 };
+use future_agent::rpc::council::ANSWER_V1;
 
 const CARD: &str = "Evidence.\n```futureos-choice\ntitle: 哪些？\nmode: 多选\ncontext: first\ncontext: second\noption: a | 甲 | small | fast\noption: b | 乙\noption: c | 丙\n```";
 
@@ -149,7 +150,7 @@ async fn real_wire_projection_and_answer_use_authoritative_labels_and_original_d
     assert_eq!(picked.selected_ids, ["c", "a"]);
     assert_eq!(sent.client_request_id, run);
     assert_eq!(sent.requested_run_id, run);
-    assert_eq!(sent.busy_policy, ANSWER_V1);
+    assert_eq!(sent.busy_policy, ANSWER_V2);
     assert_eq!(sent.entry_id, input["questionId"]);
     assert!(mock
         .requests_of("get_session_presence")
@@ -308,7 +309,7 @@ async fn lost_ack_only_reconciles_the_exact_run_and_never_replays_a_prompt() {
     assert_eq!(lookup("s", "req").await.unwrap(), None);
     queued["queuedRuns"][0]["clientRequestId"] = json!(run);
     mock.push_run_state(&run, queued);
-    assert_eq!(lookup("s", "req").await.unwrap(), Some(run));
+    assert_eq!(lookup("s", "req").await.unwrap(), None);
     assert_eq!(mock.requests_of("prompt").len(), 1);
 }
 
@@ -336,11 +337,27 @@ async fn existing_session_must_be_safe_and_the_prompt_ack_must_be_exact() {
     fresh["createdBy"] = json!("council");
     fresh["queryCount"] = json!(0);
     fresh["sourceMeta"] = json!({"initialCwd":"/tmp", "initialModel":"different/model"});
-    mock.push_data("get_state", fresh);
-    assert_eq!(
-        submit("s", "changed", "hello", None).await.unwrap_err(),
-        STALE
-    );
+    for count in [0, 1] {
+        fresh["queryCount"] = json!(count);
+        mock.push_data("get_state", fresh.clone());
+        assert_eq!(
+            submit("s", "changed", "hello", None).await.unwrap_err(),
+            STALE
+        );
+    }
+    for field in ["isStreaming", "isCompacting", "queuedCount"] {
+        let mut busy = current("s");
+        busy[field] = if field == "queuedCount" {
+            json!(1)
+        } else {
+            json!(true)
+        };
+        mock.push_data("get_state", busy);
+        assert_eq!(
+            submit("s", "busy", "hello", None).await.unwrap_err(),
+            "COUNCIL_BUSY"
+        );
+    }
     assert!(mock.requests_of("prompt").is_empty());
     assert!(mock.requests_of("set_permission_level").is_empty());
     assert!(mock.requests_of("set_sandbox_policy").is_empty());
@@ -366,14 +383,14 @@ async fn existing_session_must_be_safe_and_the_prompt_ack_must_be_exact() {
         json!({"run_id":expected,"run_epoch":0,"accepted_state":"queued"}),
     );
     assert_eq!(
-        submit("s", "queued", "hello", None).await.unwrap(),
-        expected
+        submit("s", "queued", "hello", None).await.unwrap_err(),
+        UNKNOWN
     );
     let messages = mock.requests_of("prompt");
     assert_eq!(messages.len(), 3);
     assert!(messages.iter().all(|p| p.message == "hello"
         && p.choice.is_none()
-        && p.busy_policy == SUBMIT_V1
+        && p.busy_policy == SUBMIT_V2
         && !p.entry_id.is_empty()));
 }
 
@@ -408,7 +425,9 @@ async fn new_session_is_fresh_exactly_modelled_and_bounded_before_any_prompt() {
     let cwd = home.path().to_str().unwrap();
     mock.default_data("list_models",json!({"models":[{"provider":"p","id":"p/model","label":"one","supportsImages":false,"thinkingLevel":"default","contextWindow":1000,"isDefault":true,"recommended":false}],"defaultModel":"p/p/model","isScoped":false}));
     assert_eq!(
-        create(cwd, "work", Some("p/model")).await.unwrap_err(),
+        create(cwd, "work", Some("p/model"), false)
+            .await
+            .unwrap_err(),
         MODEL
     );
     assert!(mock.requests_of("new_session").is_empty());
@@ -416,7 +435,7 @@ async fn new_session_is_fresh_exactly_modelled_and_bounded_before_any_prompt() {
     let (entered, wait) = tokio::sync::oneshot::channel();
     let (answer, data) = tokio::sync::oneshot::channel();
     mock.push("get_state", Reply::Deferred { entered, data });
-    let (result, ()) = tokio::join!(create(cwd, "work", Some("p/p/model")), async {
+    let (result, ()) = tokio::join!(create(cwd, "work", Some("p/p/model"), false), async {
         tokio::time::timeout(std::time::Duration::from_secs(5), wait)
             .await
             .unwrap()
@@ -451,9 +470,129 @@ async fn new_session_is_fresh_exactly_modelled_and_bounded_before_any_prompt() {
     );
     mock.push_data("new_session", json!({"sessionId":"preexisting"}));
     mock.push_data("get_state", current("preexisting"));
-    assert_eq!(create(cwd, "work", None).await.unwrap_err(), STALE);
+    assert_eq!(
+        create(cwd, "work", Some("p/p/model"), false)
+            .await
+            .unwrap_err(),
+        STALE
+    );
     assert_eq!(mock.requests_of("set_permission_level").len(), 1);
     assert!(mock.requests_of("prompt").is_empty());
+}
+
+#[tokio::test]
+async fn default_comes_from_the_agent_and_explicit_selection_survives_default_changes() {
+    let home = TestHome::new("council-model-lock");
+    let mock = mock_agent();
+    let cwd = home.path().to_str().unwrap();
+    let row = |provider: &str| json!({"provider":provider,"id":"model","label":"one","supportsImages":false,"thinkingLevel":"default","contextWindow":1000,"isDefault":false,"recommended":false});
+    let catalog = |default: &str| json!({"models":[row("p"),row("q"),row("codex-cli")],"defaultModel":default,"isScoped":false});
+    assert_eq!(create(cwd, "work", None, false).await.unwrap_err(), MODEL);
+    assert!(mock.requests_of("list_models").is_empty());
+    mock.push_data("list_models", catalog("missing/model"));
+    assert_eq!(default_model().await.unwrap_err(), MODEL);
+    mock.push_typed_data("list_models", catalog("q/model"));
+    let selected = default_model().await.unwrap();
+    assert_eq!(selected, "q/model");
+    mock.default_data("list_models", catalog("p/model"));
+    assert_eq!(
+        create(cwd, "work", Some("codex-cli/model"), true)
+            .await
+            .unwrap_err(),
+        "COUNCIL_PERMISSION"
+    );
+    assert!(mock.requests_of("new_session").is_empty());
+    mock.push_data("new_session", json!({"sessionId":"fresh"}));
+    let (entered, wait) = tokio::sync::oneshot::channel();
+    let (answer, data) = tokio::sync::oneshot::channel();
+    mock.push("get_state", Reply::Deferred { entered, data });
+    let (result, ()) = tokio::join!(create(cwd, "work", Some(&selected), true), async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+            .await
+            .unwrap()
+            .unwrap();
+        let c = &mock.requests_of("new_session")[0];
+        assert_eq!(c.model_id, selected);
+        let mut s = current("fresh");
+        s["queryCount"] = json!(0);
+        s["createdBy"] = json!("council");
+        s["sourceMeta"] = serde_json::from_str(&c.source_meta).unwrap();
+        s["model"] = json!(c.model_id);
+        s["cwd"] = json!(cwd);
+        answer.send(s).unwrap();
+    });
+    assert_eq!(result.unwrap(), "fresh");
+    assert_eq!(mock.requests_of("set_permission_level")[0].level, "none");
+    assert!(mock.requests_of("prompt").is_empty());
+}
+
+#[tokio::test]
+async fn tool_free_turns_require_explicit_agent_support_and_never_reconfigure_chat() {
+    let _home = TestHome::new("council-read-only");
+    let mock = mock_agent();
+    mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
+    mock.default_data("get_session_presence", present("s"));
+    mock.default_data("get_state", current("s"));
+    let mut cli = current("s");
+    cli["model"] = json!("codex-cli/test");
+    mock.push_data("get_state", cli);
+    assert_eq!(
+        submit_checked("s", "cli", "hi", None, true, |_| async { Ok(()) })
+            .await
+            .unwrap_err(),
+        "COUNCIL_PERMISSION"
+    );
+    assert!(mock.requests_of("prompt").is_empty());
+    mock.push(
+        "prompt",
+        Reply::RejectCode("invalid_busy_policy", "legacy".into()),
+    );
+    assert_eq!(
+        submit_checked("s", "guarded", "hi", None, true, |_| async { Ok(()) })
+            .await
+            .unwrap_err(),
+        UNAVAILABLE
+    );
+    tail(&mock, last(CARD));
+    let q = sessions().await.unwrap()[0]["question"]["id"].clone();
+    let input = json!({"op":"answer","sessionId":"s","questionId":q,"selectedIds":["a"],"text":""});
+    tail(&mock, last(CARD));
+    let run = run_key(&source(), "s", "answer");
+    mock.push_data(
+        "prompt",
+        json!({"run_id":run,"run_epoch":1,"accepted_state":"running"}),
+    );
+    assert_eq!(
+        submit_checked("s", "answer", "", Some(&input), true, |parent| async move {
+            assert_eq!(parent.as_deref(), Some("r1"));
+            Ok(())
+        })
+        .await
+        .unwrap(),
+        run
+    );
+    let mut restricted = current("s");
+    restricted["permissionLevel"] = json!("none");
+    mock.push_data("get_state", restricted);
+    let next = run_key(&source(), "s", "follow-up");
+    mock.push_data(
+        "prompt",
+        json!({"run_id":next,"run_epoch":2,"accepted_state":"running"}),
+    );
+    assert_eq!(submit("s", "follow-up", "more", None).await.unwrap(), next);
+    let prompts = mock.requests_of("prompt");
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts.iter().all(|p| p.busy_policy == READ_ONLY_V2));
+    assert_eq!(prompts[1].entry_id, q);
+    assert!(prompts[1].choice.is_some());
+    for command in [
+        "set_permission_level",
+        "set_tools",
+        "disable_tools",
+        "set_model",
+    ] {
+        assert!(mock.requests_of(command).is_empty(), "{command}");
+    }
 }
 
 #[tokio::test]
@@ -498,7 +637,7 @@ async fn no_unconditional_fallback_on_legacy_agent_or_admission_refusal() {
     assert_eq!(sent.len(), 3);
     assert!(sent
         .iter()
-        .all(|p| p.busy_policy == ANSWER_V1 && p.entry_id == q));
+        .all(|p| p.busy_policy == ANSWER_V2 && p.entry_id == q));
 }
 
 #[tokio::test]

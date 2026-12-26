@@ -1,6 +1,7 @@
 //! Durable admission precedes all Agent I/O. The only operation on recovery
 //! is lookup: an inconclusive reply never authorizes a second run.
 use super::*;
+use rusqlite::OptionalExtension;
 use std::path::PathBuf;
 
 #[cfg(test)]
@@ -11,6 +12,8 @@ struct Plan {
     session: Option<String>,
     project: Option<String>,
     model: Option<String>,
+    policy_revision: i64,
+    read_only: bool,
     project_rev: Option<i64>,
     new_workspace: Option<PathBuf>,
 }
@@ -44,11 +47,61 @@ fn workspace(req: &Value) -> Result<PathBuf> {
     Ok(root.join(uuid::Uuid::new_v4().to_string()))
 }
 
+#[cfg(test)]
 fn begin(tx: &Transaction<'_>, req: &Value, available: &[String]) -> Result<Admission> {
+    admit_request(tx, req, available, None)
+}
+
+fn read_only(db: &Connection, req: &Value, project: Option<&str>, state: &Value) -> Result<bool> {
+    if req["intent"] == "explore" {
+        return Ok(true);
+    }
+    let prior = if req["op"] == "answer" {
+        // A choice carries no client-supplied phase. A reply is not implicit
+        // permission to turn an exploratory conversation into implementation.
+        db.query_row(
+            "SELECT t.phase,t.read_only FROM council_turn_limits t
+             JOIN council_receipts r ON r.request_id=t.request
+             WHERE r.session_id=? AND r.status='accepted' ORDER BY t.rowid DESC LIMIT 1",
+            [field(req, "sessionId")?],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .optional()
+        .map_err(storage)?
+    } else {
+        None
+    };
+    if prior.as_ref().is_some_and(|(_, limited)| *limited) {
+        return Ok(true);
+    }
+    let Some(pid) = project else { return Ok(false) };
+    let p = active_project(state, pid)?;
+    let phase = if req["op"] == "answer" {
+        prior.as_ref().map(|(phase, _)| phase.as_str())
+    } else {
+        req["phase"].as_str()
+    };
+    let preference = phase
+        .map(|s| attention::preference(db, pid, s))
+        .transpose()?
+        .flatten();
+    Ok(matches!(
+        preference.as_deref().unwrap_or(field(p, "participation")?),
+        "lead" | "explore"
+    ))
+}
+
+fn admit_request(
+    tx: &Transaction<'_>,
+    req: &Value,
+    available: &[String],
+    default: Option<&str>,
+) -> Result<Admission> {
     require_enabled(tx)?;
     if let Some(receipt) = ledger::reserve(tx, req)? {
         return Ok(Admission::Existing(receipt));
     }
+    binding::check(tx, req)?;
     let answer = req["op"] == "answer";
     let text = req["text"]
         .as_str()
@@ -132,6 +185,12 @@ fn begin(tx: &Transaction<'_>, req: &Value, available: &[String]) -> Result<Admi
         }
         if session.is_none() {
             model = policy::select(tx, &resolved, available)?;
+            if model.is_none() {
+                // The implicit default must pass exactly the same constraints
+                // as an explicit choice, before any workspace/session I/O.
+                resolved["model"] = default.ok_or("COUNCIL_MODEL_UNAVAILABLE")?.into();
+                model = policy::select(tx, &resolved, available)?;
+            }
             new_workspace = Some(workspace(req)?);
         }
         if resolved["accept"]
@@ -150,8 +209,12 @@ fn begin(tx: &Transaction<'_>, req: &Value, available: &[String]) -> Result<Admi
             context(tx, pid, req, entry)?;
         }
     }
+    let read_only = read_only(tx, req, project.as_deref(), &ledger::snapshot(tx)?)?;
+    let policy_revision = policy::revision(tx)?;
     ledger::settle(tx, &receipt)?;
     Ok(Admission::New(Plan {
+        policy_revision,
+        read_only,
         receipt,
         session,
         project,
@@ -207,6 +270,12 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
     require_enabled(tx)?;
     let mut message = req["text"].as_str().ok_or(INVALID)?.to_owned();
     let state = ledger::snapshot(tx)?;
+    if policy::revision(tx)? != plan.policy_revision
+        || read_only(tx, req, plan.project.as_deref(), &state)? != plan.read_only
+    {
+        return Err(CONFLICT.into());
+    }
+    binding::check(tx, req)?;
     if let Some(pid) = plan.project.as_deref() {
         let project = active_project(&state, pid)?;
         if project["revision"].as_i64() != plan.project_rev {
@@ -231,6 +300,9 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
     }
     if req["op"] == "submit" {
         message.push_str(&routing::references(tx, req, plan.project.as_deref())?);
+        if req["phase"] == "plan" || req["intent"] == "explore" {
+            message.push_str("\nFor a single-choice comparison with known fixed and per-unit amounts only, you may place a fenced futureos-estimate JSON block directly before the final futureos-choice. Use {\"version\":1,\"source\":\"quote reference\",\"quantity\":\"copies\",\"unit\":\"cents\",\"levels\":[10,50],\"rows\":[{\"id\":\"a\",\"fixed\":100,\"each\":5},{\"id\":\"b\",\"fixed\":200,\"each\":2}]}. Use actual data, never the example; one row per option, integers only. Keep the choice self-contained without the calculator.");
+        }
         if req["intent"] == "explore" {
             message
                 .push_str("\nExplore and compare only. Do not implement, publish or change files.");
@@ -292,11 +364,11 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
             .chars()
             .take(64)
             .collect::<String>();
-        gateway::create(raw, &title, plan.model.as_deref()).await?
+        gateway::create(raw, &title, plan.model.as_deref(), plan.read_only).await?
     };
     let target = sid.clone();
     let input = req.clone();
-    let (message, plan) = database(who, move |db| {
+    let (message, plan, decoded) = database(who, move |db| {
         mutate(db, |tx| {
             let message = prepare(tx, &plan, &target, &input)?;
             if plan.session.is_none() {
@@ -307,7 +379,7 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                 }
                 plan.session = Some(target);
             }
-            Ok((message, plan))
+            Ok((message, plan, binding::check(tx, &input)?))
         })
     })
     .await?;
@@ -318,7 +390,8 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
         &sid,
         field(req, "requestId")?,
         &message,
-        (req["op"] == "answer").then_some(req),
+        (req["op"] == "answer").then_some(&decoded),
+        plan.read_only,
         move |parent| async move {
             database(who, move |db| {
                 mutate(db, |tx| {
@@ -326,8 +399,17 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                     if prepare(tx, &plan, session, &input)? != expected {
                         return Err(CONFLICT.into());
                     }
+                    binding::history(tx, session, plan.project.as_deref())?;
+                    let key = field(&input,"requestId")?;
                     if let Some(run) = parent {
+                        let previous=tx.query_row("SELECT t.phase,t.read_only FROM council_receipts r JOIN council_turn_limits t ON r.request_id=t.request WHERE r.session_id=? AND r.run_id=? AND r.status='accepted'",rusqlite::params![session,run],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?))).optional().map_err(storage)?;
+                        if let Some((phase,limited))=previous {
+                            if limited && !plan.read_only {return Err(CONFLICT.into());}
+                            tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,?,?)",rusqlite::params![key,phase,plan.read_only]).map_err(storage)?;
+                        }
                         continuation(tx, &input, &run)?;
+                    } else {
+                        tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,?,?)",rusqlite::params![key,field(&input,"phase")?,plan.read_only]).map_err(storage)?;
                     }
                     Ok(())
                 })
@@ -351,8 +433,20 @@ pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
     } else {
         Vec::new()
     };
+    let default =
+        if req["op"] == "submit" && req.get("sessionId").is_none() && req.get("model").is_none() {
+            gateway::default_model().await.ok()
+        } else {
+            None
+        };
     let input = req.clone();
-    let plan = match database(who, move |db| mutate(db, |tx| begin(tx, &input, &models))).await? {
+    let plan = match database(who, move |db| {
+        mutate(db, |tx| {
+            admit_request(tx, &input, &models, default.as_deref())
+        })
+    })
+    .await?
+    {
         Admission::Existing(receipt) => return Ok(receipt),
         Admission::New(plan) => plan,
     };

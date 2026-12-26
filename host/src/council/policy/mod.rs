@@ -145,6 +145,10 @@ fn load(db: &Connection) -> Result<Policy, String> {
     Ok(policy)
 }
 
+pub(super) fn revision(db: &Connection) -> Result<i64, String> {
+    Ok(load(db)?.revision)
+}
+
 pub(crate) fn snapshot(db: &Connection) -> Result<Value, String> {
     Ok(json!({"policy":load(db)?, "trials":experiments::list(db)?}))
 }

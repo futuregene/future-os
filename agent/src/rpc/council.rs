@@ -2,6 +2,7 @@
 //! discriminator, not an optional hint: an older Agent's BusyPolicy::parse
 //! rejects it before enqueue. Never register these as generic queue policies.
 use super::{AppState, RpcCommand, ServerSession};
+use crate::models::{CliAdapter, CliAdapterExt};
 use anyhow::{ensure, Context, Result};
 use future_rpc::payloads::{
     GetStatePayload as State, SessionEntriesPage, SessionEntryPayload as Entry,
@@ -11,8 +12,21 @@ use serde_json::json;
 #[cfg(test)]
 mod tests;
 
+// Keep the presence probe and displayed card identities stable. Prompt admission
+// uses new discriminators: a v1 Agent could queue a submit even after a host
+// observed idle, and has no way to enforce a tool-free request.
 pub const ANSWER_V1: &str = "council_answer_v1";
-pub const SUBMIT_V1: &str = "council_submit_v1";
+pub const ANSWER_V2: &str = "council_answer_v2";
+pub const SUBMIT_V2: &str = "council_submit_v2";
+pub const READ_ONLY_V2: &str = "council_read_only_v2";
+
+/// A separate CLI process isn't covered by the Agent's in-process tool gate.
+pub fn tool_free_model(model: &str) -> bool {
+    model
+        .split_once('/')
+        .is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
+        && CliAdapter::for_reference(model).is_none()
+}
 
 pub fn bounded(state: &State) -> bool {
     state.permission_level == "none"
@@ -55,17 +69,17 @@ pub fn revision(
         || !bounded(state)
         || state.event_journal_error.is_some()
         || !state.pending_approvals.is_empty()
+        || state.is_streaming
+        || state.is_compacting
+        || state.active_run.is_some()
+        || state.interrupted_run.is_some()
+        || state.queued_count != 0
+        || !state.queued_runs.is_empty()
     {
         return None;
     }
     let (kind, tail) = if let Some((entry, text)) = answer {
-        if state.is_streaming
-            || state.is_compacting
-            || state.active_run.is_some()
-            || state.interrupted_run.is_some()
-            || state.queued_count != 0
-            || !state.queued_runs.is_empty()
-            || entry.run.as_ref()?.status.as_deref() != Some("completed")
+        if entry.run.as_ref()?.status.as_deref() != Some("completed")
             || entry.id.is_empty()
             || entry.run_id.as_deref()?.is_empty()
             || !crate::prompt::reply_offers_choice(text)
@@ -74,7 +88,7 @@ pub fn revision(
         }
         (ANSWER_V1, json!([entry.run_id, entry.id, text]))
     } else {
-        (SUBMIT_V1, serde_json::Value::Null)
+        (SUBMIT_V2, serde_json::Value::Null)
     };
     let digest = crate::session::compaction_ops::canonical_hash(&json!([
         kind,
@@ -122,12 +136,51 @@ fn last_entry(sess: &ServerSession) -> Result<Entry> {
     page.entries.pop().context("missing reply")
 }
 
+/// Restrict only the immediate run. Its permission is copied at acceptance;
+/// `effective_run_tools` and `apply_model_tool_gate` both use the explicit
+/// selection while starting it. Never change the shared loop or invalidate the
+/// reader's approval settings. Restore on errors and unwinding, before unlock.
+pub(super) fn without_tools<T>(
+    sess: &mut ServerSession,
+    start: impl FnOnce(&mut ServerSession) -> T,
+) -> T {
+    struct Restore<'a> {
+        session: &'a mut ServerSession,
+        permission: String,
+        customized: bool,
+        names: Option<Vec<String>>,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            self.session.permission_level = std::mem::take(&mut self.permission);
+            self.session.tools_customized = self.customized;
+            self.session.custom_tool_names = self.names.take();
+        }
+    }
+    let guard = Restore {
+        permission: std::mem::replace(&mut sess.permission_level, "none".into()),
+        customized: std::mem::replace(&mut sess.tools_customized, true),
+        names: sess.custom_tool_names.replace(Vec::new()),
+        session: sess,
+    };
+    start(guard.session)
+}
+
 /// Called with the same session write guard held through enqueue and start.
 /// Runtime completion and scheduler delivery are distinct: even if get_state
 /// says idle, the old task or its scheduler slot can still defer a prompt.
 pub(super) fn check(state: &AppState, sess: &ServerSession, cmd: &RpcCommand) -> Result<()> {
-    let answering = cmd.busy_policy == ANSWER_V1;
-    ensure!(answering == cmd.choice.is_some() && !cmd.entry_id.is_empty());
+    let answering = cmd.choice.is_some();
+    let read_only = cmd.busy_policy == READ_ONLY_V2;
+    let expected_policy = if answering { ANSWER_V2 } else { SUBMIT_V2 };
+    ensure!(read_only || (cmd.busy_policy == expected_policy && sess.permission_level != "none"));
+    ensure!(
+        !cmd.entry_id.is_empty()
+            && cmd.model_id.is_empty()
+            && cmd.model_context.is_empty()
+            && cmd.images.is_empty()
+            && cmd.attachments.is_empty()
+    );
     ensure!(
         sess.session_id == cmd.session_id
             && sess.history_loaded
@@ -135,20 +188,30 @@ pub(super) fn check(state: &AppState, sess: &ServerSession, cmd: &RpcCommand) ->
             && !sess.deleting
     );
     ensure!(!cmd.requested_run_id.is_empty() && cmd.requested_run_id == cmd.client_request_id);
-    if answering {
+    ensure!(
+        sess.runtime.snapshot().is_none()
+            && !sess.runtime.has_owned_task()
+            && sess.scheduler.active().is_none()
+            && sess.scheduler.queued().is_empty()
+            && !sess
+                .compaction_in_progress
+                .load(std::sync::atomic::Ordering::Acquire)
+    );
+    ensure!(sess
+        .session_manager
+        .unterminated_run_id(&sess.session_id)?
+        .is_none());
+    if read_only {
+        // These modes inject tools *after* the normal per-session tool gate.
         ensure!(
-            sess.runtime.snapshot().is_none()
-                && !sess.runtime.has_owned_task()
-                && sess.scheduler.active().is_none()
-                && sess.scheduler.queued().is_empty()
-                && !sess
-                    .compaction_in_progress
-                    .load(std::sync::atomic::Ordering::Acquire)
+            tool_free_model(&sess.model)
+                && sess.created_by != "fusion"
+                && future_fusion::fusion_prompt(&cmd.message).is_none()
+                && !crate::persistent::ENABLED
         );
-        ensure!(sess
-            .session_manager
-            .unterminated_run_id(&sess.session_id)?
-            .is_none());
+    }
+    if sess.created_by == "council" {
+        ensure!(sess.source_meta["initialModel"] == sess.model);
     }
     let snapshot = super::session_state(state, sess, None);
     let entry = answering.then(|| last_entry(sess)).transpose()?;
@@ -172,5 +235,17 @@ pub(super) fn check(state: &AppState, sess: &ServerSession, cmd: &RpcCommand) ->
         answer,
     );
     ensure!(expected.as_deref() == Some(cmd.entry_id.as_str()));
+    if read_only || sess.created_by == "council" {
+        // An unavailable model may otherwise silently resolve to a sibling.
+        // Check both the session identity and the loop actually snapshotted.
+        let (model, _) = sess
+            .model_registry
+            .read()
+            .resolve_for_request(&sess.model)
+            .context("model unavailable")?;
+        ensure!(format!("{}/{}", model.provider, model.id) == sess.model && !model.hide);
+        let agent = sess.agent_loop.try_read()?;
+        ensure!(agent.model_ref == sess.model && agent.model == model.id);
+    }
     Ok(())
 }

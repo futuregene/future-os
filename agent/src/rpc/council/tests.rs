@@ -28,16 +28,22 @@ fn fixture() -> (AppState, RpcCommand) {
         std::fs::create_dir_all(&sess.cwd).unwrap();
         sess.history_loaded = false;
     }
+    let cmd = answer(&state);
+    (state, cmd)
+}
+
+fn answer(state: &AppState) -> RpcCommand {
+    let session = state.get_session("default").unwrap();
     let mut presence = make_cmd("get_session_presence");
     presence.session_ids = vec!["default".into()];
     presence.mode = ANSWER_V1.into();
-    let source = &send(&state, presence)["data"];
+    let source = &send(state, presence)["data"];
     let snapshot: State =
-        serde_json::from_value(send(&state, make_cmd("get_state"))["data"].clone()).unwrap();
+        serde_json::from_value(send(state, make_cmd("get_state"))["data"].clone()).unwrap();
     let entry = last_entry(&session.read()).unwrap();
     assert_eq!(reply_text(&entry).as_deref(), Some(CARD));
     let mut cmd = make_cmd("prompt");
-    cmd.busy_policy = ANSWER_V1.into();
+    cmd.busy_policy = ANSWER_V2.into();
     cmd.client_request_id = "council_one".into();
     cmd.requested_run_id = cmd.client_request_id.clone();
     cmd.message = "[Which? → First]".into();
@@ -50,7 +56,7 @@ fn fixture() -> (AppState, RpcCommand) {
         Some((&entry, CARD)),
     )
     .expect("completed card");
-    (state, cmd)
+    cmd
 }
 
 fn rejected(state: &AppState, cmd: RpcCommand) {
@@ -134,6 +140,75 @@ async fn an_idle_runtime_is_not_enough_during_scheduler_or_task_handoff() {
     rejected(&state, cmd);
 }
 
+fn submission(state: &AppState, mut cmd: RpcCommand) -> RpcCommand {
+    let source = state
+        .session_manager
+        .session_presence_snapshot(&["default".into()], true)
+        .unwrap();
+    let snapshot: State =
+        serde_json::from_value(send(state, make_cmd("get_state"))["data"].clone()).unwrap();
+    cmd.busy_policy = SUBMIT_V2.into();
+    cmd.choice = None;
+    cmd.message = "Discuss this".into();
+    cmd.entry_id = revision(
+        source["databaseId"].as_str().unwrap(),
+        source["restoreGeneration"].as_str().unwrap(),
+        source["sessions"][0]["revision"].as_i64().unwrap(),
+        &snapshot,
+        None,
+    )
+    .unwrap();
+    cmd
+}
+
+#[tokio::test]
+async fn guarded_submit_cannot_queue_during_task_handoff_but_chat_still_can() {
+    let (state, cmd) = fixture();
+    let cmd = submission(&state, cmd);
+    let session = state.get_session("default").unwrap();
+    session.read().runtime.test_hold_task_slot();
+    rejected(&state, cmd);
+    let mut plain = make_cmd("prompt");
+    plain.message = "ordinary chat".into();
+    let ack = send(&state, plain);
+    assert_eq!(ack["data"]["accepted_state"], "queued", "{ack}");
+}
+
+#[tokio::test]
+async fn guarded_submit_rechecks_every_busy_boundary_after_host_discovery() {
+    let (state, cmd) = fixture();
+    let cmd = submission(&state, cmd);
+    let session = state.get_session("default").unwrap();
+    let compacting = session.read().compaction_in_progress.clone();
+    compacting.store(true, Ordering::Release);
+    rejected(&state, cmd.clone());
+    compacting.store(false, Ordering::Release);
+    let scheduler = session.read().scheduler.clone();
+    scheduler
+        .accept(
+            "other",
+            Some("old"),
+            crate::runtime::BusyPolicy::EnqueueIfBusy,
+            json!({}),
+        )
+        .unwrap();
+    let response = send(&state, cmd.clone());
+    assert_eq!(response["error_code"], "council_stale", "{response}");
+    assert_eq!(scheduler.queued().len(), 1);
+    assert!(!scheduler.knows_request(&cmd.client_request_id));
+    scheduler.start_next(1).unwrap();
+    rejected(&state, cmd.clone());
+    scheduler.finish_active("old").unwrap();
+    session
+        .read()
+        .runtime
+        .begin(Some("active"), Some("other"))
+        .unwrap();
+    rejected(&state, cmd);
+}
+
+mod isolation;
+
 #[test]
 fn restored_database_cannot_accept_the_original_answer() {
     let (state, cmd) = fixture();
@@ -189,11 +264,14 @@ fn refuses_changed_authority_permission_and_transcript_after_comparison() {
 fn unknown_version_and_incomplete_guards_do_not_fall_back_to_ordinary_prompt() {
     let (state, cmd) = fixture();
     // The original generic parser is also the behavior of an older Agent.
-    assert!(crate::runtime::BusyPolicy::parse(ANSWER_V1).is_err());
-    assert!(crate::runtime::BusyPolicy::parse(SUBMIT_V1).is_err());
-    let mut next = cmd.clone();
-    next.busy_policy = "council_answer_v2".into();
-    assert_eq!(send(&state, next)["error_code"], "invalid_busy_policy");
+    for policy in [ANSWER_V2, SUBMIT_V2, READ_ONLY_V2] {
+        assert!(crate::runtime::BusyPolicy::parse(policy).is_err());
+    }
+    for policy in [ANSWER_V1, "council_submit_v1", "council_answer_v3"] {
+        let mut next = cmd.clone();
+        next.busy_policy = policy.into();
+        assert_eq!(send(&state, next)["error_code"], "invalid_busy_policy");
+    }
     let mut missing = cmd.clone();
     missing.entry_id.clear();
     rejected(&state, missing);

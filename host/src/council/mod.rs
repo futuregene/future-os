@@ -3,6 +3,7 @@
 mod account;
 mod artifacts;
 mod attention;
+mod binding;
 mod care;
 mod dispatch;
 mod gateway;
@@ -122,11 +123,19 @@ fn open(path: &Path) -> Result<Connection> {
     account::init(&db)?;
     care::init(&db)?;
     memory::init(&db)?;
+    binding::init(&db)?;
     policy::init(&db)?;
     attention::init(&db)?;
     watch::init(&db)?;
     results::init(&db)?;
     artifacts::init(&db)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS council_turn_limits(
+        request TEXT PRIMARY KEY REFERENCES council_receipts(request_id) ON DELETE CASCADE,
+        phase TEXT NOT NULL, read_only INTEGER NOT NULL CHECK (read_only IN (0,1)));
+        CREATE INDEX IF NOT EXISTS council_session_runs ON council_receipts(session_id,run_id);",
+    )
+    .map_err(storage)?;
     Ok(db)
 }
 
@@ -162,11 +171,34 @@ fn merge(into: &mut Value, value: Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn project_view(db: &mut Connection, scope: &str, local: bool, project: &str) -> Result<Value> {
+    snapshot_view(db, scope, local, project, vec![], &[])
+}
+
+fn snapshot_view(
+    db: &mut Connection,
+    scope: &str,
+    local: bool,
+    project: &str,
+    mut sessions: Vec<Value>,
+    pending: &[String],
+) -> Result<Value> {
     let tx = db.transaction().map_err(storage)?;
     require_enabled(&tx)?;
     let mut view = status(scope, true);
     merge(&mut view, ledger::snapshot(&tx)?)?;
+    binding::project(&tx, &mut sessions)?;
+    view["sessions"] = Value::Array(sessions);
+    let receipts = view["receipts"].as_array_mut().ok_or(STORAGE)?;
+    for id in pending {
+        if !receipts.iter().any(|r| r["requestId"] == id.as_str()) {
+            if let Some(mut received) = ledger::lookup(&tx, id)? {
+                received["requestId"] = json!(id);
+                receipts.push(received);
+            }
+        }
+    }
     artifacts::project(&tx, &mut view)?;
     merge(&mut view, care::snapshot(&tx)?)?;
     merge(&mut view, policy::snapshot(&tx)?)?;
@@ -253,7 +285,11 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
             memory::discard_suggestion(tx, field(req, "id")?)?;
             Ok(receipt)
         }
-        "snooze" | "phaseParticipation" => attention::apply(tx, req),
+        "snooze" => {
+            binding::check(tx, req)?;
+            attention::apply(tx, req)
+        }
+        "phaseParticipation" => attention::apply(tx, req),
         "saveEntry" if req["kind"] == "idea" => ledger::apply(tx, req),
         "resolveWork" => {
             artifacts::bind(tx, req)?;
@@ -364,6 +400,7 @@ async fn snapshot(
     local: bool,
     project: String,
     receipt: Option<Value>,
+    pending: Vec<String>,
 ) -> Result<Value> {
     let focus = project.clone();
     let tracked = database(who,move|db| {
@@ -375,14 +412,21 @@ async fn snapshot(
     let ((sessions, models), captured) = tokio::join!(catalogue(&tracked), results::refresh(who));
     captured?;
     let scope = who.scope.clone();
+    let available = sessions.is_ok();
     let mut view = database(who, move |db| {
         watch::refresh(db)?;
-        project_view(db, &scope, local, &project)
+        snapshot_view(
+            db,
+            &scope,
+            local,
+            &project,
+            sessions.unwrap_or_default(),
+            &pending,
+        )
     })
     .await?;
     who.check()?;
-    view["agentAvailable"] = sessions.is_ok().into();
-    view["sessions"] = Value::Array(sessions.unwrap_or_default());
+    view["agentAvailable"] = available.into();
     view["models"] = json!(models);
     if let Some(receipt) = receipt {
         view["receipt"] = receipt;
@@ -417,7 +461,7 @@ async fn request(mut req: Value, local: bool) -> Result<Value> {
         return Err(DISABLED.into());
     }
     if op == "preview" {
-        let mut view = snapshot(&who, local, String::new(), None).await?;
+        let mut view = snapshot(&who, local, String::new(), None, Vec::new()).await?;
         view["preview"] = database(&who, move |db| {
             let tx = db.transaction().map_err(storage)?;
             artifacts::preview(&tx, &req)
@@ -429,7 +473,7 @@ async fn request(mut req: Value, local: bool) -> Result<Value> {
     if op == "suggest" {
         // Recommendations are read only. Do not let an input carry a permit,
         // an acceptance contract, or a request id into shadow accounting.
-        let mut view = snapshot(&who, local, String::new(), None).await?;
+        let mut view = snapshot(&who, local, String::new(), None, Vec::new()).await?;
         let models = items(&view, "models")?
             .iter()
             .filter_map(|s| s.as_str().map(str::to_owned))
@@ -470,22 +514,59 @@ async fn request(mut req: Value, local: bool) -> Result<Value> {
             .transpose()?
             .unwrap_or_default()
             .to_owned();
-        return snapshot(&who, local, pid, None).await;
+        let pending = match req.get("receiptIds") {
+            Some(ids) => ids
+                .as_array()
+                .filter(|ids| ids.len() <= 32)
+                .ok_or(INVALID)?
+                .iter()
+                .map(|id| {
+                    id.as_str()
+                        .filter(|s| !s.trim().is_empty() && s.len() <= 512)
+                        .map(str::to_owned)
+                        .ok_or(INVALID)
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            None => Vec::new(),
+        };
+        return snapshot(&who, local, pid, None, pending).await;
     }
     let request_id = field(&req, "requestId")?.to_owned();
     req["nowMs"] = now().into();
-    let mut receipt = if matches!(op.as_str(), "submit" | "answer") {
+    // Resolve a replay before any volatile model or session lookup. Never
+    // authorize a send in this read: reserve still serializes new attempts.
+    let previous = if on {
+        let input = req.clone();
+        database(&who, move |db| {
+            let tx = db.transaction().map_err(storage)?;
+            require_enabled(&tx)?;
+            if ledger::lookup(&tx, field(&input, "requestId")?)?.is_some() {
+                ledger::reserve(&tx, &input)
+            } else {
+                Ok(None)
+            }
+        })
+        .await?
+    } else {
+        None
+    };
+    let mut receipt = if let Some(previous) = previous {
+        previous
+    } else if matches!(op.as_str(), "submit" | "answer") {
         dispatch::execute(&who, req).await?
     } else {
         if op == "snooze" || (op == "assign" && !req["projectId"].is_null()) {
             let sid = field(&req, "sessionId")?;
             let sessions = gateway::sessions_for(&[sid.to_owned()]).await?;
             let session = by_id(&sessions, sid)?;
-            if op == "snooze"
-                && (session["status"] != "waiting"
-                    || session["question"]["id"] != field(&req, "questionId")?)
-            {
-                return Err("COUNCIL_STALE".into());
+            if op == "snooze" {
+                let input = req.clone();
+                let current = database(&who, move |db| binding::check(db, &input)).await?;
+                if session["status"] != "waiting"
+                    || session["question"]["id"] != field(&current, "questionId")?
+                {
+                    return Err("COUNCIL_STALE".into());
+                }
             }
         }
         let account = who.clone();
@@ -499,7 +580,7 @@ async fn request(mut req: Value, local: bool) -> Result<Value> {
         view["receipt"] = receipt;
         return Ok(view);
     }
-    snapshot(&who, local, String::new(), Some(receipt)).await
+    snapshot(&who, local, String::new(), Some(receipt), Vec::new()).await
 }
 
 pub async fn local(input: Value) -> std::result::Result<Value, crate::Error> {

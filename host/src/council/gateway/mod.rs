@@ -9,7 +9,9 @@ mod tests;
 
 use crate::agent_client::{connect_agent, AgentClient};
 use crate::{agent_bridge, agent_commands as cmd, store};
-use future_agent::rpc::council::{bounded, reply_text, revision, ANSWER_V1, SUBMIT_V1};
+use future_agent::rpc::council::{
+    bounded, reply_text, revision, tool_free_model, ANSWER_V2, READ_ONLY_V2, SUBMIT_V2,
+};
 use future_rpc::decode;
 use future_rpc::payloads::{
     GetStatePayload as State, SessionEntryPayload as Entry, SessionSummaryPayload as Summary,
@@ -291,14 +293,13 @@ pub(crate) async fn lookup(session_id: &str, request_id: &str) -> Result<Option<
     let source = source_for(&mut agent, session_id).await?;
     let run = run_key(&source, session_id, request_id);
     let s = state(&mut agent, session_id, &run).await?;
+    // A legacy queue row is not evidence of immediate start. Never turn an
+    // ambiguous acknowledgement into a successful dispatch on that basis.
     let found = s.requested_run.as_ref().is_some_and(|r| r["runId"] == run)
         || s.active_run
             .iter()
             .chain(&s.interrupted_run)
             .any(|r| r.run_id == run)
-        || s.queued_runs
-            .iter()
-            .any(|r| r.run_id == run && r.client_request_id == run)
         || s.recent_terminal_acks
             .iter()
             .any(|r| r.run_id == run && r.client_request_id == run);
@@ -312,7 +313,10 @@ async fn submit(
     text: &str,
     answer: Option<&Value>,
 ) -> Result<String> {
-    submit_checked(session_id, request_id, text, answer, |_| async { Ok(()) }).await
+    submit_checked(session_id, request_id, text, answer, false, |_| async {
+        Ok(())
+    })
+    .await
 }
 
 /// Run the host's final scope check after all discovery RPCs. The source run
@@ -322,6 +326,7 @@ pub(super) async fn submit_checked<F, Fut>(
     request_id: &str,
     text: &str,
     answer: Option<&Value>,
+    read_only: bool,
     check: F,
 ) -> Result<String>
 where
@@ -369,13 +374,15 @@ where
     if !normal(&current) {
         return Err(NOT_FOUND.into());
     }
-    if !bounded(&current) {
+    // A follow-up (including an answer) in a session already restricted to
+    // `none` must not advertise tools or take a tool-injecting path either.
+    let read_only = read_only || current.permission_level == "none";
+    if !bounded(&current) || (read_only && !tool_free_model(&current.model)) {
         return Err("COUNCIL_PERMISSION".into());
     }
-    // Creation and first dispatch are separate calls. Never proceed on a
-    // changed target in that interval, or reconfigure it to match our plan.
+    // A competing turn can finish between creation and dispatch. Query count
+    // is not proof that the model and workspace chosen at creation still hold.
     if current.created_by == "council"
-        && current.query_count == 0
         && (current.source_meta["initialModel"] != current.model
             || current.source_meta["initialCwd"].as_str().map(Path::new)
                 != Some(Path::new(&current.cwd)))
@@ -392,9 +399,9 @@ where
         let q = question(&source, &current, &entry, &reply).ok_or(STALE)?;
         let expected = q.id.clone();
         let (message, choice) = q.answer(input, text)?;
-        (message, Some(choice), ANSWER_V1, expected)
+        (message, Some(choice), ANSWER_V2, expected)
     } else {
-        if !current.pending_approvals.is_empty() {
+        if !idle(&current) || current.interrupted_run.is_some() {
             return Err("COUNCIL_BUSY".into());
         }
         let expected = revision(
@@ -405,7 +412,7 @@ where
             None,
         )
         .ok_or(STALE)?;
-        (text.into(), None, SUBMIT_V1, expected)
+        (text.into(), None, SUBMIT_V2, expected)
     };
     let run = run_key(&source, session_id, request_id);
     let mut prompt = cmd::prompt_command_with_choice(
@@ -414,7 +421,7 @@ where
         session_id.into(),
         vec![],
         Some(run.clone()),
-        policy,
+        if read_only { READ_ONLY_V2 } else { policy },
         choice,
     );
     prompt.client_request_id = run.clone();
@@ -424,14 +431,38 @@ where
     decode::decode_prompt_ack(&receipt)
         .filter(|ack| {
             ack.run_id == run
-                && (answer.is_none()
-                    || ack.accepted_state == future_rpc::payloads_ext::RunAcceptedState::Running)
+                && ack.accepted_state == future_rpc::payloads_ext::RunAcceptedState::Running
         })
         .map(|ack| ack.run_id)
         .ok_or_else(|| UNKNOWN.into())
 }
 
-pub(crate) async fn create(cwd: &str, name: &str, model: Option<&str>) -> Result<String> {
+async fn catalog_model(agent: &mut AgentClient, model: Option<&str>) -> Result<String> {
+    let models = execute(agent, cmd::get_available_models_command()).await?;
+    let catalog = decode::decode_list_models(&models).ok_or(MODEL)?;
+    let selected = model.unwrap_or(&catalog.default_model);
+    if !key_ok(selected)
+        || !catalog.models.iter().any(|m| {
+            !m.provider.is_empty()
+                && !m.id.is_empty()
+                && format!("{}/{}", m.provider, m.id) == selected
+        })
+    {
+        return Err(MODEL.into());
+    }
+    Ok(selected.to_owned())
+}
+
+pub(crate) async fn default_model() -> Result<String> {
+    catalog_model(&mut client().await?, None).await
+}
+
+pub(crate) async fn create(
+    cwd: &str,
+    name: &str,
+    model: Option<&str>,
+    read_only: bool,
+) -> Result<String> {
     if !Path::new(cwd).is_absolute()
         || cwd.len() > 8192
         || cwd.contains('\0')
@@ -442,14 +473,13 @@ pub(crate) async fn create(cwd: &str, name: &str, model: Option<&str>) -> Result
     {
         return Err(INVALID.into());
     }
+    // The caller must resolve and authorize even the default before creation.
+    // Recheck availability, but never select a potentially different default.
+    let model = model.ok_or(MODEL)?;
     let mut agent = client().await?;
-    let models = execute(&mut agent, cmd::get_available_models_command()).await?;
-    let catalog = decode::decode_list_models(&models).ok_or(MODEL)?;
-    let selected = model.unwrap_or(&catalog.default_model);
-    if !catalog.models.iter().any(|m| {
-        !m.provider.is_empty() && !m.id.is_empty() && format!("{}/{}", m.provider, m.id) == selected
-    }) {
-        return Err(MODEL.into());
+    let selected = catalog_model(&mut agent, Some(model)).await?;
+    if read_only && !tool_free_model(&selected) {
+        return Err("COUNCIL_PERMISSION".into());
     }
     // Empty session_id *only*: passing a caller-selected id to new_session
     // would ask the Agent to reopen and reconfigure an existing session.
@@ -460,7 +490,7 @@ pub(crate) async fn create(cwd: &str, name: &str, model: Option<&str>) -> Result
         "council",
         String::new(),
         marker.clone(),
-        Some(selected.into()),
+        Some(selected.clone()),
         None,
     );
     command.name = name.into();
@@ -484,16 +514,18 @@ pub(crate) async fn create(cwd: &str, name: &str, model: Option<&str>) -> Result
     // The Agent's new_session defaults to unrestricted access. Initialize
     // only this proven-fresh, empty session with the normal GUI boundary.
     // Never widen a configured `none` or change any existing session.
-    match fresh.permission_level.as_str() {
-        "all" => {
-            execute(
-                &mut agent,
-                cmd::set_permission_level_command("workspace".into(), id.into()),
-            )
-            .await?;
-        }
-        "workspace" | "none" => (),
+    let level = match fresh.permission_level.as_str() {
+        "all" | "workspace" if read_only => Some("none"),
+        "all" => Some("workspace"),
+        "workspace" | "none" => None,
         _ => return Err("COUNCIL_PERMISSION".into()),
+    };
+    if let Some(level) = level {
+        execute(
+            &mut agent,
+            cmd::set_permission_level_command(level.into(), id.into()),
+        )
+        .await?;
     }
     agent_bridge::set_agent_sandbox_policy_tier(&mut agent, id, "manual")
         .await
