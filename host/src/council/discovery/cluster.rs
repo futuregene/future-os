@@ -175,6 +175,16 @@ impl Subjects {
                     let word = rest[..end].trim_end_matches('-');
                     rest = &rest[end..];
                     let key = word.to_ascii_lowercase();
+                    // A generic deliverable is weak on its own but can be
+                    // essential to a subject, e.g. “offline report”.
+                    if !prev.is_empty()
+                        && matches!(
+                            key.as_str(),
+                            "report" | "analysis" | "app" | "design" | "system" | "plan"
+                        )
+                    {
+                        self.add(&format!("{prev} {word}"), source, false, false);
+                    }
                     if word.len() < 3
                         || word.len() > 20
                         || word.contains(|c: char| c.is_ascii_digit())
@@ -261,7 +271,7 @@ fn stop(word: &str) -> bool {
     static COMMON: LazyLock<HashSet<&str>> = LazyLock::new(|| {
         "the and for with from this these that those here there which what where when how why who into about our your its their
          are can could will would should may you use using have has was were been not but all any some more just also now next
-         then again please help want need make give tell show let like thanks thank yes okay done new untitled chat conversation
+         then again please choose pick compare select decide prefer best better different options available consider suggest help want need make give tell show let like thanks thank yes okay done new untitled chat conversation
          session workspace project name task work working update continue previous last current following based fix issue bug
          change add build create write generate implement run check review improve support plan design feature code file files
          test tests testing passed result results report summary analysis analyze data system app application tool tools error

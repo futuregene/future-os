@@ -178,3 +178,32 @@ fn bounded_features_and_postings_do_not_limit_members_or_total_results() {
     assert_eq!(groups[0].ids.last().unwrap(), "1998");
     assert_eq!(groups.last().unwrap().ids, ["1999"]);
 }
+
+#[test]
+fn preserve_the_subject_instead_of_the_imperative_or_the_answer_format() {
+    let docs = vec![
+        chat(
+            "report",
+            "Choose a format for the offline report",
+            "Two formats are available.\nThe detailed report is ready.",
+        ),
+        chat(
+            "same",
+            "Review our offline report and send corrections",
+            "OK",
+        ),
+        chat(
+            "other",
+            "Choose a location for the family picnic",
+            "Two options are available.",
+        ),
+        chat("book", "请帮我核对《山行春刊》的印刷报价。", ""),
+        chat("cover", "继续调整山行春刊的封面。", ""),
+    ];
+    let groups = group(docs);
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0].name.to_lowercase(), "offline report");
+    assert_eq!(groups[0].ids, ["report", "same"]);
+    assert_eq!(groups[1].name, "family picnic");
+    assert_eq!(groups[2].name, "山行春刊");
+}
