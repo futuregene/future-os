@@ -181,7 +181,7 @@ are never recalculated or rewritten.
   escalation parsing and tests live in `agent/src/rpc/approval/`. `session_prompt.rs` delegates
   reviewer construction to the gate and forwards saved evidence.
 - `packages/rpc/proto/future.proto`: additive reviewer field and typed assessment event.
-- `desktop/src-tauri/src/store/approval_assessments.rs`: terminal audit projection.
+- `host/src/store/approval_assessments.rs`: terminal audit projection.
 - `desktop/src/features/runs/ApprovalAssessments.tsx`: Runs inspection.
 
 Tests cover the decision matrix, reason corrections, malformed probability responses,

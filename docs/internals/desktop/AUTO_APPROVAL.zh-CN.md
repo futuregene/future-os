@@ -875,8 +875,8 @@ rationale，也不直接决定执行。这样既适合 decider 这类 choice-onl
 | 审批路由 | `agent/src/rpc/approval.rs` 及 `approval/` | 人工/模型路由、卡片形状、升级诊断，测试按职责分组 |
 | 主模型反馈 | `agent/src/types/mod.rs` 和 tool-call 消息组装 | 增加结构化 context annotation |
 | RPC 事件 | `packages/rpc/proto/future.proto` 及生成层 | typed `ApprovalAssessmentEvent` |
-| Desktop 投影 | `desktop/src-tauri/src/agent_bridge/` | 持久化 assessment，不切 waiting 状态 |
-| SQLite | `desktop/src-tauri/src/store/` | migration、表、查询、Run 删除级联 |
+| Desktop 投影 | `host/src/agent_bridge/` | 持久化 assessment，不切 waiting 状态 |
+| SQLite | `host/src/store/` | migration、表、查询、Run 删除级联 |
 | Runs UI | `desktop/src/` 对应 Runs detail | 列表、详情、本地化、脱敏展示 |
 
 `session_prompt.rs` 通过 gate 的 `for_run` 构造 reviewer，只转发运行证据；模型调用与策略
