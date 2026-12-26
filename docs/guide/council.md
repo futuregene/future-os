@@ -8,6 +8,17 @@
 
 Sign in, open **Settings → Council**, choose the work computer and enable Council. On a phone, open the paired computer’s settings. Opening settings alone never starts a scan.
 
+### The green dot and the start page
+
+A **green dot** beside Council at the top left means there are new briefs this device hasn't shown yet. On a phone, look for Council in the conversation list. Opening Today or the full brief list clears the dot without answering anything. Visiting settings or projects alone doesn't clear it. The dot refreshes with the work computer's status, not by instant push. Your phone and desktop track views separately.
+
+**Settings → Council** has two independent switches, both off by default:
+
+- **Open Council on startup** opens the selected computer’s Council on the next normal launch of this device. On a phone, connect to that computer. Council won't interrupt a conversation opened from a notification, take over after you start typing or redirect you to a different computer if the target is unavailable.
+- **Organize conversations automatically** checks a batch of ordinary conversations started outside Council about every 15 minutes after the first history scan completes, while your work computer is online and signed in. For example, an explicit reference to “Project MeadowLark” can add a conversation to MeadowLark or create the project if the name is clear and there is no match. This runs on the work computer without calling a model, sending messages or moving files. Turning it off stops future filing but keeps the projects.
+
+Council leaves assigned and manually removed conversations alone. It skips active conversations, unanswered questions, lengthy histories and uncertain matches. If you skipped the initial scan, rescan from Projects to complete it. You can also review suggestions manually.
+
 ### Review your projects first
 
 The first visit on this computer starts with **Organizing conversation history**. Council walks the available ordinary conversations across workspaces. The work computer reads your messages and the assistant’s replies and groups them by subject locally. It does not call an external model or consume model credits. Pairing another phone does not require another scan.
