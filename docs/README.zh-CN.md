@@ -1,7 +1,7 @@
 # FutureOS 文档
 
-> `docs/` 目录导航索引。链接均在本仓库内解析；面向用户的 wiki 见 [docs/wiki/](wiki/en/Home.md)（en）与
-> [docs/wiki/zh/Home.md](wiki/zh/Home.md)（zh）。
+> [English index](README.md) · 使用产品从 [Wiki 首页](wiki/zh/Home.md) 开始，部署与排障查下方指南。
+> 架构和设计页可能保留旧方案；核对页面状态和基线后再引用测试结果。
 >
 > `docs/` 下每篇面向用户的文档均为双语（`name.md`=英文，`name.zh-CN.md`=中文）；
 > `testing/` 下的 agent 任务记录是刻意保留的仅英文例外。
@@ -18,18 +18,21 @@
 | [渠道配置](guide/channels-config.zh-CN.md)（[en](guide/channels-config.md)） | `~/.future/channels/config.json` 统一参考（agent / providers / Feishu / DingTalk 块、默认值） |
 | [通道 provider 参考](guide/channels-providers.zh-CN.md)（[en](guide/channels-providers.md)） | 共享桥上的通道：能力矩阵、逐通道配置、成熟度、诊断、主动外发 |
 | [通道 provider 契约](guide/channels-provider-contract.zh-CN.md)（[en](guide/channels-provider-contract.md)） | 新增通道：provider 契约、入站/出站边界、配置、错误、测试与覆盖率要求 |
+| [Rust 诊断日志](guide/logging.zh-CN.md)（[en](guide/logging.md)） | 各组件日志路径、发布配置、存储与历史事件、保留规则 |
 | [Desktop Agent](guide/desktop-agent.zh-CN.md)（[en](guide/desktop-agent.md)） | 默认内置/外部服务、退出中断范围、CLI 接入、会话列表与正文页的运行状态口径、开发启动、日志与升级恢复 |
 | [主机模式](guide/desktop-host.zh-CN.md)（[en](guide/desktop-host.md)） | 前台 `future host` 启动、平台登录二维码、用 `future remote devices add` 配对、Ctrl+C、无 GUI 服务器构建与排障 |
+| [自建中继](guide/self-hosted-relay.zh-CN.md)（[en](guide/self-hosted-relay.md)） | `future relay` 的部署、信任边界、与官方中继共存及运维 |
 | [域名解析](guide/dns-resolution.zh-CN.md)（[en](guide/dns-resolution.md)） | 静态 musl 构建在没有 `/etc/resolv.conf` 时如何解析名字——哪些客户端会挂上解析器、候选路径、`FUTURE_DNS_SERVER` / `FUTURE_RESOLV_CONF`、NSS 限制，以及不覆盖的是什么（NATS 中继） |
 | [客户端遥测](guide/telemetry.zh-CN.md)（[en](guide/telemetry.md)） | 仅登录 Future OS CN 时发送的默认开启、可关闭的使用统计：触发条件、字段、频率上限、崩溃上报与服务端契约 |
-| [Headless 发布验收](testing/headless-release-acceptance.zh-CN.md)（[en](testing/headless-release-acceptance.md)） | 最终成功 CI、打包签名、真实安装升级、性能与同候选验收遗留清单 |
-| [Headless unsigned 下载与结果](testing/headless-unsigned-results.zh-CN.md)（[en](testing/headless-unsigned-results.md)） | 实际 dev 包、公开地址、SHA-256、CLI/sidecar 和静态/旧 Linux 验证 |
-| [目录布局](guide/directory-layout.zh-CN.md)（[en](guide/directory-layout.md)） | `~/.future/` 下各目录职责（agent、channels、TUI、GUI、goal） |
+| [目录布局](guide/directory-layout.zh-CN.md)（[en](guide/directory-layout.md)） | 数据根、项目目录、凭据、应用、定时任务及旧文件的边界 |
+| [本地应用](guide/apps.zh-CN.md)（[en](guide/apps.md)） | `~/.future/apps/` 下的应用、共享服务、访问令牌、后端接口和 `future app` |
 | [数据备份与恢复](guide/data-backup.zh-CN.md)（[en](guide/data-backup.md)） | `future data`：离线备份、校验、恢复到原 home、中断恢复后的 resume/rollback，以及启动围栏 |
 | [运行事件流的开销与回收](guide/run-journal.zh-CN.md)（[en](guide/run-journal.md)） | `agent.db` 里 `run_events` 的开销、4.4 GiB 与 1.3 GiB 下的实测读取耗时、`future session journal --reclaim`、一次性的 `VACUUM`，以及它永不触碰什么 |
-| [会话历史召回](guide/session-history.zh-CN.md)（[en](guide/session-history.md)） | 只读的历史检索／条目读取、字节分页，以及压缩后的模型指引 |
+| [会话历史召回](guide/session-history.zh-CN.md)（[en](guide/session-history.md)） | 单会话与跨会话检索、原文读取、字节分页与转录筛选 |
+| [自查与设置](guide/self-inspection.zh-CN.md)（[en](guide/self-inspection.md)） | 通过 CLI 查询 Agent 设置、技能、工具、会话和对话记录，并修改全局设置 |
 | [移动端延迟诊断](guide/mobile-latency-diagnosis.zh-CN.md)（[en](guide/mobile-latency-diagnosis.md)） | 移动端端到端延迟测量与诊断 |
 | [截图工具](guide/screenshots.zh-CN.md)（[en](guide/screenshots.md)） | 用演示数据渲染真实桌面端 / 手机端界面，在无显示器环境产出截图、功能示意图与图文文档 |
+| [UI 端到端测试](guide/ui-harness.zh-CN.md)（[en](guide/ui-harness.md)） | 在 `app.db` 副本上驱动桌面，采集操作、诊断证据与问题报告 |
 
 仓库根 [README](../README.zh-CN.md)（[en](../README.md)）为入口；
 [wiki](wiki/zh/Home.md) 是面向用户的应用指南。
@@ -38,19 +41,25 @@
 
 | 文档 | 内容 |
 |---|---|
+| [10× 体验目标](architecture/experience-10x.zh-CN.md)（[en](architecture/experience-10x.md)） | 体验与性能目标提案；后续分项[基准测试](../benchmark/tenx/README.md)不等于整体验收 |
+| [10× 技术设计](architecture/tenx-design.zh-CN.md)（[en](architecture/tenx-design.md)） | 缓存、增量渲染、历史读取、视口与远程恢复实验方案 |
 | [Goal 控制面](architecture/goal-control-plane.zh-CN.md)（[en](architecture/goal-control-plane.md)） | `future-goal` — 目标/todos/门禁/监控、should-run 内核、配额、事件溯源、交付闭环、多 agent、supervisor/worker 消息、web dashboard |
 | [长程证据账本](architecture/long-run-evidence-ledger.zh-CN.md)（[en](architecture/long-run-evidence-ledger.md)） | 长程 goal 目标问责记录 — 墙钟、花费、验证结果、每个已关闭目标的显式边界 |
-| [定时任务](architecture/tasks.zh-CN.md)（[en](architecture/tasks.md)） | `future-tasks` — 可复用提示词 + 触发器（按计划或随时手动）、全权限运行、确定性 `next_due` 内核、运行台账与提示词版本历史 |
-| [Persistent 持续执行设计](architecture/persistent.zh-CN.md)（[en](architecture/persistent.md)） | 会话内续跑提案：动态开关、多端同步、故障恢复、预算与质量验收 |
-| [Fusion 开发设计](architecture/fusion.zh-CN.md)（[en](architecture/fusion.md)） | 待实现的 `/fusion` 主流程思考工具、聚焦决策与内层只读讨论、持久化复盘诊断、桌面/移动/终端三端支持及 Windows/macOS/Linux 验收 |
+| [定时任务](architecture/tasks.zh-CN.md)（[en](architecture/tasks.md)） | 提示词与命令任务、触发器、全权限执行、调度内核及运行台账 |
+| [Persistent 持续执行设计](architecture/persistent.zh-CN.md)（[en](architecture/persistent.md)） | 已搁置的原型，见[当时的实现与验收](architecture/persistent-implementation.zh-CN.md)。不是现行命令指南 |
+| [Fusion 开发设计](architecture/fusion.zh-CN.md)（[en](architecture/fusion.md)） | `/fusion` 的运行级只读讨论、共享设置、持久化记录与多端接入 |
+| [机器人与群组](architecture/bots.zh-CN.md)（[en](architecture/bots.md)） | 设计草案：单机器人、群组路由、串行执行与持久化记录，非已上线功能 |
 | [SQLite 迁移](architecture/sqlite-migration.zh-CN.md)（[en](architecture/sqlite-migration.md)） | Agent/Desktop SQLite 存储布局与迁移策略 |
-| [精简会话存储开发计划](architecture/stream-storage-development.zh-CN.md)（[en](architecture/stream-storage-development.md)） | 2026-10-27 review 修订：直接替换未发布布局，紧凑变更与历史迁移复测；待实现 |
+| [精简会话存储开发计划](architecture/stream-storage-development.zh-CN.md)（[en](architecture/stream-storage-development.md)） | 2026-10-27 实现和本地验收记录、[格式契约](architecture/compact-stream-layout.zh-CN.md)及[未发布的旧方案](architecture/stream-storage-development-unreleased-2026-10-26.zh-CN.md) |
 | [会话存储空间基线](architecture/stream-storage-space-baselines.zh-CN.md)（[en](architecture/stream-storage-space-baselines.md)） | 原始调查、上一版两次合成测量、实际结构审计和内存原型；旧记录保留不覆盖 |
 | [Desktop 内置 Agent 开发计划](architecture/embedded-agent-development.zh-CN.md)（[en](architecture/embedded-agent-development.md)） | 进程内完整 Agent、服务与宿主生命周期、实例锁、退出清理、升级安装、开发工具及分阶段验收 |
+| [自动更新事务](architecture/automatic-updates.zh-CN.md)（[en](architecture/automatic-updates.md)） | 平台执行器、关停屏障、崩溃恢复和启动确认 |
 | [Agent 启动仲裁与自愈](architecture/agent-supervision.zh-CN.md)（[en](architecture/agent-supervision.md)） | 同一数据根下 `future agent` 与 `future host` 谁启动 Agent：实例锁仲裁、让位而非失败、有界等待、崩溃熔断，以及 TUI 为何只连接（D11） |
 | [回复结果语义](architecture/response-outcomes.zh-CN.md)（[en](architecture/response-outcomes.md)） | 回复结束的结果语义（停止 / 拒答 / 过滤 / 暂停） |
-| [goal/](architecture/goal/README.md) | `future-goal` crate：[架构](architecture/goal/ARCHITECTURE.md)（en/zh）、[上游来源](../orchestration/goal/UPSTREAM.md)、[决策内核快照](architecture/goal/snapshots.md) |
+| [goal/](architecture/goal/README.zh-CN.md) | `future-goal` crate：[架构](architecture/goal/ARCHITECTURE.zh-CN.md)（en/zh）、[上游来源](../orchestration/goal/UPSTREAM.zh-CN.md)、[决策内核快照](architecture/goal/snapshots.zh-CN.md) |
 | [共享包](architecture/packages.zh-CN.md)（[en](architecture/packages.md)） | `packages/` 约定：npm/workspace 包与 crate 边界 |
+| [远程组件拆分](architecture/remote-package-development.zh-CN.md)（[en](architecture/remote-package-development.md)） | 已接入的 Rust 和 TypeScript 协议、客户端、服务端及分阶段验收记录 |
+| [无界面宿主](architecture/headless-package-development.zh-CN.md)（[en](architecture/headless-package-development.md)） | `future host`、共享后端、数据兼容、测试归属与构建迁移 |
 | [通道测试覆盖率](architecture/channels-test-coverage.zh-CN.md)（[en](architecture/channels-test-coverage.md)） | 通道框架的测试承诺什么，以及有意不覆盖的那几行代码及每行的原因 |
 | [RPC crate](architecture/rpc.zh-CN.md)（[en](architecture/rpc.md)） | `packages/rpc` — protobuf 线上契约（唯一事实来源） |
 | [远程下载分档](architecture/remote-download-tiers.zh-CN.md)（[en](architecture/remote-download-tiers.md)） | 桌面保存副本不是手机下载：按客户端分档（手机 10 MiB、桌面 512 MiB）、桌面档去掉了什么、旧 host 的受匹配拒绝文案及其验收证据 |
@@ -60,28 +69,31 @@
 | 文档 | 内容 |
 |---|---|
 | [工作区与会话：分页加载与归档设计](design/workspace-thread-archive-and-paging.zh-CN.md)（[en](design/workspace-thread-archive-and-paging.md)） | 定稿设计：树级归档与统一的"无活跃会话"前置规则、工作区归档与容器唤醒、只读详情、首次归档引导，以及工作区列表/工作区对话/临时对话的 keyset 分页 |
-| [会话归档：运行日志清理与自动归档设计](design/archive-run-log-cleanup-and-auto-archive.zh-CN.md)（[en](design/archive-run-log-cleanup-and-auto-archive.md)） | 基本定稿的运行日志清理边界与首次告知交互，以及待评审的闲置自动归档策略：按 fork 树有效活动计算、每日扫描、例外条件、恢复宽限期与日志清理联动 |
+| [会话归档：运行日志清理与自动归档设计](design/archive-run-log-cleanup-and-auto-archive.zh-CN.md)（[en](design/archive-run-log-cleanup-and-auto-archive.md)） | 已实现的运行日志清理与自动归档：闲置判定、排除条件和恢复宽限期 |
 | [回复里的选项卡](design/choice-cards.zh-CN.md)（[en](design/choice-cards.md)） | 定稿设计：模型用 `futureos-choice` 围栏挂一张选项卡，答案进输入框草稿（可不选、可改、可与文字共存、可直接发），桌面/移动/远程三端同一实现；含真实界面样张与样式三方向对比 |
 
 ## 内部文档（`internals/`）
 
 桌面应用与移动客户端的分模块工作文档：产品语义、数据模型、各平台沙箱、连接与远程行为、上下文压缩、移动端构建与平台对齐记录，以及 TUI 测试框架约定。
 
-- [desktop/](internals/desktop/PRODUCT.md) — 产品语义、数据模型（`ER.md`）、颜色、沙箱（macOS/Windows/Linux）、连接与远程、嵌入式终端、压缩（文档地图见 `desktop/CLAUDE.md`）
+- [desktop/](internals/desktop/PRODUCT.zh-CN.md) — 产品语义、数据模型（`ER.md`）、颜色、沙箱（macOS/Windows/Linux）、连接与远程、嵌入式终端、压缩（文档地图见 `desktop/CLAUDE.md`）
 - [compaction/](internals/compaction/compaction.zh-CN.md) — 运行时上下文压缩：两个策略及其参数、生产请求形状、开发指南（`compaction-development.zh-CN.md`）、检索接口，以及两个实验——闭卷（`compaction-closed-book-experiment.zh-CN.md`）与开卷（`compaction-open-book-experiment.zh-CN.md`）
-- [mobile/](internals/mobile/README.md) — 移动端构建/TestFlight、iOS 平台对齐、流式同步设计与测量、鸿蒙兼容（带日期的审计与测量报告见 `archives/verification/`）
+- [mobile/](internals/mobile/README.zh-CN.md) — 移动端构建/TestFlight、iOS 平台对齐、流式同步设计与测量、鸿蒙兼容（带日期的审计与测量报告见 `archives/verification/`）
 - [skill_reco/](internals/skill_reco/harness.zh-CN.md) — 技能推荐：[评测](internals/skill_reco/evaluation.zh-CN.md)、[运行框架](internals/skill_reco/harness.zh-CN.md)、[集成方案](internals/skill_reco/integration-plan.zh-CN.md)（历史设计记录），以及[换一个决策模型在同一批题上打分](internals/skill_reco/decider-comparison.zh-CN.md)
 - [agent/](internals/agent/README.zh-CN.md) — gRPC 后端（`agent/`）的模块地图：turn loop、工具、LLM 层、会话、沙箱，以及改每一项前该读什么
 - [host](internals/host.zh-CN.md) — `future-host`（无 GUI 的共享后端：store、agent bridge、tasks、remote、identity）的模块地图
-- [Desktop NATS 桥](internals/desktop-nats.md)
-- [Windows 安装/更新](internals/desktop-windows.md)
-- [Provider 协议测试](internals/provider-protocol.md)
+- [Desktop NATS 桥](internals/desktop-nats.zh-CN.md)
+- [Windows 安装/更新](internals/desktop-windows.zh-CN.md)
+- [Provider 协议测试](internals/provider-protocol.zh-CN.md)
+- 桌面专题：[Vibe 面板](internals/desktop/VIBE.zh-CN.md)、[早期压缩设计](internals/desktop/CONTEXT_COMPACTION.zh-CN.md)；现行检索见[历史检索机制](internals/compaction/compaction-retrieval-mechanisms.zh-CN.md)。
+- 移动专题：[用 FutureOS 打开文件](internals/mobile/open-in.zh-CN.md)、[对话框审计](internals/mobile/dialog-audit.zh-CN.md)。
 
 ## TUI 设计（`tui/`）
 
 | 文档 | 内容 |
 |---|---|
-| [Workbench TUI 规格](tui/workbench-spec.zh-CN.md)（[English](tui/workbench-spec.md)） | [终端界面](guide/tui.zh-CN.md) 背后的冻结契约：布局常量、鼠标与键盘约定、类型名与验收命令。它描述的界面已经实现；agent 适配层与 P1 项还没有 |
+| [Workbench TUI 规格](tui/workbench-spec.zh-CN.md)（[English](tui/workbench-spec.md)） | 历史设计记录：布局、键鼠、类型与当时的验收命令。现行操作见 [TUI 指南](guide/tui.zh-CN.md) |
+| [工作台实施计划（历史）](tui/workbench-redesign.zh-CN.md)（[en](tui/workbench-redesign.md)） | [差距分析](tui/dsh-tui-parity.zh-CN.md)、分步计划和[当时的验证记录](tui/verification.zh-CN.md) |
 | [没进表的界面文案](tui/i18n-homeless-strings.zh-CN.md) （[English](tui/i18n-homeless-strings.md)） | 当 workbench 绘制了取自 `workbench/i18n.rs` 之外的文案时会失败的检查：它读什么、看不见什么、顺带冻住的既有纯英文文案，以及在引入这张表之前离开的分支要移植的清单 |
 
 ## Wiki（面向用户的应用指南）
@@ -96,7 +108,7 @@
 - English: [Home](wiki/en/Home.md), [Installation](wiki/en/Installation.md),
   [Quick Start](wiki/en/Quick-Start.md), [Using FutureOS](wiki/en/Using-FutureOS.md),
   [Settings](wiki/en/Settings.md), [Sandbox](wiki/en/Sandbox.md), [Remote](wiki/en/Remote.md), [Skills](wiki/en/Skills.md),
-  [CLI](wiki/en/CLI.md), [FAQ](wiki/en/FAQ.md),
+  [Scheduled tasks](wiki/en/Scheduled-Tasks.md), [CLI](wiki/en/CLI.md), [FAQ](wiki/en/FAQ.md),
   [Feishu](wiki/en/Feishu.md), [DingTalk](wiki/en/DingTalk.md),
   [Models](wiki/en/Models.md) *(auto-generated — do not edit by hand)*
 
@@ -119,7 +131,8 @@ DMG、Windows 便携 zip 与 Linux 便携 tarball。它们是**活文档**——
 历史审计快照；其结论仅适用于记录的日期/commit，不代表当前源码。保留
 溯源用途——不要为对齐当前代码而改写。
 
-- [bughunt/](archives/bughunt/README.md) — bug 狩猎证据与修复记录
+- [2026-11-02 分支合并核查](archives/verification/2026-11-02-dev-huichen-merge-triage.zh-CN.md) — 当时的冲突与提交归属，不是当前操作流程。
+- [bughunt/](archives/bughunt/README.zh-CN.md) — bug 狩猎证据与修复记录
   （agent / apps / cli / goal-tui），含模型输出溯源 JSON
 - [verification/](archives/verification/errors-outdated-missing.zh-CN.md) —
   带日期的文档↔源码核验快照：事实清单、错误/过时/缺失清单、
@@ -127,6 +140,7 @@ DMG、Windows 便携 zip 与 Linux 便携 tarball。它们是**活文档**——
   沙箱/E2EE/延迟审计，以及移动端快照：[Markdown 展示审计](archives/verification/markdown-rendering-audit.zh-CN.md)、
   [浏览器同步测量](archives/verification/streaming-sync-browser-measurement.zh-CN.md)、
   [缓存重开测量](archives/verification/streaming-sync-warm-measurement.zh-CN.md) 与性能/问题报告、去身份测量 JSON
+
 - [testing/](archives/testing/) — 被取代的覆盖率战役任务记录快照，整体移出
   `testing/`；同属非用户文档仅英文例外
 
@@ -149,6 +163,9 @@ DMG、Windows 便携 zip 与 Linux 便携 tarball。它们是**活文档**——
 
 ## 测试任务记录（`testing/`）
 
+- [Headless unsigned 下载与结果](testing/headless-unsigned-results.zh-CN.md)（[en](testing/headless-unsigned-results.md)） — 实际 dev 包、公开地址、SHA-256、CLI/sidecar 和静态/旧 Linux 验证
+- [Headless 发布验收](testing/headless-release-acceptance.zh-CN.md)（[en](testing/headless-release-acceptance.md)） — 最终成功 CI、打包签名、真实安装升级、性能与同候选验收遗留清单
+
 - [testing/](testing/README.zh-CN.md)（[en](testing/README.md)）— 逐模块覆盖率
   战役的任务记录：运行身份、测量命令、未覆盖行、各维度证据、waiver 与未解决项。
   面向 agent 的工作笔记，不是用户文档；按 `scripts/docs/check-docs.py` 中刻意的
@@ -161,7 +178,7 @@ DMG、Windows 便携 zip 与 Linux 便携 tarball。它们是**活文档**——
 - wiki 页面按 [wiki-prompt.md](maintainers/wiki-prompt.md) 的范围撰写：
   macOS/Windows/Linux 桌面、Android/iOS 远程、各平台沙箱、无独立 TUI 页、
   CLI 名为 `future`。传输细节归入排障/CLI 与仓库指南。
-- 变更声明须对照当前源码核验并同时更新两种语言。
+- 变更声明须对照当前源码核验并同时更新两种语言。索引只要列出一篇双语文档，两份索引就都要链接到各自语言的版本。
   历史核验记录保留原始证据，而非永久 PASS。
 - [文档检查](../scripts/docs/check-docs.py)：`make check-docs`（或
   `python3 scripts/docs/check-docs.py`）强制校验目录归属、双语配对、本地链接、
@@ -178,7 +195,7 @@ DMG、Windows 便携 zip 与 Linux 便携 tarball。它们是**活文档**——
   `docs/testing/` 与 `docs/archives/testing/` 作为非用户文档（覆盖率战役的
   agent 任务记录）被豁免；`BILINGUAL_PENDING` 债务清单必须为空。`docs/` 之外的
   Markdown 只允许 `WHITELIST` 中列出的路径；`EXTRA_PAIR_SCOPED` 要求其中少数
-  文件也配对（`SECURITY*`、`THIRD_PARTY_NOTICES*`、`orchestration/goal/UPSTREAM*`）。
+  文件也配对（`SECURITY*`、`THIRD_PARTY_NOTICES*`、`orchestration/goal/UPSTREAM*`、`scripts/README*` 和 `scripts/measure/mutation/README*`）。
 - `make test-docs-check` 运行该校验器自身的回归测试，含反向用例
   （一旦校验器不再能发现问题，测试就会失败）。
 - 当前没有任何流程自动运行它：**未接入 CI，也未接入 `make lint`**。

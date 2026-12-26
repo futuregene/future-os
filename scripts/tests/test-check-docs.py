@@ -387,6 +387,33 @@ class NegativeControlTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("missing local target", result.stderr)
 
+    def test_index_entry_requires_navigation_in_both_languages(self):
+        root = build_tree({
+            "docs/guide/topic.md": "# Topic\n",
+            "docs/guide/topic.zh-CN.md": "# 主题\n",
+            "docs/README.md": "[Topic](guide/topic.md#start)\n",
+            "docs/README.zh-CN.md": "[English](guide/topic.md)\n",
+        })
+        result = run(root, "--scope", "docs/README.zh-CN.md")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("missing index link to guide/topic.zh-CN.md", result.stderr)
+        (root / "docs/README.zh-CN.md").write_text(
+            "[主题](./guide/topic.zh-CN.md)\n", encoding="utf-8"
+        )
+        result = run(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_index_parity_uses_wiki_directories_and_ignores_language_switches(self):
+        root = build_tree({
+            "docs/wiki/en/Page.md": "# Page\n",
+            "docs/wiki/zh/Page.md": "# Page\n",
+            "docs/README.md": "[Chinese](README.zh-CN.md)\n",
+            "docs/README.zh-CN.md": "[English](README.md)\n[Page](wiki/zh/Page.md)\n",
+        })
+        result = run(root)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stderr.strip(), "docs/README.md: missing index link to wiki/en/Page.md")
+
     def test_unpaired_wiki_page_fails(self):
         result = run(build_tree({"docs/wiki/en/Only.md": "# only\n"}))
         self.assertEqual(result.returncode, 1)
