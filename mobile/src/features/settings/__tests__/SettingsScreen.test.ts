@@ -25,6 +25,7 @@ const pairedDesktops = (): PairedDesktop[] => [
   { pairId: "pair", desktopId: "desktop", name: "Work computer" },
 ];
 const mockRemote = {
+  councilRequest: jest.fn(async () => ({ enabled: false, signedIn: true, scopeId: "bound" })),
   credentials: { pairId: "pair", expectedDesktopId: "desktop" },
   // Typed as the real thing: a device page's banner names the machine and draws
   // its mark, so an untyped literal here silently loses the right to set them.
@@ -219,6 +220,14 @@ beforeEach(async () => {
   await act(async () => { tree = create(createElement(SettingsScreen, deviceProps)); });
 });
 afterEach(() => act(() => tree.unmount()));
+
+test("a Council shortcut opens the same device settings page and closes in one step", async () => {
+  mockRemote.capabilities.add("council_v1");
+  await act(async () => tree.update(createElement(SettingsScreen, { ...deviceProps, key: "shortcut", initialPage: "council" })));
+  expect(tree.root.findAllByProps({ testID: "council-device-settings" }).length).toBeGreaterThan(0);
+  await act(async () => back().props.onPress());
+  expect(props.onClose).toHaveBeenCalledTimes(1);
+});
 
 // A machine another device is driving refuses every read, so the page used to
 // answer "无法读取桌面端数据，请重试" over a desktop that was working perfectly — just

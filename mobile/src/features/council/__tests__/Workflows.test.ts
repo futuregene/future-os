@@ -1,7 +1,7 @@
 import {
   response, setResponse, tree, api, messages, action, field,
   flush, mount, press, openCard, pick, compose, proof,
-  a, b, setupProof, screen, input, tab, more,
+  a, b, setupProof, screen, settings, input, tab, more,
   dialogs, mutations, rasterProof,
 } from "./harness";
 import { act } from "react-test-renderer";
@@ -17,7 +17,7 @@ test("improvements require confirmation, use the original revision and can be wi
   response.policy.learning = "propose";
   const item = { id: "tip", kind: "verification" as const, state: "suggested" as const, sampleCount: 5, problemCount: 2, revision: 7, projectId: "atlas", phase: "review" as const };
   response.improvements = [item];
-  await mount(screen()); await more("policy");
+  await mount(settings());
   expect(messages()).toContain("5 records, 2 with problems");
   expect(messages()).toContain("Check each original requirement");
   expect(messages()).not.toContain("Add to model pool");
@@ -44,7 +44,7 @@ test("role edits remain drafts, empty role selections block automatic routing an
   const confirm = dialogs();
   response.models = ["local/a", "local/b"];
   response.trials = [{ id: "trial", projectId: "atlas", status: "candidate", title: "Check print", evidence: "Measured", revision: 9 }];
-  await mount(screen()); await more("policy");
+  await mount(settings());
   await press("Advanced: models and roles"); await press("Automatic");
   expect(action("Save settings").props.disabled).toBeTruthy();
   await pick("Default model · Computer default", "local/a");
@@ -471,12 +471,12 @@ test("frozen trials offer revocation but not promotion and conflicting policy ed
   response.trials = [{ id: "trial", revision: 5, status: "trial", evidence: "print log", title: "Proof", projectId: "atlas" }];
   response.models = ["local/a", "local/b"];
   response.policy = { ...response.policy, frozen: true, profiles: response.models.map(model => ({ model, phases: ["plan"], localOnly: false })) };
-  await mount(screen()); await more("policy"); await press("Trials and evidence");
+  await mount(settings()); await press("Trials and evidence");
   expect(action("Promote").props.disabled).toBe(true); expect(action("Revoke").props.disabled).toBeFalsy();
   await press("Advanced: models and roles"); await press("Review"); await press("Save settings");
   api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
   expect(action("Discard changes")).toBeDefined();
-  response.policy = { ...response.policy, revision: 8 }; await more("refresh");
+  response.policy = { ...response.policy, revision: 8 }; await press("Refresh");
   expect(messages()).toContain("Policy changed"); expect(action("Save settings").props.disabled).toBeTruthy();
 });
 

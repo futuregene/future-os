@@ -6,6 +6,7 @@ import { Guide } from "../Guide";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { councilTourKey, type CouncilPreview, type CouncilRequest, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { councilScene } from "../../../../shot/mock/council";
+import { CouncilSettings } from "../Gate";
 import { CouncilScreen } from "../CouncilScreen";
 import { Action, Card } from "../ui";
 import { AppAlert } from "../../../components/appAlerts";
@@ -28,6 +29,9 @@ const mockRemote = {
   councilRequest: jest.fn<Promise<CouncilSnapshot>, [string, CouncilRequest]>(),
 };
 jest.mock("../../../remote/RemoteContext", () => ({ useRemoteControls: () => mockRemote, DesktopScope: ({ children }: { children: unknown }) => children }));
+jest.mock("../../../components/useAppDialog", () => ({ useAppDialog: () => ({
+  alert: jest.requireActual("../../../components/appAlerts").AppAlert.alert, dialog: null,
+}) }));
 jest.mock("../../../remote/codec", () => ({ randomId: () => `id-${++mockId}` }));
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ i18n: { get language() { return mockLanguage; } } }) }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 24, bottom: 34, left: 0, right: 0 }) }));
@@ -42,7 +46,7 @@ const mount = async (component: ReturnType<typeof createElement>) => {
   await act(async () => { tree = create(component); });
   await flush(); await flush();
 };
-const props = { desktopId: "mac", onBack: jest.fn(), onOpenSession: jest.fn(), onSwitch: jest.fn(), renderChat: jest.fn() };
+const props = { onSettings: jest.fn(), desktopId: "mac", onBack: jest.fn(), onOpenSession: jest.fn(), onSwitch: jest.fn(), renderChat: jest.fn() };
 beforeEach(async () => {
   jest.useFakeTimers();
   await AsyncStorage.clear();
@@ -59,6 +63,7 @@ beforeEach(async () => {
   mockRemote.reconnect.mockReset().mockResolvedValue(undefined);
   mockRemote.takeControl.mockReset().mockResolvedValue(undefined);
   props.onBack.mockClear();
+  props.onSettings.mockClear();
   props.onSwitch.mockClear();
   mockLanguage = "en";
   mockDimensions.width = 390; mockDimensions.fontScale = 1;
@@ -142,6 +147,7 @@ export function layoutTour(width = 320, height = 640) {
   return { layer, overlay, start, resize, anchors };
 }
 
+export const settings = () => createElement(CouncilSettings, { desktopId: "mac" });
 const screen = () => createElement(CouncilScreen, props);
 const update = async () => { await act(async () => tree.update(screen())); };
 const input = async (label: string, text: string) => { await act(async () => field(label).props.onChangeText(text)); };

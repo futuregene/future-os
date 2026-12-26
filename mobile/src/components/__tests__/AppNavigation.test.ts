@@ -1,9 +1,11 @@
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { BackHandler } from "react-native";
 import App from "../../../App";
 import { SessionsScreen } from "../../screens/SessionsScreen";
 import { AppsScreen } from "../../screens/AppsScreen";
 import { ChatScreen } from "../../features/chat/ChatScreen";
+import { SettingsScreen } from "../../features/settings/SettingsScreen";
 import { CouncilScreen } from "../../features/council/CouncilScreen";
 import { DesktopsScreen } from "../../screens/DesktopsScreen";
 import { PairingScreen } from "../../screens/PairingScreen";
@@ -28,7 +30,7 @@ const mockRemote: {
   selectedSessionId: "",
   draft: false,
 };
-jest.mock("../../remote/RemoteContext", () => ({ RemoteProvider: ({ children }: { children: unknown }) => children, useRemoteControls: () => mockRemote }));
+jest.mock("../../remote/RemoteContext", () => ({ DesktopScope: ({ children }: { children: unknown }) => children, RemoteProvider: ({ children }: { children: unknown }) => children, useRemoteControls: () => mockRemote }));
 jest.mock("expo-status-bar", () => ({ StatusBar: () => null }));
 // SDK 58 registers a foreground handler during import. Supply the native
 // notification boundary so replacing that handler has a removable subscription.
@@ -47,6 +49,7 @@ jest.mock("../../screens/SessionsScreen", () => ({
   },
 }));
 jest.mock("../../screens/AppsScreen", () => ({ AppsScreen: () => null }));
+jest.mock("../../features/settings/SettingsScreen", () => ({ SettingsScreen: () => null }));
 jest.mock("../../features/council/CouncilScreen", () => ({ CouncilScreen: () => null }));
 jest.mock("../../features/chat/ChatScreen", () => ({ ChatScreen: () => null }));
 jest.mock("../../screens/DesktopsScreen", () => ({ DesktopsScreen: () => null }));
@@ -178,11 +181,38 @@ test("Council keeps the selected host until an explicit switch and returns to th
     expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(0);
     act(() => tree.root.findByType(CouncilScreen).props.onSwitch("peer-two"));
     expect(tree.root.findByType(CouncilScreen).props.desktopId).toBe("peer-two");
+    mockRemote.desktops.push({ desktopId: "peer-two", pairId: "pair-two" });
+    try {
+      act(() => tree.root.findByType(CouncilScreen).props.onSettings());
+      expect(tree.root.findByType(SettingsScreen).props).toMatchObject({ deviceId: "peer-two", initialPage: "council" });
+      expect(tree.root.findAllByType(CouncilScreen)).toHaveLength(0);
+      act(() => tree.root.findByType(SettingsScreen).props.onClose());
+      expect(tree.root.findByType(CouncilScreen).props.desktopId).toBe("peer-two");
+    } finally { mockRemote.desktops.pop(); }
     act(() => tree.root.findByType(CouncilScreen).props.onBack());
     expect(tree.root.findAllByType(CouncilScreen)).toHaveLength(0);
     expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(1);
   } finally {
     act(() => tree.unmount());
+  }
+});
+
+test("hardware back returns from device settings and a missing pairing never falls back to another computer", () => {
+  const back = jest.spyOn(BackHandler, "addEventListener");
+  let tree!: ReactTestRenderer;
+  act(() => { tree = create(createElement(App)); });
+  try {
+    act(() => tree.root.findByType(SessionsScreen).props.onOpenCouncil("desktop"));
+    act(() => tree.root.findByType(CouncilScreen).props.onSettings());
+    act(() => { back.mock.calls.at(-1)![1]({ type: "hardwareBackPress", timeStamp: 10 }); });
+    expect(tree.root.findByType(CouncilScreen).props.desktopId).toBe("desktop");
+    act(() => tree.root.findByType(CouncilScreen).props.onSwitch("missing"));
+    act(() => tree.root.findByType(CouncilScreen).props.onSettings());
+    expect(tree.root.findAllByType(SettingsScreen)).toHaveLength(0);
+    expect(tree.root.findByType(CouncilScreen).props.desktopId).toBe("missing");
+  } finally {
+    act(() => tree.unmount());
+    back.mockRestore();
   }
 });
 

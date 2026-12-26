@@ -72,8 +72,8 @@ function useTaskFinishedReminders(): boolean {
  * Two entry points, one implementation. With no `deviceId` it is this phone's
  * own settings (reached from the session list header); with one it is that
  * paired desktop's page (reached from the paired list), which owns every
- * setting that is read from or written to that machine. A machine's settings
- * are not offered anywhere else: the phone's own screen must not silently edit
+ * setting that is read from or written to that machine. Council links directly
+ * to its device page. The phone's own screen must not silently edit
  * whichever desktop happens to be connected.
  *
  * What is *not* on the device page is the phone's own label for the machine —
@@ -89,9 +89,11 @@ function useTaskFinishedReminders(): boolean {
  * already connected, and being the machine the phone is *reading* is a different
  * thing from being reachable.
  */
-export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdate, onOpenConversation, ref }: {
+export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, checkingUpdate, onOpenConversation, ref }: {
   /** The paired desktop to configure. Omitted: this phone's own settings. */
   deviceId?: string;
+  /** A device shortcut returns directly to its caller. */
+  initialPage?: "council";
   onClose(): void;
   /** Offered on the phone's own screen only. */
   onCheckUpdate?(): void;
@@ -106,7 +108,7 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
   const { t, i18n } = useTranslation();
   const insets = useSafeAreaInsets();
   const remote = useRemoteControls();
-  const [routes, setRoutes] = useState<SettingsRoute[]>([{ name: "home" }]);
+  const [routes, setRoutes] = useState<SettingsRoute[]>([{ name: initialPage ?? "home" }]);
   const page = routes[routes.length - 1]!;
   const push = useCallback((route: SettingsRoute) => setRoutes(current => [...current, route]), []);
   // The visible page may have a level of its own to leave first. Held in a ref

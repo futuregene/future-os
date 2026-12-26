@@ -2,7 +2,7 @@ import {
   mockRemote, response, setResponse, setLanguage, tree, api, messages,
   action, field, flush, mount, props, press, controller,
   Harness, answer, openCard, pick, compose, proof, a,
-  b, setupProof,
+  b, setupProof, settings,
 } from "./harness";
 import { createHash } from "node:crypto";
 import { createElement } from "react";
@@ -144,10 +144,13 @@ test("duty pause and freeze require a host-named confirmation before a versioned
   expect(api.mock.calls[2]?.[1]).toMatchObject({ op: "controlDuty", id: "watch", revision: 1, action: "pause" });
   await press("More");
   await act(async () => { const sheet = tree.root.findByType(SelectionSheet); sheet.props.onClose(); sheet.props.onSelect("policy"); });
+  expect(props.onSettings).toHaveBeenCalled();
+  expect(action("Pause improvements")).toBeUndefined();
+  act(() => tree.unmount()); await mount(settings());
   await press("Pause improvements");
   expect(alert.mock.calls[1]?.[1]).toBe("Studio");
   await act(async () => alert.mock.calls[1]?.[2]?.[1]?.onPress?.());
-  expect(api.mock.calls[3]?.[1]).toMatchObject({ op: "savePolicy", policy: { ...response.policy, frozen: true } });
+  expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ op: "savePolicy", policy: { ...response.policy, frozen: true } });
 });
 
 test("disconnect never enables a stale answer and revocation removes the entire cached view", async () => {

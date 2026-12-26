@@ -6,6 +6,8 @@ import { randomId } from "../../remote/codec";
 import { readableDeviceName } from "../../remote/deviceName";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import { SettingsSwitch, useSettingsStyles } from "../settings/SettingsPrimitives";
+import { Policy } from "./Policy";
+import { useCouncil } from "./useCouncil";
 import { Action, Brand, useInk, useStyles, useWords } from "./ui";
 
 // The lightweight probe is the only passive request. Never persist a signed-in
@@ -59,7 +61,8 @@ export function CouncilEntryPoint({ desktopId, onOpen }: { desktopId: string; on
 }
 
 export function CouncilSettings({ desktopId }: { desktopId: string }) {
-  const { status, readable, supported, failed, target, remote, refresh, checking } = useGate(desktopId);
+  const gate = useGate(desktopId);
+  const { status, readable, supported, failed, target, remote, refresh, checking } = gate;
   const w = useWords(); const s = useSettingsStyles();
   const [lastChange, setLastChange] = useState<{ scope: string; enabled: boolean; confirmed: boolean }>();
   const notice = lastChange && lastChange.scope === status?.scopeId
@@ -80,9 +83,9 @@ export function CouncilSettings({ desktopId }: { desktopId: string }) {
     } catch { setLastChange({ scope: status.scopeId, enabled, confirmed: false }); }
     finally { await refresh(); lock.current = false; setSaving(false); }
   }
-  return <ScrollView contentContainerStyle={s.content}>
-    <Text style={s.label}>{target}</Text>
-    <Text style={s.description}>{w("把几件事交给助手一起跟进。你可以随时看进展、选方案，也可以接回想亲自做的部分。", "Let the assistant follow several projects. Check progress, choose between options or take back the parts you want to do yourself.")}</Text>
+  return <ScrollView testID="council-device-settings" contentContainerStyle={s.content}>
+    {target === desktopId && <Text style={s.label}>{target}</Text>}
+    <Text style={s.description}>{w("首次进入时，工作电脑会在本地阅读历史会话，整理项目建议。确认后才会创建项目。", "On first entry, the work computer reads past conversations locally. Projects are created only after you confirm.")}</Text>
     <SettingsSwitch label={w("启用军机处", "Enable Council")} value={!!status?.enabled && !!status.signedIn} disabled={!canEdit} onChange={value => void toggle(value)}
       description={w("在这台电脑上开启后，从会话列表进入。关闭不会终止已开始的工作。", "Open Council from the conversation list once enabled on this host. Turning it off does not stop existing work.")} />
     <Text style={s.description}>{!supported ? w("请更新工作电脑上的 FutureOS。", "Update the host to use Council.")
@@ -91,6 +94,23 @@ export function CouncilSettings({ desktopId }: { desktopId: string }) {
       : !status?.signedIn ? w("请先在这台电脑上登录 FutureOS 账号，再刷新。配对不等于登录。", "Sign in to FutureOS on this computer, then refresh. Pairing is not sign-in.")
       : notice === "unknown" ? w("尚未确认设置是否保存，请检查开关状态。", "Receipt unavailable. Check the switch state.")
       : notice === "saved" ? w("已在电脑上保存", "Saved on host") : w("已登录", "Signed in")}</Text>
-    <Action label={w("刷新", "Refresh")} disabled={!readable || saving} onPress={() => void refresh()} />
+    {status && gate.allowed && readable && !failed && !saving
+      ? <DevicePolicy key={status.scopeId} desktopId={desktopId} scopeId={status.scopeId} gate={gate} />
+      : <Action label={w("刷新", "Refresh")} disabled={!readable || saving} onPress={() => void refresh()} />}
   </ScrollView>;
+}
+
+function DevicePolicy({ desktopId, scopeId, gate }: { desktopId: string; scopeId: string; gate: ReturnType<typeof useGate> }) {
+  const w = useWords(); const s = useStyles();
+  const c = useCouncil(desktopId, scopeId, gate.desktopOnline, gate.remote.councilRequest, undefined, gate.refresh);
+  return <View style={s.group}>
+    {!!c.notice && <Text accessibilityLiveRegion="polite" style={s.accent}>{c.notice}</Text>}
+    <View style={s.row}>
+      <Text style={[s.title, s.fill]}>{w("模型与分工", "Models and roles")}</Text>
+      <Action label={w("刷新", "Refresh")} disabled={!c.online || c.busy || c.loading} onPress={() => { void gate.refresh(); void c.refresh(); }} />
+    </View>
+    {c.storageError && <Action label={w("重试存储", "Retry storage")} onPress={() => void c.restore()} />}
+    {!c.fresh && !c.loading && <Text style={s.warn}>{w("模型设置尚未同步。", "Model settings not synced.")}</Text>}
+    {c.data && <Policy c={{ ...c, data: c.data, host: gate.target }} />}
+  </View>;
 }

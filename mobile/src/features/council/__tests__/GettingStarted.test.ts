@@ -1,6 +1,6 @@
 import {
   action, api, dialogs, field, flush, input, messages, mockRemote, more, mount, mutations, pick, press,
-  response, screen, setLanguage, setResponse, tab, tree, update,
+  response, screen, settings, props, setLanguage, setResponse, tab, tree, update,
 } from "./harness";
 import { act } from "react-test-renderer";
 import { councilExamples } from "@future-os/remote-protocol";
@@ -133,6 +133,8 @@ test("Council settings expose defaults and phase picks before the advanced pool,
   const sheet = tree.root.findByType(SelectionSheet);
   expect(sheet.props.options).toContainEqual({ value: "policy", label: "Council settings" });
   await act(async () => { sheet.props.onClose(); sheet.props.onSelect("policy"); });
+  expect(props.onSettings).toHaveBeenCalled();
+  act(() => tree.unmount()); await mount(settings());
   expect(messages()).toContain("Existing ones keep their model");
   await pick("Default model · Computer default", "provider/main"); await press("Suggest");
   expect(messages()).toContain("Suggest a model by phase");
@@ -147,7 +149,7 @@ test("Council settings expose defaults and phase picks before the advanced pool,
   expect(mutations()[0]).toMatchObject({ op: "savePolicy", scopeId: "shot", policy: { coordinatorModel: "provider/main", mode: "auto", profiles: [
     { model: "local/check", phases: ["plan"], localOnly: true }, { model: "provider/main", phases: ["implement"], localOnly: false },
   ] } });
-  setResponse({ ...response, models: [] }); await more("refresh"); await press("Suggest");
+  setResponse({ ...response, models: [] }); await press("Refresh"); await press("Suggest");
   expect(action("Save settings").props.disabled).toBe(true);
   expect(messages()).toContain("Check model availability");
 });

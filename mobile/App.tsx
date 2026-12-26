@@ -2,15 +2,16 @@ import { StatusBar } from "expo-status-bar";
 import "./src/i18n";
 import { AppDialogHost } from "./src/components/AppDialogHost";
 import { useEffect, useState, useSyncExternalStore, type PropsWithChildren } from "react";
-import { ActivityIndicator, Animated, Easing, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Animated, BackHandler, Easing, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 import { CouncilScreen } from "./src/features/council/CouncilScreen";
+import { SettingsScreen } from "./src/features/settings/SettingsScreen";
 import { ChatScreen } from "./src/features/chat/ChatScreen";
 import { PairingScreen } from "./src/screens/PairingScreen";
 import { AppsScreen } from "./src/screens/AppsScreen";
 import { SessionsScreen } from "./src/screens/SessionsScreen";
 import { DesktopsScreen } from "./src/screens/DesktopsScreen";
-import { RemoteProvider, useRemoteControls as useRemote } from "./src/remote/RemoteContext";
+import { DesktopScope, RemoteProvider, useRemoteControls as useRemote } from "./src/remote/RemoteContext";
 import { ThemeProvider, createThemedStyles, useAppearanceReady, useTheme } from "./src/theme/ThemeContext";
 import { shareLandedRevision, subscribeShareLanded } from "./src/share/shareInbox";
 import { ShareIntakeMenu } from "./src/share/ShareIntakeMenu";
@@ -50,7 +51,12 @@ function AppContent() {
   const styles = useStyles();
   const { colors } = useTheme();
   const remote = useRemote();
-  const [screen, setScreen] = useState<"main" | "desktops" | "pair" | "apps" | { council: string }>("main");
+  const [screen, setScreen] = useState<"main" | "desktops" | "pair" | "apps" | { council: string; settings?: boolean }>("main");
+  useEffect(() => {
+    if (typeof screen !== "object" || !screen.settings) return;
+    const back = BackHandler.addEventListener("hardwareBackPress", () => { setScreen({ council: screen.council }); return true; });
+    return () => back.remove();
+  }, [screen]);
   const showDesktops = () => setScreen("desktops");
   // A device page's task runs can link to the conversation they ran in: the chat
   // belongs to this app, so leave the list and open the session there.
@@ -82,8 +88,15 @@ function AppContent() {
       </View>
     );
   }
+  if (typeof screen === "object" && screen.settings) {
+    const device = remote.desktops.find(item => item.desktopId === screen.council);
+    if (device) return <DesktopScope desktopId={device.desktopId} key={device.pairId}>
+      <SettingsScreen deviceId={device.desktopId} initialPage="council" onClose={() => setScreen({ council: screen.council })} />
+    </DesktopScope>;
+  }
   if (typeof screen === "object") return <CouncilScreen
     desktopId={screen.council}
+    onSettings={() => setScreen({ ...screen, settings: true })}
     onSwitch={council => setScreen({ council })}
     onBack={() => setScreen("main")}
     onOpenSession={sessionId => openSessionOnDesktop(screen.council, sessionId)}

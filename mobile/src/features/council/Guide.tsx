@@ -7,9 +7,9 @@ import Svg, { Path } from "react-native-svg";
 import { Action, useInk, useStyles, useWords } from "./ui";
 
 // Installation preference only. It must never be part of the account journal.
-export function useGuide(ready: boolean) {
-  const [requested, show] = useState<boolean>();
-  const visible = requested && ready;
+export function useGuide(ready: boolean, deferAutomatic: boolean) {
+  const [requested, show] = useState<boolean | "replay">();
+  const visible = requested && ready && (!deferAutomatic || requested === "replay");
   const [anchors] = useState(() => ({
     start: createRef<ComponentRef<typeof View>>(), compose: createRef<ComponentRef<typeof View>>(), brief: createRef<ComponentRef<typeof View>>(),
     project: createRef<ComponentRef<typeof View>>(), watch: createRef<ComponentRef<typeof View>>(), more: createRef<ComponentRef<typeof View>>(),
@@ -27,7 +27,7 @@ export function useGuide(ready: boolean) {
     // Failure here should not prevent someone from reading their briefs.
     void AsyncStorage.setItem(councilTourKey, "1").catch(() => {});
   }
-  return { visible, replay: () => show(true), close, anchors, revision, measure: visible ? measure : undefined };
+  return { visible, replay: () => show("replay"), close, anchors, revision, measure: visible ? measure : undefined };
 }
 
 type GuideState = ReturnType<typeof useGuide>;
