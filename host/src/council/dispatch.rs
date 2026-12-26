@@ -118,7 +118,7 @@ fn admit_request(
         .get("projectId")
         .map(|_| field(req, "projectId").map(String::from))
         .transpose()?;
-    let state = ledger::snapshot(tx)?;
+    let state = ledger::membership(tx)?;
     let mut receipt = json!({"requestId":req["requestId"],"status":"pending"});
     if let Some(sid) = session.as_deref() {
         if req.get("model").is_some() || req.get("cwd").is_some() {
@@ -209,7 +209,7 @@ fn admit_request(
             context(tx, pid, req, entry)?;
         }
     }
-    let read_only = read_only(tx, req, project.as_deref(), &ledger::snapshot(tx)?)?;
+    let read_only = read_only(tx, req, project.as_deref(), &ledger::membership(tx)?)?;
     let policy_revision = policy::revision(tx)?;
     ledger::settle(tx, &receipt)?;
     Ok(Admission::New(Plan {
@@ -248,7 +248,7 @@ fn context(db: &Connection, pid: &str, req: &Value, work: &str) -> Result<String
         .iter()
         .map(|item| json!({"kind":item["kind"],"text":item["text"],"source":item["source"]}))
         .collect::<Vec<_>>();
-    let state = ledger::snapshot(db)?;
+    let state = ledger::membership(db)?;
     let p = active_project(&state, pid)?;
     let preference = attention::preference(db, pid, phase)?;
     let involvement = preference.as_deref().unwrap_or(field(p, "participation")?);
@@ -269,7 +269,7 @@ fn context(db: &Connection, pid: &str, req: &Value, work: &str) -> Result<String
 fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<String> {
     require_enabled(tx)?;
     let mut message = req["text"].as_str().ok_or(INVALID)?.to_owned();
-    let state = ledger::snapshot(tx)?;
+    let state = ledger::membership(tx)?;
     if policy::revision(tx)? != plan.policy_revision
         || read_only(tx, req, plan.project.as_deref(), &state)? != plan.read_only
     {
@@ -375,7 +375,7 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                 // Our own assignment incremented the project's revision.
                 if let Some(pid) = plan.project.as_deref() {
                     plan.project_rev =
-                        active_project(&ledger::snapshot(tx)?, pid)?["revision"].as_i64();
+                        active_project(&ledger::membership(tx)?, pid)?["revision"].as_i64();
                 }
                 plan.session = Some(target);
             }

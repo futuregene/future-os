@@ -12,6 +12,7 @@ mod receipts;
 #[cfg(test)]
 mod tests;
 
+pub(super) use entries::read as read_entries;
 pub(crate) use receipts::{lookup, reserve, settle};
 
 const INVALID: &str = "COUNCIL_INVALID";
@@ -146,6 +147,14 @@ fn projects(db: &Connection) -> Result<Vec<Value>> {
         }
     }
     Ok(projects)
+}
+
+/// Admission and scope checks do not need to materialize every historic
+/// brief, receipt and feedback body while holding the SQLite writer lock.
+pub(super) fn membership(db: &Connection) -> Result<Value> {
+    let mut state = json!({});
+    state["projects"] = Value::Array(projects(db)?);
+    Ok(state)
 }
 
 pub(crate) fn snapshot(db: &Connection) -> Result<Value> {

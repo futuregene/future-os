@@ -299,14 +299,14 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
             Ok(receipt)
         }
         "saveDuty" => {
-            validate_source(&ledger::snapshot(tx)?, &req["duty"])?;
+            validate_source(&ledger::membership(tx)?, &req["duty"])?;
             care::apply(tx, req)
         }
         "controlDuty" => {
             if matches!(req["action"].as_str(), Some("activate" | "resume")) {
                 let duties = care::snapshot(tx)?;
                 let duty = by_id(items(&duties, "duties")?, field(req, "id")?)?;
-                validate_source(&ledger::snapshot(tx)?, duty)?;
+                validate_source(&ledger::membership(tx)?, duty)?;
             }
             care::apply(tx, req)
         }
@@ -317,7 +317,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
                 req
             };
             let pid = field(obj, "projectId")?;
-            check_project(&ledger::snapshot(tx)?, pid)?;
+            check_project(&ledger::membership(tx)?, pid)?;
             if !local {
                 if op == "saveMemory" && obj["access"] != "shareable" {
                     return Err("COUNCIL_FORBIDDEN".into());
@@ -461,10 +461,18 @@ async fn request(mut req: Value, local: bool) -> Result<Value> {
         return Err(DISABLED.into());
     }
     if op == "preview" {
-        let mut view = snapshot(&who, local, String::new(), None, Vec::new()).await?;
-        view["preview"] = database(&who, move |db| {
+        // Inspect is a one-shot read, never applied as a board snapshot.
+        // Fetch the selected work only; opening a second version must not
+        // rescan the Agent catalogue or hydrate unrelated card bodies.
+        let scope = who.scope.clone();
+        let view = database(&who, move |db| {
             let tx = db.transaction().map_err(storage)?;
-            artifacts::preview(&tx, &req)
+            require_enabled(&tx)?;
+            let mut result = status(&scope, true);
+            result["entries"] = Value::Array(ledger::read_entries(&tx, Some(field(&req, "id")?))?);
+            artifacts::project(&tx, &mut result)?;
+            result["preview"] = artifacts::preview(&tx, &req)?;
+            Ok(result)
         })
         .await?;
         who.check()?;

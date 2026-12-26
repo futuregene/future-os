@@ -1,15 +1,21 @@
 use super::*;
 
 pub(super) fn list(db: &Connection) -> Result<Vec<Value>> {
+    read(db, None)
+}
+
+pub(in crate::council) fn read(db: &Connection, only: Option<&str>) -> Result<Vec<Value>> {
+    const BASE:&str="SELECT id,revision,kind,title,body,updated_at_ms,status,pinned,seen,folded,
+                project_id,session_id,run_id,acceptance,evidence,build_id,source_id FROM council_entries";
+    let (clause, args) = match only {
+        Some(id) => (" WHERE id=?1", Some(id)),
+        None => (" ORDER BY updated_at_ms DESC,rowid DESC", None),
+    };
     let mut stmt = db
-        .prepare(
-            "SELECT id,revision,kind,title,body,updated_at_ms,status,pinned,seen,folded,
-                project_id,session_id,run_id,acceptance,evidence,build_id,source_id
-         FROM council_entries ORDER BY updated_at_ms DESC,rowid DESC",
-        )
+        .prepare_cached(&format!("{BASE}{clause}"))
         .map_err(storage)?;
     let rows = stmt
-        .query_map([], |r| {
+        .query_map(rusqlite::params_from_iter(args), |r| {
             let mut item = json!({
                 "id": r.get::<_, String>(0)?,
                 "revision": r.get::<_, i64>(1)?,

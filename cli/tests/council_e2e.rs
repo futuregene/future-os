@@ -372,6 +372,10 @@ async fn exercise_council() {
         .as_str()
         .unwrap_or_else(|| panic!("missing proof: {continuation}"));
     let preview = local(json!({"op":"preview","scopeId":scope,"artifactId":artifact,"id":work_id,"revision":continuation["revision"]})).await.unwrap();
+    assert_eq!(preview["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["entries"][0]["id"], work_id);
+    assert_eq!(preview["sessions"], json!([]));
+    assert_eq!(preview["projects"], json!([]));
     assert_eq!(preview["preview"]["content"], DONE);
     assert_eq!(preview["preview"]["runId"], next);
     let digest = &preview["preview"]["digest"];
