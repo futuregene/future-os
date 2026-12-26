@@ -210,6 +210,32 @@ describe("new conversation draft mode", () => {
     expect(container.querySelector("[data-testid='session-modes'] button")).toBeNull();
   });
 
+  it("withdraws the first-send opt-in when switching to a text-only model", async () => {
+    const { onChange, rerender } = await renderDraft({ enabled: true });
+    expect(onChange).not.toHaveBeenCalled();
+    await rerender({ modelSupportsImages: false });
+    expect(trigger()).toBeNull();
+    expect(onChange).toHaveBeenCalledWith(false);
+  });
+
+  it("withdraws the draft when the master switch turns off and ignores a stale focus read", async () => {
+    const { onChange } = await renderDraft({ enabled: true });
+    let release!: (value: { enabled: boolean }) => void;
+    invoke.mockReturnValueOnce(new Promise<{ enabled: boolean }>((resolve) => {
+      release = resolve;
+    })).mockResolvedValueOnce({ enabled: false });
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("future:computer-use-changed", { detail: { enabled: false } }));
+    });
+    expect(trigger()).toBeNull();
+    await act(async () => release({ enabled: true }));
+    expect(trigger()).toBeNull();
+    expect(onChange).toHaveBeenCalledWith(false);
+  });
+
   it("hides the draft switch when the chosen model cannot see images", async () => {
     await renderDraft({ modelSupportsImages: false });
     expect(container.querySelector("[data-testid='session-modes'] button")).toBeNull();
