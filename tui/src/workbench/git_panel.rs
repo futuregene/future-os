@@ -2366,9 +2366,9 @@ mod tests {
 
     #[test]
     fn outside_a_repository_the_read_says_so() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(repo_name(dir.path(), Language::En).is_err());
-        assert!(rows(dir.path(), GitSection::Commits, None).is_err());
+        let (_root, dir) = crate::test_env::outside_repo();
+        assert!(repo_name(&dir, Language::En).is_err());
+        assert!(rows(&dir, GitSection::Commits, None).is_err());
     }
 
     /// Moving the cursor re-reads one row's patch, and a read that fails is one

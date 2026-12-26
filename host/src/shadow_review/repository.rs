@@ -671,9 +671,7 @@ mod tests {
     fn real_git_error_and_check_status() {
         let _home = HomeGuard::new("shadow-repo-err");
         crate::store::initialize_app_store().unwrap();
-        let plain =
-            std::env::temp_dir().join(format!("futureos-shadow-plain-err-{}", std::process::id()));
-        std::fs::create_dir_all(&plain).unwrap();
+        let (_root, plain) = crate::test_support::outside_repo();
         let repo = ShadowRepo::open("ws-err", &plain, true).unwrap();
         // real_git against a non-repo fails cleanly.
         assert!(repo.real_git(&["rev-parse", "--git-common-dir"]).is_err());

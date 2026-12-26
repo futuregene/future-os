@@ -173,8 +173,8 @@ fn the_fixture_gives_every_commit_an_instant_of_its_own() {
 /// one answer the phone draws nothing for.
 #[test]
 fn a_plain_directory_is_not_a_repository() {
-    let dir = tempfile::tempdir().unwrap();
-    let listing = list(&dir.path().display().to_string(), "").unwrap();
+    let (_root, dir) = crate::test_support::outside_repo();
+    let listing = list(&dir.display().to_string(), "").unwrap();
     assert!(!listing.is_repo);
     assert!(listing.repo_name.is_empty());
     assert!(listing.commits.is_empty());
@@ -746,8 +746,8 @@ fn the_detail_of_a_commit_no_ref_points_at_lists_nothing() {
 /// rather than a plausible-looking empty patch.
 #[test]
 fn the_detail_of_a_non_repository_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let error = detail(&dir.path().display().to_string(), "abc1234").unwrap_err();
+    let (_root, dir) = crate::test_support::outside_repo();
+    let error = detail(&dir.display().to_string(), "abc1234").unwrap_err();
     assert!(error.to_string().contains("not a Git repository"));
 }
 
