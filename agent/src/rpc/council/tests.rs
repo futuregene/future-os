@@ -210,6 +210,33 @@ async fn guarded_submit_rechecks_every_busy_boundary_after_host_discovery() {
 mod isolation;
 
 #[test]
+fn a_brief_requires_a_complete_choice_and_never_includes_private_reasoning_or_tool_blocks() {
+    let (state, _) = fixture();
+    let snapshot: State =
+        serde_json::from_value(send(&state, make_cmd("get_state"))["data"].clone()).unwrap();
+    let mut entry = last_entry(&state.get_session("default").unwrap().read()).unwrap();
+    let mut extra = entry.blocks[0].clone();
+    extra.kind = "reasoning".into();
+    extra.text = Some("private deliberation".into());
+    entry.blocks.insert(0, extra);
+    assert_eq!(reply_text(&entry).as_deref(), Some(CARD));
+    assert!(revision(
+        "db",
+        "generation",
+        1,
+        &snapshot,
+        Some((&entry, "Just a report"))
+    )
+    .is_none());
+    entry.blocks[0].kind = "toolCall".into();
+    assert_eq!(reply_text(&entry), None);
+    entry.blocks.clear();
+    assert_eq!(reply_text(&entry), None);
+    entry.run.as_mut().unwrap().status = Some("interrupted".into());
+    assert!(revision("db", "generation", 1, &snapshot, Some((&entry, CARD))).is_none());
+}
+
+#[test]
 fn restored_database_cannot_accept_the_original_answer() {
     let (state, cmd) = fixture();
     state
