@@ -2,11 +2,15 @@
 //! host probe, never the request; project bindings are read under the write lock.
 use super::*;
 
+// The confirmed set is probed from the first catalogue page. Untracked
+// sessions share its one presence batch, so keep the whole selection in it.
+pub(super) const MAX_MEMBERS: usize = future_rpc::session_deletion::MAX_DELETE_SESSIONS;
+
 pub(super) fn selection(req: &Value) -> Result<Vec<(&str, &str)>> {
     field(req, "name")?;
     let rows = req["sessions"]
         .as_array()
-        .filter(|rows| (1..=8).contains(&rows.len()))
+        .filter(|rows| (1..=MAX_MEMBERS).contains(&rows.len()))
         .ok_or(INVALID)?;
     let mut seen = std::collections::HashSet::new();
     let mut selected = Vec::with_capacity(rows.len());

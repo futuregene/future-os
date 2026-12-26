@@ -74,12 +74,16 @@ async fn normal_state(agent: &mut AgentClient, id: &str) -> Result<Option<State>
 enum Inspection<'a> {
     Scan,
     Verify,
-    Routine(Option<&'a str>),
+    Routine(Option<&'a str>, bool),
     Recheck,
 }
 
 pub(in crate::council) async fn routine(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
-    inspect(id, Inspection::Routine(seen)).await
+    inspect(id, Inspection::Routine(seen, false)).await
+}
+
+pub(in crate::council) async fn for_planner(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
+    inspect(id, Inspection::Routine(seen, true)).await
 }
 
 pub(in crate::council) async fn recheck(id: &str) -> Result<Option<Read>> {
@@ -99,13 +103,13 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
         "history",
         &[&before.database, &before.generation, id, &rev.to_string()],
     );
-    if matches!(mode, Inspection::Routine(Some(seen)) if seen == version) {
+    if matches!(mode, Inspection::Routine(Some(seen), _) if seen == version) {
         return Ok(None);
     }
     let Some(mut current) = normal_state(&mut agent, id).await? else {
         return Ok(None);
     };
-    let routine = matches!(mode, Inspection::Routine(_) | Inspection::Recheck);
+    let routine = matches!(mode, Inspection::Routine(..) | Inspection::Recheck);
     let admissible = |s: &State| {
         s.created_by != "council"
             && s.parent_session_id.is_none()
@@ -116,8 +120,8 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     }
     let mut sample = Sample::default();
     let eligible = match mode {
-        Inspection::Scan => sample.scan(&mut agent, id).await?,
-        Inspection::Routine(_) => sample.bounded(&mut agent, id).await?,
+        Inspection::Scan | Inspection::Routine(_, true) => sample.scan(&mut agent, id).await?,
+        Inspection::Routine(_, false) => sample.bounded(&mut agent, id).await?,
         Inspection::Recheck => eligible_tail(&mut agent, id).await?,
         Inspection::Verify => true,
     };

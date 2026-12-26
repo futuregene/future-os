@@ -62,6 +62,7 @@ pub(in crate::council) fn enabled(db: &Connection) -> Result<bool> {
     .map_err(storage)
 }
 
+#[derive(Clone)]
 struct Claim {
     token: String,
     cursor: String,
@@ -145,6 +146,7 @@ fn untouched(db: &Connection, id: &str) -> Result<bool> {
 #[derive(PartialEq)]
 struct Project {
     id: String,
+    name: String,
     key: String,
     blocked: bool,
 }
@@ -158,6 +160,7 @@ fn projects(db: &Connection) -> Result<Vec<Project>> {
         .query_map([], |r| {
             Ok(Project {
                 id: r.get(0)?,
+                name: r.get(1)?,
                 key: r.get::<_, String>(1)?.trim().to_lowercase(),
                 blocked: r.get(2)?,
             })
@@ -318,7 +321,87 @@ fn file(tx: &Transaction<'_>, catalog: &[Project], rows: Vec<Evidence>) -> Resul
     Ok(())
 }
 
-async fn scan(who: &Account, mut job: Claim) -> Result<()> {
+// Read with the same eligibility checks as the offline worker. Only the model
+// sees the excerpts; never use the model's output as a session or project ID.
+async fn propose(
+    who: &Account,
+    job: &Claim,
+    catalog: &[Project],
+    inputs: Vec<Input>,
+    model: &super::planner::Planner,
+) -> Result<Vec<Evidence>> {
+    let names = catalog
+        .iter()
+        .filter(|p| !p.blocked)
+        .map(|p| p.name.clone())
+        .collect::<Vec<_>>();
+    let key = model.cache_key(&names);
+    let prefix = key.as_str();
+    let rows = stream::iter(inputs)
+        .map(|(id, seen)| async move {
+            let version = seen.as_deref().and_then(|v| v.strip_prefix(prefix));
+            let row = timeout(Duration::from_secs(6), history::for_planner(&id, version))
+                .await
+                .ok()?
+                .ok()??;
+            row.stamp.as_ref()?;
+            if row.user.is_empty() {
+                return None;
+            }
+            let info = Evidence {
+                id: id.clone(),
+                title: row.title.clone(),
+                version: row.version,
+                stamp: row.stamp,
+                topic: None,
+            };
+            let doc = cluster::Document {
+                id,
+                title: row.title,
+                cwd: row.cwd,
+                user: row.user,
+                assistant: row.assistant,
+            };
+            Some((info, doc))
+        })
+        .buffered(super::BATCH)
+        .filter_map(std::future::ready)
+        .collect::<Vec<_>>()
+        .await;
+    let (mut evidence, docs): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let groups = model
+        .plan(&docs, &names, || {
+            let scope = who.scope.clone();
+            let claim = job.clone();
+            database(who, move |db| claim.check(db, &scope, now()))
+        })
+        .await?;
+    for g in groups {
+        let key = g.name.to_lowercase();
+        let mut matches = catalog.iter().filter(|p| p.key == key);
+        if matches.next().is_some_and(|p| p.blocked) || matches.next().is_some() {
+            continue;
+        }
+        for row in evidence.iter_mut().filter(|r| g.ids.contains(&r.id)) {
+            row.topic = Some(cluster::Topic {
+                name: g.name.clone(),
+                strong: true,
+            });
+        }
+    }
+    for row in &mut evidence {
+        if row.topic.is_none() {
+            row.version.insert_str(0, prefix);
+        }
+    }
+    Ok(evidence)
+}
+
+async fn scan(
+    who: &Account,
+    mut job: Claim,
+    model: Option<&super::planner::Planner>,
+) -> Result<()> {
     let mut listed = history::catalogue(true).await?;
     let ids = job.select(&mut listed);
     let scope = who.scope.clone();
@@ -346,15 +429,21 @@ async fn scan(who: &Account, mut job: Claim) -> Result<()> {
         })
     })
     .await?;
-    let rows = read(inputs, &catalog).await;
-    let scope = who.scope.clone();
-    let (job, mut rows, more) = database(who, move |db| {
-        job.check(db, &scope, now())?;
-        let more = peers(db, &rows, &listed)?;
-        Ok((job, rows, more))
-    })
-    .await?;
-    rows.extend(read(more, &catalog).await);
+    let (job, rows) = if let Some(model) = model {
+        let rows = propose(who, &job, &catalog, inputs, model).await?;
+        (job, rows)
+    } else {
+        let rows = read(inputs, &catalog).await;
+        let scope = who.scope.clone();
+        let (job, mut rows, more) = database(who, move |db| {
+            job.check(db, &scope, now())?;
+            let more = peers(db, &rows, &listed)?;
+            Ok((job, rows, more))
+        })
+        .await?;
+        rows.extend(read(more, &catalog).await);
+        (job, rows)
+    };
     let checked = stream::iter(rows)
         .map(Evidence::verify)
         .buffered(super::BATCH)
@@ -375,11 +464,21 @@ async fn scan(who: &Account, mut job: Claim) -> Result<()> {
 }
 
 pub(in crate::council) async fn tick(who: &Account) -> Result<()> {
+    tick_with(who, super::planner::Planner::configured).await
+}
+
+pub(super) async fn tick_with(
+    who: &Account,
+    configure: impl FnOnce() -> Result<Option<super::planner::Planner>>,
+) -> Result<()> {
     let scope = who.scope.clone();
     match database(who, move |db| claim(db, &scope, now())).await {
-        Ok(Some(job)) => timeout(Duration::from_secs(35), scan(who, job))
-            .await
-            .map_err(|_| STORAGE)?,
+        Ok(Some(job)) => timeout(
+            Duration::from_secs(35),
+            scan(who, job, configure()?.as_ref()),
+        )
+        .await
+        .map_err(|_| STORAGE)?,
         Ok(None) => Ok(()),
         Err(e) if e == crate::council::DISABLED => Ok(()),
         Err(e) => Err(e),
