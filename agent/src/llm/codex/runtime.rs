@@ -876,7 +876,9 @@ read_msg
         let path = format!(
             "{}:{}",
             dir.path().display(),
-            std::env::var_os("PATH").unwrap_or_default().to_string_lossy()
+            std::env::var_os("PATH")
+                .unwrap_or_default()
+                .to_string_lossy()
         );
         std::env::set_var("PATH", &path);
         std::env::set_var("CODEX_HOME", dir.path());
