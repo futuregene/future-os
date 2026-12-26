@@ -3024,15 +3024,13 @@ mod tests {
 
     // ── socket endpoints (attach-only) ────────────────────────────────
 
-    /// A socket path unique to this test run (the process id and the clock keep
-    /// two tests in the same process from colliding).
+    // A private directory avoids both cross-test collisions and long
+    // timestamp-based names that can overflow sockaddr_un on macOS.
     #[cfg(unix)]
-    fn socket_path(tag: &str) -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        std::env::temp_dir().join(format!("future-{tag}-{}-{nanos}.sock", std::process::id()))
+    fn socket_path() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("socket directory");
+        let path = dir.path().join("cdp.sock");
+        (dir, path)
     }
 
     /// `start` over a socket endpoint is an attach, never a launch: it records
@@ -3042,7 +3040,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn start_over_a_socket_endpoint_attaches_and_records_it() {
         let (_g, _e, _d) = isolated_home().await;
-        let path = socket_path("start-socket");
+        let (_socket_dir, path) = socket_path();
         let endpoint = format!("unix:{}", path.display());
         let server = UnixJsonVersionMock::start(
             path.clone(),
@@ -3097,7 +3095,6 @@ mod tests {
                     .all(|r| r.starts_with("GET /json/version HTTP/1.1")),
             "every probe asked for /json/version: {answered:?}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// `status` over a reachable socket endpoint reports the endpoint as
@@ -3107,7 +3104,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn status_over_a_live_socket_reports_the_reachable_version() {
         let (_g, _e, _d) = isolated_home().await;
-        let path = socket_path("status-socket");
+        let (_socket_dir, path) = socket_path();
         let endpoint = format!("unix:{}", path.display());
         let server = UnixJsonVersionMock::start(
             path.clone(),
@@ -3131,7 +3128,6 @@ mod tests {
             answered[0].starts_with("GET /json/version HTTP/1.1"),
             "the probe asks for /json/version, not for the page list: {answered:?}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// A socket endpoint has nothing this tool could launch, so an unreachable
@@ -3141,7 +3137,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn start_over_a_dead_socket_refuses_to_invent_a_launch() {
         let (_g, _e, _d) = isolated_home().await;
-        let endpoint = format!("unix:{}", socket_path("start-dead").display());
+        let (_socket_dir, path) = socket_path();
+        let endpoint = format!("unix:{}", path.display());
         let error = browser_start(&args(&[("endpoint", json!(endpoint))]))
             .await
             .unwrap_err();
@@ -3188,7 +3185,7 @@ mod tests {
     async fn a_socket_answering_garbage_reports_a_failed_probe() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-        let path = socket_path("garbage");
+        let (_socket_dir, path) = socket_path();
         let listener = tokio::net::UnixListener::bind(&path).expect("bind socket");
         let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = std::sync::Arc::clone(&requests);
@@ -3236,7 +3233,6 @@ mod tests {
             seen[1].starts_with("GET /json/version HTTP/1.1"),
             "the second is the probe whose answer was not HTTP: {seen:?}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// The last diagnosis: the socket answers the 2 s probe but not the 1 s one,
@@ -3247,7 +3243,7 @@ mod tests {
     async fn a_socket_that_answers_only_the_slower_probe_points_at_a_retry() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-        let path = socket_path("slow");
+        let (_socket_dir, path) = socket_path();
         let listener = tokio::net::UnixListener::bind(&path).expect("bind socket");
         let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = std::sync::Arc::clone(&requests);
@@ -3314,7 +3310,6 @@ mod tests {
             seen[1].starts_with("GET /json/version HTTP/1.1"),
             "the answer that arrives late is for /json/version: {seen:?}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test(flavor = "multi_thread")]
