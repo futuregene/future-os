@@ -6,6 +6,8 @@ use serde_json::Value;
 
 use super::{INVALID, STALE};
 
+mod brief;
+
 #[derive(Serialize)]
 pub(super) struct Question {
     pub id: String,
@@ -13,6 +15,8 @@ pub(super) struct Question {
     context: String,
     mode: &'static str,
     options: Vec<OptionRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brief: Option<brief::Projection>,
 }
 
 #[derive(Serialize)]
@@ -119,7 +123,18 @@ pub(super) fn parse(text: &str, revision: String) -> Option<Question> {
         .filter_map(|(key, v)| (key == "context" && !v.is_empty()).then_some(v))
         .collect::<Vec<_>>()
         .join("\n");
+    let brief = if mode == "single" && text.contains("```futureos-estimate") {
+        text.rsplit_once("```futureos-choice")
+            .and_then(|(prefix, tail)| {
+                (tail.trim_start().starts_with(block.trim_start()) && prefix.ends_with('\n'))
+                    .then(|| brief::compile(prefix, &options))
+                    .flatten()
+            })
+    } else {
+        None
+    };
     Some(Question {
+        brief,
         id: revision,
         title,
         context,

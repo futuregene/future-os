@@ -2,6 +2,7 @@ import type { CouncilEntry, CouncilMutation } from "@future-os/remote-protocol";
 import { useState } from "react";
 import { Pressable, Text, View, useWindowDimensions } from "react-native";
 import { useRemoteControls } from "../../remote/RemoteContext";
+import { Estimate } from "./Estimate";
 import { Preview, sameEntry, useProof } from "./Preview";
 import { ReferencePicker, referenceScope, Suggestion } from "./Routing";
 import { type Draft, slot } from "./journal";
@@ -64,6 +65,7 @@ export function Focus({ c, batch, back }: ScreenProps & { batch: Question[] }) {
         {dueMs !== undefined && <Text style={s.warn}>{w("截止", "Due")} {time(dueMs)}{tooLate && w(" · 一小时后会错过期限", " · An hour would miss the deadline")}</Text>}
         <Text accessibilityRole="header" style={s.hero}>{q.title}</Text>
         {!!q.context && <Text selectable style={s.text}>{q.context}</Text>}
+        {!stale && q.brief && <Estimate key={key} question={q} />}
         {stale && <Text style={s.warn}>{w("原题已失效或归属已变更。保留原稿，不沿用选择。", "The question or its project changed. Draft retained; selections won’t carry over.")}</Text>}
         <Text style={s.hint}>{q.mode === "multi" ? w("可多选", "Choose one or more") : w("单选", "Choose one")}</Text>
         <View style={pair ? s.tiles : s.group}>{q.options.map(option => {

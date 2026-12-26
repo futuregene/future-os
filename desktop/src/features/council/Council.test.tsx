@@ -124,6 +124,21 @@ describe("council host gate", () => {
     expect(find<HTMLTextAreaElement>(text).value).toBe("");
   });
 
+  it("only mounts the calculator for the open brief and never sends a scenario as an answer", async () => {
+    local.sessions = [local.sessions[0]!];
+    await render();
+    expect(container.querySelector(".cc-estimate")).toBeNull();
+    await click("Review one by one");
+    const calls = requests.length;
+    expect(find(".cc-estimate").textContent).toContain("620 CNY");
+    await click("600");
+    expect(find(".cc-estimate").textContent).toContain("2,400 CNY");
+    expect(find(".cc-estimate").textContent).toContain("3,120 CNY");
+    expect(requests).toHaveLength(calls);
+    expect(container.querySelector(".cc-option[aria-pressed='true']")).toBeNull();
+    expect(find<HTMLTextAreaElement>(note).value).toBe("");
+  });
+
   it("isolates drafts across hosts and drops them on sign-out or a new scope", async () => {
     await render();
     await change(text, "local text");

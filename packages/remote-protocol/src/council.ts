@@ -1,13 +1,36 @@
 /** The host owns the entire projection. Never combine two hosts' identities. */
 export type CouncilParticipation = 'delegate' | 'decisions' | 'explore' | 'lead';
 export type CouncilPhase = 'plan' | 'implement' | 'review';
+export interface CouncilEstimate {
+  kind: 'estimate-v1';
+  source: string;
+  quantity: string;
+  unit: string;
+  levels: number[];
+  series: { id: string; fixed: number; each: number; totals: number[] }[];
+}
 export interface CouncilQuestion {
+  brief?: CouncilEstimate;
   id: string;
   title: string;
   context: string;
   mode: 'single' | 'multi';
   options: { id: string; label: string; note?: string }[];
 }
+// Optional views must never prevent a plain decision or change its option ids.
+export function councilEstimate(q: CouncilQuestion): CouncilEstimate | undefined {
+  const b = q.brief;
+  const integer = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  const label = (s: string, limit: number) => typeof s === 'string' && !!s.trim() && s.length <= limit && !/[<>`\u200b-\u200f\u202a-\u202e\u2066-\u2069]/u.test(s);
+  if (!b || b.kind !== 'estimate-v1' || q.mode !== 'single' || !label(b.source, 192) || !label(b.quantity, 48) || !label(b.unit, 24)
+    || !Array.isArray(b.levels) || b.levels.length < 2 || b.levels.length > 5
+    || !Array.isArray(b.series) || b.series.length !== q.options.length || b.series.length < 2 || b.series.length > 6
+    || !b.levels.every((n, i) => integer(n) && (!i || n > b.levels[i - 1]!))) return;
+  if (b.series.every((r, i) => r && r.id === q.options[i]?.id && integer(r.fixed) && integer(r.each)
+    && Array.isArray(r.totals) && r.totals.length === b.levels.length
+    && r.totals.every((n, j) => integer(n) && n === r.fixed + b.levels[j]! * r.each))) return b;
+}
+
 export interface CouncilSession {
   id: string;
   title: string;
@@ -188,7 +211,7 @@ export type CouncilMutation =
   | { op: 'controlDuty'; id: string; revision: number; action: 'activate' | 'pause' | 'resume' | 'end' }
   | { op: 'savePolicy'; policy: CouncilPolicy }
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
-export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string }
+export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[] }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
   | { op: 'suggest'; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });

@@ -91,6 +91,19 @@ test("device settings explain sign-in in Chinese and only write an explicit scop
   expect(api.mock.calls[2]).toEqual(["mac", { op: "enable", enabled: true, scopeId: "shot", requestId: expect.any(String) }]);
 });
 
+test("the estimate mounts only in focus and works locally without touching the answer", async () => {
+  await mount(createElement(CouncilScreen, props));
+  expect(messages()).not.toContain("Compare estimates");
+  await act(async () => action("Review →").props.onPress());
+  expect(messages()).toContain("620 CNY");
+  await act(async () => action("600").props.onPress());
+  expect(messages()).toContain("2,400 CNY");
+  await act(async () => action("Source and calculations").props.onPress());
+  expect(messages()).toContain("Printer quote");
+  expect(api.mock.calls.map(([, req]) => req.op)).toEqual(["status", "snapshot"]);
+  expect(action("Submit answer").props.disabled).toBeTruthy();
+});
+
 test("choosing does not send; explicit submit preserves the authoritative question, receiver, supplement and one receipt", async () => {
   await mount(createElement(CouncilScreen, props));
   expect(messages()).toContain("Which cover");

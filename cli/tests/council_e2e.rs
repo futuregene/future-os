@@ -20,7 +20,19 @@ use tokio::{
 
 const MODEL: &str = "fixture/council-test";
 const TASK: &str = "Choose a format for the offline report";
-const CARD: &str = "Two formats are available.\n\n```futureos-choice\ntitle: Report format?\nmode: single\ncontext: Choose one format.\noption: short | Brief\noption: long | Detailed\n```";
+const CARD: &str = r#"Two formats are available.
+
+```futureos-estimate
+{"version":1,"source":"Local quote","quantity":"Copies","unit":"USD","levels":[100,300,600],"rows":[{"id":"long","fixed":600,"each":3},{"id":"short","fixed":120,"each":5}]}
+```
+
+```futureos-choice
+title: Report format?
+mode: single
+context: Choose one format.
+option: short | Brief
+option: long | Detailed
+```"#;
 const DONE: &str = "The detailed report is ready.";
 const HOST_CHILD: &str = "FUTURE_COUNCIL_E2E_HOST";
 
@@ -165,6 +177,9 @@ async fn council_dispatch_and_answer_once() {
         "model calls: {calls:?}"
     );
     assert_eq!(calls.len(), 2, "model calls: {calls:?}");
+    assert!(!calls[1]["content"]
+        .to_string()
+        .contains("futureos-estimate"));
     assert!(calls.iter().all(|c| c["model"] == "council-test"));
     assert!(calls[0]["content"].to_string().contains(TASK));
     let reply = calls[1]["content"].to_string();
@@ -274,6 +289,8 @@ async fn exercise_council() {
     assert_eq!(q["title"], "Report format?");
     assert_eq!(q["mode"], "single");
     assert_eq!(q["context"], "Choose one format.");
+    assert_eq!(q["brief"]["series"][0]["totals"], json!([620, 1620, 3120]));
+    assert_eq!(q["brief"]["series"][1]["totals"], json!([900, 1500, 2400]));
     assert_eq!(
         q["options"],
         json!([{"id":"short","label":"Brief"},{"id":"long","label":"Detailed"}])

@@ -1,5 +1,10 @@
 {
   "brand": "Council",
+  "estimate": {
+    "title": "Compare estimates",
+    "scope": "Exploring does not change your choice",
+    "basis": "Source and calculations"
+  },
   "product": "FutureOS",
   "briefs": "Briefs",
   "today": "Today",

@@ -3,6 +3,7 @@ import { ArrowRight, Check, MessageSquareText } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
+import { Estimate } from "./Estimate";
 import { invitation, questionFor, questionKey } from "./navigation";
 import { useCouncilDraft } from "./useCouncil";
 
@@ -58,6 +59,7 @@ function Decision({ desk, item, next, advance }: { desk: Desk; item: Question; n
           </div>
           <h1 tabIndex={-1} ref={focusRef}>{question.title}</h1>
           <p>{question.context || item.summary}</p>
+          {!stale && question.brief && <Estimate question={question} />}
           {project?.brief && (
             <details>
               <summary>{t("brief")}</summary>

@@ -45,6 +45,17 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
         cwd: "studio",
         question: {
           id: "cover-v2",
+          brief: {
+            kind: "estimate-v1",
+            source: say("样刊报价 · 含制版和印刷，不含运费", "Printer quote · setup and printing, before shipping"),
+            quantity: say("印量", "Copies"),
+            unit: say("元", "CNY"),
+            levels: [100, 300, 600],
+            series: [
+              { id: "mist", fixed: 120, each: 5, totals: [620, 1620, 3120] },
+              { id: "dusk", fixed: 600, each: 3, totals: [900, 1500, 2400] },
+            ],
+          },
           title: say("《山行》春刊，选哪版封面？", "Which cover for the spring issue?"),
           context: say("内页已定稿，封面想和你一起选。", "The inside pages are ready. Let’s choose the cover together."),
           mode: "single",

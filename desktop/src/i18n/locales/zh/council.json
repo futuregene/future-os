@@ -1,5 +1,10 @@
 {
   "brand": "军机处",
+  "estimate": {
+    "title": "算一算",
+    "scope": "试算不改变选择",
+    "basis": "查看来源与算式"
+  },
   "product": "FutureOS",
   "briefs": "奏折",
   "today": "今日奏折",

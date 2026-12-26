@@ -10,7 +10,13 @@ export function councilScene(zh: boolean): CouncilSnapshot {
       goal: zh ? "定下春刊的封面和印刷规范" : "Choose the spring cover and print specification", description: "", brief: zh ? "先看样刊，不直接付印。" : "Review a proof before printing." }],
     sessions: [
       { id: "cover", title: zh ? "春刊封面" : "Cover design", status: "waiting", cwd: "Editorial", updatedAtMs: now,
-        question: { id: "cover-1", mode: "single", title: zh ? "《山行》春刊，选哪版封面？" : "Which cover fits the spring issue?", context: zh ? "内页已定稿，想和你一起选。先做样刊，不直接印刷。" : "The pages are ready. We’ll proof the cover before printing.", options: [
+        question: { id: "cover-1", mode: "single",
+          brief: { kind: "estimate-v1", quantity: zh ? "印量" : "Copies", unit: zh ? "元" : "CNY",
+            source: zh ? "样刊报价 · 含制版和印刷，不含运费" : "Printer quote · setup and printing, before shipping",
+            levels: [100, 300, 600], series: [
+              { id: "pine", fixed: 120, each: 5, totals: [620, 1620, 3120] },
+              { id: "dusk", fixed: 600, each: 3, totals: [900, 1500, 2400] },
+            ] }, title: zh ? "《山行》春刊，选哪版封面？" : "Which cover fits the spring issue?", context: zh ? "内页已定稿，想和你一起选。先做样刊，不直接印刷。" : "The pages are ready. We’ll proof the cover before printing.", options: [
           { id: "pine", label: zh ? "青岚" : "Pine mist", note: zh ? "晨雾与远山，更安静。" : "Quiet hills in the morning mist." },
           { id: "dusk", label: zh ? "暮色" : "Dusk", note: zh ? "暖色夕阳，色彩更浓。" : "Warmer and more saturated." },
         ] } },
