@@ -185,8 +185,8 @@ function machineCommands(capabilities: string[] = []) {
     deleteWorkspace: jest.fn(async (_workspaceId: string) => {}),
   } satisfies DesktopCommands;
 }
-const activeCommands = machineCommands(["workspace_pinning_v1"]);
-const peerCommands = machineCommands(["workspace_pinning_v1"]);
+let activeCommands: ReturnType<typeof machineCommands>;
+let peerCommands: ReturnType<typeof machineCommands>;
 /** Machines that answer at all; empty means the phone reached none of them. */
 let machinesAnswer = true;
 /**
@@ -321,8 +321,9 @@ beforeEach(async () => {
   machinesAnswer = true;
   shelvingMachines = false;
   unreachableMachines.clear();
-  activeCommands.capabilities = new Set(["workspace_pinning_v1"]);
-  peerCommands.capabilities = new Set(["workspace_pinning_v1"]);
+  // Clearing call history leaves a previous machine's refusals in place.
+  activeCommands = machineCommands(["workspace_pinning_v1"]);
+  peerCommands = machineCommands(["workspace_pinning_v1"]);
   mockRemote.newConversation.mockResolvedValue(undefined);
   mockRemote.newConversationOn.mockResolvedValue(undefined);
   mockRemote.switchDesktop.mockResolvedValue(undefined);
@@ -3418,11 +3419,16 @@ test("a batch archive asks once about running conversations and keeps failures s
     "sessions.archiveSelectedRunningConfirm:1",
   ]));
 
-  await act(async () => {
-    confirmLastAlertButton();
-    // The archive retries while the aborted run settles; this is that window.
-    await new Promise(resolve => setTimeout(resolve, 3_000));
-  });
+  jest.useFakeTimers();
+  try {
+    await act(async () => {
+      confirmLastAlertButton();
+      // Advance through the retry window, including each rejection's continuation.
+      await jest.advanceTimersByTimeAsync(3_000);
+    });
+  } finally {
+    jest.useRealTimers();
+  }
 
   expect(activeCommands.abortSession).toHaveBeenCalledWith("s1");
   expect(activeCommands.archiveSession).toHaveBeenCalledWith("s1", "t1");

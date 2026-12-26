@@ -125,6 +125,10 @@ describe("the trigger gates", () => {
 });
 
 describe("showing a recommendation", () => {
+  // Keep the seeded record and the hook's asynchronous read on the same day.
+  beforeEach(() => { jest.useFakeTimers({ now: new Date(2026, 10, 4, 12) }); });
+  afterEach(() => { jest.useRealTimers(); });
+
   it("offers the skill and holds the draft on a hit", async () => {
     remoteMock.mockReturnValue(
       remote({ suggestSkill: jest.fn(async () => ({ name: "future-web", description: "search the web" })) }),

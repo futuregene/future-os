@@ -38,9 +38,13 @@ const storageStore = (AsyncStorage as unknown as { __store: Map<string, string> 
 const STORAGE_KEY = "futureos.mobile.skill-reco.v1";
 
 beforeEach(() => {
+  // A local midnight between a write and the next read resets the budget.
+  jest.useFakeTimers({ now: new Date(2026, 10, 4, 12) });
   jest.clearAllMocks();
   storageStore.clear();
 });
+
+afterEach(() => { jest.useRealTimers(); });
 
 describe("the daily budget", () => {
   it("starts empty and accumulates until the limit", async () => {
