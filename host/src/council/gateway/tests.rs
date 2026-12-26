@@ -690,3 +690,404 @@ async fn active_and_tracked_sessions_have_independent_bounded_pages() {
         .all(|p| p.session_ids.len() <= catalog::BATCH));
     assert!(mock.requests_of("get_session_entries").is_empty());
 }
+
+#[test]
+fn only_terminal_options_survive_earlier_tags_and_malformed_rows() {
+    let old =
+        "<futureos-choice>\ntitle: Earlier\noption: a | Old\noption: d | Other\n</futureos-choice>";
+    let text = format!("{old}\n\n{CARD}").replace(
+        "option: c | 丙",
+        "option: a | Wrong\noption: BAD | Invalid\noption: c | 丙\noption: d | ",
+    );
+    let card = choice::parse(&text, "q".into()).unwrap();
+    let (message, sent) = card
+        .answer(&json!({"questionId":"q","selectedIds":["a","c"]}), "")
+        .unwrap();
+    assert_eq!(message, "[哪些？ → 甲、丙]");
+    assert_eq!(sent.options.len(), 3);
+    assert_eq!(sent.options[1].label, "乙");
+}
+
+#[test]
+fn ambiguous_estimates_keep_the_native_answer_available() {
+    let estimate = "```futureos-estimate\n{\"version\":1,\"source\":\"quote\",\"quantity\":\"units\",\"unit\":\"USD\",\"levels\":[1,2],\"rows\":[{\"id\":\"a\",\"fixed\":1,\"each\":2},{\"id\":\"b\",\"fixed\":2,\"each\":1}]}\n```";
+    let question = "```futureos-choice\ntitle: Plan?\noption: a | A\noption: b | B\n```";
+    let parse = |prefix: &str| choice::parse(&format!("{prefix}\n{question}"), "q".into()).unwrap();
+    assert_eq!(json!(parse(estimate))["brief"]["kind"], "estimate-v1");
+    for prefix in [
+        format!("{estimate}\n{estimate}"),
+        estimate.replace("\n{", &format!("\n{}{{", " ".repeat(2048))),
+    ] {
+        let card = parse(&prefix);
+        assert!(json!(card).get("brief").is_none());
+        assert_eq!(
+            card.answer(&json!({"questionId":"q","selectedIds":["b"]}), "")
+                .unwrap()
+                .0,
+            "[Plan? → B]"
+        );
+    }
+}
+
+#[tokio::test]
+async fn discovery_requires_complete_unambiguous_presence_from_one_generation() {
+    let _home = TestHome::new("council-presence");
+    let mock = mock_agent();
+    mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
+    let row = present("s")["sessions"][0].clone();
+    for rows in [
+        json!([]),
+        json!([row, row]),
+        json!([{"sessionId":"other","status":"present"}]),
+        json!([{"sessionId":"s","status":"restoring"}]),
+    ] {
+        let mut reply = present("s");
+        reply["sessions"] = rows;
+        mock.push_data("get_session_presence", reply);
+        assert_eq!(discover(&[], 0).await.unwrap_err(), UNAVAILABLE);
+    }
+    let ids = (0..=catalog::BATCH)
+        .map(|n| format!("tracked-{n}"))
+        .collect::<Vec<_>>();
+    let rows = ids.iter().map(|id| summary(id)).collect::<Vec<_>>();
+    mock.push_data("list_sessions", json!({"sessions":rows}));
+    let mut first = present(&ids[0]);
+    first["sessions"] = ids[..catalog::BATCH]
+        .iter()
+        .map(|id| json!({"sessionId":id,"status":"present","revision":7}))
+        .collect();
+    let mut restored = present(&ids[catalog::BATCH]);
+    restored["restoreGeneration"] = json!("restored");
+    mock.push_data("get_session_presence", first);
+    mock.push_data("get_session_presence", restored);
+    assert_eq!(discover(&ids, 0).await.unwrap_err(), STALE);
+    assert!(mock.requests_of("get_state").is_empty());
+}
+
+#[tokio::test]
+async fn discovery_distinguishes_absence_disappearance_and_failed_reads() {
+    let _home = TestHome::new("council-discovery");
+    let mock = mock_agent();
+    mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
+    for status in ["missing", "deleted", "import_failed"] {
+        let mut response = present("s");
+        response["sessions"][0]["status"] = json!(status);
+        mock.push_data("get_session_presence", response);
+        assert_eq!(discover(&[], 0).await.unwrap(), (vec![], true));
+    }
+    assert!(mock.requests_of("get_state").is_empty());
+    // A deletion between presence and state is not a transport outage.
+    mock.push(
+        "get_state",
+        Reply::RejectCode(
+            future_rpc::session_errors::SESSION_NOT_FOUND_CODE,
+            "gone".into(),
+        ),
+    );
+    assert!(sessions().await.unwrap().is_empty());
+    mock.push_data("get_state", current("other"));
+    assert_eq!(sessions().await.unwrap_err(), STALE);
+    mock.push(
+        "get_state",
+        Reply::Status(tonic::Code::Unavailable, "private"),
+    );
+    assert_eq!(sessions().await.unwrap_err(), UNAVAILABLE);
+    assert!(mock.requests_of("get_session_entries").is_empty());
+}
+
+#[tokio::test]
+async fn workspace_archive_and_pending_deletion_override_a_live_agent_mirror() {
+    let home = TestHome::new("council-mirror");
+    let mock = mock_agent();
+    let workspace = seed_workspace(home.path(), "project");
+    let thread = seed_thread(&workspace.id, Some("s"));
+    let source = source();
+    store::record_thread_source(&thread.id, "s", &source.database, &source.generation).unwrap();
+    mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
+    mock.default_data("get_session_presence", present("s"));
+    let mut waiting = current("s");
+    waiting["queuedCount"] = json!(1);
+    mock.default_data("get_state", waiting);
+    assert_eq!(sessions().await.unwrap()[0]["status"], "waiting");
+    store::archive_workspace(&workspace.id, &[]).unwrap();
+    assert!(sessions().await.unwrap().is_empty());
+    assert_eq!(
+        submit("s", "archived", "go", None).await.unwrap_err(),
+        NOT_FOUND
+    );
+    store::restore_workspace(&workspace.id).unwrap();
+    assert_eq!(sessions().await.unwrap()[0]["id"], "s");
+    store::delete_thread(&thread.id).unwrap();
+    assert!(store::is_agent_session_tombstoned("s").unwrap());
+    assert!(sessions().await.unwrap().is_empty());
+    assert_eq!(
+        submit("s", "deleted", "go", None).await.unwrap_err(),
+        NOT_FOUND
+    );
+    assert_eq!(mock.requests_of("get_state").len(), 2);
+    assert!(mock.requests_of("prompt").is_empty());
+}
+
+#[tokio::test]
+async fn interrupted_and_unjournaled_sessions_never_reuse_a_previous_decision() {
+    let _home = TestHome::new("council-journal");
+    let mock = mock_agent();
+    mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
+    mock.default_data("get_session_presence", present("s"));
+    let mut interrupted = current("s");
+    interrupted["interruptedRun"] = json!({"runId":"lost","state":"interrupted","runSequence":2});
+    mock.push_typed_data("get_state", interrupted);
+    let rows = sessions().await.unwrap();
+    assert_eq!(rows[0]["runId"], "lost");
+    assert_eq!(rows[0]["status"], "failed");
+    assert!(rows[0].get("question").is_none());
+    let mut broken = current("s");
+    broken["eventJournalError"] = json!("private storage path");
+    mock.default_data("get_state", broken);
+    let (rows, partial) = discover(&[], 0).await.unwrap();
+    assert!(partial);
+    assert_eq!(rows[0]["status"], "unknown");
+    assert!(!rows[0].to_string().contains("private storage"));
+    assert_eq!(
+        submit("s", "blocked", "go", None).await.unwrap_err(),
+        UNAVAILABLE
+    );
+    assert!(mock.requests_of("get_session_entries").is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
+}
+
+#[tokio::test]
+async fn empty_incomplete_and_nonterminal_tails_are_not_answerable() {
+    let _home = TestHome::new("council-tails");
+    let mock = mock_agent();
+    mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
+    mock.default_data("get_session_presence", present("s"));
+    mock.default_data("get_state", current("s"));
+    mock.push_typed_data(
+        "get_session_entries",
+        json!({"entries":[],"total":0,"nextOffset":0,"hasMore":false}),
+    );
+    let (empty, partial) = discover(&[], 0).await.unwrap();
+    assert!(!partial);
+    assert_eq!(empty[0]["status"], "idle");
+    assert_eq!(mock.requests_of("get_session_entries").len(), 1);
+    mock.push(
+        "get_session_entries",
+        Reply::Reject("history unavailable".into()),
+    );
+    let (unreadable, partial) = discover(&[], 0).await.unwrap();
+    assert!(partial);
+    assert_eq!(unreadable[0]["status"], "unknown");
+    assert!(unreadable[0].get("question").is_none());
+    for (kind, status) in [("session_info", "idle"), ("user", "unknown")] {
+        tail(
+            &mock,
+            json!({"id":"e","kind":kind,"role":"user","createdAtMs":123,"blocks":[{"kind":"text","text":CARD}]}),
+        );
+        let (rows, partial) = discover(&[], 0).await.unwrap();
+        assert_eq!(rows[0]["status"], status);
+        assert_eq!(partial, status == "unknown");
+        assert!(rows[0].get("summary").is_none());
+        assert!(rows[0].get("question").is_none());
+    }
+    for status in ["failed", "interrupted", "cancelled"] {
+        let mut row = last(CARD);
+        row["run"]["status"] = json!(status);
+        tail(&mock, row);
+        let rows = sessions().await.unwrap();
+        assert_eq!(rows[0]["status"], "failed");
+        assert_eq!(rows[0]["runId"], "r1");
+        assert!(rows[0].get("question").is_none());
+    }
+    for field in ["id", "runId"] {
+        let mut row = last(CARD);
+        row[field] = json!("invalid\nkey");
+        tail(&mock, row);
+        let rows = sessions().await.unwrap();
+        assert_eq!(rows[0]["status"], "completed");
+        assert!(rows[0].get("question").is_none(), "{field}");
+    }
+}
+
+#[test]
+fn redundant_tag_closer_and_quoted_fragment_cannot_inflate_the_final_choice() {
+    // The Agent tolerates a stray fence after a closing tag. With another
+    // bare fence opening a quoted example, a reader can mistake the example's
+    // unfinished tilde block for the actual card. Never offer a merged list.
+    let text = "<futureos-choice>\noption: old | Old\noption: new | New\n</futureos-choice>\n```\n\nExample:\n```\n~~~futureos-choice\noption: a | Alpha\noption: b | Beta\noption: c | Gamma\noption: d | Delta\noption: e | Epsilon\n```\n\nDecide now:\n~~~futureos-choice\noption: yes | Yes\noption: no | No\n~~~";
+    for text in [text.to_owned(), text.replace("option: e | Epsilon\n", "")] {
+        assert!(future_agent::prompt::reply_offers_choice(&text));
+        let card = choice::parse(&text, "q".into()).expect("project the real final question");
+        let (_, answer) = card
+            .answer(&json!({"questionId":"q","selectedIds":["yes"]}), "")
+            .unwrap();
+        assert_eq!(
+            answer
+                .options
+                .iter()
+                .map(|o| o.id.as_str())
+                .collect::<Vec<_>>(),
+            ["yes", "no"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_targets_and_mismatched_answer_envelopes_fail_before_discovery() {
+    let home = TestHome::new("council-inputs");
+    let mock = mock_agent();
+    assert_eq!(lookup("s", " ").await.unwrap_err(), INVALID);
+    assert_eq!(lookup("bad\nid", "request").await.unwrap_err(), INVALID);
+    assert_eq!(
+        create("relative", "work", Some("p/m"), false)
+            .await
+            .unwrap_err(),
+        INVALID
+    );
+    assert_eq!(
+        create(home.path().to_str().unwrap(), "work", Some(" p/m"), false)
+            .await
+            .unwrap_err(),
+        INVALID
+    );
+    for text in [" \t", "broken\0input", &"x".repeat(256 * 1024 + 1)] {
+        assert_eq!(
+            submit("s", "request", text, None).await.unwrap_err(),
+            INVALID
+        );
+    }
+    for (field, value) in [
+        ("op", "submit"),
+        ("sessionId", "other"),
+        ("requestId", "replay"),
+        ("text", "different"),
+    ] {
+        let mut input = json!({"op":"answer","sessionId":"s","requestId":"request","text":"note","questionId":"q","selectedIds":["a"]});
+        input[field] = json!(value);
+        assert_eq!(
+            submit("s", "request", "note", Some(&input))
+                .await
+                .unwrap_err(),
+            INVALID,
+            "{field}"
+        );
+    }
+    for op in [
+        "list_models",
+        "list_sessions",
+        "get_session_presence",
+        "new_session",
+        "prompt",
+    ] {
+        assert!(mock.requests_of(op).is_empty(), "{op}");
+    }
+}
+
+#[tokio::test]
+async fn moved_workspace_and_final_scope_revocation_stop_dispatch() {
+    let _home = TestHome::new("council-revalidate");
+    let mock = mock_agent();
+    mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
+    mock.default_data("get_session_presence", present("s"));
+    let mut state = current("s");
+    state["createdBy"] = json!("council");
+    state["sourceMeta"] = json!({"initialModel":state["model"], "initialCwd":state["cwd"]});
+    let mut moved = state.clone();
+    moved["cwd"] = json!("/other");
+    mock.push_data("get_state", moved);
+    assert_eq!(submit("s", "moved", "go", None).await.unwrap_err(), STALE);
+    mock.default_data("get_state", state);
+    tail(&mock, last(CARD));
+    let q = sessions().await.unwrap()[0]["question"]["id"].clone();
+    let answer =
+        json!({"op":"answer","sessionId":"s","text":"","questionId":q,"selectedIds":["a"]});
+    tail(&mock, last(CARD));
+    let result = submit_checked(
+        "s",
+        "revoked",
+        "",
+        Some(&answer),
+        true,
+        |parent| async move {
+            assert_eq!(parent.as_deref(), Some("r1"));
+            Err("COUNCIL_CONFLICT".into())
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap_err(), "COUNCIL_CONFLICT");
+    assert!(mock.requests_of("prompt").is_empty());
+}
+
+#[tokio::test]
+async fn unclassified_admission_failure_and_deleted_source_do_not_trigger_a_retry() {
+    let _home = TestHome::new("council-ambiguous");
+    let mock = mock_agent();
+    mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
+    mock.default_data("get_session_presence", present("s"));
+    mock.default_data("get_state", current("s"));
+    mock.push(
+        "prompt",
+        Reply::RejectCode("scheduler_error", "private detail".into()),
+    );
+    assert_eq!(submit("s", "req", "go", None).await.unwrap_err(), UNKNOWN);
+    let mut deleted = present("s");
+    deleted["sessions"][0]["status"] = json!("deleted");
+    mock.push_data("get_session_presence", deleted);
+    assert_eq!(lookup("s", "req").await.unwrap_err(), NOT_FOUND);
+    assert_eq!(mock.requests_of("get_state").len(), 1);
+    assert_eq!(mock.requests_of("prompt").len(), 1);
+}
+
+#[tokio::test]
+async fn creation_never_widens_existing_limits_or_overrides_disabled_cards() {
+    let home = TestHome::new("council-create-policy");
+    let mock = mock_agent();
+    let cwd = home.path().to_str().unwrap();
+    store::update_app_settings(store::UpdateAppSettingsInput {
+        choice_cards: Some(false),
+        ..Default::default()
+    })
+    .unwrap();
+    mock.default_data("list_models", json!({"models":[{"provider":"p","id":"model","label":"one","supportsImages":false,"thinkingLevel":"default","contextWindow":1000,"isDefault":true,"recommended":false}],"defaultModel":"p/model","isScoped":false}));
+    for (level, read_only) in [
+        ("workspace", false),
+        ("none", false),
+        ("none", true),
+        ("unsupported", false),
+    ] {
+        let id = format!("fresh-{level}-{read_only}");
+        mock.push_data("new_session", json!({"sessionId":id}));
+        let (entered, wait) = tokio::sync::oneshot::channel();
+        let (answer, data) = tokio::sync::oneshot::channel();
+        mock.push("get_state", Reply::Deferred { entered, data });
+        let (result, ()) = tokio::join!(create(cwd, "work", Some("p/model"), read_only), async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+                .await
+                .unwrap()
+                .unwrap();
+            let command = mock.requests_of("new_session").pop().unwrap();
+            let mut state = current(&id);
+            state["createdBy"] = json!("council");
+            state["queryCount"] = json!(0);
+            state["sourceMeta"] = serde_json::from_str(&command.source_meta).unwrap();
+            state["permissionLevel"] = json!(level);
+            state["model"] = json!(command.model_id);
+            state["cwd"] = json!(cwd);
+            answer.send(state).unwrap();
+        });
+        if level == "unsupported" {
+            assert_eq!(result.unwrap_err(), "COUNCIL_PERMISSION");
+        } else {
+            assert_eq!(result.unwrap(), id);
+        }
+    }
+    let policies = mock.requests_of("set_sandbox_policy");
+    assert_eq!(policies.len(), 3);
+    assert!(policies
+        .iter()
+        .all(|p| !p.session_id.contains("unsupported")
+            && p.sandbox_policy.as_ref().unwrap().tier == "manual"));
+    for op in ["set_permission_level", "set_choice_cards", "prompt"] {
+        assert!(mock.requests_of(op).is_empty(), "{op}");
+    }
+}

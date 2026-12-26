@@ -289,6 +289,13 @@ async fn exercise_council() {
     assert_eq!(q["title"], "Report format?");
     assert_eq!(q["mode"], "single");
     assert_eq!(q["context"], "Choose one format.");
+    assert_eq!(q["background"], "Two formats are available.");
+    assert_eq!(q["phase"], "plan");
+    assert_eq!(q["kind"], "decision");
+    assert!(!q["background"]
+        .as_str()
+        .unwrap()
+        .contains("futureos-estimate"));
     assert_eq!(q["brief"]["series"][0]["totals"], json!([620, 1620, 3120]));
     assert_eq!(q["brief"]["series"][1]["totals"], json!([900, 1500, 2400]));
     assert_eq!(
