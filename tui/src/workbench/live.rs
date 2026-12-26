@@ -214,6 +214,8 @@ pub struct Live {
     diff: Option<super::state::DiffView>,
     fork_points: Vec<super::state::ForkPoint>,
     worktrees: Vec<super::state::WorktreeView>,
+    #[cfg(test)]
+    pub(super) worktree_git: Option<std::path::PathBuf>,
     /// The `/git` panel's content, once it has been read for this workspace.
     git: Option<super::state::GitView>,
     /// A failed request or command, shown above the status bar until the next
@@ -498,6 +500,8 @@ impl Live {
             diff: None,
             fork_points: Vec::new(),
             worktrees: Vec::new(),
+            #[cfg(test)]
+            worktree_git: None,
             git: None,
             notice: None,
             activity: Activity::default(),
@@ -4222,10 +4226,20 @@ impl Live {
             .collect();
     }
 
+    // Keep the same program for the initial probe, add and post-add refresh.
+    // In tests it belongs to this session, not to the process-wide PATH.
+    pub(super) fn worktree_cli(&self) -> crate::worktree::GitCli {
+        #[cfg(test)]
+        if let Some(program) = &self.worktree_git {
+            return crate::worktree::GitCli::with_program(program.clone());
+        }
+        crate::worktree::GitCli::default()
+    }
+
     pub fn refresh_worktrees(&mut self) {
         let cwd = self.state.cwd.clone().unwrap_or_default();
         let result = match crate::worktree::probe_repo(
-            &crate::worktree::GitCli::default(),
+            &self.worktree_cli(),
             &cwd,
             std::env::current_dir().ok().as_deref(),
         ) {
