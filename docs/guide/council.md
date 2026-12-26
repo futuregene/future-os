@@ -32,6 +32,12 @@ Today highlights decisions and invitations to create together. Use All to search
 3. When an estimate is available, try changing the conditions. Suppose one printer charges 120 plus 5 per copy and another charges 600 plus 3 per copy. The first saves 280 at 100 copies; the second saves 720 at 600. Expand the source and calculations to check whether shipping is included. **Exploring never chooses an option or places an order.** Include your desired quantity in the note.
 4. Choose, check the destination and submit. You don’t need to type “yes.” Requests to access files or use tools still need separate approval in the original conversation.
 
+### How do I pick up where I left off?
+
+- **The same question is still open:** Choose **Back to brief** in the conversation. Your place in this batch, choices, note and estimate stay with the brief. If you quit and reopen the app, look for your saved draft on that device. The scroll position and estimate may reset.
+- **A new question appeared in the conversation:** Answer it or add a note to your choice. Don’t mark the question as needing rework. It isn’t a finished result.
+- **The request didn’t go through:** The conversation may have moved to another project, or another device may have changed it. Refresh and check the computer, project and conversation before deciding whether to submit again. If the versions differ, update both devices. A new assignment can’t skip an unanswered question.
+
 ## Follow progress and use results
 
 Activity shows work in progress. Received only means the request got through. If delivery is uncertain, refresh first. **Don’t send a second copy.** Drafts stay on this device while offline. They do not automatically sync between devices.
@@ -55,5 +61,7 @@ The change affects only new work in the same project and stage. It stops after s
 
 - **Council is missing:** Check which computer is selected, sign-in, the setting and whether both devices are up to date.
 - **Cannot send:** Check the connection, whether another device has control and whether the project is paused. Taking control does not resend anything.
-- **Only some items appear:** Refresh or check the conversation. An absent item is not necessarily finished.
+- **Only some items appear:** Select the project and refresh, or check the conversation. Search covers loaded items only. An absent item is not necessarily finished.
+- **A check expired:** Revise the draft and choose a new end date to continue, or end it. You can still pause other checks.
+- **A remote read stopped:** Check that the selected computer is still signed into your account and Council is on. Open the item again. Don’t send another copy of the request.
 - **Cannot continue a conversation:** If ownership or access to project material changed, start a new conversation in the right project. Don’t copy private material from the previous one.

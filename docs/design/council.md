@@ -53,6 +53,22 @@ One entry point coordinates multiple projects without combining all their conver
 - **Delivery:** Distinguish saved, received, run ended, delivered and accepted by a user. Even manual delivery requires a successful, current terminal run that did not end in a question. A text preview is capped at 64 KiB and bound to work, run, evidence revision and byte digest. A reply is not an installable build. An old verdict cannot verify a new version. Feedback does not trigger deployment.
 - **Responsibilities:** Draft, active, paused, expired and ended are independent from coverage, measured health and incident recovery. User satisfaction is not a technical pass. Only `council:inline-sha256:v1` checks host inline text against a pre-dispatch target of `sha256:<64 lowercase hex digits>`. It does not verify behavior, performance or installation. Repeated reports do not count as new checks. Unknown remains unknown without independent evidence.
 
+### Start from what the reader saw
+
+| Action | What the host checks | When state differs |
+|---|---|---|
+| Continue a conversation | The client supplies the observed session version and project, including an unassigned destination. Check membership generation, memory revision and Agent state. The Agent checks the last visible reply again at admission. | Moving away and back is a change. Never continue automatically with a missing version, changed ownership or new question. Refresh and review the destination and draft. |
+| Review a delivery | Match the work, conversation, run and version. If the terminal marker or actual text indicates a question, this is not a delivery verdict. | Return to that brief and add a note to the reply. Missing or damaged files can still be reported. Do not count a comment on a question as a workflow failure. |
+| Pause or end a check | Separate pending controls by responsibility ID. Record a definite rejection for an expired resume under its original request ID. | The reader can still end that check or pause a different one. A missing network response remains unknown, not rejected. |
+| Snooze | Keep the question version separate from the wake time. The question returns on wake; cancelling the reminder does not erase a known deadline. | During retention, restore the deadline only to the same question. Never infer one from prose or carry it to the next question. |
+| Read a large brief remotely | On a capable connection, responses above 512 KiB use 192 KiB chunks, up to 16 MiB per snapshot. Check the connection, account, enabled state and original access version for each chunk. | Do not finish an old read after account changes, disabling, unassignment or deletion of relevant records. Fetch a new view. Never route back to localhost or resubmit a change. Already delivered data cannot be recalled. |
+
+### Limits
+
+- Today is a synchronized summary, not a complete audit log or an exact delta since the last visit. Directory reads are bounded. Flag incomplete results. Search covers loaded records only.
+- New assignments use the project brief and applicable shareable memory. Opening a result does not automatically transfer notes for that specific build to new work. Put durable constraints at project or stage level. Memory cannot change tool permissions.
+- Ongoing checks depend on actual reports. Without a connected source, do not promise automated tests, release or repair. Estimates use a built-in calculator, not arbitrary executable code. Workflow changes need separate consent. One user's verdict cannot establish that one model is better than another.
+
 ## Improving how work is done
 
 An incident may teach two different lessons. The project retains its own constraints; independent work outcomes inform whether to change handoffs or reviews. Model pools restrict planning, implementation and review, including the implicit default. A temporary assignment must not change an existing conversation's model. Unknown cost is not zero. A user's approval is not automatically a model quality score.
