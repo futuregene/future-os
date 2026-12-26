@@ -22,7 +22,9 @@ beforeEach(() => {
 
 describe("loadKatex", () => {
   it("forgets a failed load so the next formula retries", async () => {
-    vi.doMock("katex", () => { throw new Error("chunk unavailable"); });
+    vi.doMock("katex", () => {
+      throw new Error("chunk unavailable");
+    });
     const lazy = await import("./lazyKatex");
     const first = lazy.loadKatex();
     await expect(first).rejects.toThrow();
