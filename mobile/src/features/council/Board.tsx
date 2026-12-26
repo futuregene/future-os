@@ -40,6 +40,8 @@ export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
   const unassigned = data.sessions.filter(x => !projectFor(data, x.id));
   const results = data.entries.filter(isResult);
   const recent = results.filter(x => !x.folded && (!x.seen || x.pinned));
+  const previous = new Set(data.entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
+  const review = data.entries.filter(e => e.kind === "result" && e.status === "saved" && !e.seen && !e.folded && !previous.has(e.sourceId));
   const duties = data.duties.filter(d => d.state !== "ended");
   const gaps = duties.filter(needsAttention);
   const folded = data.entries.filter(x => x.folded);
@@ -71,7 +73,7 @@ export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
   </Content>;
   if (tab === "activity") {
     const rank = ["approval", "failed", "waiting", "running"];
-    const work = data.entries.filter(x => x.kind === "work" && !isResult(x) && x.status !== "verified");
+    const work = data.entries.filter(x => x.kind === "work" && !previous.has(x.id) && !isResult(x) && x.status !== "verified");
     const inWork = new Set(work.map(x => x.runId).filter(Boolean));
     return <Content>
       <View style={s.row}><Text accessibilityRole="header" style={[s.hero, s.fill]}>{w("运行中", "Activity")}</Text><Action label={w("查回执", "Receipts")} onPress={() => push({ page: "receipts" })} /></View>
@@ -124,10 +126,11 @@ export function Board({ c, push, tab }: ScreenProps & { tab: Tab }) {
       </Card>
     </View>)}</View>
     {!all && today.length > shownBatch.length && <Action label={w(`另有 ${today.length - shownBatch.length} 件`, `${today.length - shownBatch.length} more items`)} onPress={() => show("all")} />}
+    {!all && review.slice(0, 2).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
     {!all && !!entries.length && <View style={s.row}><PackageOpen size={19} color={ink.accent} /><Text style={s.title}>{w("新成果", "New results")}</Text></View>}
     <View style={tiles ? s.tiles : s.group}>{entries.slice(0, limit).map(entry => <View key={entry.id} style={tiles && s.tile}><EntryRow entry={entry} push={push} /></View>)}</View>
     {entries.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
     {!all && gaps.slice(0, 2).map(duty => <DutyRow key={duty.id} duty={duty} push={push} />)}
-    {(all || !later) && !shownBatch.length && !permissions.length && !entries.length && (all || !gaps.length) && <Text style={s.hint}>{all ? w("没有匹配的记录", "No matching records") : w("可以先记个想法，例如：整理本周进展。", "Try saving an idea, like ‘Summarize this week’s progress.’")}</Text>}
+    {(all || (!later && !review.length)) && !shownBatch.length && !permissions.length && !entries.length && (all || !gaps.length) && <Text style={s.hint}>{all ? w("没有匹配的记录", "No matching records") : w("可以先记个想法，例如：整理本周进展。", "Try saving an idea, like ‘Summarize this week’s progress.’")}</Text>}
   </Content>;
 }

@@ -47,7 +47,7 @@ export function sourceWork(item: CouncilEntry, entries: CouncilEntry[]) {
   if (!item.sourceId || !item.runId || !item.sessionId)
     return;
   return entries.find(source => source.kind === "work" && item.sourceId === source.id
-    && source.projectId === item.projectId && source.sessionId === item.sessionId && source.runId === item.runId);
+    && source.projectId === item.projectId && source.sessionId === item.sessionId && (source.runId === item.runId || item.kind === "work"));
 }
 
 export function needsReview(item: CouncilEntry, entries: CouncilEntry[]) {
@@ -56,7 +56,7 @@ export function needsReview(item: CouncilEntry, entries: CouncilEntry[]) {
 }
 
 export function attention(duty: CouncilDuty) {
-  return duty.state === "active" && (duty.coverage !== "fresh" || duty.health !== "healthy");
+  return duty.state === "expired" || (duty.state === "active" && (duty.coverage !== "fresh" || duty.health !== "healthy"));
 }
 
 export function dutyState(duty: CouncilDuty) {

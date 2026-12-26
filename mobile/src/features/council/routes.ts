@@ -45,7 +45,7 @@ export function useReminderClock(items: Question[], synced: number) {
   }, [wake, now]);
   return now;
 }
-export const isResult = (e: CouncilEntry) => e.kind === "result" || (e.kind === "work" && (e.status === "verified" || e.status === "delivered"));
+export const isResult = (e: CouncilEntry) => !!e.buildId?.trim() && !!e.evidence?.trim() && (e.status === "verified" || e.status === "delivered");
 export function currentQuestion(data: CouncilSnapshot, original: Question) {
   const latest = data.sessions.find(s => s.id === original.session.id);
   return !!latest?.question && latest.status !== "approval" && latest.question.id === original.session.question?.id && projectFor(data, latest.id)?.id === original.projectId;

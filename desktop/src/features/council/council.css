@@ -31,15 +31,6 @@
 .cc-row, .cc-tools, .cc-top, .cc nav, .cc h2, .cc-host, .cc-link { display: flex; align-items: center; gap: .65rem; }
 .cc-row { flex-wrap: wrap; }
 .cc .cc-grow { flex: 1; min-width: 0; }
-.cc-estimate { display: grid; gap: .6rem; padding: 1rem; border-radius: 1rem; background: var(--cc-wash); font-variant-numeric: tabular-nums; }
-.cc .cc-estimate button { min-width: 3rem; padding: .35rem .7rem; border: 1px solid var(--cc-line); border-radius: 2rem; background: var(--cc-paper); }
-.cc .cc-estimate button[aria-pressed="true"] { color: var(--cc-paper); background: var(--cc-action); }
-.cc-estimate-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(2rem, 2fr) minmax(0, 1fr); gap: 1rem; align-items: center; padding: .35rem 0; }
-.cc-estimate-row b { text-align: right; }
-.cc-track { display: block; background: var(--cc-line); border-radius: 1rem; overflow: hidden; }
-.cc-track span { display: block; height: .5rem; background: var(--cc-jade); border-radius: inherit; }
-.cc-estimate-row:nth-child(even) .cc-track span { background: var(--cc-vermilion); }
-.cc-estimate details { font-size: .8125rem; color: var(--cc-mid); }
 .cc .cc-end { margin-left: auto; }
 .cc .cc-stack { display: flex; flex-direction: column; align-items: stretch; gap: .95rem; }
 .cc-stack > :where(button:not(.cc-item)) { align-self: flex-start; }
@@ -192,3 +183,13 @@
   .cc-answer .cc-grow { flex-basis: 100%; }
   .cc-compose select { max-width: 33%; }
 }
+
+.cc-estimate { display: grid; gap: .6rem; padding: 1rem; border-radius: 1rem; background: var(--cc-wash); font-variant-numeric: tabular-nums; }
+.cc .cc-estimate button { min-width: 3rem; padding: .35rem .7rem; border: 1px solid var(--cc-line); border-radius: 2rem; background: var(--cc-paper); }
+.cc .cc-estimate button[aria-pressed="true"] { color: var(--cc-paper); background: var(--cc-action); }
+.cc-estimate-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(2rem, 2fr) minmax(0, 1fr); gap: 1rem; align-items: center; padding: .35rem 0; }
+.cc-estimate-row b { text-align: right; }
+.cc-track { display: block; background: var(--cc-line); border-radius: 1rem; overflow: hidden; }
+.cc-track span { display: block; height: .5rem; background: var(--cc-jade); border-radius: inherit; }
+.cc-estimate-row:nth-child(even) .cc-track span { background: var(--cc-vermilion); }
+.cc-estimate details { font-size: .8125rem; color: var(--cc-mid); }

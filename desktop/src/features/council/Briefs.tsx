@@ -71,11 +71,12 @@ export function Today({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => 
   const allQuestions = questionsFor(desk);
   const questions = allQuestions.filter(item => !item.reminder);
   const deferred = allQuestions.length - questions.length;
-  const review = entries.filter(item => !item.seen && !item.folded && needsReview(item, entries));
+  const previous = new Set(entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
+  const review = entries.filter(item => !item.seen && !item.folded && !previous.has(item.sourceId) && needsReview(item, entries));
   const approvals = sessions.filter(item => item.status === "approval");
   const inviteCount = questions.filter(invitation).length;
   const outputs = entries.filter(item => delivered(item) && !item.folded && (!item.seen || item.pinned));
-  const active = duties.filter(d => d.state === "active").sort((a, b) => Number(attention(b)) - Number(attention(a)));
+  const active = duties.filter(d => d.state === "active" || d.state === "expired").sort((a, b) => Number(attention(b)) - Number(attention(a)));
   const gaps = active.filter(attention).length;
   const offline = !!board.problem || !board.snapshot.agentAvailable || board.peer?.agentAvailable === false;
   const headline = offline ? "uncertain" : !questions.length && deferred ? "deferred" : inviteCount ? "create" : questions.length ? "decide" : outputs.length ? "ready" : approvals.length ? "permission" : gaps ? "gap" : "quiet";
@@ -262,7 +263,8 @@ export function ActivityList({ desk }: { desk: Desk }) {
   const { board, go } = desk;
   const { sessions, entries, duties } = board.snapshot;
   const active = sessions.filter(item => priority(item) !== -1).sort((a, b) => priority(a) - priority(b));
-  const outstanding = entries.filter(item => item.kind === "work" && ["unknown", "pending", "rework", "failed", "accepted", "delivered"].includes(item.status));
+  const previous = new Set(entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
+  const outstanding = entries.filter(item => item.kind === "work" && !previous.has(item.id) && ["unknown", "pending", "rework", "failed", "accepted", "delivered"].includes(item.status));
   const exceptions = duties.filter(attention);
   return (
     <>
