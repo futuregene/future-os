@@ -170,7 +170,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     <Surface hidden={source.active || guide.visible}>
       <View style={s.head}>
         <Pressable accessibilityRole="button" accessibilityLabel={w("返回", "Back")} style={s.touch} onPress={back}><ChevronLeft size={22} color={ink.ink} /></Pressable>
-        <Brand ref={start} onLayout={measure} />
+        <Brand heading={guide.unfold ? "unfold" : "still"} ref={start} onLayout={measure} />
         <Pressable accessibilityRole="button" accessibilityLabel={`${w("工作电脑", "Work computer")} · ${gate.target}`} onPress={() => setMenu("devices")} style={[s.row, s.fill, s.device]}>
           <Text numberOfLines={1} ellipsizeMode="middle" style={s.deviceName}>{gate.target}</Text><ChevronDown size={15} color={ink.accent} />
         </Pressable>

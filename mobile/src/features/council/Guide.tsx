@@ -27,7 +27,7 @@ export function useGuide(ready: boolean, deferAutomatic: boolean) {
     // Failure here should not prevent someone from reading their briefs.
     void AsyncStorage.setItem(councilTourKey, "1").catch(() => {});
   }
-  return { visible, replay: () => show("replay"), close, anchors, revision, measure: visible ? measure : undefined };
+  return { visible, unfold: requested === false, replay: () => show("replay"), close, anchors, revision, measure: visible ? measure : undefined };
 }
 
 type GuideState = ReturnType<typeof useGuide>;

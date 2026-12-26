@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode, type Ref } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Mountain } from "lucide-react-native";
+import { ChevronDown } from "lucide-react-native";
 import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
 import { SelectionSheet, type SelectionSheetOption } from "../../components/SelectionSheet";
 import { AppAlert } from "../../components/appAlerts";
+import { CouncilHeadingMark, CouncilIcon } from "./CouncilIcon";
 
 export type Words = (zh: string, en: string) => string;
 export function useWords(): Words {
@@ -13,8 +14,8 @@ export function useWords(): Words {
 }
 
 const paper = {
-  light: { page: "#F7F6F1", card: "#FFFEFA", ink: "#202F2C", muted: "#52645F", accent: "#1C5147", line: "#DADCD3", wash: "#E4EFE9", warning: "#944211", seal: "#B9492E" },
-  dark: { page: "#141E20", card: "#1D2B2D", ink: "#ECF1E9", muted: "#B0C3BB", accent: "#A0DECA", line: "#3E514D", wash: "#27443D", warning: "#FFBD89", seal: "#B9492E" },
+  light: { page: "#F7F6F1", card: "#FFFEFA", ink: "#202F2C", muted: "#52645F", accent: "#1C5147", line: "#DADCD3", wash: "#E4EFE9", warning: "#944211" },
+  dark: { page: "#141E20", card: "#1D2B2D", ink: "#ECF1E9", muted: "#B0C3BB", accent: "#A0DECA", line: "#3E514D", wash: "#27443D", warning: "#FFBD89" },
 };
 export const useInk = () => paper[useTheme().scheme];
 export const useStyles = createThemedStyles(theme => {
@@ -36,7 +37,6 @@ export const useStyles = createThemedStyles(theme => {
     foot: { borderTopWidth: 1, borderColor: c.line, paddingVertical: 7, paddingHorizontal: 12, gap: 4, backgroundColor: c.card },
     device: { minHeight: 48, minWidth: 48, marginLeft: 14, justifyContent: "flex-end", gap: 4 },
     deviceName: { color: c.accent, fontWeight: "500", fontSize: theme.font(13), flexShrink: 1 },
-    seal: { backgroundColor: c.seal, padding: 4, borderRadius: 8 },
     brand: { fontFamily: serif, fontSize: theme.font(19), fontWeight: "700", color: c.ink, flexShrink: 1 },
     hero: { fontFamily: serif, fontSize: theme.font(25), fontWeight: "700", color: c.ink },
     title: { color: c.ink, fontSize: theme.font(17), fontWeight: "700", flexShrink: 1 },
@@ -85,9 +85,12 @@ export function Disclosure({ label, children }: PropsWithChildren<{ label: strin
     {open && children}
   </View>;
 }
-export function Brand({ ref, onLayout }: { ref?: Ref<ComponentRef<typeof View>>; onLayout?: () => void }) {
-  const s = useStyles(); const w = useWords();
-  return <View ref={ref} onLayout={onLayout} style={[s.row, { flexShrink: 1 }]}><View style={s.seal}><Mountain size={20} color="white" /></View><Text numberOfLines={1} style={s.brand}>{w("军机处", "Council")}</Text></View>;
+export function Brand({ ref, onLayout, heading }: { ref?: Ref<ComponentRef<typeof View>>; onLayout?: () => void; heading?: "unfold" | "still" }) {
+  const s = useStyles(); const w = useWords(); const ink = useInk();
+  return <View ref={ref} onLayout={onLayout} style={[s.row, { flexShrink: 1 }]}>
+    {heading ? <CouncilHeadingMark ink={ink.ink} accent={ink.accent} unfold={heading === "unfold"} /> : <CouncilIcon size={28} color={ink.ink} />}
+    <Text numberOfLines={1} style={s.brand}>{w("军机处", "Council")}</Text>
+  </View>;
 }
 export function Action({ label, onPress, disabled, primary, selected, icon, danger, testID }: {
   label: string; onPress(): void; disabled?: boolean; primary?: boolean; selected?: boolean; icon?: ReactNode; danger?: boolean; testID?: string;
