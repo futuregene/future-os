@@ -1,7 +1,8 @@
 import type { CouncilPhase } from "@future-os/remote-protocol";
 import type { ReactNode } from "react";
+import type { Desk } from "./navigation";
 import type { Council } from "./useCouncil";
-import { ChevronRight, Monitor } from "lucide-react";
+import { ChevronRight, MessageSquareText, Monitor } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
@@ -31,7 +32,8 @@ export function Status({ council }: { council: Council }) {
   const message = problem ?? (busy ? "sending" : notice);
   return (
     <div className="cc-status" role="status" aria-live="polite">
-      {peer && !problem && <span>{t("sync", { host })}</span>}
+      {snapshot?.partial && <span className="cc-warn">{t("partial")}</span>}
+      {peer && !problem && !snapshot?.partial && <span>{t("sync", { host })}</span>}
       {message && <span>{t(message)}</span>}
       {problem && at && <span>{t("last", { time: formatDateTime(new Date(at).toISOString(), i18n.language) })}</span>}
       {snapshot && (!snapshot.agentAvailable || (peer && !peer.agentAvailable)) && <span>{t("agentOffline")}</span>}
@@ -88,4 +90,37 @@ export function Phases({ value, onChange }: { value: CouncilPhase[]; onChange: (
       ))}
     </div>
   );
+}
+
+export function SourceLink({ desk, sessionId, disabled, label }: { desk: Desk; sessionId: string; disabled?: boolean; label?: string }) {
+  const { t } = useTranslation("council");
+  const { board } = desk;
+  const available = board.snapshot.sessions.filter(s => s.id === sessionId).length === 1;
+  return (
+    <button className="cc-link cc-source" type="button" disabled={disabled || !!board.problem || !available} onClick={e => desk.conversation(sessionId, e.currentTarget)}>
+      <MessageSquareText size={16} />
+      {label ?? t("conversation")}
+    </button>
+  );
+}
+
+export function RecordDetails({ text }: { text: string }) {
+  const { t } = useTranslation("council");
+  return (
+    <details>
+      <summary>{t("identifiers")}</summary>
+      <small className="cc-digest" dir="auto">{text}</small>
+    </details>
+  );
+}
+
+export function Fact({ label, text }: { label: string; text?: string }) {
+  return text
+    ? (
+        <div className="cc-fact">
+          <small>{label}</small>
+          <p dir="auto">{text}</p>
+        </div>
+      )
+    : null;
 }

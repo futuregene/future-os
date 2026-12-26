@@ -1,39 +1,46 @@
 import type { Desk, Question } from "./navigation";
-import { ArrowRight, Check, MessageSquareText } from "lucide-react";
+import { councilPick } from "@future-os/remote-protocol";
+import { ArrowRight, Check } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { Estimate } from "./Estimate";
 import { invitation, questionFor, questionKey } from "./navigation";
+import { Fact, SourceLink } from "./Shared";
 import { useCouncilDraft } from "./useCouncil";
 
 type Progress = "later" | "snoozed" | "accepted" | "pending";
 
-function Decision({ desk, item, next, advance }: { desk: Desk; item: Question; next: boolean; advance: (progress: Progress) => void }) {
+function Decision({ desk, item, position, total, advance }: { desk: Desk; item: Question; position: number; total: number; advance: (progress: Progress) => void }) {
   const { board } = desk;
   const { t, i18n } = useTranslation("council");
-  const { question, project } = item;
+  const { question, context } = item;
+  const { goal, brief, request, accept, sourceTitle, phase, projectName } = context;
+  const background = context.background || (!question.context && !request && item.summary);
+  const next = position < total;
   const focusRef = useRef<HTMLHeadingElement>(null);
   const key = questionKey(item);
   const [draft, update] = useCouncilDraft(board, key, { selectedIds: [] as string[], text: "" });
   const current = board.snapshot.sessions.find(session => session.id === item.id);
   const fresh = current && questionFor(board, current);
-  const stale = !fresh || questionKey(fresh) !== key;
+  const stale = !fresh || questionKey(fresh) !== key || fresh.runId !== item.runId || board.snapshot.sessions.filter(s => s.id === item.id).length !== 1;
+  const due = fresh?.context.dueMs;
+  const canSnooze = !due || due > (board.at ?? 0) + 3600000;
   const answer = { op: "answer" as const, sessionId: item.id, questionId: question.id, ...draft };
-  const reminder = { op: "snooze" as const, sessionId: item.id, questionId: question.id, untilMs: 0 };
+  // The batch freezes the displayed question, not its current reminder policy.
+  const reminder = { op: "snooze" as const, sessionId: item.id, questionId: question.id, untilMs: 0, kind: fresh?.context.kind, dueMs: due };
   const locked = stale || fresh?.project?.paused || board.locked(answer) || board.locked(reminder) || board.busy;
   const pick = (id: string) => {
-    const ids = draft.selectedIds;
-    const selectedIds = ids.includes(id) ? ids.filter(value => value !== id) : question.mode === "multi" ? [...ids, id] : [id];
+    const selectedIds = councilPick(question, draft.selectedIds, id);
     update({ ...draft, selectedIds });
   };
   const selected = question.options.filter(option => draft.selectedIds.includes(option.id)).map(option => option.label);
   useLayoutEffect(() => {
-    focusRef.current?.focus();
+    focusRef.current?.focus({ preventScroll: true });
   }, []);
 
   async function snooze(untilMs: number) {
-    const receipt = await board.mutate({ ...reminder, untilMs, kind: invitation(fresh ?? item) ? "invitation" : "decision", dueMs: fresh?.reminder?.dueMs });
+    const receipt = await board.mutate({ ...reminder, untilMs });
     if (receipt?.status === "saved" && untilMs)
       advance("snoozed");
   }
@@ -48,32 +55,43 @@ function Decision({ desk, item, next, advance }: { desk: Desk; item: Question; n
   return (
     <>
       <div className="cc-scroll">
-        <article className="cc-wrap cc-tight cc-panel cc-detail cc-stack">
-          <div className="cc-row">
-            <span className="cc-pill">{t(invitation(item) ? "invite" : "decision")}</span>
-            <small>{project?.name ?? item.title}</small>
-            <button className="cc-end" type="button" disabled={!!board.problem} onClick={() => desk.conversation(item.id)}>
-              <MessageSquareText size={16} />
-              {t("conversation")}
-            </button>
+        <article className="cc-wrap cc-tight cc-panel cc-detail cc-stack cc-brief">
+          <div className="cc-row cc-byline">
+            <span className={invitation(item) ? "cc-pill cc-hot" : "cc-pill"}>{t(invitation(item) ? "invite" : "decision")}</span>
+            <small className="cc-grow">{[projectName || sourceTitle, phase && t(phase), total > 1 && t("position", { position, total })].filter(Boolean).join(" · ")}</small>
+            <SourceLink desk={desk} sessionId={item.id} />
           </div>
-          <h1 tabIndex={-1} ref={focusRef}>{question.title}</h1>
-          <p>{question.context || item.summary}</p>
-          {!stale && question.brief && <Estimate question={question} />}
-          {project?.brief && (
-            <details>
-              <summary>{t("brief")}</summary>
-              <p>{project.brief}</p>
-            </details>
+          <div>
+            <h1 tabIndex={-1} ref={focusRef} dir="auto">{question.title}</h1>
+            {question.context && <p className="cc-lead" dir="auto">{question.context}</p>}
+            {!stale && due && <small className="cc-warn">{t("due", { time: formatDateTime(new Date(due).toISOString(), i18n.language) })}</small>}
+          </div>
+          {(background || request || accept || goal || brief) && (
+            <section className="cc-context" aria-label={t("background")}>
+              <Fact label={t("request")} text={request} />
+              <Fact label={t("background")} text={background || undefined} />
+              <Fact label={t("accept")} text={accept} />
+              {(goal || brief) && (
+                <details>
+                  <summary>{t("brief")}</summary>
+                  <Fact label={t("goal")} text={goal} />
+                  {brief && <p>{brief}</p>}
+                </details>
+              )}
+            </section>
           )}
+          {!stale && question.brief && <Estimate question={question} />}
           {stale && (
             <p role="alert" className="cc-warn">
               {t("staleQuestion")}
               {fresh && ` · ${fresh.question.title}`}
             </p>
           )}
-          <small>{t(question.mode === "multi" ? "multi" : "single")}</small>
-          <div className="cc-options">
+          <div className="cc-row">
+            <h2>{t("compare")}</h2>
+            <small>{t(question.mode === "multi" ? "multi" : "single")}</small>
+          </div>
+          <div className="cc-options" role="group" aria-label={question.title}>
             {question.options.map((option) => {
               const picked = draft.selectedIds.includes(option.id);
               return (
@@ -87,7 +105,7 @@ function Decision({ desk, item, next, advance }: { desk: Desk; item: Question; n
               );
             })}
           </div>
-          <textarea aria-label={t("supplement")} placeholder={t("supplement")} rows={3} disabled={locked} value={draft.text} onChange={e => update({ ...draft, text: e.target.value })} />
+          <textarea aria-label={t("supplement")} placeholder={t("supplement")} rows={3} readOnly={locked} value={draft.text} onChange={e => update({ ...draft, text: e.target.value })} />
           <small>{t("answerHint")}</small>
           <div className="cc-row">
             {!stale && fresh?.reminder
@@ -97,7 +115,7 @@ function Decision({ desk, item, next, advance }: { desk: Desk; item: Question; n
                     <button type="button" disabled={locked || !board.canSend} onClick={() => void snooze(0)}>{t("unsnooze")}</button>
                   </>
                 )
-              : <button type="button" className="cc-sub" disabled={locked || !board.canSend} onClick={() => void snooze(Date.now() + 3600000)}>{t("snooze")}</button>}
+              : <button type="button" className="cc-sub" disabled={locked || !board.canSend || !canSnooze} onClick={() => void snooze(Date.now() + 3600000)}>{t("snooze")}</button>}
           </div>
         </article>
       </div>
@@ -105,7 +123,7 @@ function Decision({ desk, item, next, advance }: { desk: Desk; item: Question; n
         <div className="cc-wrap cc-tight cc-row">
           <div className="cc-grow">
             <b>{selected.join(" · ") || t("unselected")}</b>
-            <small>{[board.host, project?.name, item.title].filter(Boolean).join(" · ")}</small>
+            <small>{[board.host, projectName !== sourceTitle && projectName, sourceTitle].filter(Boolean).join(" · ")}</small>
           </div>
           <button type="button" disabled={board.busy} onClick={() => advance("later")}>{t("later")}</button>
           <button type="button" className="cc-primary" disabled={locked || !board.canSend || selected.length === 0} onClick={() => void send()}>
@@ -133,5 +151,5 @@ export function Review({ desk, questions }: { desk: Desk; questions: Question[] 
       </div>
     );
   }
-  return <Decision key={questionKey(item)} desk={desk} item={item} next={done.length + 1 < questions.length} advance={result => setDone([...done, result])} />;
+  return <Decision key={questionKey(item)} desk={desk} item={item} position={done.length + 1} total={questions.length} advance={result => setDone([...done, result])} />;
 }

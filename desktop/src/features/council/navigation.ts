@@ -1,7 +1,10 @@
 import type { CouncilAttention, CouncilDuty, CouncilEntry, CouncilProject, CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
 import type { Board } from "./useCouncil";
+import { councilBrief } from "@future-os/remote-protocol";
 
-export type Question = CouncilSession & { question: CouncilQuestion; project?: CouncilProject; reminder?: CouncilAttention };
+export { councilNeedsAttention as attention, councilIsDelivery as delivered } from "@future-os/remote-protocol";
+
+export type Question = CouncilSession & { question: CouncilQuestion; context: ReturnType<typeof councilBrief>; project?: CouncilProject; reminder?: CouncilAttention };
 export type Tab = "today" | "all" | "projects" | "activity";
 export type Detail
   = | { kind: "review"; questions: Question[] }
@@ -15,7 +18,7 @@ export interface Desk {
   workspacePaths: string[];
   go: (detail: Detail) => void;
   back: () => void;
-  conversation: (sessionId: string) => void;
+  conversation: (sessionId: string, opener: HTMLElement) => void;
 }
 
 export function owner(board: Board, sessionId: string) {
@@ -28,7 +31,7 @@ export function questionFor(board: Board, session: CouncilSession): Question | n
   const reminder = board.snapshot.attention?.find(item => item.sessionId === session.id && item.questionId === session.question?.id
     && Number.isSafeInteger(item.untilMs) && item.untilMs <= 8640000000000000 && item.untilMs > (board.at ?? 0)
     && (item.dueMs === undefined || item.untilMs < item.dueMs));
-  return { ...session, question: session.question, project: owner(board, session.id), reminder };
+  return { ...session, context: councilBrief(board.snapshot, session), question: session.question, project: owner(board, session.id), reminder };
 }
 
 export function questionKey(item: Question) {
@@ -36,11 +39,7 @@ export function questionKey(item: Question) {
 }
 
 export function invitation(item: Question) {
-  return item.reminder?.kind ? item.reminder.kind === "invitation" : item.project?.participation === "explore";
-}
-
-export function delivered(item: CouncilEntry) {
-  return !!item.buildId?.trim() && !!item.evidence?.trim() && (item.status === "delivered" || item.status === "verified");
+  return item.context.kind === "invitation";
 }
 
 export function sourceWork(item: CouncilEntry, entries: CouncilEntry[]) {
@@ -53,10 +52,6 @@ export function sourceWork(item: CouncilEntry, entries: CouncilEntry[]) {
 export function needsReview(item: CouncilEntry, entries: CouncilEntry[]) {
   const source = sourceWork(item, entries);
   return item.kind === "result" && item.status === "saved" && source?.status === "accepted";
-}
-
-export function attention(duty: CouncilDuty) {
-  return duty.state === "expired" || (duty.state === "active" && (duty.coverage !== "fresh" || duty.health !== "healthy"));
 }
 
 export function dutyState(duty: CouncilDuty) {

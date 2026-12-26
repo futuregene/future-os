@@ -3,7 +3,7 @@ import type { Board } from "./useCouncil";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { canPreview, checkedPreview } from "./proof";
-import { Confirm } from "./Shared";
+import { Confirm, RecordDetails } from "./Shared";
 
 type Resolution = Extract<CouncilMutation, { op: "resolveWork" }>;
 
@@ -76,17 +76,12 @@ export function WorkEvidence({ board, entry }: { board: Board; entry: CouncilEnt
   const available = artifacts.filter(item => canPreview(entry, item));
   const bound = available.find(item => item.id === artifactId);
   function close(key: string) {
+    setError(false);
     setPreviews(items => items.filter(item => item.id !== key));
     setLoaded(ids => ids.filter(value => value !== key));
   }
-  async function toggle(artifact: CouncilArtifact) {
+  async function open(artifact: CouncilArtifact) {
     setError(false);
-    if (previews.some(p => p.id === artifact.id)) {
-      close(artifact.id);
-      return;
-    }
-    if (busy || previews.length >= 2 || !board.writable)
-      return;
     setBusy(artifact.id);
     try {
       const proof = await board.inspect({ op: "preview", id, revision, artifactId: artifact.id }, view => checkedPreview(entry, artifact, view));
@@ -104,15 +99,19 @@ export function WorkEvidence({ board, entry }: { board: Board; entry: CouncilEnt
       <section className="cc-stack cc-divider">
         <h3>{t("files")}</h3>
         {!entry.buildId?.trim() && <small>{t("noBuild")}</small>}
-        {artifactDigest && <small className="cc-digest">{t("boundDigest", { digest: artifactDigest })}</small>}
+        {artifactDigest && <RecordDetails text={t("boundDigest", { digest: artifactDigest })} />}
         {(!available.length || (artifactId && !bound)) && <small>{t("noPreview")}</small>}
         {!!available.length && (
           <>
             <div className="cc-row">
               {available.map((item) => {
                 const opened = previews.some(p => p.id === item.id);
+                // A third preview must not replace a version the reader is comparing.
+                const action = !board.writable || busy || (!opened && previews.length >= 2)
+                  ? undefined
+                  : () => opened ? close(item.id) : void open(item);
                 return (
-                  <button type="button" key={item.id} className="cc-sub" aria-pressed={opened} disabled={!board.writable || !!busy || (!opened && previews.length >= 2)} onClick={() => void toggle(item)}>
+                  <button type="button" key={item.id} className="cc-sub" aria-pressed={opened} disabled={!action} onClick={action}>
                     {busy === item.id ? t("checking") : t(bound === item ? "openBound" : "openPreview", { title: item.title })}
                   </button>
                 );
@@ -140,7 +139,7 @@ export function WorkEvidence({ board, entry }: { board: Board; entry: CouncilEnt
                         }}
                       />
                     )}
-                <small className="cc-digest">{t("digest", { digest: item.digest })}</small>
+                <RecordDetails text={t("digest", { digest: item.digest })} />
               </figure>
             ))}
           </div>

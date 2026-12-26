@@ -32,7 +32,6 @@ import { appThreadContext, callAppAction, ensureAppWorkspace, warmApps } from ".
 import { useApps } from "../../features/apps/useApps";
 import { useAppsSetup } from "../../features/apps/useAppsSetup";
 import { useRemoteApps } from "../../features/apps/useRemoteApps";
-import { useCouncil } from "../../features/council/useCouncil";
 import { COMMANDS, isCommandId } from "../../features/keyboard/catalog";
 import { runCommand, useCommand } from "../../features/keyboard/commands";
 import { useShortcutDispatcher } from "../../features/keyboard/useDispatcher";
@@ -115,6 +114,7 @@ import { useApprovals } from "./hooks/useApprovals";
 import { useAppSettings } from "./hooks/useAppSettings";
 import { useAppStartup } from "./hooks/useAppStartup";
 import { useAutoUpgradeSkills } from "./hooks/useAutoUpgradeSkills";
+import { useCouncilVisit } from "./hooks/useCouncilVisit";
 import { useFutureAccount } from "./hooks/useFutureAccount";
 import { useFutureSubscription } from "./hooks/useFutureSubscription";
 import { useHasProviders } from "./hooks/useHasProviders";
@@ -475,7 +475,7 @@ function ReadyAppShell({
   } = useRemotePeers(true);
   const councilActive = section === "council" && centerMode !== "new-chat";
   const authenticated = futureSessionStatus === "authenticated";
-  const council = useCouncil(authenticated, futureEmail, remotePeers, councilActive);
+  const { t: tCouncil } = useTranslation("council");
   useEffect(() => {
     if (councilActive && !authenticated)
       setSection("chat");
@@ -592,6 +592,7 @@ function ReadyAppShell({
     scopeLoading,
     scopeRemaining,
   } = useThreadStore();
+  const { council, visiting, remember } = useCouncilVisit(authenticated, futureEmail, remotePeers, councilActive, centerMode === "thread" && (section === "chat" || section === "workspace"), activeThread, activeRemote);
 
   // Start observing the active thread's agent session for real-time
   // settings-change events (model, thinking, name, cwd, etc.).
@@ -2693,6 +2694,15 @@ function ReadyAppShell({
             scroll positions, a draft and the mounted transcript all survive
             the trip. One display utility or the other, never both: the winner
             would depend on Tailwind's ordering rather than on this comment. */}
+                  {visiting && !terminalMaximized && (
+                    <div className="cc cc-return">
+                      <button type="button" data-testid="council-return" onClick={() => handleSectionChange("council")}>
+                        <span aria-hidden="true">←</span>
+                        {tCouncil("returnBrief")}
+                      </button>
+                      <small>{council.host}</small>
+                    </div>
+                  )}
                   <div className={terminalMaximized ? "hidden" : "flex min-h-0 min-w-0 flex-1"}>
                     <main ref={centerRef} className="min-w-0 flex-1 bg-surface">
                       {centerMode === "new-chat"
@@ -2965,9 +2975,10 @@ function ReadyAppShell({
                                           onRestoreArchived={handleRestoreThread}
                                         />
                                       )}
-                      {councilActive && authenticated && (
+                      {(councilActive || visiting) && authenticated && (
                         <Suspense fallback={null}>
                           <CouncilView
+                            parked={visiting}
                             council={council}
                             workspacePaths={council.target
                               ? (remoteCatalogs.find(catalog => catalog.desktopId === council.peer?.desktopId)?.workspaces ?? [])
@@ -2981,8 +2992,12 @@ function ReadyAppShell({
                             }}
                             onRemote={() => handleSectionChange("remote")}
                             onTakeOver={takeOverRemotePeer}
-                            onOpenRemote={openRemoteSession}
+                            onOpenRemote={(desktopId, sessionId) => {
+                              remember({ desktopId, sessionId });
+                              openRemoteSession(desktopId, sessionId);
+                            }}
                             onOpenLocal={(thread) => {
+                              remember({ threadId: thread.id, sessionId: thread.agentSessionId! });
                               selectThread(thread);
                               handleSelectThread(thread);
                             }}

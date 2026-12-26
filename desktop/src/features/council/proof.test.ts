@@ -35,3 +35,17 @@ describe("preview bytes", () => {
     await expect(check("image/png", "a".repeat(3 * 1024 * 1024))).rejects.toThrow();
   });
 });
+
+it("bounds JPEG frames before decoding and rejects missing or malformed markers", async () => {
+  const jpg = (...bytes: number[]) => check("image/jpeg", Buffer.from([255, 216, ...bytes]).toString("base64"));
+  await expect(jpg(255, 224, 0, 2, 255, 192, 0, 8, 8, 0, 8, 0, 12, 0)).resolves.toMatchObject({ mime: "image/jpeg" });
+  await expect(jpg(255, 193, 0, 8, 8, 0, 0, 0, 12, 0)).rejects.toThrow();
+  await expect(jpg(255, 194, 0, 8, 8, 0, 1, 255, 255, 0)).rejects.toThrow();
+  await expect(jpg(255, 224, 0, 1)).rejects.toThrow();
+  await expect(jpg(255, 224, 0, 88)).rejects.toThrow();
+  await expect(jpg(255, 218, 0, 2)).rejects.toThrow();
+  await expect(jpg(255, 224, 0, 2)).rejects.toThrow();
+  await expect(check("text/plain", "")).rejects.toThrow();
+  await expect(check("text/plain", "    ")).rejects.toThrow();
+  await expect(check("text/plain", "a".repeat(65537))).rejects.toThrow();
+});

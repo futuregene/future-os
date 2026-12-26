@@ -45,6 +45,8 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
         cwd: "studio",
         question: {
           id: "cover-v2",
+          phase: "plan",
+          background: say("印厂给了两份报价。印 100 本时青岚更省，印 600 本时暮色更省。选好后先打样，不直接付印。", "The printer sent two quotes. Mist costs less for 100 copies, Dusk for 600. We’ll order a proof first, not a print run."),
           brief: {
             kind: "estimate-v1",
             source: say("样刊报价 · 含制版和印刷，不含运费", "Printer quote · setup and printing, before shipping"),
@@ -106,7 +108,8 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
     })),
     incidents: [],
     memories: [{ id: "decision-1", revision: 1, projectId: "issue", kind: "decision", source: say("编辑会议", "Editorial meeting"), text: say("保留内页留白。", "Keep white space on inside pages."), access: "shareable", state: "active", required: true }],
-    policy: { revision: 1, mode: "fixed", coordinatorModel: "", profiles: [], learning: "observe", frozen: false },
+    policy: { revision: 1, mode: "fixed", coordinatorModel: "", profiles: [], learning: "propose", frozen: false },
+    improvements: [{ id: "proof", projectId: "issue", phase: "review", kind: "verification", sampleCount: 8, problemCount: 3, revision: 1, state: "suggested" }],
     trials: [],
     models: ["studio/editor"],
   };
@@ -120,6 +123,13 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   hosts.set(host, state);
   if (input.op === "enable")
     state.enabled = input.enabled;
+  if (input.op === "improvement") {
+    const item = state.improvements?.find(i => i.id === input.id && i.revision === input.revision);
+    if (item) {
+      item.state = input.action === "adopt" ? "active" : "withdrawn";
+      item.revision++;
+    }
+  }
   if (input.op === "answer") {
     const session = state.sessions.find(item => item.id === input.sessionId);
     if (session?.question?.id === input.questionId) {
@@ -158,7 +168,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     result.suggestion = { projectId, reason: input.projectId ? "explicit" : projectId ? "name" : "none", alternatives: [], model: state.models[0] };
   }
   if (input.op === "status" || !state.enabled)
-    Object.assign(result, { projects: [], sessions: [], entries: [], receipts: [], duties: [], memories: [], models: [] });
+    Object.assign(result, { projects: [], sessions: [], entries: [], receipts: [], duties: [], memories: [], models: [], improvements: [] });
   if ("requestId" in input)
     result.receipt = { requestId: input.requestId, status: input.op === "answer" ? "accepted" : "saved" };
   return result;

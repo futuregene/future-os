@@ -208,3 +208,237 @@ it("refuses dispatch without a durable reservation and does not replace corrupt 
   expect(writes()).toHaveLength(0);
   expect(localStorage.getItem(stored)).toBe("unreadable");
 });
+
+it("keeps distinct types of editor data through restart and refuses a competing window’s journal", () => {
+  const storage = "test-council";
+  const changed = vi.fn();
+  const first = new Book(host.scopeId, storage, changed);
+  const rows = [
+    ["memory", { text: "draft", source: "review", topic: "print", build: "v2", workId: "", phases: ["plan"] }],
+    ["feedback", "check this"],
+    ["target", { projectId: "issue", sessionId: "cover", cwd: "" }],
+    ["composer", { ...initial, refs: [{ id: "proof", title: "Proof" }] }],
+  ] as const;
+  for (const [type, value] of rows)
+    first.drafts.set(JSON.stringify([type]), value);
+  const second = new Book(host.scopeId, storage, changed);
+  for (const [type, value] of rows)
+    expect(second.drafts.get(JSON.stringify([type]))).toEqual(value);
+  second.drafts.delete(JSON.stringify(["feedback"]));
+  expect(second.reserve(change, "first")).toBeDefined();
+  expect(second.reserve(change, "duplicate")).toBeUndefined();
+  expect(first.reserve(change, "competing")).toBeUndefined();
+  expect(first.storageError).toBe(true);
+  expect(new Book(host.scopeId, storage, changed).receiptPage()).toEqual({ receiptIds: ["first"] });
+});
+
+it("never turns malformed draft data or an ambiguous reservation into a fresh writable journal", () => {
+  for (const invalid of [
+    {},
+    { drafts: [], pending: [{}] },
+    ...[["{}", {}], ["[]", {}], ["[]", 2], [JSON.stringify(["answer"]), { selectedIds: [1] }]].map(([key, value]) => ({ drafts: [[key, { version: "1", value }]], pending: [] })),
+  ]) {
+    const original = JSON.stringify(invalid);
+    localStorage.setItem("bad", original);
+    expect(() => new Book(host.scopeId, "bad", vi.fn())).toThrow();
+    expect(localStorage.getItem("bad")).toBe(original);
+  }
+});
+
+it("blocks inspection and dispatch with no active board, offline, or with a matching unconfirmed delivery", async () => {
+  host.enabled = false;
+  await render();
+  await submit();
+  await expect(council.inspect({ op: "suggest", phase: "plan", text: "test", intent: "delegate", references: [] }, () => null)).rejects.toThrow("COUNCIL_BLOCKED");
+  host.enabled = true;
+  host.agentAvailable = false;
+  await act(async () => council.refresh());
+  await submit();
+  host.agentAvailable = true;
+  host.entries[0]!.status = "unknown";
+  host.entries[0]!.text = change.text;
+  await act(async () => council.refresh());
+  await submit();
+  expect(writes()).toEqual([]);
+});
+
+it("discards an inspection whose async validation overlaps a new projection", async () => {
+  await render();
+  const read = council.inspect({ op: "suggest", phase: "plan", text: "test", intent: "delegate", references: [] }, async () => {
+    await act(async () => council.refresh());
+    return "stale";
+  });
+  await expect(read).rejects.toThrow("COUNCIL_STALE");
+});
+
+it("ignores a late dispatch failure after signing out", async () => {
+  await render();
+  let reject!: (reason: Error) => void;
+  ipc.mockImplementationOnce(() => new Promise((_, fail) => {
+    reject = fail;
+  }));
+  let result!: ReturnType<typeof council.mutate>;
+  act(() => {
+    result = council.mutate(change, key);
+  });
+  await render("alpha", false);
+  await act(async () => {
+    reject(new Error("COUNCIL_INVALID"));
+    expect(await result).toBeUndefined();
+  });
+  expect(council.notice).toBeUndefined();
+  expect(writes()).toHaveLength(1);
+});
+
+it.each(["status", "storage", "snapshot"])("discards a late %s result when the account changes mid-read", async (stage) => {
+  let resume!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  if (stage === "storage") {
+    vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async () => {
+      await wait;
+      return new ArrayBuffer(32);
+    });
+  }
+  ipc.mockImplementation(async (_, { input }: { input: CouncilRequest }) => {
+    if (input.op === stage)
+      await wait;
+    return structuredClone(host);
+  });
+  await render();
+  expect(council.snapshot).toBeUndefined();
+  expect(requests().pop()?.op).toBe(stage === "snapshot" ? "snapshot" : "status");
+  await render("alpha", false);
+  await act(async () => resume());
+  expect(council.book).toBeUndefined();
+  expect(council.enabled).toBe(false);
+  expect(council.problem).toBe("signIn");
+});
+
+it("requires sign-in on the host and drops an old board on a denied read", async () => {
+  await render();
+  update();
+  host.signedIn = false;
+  await act(async () => council.refresh());
+  expect(council.problem).toBe("signIn");
+  expect(council.book).toBeUndefined();
+  host.signedIn = true;
+  await act(async () => council.refresh());
+  expect(draft.text).toBe("");
+  ipc.mockRejectedValueOnce(new Error("COUNCIL_FORBIDDEN"));
+  await act(async () => council.refresh());
+  expect(council.problem).toBe("access");
+  expect(council.snapshot).toBeUndefined();
+});
+
+it("releases a refused send, but keeps the original ID locked if the response lacks a receipt", async () => {
+  await render();
+  update();
+  ipc.mockRejectedValueOnce(new Error("COUNCIL_AUTH_REQUIRED"));
+  await submit();
+  expect(council.locked(change)).toBe(false);
+  expect(draft.text).toBe(change.text);
+  ipc.mockResolvedValueOnce(structuredClone(host));
+  await submit();
+  expect(council.locked(change)).toBe(true);
+  expect(council.notice).toBe("unconfirmed");
+  expect(council.book?.receiptPage()).toMatchObject({ receiptIds: [writes()[1]!.requestId] });
+  expect(draft.text).toBe(change.text);
+});
+
+it("does not start a second poll while the first host read is pending", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (result: CouncilSnapshot) => void;
+    ipc.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = resolve;
+    }));
+    await render();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45000);
+    });
+    expect(requests()).toEqual([{ op: "status" }]);
+    await act(async () => finish(host));
+    expect(council.enabled).toBe(true);
+    expect(writes()).toHaveLength(0);
+  }
+  finally {
+    vi.useRealTimers();
+  }
+});
+
+it("protects both identical duty drafts across logout when a reservation cannot identify one editor", async () => {
+  const storage = await storageKey("alpha", "", host.scopeId);
+  const book = new Book(host.scopeId, storage, vi.fn());
+  const keys = ["Watch A", "Watch B"].map(title => JSON.stringify(["duty", "issue", null, null, title]));
+  const fields = { title: "Check quotes", sourceId: "cover", target: "r4", check: "match quote", freshnessMs: 60000, expiresAtMs: Date.now() + 600000 };
+  for (const editor of keys)
+    book.drafts.set(editor, fields);
+  book.drafts.set(key, { ...initial, text: "ordinary unsent work" });
+  expect(book.reserve({ op: "saveDuty", duty: { projectId: "issue", ...fields } }, "ambiguous")).toMatchObject({ draftKey: undefined });
+  book.clearUnsent();
+  const reopened = new Book(host.scopeId, storage, vi.fn());
+  expect(reopened.receiptPage()).toEqual({ receiptIds: ["ambiguous"] });
+  expect(reopened.drafts.has(key)).toBe(false);
+  for (const editor of keys)
+    expect(reopened.drafts.get(editor)).toEqual(fields);
+  reopened.reconcile([{ requestId: "ambiguous", status: "rejected" }]);
+  reopened.clearUnsent();
+  for (const editor of keys)
+    expect(reopened.drafts.has(editor)).toBe(false);
+});
+
+it("matches an unconfirmed dispatch to the requested project and session, not to similar work elsewhere", async () => {
+  const work = host.entries[0]!;
+  work.status = "pending";
+  work.text = ` ${change.text} `;
+  await render();
+  const target = { ...change, sessionId: work.sessionId, projectId: work.projectId };
+  expect(council.locked(target)).toBe(true);
+  expect(council.locked({ ...target, projectId: "other" })).toBe(false);
+  expect(council.locked({ ...target, sessionId: "elsewhere" })).toBe(false);
+  expect(writes()).toHaveLength(0);
+});
+
+it("does not invalidate a dispatch when the device is reselected or a refresh requested before the receipt", async () => {
+  await render();
+  update();
+  let finish!: () => void;
+  ipc.mockImplementationOnce((_, { input }) => new Promise((resolve) => {
+    finish = () => resolve({ ...host, receipt: { requestId: input.requestId, status: "accepted" } });
+  }));
+  let sent!: ReturnType<typeof council.mutate>;
+  act(() => {
+    sent = council.mutate(change, key);
+  });
+  const reads = requests().length;
+  await act(async () => {
+    council.select(council.target);
+    council.refresh();
+  });
+  expect(requests()).toHaveLength(reads);
+  expect(council.busy).toBe(true);
+  await act(async () => {
+    finish();
+    expect(await sent).toMatchObject({ status: "accepted" });
+  });
+  expect(writes()).toHaveLength(1);
+  expect(council.locked(change)).toBe(false);
+  expect(draft.text).toBe("");
+});
+
+it("ignores a failed account probe after the new account has already synced", async () => {
+  let refuse!: (error: Error) => void;
+  ipc.mockImplementationOnce(() => new Promise((_, reject) => {
+    refuse = reject;
+  }));
+  await render();
+  host.scopeId = "beta-scope";
+  await render("beta");
+  expect(council.snapshot?.scopeId).toBe("beta-scope");
+  await act(async () => refuse(new Error("COUNCIL_FORBIDDEN")));
+  expect(council.snapshot?.scopeId).toBe("beta-scope");
+  expect(council.problem).toBeUndefined();
+  expect(council.writable).toBe(true);
+});

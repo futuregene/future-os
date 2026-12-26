@@ -21,7 +21,7 @@ const ridges = Array.from({ length: 36 }, (_, i) => {
   }).join("");
 });
 
-function Landscape() {
+export function Landscape() {
   return (
     <svg viewBox="0 0 640 180" aria-hidden="true" className="cc-landscape">
       <circle cx="464" cy="65" r="29" fill="var(--cc-vermilion)" opacity="0.77" />
@@ -46,7 +46,7 @@ function QuestionCard({ item, desk }: { item: Question; desk: Desk }) {
           <small>{item.project?.name ?? item.title}</small>
         </span>
         <strong>{question.title}</strong>
-        <span className="cc-excerpt">{question.context || item.summary}</span>
+        <span className="cc-excerpt">{question.context || item.context.background || item.context.request || item.summary}</span>
         <span className="cc-link">
           {t("compare")}
           <ArrowRight size={15} />
@@ -61,7 +61,7 @@ function QuestionCard({ item, desk }: { item: Question; desk: Desk }) {
 
 function questionsFor(desk: Desk) {
   const questions = desk.board.snapshot.sessions.map(item => questionFor(desk.board, item)).filter((item): item is Question => !!item);
-  return questions.sort((a, b) => Number(invitation(b)) - Number(invitation(a)));
+  return questions.sort((a, b) => (a.context.dueMs ?? Infinity) - (b.context.dueMs ?? Infinity) || Number(invitation(b)) - Number(invitation(a)));
 }
 
 export function Today({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => void }) {
@@ -79,7 +79,7 @@ export function Today({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => 
   const active = duties.filter(d => d.state === "active" || d.state === "expired").sort((a, b) => Number(attention(b)) - Number(attention(a)));
   const gaps = active.filter(attention).length;
   const offline = !!board.problem || !board.snapshot.agentAvailable || board.peer?.agentAvailable === false;
-  const headline = offline ? "uncertain" : !questions.length && deferred ? "deferred" : inviteCount ? "create" : questions.length ? "decide" : outputs.length ? "ready" : approvals.length ? "permission" : gaps ? "gap" : "quiet";
+  const headline = board.snapshot.partial ? "partial" : offline ? "uncertain" : !questions.length && deferred ? "deferred" : inviteCount ? "create" : questions.length ? "decide" : outputs.length ? "ready" : approvals.length ? "permission" : gaps ? "gap" : "quiet";
   const date = new Intl.DateTimeFormat(i18n.language, { month: "long", day: "numeric", weekday: "long" });
   return (
     <>
@@ -94,7 +94,7 @@ export function Today({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => 
             {!!approvals.length && <button type="button" onClick={() => navigate("activity")}>{t("approvalCount", { n: approvals.length })}</button>}
             {!!deferred && <button type="button" onClick={() => navigate("all")}>{t("deferred", { n: deferred })}</button>}
             {!!gaps && <button type="button" className="cc-warn" onClick={() => go({ kind: "duties" })}>{t("gapCount", { n: gaps })}</button>}
-            {!allQuestions.length && !approvals.length && !gaps && <span>{t(offline ? "draftOnly" : "quietHint")}</span>}
+            {!board.snapshot.partial && !allQuestions.length && !approvals.length && !gaps && <span>{t(offline ? "draftOnly" : "quietHint")}</span>}
           </div>
         </div>
       </div>
@@ -125,7 +125,7 @@ export function Today({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => 
             </button>
           ))}
           {questions.slice(0, 2).map(item => <QuestionCard key={questionKey(item)} item={item} desk={desk} />)}
-          {!questions.length && !approvals.length && !review.length && <div className="cc-panel cc-pad"><p>{t(offline ? "agentOffline" : "example")}</p></div>}
+          {!board.snapshot.partial && !questions.length && !approvals.length && !review.length && <div className="cc-panel cc-pad"><p>{t(offline ? "agentOffline" : "example")}</p></div>}
           {questions.length > 2 && <button className="cc-link" type="button" onClick={() => navigate("all")}>{t("more", { n: questions.length - 2 })}</button>}
           {review.slice(0, 2).map(entry => <Row key={entry.id} title={entry.title} note={t("reviewResult")} onClick={() => go({ kind: "entry", entry })} />)}
           {entries.filter(e => e.pinned && !e.folded && !delivered(e) && !review.includes(e)).map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => go({ kind: "entry", entry })} />)}
@@ -191,7 +191,7 @@ export function All({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => vo
         projectId: owner(board, session.id)?.id,
         state,
         title,
-        body: item?.question.context || session.summary,
+        body: item?.question.context || item?.context.background || item?.context.request || session.summary,
         decision: !!item && !invitation(item),
         invite: !!item && invitation(item),
         deferred: !!item?.reminder,

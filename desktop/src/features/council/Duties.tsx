@@ -4,7 +4,7 @@ import { Activity, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { attention, dutyState } from "./navigation";
-import { Confirm } from "./Shared";
+import { Confirm, Fact, SourceLink } from "./Shared";
 import { useCouncilDraft } from "./useCouncil";
 
 export function DutyList({ desk, duties }: { desk: Desk; duties: CouncilDuty[] }) {
@@ -116,22 +116,10 @@ export function DutyDetail({ desk, duty }: { desk: Desk; duty: CouncilDuty }) {
       <small>{[board.host, project?.name, t("revision", { n: revision })].join(" · ")}</small>
       <h1>{title}</h1>
       <b>{[state, duty.coverage, duty.health].map(s => t(`state.${s}`)).join(" · ")}</b>
-      <p>
-        {t("target")}
-        {" "}
-        ·
-        {" "}
-        {target}
-      </p>
+      <Fact label={t("target")} text={target} />
       <p>{duty.check}</p>
       <small>{t("dutyTimeline", { interval: duty.freshnessMs / 60000, expires: time(duty.expiresAtMs) })}</small>
-      <button type="button" disabled={!!board.problem} onClick={() => desk.conversation(sourceId)}>
-        {t("sourceSession")}
-        {" "}
-        ·
-        {" "}
-        {source?.title ?? sourceId}
-      </button>
+      <SourceLink desk={desk} sessionId={sourceId} label={`${t("sourceSession")} · ${source?.title ?? sourceId}`} />
       <h3>{t("evidence")}</h3>
       {duty.lastCheckMs && <small>{time(duty.lastCheckMs)}</small>}
       <p>{duty.evidence || t("noEvidence")}</p>

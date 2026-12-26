@@ -7,7 +7,7 @@ import { formatDateTime } from "../../lib/date";
 import { DutyList } from "./Duties";
 import { Memory } from "./Memory";
 import { delivered, owner, questionFor } from "./navigation";
-import { Confirm, Row } from "./Shared";
+import { Confirm, RecordDetails, Row, SourceLink } from "./Shared";
 
 export function Projects({ desk }: { desk: Desk }) {
   const { t } = useTranslation("council");
@@ -95,7 +95,11 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
         <button type="button" className="cc-sub" disabled={paused} onClick={() => desk.go({ kind: "draft", projectId: id, title: "" })}>{t("intent.duty")}</button>
       </div>
       {!!duties.length && <DutyList desk={desk} duties={duties} />}
-      <h2>{t("participate")}</h2>
+      {snapshot.sessions.filter(session => sessionIds.includes(session.id)).map((session) => {
+        const item = questionFor(board, session);
+        return item && <Row key={session.id} title={item.question.title} note={t(item.context.kind === "invitation" ? "invite" : "decision")} onClick={() => desk.go({ kind: "review", questions: [item] })} />;
+      })}
+      <h2 className="cc-divider">{t("participate")}</h2>
       <div className="cc-row">
         {(["delegate", "decisions", "explore", "lead"] as const).map(mode => (
           <button
@@ -185,10 +189,10 @@ export function SessionDetail({ desk, session }: { desk: Desk; session: CouncilS
         </div>
       )}
       <div className="cc-row">
-        <button type="button" className="cc-primary" disabled={!!board.problem} onClick={() => desk.conversation(session.id)}>{t(approval ? "authorize" : "conversation")}</button>
+        <SourceLink desk={desk} sessionId={session.id} label={t(approval ? "authorize" : "conversation")} />
         {question && <button type="button" className="cc-sub" onClick={() => desk.go({ kind: "review", questions: [question] })}>{question.question.title}</button>}
       </div>
-      <small>{[session.cwd, session.model, session.runId].filter(Boolean).join(" · ")}</small>
+      <RecordDetails text={[session.cwd, session.model, session.runId].filter(Boolean).join(" · ")} />
       <div className="cc-row">
         <label>
           {t("project")}
