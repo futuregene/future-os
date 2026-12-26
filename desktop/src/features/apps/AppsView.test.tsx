@@ -2573,6 +2573,39 @@ it("shows the same empty state on a supported remote desktop and creates there",
   expect(onCreateApp).not.toHaveBeenCalled();
 });
 
+it("ignores a previous desktop's late list even when the app IDs match", async () => {
+  let finish!: (value: AppsSnapshot) => void;
+  const slow = new Promise<AppsSnapshot>((resolve) => {
+    finish = resolve;
+  });
+  invokeCommand.mockImplementation(async (command, args) => {
+    if (command !== "remote_peer_request")
+      return undefined;
+    return (args as { desktopId: string }).desktopId === "desktop_studio"
+      ? slow
+      : snapshot([{ ...APPS[1]!, title: "Other desktop app" }]);
+  });
+  view(snapshot([]), { remotePeers: [remotePeer(), { ...remotePeer(), desktopId: "other", pairId: "pair2", name: "Other" }] });
+  await selectDesktop("desktop_studio");
+  await selectDesktop("other");
+  expect(card("Other desktop app")).toBeTruthy();
+  await act(async () => finish(snapshot(APPS)));
+  await flushRemote();
+  expect(container.textContent).not.toContain("Trade OS");
+  expect(card("Other desktop app")).toBeTruthy();
+});
+
+it("dismisses a remote delete confirmation when its desktop leaves instead of targeting a local namesake", async () => {
+  invokeCommand.mockResolvedValue(snapshot(APPS));
+  view(snapshot(APPS), { remotePeers: [remotePeer()] });
+  await selectDesktop("desktop_studio");
+  await click(card("Nebula").querySelector<HTMLButtonElement>("[data-app-delete]")!);
+  expect(container.querySelector("[role='dialog']")).not.toBeNull();
+  view(snapshot(APPS));
+  await flushRemote();
+  expect(container.querySelector("[role='dialog']")).toBeNull();
+});
+
 it("supports rename, pin, delete and reorder on a remote desktop's app list", async () => {
   const remoteApps = () => snapshot(APPS.map(app => ({ ...app })));
   const sent: Record<string, unknown>[] = [];
