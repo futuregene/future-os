@@ -15,16 +15,22 @@ A **green dot** beside Council at the top left means there are new briefs this d
 **Settings → Council** has two independent switches, both off by default:
 
 - **Open Council on startup** opens the selected computer’s Council on the next normal launch of this device. On a phone, connect to that computer. Council won't interrupt a conversation opened from a notification, take over after you start typing or redirect you to a different computer if the target is unavailable.
-- **Organize conversations automatically** checks a batch of ordinary conversations started outside Council about every 15 minutes after the first history scan completes, while your work computer is online and signed in. For example, an explicit reference to “Project MeadowLark” can add a conversation to MeadowLark or create the project if the name is clear and there is no match. This runs on the work computer without calling a model, sending messages or moving files. Turning it off stops future filing but keeps the projects.
+- **Organize conversations automatically** checks a batch of ordinary conversations started outside Council about every 15 minutes after the first history scan completes, while your work computer is online and signed in. For example, an explicit reference to “Project MeadowLark” can add a conversation to MeadowLark or create the project if the name is clear and there is no match. This runs on the work computer without sending messages or moving files. By default, no model is called. Turning it off stops future filing but keeps the projects.
 
-Council leaves assigned and manually removed conversations alone. It skips active conversations, unanswered questions, lengthy histories and uncertain matches. If you skipped the initial scan, rescan from Projects to complete it. You can also review suggestions manually.
+Council leaves assigned and manually removed conversations alone. It skips active conversations and unanswered questions. Default filing also skips lengthy histories and uncertain matches. If you skipped the initial scan, rescan from Projects to complete it. You can also review suggestions manually.
+
+### Optional: let a local model organize conversations
+
+The default groups conversations by matching text. The work computer can also [use a local model](../design/council.md#let-a-local-model-decide-project-membership) to recognize the same work described in different ways. It gets titles and short excerpts of your requests and can page through samples of your messages and the assistant’s replies. The first scan offers suggestions only. If automatic filing is also enabled, subsequent passes can use existing projects, create new ones or defer. Check the first results before enabling automatic filing: the model can make mistakes.
+
+This is independent of your coordinator model. Use only a trusted local service for these excerpts. If inference fails, retry the initial scan. Background filing will not substitute a different strategy and write its decisions.
 
 ### Review your projects first
 
 The first visit on this computer starts with **Organizing conversation history**. Council walks the available ordinary conversations across workspaces. The work computer reads your messages and the assistant’s replies and groups them by subject locally. It does not call an external model or consume model credits. Pairing another phone does not require another scan.
 
 - **Progress:** The counters show processed conversations and distinct messages read. Long conversations use excerpts from the beginning, middle and end. Excluded conversations, partial reads and read failures are reported separately. Council does not read the bodies of deleted, archived or inaccessible conversations.
-- **Results:** Projects opens automatically when the scan finishes. Existing projects remain in place. Page through the suggestions. “One more proof” and “Those two printers” might both discuss the spring issue. Different wording can lead to separate suggestions. Large topics are also divided into batches of up to eight conversations.
+- **Results:** Projects opens automatically when the scan finishes. Existing projects remain in place. Page through the suggestions. “One more proof” and “Those two printers” might both discuss the spring issue. Different wording can lead to separate suggestions. Large topics are also divided into batches of up to 32 conversations.
 - **Your choice:** Rename a group, uncheck unrelated conversations, then choose **Create project** and confirm. Original conversations and files stay where they are. Already assigned conversations are not reassigned. Busy, waiting or unverified conversations are read-only. Stale suggestions are hidden or refused.
 - **Come back later:** Skip to Today and rescan from Projects whenever you like. Turning Council off clears suggestions, not confirmed projects.
 

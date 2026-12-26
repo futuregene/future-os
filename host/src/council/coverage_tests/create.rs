@@ -221,3 +221,36 @@ async fn probe_rechecks_visibility_activity_and_questions_then_replays_without_a
     assert!(mock.requests_of("prompt").is_empty());
     sign_out().await;
 }
+
+#[test]
+fn a_large_confirmed_topic_is_one_project_with_one_atomic_membership_check() {
+    let mut db = setup();
+    let rows: Vec<_> = (0..=crate::council::create::MAX_MEMBERS)
+        .map(|i| json!({"id":format!("chat{i}"),"status":"completed","submitStamp":"raw"}))
+        .collect();
+    let too_many = observed(&db, &rows);
+    assert_eq!(
+        crate::council::create::selection(&too_many).unwrap_err(),
+        INVALID
+    );
+    let rows = &rows[..crate::council::create::MAX_MEMBERS];
+    let req = observed(&db, rows);
+    let mut changed = rows.to_vec();
+    changed.last_mut().unwrap()["submitStamp"] = "later".into();
+    assert_eq!(
+        store_bound(&mut db, &req, false, None, &changed).unwrap_err(),
+        "COUNCIL_STALE"
+    );
+    assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
+    let saved = store_bound(&mut db, &req, false, None, rows).unwrap();
+    assert_eq!(store(&mut db, &req, false).unwrap(), saved);
+    let projects = ledger::membership(&db).unwrap();
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        projects["projects"][0]["sessionIds"]
+            .as_array()
+            .unwrap()
+            .len(),
+        rows.len()
+    );
+}
