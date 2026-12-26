@@ -14,8 +14,14 @@ describe('Council native brief contract', () => {
     expect(councilTourKey).toBeTruthy();
     const en = councilTour(false);
     const zh = councilTour(true);
-    expect(en.map(x => x.key)).toEqual(['start', 'brief', 'project', 'watch', 'result']);
+    expect(en.map(x => x.key)).toEqual(['start', 'compose', 'brief', 'project', 'watch', 'more']);
     expect(zh.map(x => x.key)).toEqual(en.map(x => x.key));
+    for (const cn of [true, false]) {
+      const phone = councilTour(cn, true);
+      expect(phone.map(x => x.key)).toEqual(en.map(x => x.key));
+      expect(phone[1].body).not.toBe(councilTour(cn)[1].body);
+      expect(phone[5].body).toContain(cn ? '军机处使用指南' : 'Council guide');
+    }
     expect(zh[0].title).toBe('事情交给我，时间留给你。');
     en.forEach((step, i) => expect(step.body).not.toBe(zh[i]!.body));
   });

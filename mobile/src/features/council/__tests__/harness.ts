@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { createElement, useEffect } from "react";
+import { createElement, useEffect, type ComponentRef } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { Text, TextInput } from "react-native";
+import { Text, TextInput, View } from "react-native";
+import { Guide } from "../Guide";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { councilTourKey, type CouncilPreview, type CouncilRequest, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { councilScene } from "../../../../shot/mock/council";
@@ -116,6 +117,29 @@ function setupProof(bound: boolean) {
   if (bound) { entry.artifactId = a.id; entry.artifactDigest = a.digest; }
   else { entry.status = "accepted"; delete entry.buildId; }
   return entry;
+}
+
+// Feed real anchor refs the measurements that native layout would provide.
+// The layer is intentionally offset in its window, not rooted at (0, 0).
+export function layoutTour(width = 320, height = 640) {
+  const guide = tree.root.findByType(Guide).props.guide;
+  const layer = tree.root.findAllByType(View).find(node => node.props.testID === "council-tour")!;
+  const measure = (view: ComponentRef<typeof View>, x: number, y: number, w: number, h: number) => {
+    const read = jest.fn((done: Parameters<ComponentRef<typeof View>["measureInWindow"]>[0]) => done(x + 18, y + 11, w, h));
+    view.measureInWindow = read;
+    return read;
+  };
+  const overlay = measure(layer.instance, 0, 0, width, height);
+  const anchors = guide.anchors;
+  const start = measure(anchors.start.current, 54, 39, 94, 28);
+  measure(anchors.compose.current, 12, height - 149, width - 24, 56);
+  measure(anchors.brief.current, 12, height - 89, 92, 48);
+  measure(anchors.project.current, width / 2 - 46, height - 89, 92, 48);
+  measure(anchors.watch.current, width - 104, height - 89, 92, 48);
+  measure(anchors.more.current, width - 54, 29, 48, 48);
+  const resize = () => act(() => { layer.props.onLayout(); });
+  resize();
+  return { layer, overlay, start, resize, anchors };
 }
 
 const screen = () => createElement(CouncilScreen, props);

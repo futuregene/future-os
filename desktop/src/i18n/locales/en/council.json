@@ -333,8 +333,7 @@
     "skip": "Skip",
     "previous": "Back",
     "next": "Next",
-    "done": "Done",
-    "example": "Example"
+    "done": "Done"
   },
   "partial": "Some conversations haven’t synced. There may be more to review. Refresh in a moment.",
   "returnBrief": "Back to brief",

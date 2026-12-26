@@ -766,14 +766,17 @@ function escape(composing = false) {
 }
 
 describe("guided entry and reading a brief", () => {
-  it("steps through the shared examples only on request and lets a reader skip or replay without touching a draft", async () => {
+  it("walks the real controls and lets a reader skip or replay without touching a draft", async () => {
     localStorage.removeItem(councilTourKey);
     await render();
     const tour = councilTour(false);
     for (const [i, step] of tour.entries()) {
       const page = find(`.cc-tour[data-step=${step.key}]`);
-      expect(document.activeElement).toBe(page.querySelector("h1"));
-      for (const copy of [step.title, step.body, step.example, step.action])
+      expect(document.activeElement).toBe(page.querySelector("h3"));
+      expect(container.querySelector(".cc-page > [inert] .cc-compose textarea")).not.toBeNull();
+      expect(container.querySelectorAll(".cc-tour-tip")).toHaveLength(1);
+      expect(container.querySelectorAll("nav [data-tip]")).toHaveLength(3);
+      for (const copy of [step.title, step.body])
         expect(page.textContent).toContain(copy);
       if (i === 1) {
         await click("Back");
@@ -795,6 +798,72 @@ describe("guided entry and reading a brief", () => {
     expect(find(".cc-tour").dataset.step).toBe("start");
     await escape();
     expect(container.querySelector(".cc-tour")).toBeNull();
+    expect(mutations()).toEqual([]);
+  });
+
+  it("anchors to the visible question and falls back to the Briefs tab on a short or scrolled pane", async () => {
+    localStorage.removeItem(councilTourKey);
+    let resize!: () => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(measure: () => void) { resize = measure; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    await render();
+    const layer = find(".cc-tour");
+    const card = find(".cc-tour-tip");
+    const ring = find(".cc-tour-ring");
+    const rect = (selector: string, left: number, top: number, width: number, height: number) => {
+      vi.spyOn(find(selector), "getBoundingClientRect").mockReturnValue(new DOMRect(left, top, width, height));
+    };
+    Object.defineProperty(layer, "clientHeight", { value: 820 });
+    Object.defineProperty(card, "offsetWidth", { value: 350 });
+    rect(".cc-tour", 200, 40, 960, 820);
+    rect(".cc-task", 280, 275, 460, 165);
+    rect(".cc-scroll", 200, 140, 960, 540);
+    rect("[data-tip=today]", 376, 40, 74, 55);
+    rect(".cc-compose", 280, 700, 800, 55);
+    const key = (target: HTMLElement, value: string, shiftKey = false, isComposing = false) => act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: value, shiftKey, isComposing, bubbles: true, cancelable: true }));
+    });
+    await key(find(".cc-tour h3"), "Tab", true);
+    expect(document.activeElement).toBe(button("Next"));
+    await key(button("Next"), "Tab");
+    expect(document.activeElement).toBe(button("Skip"));
+    await key(button("Skip"), "Tab", true);
+    expect(document.activeElement).toBe(button("Next"));
+    await key(button("Skip"), "Tab");
+    await key(layer, "ArrowRight", false, true);
+    expect(layer.dataset.step).toBe("start");
+    await key(layer, "ArrowRight");
+    expect(card.dataset.side).toBe("above");
+    expect(ring.style.left).toBe("75px");
+    expect(card.style.left).toBe("305px");
+    await key(layer, "ArrowRight");
+    expect(ring.style.top).toBe("230px");
+    rect(".cc-task", 280, 82, 460, 165);
+    resize();
+    expect(ring.style.left).toBe("171px");
+    expect(card.dataset.side).toBe("below");
+    await key(layer, "ArrowLeft");
+    expect(layer.dataset.step).toBe("compose");
+    await click("Skip");
+    expect(disconnect).toHaveBeenCalled();
+    expect(mutations()).toEqual([]);
+  });
+
+  it("keeps the tour usable with no questions and no project", async () => {
+    local.sessions = [];
+    local.projects = [];
+    await render();
+    await click("Council guide");
+    await click("Next");
+    await click("Next");
+    expect(find(".cc-tour").dataset.step).toBe("brief");
+    expect(find("[data-tip=today]").textContent).toBe("Briefs");
+    await escape();
+    expect(container.querySelector("[inert]")).toBeNull();
     expect(mutations()).toEqual([]);
   });
 

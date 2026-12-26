@@ -1,11 +1,11 @@
 import {
   response, setResponse, tree, api, messages, action, mount,
   press, controller, Harness, answer, screen, input, more,
-  mutations,
+  mutations, layoutTour,
 } from "./harness";
 import { createElement } from "react";
 import { act } from "react-test-renderer";
-import { AccessibilityInfo, AppState } from "react-native";
+import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { councilTour, councilTourKey, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { answerKey, composeKey, questions } from "../routes";
@@ -25,8 +25,8 @@ test("storage failure blocks sends, retry saves only the local draft, and an unr
   expect(action("Send").props.disabled).toBeFalsy();
   expect((await readJournal(storageKey("mac", "shot"))).drafts[composeKey({})]?.text).toBe("stay here");
   expect(mutations()).toEqual([]);
-  jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockRejectedValueOnce(new Error("unknown"));
-  await more("guide"); expect(messages()).toContain(councilTour(false)[0].title); await press("Skip");
+  await more("guide"); layoutTour(); expect(messages()).toContain(councilTour(false, true)[0].title); await press("Skip");
+  expect(action("Send").props.disabled).toBeFalsy();
 });
 
 test("restored draft data rejects wrong types and duplicate receipt IDs before anything is sent", async () => {
