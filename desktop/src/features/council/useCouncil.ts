@@ -4,16 +4,10 @@ import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } f
 import { useTranslation } from "react-i18next";
 import { usePolling } from "../../lib/usePolling";
 import { peerBadgeText } from "../remote-peer/peerIcons";
-import { councilError, councilRequest, operationKey, peerKey, targetIssue } from "./client";
+import { councilError, councilRequest, peerKey, targetIssue } from "./client";
+import { Book, lockKey, storageKey } from "./outbox";
 
 type Inspection = Omit<Extract<CouncilRequest, { op: "preview" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "suggest" }>, "scopeId">;
-
-interface Book {
-  scopeId: string;
-  drafts: Map<string, unknown>;
-  pending: Map<string, { requestId: string; op: CouncilMutation["op"]; draftKey?: string; draft?: unknown }>;
-  answered: Set<string>;
-}
 
 interface Projection {
   account: Map<string, Book>;
@@ -26,19 +20,9 @@ interface Projection {
   book: Book;
 }
 
-function reconcile(book: Book, receipts: CouncilReceipt[]) {
-  for (const [key, { requestId, op, draftKey, draft }] of book.pending) {
-    const receipt = receipts.find(item => item.requestId === requestId);
-    const confirmed = op === "answer" || op === "submit" ? "accepted" : "saved";
-    if (receipt && (receipt.status === confirmed || receipt.status === "rejected")) {
-      book.pending.delete(key);
-      // A late confirmation may clear the original draft, never a newer edit.
-      if (receipt.status === confirmed && draftKey && book.drafts.get(draftKey) === draft)
-        book.drafts.delete(draftKey);
-      if (receipt.status === "accepted" && op === "answer")
-        book.answered.add(key);
-    }
-  }
+function receiptNotice(receipt: CouncilReceipt) {
+  const reason = receipt.detail && councilError(receipt.detail);
+  return receipt.status === "rejected" && reason && reason !== "unconfirmed" ? reason : `receipt.${receipt.status}`;
 }
 
 /** One active execution host. The shell retains unsent text, never credentials or a second live feed. */
@@ -52,6 +36,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
   const { account } = useMemo(() => ({ account: new Map<string, Book>(), signedIn, identity }), [signedIn, identity]);
+  const lastAccountRef = useRef(account);
+  const liveRef = useRef<Projection | undefined>(undefined);
+  const [, storageChanged] = useReducer((n: number) => n + 1, 0);
   const peer = peers.find(item => peerKey(item) === target);
   const issue = targetIssue(peer, target);
   const active = open || settings;
@@ -78,9 +65,11 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     setNotice(undefined);
     setChecking(true);
     if (!signedIn) {
+      lastAccountRef.current.forEach(book => book.clearUnsent());
       setTarget("");
       setProjection(undefined);
     }
+    lastAccountRef.current = account;
     if (issue === "revoked" || issue === "unsupported") {
       account.delete(target);
       setProjection(undefined);
@@ -107,26 +96,39 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       if (token !== epochRef.current)
         return;
       if (!status.signedIn) {
+        account.get(target)?.clearUnsent();
         account.delete(target);
         setProjection(undefined);
         setFailure("signIn");
         return;
       }
       const { scopeId, enabled } = status;
-      const oldBook = account.get(target);
-      if (current && current.scopeId !== scopeId)
+      let book = account.get(target);
+      if (current && current.scopeId !== scopeId) {
+        liveRef.current = undefined;
+        setProjection(undefined);
         setNotice(undefined);
-      const book: Book = oldBook?.scopeId === scopeId && enabled ? oldBook : { scopeId, drafts: new Map(), pending: new Map(), answered: new Set() };
-      account.set(target, book);
+      }
+      if (book?.scopeId !== scopeId) {
+        const storage = await storageKey(identity, target, scopeId);
+        if (token !== epochRef.current)
+          return;
+        book = new Book(scopeId, storage, storageChanged);
+        account.set(target, book);
+      }
+      if (!enabled)
+        book.clearUnsent();
       const base = { account, target, scopeId, enabled, book };
       if (current?.scopeId !== scopeId || !enabled || !active)
         setProjection(base);
       if (enabled && active) {
         const memoryProject = current?.scopeId === scopeId ? project : undefined;
-        const snapshot = await councilRequest(target, peer, { op: "snapshot", scopeId, projectId: memoryProject });
+        const snapshot = await councilRequest(target, peer, { op: "snapshot", scopeId, projectId: memoryProject, ...book.receiptPage() });
         if (token !== epochRef.current)
           return;
-        reconcile(book, snapshot.receipts);
+        const settled = book.reconcile(snapshot.receipts);
+        if (settled)
+          setNotice(receiptNotice(settled));
         setProjection({ ...base, snapshot, memoryProject, at: Date.now() });
       }
       setFailure(undefined);
@@ -151,11 +153,17 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   });
 
   const snapshot = current?.snapshot;
-  const problem = !signedIn ? "signIn" : issue ?? failure ?? (checking ? "checking" : undefined);
+  const problem = !signedIn ? "signIn" : issue ?? failure ?? (current?.book.storageError ? "loadError" : checking ? "checking" : undefined);
   const writable = !problem && !busy && !!current;
+  useLayoutEffect(() => {
+    liveRef.current = writable ? current : undefined;
+    return () => {
+      liveRef.current = undefined;
+    };
+  }, [writable, current]);
   const canSend = writable && !!snapshot?.agentAvailable && (!peer || peer.agentAvailable);
   const locked = (change: CouncilMutation) => {
-    const key = operationKey(change);
+    const key = lockKey(change);
     if (change.op === "submit" && snapshot?.entries.some(item => item.kind === "work" && (item.status === "pending" || item.status === "unknown") && item.text.trim() === change.text.trim() && (!change.sessionId || item.sessionId === change.sessionId) && (!change.projectId || item.projectId === change.projectId)))
       return true;
     return current?.book.pending.has(key) || current?.book.answered.has(key);
@@ -164,13 +172,15 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   // Read on demand only. A preview or suggestion must never replace the live
   // projection (in particular, its receipts and project-scoped memory).
   async function inspect<T>(request: Inspection, read: (view: CouncilSnapshot) => T | Promise<T>): Promise<T> {
-    if (!current?.enabled || !snapshot || !writable || sendingRef.current)
+    if (!current?.enabled || liveRef.current !== current || !snapshot || !writable || sendingRef.current)
       throw new Error("COUNCIL_BLOCKED");
     const token = epochRef.current;
     try {
       const view = await councilRequest(target, peer, { ...request, scopeId: current.scopeId });
+      if (token !== epochRef.current || liveRef.current !== current)
+        throw new Error("COUNCIL_STALE");
       const value = await read(view);
-      if (token !== epochRef.current)
+      if (token !== epochRef.current || liveRef.current !== current)
         throw new Error("COUNCIL_STALE");
       return value;
     }
@@ -187,42 +197,50 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   }
 
   async function mutate(change: CouncilMutation, draftKey?: string): Promise<CouncilReceipt | undefined> {
-    if (!current || !writable || sendingRef.current || locked(change))
+    if (!current || liveRef.current !== current || !writable || sendingRef.current || locked(change))
       return;
     if (change.op !== "enable" && (!current.enabled || !snapshot))
       return;
     if ((change.op === "answer" || change.op === "submit") && !canSend)
+      return;
+    const { scopeId, book } = current;
+    const requestId = crypto.randomUUID();
+    const item = book.reserve(change, requestId, draftKey);
+    if (!item)
       return;
     const token = ++epochRef.current;
     readingRef.current = false;
     sendingRef.current = true;
     setBusy(true);
     setNotice(undefined);
-    const { scopeId, book } = current;
-    const key = operationKey(change);
-    const requestId = crypto.randomUUID();
-    book.pending.set(key, { requestId, op: change.op, draftKey, draft: draftKey ? book.drafts.get(draftKey) : undefined });
     try {
       const result = await councilRequest(target, peer, { ...change, requestId, scopeId });
       if (token !== epochRef.current)
         return;
-      const receipt = result.receipt;
+      const receipts = result.receipt ? [result.receipt, ...result.receipts] : result.receipts;
+      const receipt = receipts.find(r => r.requestId === requestId && (r.status === item.expected || r.status === "rejected"))
+        ?? receipts.find(r => r.requestId === requestId && (r.status === "pending" || r.status === "unknown"));
+      const unchanged = book.unchanged(item);
+      book.reconcile(receipts);
       if (!result.enabled)
-        account.delete(target);
+        book.clearUnsent();
       setProjection({ ...current, enabled: result.enabled, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
-      if (!receipt || receipt.requestId !== requestId)
+      if (!receipt)
         throw new Error("COUNCIL_NO_RECEIPT");
-      reconcile(book, [receipt]);
-      const reason = receipt.detail && councilError(receipt.detail);
-      setNotice(receipt.status === "rejected" && reason && reason !== "unconfirmed" ? reason : `receipt.${receipt.status}`);
-      return receipt;
+      setNotice(receiptNotice(receipt));
+      // A successful caller may reset its editor or navigate away. A later
+      // edit owns this slot now; the receipt still belongs on the board.
+      return unchanged ? receipt : undefined;
     }
     catch (error) {
       if (token !== epochRef.current)
         return;
       const code = councilError(error);
-      if (code !== "unconfirmed")
-        book.pending.delete(key);
+      // Scope/transport/projection failures are possible after admission.
+      // Only explicit pre-admission refusals can release without a receipt.
+      const reason = /\bCOUNCIL_[A-Z_]+\b/.exec(String(error))?.[0].slice("COUNCIL_".length);
+      if (reason && (/^(?:CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(reason) || (change.op === "snooze" && reason === "LIMIT")))
+        book.reconcile([{ requestId, status: "rejected" }]);
       if (code === "access")
         setProjection(undefined);
       setNotice(code);
@@ -238,6 +256,8 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
 
   function select(value: string) {
     if (value !== target) {
+      liveRef.current = undefined;
+      invalidate();
       setProject(undefined);
       setProjection(undefined);
       setTarget(value);

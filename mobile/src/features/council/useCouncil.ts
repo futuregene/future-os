@@ -3,7 +3,7 @@ import { AppState } from "react-native";
 import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemoteControls } from "../../remote/RemoteContext";
 import { randomId } from "../../remote/codec";
-import { readJournal, reconcile, storageKey, writeJournal, type Draft, type Journal } from "./journal";
+import { readJournal, receiptPage, reconcile, storageKey, terminalReceipt, writeJournal, type Draft, type Journal } from "./journal";
 import { labels, useWords, type Words } from "./ui";
 
 export function problem(w: Words, code: string) {
@@ -42,7 +42,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   const generation = useRef(0);
   const alive = useRef(false);
   const connected = useRef(false);
-  const currentRefresh = useRef<(() => Promise<void>) | undefined>(undefined);
+  const nextReceipt = useRef<string | undefined>(undefined);
   const save = useCallback(async (next: Journal) => {
     local.current = next;
     setJournal(next);
@@ -91,11 +91,14 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   const refresh = useCallback(async () => {
     if (!online || !ready || writing.current || !alive.current) return;
     currentData.current = undefined;
+    inspecting.current = false;
+    setBusy(false);
     const seq = ++generation.current;
     setLoading(true);
     try {
-      const reply = await request(desktopId, { op: "snapshot", scopeId, projectId });
-      if (seq === generation.current) apply(reply, projectId);
+      const page = receiptPage(local.current?.pending ?? [], nextReceipt.current);
+      const reply = await request(desktopId, { op: "snapshot", scopeId, projectId, ...page.query });
+      if (seq === generation.current && apply(reply, projectId)) nextReceipt.current = page.next;
     } catch (error) {
       if (seq !== generation.current) return;
       setFresh(false);
@@ -108,27 +111,35 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     return () => clearTimeout(timeout);
   }, [synced]);
   useEffect(() => {
+    // A lost transport may never settle its Promise. Detach its UI lock on
+    // reconnect/backgrounding, not its durable reservation. Only the new
+    // generation can settle the slot or change the current projection.
+    const detach = () => {
+      currentData.current = undefined;
+      generation.current += 1;
+      writing.current = false;
+      inspecting.current = false;
+    };
     connected.current = online;
-    currentRefresh.current = refresh;
     const start = setTimeout(() => {
-      if (!online) { setFresh(false); setLoading(false); }
+      if (!online) { setBusy(false); setFresh(false); setLoading(false); }
       else void refresh();
     }, 0);
     const foreground = AppState.addEventListener("change", state => {
       if (state === "active") void refresh();
-      else { currentData.current = undefined; generation.current += 1; setFresh(false); setLoading(false); }
+      else { detach(); setBusy(false); setFresh(false); setLoading(false); }
     });
     // Reconcile uncertain sends by their original IDs; never replay their bodies.
     const poll = setInterval(() => {
       if (local.current?.pending.length && AppState.currentState === "active" && !writing.current) void refresh();
     }, 20_000);
-    return () => { currentData.current = undefined; connected.current = false; generation.current += 1; clearTimeout(start); clearInterval(poll); foreground.remove(); };
+    return () => { detach(); connected.current = false; clearTimeout(start); clearInterval(poll); foreground.remove(); };
   }, [online, refresh]);
   const locked = !online || !fresh || busy || loading || !journal || storageError;
   const blocked = (slot: string) => locked || !!journal?.pending.some(item => item.slot === slot);
   function edit(slot: string, patch: Partial<Draft> | null) {
     const current = local.current;
-    if (!current) return;
+    if (!current || !alive.current || (patch === null && current.pending.some(p => p.slot === slot))) return;
     const drafts = { ...current.drafts };
     if (patch === null) delete drafts[slot];
     else drafts[slot] = { ...(drafts[slot] ?? { text: "" }), ...patch, version: randomId("draft") };
@@ -166,8 +177,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
         currentData.current = undefined; setData(undefined); setFresh(false); void recheck();
       } else if (code && /STALE|CONFLICT|NOT_FOUND/.test(code)) void refresh();
     } finally {
-      inspecting.current = false;
-      if (alive.current) setBusy(false);
+      if (seq === generation.current) { inspecting.current = false; setBusy(false); }
     }
   }
   async function send(mutation: CouncilMutation, slot: string = mutation.op): Promise<CouncilReceipt | undefined> {
@@ -179,7 +189,9 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     const seq = ++generation.current;
     let checkAfter = false;
     const requestId = randomId("council");
-    const pending = [...current.pending, { requestId, slot, version: current.drafts[slot]?.version }];
+    const item: Journal["pending"][number] = { requestId, slot, version: current.drafts[slot]?.version,
+      expected: mutation.op === "submit" || mutation.op === "answer" ? "accepted" : "saved" };
+    const pending = [...current.pending, item];
     const release = () => {
       const state = local.current;
       if (state && alive.current) void save({ ...state, pending: state.pending.filter(p => p.requestId !== requestId) });
@@ -190,27 +202,29 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       if (!await save({ ...current, pending }) || seq !== generation.current || !connected.current) { release(); return; }
       const reply = await request(desktopId, { ...mutation, scopeId, requestId });
       if (seq !== generation.current || !apply(reply)) return;
-      const receipt = reply.receipt?.requestId === requestId ? reply.receipt : reply.receipts.find(r => r.requestId === requestId);
-      if (!receipt || receipt.status === "unknown" || receipt.status === "pending") return;
+      const receipt = terminalReceipt(item, reply.receipt ? [reply.receipt, ...reply.receipts] : reply.receipts);
+      if (!receipt) return;
       setNotice(receipt.status === "rejected" && receipt.detail ? problem(w, receipt.detail)
         : labels(w)[receipt.status] + (receipt.status === "accepted" ? w(" · 不代表已完成", " · not completed yet") : ""));
       if (receipt.status !== "rejected") return receipt;
     } catch (error) {
-      if (!alive.current) return;
+      if (!alive.current || seq !== generation.current) return;
       const code = errorCode(error);
       // A storage or projection error can happen *after* the effect. Keep
       // the reservation unless the host positively refused admission.
-      if (code && ((mutation.op === "snooze" && code === "COUNCIL_LIMIT") || /^(CONFLICT|INVALID|STALE|NOT_FOUND|SCOPE|AUTH_REQUIRED|DISABLED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(code.slice("COUNCIL_".length)))) {
+      if (code && ((mutation.op === "snooze" && code === "COUNCIL_LIMIT") || /^(CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(code.slice("COUNCIL_".length)))) {
         release();
         setNotice(problem(w, code));
-        checkAfter = /CONFLICT|STALE|NOT_FOUND|SCOPE/.test(code);
-        if (/SCOPE|AUTH|SIGN_IN|LOGIN|DISABLED|ACCESS/.test(code)) { currentData.current = undefined; setData(undefined); setFresh(false); void recheck(); }
+        checkAfter = /CONFLICT|STALE|NOT_FOUND/.test(code);
       } else { currentData.current = undefined; setFresh(false); }
+      if (code && /SCOPE|AUTH|SIGN_IN|LOGIN|DISABLED|ACCESS/.test(code)) {
+        currentData.current = undefined; setData(undefined); setFresh(false); void recheck();
+      }
     } finally {
-      writing.current = false;
-      if (alive.current) {
+      if (alive.current && seq === generation.current) {
+        writing.current = false;
         setBusy(false);
-        if (projectId || checkAfter || generation.current !== seq) void currentRefresh.current?.();
+        if (projectId || checkAfter) void refresh();
       }
     }
   }

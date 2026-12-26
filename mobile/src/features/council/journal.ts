@@ -23,7 +23,7 @@ export interface Draft {
 }
 export interface Journal {
   drafts: Record<string, Draft>;
-  pending: { requestId: string; slot: string; version?: string }[];
+  pending: { requestId: string; slot: string; version?: string; expected?: "accepted" | "saved" }[];
   all?: boolean;
   tiles?: boolean;
 }
@@ -48,7 +48,9 @@ export function readJournal(key: string): Promise<Journal> {
     // Fail closed: dropping an unreadable journal could duplicate a delivery.
     if (!journal.drafts || typeof journal.drafts !== "object" || Array.isArray(journal.drafts)
         || !Object.entries(journal.drafts).every(([key, draft]) => validDraft(key, draft))
-        || !Array.isArray(journal.pending) || journal.pending.some(item => !item.requestId || !item.slot))
+        || !Array.isArray(journal.pending) || journal.pending.some(item => typeof item?.requestId !== "string" || !item.requestId || typeof item.slot !== "string" || !item.slot
+          || (item.expected !== undefined && item.expected !== "accepted" && item.expected !== "saved"))
+        || new Set(journal.pending.map(item => item.requestId)).size !== journal.pending.length)
       throw new Error("invalid_journal");
     return journal;
   });
@@ -56,11 +58,27 @@ export function readJournal(key: string): Promise<Journal> {
 export function writeJournal(key: string, next: Journal) {
   return enqueue(() => AsyncStorage.setItem(key, JSON.stringify(next)));
 }
+// Rotate one bounded page per read. A permanently unknown first page must
+// not starve later IDs. The cursor names the next item, not a shifting index.
+export function receiptPage(pending: Journal["pending"], next?: string) {
+  const start = Math.max(0, pending.findIndex(item => item.requestId === next));
+  const ids = pending.slice(start, start + 32).map(item => item.requestId);
+  return { query: ids.length ? { receiptIds: ids } : {}, next: pending[start + ids.length]?.requestId };
+}
+
+export function terminalReceipt(item: Journal["pending"][number], receipts: CouncilReceipt[]) {
+  // Older journals predate `expected`. An answer needs a run, never just a
+  // saved reservation. Legacy compose slots could also be saved ideas.
+  const expected = item.expected ?? (item.slot.startsWith('["answer",') ? "accepted" : undefined);
+  return receipts.find(r => r.requestId === item.requestId && (r.status === "rejected"
+    || ((r.status === "accepted" || r.status === "saved") && (!expected || expected === r.status))));
+}
+
 export function reconcile(journal: Journal, receipts: CouncilReceipt[]): Journal {
   const drafts = { ...journal.drafts };
   const pending = journal.pending.filter(item => {
-    const receipt = receipts.find(r => r.requestId === item.requestId);
-    if (!receipt || receipt.status === "unknown" || receipt.status === "pending") return true;
+    const receipt = terminalReceipt(item, receipts);
+    if (!receipt) return true;
     // The user may have edited this draft since dispatch. A late receipt must
     // never erase those edits, nor may a rejection destroy a draft.
     if ((receipt.status === "accepted" || receipt.status === "saved") && item.version && drafts[item.slot]?.version === item.version)
