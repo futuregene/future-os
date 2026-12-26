@@ -88,7 +88,7 @@ export function Suggestion({ c, text, target, phase, intent, references, disable
   const continuing = !!target.sessionId || !!suggestion?.sessionId;
   const model = continuing ? undefined : suggestion?.model;
   return <Card>
-    <Text style={s.hint}>{w("仅点按建议时，将当前正文、阶段、意图、所选项目及参考编号和标题发给主机，不派工。", "Asking sends your text, phase, intent, selected project and reference IDs and titles to the host. It starts no work.")}</Text>
+    <Text style={s.hint}>{w("不确定发到哪里？点下面的按钮，把草稿、阶段、意图、所选项目和参考的编号与标题发给这台电脑。只给建议，不开始工作。", "Not sure where to send it? Ask this computer for a suggestion. It gets your draft, stage, intent, project and reference IDs and titles. No work starts.")}</Text>
     <Action label={w("建议项目与模型", "Suggest project and model")} disabled={disabled || c.locked} onPress={() => void request()} />
     {result?.data === c.data && !suggestion && <Text style={s.warn}>{w("建议不可用，请核对项目、会话和参考。", "Suggestion unavailable. Check the project, conversation and references.")}</Text>}
     {suggestion && <>

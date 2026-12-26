@@ -17,7 +17,9 @@ const mockRemote: {
   connectionPresentation: { level: string };
   selectedSessionId: string;
   draft: boolean;
+  openSessionOnDesktop: jest.Mock;
 } = {
+  openSessionOnDesktop: jest.fn(),
   phase: "ready",
   credentials: { pairId: "pair" },
   activeDesktopId: "desktop",
@@ -182,6 +184,23 @@ test("Council keeps the selected host until an explicit switch and returns to th
   } finally {
     act(() => tree.unmount());
   }
+});
+
+test("opening a Council source keeps the workspace alive and gives chat a return control", async () => {
+  let tree!: ReactTestRenderer;
+  act(() => { tree = create(createElement(App)); });
+  try {
+    act(() => tree.root.findByType(SessionsScreen).props.onOpenCouncil("a-specific-host"));
+    const screen = tree.root.findByType(CouncilScreen);
+    await act(async () => screen.props.onOpenSession("cover"));
+    expect(mockRemote.openSessionOnDesktop).toHaveBeenCalledWith("a-specific-host", "cover");
+    expect(tree.root.findByType(CouncilScreen)).toBe(screen);
+    const link = createElement("View", { testID: "return-to-brief" });
+    expect(screen.props.renderChat(link)).toMatchObject({ type: ChatScreen, props: { returnAction: link } });
+    act(() => markShareLanded());
+    expect(tree.root.findAllByType(CouncilScreen)).toHaveLength(0);
+    expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(1);
+  } finally { act(() => tree.unmount()); }
 });
 
 test("pairing returns to device management before the conversation list", () => {

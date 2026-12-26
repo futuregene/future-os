@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { Text, View } from "react-native";
-import type { CouncilDuty } from "@future-os/remote-protocol";
+import { councilNeedsAttention, type CouncilDuty } from "@future-os/remote-protocol";
 import { Action, Card, Content, Field, Pick, confirmAction, time, useStyles, useWords, type Words } from "./ui";
 import type { ScreenProps } from "./routes";
 import { slot } from "./journal";
 
 const hour = 3_600_000;
 const day = 24 * hour;
-export const needsAttention = (d: CouncilDuty) => d.state === "expired" || (d.state === "active" && (d.coverage !== "fresh" || d.health !== "healthy"));
+export const needsAttention = councilNeedsAttention;
 const names = (w: Words) => ({
   draft: w("草案", "Draft"), active: w("已启用", "Active"), paused: w("已暂停", "Paused"), expired: w("已到期", "Expired"), ended: w("已结束", "Ended"),
   unknown: w("尚无法判断", "Unknown"), suspect: w("待查", "Suspect"), deviated: w("已偏离", "Deviated"), recovering: w("恢复中", "Recovering"), healthy: w("符合要求", "Healthy"),
@@ -39,12 +39,12 @@ export function Duties({ c, push, dutyId }: ScreenProps & { dutyId?: string }) {
     <Card>
       <Text style={s.title}>{d.target}</Text><Text style={s.text}>{d.check}</Text>
       <Text style={s.hint}>{w("来源", "Source")} · {c.data.sessions.find(x => x.id === d.sourceId)?.title ?? d.sourceId}</Text>
-      <Text style={s.hint}>{w("证据有效期（小时）", "Freshness (hours)")} · {d.freshnessMs / hour}</Text>
+      <Text style={s.hint}>{w("报告在几小时内有效", "Report valid for (hours)")} · {d.freshnessMs / hour}</Text>
       <Text style={s.hint}>{w("到期", "Expires")} · {time(d.expiresAtMs)}</Text>
       {d.state === "active" && <Text style={needsAttention(d) ? s.warn : s.text}>{l[d.coverage]} · {l[d.health]}</Text>}
       <Text style={s.text}>{d.evidence || w("未收到证据，不代表正常。", "No evidence yet. Health is not established.")}</Text>
       {d.lastCheckMs && <Text style={s.hint}>{time(d.lastCheckMs)}</Text>}
-      <Text style={s.hint}>{w("只观察该会话和构建的验收记录，不自动修复、付费或发布。暂停不撤回在途操作。", "Observes verdicts for this conversation and build only. No automatic repairs, spending or publishing. Pausing won’t cancel work in flight.")}</Text>
+      <Text style={s.hint}>{w("只看这个会话对指定版本的验收记录。不自动修复、付费或发布。暂停不会取消已开始的工作。", "Tracks reviews of this version in this conversation only. No automatic fixes, spending or publishing. Pausing won’t cancel work already started.")}</Text>
       <View style={s.wrap}>{controls.map(action => <Action key={action} label={l[action]} primary={action !== "end"} danger={action === "end"}
         disabled={c.blocked("controlDuty") || (!!p?.paused && (action === "activate" || action === "resume"))}
         onPress={() => confirmAction(w, `${l[action]}?`, `${c.host} · ${p?.name} · ${d.title} · ${d.target}`, () => void c.send({ op: "controlDuty", id: d.id, revision: d.revision, action }))} />)}</View>
@@ -75,11 +75,11 @@ export function DutyForm({ c, back, projectId, dutyId }: ScreenProps & { project
     <Pick title={w("证据来源会话", "Evidence conversation")} value={sourceId} onSelect={value => c.edit(key, { sourceId: value, text: title })}
       options={(p?.sessionIds ?? []).map(value => ({ value, label: c.data.sessions.find(x => x.id === value)?.title ?? value }))} />
     {!p?.sessionIds.length && <Text style={s.warn}>{w("请先把来源会话归入此项目。", "Assign a source conversation to this project first.")}</Text>}
-    <Field label={w("观察目标（精确构建标识）", "Target (exact build ID)")} value={target} onChangeText={value => c.edit(key, { target: value, text: title })} />
+    <Field label={w("要照看的版本编号", "Version to watch (exact build ID)")} value={target} onChangeText={value => c.edit(key, { target: value, text: title })} />
     <Field multiline label={w("检查标准", "Check criteria")} value={check} onChangeText={value => c.edit(key, { check: value, text: title })} />
-    <Field label={w("证据有效期（小时）", "Freshness (hours)")} keyboardType="decimal-pad" value={hours} onChangeText={value => c.edit(key, { hours: value, text: title })} />
+    <Field label={w("报告在几小时内有效", "Report valid for (hours)")} keyboardType="decimal-pad" value={hours} onChangeText={value => c.edit(key, { hours: value, text: title })} />
     <Field label={w("从保存起几天到期", "Days until expiry from save")} keyboardType="number-pad" value={days} onChangeText={value => c.edit(key, { days: value, text: title })} />
-    <Text style={s.hint}>{w("保存为未启用草案，修改后也需重新启用。", "Saved as inactive. Revisions require activation again.")}</Text>
+    <Text style={s.hint}>{w("只看所选会话对这个版本的验收记录，不会自动检查、修改或发布。保存后需要另行启用，修改后也一样。", "This tracks reviews of this version in the selected conversation. It won’t run checks, edit or publish. Activate after saving or revising.")}</Text>
     <Action primary disabled={!valid || c.blocked(key)} label={w("保存草案", "Save draft")} onPress={() => {
       void c.send({ op: "saveDuty", duty: { id: base?.id, revision: base?.revision, title, projectId, sourceId, target, check, freshnessMs: Number(hours) * hour, expiresAtMs: Date.now() + Number(days) * day } }, key).then(r => { if (r) back(); });
     }} />

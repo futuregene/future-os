@@ -10,7 +10,8 @@ export function councilScene(zh: boolean): CouncilSnapshot {
       goal: zh ? "定下春刊的封面和印刷规范" : "Choose the spring cover and print specification", description: "", brief: zh ? "先看样刊，不直接付印。" : "Review a proof before printing." }],
     sessions: [
       { id: "cover", title: zh ? "春刊封面" : "Cover design", status: "waiting", cwd: "Editorial", updatedAtMs: now,
-        question: { id: "cover-1", mode: "single",
+        question: { id: "cover-1", mode: "single", phase: "plan",
+          background: zh ? "青岚的制版费低，暮色的单本印费低。首印数量还没确定，可以先换几个印量算算。" : "Pine mist costs less to set up. Dusk costs less per copy. Try a few quantities before deciding on the first print run.",
           brief: { kind: "estimate-v1", quantity: zh ? "印量" : "Copies", unit: zh ? "元" : "CNY",
             source: zh ? "样刊报价 · 含制版和印刷，不含运费" : "Printer quote · setup and printing, before shipping",
             levels: [100, 300, 600], series: [
@@ -31,6 +32,8 @@ export function councilScene(zh: boolean): CouncilSnapshot {
 }
 export function councilShotRequest(zh: boolean) {
   const scene = councilScene(zh);
+  scene.improvements = [{ id: "proof-review", revision: 3, projectId: "atlas", phase: "review", kind: "verification", sampleCount: 8, problemCount: 3, state: "suggested" }];
+  scene.policy.learning = "propose";
   const proof = scene.entries[0]!;
   const versions = [
     { id: "a".repeat(64), title: zh ? "第三版 · 春刊扉页" : "R3 · Frontispiece", content: zh ? "山行 · 春\n\n雾散后，山路才露出第一道弯。" : "Spring on the trail\n\nAs the mist lifts, the first bend appears." },

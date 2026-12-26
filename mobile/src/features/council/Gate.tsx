@@ -61,7 +61,10 @@ export function CouncilEntryPoint({ desktopId, onOpen }: { desktopId: string; on
 export function CouncilSettings({ desktopId }: { desktopId: string }) {
   const { status, readable, supported, failed, target, remote, refresh, checking } = useGate(desktopId);
   const w = useWords(); const s = useSettingsStyles();
-  const [notice, setNotice] = useState<"unknown" | "saved">();
+  const [lastChange, setLastChange] = useState<{ scope: string; enabled: boolean; confirmed: boolean }>();
+  const notice = lastChange && lastChange.scope === status?.scopeId
+    ? lastChange.confirmed && lastChange.enabled === status.enabled ? "saved" : "unknown"
+    : undefined;
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
   const canEdit = !!status?.signedIn && !!status.scopeId && readable && !checking && !failed && !saving;
@@ -72,21 +75,22 @@ export function CouncilSettings({ desktopId }: { desktopId: string }) {
     const requestId = randomId("council");
     try {
       const reply = await remote.councilRequest(desktopId, { op: "enable", enabled, scopeId: status.scopeId, requestId });
-      setNotice(reply.receipt?.requestId === requestId && reply.receipt.status === "saved" ? "saved" : "unknown");
-    } catch { setNotice("unknown"); }
+      const confirmed = reply.scopeId === status.scopeId && reply.receipt?.requestId === requestId && reply.receipt.status === "saved";
+      setLastChange({ scope: status.scopeId, enabled, confirmed });
+    } catch { setLastChange({ scope: status.scopeId, enabled, confirmed: false }); }
     finally { await refresh(); lock.current = false; setSaving(false); }
   }
   return <ScrollView contentContainerStyle={s.content}>
     <Text style={s.label}>{target}</Text>
-    <Text style={s.description}>{w("帮你照看多个项目，把需要你决定的事和想亲自参与的事留给你。", "Keep track of projects and choose when to step in.")}</Text>
+    <Text style={s.description}>{w("把几件事交给助手一起跟进。你可以随时看进展、选方案，也可以接回想亲自做的部分。", "Let the assistant follow several projects. Check progress, choose between options or take back the parts you want to do yourself.")}</Text>
     <SettingsSwitch label={w("启用军机处", "Enable Council")} value={!!status?.enabled && !!status.signedIn} disabled={!canEdit} onChange={value => void toggle(value)}
-      description={w("在这台主机上开启后，从会话列表进入。关闭不会终止已开始的工作。", "Open Council from the conversation list once enabled on this host. Turning it off does not stop existing work.")} />
-    <Text style={s.description}>{!supported ? w("请更新执行主机。", "Update the host to use Council.")
-      : !readable || failed ? w("暂时无法核对主机状态。", "Cannot verify host access right now.")
+      description={w("在这台电脑上开启后，从会话列表进入。关闭不会终止已开始的工作。", "Open Council from the conversation list once enabled on this host. Turning it off does not stop existing work.")} />
+    <Text style={s.description}>{!supported ? w("请更新工作电脑上的 FutureOS。", "Update the host to use Council.")
+      : !readable || failed ? w("暂时无法连接这台电脑。", "Cannot verify host access right now.")
       : checking ? w("正在核对…", "Checking…")
       : !status?.signedIn ? w("请先在这台电脑上登录 FutureOS 账号，再刷新。配对不等于登录。", "Sign in to FutureOS on this computer, then refresh. Pairing is not sign-in.")
-      : notice === "unknown" ? w("未确认回执，请核对开关状态。", "Receipt unavailable. Check the switch state.")
-      : notice === "saved" ? w("主机已保存", "Saved on host") : w("已登录", "Signed in")}</Text>
+      : notice === "unknown" ? w("尚未确认设置是否保存，请检查开关状态。", "Receipt unavailable. Check the switch state.")
+      : notice === "saved" ? w("已在电脑上保存", "Saved on host") : w("已登录", "Signed in")}</Text>
     <Action label={w("刷新", "Refresh")} disabled={!readable || saving} onPress={() => void refresh()} />
   </ScrollView>;
 }

@@ -355,6 +355,14 @@ beforeEach(async () => {
   // remember to flush it before asserting.
   await act(async () => { await Promise.resolve(); });
 });
+test("a caller-supplied return action appears only in the originating chat and does not submit a message", () => {
+  const action = createElement(Text, { testID: "return-to-brief" }, "Back to brief");
+  expect(tree.root.findAllByProps({ testID: "return-to-brief" })).toHaveLength(0);
+  act(() => tree.update(createElement(ChatScreen, { returnAction: action })));
+  expect(tree.root.findAllByProps({ testID: "return-to-brief" })[0]!.props.children).toBe("Back to brief");
+  expect(mockRemote.sendMessage).not.toHaveBeenCalled();
+});
+
 afterEach(async () => {
   // A read started by the last render is still in flight: let it land while the
   // screen is mounted, so its state update happens inside `act` rather than

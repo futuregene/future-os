@@ -1,4 +1,6 @@
-import { councilShotRequest } from "./council";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { councilTourKey } from "@future-os/remote-protocol";
+import { councilScene, councilShotRequest } from "./council";
 import { shotLanguage } from "./language";
 import { applyFusionSettings, fusionSettingsModels, initialFusionSettings } from "../../../scripts/screenshots/fixtures/fusion-settings";
 import type { FusionSettingsPatch } from "@future-os/thread-projection";
@@ -104,6 +106,26 @@ const warned = new Set<string>();
  * Both are opt-in through the URL (`?draft=attachments`, `?approval=1`).
  */
 seedComposerDraft(window.location.search);
+const councilParams = new URLSearchParams(window.location.search);
+if (councilParams.get("council") === "1") {
+  if (councilParams.get("tour") === "1") void AsyncStorage.removeItem(councilTourKey);
+  else void AsyncStorage.setItem(councilTourKey, "1");
+}
+const council = councilScene(shotLanguage === "zh");
+function councilHistory(sessionId: string) {
+  const session = council.sessions.find(x => x.id === sessionId);
+  if (!session) return;
+  const cover = session.id === "cover";
+  const zh = shotLanguage === "zh";
+  const prompt = cover ? (zh ? "春刊两张封面都不错。打样前，先帮我比较印费。" : "I like both spring covers. Compare printing costs before we order a proof.")
+    : (zh ? "请帮我核对春刊内页。" : "Please check the spring page proofs.");
+  const q = session.question;
+  const reply = q ? [q.context, q.background, q.title, ...q.options.map(o => `${o.label} · ${o.note}`)].join("\n\n") : council.entries[0]!.text;
+  return timelineFromEntries([prompt, reply].map((text, i) => ({
+    id: `editorial-${sessionId}-${i}`, kind: "message", role: i ? "assistant" : "user", createdAtMs: session.updatedAtMs + i,
+    runId: session.runId ?? "cover-run", blocks: [{ kind: "text", text }],
+  })) as HistoryEntry[]);
+}
 
 /** Fixed at module load: the value only needs to look recent. */
 const BOOT_TIME = Date.now();
@@ -435,10 +457,10 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     ]));
   }, [scriptedCompaction, renderMode, olderLoaded, parserDemo]);
   const timeline = useMemo(
-    () => draft ? timelineFromEntries([]) : (selectedSessionId === "" || selectedSessionId === primarySessionId
+    () => draft ? timelineFromEntries([]) : (councilDemo ? councilHistory(selectedSessionId) : undefined) ?? (selectedSessionId === "" || selectedSessionId === primarySessionId
       ? baseTimeline
       : { ...baseTimeline, items: baseTimeline.items.slice(0, 2) }),
-    [baseTimeline, draft, selectedSessionId, primarySessionId],
+    [baseTimeline, draft, selectedSessionId, primarySessionId, councilDemo],
   );
 
   // Switching desktops moves the whole pairing, as the real `switchDesktop`
@@ -608,7 +630,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
 
     // Conversation
     selectedSessionId,
-    selectedTitle: activeSessions.find(session => session.sessionId === selectedSessionId)?.title ?? "",
+    selectedTitle: (councilDemo ? council.sessions.find(x => x.id === selectedSessionId)?.title : undefined) ?? activeSessions.find(session => session.sessionId === selectedSessionId)?.title ?? "",
     draft,
     draftMode,
     draftWorkspaceId,
@@ -692,6 +714,12 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     openComputerUseSettings: async () => computerUseStatus(),
 
     // Actions the harness drives for real
+    openSessionOnDesktop: async (id: string, sessionId: string) => {
+      if (!desktops.some(d => d.desktopId === id)) throw new Error("desktop_unavailable");
+      setDesktopId(id);
+      setDraft(false);
+      setSelectedSessionId(sessionId);
+    },
     selectSession: async (sessionId: string) => {
       setDraft(false);
       setSelectedSessionId(sessionId);

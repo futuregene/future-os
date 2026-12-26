@@ -1,6 +1,5 @@
 import { StatusBar } from "expo-status-bar";
-import { AppAlert } from "./src/components/appAlerts";
-import i18n from "./src/i18n";
+import "./src/i18n";
 import { AppDialogHost } from "./src/components/AppDialogHost";
 import { useEffect, useState, useSyncExternalStore, type PropsWithChildren } from "react";
 import { ActivityIndicator, Animated, Easing, StyleSheet, View } from "react-native";
@@ -87,12 +86,8 @@ function AppContent() {
     desktopId={screen.council}
     onSwitch={council => setScreen({ council })}
     onBack={() => setScreen("main")}
-    onOpenSession={sessionId => {
-      setScreen("main");
-      void openSessionOnDesktop(screen.council, sessionId).catch(() => {
-        AppAlert.alert(i18n.t("desktopSettings.council"), i18n.t("desktopSettings.councilOpenFailed"));
-      });
-    }}
+    onOpenSession={sessionId => openSessionOnDesktop(screen.council, sessionId)}
+    renderChat={returnAction => <ChatScreen returnAction={returnAction} />}
   />;
   if (screen === "desktops") return <DesktopsScreen onAdd={() => setScreen("pair")} onBack={() => setScreen("main")} onOpenConversation={openFromDevices} />;
   if (screen === "pair") return <PairingScreen onBack={showDesktops} onPaired={() => setScreen("main")} />;

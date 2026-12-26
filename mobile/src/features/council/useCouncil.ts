@@ -9,13 +9,13 @@ import { labels, useWords, type Words } from "./ui";
 export function problem(w: Words, code: string) {
   if (/CONFLICT|STALE|REVISION|CHANGED/.test(code)) return w("内容已变更或已处理，请刷新后核对。草稿已保留。", "Changed or already handled. Refresh to compare. Your draft is retained.");
   if (/SCOPE|AUTH|SIGN_IN|LOGIN|DISABLED|ACCESS/.test(code)) return w("账号或授权已变更，请重新核对。", "Account or access changed. Check access again.");
-  if (/AGENT|BUSY|PAUSED/.test(code)) return w("当前无法派工，请核对会话、项目和 Agent 状态。", "Cannot dispatch. Check the conversation, project and agent.");
-  if (/DUTY_BLOCKED/.test(code)) return w("此会话仍是照看来源，请先处理相关职责。", "A duty still uses this conversation. Resolve it first.");
-  if (/LIMIT/.test(code)) return w("已达到主机上限，请先清理旧记录。", "Host limit reached. Clear older records first.");
-  if (/MODEL/.test(code)) return w("模型不可用，请检查模型池和阶段限制。", "Model unavailable. Check the pool and phase limits.");
-  if (/TRIAL/.test(code)) return w("尚未满足试验条件，请核对证据与策略。", "Trial requirements not met. Check evidence and policy.");
+  if (/AGENT|BUSY|PAUSED/.test(code)) return w("助手暂时无法处理。请核对会话和项目状态。", "The assistant can’t act right now. Check the conversation and project.");
+  if (/DUTY_BLOCKED/.test(code)) return w("还有照看事项需要这段会话。请先到「长期照看」里处理。", "A duty still uses this conversation. Resolve it first.");
+  if (/LIMIT/.test(code)) return w("这台电脑上的记录已满，请先整理旧记录。", "Host limit reached. Clear older records first.");
+  if (/MODEL/.test(code)) return w("当前助手不可用，请到「分工与改进」检查它能做哪些工作。", "Model unavailable. Check the pool and phase limits.");
+  if (/TRIAL/.test(code)) return w("尚未满足试验条件，请先查看依据和设置。", "Trial requirements not met. Check evidence and policy.");
   if (/MEMORY/.test(code)) return w("请先核对项目记忆的来源和适用范围。", "Check project memory sources and scope first.");
-  return w("主机未接受此操作，请检查范围和输入。", "Host declined this action. Check the scope and input.");
+  return w("电脑没有接受这次操作，请核对内容和所选项目。", "Host declined this action. Check the scope and input.");
 }
 const errorCode = (error: unknown) => error instanceof Error ? error.message.match(/\bCOUNCIL_[A-Z_]+\b/)?.[0] : undefined;
 export type Controller = ReturnType<typeof useCouncil> & { data: CouncilSnapshot; journal: Journal; host: string; canOpen(id: string): boolean; openSession(id: string): void };
@@ -66,18 +66,16 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   }, [restore]);
   const ready = !!journal;
   const apply = useCallback((reply: CouncilSnapshot, memoryFor?: string) => {
-    if (reply.scopeId !== scopeId || !reply.enabled || !reply.signedIn) {
+    const current = local.current;
+    if (!current || reply.scopeId !== scopeId || !reply.enabled || !reply.signedIn) {
       currentData.current = undefined;
       setData(undefined);
       setFresh(false);
       void recheck();
       return false;
     }
-    const current = local.current;
-    if (current) {
-      const next = reconcile(current, reply.receipt ? [reply.receipt, ...reply.receipts] : reply.receipts);
-      if (next !== current) void save(next);
-    }
+    const next = reconcile(current, reply.receipt ? [reply.receipt, ...reply.receipts] : reply.receipts);
+    if (next !== current) void save(next);
     // Every accepted snapshot is a new authority check, even if a transport
     // returned a cached object. Do not re-enable a prior preview or dialog.
     currentData.current = { ...reply };
@@ -89,14 +87,14 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     return true;
   }, [scopeId, recheck, save]);
   const refresh = useCallback(async () => {
-    if (!online || !ready || writing.current || !alive.current) return;
+    if (!online || !ready || !local.current || writing.current || !alive.current) return;
     currentData.current = undefined;
     inspecting.current = false;
     setBusy(false);
     const seq = ++generation.current;
     setLoading(true);
     try {
-      const page = receiptPage(local.current?.pending ?? [], nextReceipt.current);
+      const page = receiptPage(local.current.pending, nextReceipt.current);
       const reply = await request(desktopId, { op: "snapshot", scopeId, projectId, ...page.query });
       if (seq === generation.current && apply(reply, projectId)) nextReceipt.current = page.next;
     } catch (error) {
@@ -147,14 +145,18 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   }
   function moveDraft(from: string, to: string, patch?: Partial<Draft>) {
     const current = local.current;
-    if (!current || current.drafts[to] || !current.drafts[from] || current.pending.some(p => p.slot === from || p.slot === to)) return false;
+    // A confirmation can outlive a host switch or an edit. It authorizes
+    // moving only the version shown when the dialog opened.
+    if (!alive.current || !current || current.drafts[to] || !current.drafts[from]
+        || current.drafts[from].version !== journal?.drafts[from]?.version
+        || current.pending.some(p => p.slot === from || p.slot === to)) return false;
     const drafts = { ...current.drafts, [to]: { ...current.drafts[from], ...patch } };
     delete drafts[from];
     void save({ ...current, drafts });
     return true;
   }
   function preference(patch: Pick<Journal, "all" | "tiles">) {
-    if (local.current) void save({ ...local.current, ...patch });
+    if (alive.current && local.current) void save({ ...local.current, ...patch });
   }
   // One-shot reads are never journaled or installed as the shared projection.
   // A newer snapshot, backgrounding, or authority change invalidates the reply.

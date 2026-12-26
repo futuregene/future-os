@@ -1,67 +1,26 @@
+import {
+  mockRemote, response, setResponse, setLanguage, tree, api, messages,
+  action, field, flush, mount, props, press, controller,
+  Harness, answer, openCard, pick, compose, proof, a,
+  b, setupProof,
+} from "./harness";
 import { createHash } from "node:crypto";
-import { createElement, useEffect } from "react";
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { StyleSheet, Switch, Text, TextInput } from "react-native";
+import { createElement } from "react";
+import { act } from "react-test-renderer";
+import { StyleSheet, Switch, Text } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { CouncilPreview, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
-import { councilScene, councilShotRequest } from "../../../../shot/mock/council";
+import { type CouncilPreview, type CouncilSnapshot } from "@future-os/remote-protocol";
+import { councilShotRequest } from "../../../../shot/mock/council";
 import { checkedPreview } from "../Preview";
 import { referenceScope } from "../Routing";
 import { CouncilScreen } from "../CouncilScreen";
 import { CouncilEntryPoint, CouncilSettings } from "../Gate";
-import { Action, Card } from "../ui";
+import { Card } from "../ui";
 import { AppAlert } from "../../../components/appAlerts";
 import { SelectionSheet } from "../../../components/SelectionSheet";
 import { answerKey, currentQuestion, questions } from "../routes";
 import { readJournal, reconcile, storageKey, type Journal } from "../journal";
 import { needsAttention } from "../Duties";
-import { useCouncil } from "../useCouncil";
-
-let mockLanguage = "en";
-let response: CouncilSnapshot;
-let mockId = 0;
-const mockRemote = {
-  desktops: [{ desktopId: "mac", pairId: "pair", name: "Studio" }],
-  workspaces: [], phase: "ready", desktopReadable: true, desktopOnline: true, desktopSettingsRevision: 1,
-  capabilities: new Set<string>(), presence: { control: "active" },
-  councilRequest: jest.fn<Promise<CouncilSnapshot>, [string, CouncilRequest]>(),
-};
-jest.mock("../../../remote/RemoteContext", () => ({ useRemoteControls: () => mockRemote, DesktopScope: ({ children }: { children: unknown }) => children }));
-jest.mock("../../../remote/codec", () => ({ randomId: () => `id-${++mockId}` }));
-jest.mock("react-i18next", () => ({ useTranslation: () => ({ i18n: { get language() { return mockLanguage; } } }) }));
-jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 24, bottom: 34, left: 0, right: 0 }) }));
-jest.mock("lucide-react-native", () => Object.fromEntries("Check ChevronDown ChevronRight ChevronLeft Ellipsis X Activity ArrowUp Folder Plus ScrollText RefreshCw Archive Mountain PackageOpen".split(" ").map(name => [name, name])));
-let tree: ReactTestRenderer;
-const api = mockRemote.councilRequest;
-const messages = () => tree.root.findAllByType(Text).map(node => node.props.children).flat().join(" ");
-const action = (label: string) => tree.root.findAllByType(Action).find(row => row.props.label === label)!;
-const field = (label: string) => tree.root.findAllByType(TextInput).find(row => row.props.accessibilityLabel === label)!;
-const flush = async () => { await act(async () => { jest.advanceTimersByTime(1); }); };
-const mount = async (component: ReturnType<typeof createElement>) => {
-  await act(async () => { tree = create(component); });
-  await flush(); await flush();
-};
-const props = { desktopId: "mac", onBack: jest.fn(), onOpenSession: jest.fn(), onSwitch: jest.fn() };
-beforeEach(async () => {
-  jest.useFakeTimers();
-  await AsyncStorage.clear();
-  response = councilScene(false);
-  props.onOpenSession.mockClear();
-  mockLanguage = "en";
-  mockRemote.capabilities = new Set(["council_v1"]);
-  mockRemote.desktopOnline = mockRemote.desktopReadable = true;
-  mockRemote.presence.control = "active";
-  mockRemote.phase = "ready";
-  api.mockReset().mockImplementation(async (_, request) => {
-    if ("requestId" in request) return { ...response, receipt: { requestId: request.requestId, status: request.op === "answer" || request.op === "submit" ? "accepted" : "saved" } };
-    return response;
-  });
-});
-afterEach(() => {
-  if (tree) act(() => tree.unmount());
-  jest.restoreAllMocks();
-  jest.useRealTimers();
-});
 
 test("old hosts, signed-out accounts and disabled accounts offer no navigation; the entry only probes status", async () => {
   mockRemote.capabilities.clear();
@@ -70,7 +29,7 @@ test("old hosts, signed-out accounts and disabled accounts offer no navigation; 
   expect(api).not.toHaveBeenCalled();
   mockRemote.capabilities.add("council_v1");
   for (const [signedIn, enabled, visible] of [[false, true, false], [true, false, false], [true, true, true]] as const) {
-    response = { ...response, signedIn, enabled };
+    setResponse({ ...response, signedIn, enabled });
     mockRemote.desktopSettingsRevision++;
     await act(async () => tree.update(component()));
     await flush();
@@ -80,12 +39,12 @@ test("old hosts, signed-out accounts and disabled accounts offer no navigation; 
 });
 
 test("device settings explain sign-in in Chinese and only write an explicit scoped change", async () => {
-  mockLanguage = "zh";
-  response = { ...response, signedIn: false, enabled: false };
+  setLanguage("zh");
+  setResponse({ ...response, signedIn: false, enabled: false });
   await mount(createElement(CouncilSettings, { desktopId: "mac" }));
   expect(messages()).toContain("登录 FutureOS");
   expect(tree.root.findByType(Switch).props.disabled).toBe(true);
-  response = { ...response, signedIn: true };
+  setResponse({ ...response, signedIn: true });
   await act(async () => action("刷新").props.onPress());
   await act(async () => tree.root.findByType(Switch).props.onValueChange(true));
   expect(api.mock.calls[2]).toEqual(["mac", { op: "enable", enabled: true, scopeId: "shot", requestId: expect.any(String) }]);
@@ -131,11 +90,6 @@ test("a version-bound feedback record is not a work request or verification", as
   expect(api.mock.calls.slice(2)).toEqual([["mac", { op: "feedback", scopeId: "shot", requestId: expect.any(String), sourceId: "proof", revision: 2, buildId: "r3", text: "page two" }]]);
 });
 
-const press = async (label: string) => {
-  const row = tree.root.findAll(x => x.props.accessibilityLabel === label && typeof x.props.onPress === "function")[0];
-  if (!row) throw new Error(`Missing control: ${label}`);
-  await act(async () => row.props.onPress());
-};
 test("the global input is only a local draft until a reviewed one-time assignment", async () => {
   await mount(createElement(CouncilScreen, props));
   await act(async () => field("Local draft").props.onChangeText("Plan a proof"));
@@ -190,7 +144,7 @@ test("duty pause and freeze require a host-named confirmation before a versioned
   expect(api.mock.calls[2]?.[1]).toMatchObject({ op: "controlDuty", id: "watch", revision: 1, action: "pause" });
   await press("More");
   await act(async () => { const sheet = tree.root.findByType(SelectionSheet); sheet.props.onClose(); sheet.props.onSelect("policy"); });
-  await press("Freeze policy");
+  await press("Pause improvements");
   expect(alert.mock.calls[1]?.[1]).toBe("Studio");
   await act(async () => alert.mock.calls[1]?.[2]?.[1]?.onPress?.());
   expect(api.mock.calls[3]?.[1]).toMatchObject({ op: "savePolicy", policy: { ...response.policy, frozen: true } });
@@ -213,14 +167,6 @@ test("disconnect never enables a stale answer and revocation removes the entire 
   expect((await readJournal(storageKey("mac", "shot"))).drafts[answerKey(questions(response)[0]!)]?.text).toBe("offline");
 });
 
-let controller: ReturnType<typeof useCouncil>;
-const check = async () => {};
-function Harness({ online = true }: { online?: boolean }) {
-  const current = useCouncil("mac", "shot", online, api, undefined, check);
-  useEffect(() => { controller = current; }, [current]);
-  return null;
-}
-const answer = { op: "answer" as const, sessionId: "cover", questionId: "cover-1", selectedIds: ["pine"], text: "hold" };
 test("lost reply survives restart: reconcile by original request ID, never retransmit or delete later edits", async () => {
   await mount(createElement(Harness));
   const key = answerKey(questions(response)[0]!);
@@ -247,7 +193,7 @@ test("offline mode keeps the original draft local and blocked; an old read canno
   expect(api).toHaveBeenCalledTimes(1);
   expect((await readJournal(storageKey("other", "shot"))).drafts).toEqual({});
   expect((await readJournal(storageKey("mac", "other"))).drafts).toEqual({});
-  response = { ...response, scopeId: "other" };
+  setResponse({ ...response, scopeId: "other" });
   await act(async () => tree.update(createElement(Harness, { online: true })));
   await flush();
   expect(controller.data).toBeUndefined();
@@ -292,22 +238,6 @@ test("pending is not accepted; rejected retains text; changed project, expired q
   expect(needsAttention({ ...response.duties[0]!, health: "healthy", coverage: "missing" })).toBe(true);
 });
 
-async function openCard(title: string) {
-  const row = tree.root.findAllByType(Card).find(x => x.findAllByType(Text).some(t => t.props.children === title))!;
-  await act(async () => row.props.onPress());
-}
-async function pick(label: string, ...ids: string[]) {
-  await press(label);
-  for (const id of ids) await act(async () => tree.root.findByType(SelectionSheet).props.onSelect(id));
-  const sheet = tree.root.findAllByType(SelectionSheet)[0];
-  if (sheet) await act(async () => sheet.props.onClose());
-}
-async function compose(text: string) {
-  await mount(createElement(CouncilScreen, props));
-  await act(async () => field("Local draft").props.onChangeText(text));
-  await press("Review target and content");
-}
-
 test("snoozing an invitation keeps the answer draft, finishes a fixed batch and can be undone in All", async () => {
   await mount(createElement(CouncilScreen, props));
   expect(messages()).toContain("1 invitation");
@@ -317,7 +247,7 @@ test("snoozing an invitation keeps the answer draft, finishes a fixed batch and 
   const untilMs = Date.now() + 3_600_000;
   const reminder = { sessionId: "cover", questionId: "cover-1", kind: "invitation" as const, untilMs };
   const next = { ...response.sessions[0]!, id: "late", question: { ...response.sessions[0]!.question!, title: "Late arrival" } };
-  response = { ...response, attention: [reminder], sessions: [...response.sessions, next] };
+  setResponse({ ...response, attention: [reminder], sessions: [...response.sessions, next] });
   await press("Snooze for 1 hour");
   expect(api.mock.calls.at(-1)).toEqual(["mac", { op: "snooze", scopeId: "shot", requestId: expect.any(String), ...reminder }]);
   expect(messages()).toContain("Received 0 · Unconfirmed 0 · Snoozed 1 · Skipped 0");
@@ -330,7 +260,7 @@ test("snoozing an invitation keeps the answer draft, finishes a fixed batch and 
   expect(messages()).not.toContain("Late arrival");
   await press("Review →");
   expect(field("Add a note").props.value).toBe("later draft");
-  response = { ...response, attention: [] };
+  setResponse({ ...response, attention: [] });
   await press("Unsnooze");
   expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ op: "snooze", sessionId: "cover", questionId: "cover-1", untilMs: 0 });
   expect(api.mock.calls.some(([, r]) => r.op === "answer")).toBe(false);
@@ -434,19 +364,6 @@ test("cross-project sharing needs a named project and separate consent reset by 
   expect(referenceScope(response, [{ id: "second", title: "Outdated", projectId: "b" }], { projectId: "b" }).stale).toBe(true);
 });
 
-function proof(id: string, title: string, content: string): CouncilPreview {
-  return { workId: "proof", revision: 2, runId: "proof-run", id, title, mime: "text/plain", content, digest: createHash("sha256").update(content).digest("hex") };
-}
-const a = proof("a".repeat(64), "First", "First revision");
-const b = proof("b".repeat(64), "Second", "Second revision");
-function setupProof(bound: boolean) {
-  const entry = response.entries[0]!;
-  entry.artifacts = [a, b].map(({ id, title }) => ({ id, title }));
-  if (bound) { entry.artifactId = a.id; entry.artifactDigest = a.digest; }
-  else { entry.status = "accepted"; delete entry.buildId; }
-  return entry;
-}
-
 test("two independent previews can be compared; only the chosen digest and ID are bound to a delivery", async () => {
   const alert = jest.spyOn(AppAlert, "alert").mockImplementation(() => {});
   setupProof(false);
@@ -461,6 +378,8 @@ test("two independent previews can be compared; only the chosen digest and ID ar
   expect(api.mock.calls.slice(2)).toEqual([a, b].map(p => ["mac", { op: "preview", scopeId: "shot", id: "proof", revision: 2, artifactId: p.id }]));
   expect(messages()).toContain(a.content);
   expect(messages()).toContain(b.content);
+  expect(messages()).not.toContain(a.digest);
+  await press("File details · First");
   expect(messages()).toContain(a.digest);
   await press("Select this version");
   await act(async () => field("Build ID").props.onChangeText("r4"));
@@ -483,10 +402,10 @@ test("a bound build needs the same preview and digest before verification; a dif
   api.mockResolvedValueOnce({ ...response, preview: b }).mockResolvedValueOnce({ ...response, preview: { ...a, content: "Changed" } }).mockResolvedValueOnce({ ...response, preview: a });
   await press("Preview 2 · Second");
   expect(action("Record outcome").props.disabled).toBe(true);
-  await press("Preview 1 · First · bound");
+  await press("Preview 1 · First · delivered version");
   expect(messages()).not.toContain("Changed");
   expect(action("Record outcome").props.disabled).toBe(true);
-  await press("Preview 1 · First · bound");
+  await press("Preview 1 · First · delivered version");
   expect(action("Record outcome").props.disabled).toBeFalsy();
   await press("Record outcome");
   await act(async () => alert.mock.calls[0]?.[2]?.[1]?.onPress?.());
@@ -516,7 +435,7 @@ test("preview identity, account, exact run, current projection, byte digest, MIM
 
 test("stale preview cannot revive after refresh and the shot host serves valid read-only proofs", async () => {
   const shot = councilShotRequest(true);
-  response = await shot("mac", { op: "snapshot", scopeId: "shot" });
+  setResponse(await shot("mac", { op: "snapshot", scopeId: "shot" }));
   const entry = response.entries[0]!;
   const request = { op: "preview" as const, id: entry.id, revision: entry.revision, artifactId: entry.artifactId! };
   const reply = await shot("mac", { ...request, scopeId: "shot" });
@@ -526,7 +445,7 @@ test("stale preview cannot revive after refresh and the shot host serves valid r
   api.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
   let read!: Promise<CouncilSnapshot | undefined>;
   await act(async () => { read = controller.inspect(request); });
-  response = { ...response, entries: [] };
+  setResponse({ ...response, entries: [] });
   await act(async () => controller.refresh());
   await act(async () => { resolve(reply); expect(await read).toBeUndefined(); });
   expect(controller.data?.entries).toEqual([]);
@@ -535,7 +454,7 @@ test("stale preview cannot revive after refresh and the shot host serves valid r
 
 test("the host selector stays single-line with separation and a 48pt target; a retained link cannot open on another host", async () => {
   await mount(createElement(CouncilScreen, props));
-  const host = tree.root.findAll(x => x.props.accessibilityLabel === "Execution host · Studio" && typeof x.props.onPress === "function")[0]!;
+  const host = tree.root.findAll(x => x.props.accessibilityLabel === "Work computer · Studio" && typeof x.props.onPress === "function")[0]!;
   expect(StyleSheet.flatten(host.props.style)).toMatchObject({ minHeight: 48, minWidth: 48 });
   expect(StyleSheet.flatten(host.props.style).marginLeft).toBeGreaterThan(0);
   expect(host.findByType(Text).props.numberOfLines).toBe(1);

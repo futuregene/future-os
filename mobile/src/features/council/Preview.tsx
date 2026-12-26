@@ -2,7 +2,7 @@ import type { CouncilEntry, CouncilPreview, CouncilSnapshot } from "@future-os/r
 import { useState } from "react";
 import { Image, Text, View, useWindowDimensions } from "react-native";
 import sha256 from "sha256-universal";
-import { Action, Card, useStyles, useWords } from "./ui";
+import { Action, Card, Disclosure, useStyles, useWords } from "./ui";
 import type { Controller } from "./useCouncil";
 
 export function sameEntry(a: CouncilEntry, b?: CouncilEntry) {
@@ -78,7 +78,12 @@ export function useProof(c: Controller, entry: CouncilEntry, changed: boolean) {
   function imageLoaded(p: CouncilPreview, ok: boolean) {
     setState(old => !old?.views.includes(p) ? old : ok ? { ...old, loaded: [...(old.loaded ?? []), p.id] } : { data: old.data, views: [], error: true });
   }
-  function select(id: string) { if (proof) setState({ ...proof, selected: id }); }
+  function select(id: string) {
+    // A tap can arrive after the decoder rejected an image. Never restore
+    // the closed-over views if the current preview set has been invalidated.
+    setState(current => current && current === proof && current.views.some(v => v.id === id && ready(v))
+      ? { ...current, selected: id } : current);
+  }
   return { views, selected, select, ready, imageLoaded, open, available, error: proof?.error };
 }
 
@@ -88,18 +93,18 @@ export function Preview({ c, entry, proof }: { c: Controller; entry: CouncilEntr
   const pair = proof.views.length === 2 && width >= 365 && fontScale <= 1.15;
   const artifacts = entry.artifacts ?? [];
   return <Card>
-    <Text style={s.title}>{w("本次运行的预览", "Run previews")}</Text>
-    {entry.artifactDigest && <Text selectable style={s.hint}>{w("交付摘要值", "Delivered digest")} · {entry.artifactDigest}</Text>}
+    <Text style={s.title}>{w("查看这次的成果", "Preview the result")}</Text>
+    {entry.artifactDigest && <Disclosure label={w("查看交付文件的校验信息", "Delivery file details")}><Text selectable style={s.hint}>SHA-256 · {entry.artifactDigest}</Text></Disclosure>}
     {!artifacts.length || !entry.runId || !entry.sessionId ? <Text style={s.hint}>{w("没有独立预览，打开原会话不代表验收。", "No separate preview. Opening the conversation does not verify a build.")}</Text>
       : <>
-        {artifacts.length > 1 && <Text style={s.hint}>{w("可对比最近打开的两份。", "Compare the last two previews opened.")}</Text>}
-        {artifacts.map((a, i) => <Action key={a.id} label={`${w("预览", "Preview")} ${i + 1} · ${a.title}${a.id === entry.artifactId ? w(" · 已绑定", " · bound") : ""}`}
+        {artifacts.length > 1 && <Text style={s.hint}>{w("打开两份就能对比。只保留最近打开的两份。", "Open two to compare them. Only the two most recent previews stay here.")}</Text>}
+        {artifacts.map((a, i) => <Action key={a.id} label={`${w("预览", "Preview")} ${i + 1} · ${a.title}${a.id === entry.artifactId ? w(" · 交付版", " · delivered version") : ""}`}
           disabled={!proof.available || c.locked} onPress={() => void proof.open(a.id)} />)}
       </>}
     {proof.error && <Text style={s.warn}>{w("预览缺失、内容不符或已过期，请重新核对。", "Preview missing, mismatched or stale. Refresh and check again.")}</Text>}
     <View style={pair ? s.tiles : s.group}>{proof.views.map(p => <View style={[s.group, pair && s.tile]} key={p.id}>
       <Text style={s.title}>{p.title}</Text>
-      <Text selectable style={s.hint}>SHA-256 · {p.digest}</Text>
+      <Disclosure label={w(`核对文件 · ${p.title}`, `File details · ${p.title}`)}><Text selectable style={s.hint}>SHA-256 · {p.digest}</Text></Disclosure>
       {p.mime === "text/plain" ? <Text selectable style={s.text}>{p.content}</Text> : <Image accessibilityLabel={p.title} resizeMode="contain" style={{ width: "100%", height: 240 }}
         source={{ uri: `data:${p.mime};base64,${p.content}` }} onLoad={() => proof.imageLoaded(p, true)} onError={() => proof.imageLoaded(p, false)} />}
       <Action selected={proof.selected?.id === p.id} disabled={!proof.ready(p) || c.locked} label={proof.selected?.id === p.id ? w("已选中", "Selected") : w("选择这份", "Select this version")} onPress={() => proof.select(p.id)} />

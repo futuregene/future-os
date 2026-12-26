@@ -1,4 +1,4 @@
-import { useState, type PropsWithChildren, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Mountain } from "lucide-react-native";
@@ -22,6 +22,11 @@ export const useStyles = createThemedStyles(theme => {
   const serif = Platform.select({ ios: "Georgia", default: "serif" });
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: c.page },
+    overlay: { ...StyleSheet.absoluteFill, backgroundColor: c.page },
+    inset: { backgroundColor: c.wash, borderRadius: 14, padding: 13, gap: 6 },
+    rule: { height: StyleSheet.hairlineWidth, backgroundColor: c.line },
+    accent: { fontWeight: "600", color: c.accent, fontSize: theme.font(14), flexShrink: 1 },
+    control: { minHeight: 48, minWidth: 48, justifyContent: "center", gap: 5, maxWidth: "100%" },
     fill: { flex: 1, minWidth: 0 },
     row: { flexDirection: "row", alignItems: "center", gap: 8 },
     wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
@@ -39,7 +44,7 @@ export const useStyles = createThemedStyles(theme => {
     hint: { color: c.muted, fontSize: theme.font(13), lineHeight: theme.leading(20), flexShrink: 1 },
     warn: { color: c.warning, fontSize: theme.font(14), fontWeight: "600", flexShrink: 1 },
     note: { backgroundColor: c.wash, paddingHorizontal: 12, paddingVertical: 8, gap: 4 },
-    action: { minHeight: 48, minWidth: 48, paddingHorizontal: 10, paddingVertical: 6, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 13, flexShrink: 1 },
+    action: { minHeight: 48, minWidth: 48, maxWidth: "100%", paddingHorizontal: 10, paddingVertical: 6, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 13, flexShrink: 1 },
     actionText: { fontWeight: "600", color: c.accent, fontSize: theme.font(15), flexShrink: 1 },
     picked: { backgroundColor: c.wash, borderWidth: 1, borderColor: c.accent },
     primary: { backgroundColor: c.accent, paddingHorizontal: 15 },
@@ -55,9 +60,30 @@ export const useStyles = createThemedStyles(theme => {
   });
 });
 
-export function Content({ children }: PropsWithChildren) {
+export function Content({ children, covered, testID }: PropsWithChildren<{ covered?: boolean; testID?: string }>) {
   const { width } = useWindowDimensions();
-  return <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: width < 360 ? 12 : 17, gap: 12, width: "100%", maxWidth: 760, alignSelf: "center" }}>{children}</ScrollView>;
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const offset = useRef(0);
+  const paused = useRef(false);
+  // Keep the actual native view in place. Chat keyboard/layout events must
+  // not overwrite the last reading position while this page is covered.
+  useLayoutEffect(() => {
+    if (paused.current && !covered) scroll.current?.scrollTo({ y: offset.current, animated: false });
+    paused.current = !!covered;
+  }, [covered]);
+  return <ScrollView ref={scroll} testID={testID} scrollEventThrottle={16}
+    onScroll={covered === undefined ? undefined : e => { if (!paused.current) offset.current = Math.max(0, e.nativeEvent.contentOffset.y); }}
+    keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: width < 360 ? 12 : 17, gap: 14, width: "100%", maxWidth: 760, alignSelf: "center" }}>{children}</ScrollView>;
+}
+export function Disclosure({ label, children }: PropsWithChildren<{ label: string }>) {
+  const [open, setOpen] = useState(false);
+  const s = useStyles(); const ink = useInk();
+  return <View style={s.group}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} style={[s.control, s.row]}>
+      <Text style={[s.actionText, s.fill]}>{label}</Text><ChevronDown color={ink.accent} size={18} style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }} />
+    </Pressable>
+    {open && children}
+  </View>;
 }
 export function Brand() {
   const s = useStyles(); const w = useWords();
