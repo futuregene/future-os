@@ -205,13 +205,13 @@ function AppsViewInner({
   // Identify this visit, including A → B → A. An old mutation can finish
   // after navigation and try to start another list read for its former host.
   const visit = useMemo(() => ({ desktop: remoteTarget }), [remoteTarget]);
-  const currentVisit = useRef<typeof visit | null>(null);
-  const listRequest = useRef(0);
+  const currentVisitRef = useRef<typeof visit | null>(null);
+  const listRequestRef = useRef(0);
   // A standby host refuses app commands with `superseded` until this client
   // takes control. Opening the apps page is an explicit request to use that
   // desktop, so take control before asking it for its list.
   const remoteStandby = remotePeer?.control === "standby";
-  const [listedSnapshot, setRemoteSnapshot] = useState<AppsSnapshot | null>(null);
+  const [listedSnapshot, setListedSnapshot] = useState<AppsSnapshot | null>(null);
   /** The desktop `remoteSnapshot` belongs to, so a switch cannot read a stale list. */
   const [remoteSnapshotFor, setRemoteSnapshotFor] = useState<string | null>(null);
   const remoteSnapshot = remoteSnapshotFor === remoteTarget ? listedSnapshot : null;
@@ -400,7 +400,7 @@ function AppsViewInner({
   }, [desktopId, capablePeers]);
 
   useLayoutEffect(() => {
-    currentVisit.current = visit;
+    currentVisitRef.current = visit;
     // A peer can disappear without going through chooseDesktop. Never carry
     // its confirmation or edit form over to a local app with the same ID.
     setDeleteTarget(null);
@@ -413,47 +413,47 @@ function AppsViewInner({
     setDropTarget(null);
     setRemoteLoading(false);
     setRemoteOpenId(null);
-    setRemoteSnapshot(null);
+    setListedSnapshot(null);
     setRemoteSnapshotFor(null);
     setSelectedRemoteId(null);
     setRemoteError(null);
     setRemoteNonce(0);
     setDiagnosticsOpen(false);
     return () => {
-      currentVisit.current = null;
-      listRequest.current += 1;
+      currentVisitRef.current = null;
+      listRequestRef.current += 1;
     };
   }, [visit]);
 
   const loadRemote = useCallback(async (force = false) => {
-    if (!remoteTarget || currentVisit.current !== visit)
+    if (!remoteTarget || currentVisitRef.current !== visit)
       return;
-    const request = ++listRequest.current;
+    const request = ++listRequestRef.current;
     setRemoteLoading(true);
     setRemoteError(null);
     try {
       if (remoteStandby) {
         await takeoverRemotePeer(remoteTarget);
-        if (request !== listRequest.current)
+        if (request !== listRequestRef.current)
           return;
       }
       // The palette and this page share the list cache: opening an app the
       // palette just listed reuses that read instead of asking the host again.
       const next = await fetchRemoteApps(remoteTarget, force);
-      if (request !== listRequest.current)
+      if (request !== listRequestRef.current)
         return;
-      setRemoteSnapshot(next);
+      setListedSnapshot(next);
       setRemoteSnapshotFor(remoteTarget);
       setRemoteError(next.error ?? null);
     }
     catch (caught) {
-      if (request !== listRequest.current)
+      if (request !== listRequestRef.current)
         return;
       setRemoteSnapshotFor(remoteTarget);
       setRemoteError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
-      if (request === listRequest.current)
+      if (request === listRequestRef.current)
         setRemoteLoading(false);
     }
   }, [remoteTarget, remoteStandby, visit]);
@@ -743,7 +743,7 @@ function AppsViewInner({
   function chooseDesktop(next: string) {
     setDesktopId(next);
     setRemoteOpenId(null);
-    setRemoteSnapshot(null);
+    setListedSnapshot(null);
     setRemoteSnapshotFor(null);
     setRemoteError(null);
     setEdit(null);
@@ -808,7 +808,7 @@ function AppsViewInner({
       onReload();
       return;
     }
-    if (currentVisit.current !== visit) {
+    if (currentVisitRef.current !== visit) {
       clearRemoteAppsCache(remoteTarget);
       return;
     }
@@ -828,11 +828,11 @@ function AppsViewInner({
       await refreshAfterWrite();
     }
     catch (caught) {
-      if (currentVisit.current === visit)
+      if (currentVisitRef.current === visit)
         setPinError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
-      if (currentVisit.current === visit)
+      if (currentVisitRef.current === visit)
         setPinBusy(null);
     }
   }
@@ -871,12 +871,12 @@ function AppsViewInner({
         await updateRemoteAppMeta(remoteTarget, id, { title, description: description || null });
       else
         await updateAppMeta(id, title, description || null);
-      if (currentVisit.current === visit)
+      if (currentVisitRef.current === visit)
         setEdit(current => (current && current.id === id ? null : current));
       await refreshAfterWrite();
     }
     catch (caught) {
-      if (currentVisit.current !== visit)
+      if (currentVisitRef.current !== visit)
         return;
       setEdit(current => (current && current.id === id
         ? { ...current, busy: false, error: caught instanceof Error ? caught.message : String(caught) }
@@ -892,7 +892,7 @@ function AppsViewInner({
     try {
       if (remoteTarget) {
         await deleteRemoteApp(remoteTarget, deleteTarget.id);
-        if (currentVisit.current !== visit) {
+        if (currentVisitRef.current !== visit) {
           clearRemoteAppsCache(remoteTarget);
           return;
         }
@@ -905,7 +905,7 @@ function AppsViewInner({
       }
       else {
         await removeApp(deleteTarget.id);
-        if (currentVisit.current !== visit) {
+        if (currentVisitRef.current !== visit) {
           onReload();
           return;
         }
@@ -918,11 +918,11 @@ function AppsViewInner({
       }
     }
     catch (caught) {
-      if (currentVisit.current === visit)
+      if (currentVisitRef.current === visit)
         setDeleteError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
-      if (currentVisit.current === visit)
+      if (currentVisitRef.current === visit)
         setDeleteBusy(false);
     }
   }
@@ -940,11 +940,11 @@ function AppsViewInner({
       await refreshAfterWrite();
     }
     catch (caught) {
-      if (currentVisit.current === visit)
+      if (currentVisitRef.current === visit)
         setPinError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
-      if (currentVisit.current === visit) {
+      if (currentVisitRef.current === visit) {
         setPinBusy(null);
         setDragId(null);
         setDropTarget(null);

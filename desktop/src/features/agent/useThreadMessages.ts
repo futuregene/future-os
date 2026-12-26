@@ -28,9 +28,11 @@ import {
   setThreadMessageSnapshot,
 } from "./threadMessageCache";
 
-/** Merge a backward page at its cursor, not necessarily at the top. A page
+/**
+ * Merge a backward page at its cursor, not necessarily at the top. A page
  * that reaches a cached range can straddle either end of it. Keep shared rows
- * in place and use them as anchors instead of sorting by wall-clock time. */
+ * in place and use them as anchors instead of sorting by wall-clock time.
+ */
 function mergeOlderPage(current: AgentMessage[], page: AgentMessage[], gapBeforeId?: string) {
   const positions = new Map(current.map((row, index) => [row.id, index]));
   if (!gapBeforeId)
