@@ -78,6 +78,17 @@ WHITELISTED_FILES = [
     "benchmark/fusion/PROTOCOL.md",
     "benchmark/tenx/README.md",
     "benchmark/tenx/memory/README.md",
+    # Individual measurement reports travel with their repro scripts.
+    "benchmark/tenx/gpu-memory/README.md",
+    "benchmark/tenx/graphics-memory/README.md",
+    "benchmark/tenx/lifecycle/README.md",
+    "benchmark/tenx/long-memory/README.md",
+    "benchmark/tenx/release-memory/README.md",
+    "benchmark/tenx/renderer-recycle/README.md",
+    "benchmark/tenx/ui/README.md",
+    "benchmark/tenx/ui-fixes/README.md",
+    "benchmark/tenx/webview-native/README.md",
+    "benchmark/tenx/webview-reset/README.md",
     "harness/README.md",
     "harness/COVERAGE.md",
     "harness/visual/README.md",
@@ -360,6 +371,15 @@ class NegativeControlTests(unittest.TestCase):
         result = run(build_tree({"stray.md": "# stray\n"}))
         self.assertEqual(result.returncode, 1)
         self.assertIn("outside docs/", result.stderr)
+
+    def test_tenx_companions_do_not_exempt_the_tree_or_script_references(self):
+        result = run(build_tree({
+            "benchmark/tenx/ui/notes.md": "# stray\n",
+            "benchmark/tenx/ui/README.md": "See `scripts/gone/tool.py`.\n",
+        }))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("benchmark/tenx/ui/notes.md: markdown file outside docs/", result.stderr)
+        self.assertIn("missing scripts path scripts/gone/tool.py", result.stderr)
 
     def test_broken_local_link_fails(self):
         result = run(build_tree({"docs/guide/a.md": "# a\n\n[dead](missing.md)\n",

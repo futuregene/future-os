@@ -10,6 +10,18 @@ the shipped modules; nothing under product source or `docs/` is modified.
 - Verification branch: `test/tenx-verify` (local only; not pushed, not merged).
 - Runner: `benchmark/tenx/verify.mjs`; Vitest config: `benchmark/tenx/vitest.config.mts`.
 
+## Related experiments
+
+Each report records a particular build and workload, not a current performance
+promise. Follow the report's own instructions; `verify.mjs` does not rerun these experiments.
+
+- Memory: [baseline](memory/README.md), [long conversations](long-memory/README.md),
+  [release build](release-memory/README.md), [graphics](graphics-memory/README.md),
+  [GPU](gpu-memory/README.md).
+- Renderer lifecycle: [probes](lifecycle/README.md), [WebView reset](webview-reset/README.md),
+  [native scrolling](webview-native/README.md), [renderer recycling](renderer-recycle/README.md).
+- Accessibility: [UI audit](ui/README.md) and [before/after checks](ui-fixes/README.md).
+
 ## How to rerun
 
 From the repository root (the worktree root, after dependencies are installed):

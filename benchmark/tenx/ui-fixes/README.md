@@ -18,7 +18,7 @@ the real `desktop/` UI and fixture server), on this worktree's own dev server on
 port 5399 so the user's running server on 5299 was untouched.
 
 1. Applied the audit's fixture/knob patch `benchmark/tenx/ui/repro/mock-knobs.diff` temporarily to `desktop/shot/mock/{backend,data}.ts` (reverted before committing; not part of this change).
-2. Generated the 64-scene fragment with `repro/make_scenarios.py` (`scripts/screenshots/scenarios.d/tenx-ui-fixes.json`, removed before committing).
+2. Ran [the scene generator](repro/make_scenarios.py) to write the temporary 64-scene fragment `tenx-ui-fixes.json` into `scripts/screenshots/scenarios.d/`. The fragment was removed before committing.
 3. Captured **before** (unmodified `desktop/src`, base `74c56443d`): `repro/run_capture.py benchmark/tenx/ui-fixes/captures/before capture-desktop …` (60 real screenshots + `before.log`).
 4. Applied the minimal fixes below; captured **after** with the identical scenes into `captures/after/` (`after.log`).
 5. Parsed both logs with `repro/parse_log.py` and asserted every fix and every non-regression guard with `repro/verify.py before-full.json after.json checks.txt` → **362/362 checks passed**.

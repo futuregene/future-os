@@ -149,6 +149,17 @@ WHITELIST = {
     # verify.mjs and the Vitest config it documents).
     "benchmark/tenx/README.md",
     "benchmark/tenx/memory/README.md",
+    # Individual measurement reports travel with their repro scripts.
+    "benchmark/tenx/gpu-memory/README.md",
+    "benchmark/tenx/graphics-memory/README.md",
+    "benchmark/tenx/lifecycle/README.md",
+    "benchmark/tenx/long-memory/README.md",
+    "benchmark/tenx/release-memory/README.md",
+    "benchmark/tenx/renderer-recycle/README.md",
+    "benchmark/tenx/ui/README.md",
+    "benchmark/tenx/ui-fixes/README.md",
+    "benchmark/tenx/webview-native/README.md",
+    "benchmark/tenx/webview-reset/README.md",
     "benchmark/autoreview/baselines/2026-11-20-prompt-v6/report.md",
     "benchmark/fusion/PROTOCOL.md",
     # Computer Use benchmark guide and Android companion-service guide sit
