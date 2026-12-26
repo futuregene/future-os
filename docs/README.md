@@ -98,7 +98,7 @@ test harness conventions.
 | Doc | What it covers |
 |---|---|
 | [Workbench TUI spec](tui/workbench-spec.md) ([中文](tui/workbench-spec.zh-CN.md)) | The historical v1 design record behind the [terminal UI](guide/tui.md): layout decisions, mouse and keyboard contracts, type names and the original acceptance commands. It records how the surface was built; current behaviour lives in the guide and `tui/src/workbench/` |
-| [Workbench rollout (historical)](tui/workbench-redesign.md) ([中文](tui/workbench-redesign.zh-CN.md)) | [Gap analysis](tui/dsh-tui-parity.md), implementation sequence and [verification snapshot](tui/verification.md) |
+| [Workbench captures and verification](tui/verification.md) ([中文](tui/verification.zh-CN.md)) | Historical frame index and reproduction steps. See the [TUI guide](guide/tui.md) for current controls |
 | [Interface text that never reached the table](tui/i18n-homeless-strings.md) ([中文](tui/i18n-homeless-strings.zh-CN.md)) | The guard that fails a build when the workbench draws chrome it did not take from `workbench/i18n.rs`: what it reads, what it cannot see, the English-only text it froze on the way in, and the port list for the branches that left before the table |
 
 ## Wiki (user-facing app guide)
@@ -138,18 +138,9 @@ Historical audit snapshots; their conclusions apply only to the recorded
 dates/commits, not current source. Kept for provenance — do not rewrite them
 to match today's code.
 
-- [2026-11-02 branch merge triage](archives/verification/2026-11-02-dev-huichen-merge-triage.md) — conflict and commit provenance, not current workflow.
-- [bughunt/](archives/bughunt/README.md) — bug-hunt evidence and fix records
-  (agent / apps / cli / goal-tui), incl. model-output provenance JSONs
-- [verification/](archives/verification/errors-outdated-missing.md) — dated
-  doc↔source verification snapshots: fact inventory, error/outdated/missing
-  lists, [doc↔code mismatch audit](archives/verification/doc-code-mismatches.md),
-  sandbox/E2EE/latency audits, and mobile snapshots: the
-  [Markdown rendering audit](archives/verification/markdown-rendering-audit.md),
-  [browser sync measurement](archives/verification/streaming-sync-browser-measurement.md),
-  [cached-reopen measurement](archives/verification/streaming-sync-warm-measurement.md),
-  plus performance/issue reports and the de-identified measurement JSONs
-
+- Model catalogue: [source samples used in regression tests](archives/bughunt/model-output-provenance-20260911.json) and [unmatched records](archives/bughunt/model-output-unmatched-20260911.json).
+- Security reviews: [Unix sandbox](archives/verification/unix-sandbox-audit-2026-09-14.md) and [remote E2EE](archives/verification/remote-e2ee-20260913.md).
+- Mobile checks: [Markdown rendering](archives/verification/markdown-rendering-audit.md), [browser sync](archives/verification/streaming-sync-browser-measurement.md), [cached reopen](archives/verification/streaming-sync-warm-measurement.md), [performance and energy](archives/verification/performance-energy-2026-09-16.md), [caching and scheduling](archives/verification/remaining-performance-2026-09-16.md).
 - [testing/](archives/testing/) — superseded coverage-campaign task-record
   snapshots, moved out of `testing/` whole and English-only under the same
   non-user-document exception
@@ -169,9 +160,7 @@ to match today's code.
 
 ## Audits (`audits/`)
 
-Reserved for in-progress doc↔code audit reports; completed dated reports are
-archived under `archives/verification/` (e.g. the 2026-09-16
-[doc↔code mismatch audit](archives/verification/doc-code-mismatches.md)).
+Use `audits/` for ongoing documentation reviews. Update the relevant guides when a review closes. Keep only evidence needed for reproduction or traceability in `archives/verification/`; use Git history for one-off investigations and handoffs.
 
 ## Testing records (`testing/`)
 
