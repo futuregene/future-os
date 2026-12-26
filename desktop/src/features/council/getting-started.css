@@ -1,0 +1,19 @@
+.cc-practice-list { display: grid; gap: .65rem; }
+.cc-practice-list > .cc-row { margin-top: -.55rem; }
+.cc-practice > summary { color: var(--cc-ink); list-style: none; display: flex; align-items: center; gap: 1rem; padding: .85rem 1.1rem; }
+.cc-practice > summary::-webkit-details-marker { display: none; }
+.cc-practice strong { font-size: 1.03rem; }
+.cc-practice .cc-icon { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: .9rem; background: var(--color-success-soft); color: var(--cc-action); }
+.cc-practice:nth-of-type(2) .cc-icon { background: var(--color-warning-soft); color: var(--color-warning); }
+.cc-practice:nth-of-type(3) .cc-icon { background: var(--color-surface-subtle); color: var(--cc-ink); }
+.cc-practice[open] > summary > svg:last-child { transform: rotate(180deg); }
+.cc-practice > .cc-stack { padding: 0 1.1rem 1rem; gap: .65rem; }
+.cc-practice p[role="status"] { color: var(--cc-action); }
+.cc .cc-invite { display: flex; width: 100%; gap: .85rem; color: var(--cc-action); margin-bottom: 1.1rem; }
+.cc-invite small { margin-top: .25rem; }
+.cc-ideas { margin-block: 1rem; }
+.cc-ideas > p { margin-block: .5rem 1rem; }
+.cc-idea { display: flex; align-items: stretch; flex-direction: column; gap: .65rem; min-width: 0; }
+.cc-idea label { cursor: pointer; min-height: 2.1rem; }
+.cc-idea > div { flex: 1; }
+.cc-idea > button { align-self: flex-start; }

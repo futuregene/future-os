@@ -88,6 +88,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const s = useStyles(); const w = useWords(); const ink = useInk();
   const [stack, setStack] = useState<Route[]>([]);
   const [tab, setTab] = useState<Tab>("today");
+  const [examplesHidden, hideExamples] = useState(false);
   const [menu, setMenu] = useState<"devices" | "more" | "intent">();
   const [keyboard, setKeyboard] = useState(false);
   const [reconnectError, setReconnectError] = useState(false);
@@ -124,7 +125,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     more: [
       { value: "refresh", label: w("重新核对", "Refresh") }, { value: "drafts", label: w("本机草稿", "Local drafts") },
       { value: "receipts", label: w("发送记录", "Receipts") }, { value: "duties", label: w("长期照看", "Ongoing duties") },
-      { value: "policy", label: w("分工与改进", "Work settings") }, { value: "guide", label: w("军机处使用指南", "Council guide") },
+      { value: "policy", label: w("军机处设置", "Council settings") }, { value: "guide", label: w("军机处使用指南", "Council guide") },
       { value: "exit", label: w("返回会话列表", "Back to conversations") },
     ],
     intent: [
@@ -179,7 +180,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       {!!state.notice && <View style={[s.note, s.row]}><Text accessibilityLiveRegion="polite" style={[s.text, s.fill]}>{state.notice}</Text><Pressable style={s.touch} accessibilityRole="button" accessibilityLabel={w("关闭", "Close")} onPress={state.dismiss}><X color={ink.accent} size={18} /></Pressable></View>}
       {common && c && <View style={s.fill}>
         <View style={[s.fill, route && !guide.visible && { display: "none" }]}>
-          <Board {...common} tab={tab} key={tab} />
+          <Board {...common} tab={tab} key={tab} openProjects={() => setTab("projects")} examplesHidden={examplesHidden} hideExamples={hideExamples} />
           <View style={s.foot} onLayout={measure}>
             <View ref={compose} onLayout={measure} style={s.inputBar}>
               <Pressable accessibilityRole="button" accessibilityLabel={w("选择意图", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>

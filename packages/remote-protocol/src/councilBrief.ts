@@ -37,8 +37,8 @@ export function councilTour(zh: boolean, mobile = false) {
       key: 'more',
       title: say('按你的方式一起工作', 'Choose how to work together'),
       body: mobile
-        ? say('点这里找「长期照看」和「分工与改进」。想再看一遍提示，选「军机处使用指南」。', 'Open this menu for ongoing checks and work settings. Choose Council guide to replay these tips.')
-        : say('在设置里选助手、查看改进建议。想再看一遍提示，点旁边的问号。', 'Open settings to choose assistants and review suggestions. Use the question mark nearby to replay these tips.'),
+        ? say('点「军机处设置」给不同工作选模型。想再看一遍提示，选「军机处使用指南」。', 'Choose Council settings to assign models to different tasks. Choose Council guide to replay these tips.')
+        : say('在「军机处设置」里选模型、查看改进建议。想再看一遍提示，点旁边的问号。', 'Open Council settings to choose models and review suggestions. Use the question mark nearby to replay these tips.'),
     },
   ] as const;
 }

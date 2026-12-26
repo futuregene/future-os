@@ -62,7 +62,7 @@ async fn execute(agent: &mut AgentClient, command: RpcCommand) -> Result<RpcResp
     }
 }
 
-fn key_ok(id: &str) -> bool {
+pub(super) fn key_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && id.trim() == id && !id.chars().any(char::is_control)
 }
 
@@ -251,9 +251,13 @@ async fn project(mut agent: AgentClient, source: &Source, row: Summary) -> Resul
             _ => "unknown",
         });
         if let Some(text) = reply_text(&entry) {
+            // A choice too large for Council to render still blocks a plain
+            // continuation or project import, just as it does at admission.
+            if future_agent::prompt::reply_offers_choice(&text) {
+                value.as_object_mut().unwrap().remove("submitStamp");
+            }
             if let Some(q) = question(source, &current, &entry, &text) {
                 value["summary"] = json!(q.title.chars().take(320).collect::<String>());
-                value.as_object_mut().unwrap().remove("submitStamp");
                 value["question"] = json!(q);
                 value["status"] = json!("waiting");
             } else {

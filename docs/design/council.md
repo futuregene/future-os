@@ -27,9 +27,16 @@ A phone can start work, review briefs, inspect results, leave feedback and manag
 | [Host](../../host/src/council/mod.rs) | Account scope, project ledger, context, delivery, reconciliation and improvements | Local and paired clients share one authority. Clients cannot provide executor identities, bills or technical verdicts. |
 | [Agent](../../agent/src/rpc/council.rs) | Check the original question, permissions, conversation settings and idle state at admission | Do not queue a decision that can expire. Unsupported Agents refuse the protected command; never retry as ordinary text. |
 
-Once the live screen is ready, highlight the Council name, composer, briefs, projects, activity and settings (More on mobile). Show one tip above or below its actual control. On desktop, prefer a fully visible pending brief when there is room; otherwise use the Briefs tab. Mobile uses the actual bottom navigation. Never insert a sample item.
+Once the live screen is ready, highlight the Council name, composer, briefs, projects, activity and settings (More on mobile). Show one tip above or below its actual control. On desktop, prefer a fully visible pending brief when there is room; otherwise use the Briefs tab. Mobile uses the actual bottom navigation. Never count a practice item as a pending decision.
 
 Readers advance, go back or skip at their own pace. Prevent accidental activation of covered controls. Replay preserves the page, reading position and draft. Completion or dismissal is local to the device. Reposition on resize or rotation and keep the information usable without motion. Dictation belongs to the system keyboard.
+
+### First visit: preview before committing
+
+- [Shared starter logic](../../packages/remote-protocol/src/councilStart.ts) provides three bilingual practice briefs with no recipient, submit stamp or answer path. Load estimates on expansion. Practice choices stay inside the component, outside the ledger, counts, review queue and learning samples. A partial snapshot retains its warning; it is not an all-clear.
+- Rank visible sessions on this computer and account by recency. Prefer title topics, then a folder or title. Group only within a workspace. Offer at most three projects of up to eight conversations each. Exclude assigned, unstamped, busy or waiting conversations. No model receives histories, and reads create no projects.
+- On confirmation the [host](../../host/src/council/create.rs) creates one project per request. Probe the sessions again, then check the observed versions, memberships, duplicate names, duties and unsettled sends in a single write transaction. A conflict rolls back the group. Replay returns the original receipt; disconnects never trigger automatic retries. Files and conversation histories stay in place.
+- Council settings reuse the versioned host policy. A quick pick switches to automatic selection and replaces one phase’s candidates, preserving other phases and the local-only flags of retained models. New models are not presumed local. The host enforces eligibility in fixed, suggestion and automatic modes.
 
 ## Interactive briefs: separate calculation from presentation
 

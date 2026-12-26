@@ -47,7 +47,7 @@ test("role edits remain drafts, empty role selections block automatic routing an
   await mount(screen()); await more("policy");
   await press("Advanced: models and roles"); await press("Automatic");
   expect(action("Save settings").props.disabled).toBeTruthy();
-  await pick("Coordinator · Computer default", "local/a");
+  await pick("Default model · Computer default", "local/a");
   await pick("Add to model pool · Choose", "local/b");
   await press("Plan"); expect(action("Save settings").props.disabled).toBeTruthy();
   await press("Review"); await press("Run only on this computer");
@@ -469,7 +469,8 @@ test("session and project controls keep an unavailable session distinct from ano
 test("frozen trials offer revocation but not promotion and conflicting policy edits require another review", async () => {
   const confirm = dialogs();
   response.trials = [{ id: "trial", revision: 5, status: "trial", evidence: "print log", title: "Proof", projectId: "atlas" }];
-  response.policy = { ...response.policy, frozen: true, profiles: ["a", "b"].map(model => ({ model, phases: ["plan"], localOnly: false })) };
+  response.models = ["local/a", "local/b"];
+  response.policy = { ...response.policy, frozen: true, profiles: response.models.map(model => ({ model, phases: ["plan"], localOnly: false })) };
   await mount(screen()); await more("policy"); await press("Trials and evidence");
   expect(action("Promote").props.disabled).toBe(true); expect(action("Revoke").props.disabled).toBeFalsy();
   await press("Advanced: models and roles"); await press("Review"); await press("Save settings");

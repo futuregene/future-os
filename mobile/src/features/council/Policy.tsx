@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Text, View } from "react-native";
-import type { CouncilImprovement, CouncilPolicy, CouncilTrial } from "@future-os/remote-protocol";
+import { councilPhaseModel, councilPolicyValid, councilSetPhaseModel, type CouncilImprovement, type CouncilPolicy, type CouncilTrial } from "@future-os/remote-protocol";
 import type { ScreenProps } from "./routes";
 import { Action, Card, Content, Disclosure, Pick, confirmAction, labels, useStyles, useWords } from "./ui";
 
@@ -30,7 +30,7 @@ function Improvement({ c, item }: Pick<ScreenProps, "c"> & { item: CouncilImprov
     <Text accessibilityRole="header" style={s.title}>{title}</Text>
     <Text style={s.text}>{change}</Text>
     <Text style={s.hint}>{w(`依据：${sampleCount} 次记录中，${problemCount} 次遇到问题。`, `Based on ${sampleCount} records, ${problemCount} with problems.`)}</Text>
-    {paused && state !== "withdrawn" && <Text style={s.hint}>{w("改进已暂停，请核对项目和下方的改进设置。", "Changes paused. Check the project and improvement settings below.")}</Text>}
+    {paused && state !== "withdrawn" && <Text style={s.hint}>{w("改进已暂停，请核对项目和改进设置。", "Changes paused. Check the project and improvement settings.")}</Text>}
     {state !== "withdrawn" && <Action primary={!active} label={label} disabled={blocked} onPress={() => {
       if (blocked) return;
       const effect = active ? w("以后的委托不再附上这条要求。正在进行的工作不变。", "Future requests will no longer include this step. Work in progress won’t change.") : change;
@@ -51,7 +51,18 @@ export function Policy({ c }: ScreenProps) {
     candidate: w("候选", "Candidate"), shadow: w("只做对照", "Compare only"), trial: w("试验中", "Trial"), stable: w("稳定", "Stable"),
     rejected: w("已拒绝", "Rejected"), revoked: w("已撤回", "Revoked"), start: w("开始试验", "Start trial"), promote: w("转为稳定", "Promote"), reject: w("拒绝", "Reject"), revoke: w("撤回", "Revoke"),
   };
-  const options = models.map(value => ({ label: value, value }));
+  const phases = ["plan", "implement", "review"] as const;
+  const valid = councilPolicyValid(current, models);
+  const options = models.map(value => ({
+    label: current.profiles.some(p => p.model === value && p.localOnly) ? `${value} · ${w("仅本机", "Local only")}` : value,
+    value,
+  }));
+  const unassigned = phases.filter(phase => !councilPhaseModel(current, phase));
+  const explanation = {
+    fixed: w("新会话使用默认模型，不会替换已有会话的模型。", "New conversations use the default model. Existing ones keep their model."),
+    suggest: w("按阶段建议模型，但新会话仍使用默认模型。已有会话不变。", "Suggest a model by phase, but use the default for new conversations. Existing ones keep their model."),
+    auto: w("新会话按阶段使用模型池中首个可用的模型，不使用默认模型。已有会话不变。", "New conversations use the first eligible model for the phase, not the default. Existing ones keep their model."),
+  };
   function update(model: string, patch?: Partial<CouncilPolicy["profiles"][number]>) {
     const profiles = patch ? current.profiles.map(p => p.model === model ? { ...p, ...patch } : p) : current.profiles.filter(p => p.model !== model);
     setDraft({ ...current, profiles });
@@ -68,24 +79,27 @@ export function Policy({ c }: ScreenProps) {
         onPress={() => confirmAction(w, `${names[action]}?`, `${c.host} · ${t.title}`, () => void c.send({ op: "trialControl", id: t.id, revision: t.revision, action }))} />)}</View>
     </Card>;
   }
-  return <Content>
-    <Text accessibilityRole="header" style={s.hero}>{w("分工与改进", "Work settings")}</Text>
+  return <Content testID="council-settings">
+    <Text accessibilityRole="header" style={s.hero}>{w("军机处设置", "Council settings")}</Text>
     <Text style={s.hint}>{c.host} · {names[policy.mode]} · {policy.frozen ? w("改进已暂停", "Frozen") : names[policy.learning]}</Text>
-    {!!improvements?.length && <>
-      <Text style={s.text}>{w("采用后，只调整这个项目同一阶段的新工作。最多试 6 次或 30 天，遇到返工、失败或中断就停。不换助手，不增加权限，可随时撤回。", "Only new work in this project and stage changes. Try it for up to six assignments or 30 days. Rework, failure or interruption stops it. No new permissions or change of assistant. Undo it any time.")}</Text>
-      {improvements.map(item => <Improvement key={item.id} c={c} item={item} />)}
-    </>}
-    <Action disabled={c.blocked("savePolicy")} label={policy.frozen ? w("恢复改进", "Resume improvements") : w("暂停改进", "Pause improvements")} onPress={() => confirmAction(w,
-      policy.frozen ? w("恢复改进？", "Resume improvements?") : w("暂停改进并停止正在进行的试用？", "Pause improvements and stop active trials?"), c.host, () => save({ ...policy, frozen: !policy.frozen }))} />
     <Card>
-      <Disclosure label={w("高级设置：模型与分工", "Advanced: models and roles")}>
-      <Text style={s.title}>{w("新会话分工", "New conversations")}</Text>
-      <Text style={s.hint}>{w("不会替换已有会话的模型，不增加工具权限。自动模式按阶段选择可用模型。", "Existing conversations keep their model and permissions. Automatic mode selects eligible models by phase.")}</Text>
+      <Text style={s.title}>{w("新会话的模型", "Models for new conversations")}</Text>
       <View style={s.wrap}>{(["fixed", "suggest", "auto"] as const).map(mode => <Action key={mode} label={names[mode]} selected={mode === current.mode} onPress={() => setDraft({ ...current, mode })} />)}</View>
-      <Pick title={w("协调模型", "Coordinator")} value={current.coordinatorModel} options={[{ value: "", label: w("电脑默认", "Computer default") }, ...options]} onSelect={coordinatorModel => setDraft({ ...current, coordinatorModel })} />
+      <Text style={s.hint}>{explanation[current.mode]}</Text>
+      <Pick title={w("默认模型", "Default model")} value={current.coordinatorModel} options={[{ value: "", label: w("电脑默认", "Computer default") }, ...options]} onSelect={coordinatorModel => setDraft({ ...current, coordinatorModel })} />
+      <View style={s.rule} />
+      <Text style={s.title}>{w("按阶段选模型", "Models by phase")}</Text>
+      <Text style={s.hint}>{w("选择后会开启自动分工，并替换该阶段的所有候选模型。", "A quick pick switches to Automatic and replaces all candidates for that phase.")}</Text>
+      {phases.map(phase => <Pick key={phase} title={l[phase]} value={councilPhaseModel(current, phase)}
+        options={[{ value: "", label: w("未指定", "Unassigned") }, ...options]}
+        onSelect={model => setDraft(councilSetPhaseModel(current, phase, model))} />)}
+      {!models.length && <Text style={s.warn}>{w("电脑未列出可选模型，请检查电脑上的模型设置。", "No models listed. Check model settings on the computer.")}</Text>}
+      {current.mode === "auto" && !!unassigned.length && <Text style={s.warn}>{w("未指定模型的阶段无法自动派工。", "Unassigned phases cannot start work automatically.")}</Text>}
+      <Disclosure label={w("高级设置：模型与分工", "Advanced: models and roles")}>
+      <Text style={s.hint}>{w("可为同一阶段添加多个模型。阶段限制也适用于默认和手选模型。仅本机运行需要电脑确认模型在本地执行，不增加工具权限。", "Add multiple models per phase. Phase limits also apply to default and manual choices. Local-only models require verified local execution. Tool permissions stay unchanged.")}</Text>
       {current.profiles.map(p => <Card key={p.model}>
         <Text style={s.title}>{p.model}</Text>
-        <View style={s.wrap}>{(["plan", "implement", "review"] as const).map(phase => <Action key={phase} label={l[phase]} selected={p.phases.includes(phase)}
+        <View style={s.wrap}>{phases.map(phase => <Action key={phase} label={l[phase]} selected={p.phases.includes(phase)}
           onPress={() => update(p.model, { phases: p.phases.includes(phase) ? p.phases.filter(x => x !== phase) : [...p.phases, phase] })} />)}</View>
         <Action selected={p.localOnly} label={w("只在这台电脑上运行", "Run only on this computer")} onPress={() => update(p.model, { localOnly: !p.localOnly })} />
         <Action danger label={w("移除", "Remove")} onPress={() => update(p.model)} />
@@ -97,11 +111,18 @@ export function Policy({ c }: ScreenProps) {
       <Text style={s.title}>{w("允许的改进方式", "How to improve")}</Text>
       <Text style={s.hint}>{w("只观察不会改变做法。选择提出建议后，可以逐条决定是否采用。", "Observation alone changes nothing. Turn on suggestions to review each proposed change.")}</Text>
       <View style={s.wrap}>{(["off", "observe", "propose", "managed"] as const).map(learning => <Action key={learning} label={names[learning]} selected={learning === current.learning} onPress={() => setDraft({ ...current, learning })} />)}</View>
+      {!valid && <Text style={s.warn}>{w("请检查模型是否可用。模型池中的每个模型至少要选一个阶段，自动分工至少需要一个模型。", "Check model availability. Assign each model in the pool to a phase. Automatic needs at least one model.")}</Text>}
       {conflict && <Text style={s.warn}>{w("设置已变更，请核对后再保存。", "Policy changed. Check the new version.")}</Text>}
-      <Action primary label={w("保存设置", "Save settings")} disabled={conflict || !draft || c.blocked("savePolicy") || current.profiles.some(p => !p.phases.length) || (current.mode === "auto" && !current.profiles.length)}
+      <Action primary label={w("保存设置", "Save settings")} disabled={conflict || !draft || c.blocked("savePolicy") || !valid}
         onPress={() => confirmAction(w, w("保存会使相关试验失效。继续？", "Changes invalidate affected trials. Continue?"), `${c.host} · ${names[current.mode]} · ${names[current.learning]}`, () => save(current))} />
       {!!draft && <Action label={w("放弃改动", "Discard changes")} onPress={() => setDraft(undefined)} />}
     </Card>
+    {!!improvements?.length && <>
+      <Text style={s.text}>{w("采用后，只调整这个项目同一阶段的新工作。最多试 6 次或 30 天，遇到返工、失败或中断就停。不换助手，不增加权限，可随时撤回。", "Only new work in this project and stage changes. Try it for up to six assignments or 30 days. Rework, failure or interruption stops it. No new permissions or change of assistant. Undo it any time.")}</Text>
+      {improvements.map(item => <Improvement key={item.id} c={c} item={item} />)}
+    </>}
+    <Action disabled={!!draft || c.blocked("savePolicy")} label={policy.frozen ? w("恢复改进", "Resume improvements") : w("暂停改进", "Pause improvements")} onPress={() => confirmAction(w,
+      policy.frozen ? w("恢复改进？", "Resume improvements?") : w("暂停改进并停止正在进行的试用？", "Pause improvements and stop active trials?"), c.host, () => save({ ...policy, frozen: !policy.frozen }))} />
     {!!trials.length && <Disclosure label={w("试验与证据", "Trials and evidence")}>
       {trials.map(trialRow)}
     </Disclosure>}
