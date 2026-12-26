@@ -20,6 +20,7 @@
 | [通道 provider 契约](guide/channels-provider-contract.zh-CN.md)（[en](guide/channels-provider-contract.md)） | 新增通道：provider 契约、入站/出站边界、配置、错误、测试与覆盖率要求 |
 | [Rust 诊断日志](guide/logging.zh-CN.md)（[en](guide/logging.md)） | 各组件日志路径、发布配置、存储与历史事件、保留规则 |
 | [Desktop Agent](guide/desktop-agent.zh-CN.md)（[en](guide/desktop-agent.md)） | 默认内置/外部服务、退出中断范围、CLI 接入、会话列表与正文页的运行状态口径、开发启动、日志与升级恢复 |
+| [军机处](guide/council.zh-CN.md)（[en](guide/council.md)） | 主机选择、奏折批阅与回执、项目记忆、交付验收及长期照看 |
 | [主机模式](guide/desktop-host.zh-CN.md)（[en](guide/desktop-host.md)） | 前台 `future host` 启动、平台登录二维码、用 `future remote devices add` 配对、Ctrl+C、无 GUI 服务器构建与排障 |
 | [自建中继](guide/self-hosted-relay.zh-CN.md)（[en](guide/self-hosted-relay.md)） | `future relay` 的部署、信任边界、与官方中继共存及运维 |
 | [域名解析](guide/dns-resolution.zh-CN.md)（[en](guide/dns-resolution.md)） | 静态 musl 构建在没有 `/etc/resolv.conf` 时如何解析名字——哪些客户端会挂上解析器、候选路径、`FUTURE_DNS_SERVER` / `FUTURE_RESOLV_CONF`、NSS 限制，以及不覆盖的是什么（NATS 中继） |
@@ -70,6 +71,7 @@
 |---|---|
 | [工作区与会话：分页加载与归档设计](design/workspace-thread-archive-and-paging.zh-CN.md)（[en](design/workspace-thread-archive-and-paging.md)） | 定稿设计：树级归档与统一的"无活跃会话"前置规则、工作区归档与容器唤醒、只读详情、首次归档引导，以及工作区列表/工作区对话/临时对话的 keyset 分页 |
 | [会话归档：运行日志清理与自动归档设计](design/archive-run-log-cleanup-and-auto-archive.zh-CN.md)（[en](design/archive-run-log-cleanup-and-auto-archive.md)） | 已实现的运行日志清理与自动归档：闲置判定、排除条件和恢复宽限期 |
+| [军机处设计](design/council.zh-CN.md)（[en](design/council.md)） | 奏折、三端交互、上下文、执行边界与工作方式改进 |
 | [回复里的选项卡](design/choice-cards.zh-CN.md)（[en](design/choice-cards.md)） | 定稿设计：模型用 `futureos-choice` 围栏挂一张选项卡，答案进输入框草稿（可不选、可改、可与文字共存、可直接发），桌面/移动/远程三端同一实现；含真实界面样张与样式三方向对比 |
 
 ## 内部文档（`internals/`）

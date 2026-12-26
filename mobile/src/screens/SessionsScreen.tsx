@@ -32,7 +32,8 @@ import { ErrorBanner } from "../components/ErrorBanner";
 import { DialogSurface } from "../components/DialogSurface";
 import { useAppDialog } from "../components/useAppDialog";
 import { RenameModal } from "../features/chat/components/RenameModal";
-import { useRemoteControls as useRemote } from "../remote/RemoteContext";
+import { CouncilEntryPoint } from "../features/council/Gate";
+import { DesktopScope, useRemoteControls as useRemote } from "../remote/RemoteContext";
 import { useDesktopResource } from "../features/settings/useDesktopResource";
 import { machineStatusKey, machinesConnected, pairedMachines, type MachineSummary } from "../remote/desktopStatus";
 import { mergeSessions, type DesktopFilter } from "../remote/mergeSessions";
@@ -96,7 +97,8 @@ function deferPresentation(action: () => void): void {
   setTimeout(action, Platform.OS === "ios" ? 350 : 0);
 }
 
-export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active = true }: {
+export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpenCouncil, active = true }: {
+  onOpenCouncil?(desktopId: string): void;
   onManageDesktops(): void;
   onOpenApps?(): void;
   active?: boolean;
@@ -1059,6 +1061,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
    * offered under, so the button never promises a conversation on a machine the
    * list is describing as unreachable.
    */
+  const councilTarget = scopedPeerId ?? activeDesktopId;
   const canStartConversation = scopedPeerId === null ? scopeAnswers : canCommand(scopedPeerId);
   /**
    * Whether the header gives the machine its own line.
@@ -1214,6 +1217,11 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
             </Pressable>
           </View>
         </View>
+        {active && onOpenCouncil && councilTarget ? (
+          <DesktopScope desktopId={councilTarget} key={councilTarget}>
+            <CouncilEntryPoint desktopId={councilTarget} onOpen={onOpenCouncil} />
+          </DesktopScope>
+        ) : null}
         {remote.error && connection.level === "connected" && (
           <ErrorBanner
             message={remote.error}

@@ -1,0 +1,328 @@
+import type { StoredThread } from "../../integrations/storage/threadStore";
+import type { Desk, Detail, Tab } from "./navigation";
+import type { Council } from "./useCouncil";
+import { councilTourKey } from "@future-os/remote-protocol";
+import { Activity, ArrowLeft, CircleHelp, Folder, History, RefreshCw, Settings2, SquareChartGantt, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { listThreads } from "../../integrations/storage/threadStore";
+import { isMacOS } from "../../lib/platform";
+import { startWindowDrag } from "../../lib/windowDrag";
+import { ActivityList, All, Today } from "./Briefs";
+import { targetIssue } from "./client";
+import { Composer } from "./Composer";
+import { DutyDetail, DutyForm, DutyList } from "./Duties";
+import { EntryDetail, Receipts } from "./Entries";
+import { owner } from "./navigation";
+import { ProjectDetail, Projects, SessionDetail } from "./Projects";
+import { Review } from "./Review";
+import { Confirm, HostPicker, Row, Status } from "./Shared";
+import { Tour } from "./Tour";
+import "./council.css";
+
+function firstVisit() {
+  try {
+    return !localStorage.getItem(councilTourKey);
+  }
+  catch {
+    return true;
+  }
+}
+
+function finishTour() {
+  try {
+    localStorage.setItem(councilTourKey, "1");
+  }
+  catch {
+    // A storage restriction must never trap the reader in the guide.
+  }
+}
+
+interface Props {
+  council: Council;
+  parked?: boolean;
+  workspacePaths?: string[];
+  onExit: () => void;
+  onSettings: () => void;
+  onRemote: () => void;
+  onTakeOver: (desktopId: string) => Promise<void>;
+  onOpenLocal: (thread: StoredThread) => void;
+  onOpenRemote: (desktopId: string, sessionId: string) => void;
+}
+
+function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { kind: "review" }> }) {
+  const { t } = useTranslation("council");
+  const { board } = desk;
+  const { entries, duties, projects, sessions } = board.snapshot;
+  const unavailable = <p>{t("conflict")}</p>;
+  switch (detail.kind) {
+    case "session": {
+      const item = sessions.find(s => s.id === detail.id);
+      return item ? <SessionDetail key={owner(board, item.id)?.id ?? ""} desk={desk} session={item} /> : unavailable;
+    }
+    case "project": {
+      const item = projects.find(p => p.id === detail.id);
+      return item ? <ProjectDetail desk={desk} project={item} /> : unavailable;
+    }
+    case "duty": {
+      const item = duties.find(d => d.id === detail.id);
+      return item ? <DutyDetail desk={desk} duty={item} /> : unavailable;
+    }
+    case "draft": return <DutyForm desk={desk} projectId={detail.projectId} title={detail.title} />;
+    case "duties": return (
+      <>
+        <h1>{t("duties")}</h1>
+        <p>{t("dutyHint")}</p>
+        <DutyList desk={desk} duties={duties} />
+        {projects.map(p => <Row key={p.id} title={p.name} note={t("intent.duty")} onClick={() => desk.go({ kind: "draft", projectId: p.id, title: "" })} />)}
+      </>
+    );
+    case "receipts": return <Receipts desk={desk} />;
+    case "entry": return <EntryDetail desk={desk} entry={detail.entry} />;
+    case "pile": {
+      const folded = entries.filter(e => e.folded);
+      return (
+        <>
+          <h2>{t("pile", { n: folded.length })}</h2>
+          {folded.map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => desk.go({ kind: "entry", entry })} />)}
+        </>
+      );
+    }
+  }
+}
+
+function Body({ desk, tab, navigate, detail, hidden }: { desk: Desk; tab: Tab; navigate: (tab: Tab) => void; detail?: Detail; hidden?: boolean }) {
+  const { t } = useTranslation("council");
+  const { board } = desk;
+  const entry = detail?.kind === "entry" ? detail.entry : undefined;
+  const projectId = detail?.kind === "project" ? detail.id : entry?.projectId;
+  const sessionId = detail?.kind === "session" ? detail.id : undefined;
+  const session = board.snapshot.sessions.find(item => item.id === sessionId);
+  const group = sessionId ? owner(board, sessionId)?.id : projectId;
+  const compose = !detail || projectId || (session && !session.question && session.status !== "approval");
+  return (
+    <>
+      {detail && (
+        <div className="cc-wrap cc-tight cc-back cc-row">
+          <button className="cc-back-button" type="button" onClick={desk.back}>
+            <ArrowLeft size={17} />
+            {t("back")}
+          </button>
+          <small className="cc-end">{board.host}</small>
+        </div>
+      )}
+      {detail?.kind === "review"
+        ? <Review desk={desk} questions={detail.questions} />
+        : (
+            <div className={detail?.kind === "pile" ? "cc-scroll cc-drawer" : "cc-scroll"}>
+              {detail
+                ? <article className="cc-wrap cc-tight cc-panel cc-detail cc-stack"><DetailPage detail={detail} desk={desk} /></article>
+                : (
+                    <div className={tab === "all" ? "cc-wrap cc-wide" : "cc-wrap"}>
+                      {tab === "today" && <Today desk={desk} navigate={navigate} />}
+                      {tab === "all" && <All desk={desk} navigate={navigate} />}
+                      {tab === "projects" && <Projects desk={desk} />}
+                      {tab === "activity" && <ActivityList desk={desk} />}
+                    </div>
+                  )}
+            </div>
+          )}
+      {!hidden && compose && <Composer key={JSON.stringify([group, sessionId])} desk={desk} projectId={group} sessionId={sessionId} entry={entry} />}
+    </>
+  );
+}
+
+function Surface({ council, parked = false, workspacePaths = [], onExit, onRemote, onTakeOver, onOpenLocal, onOpenRemote, onSettings }: Props) {
+  const { t } = useTranslation("council");
+  const [tab, setTab] = useState<Tab>(() => council.book?.drafts.get("all") ? "all" : "today");
+  const [pages, setPages] = useState<Detail[]>([]);
+  const [error, setError] = useState("");
+  const generationRef = useRef(0);
+  const openersRef = useRef<HTMLElement[]>([]);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const { peer, snapshot, problem } = council;
+  const detail = pages[pages.length - 1];
+  const [tour, setTour] = useState(firstVisit);
+  const wasParkedRef = useRef(false);
+  const { refresh } = council;
+  useLayoutEffect(() => {
+    if (wasParkedRef.current && !parked)
+      refresh(); // The reader may have answered directly in the conversation.
+    wasParkedRef.current = parked;
+  }, [parked, refresh]);
+  const guiding = tour && !!snapshot && council.enabled;
+  const bookmarkRef = useRef<{ focus: HTMLElement; scroll: number } | null>(null);
+  const readerRef = useRef<HTMLDivElement>(null);
+  const guideButtonRef = useRef<HTMLButtonElement>(null);
+  function closeTour() {
+    finishTour();
+    if (!bookmarkRef.current && guideButtonRef.current)
+      remember(guideButtonRef.current);
+    setTour(false);
+  }
+  function remember(focus: HTMLElement) {
+    bookmarkRef.current = { focus, scroll: readerRef.current?.querySelector(":scope > .cc-layer:not([hidden]) > .cc-scroll")?.scrollTop ?? 0 };
+  }
+  useLayoutEffect(() => {
+    if (parked || guiding || !bookmarkRef.current)
+      return;
+    const { focus, scroll } = bookmarkRef.current;
+    bookmarkRef.current = null;
+    const page = readerRef.current?.querySelector(":scope > .cc-layer:not([hidden]) > .cc-scroll");
+    if (page)
+      page.scrollTop = scroll;
+    const target = focus.isConnected && !focus.matches(":disabled") ? focus : rootRef.current?.querySelector<HTMLElement>(".cc-layer:not([hidden]) .cc-back-button");
+    target?.focus({ preventScroll: true });
+  }, [parked, guiding]);
+  useLayoutEffect(() => {
+    if (openersRef.current.length > pages.length) {
+      const opener = openersRef.current.pop();
+      opener?.focus({ preventScroll: true });
+    }
+    else if (detail && detail.kind !== "review") {
+      rootRef.current?.querySelector<HTMLElement>(".cc-layer:not([hidden]) .cc-back-button")?.focus();
+    }
+  }, [detail, pages.length]);
+  useLayoutEffect(() => {
+    const next = ++generationRef.current;
+    return () => {
+      generationRef.current = next + 1;
+    };
+  }, [detail, problem, snapshot, peer?.bridgeInstanceId, guiding, parked]);
+  function navigate(next: Tab) {
+    openersRef.current = [];
+    setError("");
+    setPages([]);
+    setTab(next);
+    if (next === "today" || next === "all")
+      council.book?.drafts.set("all", next === "all");
+  }
+  function go(page: Detail) {
+    setError("");
+    openersRef.current.push(document.activeElement as HTMLElement);
+    setPages([...pages, page]);
+  }
+  function back() {
+    setError("");
+    setPages(pages.slice(0, -1));
+  }
+  async function conversation(id: string, button: HTMLElement) {
+    if (problem || !id || targetIssue(peer, council.target) || snapshot?.sessions.filter(item => item.id === id).length !== 1) {
+      setError("conflict");
+      return;
+    }
+    if (peer) {
+      remember(button);
+      onOpenRemote(peer.desktopId, id);
+      return;
+    }
+    const token = generationRef.current;
+    const rows = await listThreads().catch(() => []);
+    if (token !== generationRef.current || !button.isConnected)
+      return;
+    const threads = rows.filter(item => item.agentSessionId === id && item.status === "active");
+    if (threads.length === 1) {
+      remember(button);
+      onOpenLocal(threads[0]!);
+    }
+    else {
+      setError("noThread");
+    }
+  }
+  const desk: Desk | undefined = snapshot && council.enabled && council.book ? { board: { ...council, snapshot, book: council.book }, workspacePaths, go, back, conversation } : undefined;
+  const tabs = [["today", SquareChartGantt], ["projects", Folder], ["activity", Activity]] as const;
+  return (
+    <div
+      ref={rootRef}
+      hidden={parked}
+      className="cc cc-page"
+      data-testid="council"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || e.nativeEvent.isComposing || document.querySelector("[aria-modal=\"true\"]"))
+          return;
+        e.stopPropagation();
+        if (guiding)
+          closeTour();
+        else if (detail)
+          back();
+        else onExit();
+      }}
+    >
+      <header className="cc-bar" onMouseDown={startWindowDrag}>
+        <div className={isMacOS ? "cc-top cc-mac" : "cc-top"}>
+          <button type="button" className="cc-brand" onClick={() => guiding ? closeTour() : navigate("today")}>
+            <svg viewBox="0 0 38 38" aria-hidden="true">
+              <rect x="1" y="1" width="36" height="36" rx="11" fill="var(--cc-vermilion)" />
+              <path d="M9 26l6-16 6 16M19 20l5-10 6 16M9 29h20M8 11h2" fill="none" stroke="var(--cc-stamp)" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            {t("brand")}
+          </button>
+          <small className="cc-fos">{t("product")}</small>
+          {desk && !guiding && (
+            <nav>
+              {tabs.map(([name, Icon]) => (
+                <button key={name} type="button" aria-current={tab === name || (tab === "all" && name === "today") ? "page" : undefined} onClick={() => navigate(name === "today" && council.book?.drafts.get("all") ? "all" : name)}>
+                  <Icon size={17} />
+                  {t(name === "today" ? "briefs" : name)}
+                </button>
+              ))}
+            </nav>
+          )}
+          <div className="cc-end cc-tools">
+            <HostPicker council={council} />
+            <button type="button" aria-label={t("refresh")} title={t("refresh")} onClick={council.refresh}><RefreshCw size={17} /></button>
+            {desk && !guiding && <button type="button" aria-label={t("receipts")} title={t("receipts")} onClick={() => go({ kind: "receipts" })}><History size={18} /></button>}
+            {desk && (
+              <button
+                type="button"
+                ref={guideButtonRef}
+                hidden={guiding}
+                aria-label={t("tour.open")}
+                title={t("tour.open")}
+                onClick={(e) => {
+                  remember(e.currentTarget);
+                  setTour(true);
+                }}
+              >
+                <CircleHelp size={18} />
+              </button>
+            )}
+            <button type="button" aria-label={t("settings")} title={t("settings")} onClick={onSettings}><Settings2 size={18} /></button>
+            <button type="button" aria-label={t("exit")} title={t("exit")} onClick={onExit}><X size={19} /></button>
+          </div>
+        </div>
+      </header>
+      <Status council={council} />
+      {(error || (peer && problem)) && (
+        <div className="cc-row cc-status">
+          {error && <span role="alert">{t(error)}</span>}
+          {peer && problem === "standby" && (
+            <Confirm label={t("takeOver")} detail={t("takeHint", { host: council.host })} onConfirm={() => void onTakeOver(peer.desktopId).catch(() => setError("loadError"))} />
+          )}
+          {peer && <button type="button" onClick={onRemote}>{t("manage")}</button>}
+        </div>
+      )}
+      {desk
+        ? (
+            <>
+              {guiding && <Tour close={closeTour} />}
+              <div className="cc-layer" ref={readerRef} hidden={guiding}>
+                <div className="cc-layer" hidden={!!detail}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail} /></div>
+                {detail && <div className="cc-layer" key={pages.length}><Body desk={desk} tab={tab} navigate={navigate} detail={detail} /></div>}
+              </div>
+            </>
+          )
+        : (
+            <div className="cc-wrap cc-heading cc-stack">
+              <h1>{t("brand")}</h1>
+              <p>{t(!problem && !council.enabled ? "disabled" : problem ?? "checking")}</p>
+              <button className="cc-primary" type="button" onClick={onSettings}>{t("settings")}</button>
+            </div>
+          )}
+    </div>
+  );
+}
+
+export function CouncilView(props: Props) {
+  return <Surface key={props.council.binding} {...props} />;
+}

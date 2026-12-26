@@ -415,12 +415,15 @@ pub(crate) fn handle_compact(
                 serde_json::json!({"busy_reason":"run"}),
             );
         }
-    }
-    if in_progress
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return RpcResponse::build_fail(id, "compact", "context compaction is already running");
+        // Publish the fence before dropping the same guard that observed an
+        // idle runtime. Otherwise a prompt can take the write lock and start
+        // (or check for immediate admission) in between these two steps.
+        if in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return RpcResponse::build_fail(id, "compact", "context compaction is already running");
+        }
     }
 
     let operation_id = crate::utils::generate_entry_id();

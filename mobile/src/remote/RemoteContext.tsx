@@ -595,6 +595,7 @@ const noop = async () => undefined;
  * reading.
  */
 const NO_MANAGEMENT = {
+  councilRequest: (async () => { throw new Error("not_connected"); }) as never,
   getFusionSettings: noop as never,
   updateFusionSettings: noop as never,
   getDesktopSettings: noop as never,

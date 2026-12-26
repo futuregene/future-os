@@ -1,6 +1,6 @@
 import { useStyles } from "./chatStyles";
 import { useMinimumVisible } from "./useMinimumVisible";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { BackHandler, Keyboard, KeyboardAvoidingView, Platform, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -71,7 +71,7 @@ function isUnsupportedCommandError(error: unknown): boolean {
     .includes("Unsupported command");
 }
 
-export function ChatScreen() {
+export function ChatScreen({ returnAction }: { returnAction?: ReactNode }) {
   const styles = useStyles();
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
@@ -1142,6 +1142,7 @@ export function ChatScreen() {
               onBack={goBack}
               onMenu={openMenu}
             />
+            {returnAction}
             <ActionMenu
               title={t("chat.moreOpen")}
               visible={menuOpen}

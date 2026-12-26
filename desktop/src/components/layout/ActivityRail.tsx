@@ -17,6 +17,7 @@ import {
   ListChecks,
   MessageSquare,
   MonitorSmartphone,
+  Mountain,
   PanelLeft,
   Pin,
   Plus,
@@ -68,7 +69,7 @@ import { RemoteConversationRow } from "./RemoteConversationRow";
 import { ThreadListItem } from "./ThreadListItem";
 import { buildThreadTree, buildTree, threadParentIds, visibleArchivedThreadRows, visibleThreadRows, visibleTreeRows } from "./threadTree";
 
-export type ActivitySection = "chat" | "workspace" | "skill" | "tasks" | "remote" | "apps" | "settings";
+export type ActivitySection = "chat" | "workspace" | "skill" | "tasks" | "remote" | "apps" | "council" | "settings";
 
 /** Development builds only: a packaged app strips the controls gated on this. */
 const DEV = import.meta.env.DEV;
@@ -89,6 +90,7 @@ interface ActivityRailProps {
    * empty state) is a place the user can always go to.
    */
   appsEnabled?: boolean;
+  councilEnabled?: boolean;
   floating?: boolean;
   activeThreadId: string | null;
   hasUpdate?: boolean;
@@ -292,6 +294,7 @@ export function ActivityRail({
   activeThreadId,
   expanded,
   appsEnabled = false,
+  councilEnabled = false,
   floating,
   hasUpdate,
   threads,
@@ -2063,6 +2066,7 @@ export function ActivityRail({
                       can reorder and hide the standing entries below it, never
                       this one. */}
                   <NavButton icon={SquarePen} label={t("activityRail.newChat")} onClick={() => onNewChat()} primary />
+                  {councilEnabled && <NavButton icon={Mountain} label={t("council:brand")} active={active === "council"} onClick={() => onChange("council")} />}
                   {railNav.entries.map((entry) => {
                     if (!entry.visible)
                       return null;
@@ -2779,6 +2783,7 @@ export function ActivityRail({
                   active={false}
                   onClick={() => onNewChat()}
                 />
+                {councilEnabled && <IconButton icon={<Mountain className="size-4" />} label={t("council:brand")} active={active === "council"} onClick={() => onChange("council")} />}
                 {railNav.entries.map((entry) => {
                   if (!entry.visible)
                     return null;

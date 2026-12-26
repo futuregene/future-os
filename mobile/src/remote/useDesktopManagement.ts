@@ -1,3 +1,4 @@
+import type { CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { FusionSettings, FusionSettingsPatch } from "@future-os/thread-projection";
 import { useCallback, useMemo, type RefObject } from "react";
 import type { RemoteClient } from "./client";
@@ -181,6 +182,13 @@ export function useDesktopManagement(
   }, [request]);
 
   return useMemo(() => ({
+    // Never route a named desktop's Council action through the currently open
+    // chat. Reads use the normal paged bridge, mutations get exactly one send.
+    councilRequest: (targetId: string, councilRequest: CouncilRequest) => {
+      if (targetId !== desktopId) return Promise.reject(new Error("stale_desktop"));
+      const command = { type: "council_request", councilRequest };
+      return request<CouncilSnapshot>(command, "requestId" in councilRequest);
+    },
     getFusionSettings: () => request<FusionSettings>({ type: "get_fusion_settings" }),
     updateFusionSettings: (settings: FusionSettingsPatch) => request<FusionSettings>({ type: "update_fusion_settings", fusionSettings: { ...settings } }, true),
     getDesktopSettings: () => request<DesktopSettings>({ type: "get_desktop_settings" }),

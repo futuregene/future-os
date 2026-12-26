@@ -1161,18 +1161,9 @@ mod tests {
 
     #[test]
     fn is_desktop_chat_cwd_recognizes_tilde_home_and_windows_separators() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let saved = std::env::var("HOME").ok();
-        // The fake home must be platform-absolute: `home_dir_from` rejects a
-        // drive-less `/Users/...` on Windows as non-absolute and falls back to
-        // the real USERPROFILE, which would silently defeat the override.
-        let fake_home = std::env::temp_dir()
-            .join("futureos-fake-home")
-            .to_string_lossy()
-            .replace('\\', "/");
-        std::env::set_var("HOME", &fake_home);
+        // The tilde form is valid only when FUTURE_HOME names this home's .future.
+        let home = crate::auth_store::test_support::HomeGuard::new("import-chat-cwd");
+        let fake_home = home.path().to_string_lossy().replace('\\', "/");
 
         assert!(!is_desktop_chat_cwd(""));
         assert!(is_desktop_chat_cwd("~/.future/workspaces/chat/abc"));
@@ -1186,13 +1177,16 @@ mod tests {
             "{}/.future/workspaces/chat/abc",
             fake_home.replace('/', "\\")
         )));
-        // Expanded home under a NON-chat directory → falls through to false
-        // (covers the `if let Some(home)` close brace).
         assert!(!is_desktop_chat_cwd(&format!(
             "{fake_home}/.future/workspaces/other/abc"
         )));
 
-        super::super::test_support::restore_home(saved);
+        let alternate = home.path().join("alternate");
+        let _root = crate::test_support::EnvGuard::set("FUTURE_HOME", alternate.as_os_str());
+        assert!(!is_desktop_chat_cwd("~/.future/workspaces/chat/abc"));
+        assert!(is_desktop_chat_cwd(&format!(
+            "{fake_home}/alternate/workspaces/chat/abc"
+        )));
     }
 
     // ── connect failures ─────────────────────────────────────────────

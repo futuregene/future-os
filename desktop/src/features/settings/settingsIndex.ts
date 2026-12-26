@@ -47,6 +47,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [
   { labelKey: "autoUpgradeSkills.title", tab: "skills" },
   { labelKey: "skillRecommend.title", tab: "skills" },
   { labelKey: "apps.title", tab: "apps" },
+  { labelKey: "dialog.tabs.council", tab: "council" },
   { labelKey: "computerUse.title", tab: "computerUse" },
   // 账号
   { labelKey: "account.futureGene", tab: "account" },

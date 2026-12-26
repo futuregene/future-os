@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use crate::rpc::{
-    AppState, ApprovalDecision, ApprovalDecisionStatus, RpcCommand, RpcResponse, ServerSession,
+    council, AppState, ApprovalDecision, ApprovalDecisionStatus, RpcCommand, RpcResponse,
+    ServerSession,
 };
 
 pub(crate) fn handle_prompt(
@@ -39,7 +40,24 @@ pub(crate) fn handle_prompt(
             serde_json::json!({"busy_reason":"history_reset","retryable":true}),
         );
     }
-    let busy_policy = match crate::runtime::BusyPolicy::parse(&cmd.busy_policy) {
+    let policy = match cmd.busy_policy.as_str() {
+        council::ANSWER_V2 | council::SUBMIT_V2 | council::READ_ONLY_V2 => {
+            if council::check(state, &sess, cmd).is_err() {
+                return RpcResponse::build_fail_code(
+                    id,
+                    "prompt",
+                    "council_stale",
+                    "Council prompt no longer current",
+                    serde_json::json!({}),
+                );
+            }
+            // All Council turns proved there is no running, finishing, queued
+            // or compacting work. Keep this guard through immediate start.
+            Ok(crate::runtime::BusyPolicy::EnqueueIfBusy)
+        }
+        other => crate::runtime::BusyPolicy::parse(other),
+    };
+    let busy_policy = match policy {
         Ok(policy) => policy,
         Err(error) => {
             return RpcResponse::build_fail_code(
@@ -59,15 +77,23 @@ pub(crate) fn handle_prompt(
     } else {
         cmd.client_request_id.clone()
     };
-    match sess.enqueue_prompt_with_model_context(
-        crate::rpc::session_prompt::PromptText::new(&cmd.message, &cmd.model_context)
-            .with_choice(cmd.choice.as_ref()),
-        &cmd.images,
-        &cmd.attachments,
-        (!cmd.requested_run_id.is_empty()).then_some(cmd.requested_run_id.as_str()),
-        &client_request_id,
-        busy_policy,
-    ) {
+    let start = |sess: &mut ServerSession| {
+        sess.enqueue_prompt_with_model_context(
+            crate::rpc::session_prompt::PromptText::new(&cmd.message, &cmd.model_context)
+                .with_choice(cmd.choice.as_ref()),
+            &cmd.images,
+            &cmd.attachments,
+            (!cmd.requested_run_id.is_empty()).then_some(cmd.requested_run_id.as_str()),
+            &client_request_id,
+            busy_policy,
+        )
+    };
+    let result = if cmd.busy_policy == council::READ_ONLY_V2 {
+        council::without_tools(&mut sess, start)
+    } else {
+        start(&mut sess)
+    };
+    match result {
         Ok(ack) => RpcResponse::ok(id, "prompt", serde_json::to_value(ack).unwrap_or_default()),
         Err(error) => {
             if let Some(queue_error) = error.downcast_ref::<crate::runtime::RunQueueError>() {

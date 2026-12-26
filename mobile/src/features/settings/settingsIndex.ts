@@ -47,6 +47,7 @@ export const DEVICE_SETTINGS_ENTRIES: readonly MobileSettingsEntry[] = [
   // data (models, skills, providers, tasks), so the page name is the entry.
   { scope: "device", page: "models", labelKey: "desktopSettings.models" },
   { scope: "device", page: "fusion", labelKey: "desktopSettings.fusion" },
+  { scope: "device", page: "council", labelKey: "desktopSettings.council" },
   { scope: "device", page: "providers", labelKey: "desktopSettings.providers" },
   { scope: "device", page: "skills", labelKey: "desktopSettings.autoUpgradeSkills" },
   { scope: "device", page: "skills", labelKey: "desktopSettings.skillRecommend" },

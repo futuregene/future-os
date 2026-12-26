@@ -23,6 +23,7 @@
 | [Rust diagnostics](guide/logging.md) ([中文](guide/logging.zh-CN.md)) | Component log files, distribution profiles, storage/history events and retention |
 | [Client telemetry](guide/telemetry.md) ([中文](guide/telemetry.zh-CN.md)) | Opt-out usage summary for Future OS CN: trigger conditions, fields, frequency limits, crash reports and server contract |
 | [Desktop Agent](guide/desktop-agent.md) ([zh](guide/desktop-agent.zh-CN.md)) | Embedded/external hosting, exit scope, CLI clients, run status across the rail and the transcript, development launchers, logs and update recovery |
+| [Council](guide/council.md) ([中文](guide/council.zh-CN.md)) | Account and host selection, decisions, receipts, project memory, delivery and monitoring |
 | [Host mode](guide/desktop-host.md) ([中文](guide/desktop-host.zh-CN.md)) | Foreground `future host` startup, platform login QR, pairing from `future remote devices add`, Ctrl+C, GUI-free server builds and troubleshooting |
 | [Self-hosted relay](guide/self-hosted-relay.md) ([中文](guide/self-hosted-relay.zh-CN.md)) | `future relay`: an account-free NATS relay for remote control, its threat model, coexistence with the official relay, and operator notes |
 | [Hostname resolution](guide/dns-resolution.md) ([中文](guide/dns-resolution.zh-CN.md)) | How a static musl build resolves names when `/etc/resolv.conf` is absent — which clients attach the resolver, the candidate paths, `FUTURE_DNS_SERVER` / `FUTURE_RESOLV_CONF`, the NSS limits, and what is not covered (the NATS relay) |
@@ -72,6 +73,7 @@ entry point; the [wiki](wiki/en/Home.md) is the user-facing app guide.
 |---|---|
 | [Workspace & conversation pagination and archive](design/workspace-thread-archive-and-paging.md) ([中文](design/workspace-thread-archive-and-paging.zh-CN.md)) | Finalized design: tree-level archiving with a uniform no-active-runs rule, workspace archive with container wake, read-only archived details, first-archive guide, and keyset pagination for the workspace list, workspace conversations and chats |
 | [Conversation archive cleanup and automatic archiving](design/archive-run-log-cleanup-and-auto-archive.md) ([中文](design/archive-run-log-cleanup-and-auto-archive.zh-CN.md)) | Implemented run-log cleanup and idle archiving: activity checks, exclusions and restore grace |
+| [Council design](design/council.md) ([中文](design/council.zh-CN.md)) | Briefs, native interaction, context, execution boundaries and scoped improvements |
 | [Choice cards in a reply](design/choice-cards.md) ([中文](design/choice-cards.zh-CN.md)) | Finalized design: the model appends a `futureos-choice` fence, the answer lands in the composer draft (pick nothing / change it / add text / send as is), one implementation across desktop, mobile and remote; with real-interface samples and a three-way style comparison |
 
 ## Internals (`internals/`)
