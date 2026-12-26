@@ -120,7 +120,9 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn local_login_is_interactive_only_when_missing_and_requires_confirmation() {
-        use std::os::unix::fs::PermissionsExt;
+        // run() passes `login` first, so /bin/sh reads our local script without
+        // executing a freshly created binary or looking up tools on a shared PATH.
+        let exe = Path::new("/bin/sh");
         for adapter in [CliAdapter::Codex, CliAdapter::Agy] {
             let dir = tempfile::tempdir().unwrap();
             let flag = if adapter == CliAdapter::Codex {
@@ -128,24 +130,30 @@ mod tests {
             } else {
                 "--status"
             };
-            std::fs::write(dir.path().join("flag"), flag).unwrap();
-            let exe = dir.path().join("agy");
             std::fs::write(
-                &exe,
-                r#"#!/bin/sh
-set -eu
-test "$1" = login
-if test "$#" = 2; then test "$2" = "$(cat flag)" || exit 20; test -f signed; exit 0; fi
+                dir.path().join("login"),
+                format!(
+                    r#"set -eu
+test "$0" = login
+if test "$#" != 0; then
+    test "$#" = 1 && test "$1" = "{flag}" || exit 20
+    test -f signed
+    exit 0
+fi
 echo browser >> calls
-if test -f allow; then touch signed; fi
-"#,
+if test -f allow; then : > signed; fi
+"#
+                ),
             )
             .unwrap();
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-            assert!(!authorize(&exe, dir.path(), adapter).await);
+            assert!(!authorize(exe, dir.path(), adapter).await);
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("calls")).unwrap(),
+                "browser\n"
+            );
             std::fs::write(dir.path().join("allow"), "").unwrap();
-            assert!(authorize(&exe, dir.path(), adapter).await);
-            assert!(authorize(&exe, dir.path(), adapter).await);
+            assert!(authorize(exe, dir.path(), adapter).await);
+            assert!(authorize(exe, dir.path(), adapter).await);
             assert_eq!(
                 std::fs::read_to_string(dir.path().join("calls")).unwrap(),
                 "browser\nbrowser\n"
