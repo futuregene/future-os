@@ -1,5 +1,6 @@
 import type { CouncilAttention, CouncilDuty, CouncilEntry, CouncilProject, CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
 import type { Board } from "./useCouncil";
+import type { Discovery } from "./useDiscovery";
 import { councilBrief, councilWaitingSession } from "@future-os/remote-protocol";
 
 export { councilNeedsAttention as attention, councilIsDelivery as delivered } from "@future-os/remote-protocol";
@@ -15,6 +16,7 @@ export type Detail
 
 export interface Desk {
   board: Board;
+  discovery?: Discovery;
   workspacePaths: string[];
   go: (detail: Detail) => void;
   back: () => void;

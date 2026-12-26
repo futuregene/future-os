@@ -85,12 +85,9 @@ function Improvements({ council }: { council: Council }) {
 
 const roles = [["plan", ClipboardList], ["implement", PenLine], ["review", ListChecks]] as const;
 
-export function Policy({ council, policy, hidden }: { council: Council; policy: CouncilPolicy; hidden?: boolean }) {
+function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }) {
   const { t } = useTranslation("council");
   const [draft, setDraft] = useState(policy);
-  // The board keeps this revision's draft while the reader moves back and forth.
-  if (hidden)
-    return null;
   const { models, trials, improvements } = council.snapshot!;
   const choices = Array.from(new Set([...draft.profiles.map(p => p.model), ...models, draft.coordinatorModel].filter(Boolean)));
   const options = choices.map(model => (

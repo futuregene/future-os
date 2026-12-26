@@ -67,14 +67,14 @@ export function PracticeBriefs({ book }: { book: Desk["board"]["book"] }) {
 export function ProjectInvite({ desk, open }: { desk: Desk; open: () => void }) {
   const { t } = useTranslation("council");
   const { snapshot } = desk.board;
-  if (snapshot.projects.length || !councilProjectIdeas(snapshot).length)
+  if (snapshot.projects.length || !(desk.discovery ? desk.discovery.data.count : councilProjectIdeas(snapshot).length))
     return null;
   return (
     <button type="button" className="cc-invite cc-panel cc-pad" onClick={open}>
       <FolderPlus size={21} />
       <span className="cc-grow">
         <strong>{t("start.ideas")}</strong>
-        <small>{t("start.preview")}</small>
+        <small>{desk.discovery ? t("scan.suggestions", { n: desk.discovery.data.count }) : t("start.preview")}</small>
       </span>
       <ArrowRight size={16} />
     </button>
@@ -85,7 +85,7 @@ function ProjectIdea({ desk, name, sessions }: { desk: Desk; name: string; sessi
   const { t } = useTranslation("council");
   const [title, setTitle] = useState(name);
   const [omit, setOmit] = useState<string[]>([]);
-  const chosen = sessions.filter(s => !omit.includes(s.id));
+  const chosen = sessions.filter(s => s.submitStamp && !omit.includes(s.id));
   const change = councilCreateProject(title, chosen);
   const { board } = desk;
   const duplicate = board.snapshot.projects.some(p => p.name.trim().toLowerCase() === change.name.toLowerCase());
@@ -99,8 +99,9 @@ function ProjectIdea({ desk, name, sessions }: { desk: Desk; name: string; sessi
       <div>
         {sessions.map(s => (
           <label key={s.id}>
-            <input type="checkbox" checked={!omit.includes(s.id)} onChange={e => setOmit(e.target.checked ? omit.filter(id => id !== s.id) : [...omit, s.id])} />
+            <input type="checkbox" disabled={!s.submitStamp} checked={!!s.submitStamp && !omit.includes(s.id)} onChange={e => setOmit(e.target.checked ? omit.filter(id => id !== s.id) : [...omit, s.id])} />
             <span className="cc-grow">{s.title}</span>
+            {!s.submitStamp && <small>{t("scan.readOnly", { status: t(`state.${s.status}`) })}</small>}
           </label>
         ))}
       </div>
@@ -117,16 +118,23 @@ function ProjectIdea({ desk, name, sessions }: { desk: Desk; name: string; sessi
 
 export function ProjectIdeas({ desk }: { desk: Desk }) {
   const { t } = useTranslation("council");
-  const ideas = councilProjectIdeas(desk.board.snapshot);
+  const { discovery } = desk;
+  if (discovery && (discovery.failed || discovery.data.state !== "ready"))
+    return null;
+  const ideas = discovery ? discovery.data.groups : councilProjectIdeas(desk.board.snapshot);
   if (!ideas.length)
     return null;
   return (
-    <section className="cc-ideas">
-      <h2>
-        <FolderPlus size={18} />
-        {t("start.ideas")}
-      </h2>
-      <p>{t("start.explain")}</p>
+    <section className="cc-ideas" hidden={discovery?.loading}>
+      {!discovery && (
+        <>
+          <h2>
+            <FolderPlus size={18} />
+            {t("start.ideas")}
+          </h2>
+          <p>{t("start.explain")}</p>
+        </>
+      )}
       <div className="cc-projects">
         {ideas.map(idea => <ProjectIdea key={JSON.stringify([desk.board.binding, idea.name, idea.sessions.map(s => [s.id, s.submitStamp])])} desk={desk} {...idea} />)}
       </div>

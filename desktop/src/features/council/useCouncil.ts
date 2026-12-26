@@ -7,7 +7,9 @@ import { peerBadgeText } from "../remote-peer/peerIcons";
 import { councilError, councilRequest, peerKey, targetIssue } from "./client";
 import { Book, lockKey, storageKey } from "./outbox";
 
-type Inspection = Omit<Extract<CouncilRequest, { op: "preview" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "suggest" }>, "scopeId">;
+type Inspection = {
+  [Op in "preview" | "suggest" | "discoverProjects"]: Omit<Extract<CouncilRequest, { op: Op }>, "scopeId">;
+}["preview" | "suggest" | "discoverProjects"];
 
 interface Projection {
   account: Map<string, Book>;
@@ -278,6 +280,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     mutate,
     writable,
     canSend,
+    settings,
     setSettings,
     enabled: !!current?.enabled,
     snapshot,

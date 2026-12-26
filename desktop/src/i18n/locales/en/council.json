@@ -1,4 +1,23 @@
 {
+  "scan": {
+    "title": "Organizing past conversations",
+    "hint": "Council reads the messages in each past conversation on your work computer to suggest projects. It doesn’t upload conversations or use paid models.",
+    "sessions": "{{processed}} / {{total}} conversations processed",
+    "messages": "{{n}} messages read",
+    "details": "Excluded: {{excluded}} · Long conversations read in part: {{partial}} · Unreadable: {{failed}}",
+    "error": "Couldn’t finish organizing. Check the connection and try again.",
+    "retry": "Retry",
+    "restart": "Rescan history",
+    "continue": "Go to Today",
+    "suggestions": "Suggested projects ({{n}})",
+    "explain": "Based on messages in past conversations. Edit a name, select conversations and confirm to create a project. Existing projects stay as they are.",
+    "empty": "No project suggestions yet. Hand over new work to start a project.",
+    "stale": "Hidden on this page: {{n}} groups with changed or unavailable conversations. Rescan to update suggestions.",
+    "readOnly": "{{status}} · Read only",
+    "previous": "Previous page",
+    "next": "Next page",
+    "page": "Page {{page}} of {{pages}}"
+  },
   "start": {
     "example": "Example {{n}}",
     "hint": "Try a choice. Nothing is sent or counted as work.",
@@ -57,7 +76,7 @@
   "manage": "Manage remote devices",
   "noThread": "No matching local conversation. Refresh and try again.",
   "enable": "Enable Council",
-  "intro": "See decisions across projects in one place. Turning this on shows conversation summaries from this computer without starting work.",
+  "intro": "See decisions across projects in one place. The first time you open Council, your work computer reads past messages locally to suggest projects. You choose which to create.",
   "disableHint": "Turning Council off pauses ongoing checks, not work already in progress.",
   "disabled": "Council is off on this host.",
   "headline": {
