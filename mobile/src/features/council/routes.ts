@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { councilBrief, councilIsDelivery } from "@future-os/remote-protocol";
+import { councilBrief, councilBriefOrder, councilIsDelivery, councilWaitingSession } from "@future-os/remote-protocol";
 import type { CouncilAttention, CouncilEntry, CouncilProject, CouncilSession, CouncilSnapshot } from "@future-os/remote-protocol";
 import { slot } from "./journal";
 import type { Controller } from "./useCouncil";
@@ -27,15 +27,12 @@ function questionFor(data: CouncilSnapshot, session: CouncilSession): Question {
   return { session, projectId: project?.id, invitation, reminder };
 }
 export function workQuestion(data: CouncilSnapshot, entry: CouncilEntry) {
-  if (entry.kind !== "work" || !entry.sessionId || !entry.runId || !entry.projectId) return;
-  const session = data.sessions.find(s => s.id === entry.sessionId && s.runId === entry.runId);
-  if (!session) return;
-  const item = questionFor(data, session);
-  if (item.projectId === entry.projectId && currentQuestion(data, item)) return item;
+  const session = councilWaitingSession(data, entry);
+  return session && questionFor(data, session);
 }
 export function questions(data: CouncilSnapshot): Question[] {
   return data.sessions.filter(session => session.question?.id && session.status === "waiting").map(session => questionFor(data, session))
-    .sort((a, b) => (a.reminder?.dueMs ?? Infinity) - (b.reminder?.dueMs ?? Infinity) || Number(a.invitation) - Number(b.invitation));
+    .sort((a, b) => councilBriefOrder(a.reminder?.dueMs, a.invitation, b.reminder?.dueMs, b.invitation));
 }
 export function wakeAt({ reminder }: Question) {
   return Math.min(reminder?.untilMs ?? 0, reminder?.dueMs ?? Infinity);

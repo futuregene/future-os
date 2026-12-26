@@ -420,6 +420,7 @@ describe("council decisions and evidence", () => {
 
   it("binds the real multi-select IDs, context and supplement to one question and freezes the batch", async () => {
     local.sessions[0]!.question!.mode = "multi";
+    local.sessions[0]!.question!.kind = "decision";
     await render();
     await click("Review one by one");
     expect(button("Send and continue").disabled).toBe(true);
@@ -439,7 +440,7 @@ describe("council decisions and evidence", () => {
 
   it("retains a stale note without reusing the choice on a revised question", async () => {
     await render();
-    await act(async () => find(".cc-task").click());
+    await click("Invitations: 1");
     await act(async () => find(".cc-option").click());
     await change(note, "for old question only");
     local.sessions[0]!.question!.id = "revised";
@@ -447,7 +448,7 @@ describe("council decisions and evidence", () => {
     expect(button("Send answer").disabled).toBe(true);
     expect(find<HTMLTextAreaElement>(note).value).toBe("for old question only");
     await click("Back");
-    await act(async () => find(".cc-task").click());
+    await click("Invitations: 1");
     expect(button("Send answer").disabled).toBe(true);
     expect(find<HTMLTextAreaElement>(note).value).toBe("");
   });
@@ -513,7 +514,7 @@ describe("council decisions and evidence", () => {
 
   it("does not turn a snooze into an answer or hide another question version", async () => {
     await render();
-    await act(async () => find(".cc-task").click());
+    await click("Invitations: 1");
     await click("Snooze for an hour");
     expect(mutations()).toMatchObject([{ input: { op: "snooze", sessionId: "cover", questionId: "cover-v2", kind: "invitation", untilMs: expect.any(Number) } }]);
     local.attention = [{ sessionId: "cover", questionId: "cover-v2", untilMs: Date.now() + 3600000 }];
@@ -814,6 +815,7 @@ describe("guided entry and reading a brief", () => {
   });
 
   it("shows only same-run context and holds batch, note, focus and scroll across a remote detour", async () => {
+    remote.sessions[0]!.question!.kind = "decision";
     remote.sessions[1]!.runId = "search-run";
     remote.sessions[1]!.question!.background = literal;
     remote.entries.push({ ...remote.entries[0]!, id: "req", runId: "search-run", text: "Keep search fast", accept: "200 MiB maximum" });
@@ -879,7 +881,7 @@ describe("guided entry and reading a brief", () => {
 
   it("ignores late mirror lookup after leaving the question and rejects duplicate sessions", async () => {
     await render();
-    await tap(".cc-task");
+    await click("Invitations: 1");
     let resolve!: (rows: unknown[]) => void;
     ipc.mockImplementationOnce(() => new Promise((done) => {
       resolve = done;
@@ -889,16 +891,28 @@ describe("guided entry and reading a brief", () => {
     await act(async () => resolve([{ id: "late", agentSessionId: "cover", status: "active" }]));
     expect(openLocal).not.toHaveBeenCalled();
     await click("Back");
-    await tap(".cc-task");
+    await click("Invitations: 1");
     local.sessions.push({ ...local.sessions[0]!, status: "idle" });
     await click("Refresh");
     expect(button("Open conversation").disabled).toBe(true);
     expect(find(".cc-option").disabled).toBe(true);
   });
 
+  it("keeps optional work behind decisions, and shows snoozed work without calling the inbox empty", async () => {
+    await render();
+    expect(find(".cc-hero").textContent).toContain("A decision needs your input");
+    expect(find(".cc-task").textContent).toContain("Keep offline search");
+    local.attention = local.sessions.map(s => ({ sessionId: s.id, questionId: s.question!.id, untilMs: Date.now() + 90_000 }));
+    await click("Refresh");
+    expect(find(".cc-hero").textContent).toContain("Some questions are deferred");
+    expect(button("Deferred, still unanswered: 2").disabled).toBe(false);
+    expect(mutations()).toEqual([]);
+  });
+
   it("orders real deadlines first and never suggests snoozing past one", async () => {
     local.attention = [{ sessionId: "search", questionId: "search-v5", untilMs: 0, dueMs: Date.now() + 900000 }];
     await render();
+    expect(find(".cc-task").textContent).toContain("Decide by");
     await click("Review one by one");
     expect(find(".cc-brief").textContent).toContain("Decide by");
     expect(button("Snooze for an hour").disabled).toBe(true);
@@ -1325,7 +1339,8 @@ describe("changing projections", () => {
     local.sessions[1]!.question!.context = "";
     local.sessions[1]!.summary = "Memory issue";
     await render();
-    expect(find(".cc-task").textContent).toContain("printer sent two quotes");
+    expect(find(".cc-task").textContent).toContain("Memory issue");
+    expect(find(".cc-task + .cc-task").textContent).toContain("printer sent two quotes");
     await click("All briefs");
     const filter = ".cc-filters select[aria-label=Filter]";
     for (const [value, count] of [["decision", 1], ["invite", 1], ["output", 2], ["unseen", 15]] as const) {
@@ -1773,7 +1788,8 @@ describe("returning to a reader when conditions change", () => {
     expect(find(".cc-heading p").textContent).toBe("Checking…");
     expect(container.querySelector(".cc-task")).toBeNull();
     await act(async () => finish(local));
-    expect(find(".cc-task").textContent).toContain(local.sessions[0]!.question!.title);
+    expect(find(".cc-task").textContent).toContain(local.sessions[1]!.question!.title);
+    expect(find(".cc-task + .cc-task").textContent).toContain(local.sessions[0]!.question!.title);
     expect(mutations()).toEqual([]);
   });
 

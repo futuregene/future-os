@@ -1,5 +1,6 @@
 import type { CouncilSession } from "@future-os/remote-protocol";
 import type { Desk, Question, Tab } from "./navigation";
+import { councilBriefOrder } from "@future-os/remote-protocol";
 import { Activity, ArrowRight, ChevronRight, FileText, Layers, LayoutGrid, Package, ShieldAlert, ShieldCheck, SquareChartGantt } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -35,7 +36,7 @@ export function Landscape() {
 }
 
 function QuestionCard({ item, desk }: { item: Question; desk: Desk }) {
-  const { t } = useTranslation("council");
+  const { t, i18n } = useTranslation("council");
   const { question } = item;
   const invite = invitation(item);
   return (
@@ -44,6 +45,7 @@ function QuestionCard({ item, desk }: { item: Question; desk: Desk }) {
         <span className="cc-row">
           <span className={invite ? "cc-pill cc-hot" : "cc-pill"}>{t(invite ? "invite" : "decision")}</span>
           <small>{item.project?.name ?? item.title}</small>
+          {item.context.dueMs && <small className="cc-warn">{t("due", { time: formatDateTime(new Date(item.context.dueMs).toISOString(), i18n.language) })}</small>}
         </span>
         <strong>{question.title}</strong>
         <span className="cc-excerpt">{question.context || item.context.background || item.context.request || item.summary}</span>
@@ -61,7 +63,7 @@ function QuestionCard({ item, desk }: { item: Question; desk: Desk }) {
 
 function questionsFor(desk: Desk) {
   const questions = desk.board.snapshot.sessions.map(item => questionFor(desk.board, item)).filter((item): item is Question => !!item);
-  return questions.sort((a, b) => (a.context.dueMs ?? Infinity) - (b.context.dueMs ?? Infinity) || Number(invitation(b)) - Number(invitation(a)));
+  return questions.sort((a, b) => councilBriefOrder(a.context.dueMs, invitation(a), b.context.dueMs, invitation(b)));
 }
 
 export function Today({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => void }) {
@@ -79,7 +81,7 @@ export function Today({ desk, navigate }: { desk: Desk; navigate: (tab: Tab) => 
   const active = duties.filter(d => d.state === "active" || d.state === "expired").sort((a, b) => Number(attention(b)) - Number(attention(a)));
   const gaps = active.filter(attention).length;
   const offline = !!board.problem || !board.snapshot.agentAvailable || board.peer?.agentAvailable === false;
-  const headline = board.snapshot.partial ? "partial" : offline ? "uncertain" : !questions.length && deferred ? "deferred" : inviteCount ? "create" : questions.length ? "decide" : outputs.length ? "ready" : approvals.length ? "permission" : gaps ? "gap" : "quiet";
+  const headline = board.snapshot.partial ? "partial" : offline ? "uncertain" : approvals.length ? "permission" : !questions.length && deferred ? "deferred" : questions.length > inviteCount ? "decide" : inviteCount ? "create" : outputs.length ? "ready" : gaps ? "gap" : "quiet";
   const date = new Intl.DateTimeFormat(i18n.language, { month: "long", day: "numeric", weekday: "long" });
   return (
     <>

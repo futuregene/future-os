@@ -1,6 +1,6 @@
 import type { CouncilAttention, CouncilDuty, CouncilEntry, CouncilProject, CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
 import type { Board } from "./useCouncil";
-import { councilBrief } from "@future-os/remote-protocol";
+import { councilBrief, councilWaitingSession } from "@future-os/remote-protocol";
 
 export { councilNeedsAttention as attention, councilIsDelivery as delivered } from "@future-os/remote-protocol";
 
@@ -35,13 +35,8 @@ export function questionFor(board: Board, session: CouncilSession): Question | n
 }
 
 export function workQuestion(board: Board, entry: CouncilEntry) {
-  const { sessionId, projectId, runId } = entry;
-  if (!sessionId || !projectId || !runId)
-    return;
-  const sessions = board.snapshot.sessions.filter(s => s.id === sessionId);
-  const owners = board.snapshot.projects.filter(p => p.sessionIds.includes(sessionId));
-  if (sessions.length === 1 && sessions[0]!.runId === runId && owners.length === 1 && owners[0]!.id === projectId)
-    return questionFor(board, sessions[0]!);
+  const session = councilWaitingSession(board.snapshot, entry);
+  return session && questionFor(board, session);
 }
 
 export function questionKey(item: Question) {

@@ -101,3 +101,21 @@ export function councilBrief(view: CouncilSnapshot, session: CouncilSession): {
     phase, kind, dueMs: reminder?.dueMs,
   };
 }
+
+/** Only open the exact work's outstanding question. Without a project, a
+ * current accepted dispatch can still be waiting for input, but a historical
+ * delivery must not acquire a question merely because its project disappeared. */
+export function councilWaitingSession(view: CouncilSnapshot, entry: CouncilEntry) {
+  if (entry.kind !== 'work' || !entry.sessionId || !entry.runId || (!entry.projectId && entry.status !== 'accepted')) return;
+  const matches = view.sessions.filter(item => item.id === entry.sessionId);
+  if (matches.length !== 1) return;
+  const session = matches[0]!;
+  if (session.runId !== entry.runId || session.status !== 'waiting' || !session.question?.id || !session.question.options.length) return;
+  const owners = view.projects.filter(project => project.sessionIds.includes(session.id));
+  if (owners.length <= 1 && owners[0]?.id === entry.projectId) return session;
+}
+
+/** Same priority on a phone and a desktop. A tied pair keeps catalogue order. */
+export function councilBriefOrder(aDue: number | undefined, aInvite: boolean, bDue: number | undefined, bInvite: boolean) {
+  return (aDue ?? Infinity) - (bDue ?? Infinity) || Number(aInvite) - Number(bInvite);
+}

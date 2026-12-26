@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CouncilEntry, CouncilEstimate, CouncilQuestion, CouncilSession, CouncilSnapshot } from '../src/council';
 import { councilEstimate } from '../src/council';
-import { councilBrief, councilIsDelivery, councilNeedsAttention, councilPick, councilTour, councilTourKey } from '../src/councilBrief';
+import { councilBrief, councilBriefOrder, councilWaitingSession, councilIsDelivery, councilNeedsAttention, councilPick, councilTour, councilTourKey } from '../src/councilBrief';
 
 const q: CouncilQuestion = { id: 'q', title: 'Paper?', context: 'Next issue', background: 'Use a print proof.', phase: 'plan', mode: 'single', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] };
 const s: CouncilSession = { id: 's', runId: 'last', title: 'Pricing', cwd: 'studio', status: 'waiting', updatedAtMs: 10, question: q };
@@ -80,6 +80,28 @@ describe('Council native brief contract', () => {
     }
     for (const patch of [{ id: 'x' }, { each: -1 }, { fixed: 2.5 }, { totals: null }, { totals: [] }, { totals: [2, 5] }, { totals: [3, Infinity] }]) {
       expect(councilEstimate({ ...q, brief: { ...brief, series: [{ ...row, ...patch }, brief.series[1]] } as CouncilEstimate })).toBeUndefined();
+    }
+  });
+});
+
+
+describe('Cross-device decision routes', () => {
+  it('uses the same priority for deadlines, decisions and optional collaboration', () => {
+    expect(councilBriefOrder(10, true, 20, false)).toBeLessThan(0);
+    expect(councilBriefOrder(undefined, false, 10, true)).toBeGreaterThan(0);
+    expect(councilBriefOrder(10, true, undefined, false)).toBeLessThan(0);
+    expect(councilBriefOrder(undefined, false, undefined, true)).toBeLessThan(0);
+    expect(councilBriefOrder(14, true, 14, true)).toBe(0);
+  });
+  it('requires one matching owner, session and current question, including an unassigned dispatch', () => {
+    expect(councilWaitingSession(view, entry)).toBe(s);
+    const unassigned = { ...entry, projectId: undefined };
+    expect(councilWaitingSession({ ...view, projects: [] }, unassigned)).toBe(s);
+    for (const patch of [{ kind: 'idea' as const }, { sessionId: undefined }, { runId: undefined }, { runId: 'old' }, { projectId: 'q' }, { projectId: undefined, status: 'verified' as const }]) {
+      expect(councilWaitingSession(view, { ...entry, ...patch })).toBeUndefined();
+    }
+    for (const patch of [{ sessions: [] }, { sessions: [s, s] }, { projects: [project, project] }, { sessions: [{ ...s, status: 'idle' as const }] }, { sessions: [{ ...s, question: undefined }] }, { sessions: [{ ...s, question: { ...q, options: [] } }] }]) {
+      expect(councilWaitingSession({ ...view, ...patch }, entry)).toBeUndefined();
     }
   });
 });
