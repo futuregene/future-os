@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SessionModesMenu } from "../../../components/ui/SessionModesMenu";
 import { invokeCommand } from "../../../integrations/tauri/invoke";
+import { useAsyncResource } from "../../../lib/useAsyncResource";
 
 export interface SessionComputerUseState {
   /** This conversation's opt-in. */
@@ -48,9 +49,15 @@ export function SessionModesControl({
   const { i18n } = useTranslation("agent");
   const zh = i18n.language.startsWith("zh");
   const [sessionComputerUse, setSessionComputerUse] = useState<SessionComputerUseState | null>(null);
-  const [draftGlobalEnabled, setDraftGlobalEnabled] = useState<boolean | null>(null);
   const [computerUseBusy, setComputerUseBusy] = useState(false);
-  const draftMode = draft !== undefined;
+  const draftMode = !sessionId && draft !== undefined;
+  // A slow focus read must not undo a newer master-switch change.
+  const { data: draftGlobalEnabled, reload: reloadDraft } = useAsyncResource(async () => {
+    if (!draftMode)
+      return null;
+    const setting = await invokeCommand<{ enabled: boolean }>("get_computer_use_setting").catch(() => null);
+    return setting?.enabled === true;
+  }, [draftMode], null);
 
   const loadComputerUse = useCallback(() => {
     if (sessionId) {
@@ -62,18 +69,13 @@ export function SessionModesControl({
         .catch(() => setSessionComputerUse(null));
       return;
     }
-    if (!draftMode)
-      return;
-    invokeCommand<{ enabled: boolean }>("get_computer_use_setting")
-      .then((next) => {
-        if (next && typeof next.enabled === "boolean")
-          setDraftGlobalEnabled(next.enabled);
-      })
-      .catch(() => setDraftGlobalEnabled(null));
-  }, [draftMode, sessionId]);
+    if (draftMode)
+      reloadDraft();
+  }, [draftMode, reloadDraft, sessionId]);
 
   useEffect(() => {
-    loadComputerUse();
+    if (sessionId)
+      loadComputerUse();
     const onAgentEvent = (raw: Event) => {
       if (!sessionId)
         return;
@@ -143,6 +145,12 @@ export function SessionModesControl({
   };
 
   const showComputerUse = computerUse?.globalEnabled === true && computerUse?.modelSupportsImages !== false;
+  // The first prompt reads the parent's draft, not this menu. Never send an
+  // opt-in the reader can no longer see or turn off. Leave live sessions alone.
+  useEffect(() => {
+    if (draftMode && draft?.enabled && (draftGlobalEnabled === false || draft.modelSupportsImages === false))
+      draft.onChange(false);
+  }, [draft, draftMode, draftGlobalEnabled]);
   if (!showComputerUse)
     return null;
 
