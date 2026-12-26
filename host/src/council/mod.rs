@@ -9,6 +9,7 @@ mod care;
 #[cfg(test)]
 mod coverage_tests;
 mod create;
+mod discovery;
 mod dispatch;
 mod gateway;
 mod learning;
@@ -126,6 +127,7 @@ fn disable_on_logout(path: &Path) -> Result<()> {
 fn open(path: &Path) -> Result<Connection> {
     let db = ledger::open(path)?;
     account::init(&db)?;
+    discovery::init(&db)?;
     care::init(&db)?;
     memory::init(&db)?;
     binding::init(&db)?;
@@ -207,6 +209,7 @@ fn snapshot_view(
     require_enabled(&tx)?;
     let mut view = status(scope, true);
     merge(&mut view, ledger::snapshot(&tx)?)?;
+    view["discovery"] = discovery::summary(&tx)?;
     binding::project(&tx, &mut sessions)?;
     briefs::enrich(&tx, &mut sessions)?;
     view["sessions"] = Value::Array(sessions);
@@ -533,6 +536,11 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     };
     if op != "status" && req["scopeId"] != who.scope {
         return Err(SCOPE.into());
+    }
+    // Discovery is advertised only by an initialized snapshot. Its own
+    // read/write transactions check enabled state without rerunning migrations.
+    if op == "discoverProjects" && who.path.is_file() {
+        return discovery::request(who, req, local).await;
     }
     let on = if who.path.is_file() {
         database(&who, |db| enabled(db)).await?

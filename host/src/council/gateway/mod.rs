@@ -3,6 +3,7 @@
 //! retries; this module never resubmits to find out what happened.
 mod catalog;
 mod choice;
+pub(super) mod history;
 pub(crate) use catalog::{discover, sessions_page};
 #[cfg(test)]
 mod tests;

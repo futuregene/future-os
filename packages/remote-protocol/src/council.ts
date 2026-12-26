@@ -186,7 +186,24 @@ export interface CouncilImprovement {
   revision: number;
   state: 'suggested' | 'active' | 'withdrawn';
 }
+export interface CouncilDiscovery {
+  generation: string;
+  state: 'new' | 'running' | 'ready' | 'skipped' | 'error';
+  total: number;
+  processed: number;
+  messages: number;
+  partial: number;
+  failed: number;
+  excluded: number;
+  count: number;
+  page: number;
+  pages: number;
+  stale: number;
+  groups: { name: string; sessions: CouncilSession[] }[];
+}
 export interface CouncilSnapshot {
+  /** Summaries contain only counters. Request a page explicitly for current suggestions. */
+  discovery?: CouncilDiscovery;
   partial?: boolean;
   improvements?: CouncilImprovement[];
   attention?: CouncilAttention[];
@@ -232,6 +249,7 @@ export type CouncilMutation =
   | { op: 'savePolicy'; policy: CouncilPolicy }
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[] }
+  | { op: 'discoverProjects'; scopeId: string; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
   | { op: 'suggest'; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });
