@@ -394,7 +394,7 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
     };
     let target = sid.clone();
     let input = req.clone();
-    let (message, plan, decoded) = database(who, move |db| {
+    let (message, plan, decoded, stamp) = database(who, move |db| {
         mutate(db, |tx| {
             let message = prepare(tx, &plan, &target, &input)?;
             if plan.session.is_none() {
@@ -405,7 +405,12 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                     active_project(&ledger::membership(tx)?, pid)?["revision"].as_i64();
                 plan.session = Some(target);
             }
-            Ok((message, plan, binding::check(tx, &input)?))
+            Ok((
+                message,
+                plan,
+                binding::check(tx, &input)?,
+                binding::submit_stamp(tx, &input)?,
+            ))
         })
     })
     .await?;
@@ -417,6 +422,7 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
         field(req, "requestId")?,
         &message,
         (req["op"] == "answer").then_some(&decoded),
+        stamp.as_deref(),
         plan.read_only,
         move |parent| async move {
             database(who, move |db| {
@@ -425,6 +431,7 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                     if prepare(tx, &plan, session, &input)? != expected {
                         return Err(CONFLICT.into());
                     }
+                    binding::submit_stamp(tx, &input)?;
                     binding::history(tx, session, plan.project.as_deref())?;
                     if input["op"] == "submit" {
                         if let Some(project) = &plan.project {
@@ -478,6 +485,7 @@ pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
     let input = req.clone();
     let plan = match database(who, move |db| {
         mutate(db, |tx| {
+            binding::submit_stamp(tx, &input)?;
             admit_request(tx, &input, &models, default.as_deref())
         })
     })

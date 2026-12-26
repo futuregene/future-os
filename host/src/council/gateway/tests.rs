@@ -537,7 +537,7 @@ async fn tool_free_turns_require_explicit_agent_support_and_never_reconfigure_ch
     cli["model"] = json!("codex-cli/test");
     mock.push_data("get_state", cli);
     assert_eq!(
-        submit_checked("s", "cli", "hi", None, true, |_| async { Ok(()) })
+        submit_checked("s", "cli", "hi", None, None, true, |_| async { Ok(()) })
             .await
             .unwrap_err(),
         "COUNCIL_PERMISSION"
@@ -548,7 +548,7 @@ async fn tool_free_turns_require_explicit_agent_support_and_never_reconfigure_ch
         Reply::RejectCode("invalid_busy_policy", "legacy".into()),
     );
     assert_eq!(
-        submit_checked("s", "guarded", "hi", None, true, |_| async { Ok(()) })
+        submit_checked("s", "guarded", "hi", None, None, true, |_| async { Ok(()) })
             .await
             .unwrap_err(),
         UNAVAILABLE
@@ -563,10 +563,18 @@ async fn tool_free_turns_require_explicit_agent_support_and_never_reconfigure_ch
         json!({"run_id":run,"run_epoch":1,"accepted_state":"running"}),
     );
     assert_eq!(
-        submit_checked("s", "answer", "", Some(&input), true, |parent| async move {
-            assert_eq!(parent.as_deref(), Some("r1"));
-            Ok(())
-        })
+        submit_checked(
+            "s",
+            "answer",
+            "",
+            Some(&input),
+            None,
+            true,
+            |parent| async move {
+                assert_eq!(parent.as_deref(), Some("r1"));
+                Ok(())
+            }
+        )
         .await
         .unwrap(),
         run
@@ -1007,6 +1015,7 @@ async fn moved_workspace_and_final_scope_revocation_stop_dispatch() {
         "revoked",
         "",
         Some(&answer),
+        None,
         true,
         |parent| async move {
             assert_eq!(parent.as_deref(), Some("r1"));

@@ -358,7 +358,14 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
                 let duty = by_id(items(&duties, "duties")?, field(req, "id")?)?;
                 validate_source(&ledger::membership(tx)?, duty)?;
             }
-            care::apply(tx, req)
+            match care::apply(tx, req) {
+                // Expiry is checked before any transition. Preserve this final
+                // refusal so even a lost response can be reconciled by ID.
+                Err(reason) if reason == "COUNCIL_EXPIRED" => Ok(json!({
+                    "requestId":req["requestId"],"status":"rejected","detail":reason
+                })),
+                result => result,
+            }
         }
         "saveMemory" | "forgetMemory" => {
             let obj = if op == "saveMemory" {

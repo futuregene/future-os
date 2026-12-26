@@ -32,6 +32,33 @@ fn duty(db: &mut Connection, pid: &str) -> String {
 }
 
 #[test]
+fn expired_resume_has_a_durable_negative_receipt_and_does_not_prevent_ending() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    let pid = create(&mut db);
+    bind(&mut db, &pid);
+    let id = duty(&mut db, &pid);
+    write(
+        &mut db,
+        json!({"op":"controlDuty","id":id,"action":"pause","revision":2}),
+    );
+    let mut req = request_with_clock(
+        json!({"op":"controlDuty","id":id,"action":"resume","revision":3}),
+        now() + 3600001,
+    );
+    let refusal = store(&mut db, &req, false).unwrap();
+    assert_eq!(refusal["status"], "rejected");
+    assert_eq!(refusal["detail"], "COUNCIL_EXPIRED");
+    req["nowMs"] = (now() + 3600002).into();
+    assert_eq!(store(&mut db, &req, false).unwrap(), refusal);
+    assert_eq!(care::snapshot(&db).unwrap()["duties"][0]["state"], "paused");
+    let end = request_with_clock(
+        json!({"op":"controlDuty","id":id,"action":"end","revision":3}),
+        now() + 3600003,
+    );
+    assert_eq!(store(&mut db, &end, false).unwrap()["status"], "saved");
+}
+
+#[test]
 fn signed_out_status_and_disabled_host_never_return_private_state() {
     let tmp = tempfile::tempdir().unwrap();
     let mut db = open(&tmp.path().join("local.db")).unwrap();

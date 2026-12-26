@@ -244,6 +244,10 @@ pub(super) fn bind(tx: &Transaction<'_>, req: &Value) -> Result<()> {
     let supplied = req.get("artifactId").is_some() || req.get("artifactDigest").is_some();
     if matches!(outcome, "rework" | "failed") && !supplied {
         // A missing or corrupt source must not prevent reporting a failure.
+        // A known question must remain answerable and is not a trial result.
+        if Sources::open().is_question(&work) {
+            return Err(CONFLICT.into());
+        }
         return Ok(());
     }
     if !matches!(outcome, "delivered" | "verified") {

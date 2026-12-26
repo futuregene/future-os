@@ -47,6 +47,18 @@ impl Sources {
         }
     }
 
+    // A request for a decision is not a defective delivery. Prefer the
+    // committed marker, also inspect replies written without that marker.
+    pub(super) fn is_question(&self, work: &Work) -> bool {
+        self.agent.as_ref().is_some_and(|agent| {
+            completed(agent, work).is_some_and(|run| {
+                !run.non_question
+                    || answer(agent, work, &run)
+                        .is_some_and(|(_, text)| future_agent::prompt::reply_offers_choice(&text))
+            })
+        })
+    }
+
     // Reading a completed, non-question response is mandatory even for a
     // manual decision or an inline document. Whether that response can itself
     // be displayed as safe plain text is a separate decision.
@@ -57,7 +69,7 @@ impl Sources {
         let agent = self.agent.as_ref()?;
         let app = self.app.as_ref()?;
         let run = completed(agent, work)?;
-        if !visible(app, work, &run).ok()? {
+        if !run.non_question || !visible(app, work, &run).ok()? {
             return None;
         }
         let (entry, text) = answer(agent, work, &run)?;
@@ -93,6 +105,7 @@ impl Output<'_> {
 struct Run {
     session: rusqlite::types::Value,
     terminal: i64,
+    non_question: bool,
     database: String,
     generation: String,
 }
@@ -134,20 +147,20 @@ fn completed(db: &Connection, work: &Work) -> Option<Run> {
             |r| r.get(0),
         )
         .ok()?;
-    let terminal = db.query_row(
-        "SELECT e.position FROM runs r JOIN entries e ON e.session_id=r.session_id AND e.run_id=r.run_id
+    let (terminal, non_question) = db.query_row(
+        "SELECT e.position,coalesce(json_type(e.content_json,'$.offers_choice'),'false')='false' FROM runs r JOIN entries e ON e.session_id=r.session_id AND e.run_id=r.run_id
          WHERE r.session_id=?1 AND r.run_id=?2 AND r.status='completed' AND coalesce(r.error,'')=''
            AND e.entry_type='run_terminal' AND json_extract(e.content_json,'$.run_id')=?2
            AND json_extract(e.content_json,'$.state')='completed'
            AND json_extract(e.content_json,'$.error') IS NULL
            AND json_extract(e.content_json,'$.truncation') IS NULL
            AND json_extract(e.content_json,'$.interruption_cause') IS NULL
-           AND coalesce(json_type(e.content_json,'$.offers_choice'),'false')='false'
            AND e.position=(SELECT max(position) FROM entries WHERE session_id=?1 AND run_id=?2 AND entry_type IN ('run_started','run_terminal','run_stop_requested'))",
-        params![session,work.run], |r| r.get(0)).ok()?;
+        params![session,work.run], |r| Ok((r.get(0)?,r.get(1)?))).ok()?;
     Some(Run {
         session,
         terminal,
+        non_question,
         database,
         generation,
     })

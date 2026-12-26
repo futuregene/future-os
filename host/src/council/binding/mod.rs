@@ -171,6 +171,11 @@ pub(super) fn project(db: &Connection, sessions: &mut [Value]) -> Result<()> {
     let at = now();
     let mut cache = HashMap::new();
     for row in sessions {
+        if let Some(raw) = row["submitStamp"].as_str() {
+            let session = field(row, "id")?;
+            let scope = current(db, session)?;
+            row["submitStamp"] = scope.encode(session, raw, &Memory::default()).into();
+        }
         if row["question"].is_null() {
             continue;
         }
@@ -190,6 +195,24 @@ pub(super) fn project(db: &Connection, sessions: &mut [Value]) -> Result<()> {
         row["question"]["id"] = id.into();
     }
     Ok(())
+}
+
+/// A composer must name the binding the user actually saw. Never fill an
+/// unassigned draft with instructions from a newly assigned project.
+pub(super) fn submit_stamp(db: &Connection, req: &Value) -> Result<Option<String>> {
+    if req["op"] != "submit" || req.get("sessionId").is_none() {
+        return Ok(None);
+    }
+    let session = field(req, "sessionId")?;
+    let stamp = req["sessionStamp"].as_str().ok_or(STALE)?;
+    let (raw, _) = stamp.rsplit_once('.').ok_or(STALE)?;
+    let scope = current(db, session)?;
+    if scope.project.as_deref() != req["projectId"].as_str()
+        || scope.encode(session, raw, &Memory::default()) != stamp
+    {
+        return Err(STALE.into());
+    }
+    Ok(Some(raw.to_owned()))
 }
 
 /// Validate against server state, never client-provided project/epoch values.

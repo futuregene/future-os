@@ -214,6 +214,12 @@ async fn project(mut agent: AgentClient, source: &Source, row: Summary) -> Resul
         .unwrap_or(&row.id);
     let mut value = json!({"id":row.id,"title":title.chars().take(120).collect::<String>(),"cwd":current.cwd,
         "updatedAtMs":row.updated_at_ms,"model":current.model,"status":"unknown"});
+    if let Some(stamp) = source
+        .revision
+        .and_then(|rev| revision(&source.database, &source.generation, rev, &current, None))
+    {
+        value["submitStamp"] = stamp.into();
+    }
     if let Some(run) = &current.active_run {
         value["runId"] = json!(run.run_id);
     }
@@ -247,6 +253,7 @@ async fn project(mut agent: AgentClient, source: &Source, row: Summary) -> Resul
         if let Some(text) = reply_text(&entry) {
             if let Some(q) = question(source, &current, &entry, &text) {
                 value["summary"] = json!(q.title.chars().take(320).collect::<String>());
+                value.as_object_mut().unwrap().remove("submitStamp");
                 value["question"] = json!(q);
                 value["status"] = json!("waiting");
             } else {
@@ -314,9 +321,15 @@ async fn submit(
     text: &str,
     answer: Option<&Value>,
 ) -> Result<String> {
-    submit_checked(session_id, request_id, text, answer, false, |_| async {
-        Ok(())
-    })
+    submit_checked(
+        session_id,
+        request_id,
+        text,
+        answer,
+        None,
+        false,
+        |_| async { Ok(()) },
+    )
     .await
 }
 
@@ -327,6 +340,7 @@ pub(super) async fn submit_checked<F, Fut>(
     request_id: &str,
     text: &str,
     answer: Option<&Value>,
+    submit_stamp: Option<&str>,
     read_only: bool,
     check: F,
 ) -> Result<String>
@@ -413,6 +427,17 @@ where
             None,
         )
         .ok_or(STALE)?;
+        if let Some(stamp) = submit_stamp {
+            if expected != stamp
+                || last_entry(&mut agent, session_id)
+                    .await?
+                    .as_ref()
+                    .and_then(reply_text)
+                    .is_some_and(|text| future_agent::prompt::reply_offers_choice(&text))
+            {
+                return Err(STALE.into());
+            }
+        }
         (text.into(), None, SUBMIT_V2, expected)
     };
     let run = run_key(&source, session_id, request_id);

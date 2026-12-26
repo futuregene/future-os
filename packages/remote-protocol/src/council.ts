@@ -37,6 +37,8 @@ export function councilEstimate(q: CouncilQuestion): CouncilEstimate | undefined
 
 export interface CouncilSession {
   id: string;
+  /** Host-bound expectation for new work in this exact conversation, never an authorization. */
+  submitStamp?: string;
   title: string;
   cwd: string;
   updatedAtMs: number;
@@ -222,7 +224,7 @@ export type CouncilMutation =
   | { op: 'answer'; sessionId: string; questionId: string; selectedIds: string[]; text: string }
   | ({ op: 'snooze' } & CouncilAttention)
   | ({ op: 'phaseParticipation' } & CouncilPhasePreference)
-  | { op: 'submit'; projectId?: string; sessionId?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
+  | { op: 'submit'; projectId?: string; sessionId?: string; sessionStamp?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
   | { op: 'saveMemory'; memory: Omit<CouncilMemory, 'id' | 'revision' | 'state'> & { id?: string; revision?: number } }
   | { op: 'saveDuty'; duty: Pick<CouncilDuty, 'projectId' | 'title' | 'sourceId' | 'target' | 'check' | 'freshnessMs' | 'expiresAtMs'> & { id?: string; revision?: number } }
   | { op: 'controlDuty'; id: string; revision: number; action: 'activate' | 'pause' | 'resume' | 'end' }

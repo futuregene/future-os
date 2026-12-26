@@ -6,6 +6,22 @@ fn submit(id: &str) -> Value {
     json!({"op":"submit","requestId":id,"sessionId":"s","phase":"plan","intent":"explore","text":"Compare search options","accept":"Preserve order"})
 }
 
+async fn seen(scope: &str, mut request: Value) -> Value {
+    let view = send(scope, json!({"op":"snapshot"})).await.unwrap();
+    let sid = request["sessionId"].as_str().unwrap();
+    let session = by_id(items(&view, "sessions").unwrap(), sid).unwrap();
+    let project = items(&view, "projects")
+        .unwrap()
+        .iter()
+        .find(|p| in_project(p, sid).unwrap());
+    if let Some(p) = project {
+        request["projectId"] = p["id"].clone();
+    }
+    request["sessionStamp"] = session["submitStamp"].clone();
+    assert!(request["sessionStamp"].is_string());
+    request
+}
+
 fn card(mock: &MockAgentGuard, parent: &str) {
     mock.default_data("get_session_entries",json!({"total":1,"nextOffset":1,"hasMore":false,"entries":[{
         "id":"entry","kind":"assistant","role":"assistant","runId":parent,"run":{"status":"completed"},"createdAtMs":123,
@@ -53,7 +69,7 @@ async fn remote_answer_after_failed_reminder_inherits_read_only_work_and_is_not_
     send(scope,json!({"op":"phaseParticipation","projectId":pid,"phase":"plan","participation":"explore","revision":0,"requestId":"phase"})).await.unwrap();
     let saved=send(scope,json!({"op":"saveMemory","requestId":"note","memory":{"projectId":pid,"kind":"fact","text":"Keep sort order","topic":"search","source":"design","access":"shareable","required":false}})).await.unwrap();
     assert_eq!(saved["receipt"]["status"], "saved");
-    let mut work = submit("begin");
+    let mut work = seen(scope, submit("begin")).await;
     work["intent"] = "delegate".into();
     let started = accept(&mock, scope, work).await;
     let parent = &started["receipt"];
@@ -112,6 +128,48 @@ async fn remote_answer_after_failed_reminder_inherits_read_only_work_and_is_not_
 }
 
 #[tokio::test]
+async fn stale_composer_cannot_send_into_another_project_or_bypass_a_new_choice() {
+    let _home = TestHome::new("council-submit-scope");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = &login().await;
+    let unassigned = enable(scope).await;
+    assert_eq!(
+        send(scope, submit("missing-stamp")).await.unwrap_err(),
+        "COUNCIL_STALE"
+    );
+    let mut malformed = submit("malformed-stamp");
+    malformed["sessionStamp"] = "wrong".into();
+    assert_eq!(send(scope, malformed).await.unwrap_err(), "COUNCIL_STALE");
+    let mut old = submit("stale-scope");
+    old["sessionStamp"] = unassigned["sessions"][0]["submitStamp"].clone();
+    let pid = project(scope).await;
+    assert_eq!(send(scope, old.clone()).await.unwrap_err(), "COUNCIL_STALE");
+    let fresh = send(scope, json!({"op":"snapshot"})).await.unwrap();
+    let mut seen = submit("stale-state");
+    seen["projectId"] = pid.clone().into();
+    seen["sessionStamp"] = fresh["sessions"][0]["submitStamp"].clone();
+    assert!(seen["sessionStamp"].is_string());
+    let mut newer = idle();
+    newer["queryCount"] = 99.into();
+    mock.default_data("get_state", newer);
+    let denied = send(scope, seen.clone()).await.unwrap();
+    assert_eq!(denied["receipt"]["status"], "rejected");
+    assert_eq!(denied["receipt"]["detail"], "COUNCIL_STALE");
+    mock.default_data("get_state", idle());
+    card(&mock, "new-question");
+    seen["requestId"] = "stale-question".into();
+    let blocked = send(scope, seen).await.unwrap();
+    assert_eq!(blocked["receipt"]["status"], "rejected");
+    assert!(blocked["sessions"][0].get("submitStamp").is_none());
+    assert_eq!(blocked["sessions"][0]["question"]["title"], "Which search?");
+    send(scope, json!({"op":"assign","sessionId":"s","previousProjectId":pid,"projectId":null,"requestId":"unassign"})).await.unwrap();
+    assert_eq!(send(scope, old).await.unwrap_err(), "COUNCIL_STALE");
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn standalone_choices_never_invent_a_work_contract_or_attach_an_unknown_parent() {
     let _home = TestHome::new("council-standalone");
     let mock = mock_agent();
@@ -164,7 +222,7 @@ async fn unknown_transport_is_not_retried_and_suggestions_cannot_bypass_a_waitin
     .await
     .unwrap();
     let pid = project(scope).await;
-    let task = submit("lost");
+    let task = seen(scope, submit("lost")).await;
     mock.push(
         "prompt",
         Reply::Status(tonic::Code::Unavailable, "internal detail"),
@@ -222,6 +280,7 @@ async fn a_scheduled_replacement_never_hides_corrupt_effective_memory_at_dispatc
     .await
     .unwrap();
     let who = account::verified().await.unwrap().unwrap();
+    let prepared = seen(scope, submit("damaged")).await;
     let db = open(&who.path).unwrap();
     assert_eq!(
         db.execute(
@@ -235,7 +294,7 @@ async fn a_scheduled_replacement_never_hides_corrupt_effective_memory_at_dispatc
         memory::snapshot(&db, &pid).unwrap()["memories"][0]["text"],
         "Next contract"
     );
-    assert_eq!(send(scope, submit("damaged")).await.unwrap_err(), STORAGE);
+    assert_eq!(send(scope, prepared).await.unwrap_err(), STORAGE);
     assert!(ledger::lookup(&db, "damaged").unwrap().is_none());
     assert_eq!(ledger::snapshot(&db).unwrap()["entries"], json!([]));
     assert!(mock.requests_of("prompt").is_empty());
@@ -252,8 +311,9 @@ async fn a_project_memory_edit_during_agent_discovery_invalidates_the_prepared_p
     let pid = project(scope).await;
     let (entered, wait) = oneshot::channel();
     let (answer, data) = oneshot::channel();
+    let prepared = seen(scope, submit("in-flight")).await;
     mock.push("get_state", Reply::Deferred { entered, data });
-    let (result, ()) = tokio::join!(send(scope, submit("in-flight")), async {
+    let (result, ()) = tokio::join!(send(scope, prepared), async {
         tokio::time::timeout(Duration::from_secs(5), wait)
             .await
             .unwrap()
@@ -274,7 +334,7 @@ async fn a_project_memory_edit_during_agent_discovery_invalidates_the_prepared_p
     assert_eq!(view["receipt"]["status"], "rejected");
     assert_eq!(view["receipt"]["detail"], CONFLICT);
     assert!(mock.requests_of("prompt").is_empty());
-    accept(&mock, scope, submit("fresh")).await;
+    accept(&mock, scope, seen(scope, submit("fresh")).await).await;
     assert!(mock.requests_of("prompt")[0]
         .message
         .contains("Do not alter search indexes"));
@@ -289,7 +349,7 @@ async fn a_continuation_cannot_lose_its_receipt_link_or_resume_a_returned_work_i
     let scope = &login().await;
     enable(scope).await;
     project(scope).await;
-    let started = accept(&mock, scope, submit("parent")).await;
+    let started = accept(&mock, scope, seen(scope, submit("parent")).await).await;
     let work = &started["entries"][0];
     card(&mock, field(work, "runId").unwrap());
     let view = send(scope, json!({"op":"snapshot"})).await.unwrap();
@@ -339,7 +399,7 @@ async fn reconciliation_wins_a_late_ambiguous_reply_for_standalone_work() {
     let (entered, wait) = oneshot::channel();
     let (answer, data) = oneshot::channel();
     mock.push("prompt", Reply::Deferred { entered, data });
-    let (result, run) = tokio::join!(send(scope, submit("sync")), async {
+    let (result, run) = tokio::join!(send(scope, seen(scope, submit("sync")).await), async {
         tokio::time::timeout(Duration::from_secs(5), wait)
             .await
             .unwrap()
@@ -405,7 +465,7 @@ async fn preview_reads_only_the_selected_work_and_a_negative_verdict_uses_its_ac
     let mut input = submit("proof");
     input["sessionId"] = sid.clone().into();
     input["intent"] = "delegate".into();
-    let submitted = accept(&mock, scope, input).await;
+    let submitted = accept(&mock, scope, seen(scope, input).await).await;
     let receipt = &submitted["receipt"];
     let run = field(receipt, "runId").unwrap();
     let mut answer =
@@ -530,8 +590,9 @@ async fn a_missing_membership_is_rechecked_even_if_the_project_revision_was_not_
     let who = account::verified().await.unwrap().unwrap();
     let (entered, wait) = oneshot::channel();
     let (answer, data) = oneshot::channel();
+    let prepared = seen(scope, submit("stale")).await;
     mock.push("get_state", Reply::Deferred { entered, data });
-    let (result, ()) = tokio::join!(send(scope, submit("stale")), async {
+    let (result, ()) = tokio::join!(send(scope, prepared), async {
         tokio::time::timeout(Duration::from_secs(5), wait)
             .await
             .unwrap()

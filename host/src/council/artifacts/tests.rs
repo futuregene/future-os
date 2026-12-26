@@ -297,6 +297,11 @@ fn human_approval_and_matching_final_text_never_measure_health_or_reward_the_mod
 fn an_unmarked_choice_in_the_actual_reply_blocks_manual_and_inline_delivery() {
     let _home = TestHome::new("proof-choice");
     let mut db = with_reply(CHOICE, false);
+    for outcome in ["rework", "failed"] {
+        assert_eq!(resolve(&mut db, outcome, "a", None).unwrap_err(), CONFLICT);
+        assert_eq!(row(&db)["status"], "accepted");
+        assert!(!watch::has_pending(&db).unwrap());
+    }
     assert_eq!(
         resolve(&mut db, "delivered", "a", None).unwrap_err(),
         CONFLICT
