@@ -1770,7 +1770,7 @@ Support codes are used uniformly for logs and user-understandable error hints;
 | Unknown local fault | `LC999` |
 
 > One known collision: the desktop's log line for replacing pre-v2 credentials
-> reuses the tag `[PA003]` (`desktop/src-tauri/src/remote/supervisor/start.rs:505`),
+> reuses the tag `[PA003]` (`packages/remote-server/src/supervisor/start.rs`),
 > while this table reserves `PA003` for the mobile "untrusted pairing claim
 > address" hint. The codes above are the contract; the desktop log tag is a
 > local debugging label, not a user-facing code.

@@ -574,6 +574,13 @@
       ],
       "description": "get_event_content_range: session/run scoped immutable event field and UTF-8 page coordinates."
     },
+    "councilRequest": {
+      "x-rust-name": "council_request",
+      "x-rust-type": "serde_json::Value",
+      "default": null,
+      "x-ts-type": "import(\"./council\").CouncilRequest",
+      "description": "council_request: host-scoped, versioned Council operation (council_v1)."
+    },
     "fusionSettings": {
       "x-rust-name": "fusion_settings",
       "x-rust-type": "serde_json::Value",

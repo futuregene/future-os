@@ -28,6 +28,32 @@ import {
   setThreadMessageSnapshot,
 } from "./threadMessageCache";
 
+/**
+ * Merge a backward page at its cursor, not necessarily at the top. A page
+ * that reaches a cached range can straddle either end of it. Keep shared rows
+ * in place and use them as anchors instead of sorting by wall-clock time.
+ */
+function mergeOlderPage(current: AgentMessage[], page: AgentMessage[], gapBeforeId?: string) {
+  const positions = new Map(current.map((row, index) => [row.id, index]));
+  if (!gapBeforeId)
+    return [...page.filter(row => !positions.has(row.id)), ...current];
+  const boundary = positions.get(gapBeforeId) ?? 0;
+  const merged: AgentMessage[][] = [];
+  let cursor = 0;
+  let start = 0;
+  for (const [index, row] of page.entries()) {
+    const at = positions.get(row.id);
+    if (at === undefined)
+      continue;
+    const end = Math.max(cursor, Math.min(at, boundary));
+    merged.push(current.slice(cursor, end), page.slice(start, index));
+    cursor = end;
+    start = index + 1;
+  }
+  merged.push(current.slice(cursor, boundary), page.slice(start), current.slice(boundary));
+  return merged.flat();
+}
+
 interface UseThreadMessagesInput {
   threadId: string | null;
   workspaceId?: string | null;
@@ -124,6 +150,7 @@ export function useThreadMessages({
     initialCursor?.truncated ?? false,
   );
   const historyCursorRef = useRef<number | null>(initialCursor?.before ?? null);
+  const gapBeforeRef = useRef(initialCursor?.gapBeforeId);
   const [historyStatus, setHistoryStatus] = useState<HistoryStatus | null>(initialCursor?.history ?? null);
   const historyStatusRef = useRef(historyStatus);
   const hasOlderHistoryRef = useCommittedRef(hasOlderHistory);
@@ -149,6 +176,7 @@ export function useThreadMessages({
     historyEpochRef.current += 1;
     olderInFlightRef.current = null;
     historyCursorRef.current = null;
+    gapBeforeRef.current = undefined;
     historyStatusRef.current = null;
     setHistoryStatus(null);
     cacheEligibleRef.current = false;
@@ -187,7 +215,13 @@ export function useThreadMessages({
         messages,
         historyCursorRef.current === null
           ? undefined
-          : { before: historyCursorRef.current, hasMore: hasOlderHistory, truncated: historyTruncated, ...(historyStatus ? { history: historyStatus } : {}) },
+          : {
+              before: historyCursorRef.current,
+              hasMore: hasOlderHistory,
+              truncated: historyTruncated,
+              ...(gapBeforeRef.current ? { gapBeforeId: gapBeforeRef.current } : {}),
+              ...(historyStatus ? { history: historyStatus } : {}),
+            },
       );
     }
   }, [messages, normalizedAgentSessionId, threadId, hasOlderHistory, historyTruncated, historyStatus]);
@@ -270,7 +304,8 @@ export function useThreadMessages({
         : reconcileThreadHistory(messagesRef.current, result.messages, baseline, historyCursorRef.current !== null, settle, result.truncated);
       historyEpochRef.current += 1;
       olderInFlightRef.current = null;
-      if (!merged.keptOlder || historyCursorRef.current === null) {
+      if (!merged.keptOlder || historyCursorRef.current === null || (merged.gapBeforeId && result.hasMore)) {
+        gapBeforeRef.current = result.hasMore ? merged.gapBeforeId : undefined;
         historyCursorRef.current = result.nextOffset;
         hasOlderHistoryRef.current = result.hasMore;
         setHasOlderHistory(result.hasMore);
@@ -333,7 +368,11 @@ export function useThreadMessages({
         // A successful older page is what grows the WebKit high-water; the
         // renderer-recycle trigger counts these loads per conversation.
         recordOlderHistoryPage(threadId);
-        beforeCommit?.(result.messages);
+        const gapBefore = gapBeforeRef.current;
+        // A gap fill must not move the viewport past the older visible prefix.
+        if (!gapBefore)
+          beforeCommit?.(result.messages);
+        gapBeforeRef.current = gapBefore && result.hasMore ? result.messages[0]?.id ?? gapBefore : undefined;
         historyCursorRef.current = result.nextOffset;
         hasOlderHistoryRef.current = result.hasMore;
         setHasOlderHistory(result.hasMore);
@@ -341,13 +380,7 @@ export function useThreadMessages({
         // the one that describes the top of the transcript.
         setHistoryTruncated(result.truncated);
         setHistoryError(null);
-        setMessages((current) => {
-          const ids = new Set(current.map(message => message.id));
-          return [
-            ...result.messages.filter(message => !ids.has(message.id)),
-            ...current,
-          ];
-        });
+        setMessages(current => mergeOlderPage(current, result.messages, gapBefore));
       }
       catch (error) {
         if (epoch === historyEpochRef.current)

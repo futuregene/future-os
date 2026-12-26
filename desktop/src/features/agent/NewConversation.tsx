@@ -243,6 +243,10 @@ export function NewConversation({
   async function handleStartGuide() {
     if (catalogLoading || guideStarting)
       return;
+    if (needsModel) {
+      onNeedsModel?.();
+      return;
+    }
     setGuideStarting(true);
     let prompt: string;
     try {

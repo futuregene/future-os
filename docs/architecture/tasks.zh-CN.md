@@ -1,6 +1,6 @@
 # Scheduled tasks（定时任务）架构设计
 
-> 定时任务 = 一个可复用的工作单元（prompt + 工作目录 + 模型/思考等级 + 全权限），由**触发器**决定何时运行，也可以随时手动立即运行；每次运行产生一条普通会话，并留下运行台账与 prompt 版本历史。
+> 每个任务以完全权限执行一种动作：提示词任务创建或复用会话，命令任务直接运行 shell 命令。两者共用触发器和运行台账。
 
 与 `future goal` 的边界：goal = 长期目标 + 证据 + 门禁 + 多 agent 编排；scheduled tasks = **固定动作 + 触发器**，触发即跑（也可以随时手动立即运行）。两者不共享表、不互相替代。
 
@@ -147,7 +147,7 @@ command 任务与 prompt 任务一样不会与自己的下一个槽位重叠：�
 ## 5. 执行链路（tick → claim → 执行）
 
 ```
-tick（睡到下一个到期点，最长 30s；`Run now` 写入 pending_request_at 后会把循环立刻唤醒一次）
+tick（睡到下一个到期点，最长 30s；进程内唤醒可缩短等待）
  └─ 捞出 enabled=1 且 (pending_request_at IS NOT NULL OR (schedule 且 next_due_at<=now))
       └─ claim 四步（朴素，非"事务性"）：
            1. 读 due
@@ -171,7 +171,7 @@ tick（睡到下一个到期点，最长 30s；`Run now` 写入 pending_request_
 
 **崩溃残留**：启动对账把 `status='running'` 且进程已死的 run 标 `failed("interrupted")`。
 
-**重叠**：任务在跑时新触发记 `skipped`（不排队）。
+**重叠**：同一任务仍在运行时，宿主本次不领取，下次 tick 再检查；这次检查不会写入 `skipped` 记录。
 
 ### 5.1 运行信封（`future_tasks_run_envelope_v1`）
 
@@ -238,9 +238,9 @@ Completion contract:
 pub type Notifier = Arc<dyn Fn(Option<&str /* thread_id */>) + Send + Sync>;
 
 // future-host：执行器与其循环
-pub fn start_with_notifier(notify: Notifier)       // 常驻监管，30s tick
+pub fn start_with_notifier(notify: Notifier)       // 常驻监管
 pub fn start_headless()                            // 无 GUI：通知降级为空，台账就是信号
-async fn run_loop(notify: Notifier)                // 启动对账 + 每 30s tick
+async fn run_loop(notify: Notifier)                // 启动对账，之后每次最多等待 30s
 
 // desktop/src-tauri/src/tasks.rs：GUI 适配器
 pub fn start<R: tauri::Runtime>(app: AppHandle<R>) // emit_remote_activity + emit_threads_updated
@@ -256,22 +256,7 @@ host 现状：
 
 ## 9. CLI（`future task`）
 
-```
-future task list [--all] [--json]
-future task show <id|name> [--json] [--prompt]
-future task add --name N --prompt P|--prompt-file F [--cwd D]
-                [--model M] [--thinking L] [--session new|existing]
-                [--conversation workspace|chat]
-                (--manual | --at | --every | --daily | --weekly | --monthly)
-future task edit <id|name> [any add flag] [--enable|--disable]
-future task enable|disable <id|name>
-future task remove <id|name> [--yes]
-future task run <id|name> [--wait] [--timeout 15m] [--json]
-future task runs <id|name> [--limit N] [--json]
-future task output <run-id> [--tail N] [--json]
-future task feedback <run-id> good|bad [--note "…"]
-future task prompt log|apply|revert <id|name> [revision-id]
-```
+操作示例见[定时任务](../wiki/zh/Scheduled-Tasks.md)和[命令行](../wiki/zh/CLI.md)。参数以 `future task --help` 和 [CLI 解析器](../../cli/src/commands/task.rs) 为准。
 
 - CLI 只是同一份 `tasks.db` 的客户端：写立即落盘，desktop 下个 tick 生效；**CLI 从不自己执行 run**。
 - `run` 默认只排队并如实说明；`--wait` 轮询台账到终态，`--json` 给出 `status` / `runId` / `threadId` / `resultSummary`。
@@ -309,15 +294,15 @@ HOME=/tmp/try FUTURE_AGENT_GRPC_ADDR=127.0.0.1:5099 \
 
 ## 11. UI
 
-- **desktop（已实现）**：左侧导航「定时任务」（`ActivityRail` 展开/收起两种形态都有；位置在「技能」之后、「手机遥控」之前，与需要长期维护的条目同类）；面板含列表、编辑器（prompt/cwd/模型/思考等级/会话策略/5 种触发 + 短月提示）与运行台账。定时任务页是自己的两栏视图（列表 + 详情），所以**不显示右侧上下文面板**（那描述的是当前会话，不是定时任务）。
+- **desktop（已实现）**：左侧导航「定时任务」（`ActivityRail` 展开/收起两种形态都有；位置在「技能」之后、「手机遥控」之前，与需要长期维护的条目同类）；面板含列表、编辑器（提示词或命令、触发方式、时区）与运行台账。定时任务页是自己的两栏视图（列表 + 详情），所以**不显示右侧上下文面板**（那描述的是当前会话，不是定时任务）。
 - **详情页默认顺序**：打开一个任务先看到**它做过什么**——运行记录（每条一张卡）；任务的**定义**（设置、提示词正文）另作一层。理由：详情页是被点开来看结果的，定义是低频的、且改定义有专门的编辑器（「编辑」按钮 / 新建表单），不该把历史挤出首屏。新建定时任务没有历史可放，所以表单直接展开。
   - **桌面**：定义收在最后一条「设置」折叠行后面，点开才渲染（不是滚过去，折叠时那些节点根本不在 DOM 里）。
   - **mobile**：定义是**单独一页**（详情页的「设置」按钮推上去，即 `TaskForm` 的 `settingsOpen` 一层），进去后不再渲染运行记录；系统返回手势（Android）或头部返回箭头退回详情，保存成功也回到详情（保存失败留在表单上，草稿即重试）。手机不照搬折叠：折叠行虽在运行记录上方，展开的字段却排在运行记录**之后**，而定义本身有两三屏，等于把「改设置」埋在一长段历史下面。
 - **mobile（已实现）**：Settings 栈内「定时任务」页（入口文案就是「定时任务」——不加「设置」二字，和桌面端左侧导航同名；它与「模型」「提供商」这类设置项同形，点进去是设置而不是导航），由 `tasks_v1` 能力门控；列表不带 prompt 正文（wire 预算），详情单独取；含运行记录。
 
-四个客户端共用同一套表单规则：新建定时任务默认**对话会话**（因此不要求目录；切到工作区会话才要），模型与思考等级**必须显式选择**（没有“默认”选项，未选时保存被拒并说明缺哪项），模型列表只给用户在「模型」页启用的那批（任务已绑定但被停用的模型仍保留可选，避免编辑其它字段时静默改写）。**触发器同样必须选**：新建任务不预设任何模式（见下「手机表单与桌面端对齐」）。
+桌面和手机表单中新建的提示词任务默认**对话会话**（因此不要求目录；切到工作区会话才要），模型与思考等级**必须显式选择**（没有“默认”选项，未选时保存被拒并说明缺哪项），模型列表只给用户在「模型」页启用的那批（任务已绑定但被停用的模型仍保留可选，避免编辑其它字段时静默改写）。**触发器同样必须选**：新建任务不预设任何模式（见下「手机表单与桌面端对齐」）。
 
-**即时性**：远程命令 `run_task` 写 `pending_request_at` 后调用 `tasks::wake()` 唤醒 tick 循环（tick 仍是唯一的 claim 者），所以一次显式触发在毫秒级开始，而不是等下一个 30s 节拍；运行开始/结束时 host 既有 `threads-updated` 事件，任务面板据此重读列表与已打开的详情（否则会一直停在“已排队”）。**两端的「立即运行」按钮都已移除**：任务在触发器到点时运行，显式触发只剩 `future task run`。
+**按需执行**：桌面和手机表单已移除「立即运行」。`future task run` 写入 `pending_request_at`，由宿主循环领取。兼容的远程 `run_task` 还会调用 `tasks::wake()`；这不是 CLI 对启动延迟的保证。
 
 **定义被别处改了也要刷新**：`threads-updated` 只说明会话变了，而手机在「定时任务」页停用/改定义/删除时，写的是同一个进程里的同一个 store，桌面面板却没有任何信号，只能手动刷新才看到——一次真机反馈就是这么来的。因此远程任务的写入命令（create / update / delete / set_enabled / run / apply_revision）成功后在 host 发 `tasks-updated`，桌面的 `useTasks` 监听它重读列表（只对本地后端生效：远端面板由那台宿主自己推）。
 

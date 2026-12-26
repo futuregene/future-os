@@ -383,6 +383,25 @@ describe("app history dialog", () => {
     expect(adapter.rollback).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for fresh history before choosing the previous version on reopen", async () => {
+    const adapter = makeAdapter();
+    adapter.load.mockResolvedValueOnce(COMMITS.slice(1));
+    await render(adapter);
+    act(() => root.render(
+      <AppHistoryDialog adapter={adapter} app={{ id: "demo", title: "Demo" }} open={false} onClose={vi.fn()} />,
+    ));
+    let finish!: (commits: AppCommit[]) => void;
+    adapter.load.mockReturnValueOnce(new Promise((resolve) => {
+      finish = resolve;
+    }));
+    await render(adapter, { startWithPrevious: true });
+    expect(adapter.rollback).not.toHaveBeenCalled();
+    await act(async () => finish(COMMITS));
+    expect(adapter.rollback).toHaveBeenCalledWith("demo", COMMITS[1]!.sha, false);
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-history-confirm-button']")!);
+    expect(adapter.rollback).toHaveBeenLastCalledWith("demo", COMMITS[1]!.sha, true);
+  });
+
   it("keeps the history list when opening for undo on an app with a single commit", async () => {
     const adapter = makeAdapter({ load: async () => [COMMITS[0]!] });
     await render(adapter, { startWithPrevious: true });

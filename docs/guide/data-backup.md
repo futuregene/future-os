@@ -70,7 +70,7 @@ plain files, not encrypted. Store it on encrypted media and keep it private.
 Everything else under the home, for example:
 
 - `channels/config.json` and per-channel state, TUI settings, keybindings and
-  logs, the scheduled-task ledger `tasks/tasks.db`;
+  logs, `apps/` (including per-app `data/`) and the scheduled-task ledger `tasks/tasks.db`;
 - `remote_pairings.json`, `remote_pairing.json`, `remote_peers.json`,
   `app/remote-previews/`, `app/relay-root-certs.pem`;
 - installed skills (`agent/skills/`), browser state (`agent/browser/`), agent
@@ -78,8 +78,7 @@ Everything else under the home, for example:
 - user workspace directories outside `workspaces/chat` — a user-selected project
   directory is never copied.
 
-Those are configuration or rebuildable state. Copy them separately if a recovery
-needs them.
+These may contain unique data. Back them up separately if you need them for recovery.
 
 ## Before you start: stop every writer
 

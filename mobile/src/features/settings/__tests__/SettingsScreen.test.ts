@@ -126,7 +126,7 @@ jest.mock("expo-clipboard", () => ({ __esModule: true, setStringAsync: jest.fn(a
 const mockedLoadDeviceId = loadDeviceId as jest.Mock;
 jest.mock("../../../i18n/LanguageSettings", () => ({ LanguageSettings: () => null }));
 jest.mock("../TasksSettingsPage", () => ({ TasksSettingsPage: (props: { desktopOnline: boolean; settings: unknown }) => { tasksPageProps = props as never; return null; } }));
-jest.mock("lucide-react-native", () => ({ Archive: "Archive", Blocks: "Blocks", Boxes: "Boxes", CalendarClock: "CalendarClock", KeyRound: "KeyRound", MessageSquare: "MessageSquare", MessagesSquare: "MessagesSquare", ShieldCheck: "ShieldCheck", ArrowLeft: "ArrowLeft", Monitor: "Monitor", Check: "Check", ChevronDown: "ChevronDown", ChevronRight: "ChevronRight" }));
+jest.mock("lucide-react-native", () => ({ Archive: "Archive", Blocks: "Blocks", Boxes: "Boxes", CalendarClock: "CalendarClock", KeyRound: "KeyRound", MessageSquare: "MessageSquare", MessagesSquare: "MessagesSquare", Mountain: "Mountain", ShieldCheck: "ShieldCheck", ArrowLeft: "ArrowLeft", Monitor: "Monitor", Check: "Check", ChevronDown: "ChevronDown", ChevronRight: "ChevronRight" }));
 // The machine mark comes from the shared peer-icon set (see `peerIcons`); these
 // tests are about which id a surface draws, so the glyph itself is one named stub.
 jest.mock("../../../remote/PeerIconGlyph", () => ({ PeerIconGlyph: "PeerIconGlyph" }));

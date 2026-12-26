@@ -6,6 +6,13 @@ use super::{missing_session, qualified_model_id, reply, reply_unit};
 
 pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
     match cmd.cmd_type.as_str() {
+        "council_request" => {
+            reply_result(
+                sink,
+                crate::council::remote(cmd.council_request.clone()).await,
+            )
+            .await;
+        }
         "get_fusion_settings" | "update_fusion_settings" => {
             let result = if cmd.cmd_type == "get_fusion_settings" {
                 crate::fusion::settings().await

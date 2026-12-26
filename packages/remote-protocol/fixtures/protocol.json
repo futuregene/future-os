@@ -266,6 +266,34 @@
       }
     },
     {
+      "id": "protocol.command.council-answer",
+      "kind": "command",
+      "input": {
+        "type": "council_request",
+        "councilRequest": {
+          "op": "answer",
+          "scopeId": "host-scope",
+          "requestId": "request-42",
+          "sessionId": "session-1",
+          "questionId": "question-rev-2",
+          "selectedIds": ["second", "first"],
+          "text": ""
+        }
+      },
+      "expected": {
+        "type": "council_request",
+        "councilRequest": {
+          "op": "answer",
+          "scopeId": "host-scope",
+          "requestId": "request-42",
+          "sessionId": "session-1",
+          "questionId": "question-rev-2",
+          "selectedIds": ["second", "first"],
+          "text": ""
+        }
+      }
+    },
+    {
       "id": "protocol.command.codex-adapter",
       "kind": "command",
       "input": {
@@ -452,6 +480,7 @@
           "compaction_v1",
           "fusion_v1",
           "fusion_settings_v1",
+          "council_v1",
           "computer_use_v1",
           "computer_use_settings_v1",
           "provider_management_v1",

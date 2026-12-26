@@ -53,6 +53,16 @@ impl Manager {
     /// treats `missing` as a first answer to confirm, not a verdict — see
     /// `agent_bridge::presence::require_present`.
     pub(crate) fn session_presence(&self, ids: &[String]) -> Result<serde_json::Value> {
+        self.session_presence_snapshot(ids, false)
+    }
+
+    /// Council binds reads made after this snapshot to the same durable
+    /// revision, including rewrites that keep the very same final row.
+    pub(crate) fn session_presence_snapshot(
+        &self,
+        ids: &[String],
+        revisions: bool,
+    ) -> Result<serde_json::Value> {
         ensure!(
             ids.len() <= future_rpc::session_deletion::MAX_DELETE_SESSIONS,
             "too many session ids"
@@ -90,20 +100,18 @@ impl Manager {
                 //   not resurrect the id (`deleted` stays the answer).
                 // - listing (`list_sessions`) still requires `revision>=0`, so
                 //   an empty session stays hidden until its first turn lands.
-                let (has_row, live_row, deleted, skipped): (bool, bool, bool, bool) = tx
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1),
-                     EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND revision>=0),
+                let (revision, deleted, skipped): (Option<i64>, bool, bool) = tx.query_row(
+                    "SELECT (SELECT revision FROM sessions WHERE id=?1),
                      EXISTS(SELECT 1 FROM session_tombstones WHERE session_id=?1),
                      EXISTS(SELECT 1 FROM legacy_imports WHERE session_id=?1 AND status='skipped')",
-                        [&key],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                    )?;
+                    [&key],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
                 ensure!(
-                    !(live_row && deleted),
+                    !(revision.is_some_and(|r| r >= 0) && deleted),
                     "session catalogue conflicts with a deletion tombstone"
                 );
-                let present = has_row && !deleted;
+                let present = revision.is_some() && !deleted;
                 let status = if deleted {
                     "deleted"
                 } else if skipped {
@@ -113,7 +121,11 @@ impl Manager {
                 } else {
                     "missing"
                 };
-                results.push(json!({"sessionId":id,"status":status}));
+                let mut row = json!({"sessionId":id,"status":status});
+                if revisions && status == "present" {
+                    row["revision"] = json!(revision);
+                }
+                results.push(row);
             }
             tx.commit()?;
             Ok(json!({"databaseId":database,"restoreGeneration":generation,"sessions":results}))

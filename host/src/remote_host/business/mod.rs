@@ -69,7 +69,8 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         "prompt" | "get_prompt_receipt" | "get_queue" | "cancel_queued_run" | "release_queued_run"
         | "edit_queued_run" | "abort" | "continue_run" | "approval_decision" => Route::Prompt,
         "compact_context" => Route::Compaction,
-        "get_fusion_settings"
+        "council_request"
+        | "get_fusion_settings"
         | "update_fusion_settings"
         | "get_session_computer_use"
         | "set_session_computer_use"
@@ -378,6 +379,7 @@ mod tests {
         "agy_adapter",
         "compact_context",
         "continue_run",
+        "council_request",
         "create_task",
         "create_workspace",
         "delete_custom_provider",

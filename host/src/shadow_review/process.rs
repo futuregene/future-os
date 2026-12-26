@@ -152,6 +152,24 @@ mod tests {
     use crate::proc::NoWindow;
 
     const FIXTURE: &str = "FUTURE_SHADOW_PROCESS_FIXTURE";
+
+    // A concurrent Cargo build can replace current_exe() during a long suite.
+    // On macOS the replacement can sit at first launch past the Git deadline.
+    // Use system programs for the timed fixtures; exec keeps the exact child
+    // under test in charge of the marker wait or the large stdio transfer.
+    #[cfg(target_os = "macos")]
+    fn child(mode: &str, marker: &std::path::Path) -> Command {
+        let script = match mode {
+            "echo" => "printf diagnostic >&2; exec /bin/cat",
+            "wait" => r#"printf ready > "$1" && exec /bin/sleep 60"#,
+            _ => panic!("unknown child fixture {mode}"),
+        };
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script, "fixture"]).arg(marker);
+        command
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn child(mode: &str, marker: &std::path::Path) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command

@@ -1419,6 +1419,16 @@ describe("tasksView", () => {
     expect(text).toContain("Every 5 s");
   });
 
+  it("preserves a CLI interval's grid when saving the task", async () => {
+    const trigger = { mode: "interval", every_seconds: 5, anchor: 1_699_999_990_000 };
+    const { container } = await renderView([task({ trigger })]);
+    await click(rows(container)[0]);
+    await click(buttonByText(container, "Edit"));
+    await click(buttonByText(container, "Save"));
+    const call = mocks.invokeCommand.mock.calls.find(([command]) => command === "update_task");
+    expect(call?.[1]).toMatchObject({ input: { trigger } });
+  });
+
   it("edits a second-level interval without rounding it away", async () => {
     const { container } = await renderView([
       task({ trigger: { mode: "interval", every_seconds: 5 } }),

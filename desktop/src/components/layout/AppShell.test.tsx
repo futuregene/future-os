@@ -56,6 +56,7 @@ interface HookSpies {
 const children = vi.hoisted(() => ({
   activityRail: null as unknown,
   agentThread: null as unknown,
+  council: null as unknown,
   appsView: null as unknown,
   appShellDialogs: null as unknown,
   contextPanel: null as unknown,
@@ -439,6 +440,18 @@ vi.mock("./hooks/useRemotePeers", () => ({
     refreshPeers: mocks.hooks.refreshRemotePeerLabels,
   }),
 }));
+vi.mock("../../features/council/useCouncil", () => ({
+  useCouncil: (signedIn: boolean) => ({ enabled: signedIn && mocks.store.councilEnabled === true, book: mocks.store.councilBook, peer: mocks.store.councilPeer, target: mocks.store.councilPeer ? "paired" : "" }),
+}));
+vi.mock("../../features/council/CouncilView", async () => {
+  const { createElement } = await import("react");
+  return {
+    CouncilView: (props: { onSettings: () => void; parked: boolean }) => {
+      children.council = props;
+      return createElement("button", { "data-child": "council", "hidden": props.parked, "onClick": props.onSettings });
+    },
+  };
+});
 vi.mock("../../features/apps/useApps", () => ({
   // The shell decides when the list is active; this suite only hands it a
   // snapshot so the palette's app rows and open request can be measured.
@@ -1232,6 +1245,55 @@ describe("app shell layout", () => {
     act(() => railButton(view.container, "rail:tasks").click());
     expect(view.container.querySelector("[data-child=\"tasks-view\"]")).not.toBeNull();
     expect(view.container.querySelector("[data-child=\"context-panel\"]")).toBeNull();
+    view.unmount();
+  });
+
+  it("opens Council without conversation panels, routes settings and leaves on sign-out", async () => {
+    const view = mount(<AppShell />);
+    expect(children.activityRail).toMatchObject({ councilEnabled: false });
+    mocks.store.councilEnabled = true;
+    view.rerender(<AppShell />);
+    expect(children.activityRail).toMatchObject({ councilEnabled: true });
+    act(() => rail().onChange("council"));
+    await waitForView(view.container, "[data-child=council]");
+    expect(view.container.querySelector("[data-child=context-panel], [data-child=activity-rail], [data-child=agent-thread]")).toBeNull();
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-child=council]")!.click());
+    expect(children.settingsDialog).toMatchObject({ initialTab: "council", open: true });
+    mocks.store.futureSessionStatus = "signed_out";
+    view.rerender(<AppShell />);
+    expect(view.container.querySelector("[data-child=council]")).toBeNull();
+    expect(children.activityRail).toMatchObject({ councilEnabled: false });
+    view.unmount();
+  });
+
+  it.each([false, true])("keeps the same Council reader only during a bound conversation visit (remote: %s)", async (remote) => {
+    mocks.store.councilEnabled = true;
+    mocks.store.councilBook = {};
+    if (remote)
+      mocks.store.councilPeer = { desktopId: "studio" };
+    const view = mount(<AppShell />);
+    await act(async () => rail().onChange("council"));
+    await waitForView(view.container, "[data-child=council]");
+    const reader = view.container.querySelector<HTMLButtonElement>("[data-child=council]")!;
+    async function visit() {
+      const source = children.council as { onOpenLocal: (thread: StoredThread) => void; onOpenRemote: (id: string, session: string) => void };
+      await act(async () => remote ? source.onOpenRemote("studio", "t1") : source.onOpenLocal(chatThread));
+    }
+    await visit();
+    expect(reader.hidden).toBe(true);
+    expect(reader.isConnected).toBe(true);
+    const back = "[data-testid=council-return]";
+    await act(async () => view.container.querySelector<HTMLButtonElement>(back)!.click());
+    expect(reader.hidden).toBe(false);
+    expect(view.container.querySelector("[data-child=council]")).toBe(reader);
+    expect(view.container.querySelector(back)).toBeNull();
+    await visit();
+    if (remote)
+      mocks.store.councilBook = {};
+    else mocks.store.threadStore = { ...(mocks.store.threadStore as object), activeThread: thread("t1", { agentSessionId: "other" }) };
+    view.rerender(<AppShell />);
+    expect(view.container.querySelector(back)).toBeNull();
+    expect(reader.isConnected).toBe(false);
     view.unmount();
   });
 

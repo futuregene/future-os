@@ -194,6 +194,7 @@ pub fn retry(run_id: &str) -> Result<(), AppError> {
 mod tests {
     use std::fs;
 
+    use crate::auth_store::test_support::HomeGuard;
     use crate::store::{self, CreateRunInput, CreateThreadInput, CreateWorkspaceInput};
 
     // Reproduces the GUI lifecycle (before snapshot → edit → after snapshot +
@@ -201,43 +202,8 @@ mod tests {
     // neither hangs nor errors and produces a correct changeset.
     #[test]
     fn shadow_review_lifecycle_smoke() {
-        // Serialize with other tests that mutate the process-global HOME.
-        let _home_lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let base = std::env::temp_dir().join(format!("futureos_shadow_{}", std::process::id()));
-        let home = base.join("home");
-        let workspace_dir = base.join("ws");
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&workspace_dir).unwrap();
-        std::env::set_var("HOME", &home);
-
-        store::initialize_app_store().unwrap();
-
-        let workspace = store::create_workspace(CreateWorkspaceInput {
-            name: Some("smoke".into()),
-            path: workspace_dir.display().to_string(),
-            description: None,
-            create_directory: Some(false),
-        })
-        .unwrap();
-        let thread = store::create_thread(CreateThreadInput {
-            mode: "workspace".into(),
-            title: Some("smoke".into()),
-            workspace_id: Some(workspace.id.clone()),
-            workspace_path: None,
-            workspace_name: None,
-            agent_session_id: None,
-        })
-        .unwrap();
-        let run = store::create_run(CreateRunInput {
-            id: None,
-            thread_id: thread.id.clone(),
-            trigger_message_id: None,
-            model_provider: None,
-            model_id: None,
-        })
-        .unwrap();
+        let (home, thread, run) = fixture("smoke");
+        let workspace_dir = home.path().join("ws");
 
         // Pre-existing file (present before the Run).
         fs::write(workspace_dir.join("keep.txt"), "untouched\n").unwrap();
@@ -314,7 +280,7 @@ mod tests {
             store::upsert_run_changeset(store::UpsertRunChangesetInput {
                 run_id: extra.id,
                 thread_id: thread.id.clone(),
-                workspace_id: Some(workspace.id.clone()),
+                workspace_id: Some(thread.workspace_id.clone()),
                 title: crate::store::LAST_RUN_CHANGESET_TITLE.to_string(),
                 completeness: "complete".to_string(),
                 confidence: "normal".to_string(),
@@ -330,33 +296,12 @@ mod tests {
         );
     }
 
-    /// Set up a temp HOME + store; returns cleanup base plus a workspace-mode
-    /// thread and run. Caller holds `TEST_HOME_LOCK` for the whole test.
-    /// Holds the temp dir + restores HOME on drop (the process-global HOME is
-    /// left pointing at a removed dir otherwise, which poisons later tests).
-    struct Fixture {
-        base: std::path::PathBuf,
-        prev_home: Option<String>,
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.base);
-            match &self.prev_home {
-                Some(prev) => std::env::set_var("HOME", prev),
-                None => std::env::remove_var("HOME"),
-            }
-        }
-    }
-
-    fn fixture(tag: &str) -> (Fixture, store::ThreadRecord, store::RunRecord) {
-        let base = std::env::temp_dir().join(format!("futureos_{}_{}", tag, std::process::id()));
-        let home = base.join("home");
-        let ws_dir = base.join("ws");
-        fs::create_dir_all(&home).unwrap();
+    // The guard owns TEST_HOME_LOCK and keeps HOME and FUTURE_HOME together,
+    // including while the store is initialized and drained on teardown.
+    fn fixture(tag: &str) -> (HomeGuard, store::ThreadRecord, store::RunRecord) {
+        let home = HomeGuard::new(&format!("review-{tag}"));
+        let ws_dir = home.path().join("ws");
         fs::create_dir_all(&ws_dir).unwrap();
-        let prev_home = std::env::var("HOME").ok();
-        std::env::set_var("HOME", &home);
         store::initialize_app_store().unwrap();
         let ws = store::create_workspace(CreateWorkspaceInput {
             name: Some(tag.into()),
@@ -382,15 +327,12 @@ mod tests {
             model_id: None,
         })
         .unwrap();
-        (Fixture { base, prev_home }, thread, run)
+        (home, thread, run)
     }
 
     #[test]
     fn resolve_returns_none_for_non_workspace_contexts() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let (_fx, thread, run) = fixture("resolve");
+        let (home, thread, run) = fixture("resolve");
 
         // Missing thread → None.
         assert!(super::resolve("no-such-thread").unwrap().is_none());
@@ -424,7 +366,7 @@ mod tests {
         // Workspace thread whose workspace ROW is gone (raw delete, FK off).
         fs::create_dir_all(&ws_path).unwrap();
         let conn =
-            rusqlite::Connection::open(_fx.base.join("home/.future/app/app.db")).expect("open db");
+            rusqlite::Connection::open(home.path().join(".future/app/app.db")).expect("open db");
         conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         conn.execute("DELETE FROM workspaces WHERE id = ?1", [&ws])
             .unwrap();
@@ -437,9 +379,6 @@ mod tests {
 
     #[test]
     fn retry_error_paths() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let (_fx, thread, run) = fixture("retry-err");
 
         // Run not found.
@@ -514,30 +453,21 @@ mod tests {
 
     #[test]
     fn capture_and_materialize_swallow_store_failures() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let (_fx, thread, run) = fixture("swallow");
+        let (home, thread, run) = fixture("swallow");
 
-        // Broken HOME → resolve fails → the public wrappers log and swallow.
-        let broken = std::env::temp_dir().join(format!("futureos_broken_{}", std::process::id()));
+        // Force the guarded store root to be a file, not a directory.
+        let broken = home.path().join("broken");
         fs::write(&broken, "not a directory").unwrap();
-        let saved = std::env::var("HOME").ok();
-        std::env::set_var("HOME", &broken);
+        let _root = crate::test_support::EnvGuard::set("FUTURE_HOME", broken.as_os_str());
+        assert!(super::resolve(&thread.id).is_err());
 
         super::capture_before(&thread.id, &run.id);
         assert!(super::capture_after(&thread.id, &run.id).is_empty());
         super::materialize_changeset(&thread.id, &run.id, vec![]);
-
-        std::env::set_var("HOME", saved.unwrap_or_default());
-        let _ = fs::remove_dir_all(&broken);
     }
 
     #[test]
     fn retry_re_materializes_from_existing_commits() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let (_fx, thread, run) = fixture("retry-ok");
         let ws_path =
             store::get_workspace(&store::get_thread(&thread.id).unwrap().unwrap().workspace_id)
@@ -566,9 +496,6 @@ mod tests {
     /// re-materialized changeset `partial` too.
     #[test]
     fn retry_marks_partial_completeness() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let (_fx, thread, run) = fixture("retry-partial");
         let ws_path =
             store::get_workspace(&store::get_thread(&thread.id).unwrap().unwrap().workspace_id)
@@ -596,9 +523,6 @@ mod tests {
 
     #[test]
     fn try_capture_and_materialize_skip_non_applicable_threads() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let (_fx, thread, run) = fixture("try-skip");
 
         // Chat thread → resolve None → the try_* helpers return Ok/empty.
@@ -635,9 +559,6 @@ mod tests {
 
     #[test]
     fn try_materialize_paths_with_failed_or_commitless_snapshots() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let (_fx, thread, run) = fixture("materialize-paths");
         let ws_id = store::get_thread(&thread.id).unwrap().unwrap().workspace_id;
 
@@ -674,9 +595,6 @@ mod tests {
 
     #[test]
     fn retry_fails_when_commits_are_missing_from_the_repo() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let (_fx, thread, run) = fixture("retry-bad-commits");
         let ws_id = store::get_thread(&thread.id).unwrap().unwrap().workspace_id;
 
@@ -708,9 +626,6 @@ mod tests {
     /// snapshotting (§6.7): no before row, no shadow repo, no error.
     #[test]
     fn capture_before_skips_non_git_workspace_over_volume_redline() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let (_fx, thread, run) = fixture("too-large");
         let ws_id = store::get_thread(&thread.id).unwrap().unwrap().workspace_id;
         let ws_path = store::get_workspace(&ws_id).unwrap().unwrap().path;
@@ -737,10 +652,7 @@ mod tests {
     /// row (ignored, same table); materialize fails reading the snapshots.
     #[test]
     fn capture_and_materialize_fail_when_the_snapshot_store_is_gone() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let (_fx, thread, run) = fixture("store-gone");
+        let (home, thread, run) = fixture("store-gone");
         let ws_id = store::get_thread(&thread.id).unwrap().unwrap().workspace_id;
 
         for (phase, status) in [("before", "complete"), ("after", "complete")] {
@@ -766,7 +678,7 @@ mod tests {
         // (rusqlite does not enforce FKs by default, so deleting the Run row
         // alone does not break the snapshot write).
         let conn =
-            rusqlite::Connection::open(_fx.base.join("home/.future/app/app.db")).expect("open db");
+            rusqlite::Connection::open(home.path().join(".future/app/app.db")).expect("open db");
         conn.execute_batch("DROP TABLE review_snapshots;").unwrap();
         drop(conn);
 
@@ -785,10 +697,7 @@ mod tests {
     /// and the Run keeps whatever the before side proved.
     #[test]
     fn a_failed_after_capture_is_recorded_and_reported_as_empty() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let (_fx, thread, run) = fixture("after-capture-fails");
+        let (home, thread, run) = fixture("after-capture-fails");
         let ws_id = store::get_thread(&thread.id).unwrap().unwrap().workspace_id;
 
         // A before snapshot must exist or the capture is not even attempted.
@@ -816,7 +725,7 @@ mod tests {
         // after-phase row too and therefore also fails; the caller ignores that
         // result by design, which is part of what this test pins.)
         let conn =
-            rusqlite::Connection::open(_fx.base.join("home/.future/app/app.db")).expect("open db");
+            rusqlite::Connection::open(home.path().join(".future/app/app.db")).expect("open db");
         conn.execute_batch(
             "CREATE TRIGGER hostile_after_capture BEFORE INSERT ON review_snapshots\n             WHEN NEW.phase = 'after'\n             BEGIN SELECT RAISE(ABORT, 'hostile after-capture'); END;",
         )
@@ -833,9 +742,6 @@ mod tests {
     /// Metadata alone cannot establish a complete diff without both commits.
     #[test]
     fn materialize_reports_commitless_snapshots_as_incomplete() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let (_fx, thread, run) = fixture("partial");
         let ws_id = store::get_thread(&thread.id).unwrap().unwrap().workspace_id;
 
@@ -870,10 +776,7 @@ mod tests {
     /// arm on the upsert call itself (not the earlier snapshot reads).
     #[test]
     fn materialize_fails_when_the_changeset_store_is_gone() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let (_fx, thread, run) = fixture("changeset-gone");
+        let (home, thread, run) = fixture("changeset-gone");
         let ws_id = store::get_thread(&thread.id).unwrap().unwrap().workspace_id;
 
         for (phase, status) in [("before", "complete"), ("after", "complete")] {
@@ -898,7 +801,7 @@ mod tests {
         // Drop the changeset table so the upsert fails deterministically (raw
         // table drop; rusqlite does not enforce FKs by default).
         let conn =
-            rusqlite::Connection::open(_fx.base.join("home/.future/app/app.db")).expect("open db");
+            rusqlite::Connection::open(home.path().join(".future/app/app.db")).expect("open db");
         conn.execute_batch("DROP TABLE review_changesets;").unwrap();
         drop(conn);
 
@@ -906,22 +809,25 @@ mod tests {
         assert!(!err.to_string().is_empty());
     }
 
-    /// `Fixture` drops remove HOME when it was unset before the fixture was
-    /// created (the `None` restore arm).
     #[test]
     fn fixture_drop_removes_home_when_unset_before() {
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let saved = std::env::var("HOME").ok();
+        // Check both sides of the guard without racing other HOME fixtures.
+        if crate::test_support::reexec_test() {
+            return;
+        }
+        let inherited = tempfile::tempdir().unwrap();
         std::env::remove_var("HOME");
+        std::env::set_var("FUTURE_HOME", inherited.path());
         {
-            let (_fx, _thread, _run) = fixture("unset-home");
+            let (home, _thread, _run) = fixture("unset-home");
+            assert!(home.path().join(".future/app/app.db").is_file());
+            assert!(!inherited.path().join("app/app.db").exists());
         }
-        assert!(std::env::var("HOME").is_err(), "HOME removed on drop");
-        if let Some(saved) = saved {
-            std::env::set_var("HOME", saved);
-        }
+        assert!(std::env::var_os("HOME").is_none(), "HOME removed on drop");
+        assert_eq!(
+            std::env::var_os("FUTURE_HOME").as_deref(),
+            Some(inherited.path().as_os_str())
+        );
     }
 
     /// The window between `retry`'s snapshot reads and its changeset write is
@@ -953,9 +859,6 @@ mod tests {
             }
         }
 
-        let _lock = crate::TEST_HOME_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let (fx, thread, run) = fixture("retry-deleted");
         let ws_path =
             store::get_workspace(&store::get_thread(&thread.id).unwrap().unwrap().workspace_id)
@@ -967,7 +870,7 @@ mod tests {
         fs::write(Path::new(&ws_path).join("keep.txt"), "before\nafter\n").unwrap();
         super::capture_after(&thread.id, &run.id);
 
-        let bin = fx.base.join("bin");
+        let bin = fx.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         let shim = bin.join("git");
         fs::write(
@@ -991,7 +894,7 @@ mod tests {
             future_app_settings::app_db_path().unwrap(),
         );
         std::env::set_var("RETRY_PROBE_RUN", &run.id);
-        std::env::set_var("RETRY_PROBE_SENTINEL", fx.base.join("armed"));
+        std::env::set_var("RETRY_PROBE_SENTINEL", fx.path().join("armed"));
         let _shim = Shim { prev_path };
 
         let error = super::retry(&run.id).expect_err("the parent row is gone");

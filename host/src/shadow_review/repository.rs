@@ -51,6 +51,8 @@ pub struct ShadowRepo {
     pub is_git_workspace: bool,
     git_dir: PathBuf,
     index_path: PathBuf,
+    #[cfg(all(test, unix))]
+    pub(super) git_fixture: Option<&'static str>,
 }
 
 impl ShadowRepo {
@@ -72,6 +74,8 @@ impl ShadowRepo {
             is_git_workspace,
             git_dir: root.join("repo.git"),
             index_path: indexes.join("index"),
+            #[cfg(all(test, unix))]
+            git_fixture: None,
         };
         // Initialize under the workspace lock so two concurrent opens (e.g. a
         // live Run and startup recovery) can't both run `git init` on the same
@@ -91,6 +95,8 @@ impl ShadowRepo {
             is_git_workspace: false,
             git_dir: root.join("repo.git"),
             index_path: root.join("indexes").join("index"),
+            #[cfg(all(test, unix))]
+            git_fixture: None,
         })
     }
 
@@ -99,6 +105,14 @@ impl ShadowRepo {
     fn base_command(&self, index: Option<&Path>) -> Command {
         use crate::proc::NoWindow;
         let mut cmd = Command::new("git");
+        // Keep the real argument, environment and stdio plumbing. A per-repo
+        // script avoids both global PATH swaps and macOS first-exec delays for
+        // freshly created executables inside the command deadline.
+        #[cfg(all(test, unix))]
+        if let Some(script) = self.git_fixture {
+            cmd = Command::new("/bin/sh");
+            cmd.args(["-c", script, "git"]);
+        }
         cmd.no_window();
         // Commands with explicit input override this with a pipe in run().
         cmd.stdin(Stdio::null());
@@ -657,9 +671,7 @@ mod tests {
     fn real_git_error_and_check_status() {
         let _home = HomeGuard::new("shadow-repo-err");
         crate::store::initialize_app_store().unwrap();
-        let plain =
-            std::env::temp_dir().join(format!("futureos-shadow-plain-err-{}", std::process::id()));
-        std::fs::create_dir_all(&plain).unwrap();
+        let (_root, plain) = crate::test_support::outside_repo();
         let repo = ShadowRepo::open("ws-err", &plain, true).unwrap();
         // real_git against a non-repo fails cleanly.
         assert!(repo.real_git(&["rev-parse", "--git-common-dir"]).is_err());

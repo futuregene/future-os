@@ -22,6 +22,9 @@ const MAX_IDLE: usize = 4;
 type Checkout = oneshot::Sender<oneshot::Sender<Lease>>;
 const MAX_THREADS: usize = 32;
 const CLEANUP: Duration = Duration::from_secs(2);
+const STARTUP_ATTEMPTS: usize = 3;
+const STARTUP_BACKOFF: [Duration; STARTUP_ATTEMPTS - 1] =
+    [Duration::from_millis(250), Duration::from_millis(500)];
 
 // Only a rendezvous handle lives in global state. The owning runtime drops the
 // parked child on shutdown; reset/eviction closes the rendezvous immediately.
@@ -145,22 +148,31 @@ async fn connect_account(binary: &Path, epoch: u64) -> Result<(Server, Value)> {
     Ok((server, account))
 }
 
+fn retryable_startup(error: &anyhow::Error) -> bool {
+    error.is::<super::RoutingTimeout>()
+        || error
+            .downcast_ref::<super::RpcTimeout>()
+            .is_some_and(|e| matches!(e.method.as_str(), "initialize" | "account/read"))
+}
+
 pub(super) async fn fresh(binary: PathBuf, epoch: u64, session: String) -> Result<Lease> {
     let stamp = Stamp::read(&binary);
     // Startup and account discovery have not submitted any inference input.
-    // Retry only their known transient failures and use a new app-server so
-    // a late reply cannot cross the retry boundary.
-    let (server, account) = match connect_account(&binary, epoch).await {
-        Err(error)
-            if error.is::<super::RoutingTimeout>()
-                || error.downcast_ref::<super::RpcTimeout>().is_some_and(|e| {
-                    matches!(e.method.as_str(), "initialize" | "account/read")
-                }) =>
-        {
-            tracing::debug!(%error, "retrying Codex app-server startup once");
-            connect_account(&binary, epoch).await?
+    // Retry only their known transient failures and use a new app-server so a
+    // late reply cannot cross the retry boundary. A freshly spawned app-server
+    // can occasionally stall before its initialize reply while another child
+    // starts normally, so allow more than one retry.
+    let mut attempt = 1;
+    let (server, account) = loop {
+        match connect_account(&binary, epoch).await {
+            Ok(connected) => break connected,
+            Err(error) if attempt < STARTUP_ATTEMPTS && retryable_startup(&error) => {
+                tokio::time::sleep(STARTUP_BACKOFF[attempt - 1]).await;
+                attempt += 1;
+                tracing::debug!(%error, attempt, "retrying Codex app-server startup");
+            }
+            Err(error) => return Err(error),
         }
-        result => result?,
     };
     Ok(Lease {
         server,
@@ -456,10 +468,15 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn cold_account_setup_retries_routing_timeout_once_but_not_authentication() {
+    async fn cold_account_setup_retries_transient_startup_but_not_authentication() {
         use std::os::unix::fs::PermissionsExt;
         let _serial = TEST_POOL.lock().await;
-        for (mode, attempts) in [("recover", 2), ("timeout", 2), ("login", 1)] {
+        for (mode, attempts) in [
+            ("recover", 2),
+            ("recover-late", 3),
+            ("timeout", 3),
+            ("login", 1),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let binary = dir.path().join("fake-codex");
             std::fs::write(binary.with_extension("mode"), mode).unwrap();
@@ -471,10 +488,15 @@ printf '%s\n' '{"id":1,"result":{}}'
 read_msg
 read_msg
 mode=$(cat "$0.mode")
+n=0
+if [ -f "$0.attempts" ]; then n=$(cat "$0.attempts"); fi
+n=$((n + 1))
+printf '%s' "$n" > "$0.attempts"
 if [ "$mode" = login ]; then
     printf '%s\n' '{"id":2,"error":{"code":401,"message":"private account data"}}'
-elif [ "$mode" = timeout ] || [ ! -f "$0.retried" ]; then
-    : > "$0.retried"
+elif [ "$mode" = timeout ] \
+    || { [ "$mode" = recover ] && [ "$n" -le 1 ]; } \
+    || { [ "$mode" = recover-late ] && [ "$n" -le 2 ]; }; then
     printf '%s\n' '{"id":2,"error":{"message":"workspace routing discovery timed out: private account data"}}'
 else
     printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
@@ -482,10 +504,10 @@ fi
 "#).unwrap();
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
             let result = fresh(binary.clone(), generation(), String::new()).await;
-            if mode == "recover" {
+            if matches!(mode, "recover" | "recover-late") {
                 assert!(
                     result.is_ok(),
-                    "routing timeout should recover on a new child"
+                    "routing timeout should recover on a new child ({mode})"
                 );
             } else {
                 let error = result.err().expect("startup should fail");
@@ -517,6 +539,21 @@ fi
                 "{mode}"
             );
         }
+    }
+
+    #[test]
+    fn only_startup_handshake_failures_are_retryable() {
+        let rpc = |method: &str| -> anyhow::Error {
+            super::super::RpcTimeout {
+                method: method.into(),
+            }
+            .into()
+        };
+        assert!(retryable_startup(&rpc("initialize")));
+        assert!(retryable_startup(&rpc("account/read")));
+        assert!(!retryable_startup(&rpc("thread/start")));
+        assert!(retryable_startup(&super::super::RoutingTimeout.into()));
+        assert!(!retryable_startup(&super::super::LoginRequired.into()));
     }
 
     #[tokio::test]
@@ -778,12 +815,15 @@ read_msg
     async fn run_resumes_a_session_and_accounts_each_response_once() {
         use crate::types::{AgentMessage, ContentBlock, FunctionDef, ToolDef};
         use std::os::unix::fs::PermissionsExt;
-        let _serial = TEST_POOL.lock().await;
-        reset();
+        // PATH, CODEX_HOME and the parked lease belong to this fixture alone.
+        if crate::test_support::reexec_env_test() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("codex");
         std::fs::write(&binary, r#"#!/bin/sh
 set -eu
+if [ "$1" = --fixture-ready ]; then exit 0; fi
 read_msg() { IFS= read -r line || [ -n "$line" ]; printf '%s\n' "$line" >> "$0.log"; }
 read_msg
 echo '{"id":1,"result":{}}'
@@ -826,30 +866,19 @@ read_msg
 "#).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(dir.path().join("auth.json"), "fixture").unwrap();
-        struct Restore {
-            path: Option<std::ffi::OsString>,
-            codex: Option<std::ffi::OsString>,
-        }
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                match &self.path {
-                    Some(v) => std::env::set_var("PATH", v),
-                    None => std::env::remove_var("PATH"),
-                }
-                match &self.codex {
-                    Some(v) => std::env::set_var("CODEX_HOME", v),
-                    None => std::env::remove_var("CODEX_HOME"),
-                }
-            }
-        }
-        let restore = Restore {
-            path: std::env::var_os("PATH"),
-            codex: std::env::var_os("CODEX_HOME"),
-        };
+        // Pay the OS's first execution of the new script before the RPC
+        // budget starts. This mode never reads or records a protocol frame.
+        assert!(std::process::Command::new(&binary)
+            .arg("--fixture-ready")
+            .status()
+            .unwrap()
+            .success());
         let path = format!(
             "{}:{}",
             dir.path().display(),
-            restore.path.clone().unwrap_or_default().to_string_lossy()
+            std::env::var_os("PATH")
+                .unwrap_or_default()
+                .to_string_lossy()
         );
         std::env::set_var("PATH", &path);
         std::env::set_var("CODEX_HOME", dir.path());
@@ -1001,7 +1030,6 @@ read_msg
                 "turn/start"
             ]
         );
-        drop(restore);
         reset();
     }
 

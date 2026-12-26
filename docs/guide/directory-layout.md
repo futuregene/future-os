@@ -11,7 +11,7 @@ Windows layout is identical with `%USERPROFILE%\.future\` as the root.
 ├── agent/                     # the agent backend (future-agent)
 │   ├── settings.json          # agent settings (model defaults, sandbox, …)
 │   ├── models.json            # provider/model catalog: apiKey, baseUrl, models[]
-│   ├── auth.json              # credentials, keyed by model id or provider
+│   ├── auth.json              # credentials keyed by provider ID
 │   ├── agent.db               # authoritative SQLite session/run/event and skill inventory store
 │   ├── session-backups/       # lossless pre-reset history snapshots (`future session reset`)
 │   ├── sessions/              # retained legacy JSONL migration sources
@@ -22,6 +22,8 @@ Windows layout is identical with `%USERPROFILE%\.future\` as the root.
 │   ├── browser/               # CLI browser-tool state (config.json, profile/, artifacts/)
 │   ├── images/                # CLI image-tool output directory
 │   └── logs/agent.log         # Agent JSONL diagnostics, embedded and standalone
+├── tasks/tasks.db             # scheduled tasks, prompt revisions and runs
+├── apps/                      # local apps, shared code and per-app data
 ├── fusion/                    # shared read-only consultation control plane
 │   ├── fusion.db              # settings/revisions, runs, phases, participants, issues and transcript references
 │   └── snapshots/             # bounded, hashed consultation file snapshots
@@ -33,8 +35,7 @@ Windows layout is identical with `%USERPROFILE%\.future\` as the root.
 ├── tui/                       # the terminal UI (future-tui)
 │   ├── settings.json          # defaultModel, defaultThinkingLevel, … (see tui.md)
 │   ├── keybindings.json       # key-binding overrides (/keymap writes it, read at startup)
-│   ├── skill_reco.json        # skill-recommendation budget for the current local day
-│   ├── debug.log              # TUI runtime log
+│   ├── logs/tui.log           # structured TUI diagnostics
 │   ├── write.log              # raw screen-write log (PI_TUI_WRITE_LOG=1 only)
 │   ├── stderr.log             # stderr written while the TUI owns the screen
 │   └── crash.log              # panic backtrace appended on crash
@@ -44,7 +45,7 @@ Windows layout is identical with `%USERPROFILE%\.future\` as the root.
 │   ├── review/                # per-workspace shadow git review repos
 │   ├── relay-root-certs.pem   # platform trust-anchor snapshot for the relay's TLS client
 │   ├── remote-previews/       # files pulled from a paired host to preview (pruned by age and count)
-│   └── run_events/            # per-run event logs (JSONL)
+│   └── run_events/            # legacy JSONL logs, fallback reads only
 ├── workspaces/
 │   └── chat/                  # per-thread chat workspaces (agent session / thread id)
 ├── mcp/
@@ -67,23 +68,16 @@ See [Rust diagnostics](logging.md) for all component log paths and retention.
 
 ## `~/.future/agent/` — agent backend
 
-Owned by `future-agent` (the gRPC backend, defaulting to per-user local IPC). Reads its
-config purely from files here — there are no model-related CLI flags or env
-vars:
+`future-agent` keeps configuration and history here. `future run --model` selects a model for a session; it does not configure a provider or supply credentials.
 
 - `settings.json` — agent settings (compaction, retry, `maxTurns`,
   `defaultPermissionLevel`, `defaultModel`). Read and change it with
   `future config get` / `future config set`; the Agent applies the values when it
   uses them, so no restart is needed to read them and none of the file's other
   keys are touched by a `set`.
-- `models.json` — provider catalog in the shape
-  `{"providers": {"<provider>": {"apiKey": …, "baseUrl": …, "models": [{"id", "name", "contextWindow"}]}}}`.
-  `future auth login` syncs this automatically; it can also be hand-edited.
-- `auth.json` — credentials, keyed by model id first, then provider, then a
-  default entry: `{"<provider>": {"type": "api_key", "key": …, "baseUrl": …}}`.
-- `agent.db` — authoritative SQLite sessions, entries, runs, replay events, and
-  SkillManager tables (`skills` history/tombstones, `skill_installations`
-  observed inventory, and `skill_operations` recovery journal).
+- `models.json` — provider, endpoint and model definitions. Use `future config` for interactive setup or `future models providers` to inspect them. `future auth login` signs in to the Future platform.
+- `auth.json` — credentials by provider, e.g. `{"<provider>": {"type": "api_key", "key": "…"}}`. Requests use that provider's credential first, then the selected model's configured key. There is no lookup by model ID, provider prefix or account-wide default. Legacy provider IDs may differ only in case. Explicit local providers may be keyless; a CLI adapter requires a model detected through the live CLI. See `resolve_for_request` in [model resolution](../../agent/src/models/mod.rs).
+- `agent.db` — authoritative SQLite sessions, entries, runs, replay events, and skill inventory (`skills` history/tombstones, `skill_installations` observed installs, `skill_operations` recovery journal).
 - `session-backups/` — one JSON file per applied `future session reset`: the
   session's complete entry list as it was *before* the reset, written next to
   the database and printed by the command. Lossless by construction (the array is
@@ -102,7 +96,7 @@ vars:
 - `agent-instance.json` — readable process identity for installer diagnostics
   (PID, host name, executable path, FutureOS home and, on Windows, process
   creation time), plus `grpcAddr`: the address the Agent actually bound, written
-  once the listener is up (`127.0.0.1:50051` for a TCP Agent, `unix://…` for the
+  once the listener is up (the configured host and port for TCP, `unix://…` for the
   per-user endpoint). It may remain after a crash; the operating-system lock is
   authoritative. `auto` discovery reads `grpcAddr` first and only then tries the
   per-user endpoint, which is how a CLI finds a TCP Agent at all — a TCP Agent
@@ -161,17 +155,17 @@ FUTURE_HOME=/tmp/futureos-b future agent
 FUTURE_HOME=/tmp/futureos-b future tui
 ```
 
-Everything FutureOS owns moves with the override: `<home>/agent` (settings,
+The override redirects instance data: `<home>/agent` (settings,
 models, `auth.json`, `agent.db`, sessions, `agent-instance.lock`, skills,
 images, logs), `<home>/run/agent.sock`, `<home>/app/` (the desktop app's
-database, images, review repos, previews and logs), `<home>/tasks/tasks.db`,
+database, images, review repos, previews and logs), `<home>/apps/`, `<home>/fusion/`, `<home>/tasks/tasks.db`,
 `<home>/workspaces/chat/`, `<home>/channels/`, `<home>/tui/`, `<home>/bin/`,
 `<home>/mcp/`, `<home>/approval_rule.json`, the remote pairing books and
 `<home>/windows-capabilities.json`. Two instances therefore never share a lock,
 a database or an endpoint, and neither has to be stopped for the other.
 
 What does **not** move is the operating-system home: sandbox guards over
-`~/.ssh`, the Messages.app database the iMessage channel reads, and the shared
+`~/.ssh`, the Messages.app database the iMessage channel reads, TUI stderr capture and the shared
 `~/.agents/skills` scope still refer to the real user home. Project-local state
 (`<workspace>/.future/approval_rule.json`, `<workspace>/.future/goal/`) stays
 with its project. The override must be an absolute path — a relative or empty
@@ -202,25 +196,14 @@ asking you to edit it and restart.
 `<channel>/` holds whatever that channel persists: its conversation-to-session
 file, and any attachments it downloaded. `feishu/` is the Feishu bridge's
 directory, which also keeps the files it received from the platform. The whole
-directory follows `FUTURE_HOME` (see below), so an isolated instance has its own
+directory follows `FUTURE_HOME` (see above), so an isolated instance has its own
 channel config, queue and status.
 
 ## `~/.future/tui/` — terminal UI
 
-Owned by `future-tui`. `settings.json` persists client-side settings
-(`defaultModel`, `defaultThinkingLevel`, `defaultPermissionLevel`,
-`enabledModelIds`, `themeId`, `skillRecommend`, `lastWorkspace` — the workspace
-`future tui` opens on when it is started from somewhere ambient); key-binding
-overrides live in
-`keybindings.json` (`/keymap` writes the non-default bindings, and the file is
-read at startup); `skill_reco.json` holds the current local day's
-skill-recommendation budget (which skills were already offered and which
-drafts were already evaluated — rolled over, never read across days);
-`debug.log` is written when `PI_DEBUG_REDRAW=1`, and `write.log` records raw
-screen writes when `PI_TUI_WRITE_LOG=1`; `crash.log` receives the panic
-backtrace when the TUI crashes. See [tui.md](tui.md). The whole directory
-follows `FUTURE_HOME` (see below), so client state is per instance like the rest
-of that instance's data.
+`settings.json` stores model, thinking, permission, theme, language, sidebar, pinned sessions and last workspace preferences. `/keymap` writes non-default shortcuts to `keybindings.json`. See [TUI settings](../../tui/src/settings.rs) for the fields and the [TUI guide](tui.md) for controls.
+
+`logs/tui.log` holds diagnostics, `crash.log` receives panic backtraces, and `write.log` records raw screen writes only with `PI_TUI_WRITE_LOG=1`. One exception to `FUTURE_HOME`: while the TUI owns the terminal, [stderr capture](../../tui/src/stderr_log.rs) uses `.future/tui/stderr.log` under the user home. Isolate `HOME` / `USERPROFILE` too if that log must be separate.
 
 ## `~/.future/app/` — desktop GUI
 
@@ -236,22 +219,15 @@ Owned by the Tauri desktop app (see `desktop/`):
   rather than the OS cache dir because macOS may purge the cache.
 - `review/` — shadow git repositories used for the review feature, one
   `<workspace_id>` subdir per workspace's runs.
-- `run_events/` — per-run event logs (JSONL), derived from the agent's JSONL
-  sessions.
-- `relay.json` — **no longer written or read.** It used to hold the machine's
-  self-hosted relay choice (`url`, optional `ca` PEM path). A self-hosted relay
-  is now chosen per launch (`--relay` / `--relay-ca`) and forgotten when the
-  process exits, so a launch with no flag always means the Future platform. A
-  file left by an older build is inert and safe to delete; each pairing records
-  the relay that issued it in `remote_pairings.json` (`controlUrl`), so official
-  and self-hosted pairings coexist. This is the *client's* leftover file: a
-  `relay.json` inside a `future relay init --dir` directory is a different file
-  — the relay server's own settings, still written and read by
-  `future relay serve`. See [self-hosted-relay.md](self-hosted-relay.md).
+- `run_events/` — fallback reads of old `<run_id>.jsonl` files only. New replay events live in `agent/agent.db`; see [Run journal](run-journal.md).
 - `relay-root-certs.pem` — PEM snapshot of the platform trust anchors, used
   only as the trust store for the remote bridge's TLS connection to the relay.
   Rewritten on every connect, and safe to delete: the next connect rebuilds it.
   See [internal desktop NATS](../internals/desktop-nats.md).
+
+## Remote credentials and relay
+
+The old client file `~/.future/relay.json` is inert. Select a relay per launch with `--relay` / `--relay-ca`. The file of the same name in the server directory created by `future relay init --dir` is still used by `future relay serve`. See [Self-hosted relay](self-hosted-relay.md).
 
 The desktop remote bridge keeps its pairing identity (`nkey_seed` +
 `user_jwt` + NATS addresses) in `~/.future/remote_pairings.json` (at the
@@ -260,6 +236,14 @@ the `pair_id` currently in control. An installation paired before multi-device
 kept a single credential in `~/.future/remote_pairing.json`; that file is read
 as a one-slot book and left in place, so a downgraded build still finds a
 pairing instead of minting a new invitation. An explicit unpair removes both.
+
+## `~/.future/tasks/tasks.db` — scheduled tasks
+
+Desktop and `future host` read schedules and record runs here. `future task` uses the same database but does not execute tasks. It is separate from the project Goal ledger and is not covered by `future data backup`. See [Scheduled tasks](../architecture/tasks.md) and [Backup coverage](data-backup.md).
+
+## `~/.future/council/` — Council
+
+The executing host owns one SQLite ledger per platform/account, including project membership, receipts, memory and responsibility records. This is not the Agent's conversation store. See [Council](council.md).
 
 ## `~/.future/apps/` — local apps
 
@@ -361,6 +345,4 @@ The Windows installer installs to `%USERPROFILE%\.future\bin` as well.
 
 - `~/.agents/skills/` — second skill discovery directory (`AGENTS_SKILLS_DIR`),
   e.g. for machine-wide skills.
-- Project-local `.future/` — GUI chat workspaces and the goal control plane
-  also use a `.future/` directory inside a project (e.g. `.future/goal/`,
-  `.future/approval_rule.json`). It is meant to be gitignored.
+- Project-local `.future/` holds project approval rules and Goal state. Keep it out of Git. Temporary chat workspaces live under the user data root, not the project.

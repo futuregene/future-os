@@ -34,6 +34,17 @@ impl Drop for EnvGuard {
     }
 }
 
+/// A plain directory whose parent stops Git's upward search, even when the
+/// runner places `TMPDIR` inside a checkout. The boundary keeps the empty
+/// directory under test from reading the enclosing repository's history.
+pub fn outside_repo() -> (tempfile::TempDir, std::path::PathBuf) {
+    let root = tempfile::tempdir().expect("fixture root");
+    std::fs::write(root.path().join(".git"), "gitdir: missing\n").expect("discovery boundary");
+    let plain = root.path().join("plain");
+    std::fs::create_dir(&plain).expect("plain directory");
+    (root, plain)
+}
+
 /// Run a process-global environment test in its own single-test process.
 /// Returns true in the parent after verification, false in the isolated body.
 pub fn reexec_test() -> bool {

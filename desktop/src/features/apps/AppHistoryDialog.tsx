@@ -121,14 +121,16 @@ export function AppHistoryDialog({
   const [rollbackError, setRollbackError] = useState<string | null>(null);
   const [success, setSuccess] = useState<RollbackReport | null>(null);
   const previewSeqRef = useRef(0);
-  const autoSelectedRef = useRef(false);
+  // Only a list returned by this opening can supply an undo target. The
+  // previous opening's rows still exist on the first render after reopening.
+  const undoListRef = useRef<AppCommit[] | null>(null);
 
   useEffect(() => {
     if (!open)
       return;
     let alive = true;
     previewSeqRef.current += 1;
-    autoSelectedRef.current = false;
+    undoListRef.current = null;
     setCommits(null);
     setLoading(true);
     setLoadError(null);
@@ -140,8 +142,10 @@ export function AppHistoryDialog({
     setSuccess(null);
     adapter.load(app.id)
       .then((list) => {
-        if (alive)
+        if (alive) {
+          undoListRef.current = list;
           setCommits(list);
+        }
       })
       .catch((caught) => {
         if (alive)
@@ -211,11 +215,9 @@ export function AppHistoryDialog({
   // The "Undo last change" entry opens the dialog with the previous version
   // selected; once the history arrives, preview that commit exactly once.
   useEffect(() => {
-    if (!open || !startWithPrevious || autoSelectedRef.current)
+    if (!open || !startWithPrevious || loading || !commits || undoListRef.current !== commits)
       return;
-    if (loading || !commits)
-      return;
-    autoSelectedRef.current = true;
+    undoListRef.current = null;
     if (commits.length > 1)
       askRollback(commits[1]!);
   }, [askRollback, commits, loading, open, startWithPrevious]);

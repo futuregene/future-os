@@ -1,9 +1,10 @@
-import { useCallback, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { TFunction } from "i18next";
 import { File } from "expo-file-system";
 import { classifyNatsError } from "@future-os/remote-client/natsErrors";
 import { readableDeviceName } from "../../remote/deviceName";
 import { mimeFor } from "../../remote/files";
+import { samePromptAttachments } from "../../remote/promptAttachments";
 import { useRemote } from "../../remote/RemoteContext";
 import type { MobileAttachment, SessionReferenceMap, TimelineItem } from "../../remote/types";
 import { expandSessionReferences } from "./sessionCompletion";
@@ -37,6 +38,8 @@ export interface SendDeliveryState {
   status: "idle" | "sending" | "unknown" | "delivered" | "refused";
   commandId?: string | null;
 }
+
+const IDLE_DELIVERY: SendDeliveryState = { status: "idle" };
 
 interface UnknownDelivery {
   commandId: string;
@@ -240,9 +243,19 @@ function deliveryCommandIdOf(error: unknown): string | null {
 
 export function useSendMessage(options: SendMessageOptions): SendMessageApi {
   const inputRef = useCommittedRef(options);
-  const { captureOperation } = useConversationOperation(options.remote);
-  const [delivery, setDelivery] = useState<SendDeliveryState>({ status: "idle" });
+  const { captureOperation, scope } = useConversationOperation(options.remote);
+  const scopeRef = useCommittedRef(scope);
+  const [receipt, setReceipt] = useState<{ scope: object; state: SendDeliveryState } | null>(null);
+  const delivery = receipt?.scope === scope ? receipt.state : IDLE_DELIVERY;
+  const setDelivery = useCallback((state: SendDeliveryState) => {
+    setReceipt({ scope: scopeRef.current, state });
+  }, [scopeRef]);
   const unknownRef = useRef<UnknownDelivery | null>(null);
+  // ChatScreen survives navigation by session reference. Keep the durable
+  // outbox intact, but never retry its old text or files in the next composer.
+  useLayoutEffect(() => {
+    unknownRef.current = null;
+  }, [scope]);
   const send = useCallback(async (
     override?: string,
     intent?: SendMessageIntent,
@@ -266,7 +279,8 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
     // run they cannot see. A caller whose send *is* queueing names the policy
     // itself (`intent`), so that answer stops depending on the projection.
     const busyPolicy = intent?.busyPolicy ?? (streaming ? QUEUED_SEND_POLICY : undefined);
-    const prior = unknownRef.current?.text === value ? unknownRef.current : null;
+    const prior = unknownRef.current?.text === value && samePromptAttachments(unknownRef.current.attachments, attachments)
+      ? unknownRef.current : null;
     const commandId = intent?.commandId ?? prior?.commandId;
     const sendOptions = busyPolicy || commandId
       ? {
@@ -316,7 +330,7 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
     } finally {
       if (isCurrent()) setTransferProgress(null);
     }
-  }, [captureOperation, inputRef]);
+  }, [captureOperation, inputRef, setDelivery]);
 
   const checkDelivery = useCallback(async (): Promise<boolean> => {
     const pending = unknownRef.current;
@@ -359,7 +373,7 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
     } finally {
       if (isCurrent()) setTransferProgress(null);
     }
-  }, [captureOperation, inputRef]);
+  }, [captureOperation, inputRef, setDelivery]);
 
   const retryMessage = useCallback(
     (item: TimelineItem) => {

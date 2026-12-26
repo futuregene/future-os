@@ -30,7 +30,8 @@ Rules
    failure under --strict-pending, which additionally requires the list to be
    empty — i.e. bilingualization fully complete.
 3. Structure: local markdown links resolve, wiki [[...]] targets resolve,
-   code fences are closed (kept from the original checker).
+   code fences are closed. When either docs index lists a bilingual page,
+   each index must link to its own language's version.
 4. Script references: every repo-internal `scripts/...` path named in a
    current doc must exist in the working tree (see SCRIPTS_PATH). Refs are
    checked on the raw text, so code blocks, inline code and the generated
@@ -149,6 +150,17 @@ WHITELIST = {
     # verify.mjs and the Vitest config it documents).
     "benchmark/tenx/README.md",
     "benchmark/tenx/memory/README.md",
+    # Individual measurement reports travel with their repro scripts.
+    "benchmark/tenx/gpu-memory/README.md",
+    "benchmark/tenx/graphics-memory/README.md",
+    "benchmark/tenx/lifecycle/README.md",
+    "benchmark/tenx/long-memory/README.md",
+    "benchmark/tenx/release-memory/README.md",
+    "benchmark/tenx/renderer-recycle/README.md",
+    "benchmark/tenx/ui/README.md",
+    "benchmark/tenx/ui-fixes/README.md",
+    "benchmark/tenx/webview-native/README.md",
+    "benchmark/tenx/webview-reset/README.md",
     "benchmark/autoreview/baselines/2026-11-20-prompt-v6/report.md",
     "benchmark/fusion/PROTOCOL.md",
     # Computer Use benchmark guide and Android companion-service guide sit
@@ -279,6 +291,19 @@ def check_scripts_paths(root, relative, text):
     return errors
 
 
+def local_targets(path, line):
+    for match in LINK.finditer(line):
+        target = match[1].strip()
+        if target.startswith("<"):
+            target = target[1:-1]
+        else:
+            target = re.split(r'\s+[\"\']', target, maxsplit=1)[0]
+        parsed = urlsplit(target)
+        if parsed.scheme or parsed.netloc or not parsed.path:
+            continue
+        yield target, (path.parent / unquote(parsed.path)).resolve()
+
+
 def check_file(root, relative, submodule_paths):
     errors = []
     path = root / relative
@@ -289,16 +314,7 @@ def check_file(root, relative, submodule_paths):
     for number, line, error in prose_lines(text):
         if error:
             errors.append(diagnostic(relative, f"{relative}:{number}: {error}"))
-        for match in LINK.finditer(line):
-            target = match[1].strip()
-            if target.startswith("<"):
-                target = target[1:-1]
-            else:
-                target = re.split(r'\s+[\"\']', target, maxsplit=1)[0]
-            parsed = urlsplit(target)
-            if parsed.scheme or parsed.netloc or not parsed.path:
-                continue
-            destination = (path.parent / unquote(parsed.path)).resolve()
+        for target, destination in local_targets(path, line):
             if not destination.exists():
                 if in_submodule(destination, submodule_paths):
                     continue
@@ -345,6 +361,41 @@ def in_pair_scope(relative):
     if not relative.startswith("docs/"):
         return False
     return not relative.startswith(PAIR_BY_OTHER_RULE)
+
+
+def check_index_links(root, docs):
+    """A translated file is not discoverable if only one index links it."""
+    indexes = ("docs/README.md", "docs/README.zh-CN.md")
+    inventory = set(docs)
+    links = {}
+    for index in indexes:
+        path = root / index
+        if not path.is_file():
+            return []  # cannot compare without both indexes
+        links[index] = set()
+        for _, line, _ in prose_lines(path.read_text(encoding="utf-8")):
+            for _, dest in local_targets(path, line):
+                if (root / "docs") in dest.parents:
+                    links[index].add(dest.relative_to(root).as_posix())
+
+    pairs = set()
+    for page in links[indexes[0]] | links[indexes[1]]:
+        if page in indexes or not page.endswith(".md"):
+            continue
+        if page.startswith(("docs/wiki/en/", "docs/wiki/zh/")):
+            name = page.split("/", 3)[-1]
+            pair = (f"docs/wiki/en/{name}", f"docs/wiki/zh/{name}")
+        else:
+            pair = (md_pair(page), page) if page.endswith(".zh-CN.md") else (page, md_pair(page))
+        if all(item in inventory for item in pair):
+            pairs.add(pair)
+
+    errors = []
+    for pair in sorted(pairs):
+        for index, page in zip(indexes, pair):
+            if page not in links[index]:
+                errors.append(diagnostic(index, f"{index}: missing index link to {page[5:]}"))
+    return errors
 
 
 def check_packaging_pairs(docs):
@@ -490,6 +541,7 @@ def main():
     bilingual_errors, warnings = check_bilingual_pairs(docs, args.strict_pending)
     errors.extend(bilingual_errors)
     errors.extend(check_packaging_pairs(docs))
+    errors.extend(check_index_links(ROOT, docs))
     errors = scoped(errors, scope)
     warnings = scoped(warnings, scope)
     if warnings:
@@ -506,7 +558,7 @@ def main():
         return 0
     print(
         f"Checked {len(docs)} docs: placement, bilingual pairing, local/wiki "
-        f"links, script paths and fences OK "
+        f"links, index parity, script paths and fences OK "
         f"({len(BILINGUAL_PENDING)} pairs pending bilingualization)."
     )
     return 0

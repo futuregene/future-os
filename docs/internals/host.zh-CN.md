@@ -10,9 +10,7 @@
 存储、Agent 托管与桥接层、远程、定时任务和关闭流程。crate 头注释写明了边界：入口负责运行
 时创建与呈现，本库不依赖 Desktop、Tauri 或 CLI（`host/src/lib.rs:1-4`）。
 
-`host/src/lib.rs` 声明 41 个模块——35 个 `pub mod` 与 6 个私有模块
-（`error`、`git_diff_parse`、`proc`、`home`、`remote_host`、`remote_platform`）；
-`test_support` 受 `test` / `test-support` feature 门控。下表覆盖全部。
+完整模块清单见 [host/src/lib.rs](../../host/src/lib.rs)。`test_support` 仅在测试或启用 `test-support` 时编译。
 
 注意这里的两种文件布局。`store`、`shadow_review`、`shutdown`、`tasks`、`agent_host`、
 `test_support` 的模块根在 `host/src/` 下，例如 `host/src/store.rs` 加 `host/src/store/`
@@ -34,6 +32,10 @@
 | `agent_bridge/` | 应用侧桥接：消费一次 prompt 的事件流、每会话 observer、持久化投影、会话/审批/运行控制命令、headless prompt 管线 | `host/src/agent_bridge/mod.rs`、`host/src/agent_bridge/stream.rs`、`host/src/agent_bridge/observer.rs`、`host/src/agent_bridge/persist.rs`、`host/src/agent_bridge/headless.rs` |
 | `agent_events.rs` | 宿主事件出口；observer 只认识这个 sink，不认识远程传输 | `host/src/agent_events.rs` |
 | `agent_providers/` | 为 Providers 设置页读写 Agent 的模型与 provider 配置 | `host/src/agent_providers/mod.rs` |
+| `agent_recovery.rs` | 本地 Agent 版本不匹配时的恢复 | [host/src/agent_recovery.rs](../../host/src/agent_recovery.rs) |
+| `computer_use.rs` | 会话级电脑操作开关 | [host/src/computer_use.rs](../../host/src/computer_use.rs) |
+| `persistent.rs` | 已搁置的持续执行模式所保留的桥接层 | [host/src/persistent.rs](../../host/src/persistent.rs) |
+| `fusion.rs` | 执行持久化队列中的 Fusion 讨论 | [host/src/fusion.rs](../../host/src/fusion.rs) |
 | `request_scope.rs` | 每宿主的命令准入与精确运行归属 | `host/src/request_scope.rs` |
 
 ## 本地数据与 Desktop 操作
@@ -44,6 +46,8 @@
 | `conversations.rs` | 「删除一个会话」在侧边栏、工作区删除、任务三种入口下是同一件事 | `host/src/conversations.rs` |
 | `workspaces.rs` | 工作区应用服务 | `host/src/workspaces.rs` |
 | `files.rs` | 文件/附件业务与路径访问边界 | `host/src/files.rs` |
+| `apps/` | 本地应用服务、初始化与清单 | [host/src/apps/mod.rs](../../host/src/apps/mod.rs) |
+| `git_history.rs` | 手机只读提交图与补丁 | [host/src/git_history.rs](../../host/src/git_history.rs) |
 | `git_review.rs` | 工作树 diff 评审 | `host/src/git_review.rs` |
 | `shadow_review.rs`（+ `shadow_review/`） | 「上次运行的改动」：快照进一个独立的裸 git 仓库 | `host/src/shadow_review.rs`、`host/src/shadow_review/policy.rs`、`host/src/shadow_review/snapshot.rs` |
 | `git_diff_parse.rs` | 按文件拆分 unified patch、解析 `--numstat`，两条评审路径共用 | `host/src/git_diff_parse.rs` |
@@ -86,6 +90,10 @@ tick 就以 `sessions_delta` 包把该行发到 `p.{pair}.state.sessions`，对�
 | `instance.rs` | 每个数据目录只有一个后端；文件与其 OS 锁在进程生命周期内保持打开 | `host/src/instance.rs` |
 | `startup.rs` | 启动各阶段，以及让卡住的启动可诊断的看门狗 | `host/src/startup.rs` |
 | `shutdown.rs`（+ `shutdown/`） | 所有退出/重置/更新调用共用的唯一进程级停止操作 | `host/src/shutdown.rs`、`host/src/shutdown/services.rs` |
+| `terminal_service.rs` | 面向远程调用的内嵌终端接口 | [host/src/terminal_service.rs](../../host/src/terminal_service.rs) |
+| `telemetry.rs` | 使用统计的触发点和设置 | [host/src/telemetry.rs](../../host/src/telemetry.rs) |
+| `crash_log.rs` | 崩溃诊断 | [host/src/crash_log.rs](../../host/src/crash_log.rs) |
+| `fd.rs` | 启动时的文件描述符预算 | [host/src/fd.rs](../../host/src/fd.rs) |
 | `runtime.rs` | 共享任务归属与有界清理；入口负责安装 runtime | `host/src/runtime.rs` |
 | `scheduler.rs` | 进程级调度原语与固定间隔任务（应用更新、Future 余额、Future 模型） | `host/src/scheduler.rs` |
 | `events.rs` | 已提交后端变更的呈现出口 | `host/src/events.rs` |
@@ -104,7 +112,7 @@ tick 就以 `sessions_delta` 包把该行发到 `p.{pair}.state.sessions`，对�
 |---|---|---|
 | `future_login.rs` | FutureGene 设备码 OAuth；无状态，轮询由调用方负责 | `host/src/future_login.rs` |
 | `future_platform.rs` | 从 `auth.json` 解析平台/模型 API 根地址 | `host/src/future_platform.rs` |
-| `tasks.rs`（+ `tasks/`） | Desktop 侧 `future-tasks` 的 tick 循环与 `Executor` 接线 | `host/src/tasks.rs` |
+| `tasks.rs`（+ `tasks/`） | 桌面与无界面宿主共用的调度循环及提示词、命令执行 | `host/src/tasks.rs` |
 | `skills.rs` | Skills 引导页使用的免鉴权平台指南 | `host/src/skills.rs` |
 | `test_support.rs`（+ `test_support/`） | 库与入口测试共用的测试夹具 | `host/src/test_support.rs` |
 

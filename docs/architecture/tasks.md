@@ -1,6 +1,6 @@
 # Scheduled tasks architecture
 
-> A scheduled task is a reusable unit of work: a prompt, working directory, model/thinking level and full permissions. A **trigger** decides when it runs, and any of them can also be run on demand. Each run creates or reuses an ordinary conversation and records its outcome and prompt version.
+> Each task runs one action with full permission. Prompts create or reuse a conversation; commands run directly in a shell. Both use the same triggers and run ledger.
 
 `future goal` manages a long-term goal, evidence, gates and multiple agents. Scheduled tasks run a **fixed action when triggered**. They have separate tables and purposes.
 
@@ -137,7 +137,7 @@ Runs of a command task never overlap with their own next slot, exactly like prom
 ## 5. Execution: tick → claim → run
 
 ```text
-tick (sleeps until the next slot, capped at 30 s; Run now also wakes it immediately)
+tick (sleeps until the next slot, capped at 30 s; an in-process wake can shorten the wait)
  └─ select enabled tasks with a pending request or an expired schedule
       └─ claim:
            1. read due time
@@ -160,7 +160,7 @@ tick (sleeps until the next slot, capped at 30 s; Run now also wakes it immediat
 
 Claim is described as four separate steps, rather than one atomic transaction. Startup reconciliation marks abandoned `running` runs `failed("interrupted")`.
 
-New triggers while a task runs are recorded as `skipped`, rather than queued. Failed conversation deletion retains its bindings and logs the failure; the saved run answer remains available.
+If the same task is running, the host skips the claim and retries on a later tick. It does not insert a `skipped` row for that check. Failed conversation deletion retains its bindings and logs the failure; the saved run answer remains available.
 
 ### 5.1 Run envelope (`future_tasks_run_envelope_v1`)
 
@@ -225,9 +225,9 @@ One executor lives in `future_host::tasks` (`host/src/tasks.rs`); the desktop mo
 pub type Notifier = Arc<dyn Fn(Option<&str /* thread_id */>) + Send + Sync>;
 
 // future-host: the executor and its loop
-pub fn start_with_notifier(notify: Notifier)       // resident supervision, 30s tick
+pub fn start_with_notifier(notify: Notifier)       // resident supervision
 pub fn start_headless()                            // ledger-only notification
-async fn run_loop(notify: Notifier)                // reconcile, then tick every 30s
+async fn run_loop(notify: Notifier)                // reconcile, then wait up to 30s per tick
 
 // desktop/src-tauri/src/tasks.rs: the GUI adapter
 pub fn start<R: tauri::Runtime>(app: AppHandle<R>) // emit_remote_activity + emit_threads_updated
@@ -242,22 +242,7 @@ An Executor trait would add indirection around five thin `agent_bridge` wrappers
 
 ## 9. CLI (`future task`)
 
-```
-future task list [--all] [--json]
-future task show <id|name> [--json] [--prompt]
-future task add --name N --prompt P|--prompt-file F [--cwd D]
-                [--model M] [--thinking L] [--session new|existing]
-                [--conversation workspace|chat]
-                (--manual | --at | --every | --daily | --weekly | --monthly)
-future task edit <id|name> [any add flag] [--enable|--disable]
-future task enable|disable <id|name>
-future task remove <id|name> [--yes]
-future task run <id|name> [--wait] [--timeout 15m] [--json]
-future task runs <id|name> [--limit N] [--json]
-future task output <run-id> [--tail N] [--json]
-future task feedback <run-id> good|bad [--note "…"]
-future task prompt log|apply|revert <id|name> [revision-id]
-```
+See [Scheduled tasks](../wiki/en/Scheduled-Tasks.md) and [CLI](../wiki/en/CLI.md) for examples. For flags, use `future task --help` and the [CLI parser](../../cli/src/commands/task.rs).
 
 - The CLI reads/writes the shared `tasks.db`; writes take effect on the host's next tick. It never executes a run itself.
 - `run` queues by default and reports that fact. `--wait` polls the ledger until terminal; JSON includes `status`, `runId`, `threadId` and `resultSummary`.
@@ -294,9 +279,10 @@ There is no automated skill/CLI version guard: skills are a separate repository 
 - **Desktop definition:** a Settings disclosure renders definition nodes only while open, rather than putting a long form below a scrolling history.
 - **Mobile definition:** Settings pushes a separate `TaskForm` layer (`settingsOpen`), hiding runs while editing. Back and successful Save return to detail; failed Save preserves the form/draft for retry. A separate layer avoids placing a multi-screen form after run history.
 - **Mobile entry:** “Scheduled tasks” in the Settings stack — the same name as the desktop's rail entry, with no “settings” suffix — gated by `tasks_v1`. Lists omit prompt bodies to meet wire budgets; detail fetches them separately and shows the run ledger.
-Both forms default new scheduled tasks to **chat conversations**, requiring a directory only for workspace mode. Model and thinking level must be selected explicitly; there is no Default option, and validation identifies the missing field. Model lists include enabled models plus the task's currently bound model even if disabled, avoiding an accidental model change while editing other fields.
 
-**Immediate runs:** desktop/mobile Run now writes `pending_request_at`, then calls `tasks::wake()`. The tick loop remains the sole claimer but wakes immediately rather than waiting for the 30-second interval. Start/end `threads-updated` events refresh the list and open detail so they do not stay at Queued.
+Both forms default new prompt tasks to **chat conversations**, requiring a directory only for workspace mode. Model and thinking level must be selected explicitly; there is no Default option, and validation identifies the missing field. Model lists include enabled models plus the task's currently bound model even if disabled, avoiding an accidental model change while editing other fields.
+
+**On demand:** the desktop and mobile forms no longer have a Run now button. `future task run` writes `pending_request_at` for the host loop to claim. The compatibility RPC `run_task` also calls `tasks::wake()`; that is not a latency guarantee for the CLI.
 
 **A definition changed elsewhere also refreshes:** `threads-updated` says a conversation moved, but when the phone disables, edits or deletes a task on its "Scheduled tasks" page it writes the same store *in this very process*, and the desktop panel had no signal at all — a manual refresh was the only way to see it, which is how one field report arrived. The remote task writes (create / update / delete / set_enabled / run / apply_revision) therefore publish `tasks-updated` on success, and the desktop's `useTasks` re-reads the list on it (local backend only: a panel pointed at another host is refreshed by that host's own pushes).
 

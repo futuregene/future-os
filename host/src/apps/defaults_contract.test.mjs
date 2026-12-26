@@ -131,7 +131,9 @@ function writeFixtureDb(dbPath, now) {
   return import("node:sqlite").then(({ DatabaseSync }) => {
     mkdirSync(dirname(dbPath), { recursive: true });
     const db = new DatabaseSync(dbPath);
+    // Match the local agent: a worker's read snapshot must not block the writer.
     db.exec(`
+      PRAGMA journal_mode=WAL;
       CREATE TABLE sessions (id BLOB, model TEXT, title TEXT, current_metadata_json TEXT);
       CREATE TABLE runs (
         session_id BLOB, run_id BLOB, started_at_ms INTEGER, duration_ms INTEGER,
@@ -157,15 +159,13 @@ function writeFixtureDb(dbPath, now) {
 }
 
 function addFixtureRun(dbPath, session, now) {
-  return import("node:sqlite").then(({ DatabaseSync }) => {
-    const db = new DatabaseSync(dbPath);
+  return mutateFixtureDb(dbPath, db => {
     const run2 = Buffer.from("00000000000000000000000000000022", "hex");
     db.prepare(`INSERT INTO runs
       (session_id, run_id, started_at_ms, duration_ms, input_tokens, cache_read_tokens, output_tokens, cache_write_tokens)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(session, run2, now - 1000, 300, 100, 10, 50, 0);
     db.prepare("INSERT INTO entries (session_id, run_id, entry_type, timestamp_ms) VALUES (?, ?, 'assistant', ?)")
       .run(session, run2, now - 900);
-    db.close();
   });
 }
 
@@ -173,7 +173,10 @@ function mutateFixtureDb(dbPath, change) {
   return import("node:sqlite").then(({ DatabaseSync }) => {
     const db = new DatabaseSync(dbPath);
     try {
+      // Publish related rows together, never a half-updated ledger.
+      db.exec("BEGIN");
       change(db);
+      db.exec("COMMIT");
     } finally {
       db.close();
     }
@@ -183,7 +186,7 @@ function mutateFixtureDb(dbPath, change) {
 async function startHost(home, appsRoot) {
   const token = "host-token-test";
   const child = spawn(process.execPath, [...runtimeArgs, mainTs, "--port", "0", "--home", appsRoot, "--token", token], {
-    env: { ...process.env, FUTURE_HOME: home },
+    env: { ...process.env, FUTURE_HOME: home, FUTURE_AGENT_DB: "" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";
@@ -473,7 +476,7 @@ test("token-usage rejects inconsistent ledgers without losing durable counters",
   const home = mkdtempSync(join(tmpdir(), "future-token-reconciliation-"));
   const appsRoot = join(home, "apps");
   const dbPath = join(home, "agent", "agent.db");
-  let host;
+  let host, snapshot;
   try {
     cpSync(join(defaultsDir, "token-usage"), join(appsRoot, "token-usage"), { recursive: true });
     await writeFixtureDb(dbPath, Date.now());
@@ -483,6 +486,13 @@ test("token-usage rejects inconsistent ledgers without losing durable counters",
       UPDATE runs SET reasoning_tokens=12;
       INSERT INTO entries SELECT session_id, run_id, 'run_terminal', started_at_ms, '{}' FROM runs;
     `));
+    // The worker preloads a snapshot on a timer. Hold an equivalent read open
+    // so every ledger edit overlaps a reader, independent of timer scheduling.
+    const { DatabaseSync } = await import("node:sqlite");
+    snapshot = new DatabaseSync(dbPath, { readOnly: true });
+    snapshot.exec("BEGIN");
+    const terminal = snapshot.prepare("SELECT content_json FROM entries WHERE entry_type='run_terminal'");
+    assert.equal(terminal.get().content_json, "{}");
     host = await startHost(home, appsRoot);
     const token = (await control(host, "/__apps/session", { app: "token-usage" })).token;
     const read = async (items, overflow = null) => {
@@ -575,7 +585,9 @@ test("token-usage rejects inconsistent ledgers without losing durable counters",
     const impossible = await read(null);
     assert.equal(impossible.totals.reasoningTokens, null);
     assert.equal(impossible.totals.uncached + impossible.totals.cacheRead + impossible.totals.cacheWrite, 100);
+    assert.equal(terminal.get().content_json, "{}", "the original snapshot survives edits and deletion");
   } finally {
+    snapshot?.close();
     if (host) await stopHost(host);
     rmSync(home, { recursive: true, force: true });
   }
@@ -597,7 +609,7 @@ test("token-usage reconciles legacy journals and prioritizes the terminal reques
       credit_cost: credit, ...extra,
     } });
     await mutateFixtureDb(dbPath, db => {
-      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE run_pricing(session_id BLOB, run_id TEXT, sequence INTEGER, payload TEXT)");
+      db.exec("CREATE TABLE run_pricing(session_id BLOB, run_id TEXT, sequence INTEGER, payload TEXT)");
       db.prepare("UPDATE runs SET run_id=?,cache_write_tokens=10").run(rid);
       db.prepare("UPDATE entries SET run_id=?").run(rid);
       db.prepare("INSERT INTO stream_runs VALUES(1,?,?)").run(session, rid);

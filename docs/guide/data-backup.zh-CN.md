@@ -59,15 +59,15 @@ SHA-256 校验每一个复制出的字节，并能把这一整套放回原来的
 
 home 下的其余一切，例如：
 
-- `channels/config.json` 与各通道状态、TUI 设置、按键绑定与日志、定时任务账本
-  `tasks/tasks.db`；
+- `channels/config.json` 与各通道状态、TUI 设置、按键绑定与日志、
+  `apps/`（含各应用的 `data/`）和定时任务账本 `tasks/tasks.db`；
 - `remote_pairings.json`、`remote_pairing.json`、`remote_peers.json`、
   `app/remote-previews/`、`app/relay-root-certs.pem`；
 - 已安装技能（`agent/skills/`）、浏览器状态（`agent/browser/`）、Agent 日志、
   `run/`；
 - `workspaces/chat` 之外的用户工作目录 —— 用户选定的项目目录从不复制。
 
-这些属于配置或可重建状态。恢复确实需要时请单独复制。
+这些目录可能包含无法重建的数据。需要恢复的内容请另行备份。
 
 ## 开始前：停掉所有写入者
 

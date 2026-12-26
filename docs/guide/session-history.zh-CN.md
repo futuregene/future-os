@@ -101,22 +101,9 @@ entry ID 是 Agent 生成的历史记录标识，通常为时间戳加随机后�
 
 工具的 `tool_call_id` 用于关联调用与结果，不保证跨会话或跨运行唯一。搜索可以找出候选记录，再通过返回的 `entryId` 精确读取。一条 entry 可以包含多个 block。这样模型通过查询结果获得引用，不需要给所有消息正文添加 ID。
 
-## 模型如何得知它存在？
+## 压缩后如何查原文
 
-运行时**不会**告诉模型。会话的 system prompt 就是它自己的，保持不变：原先在 checkpoint 之后追加的
-`Archived conversation recall` 说明已被删除，因为它并未改变行为（测量见
-[compaction-open-book-experiment.zh-CN.md](../internals/compaction/compaction-open-book-experiment.zh-CN.md)），
-剩下的只有 CLI 以及会话自身提示词里已有的内容。
-
-删除的理由值得记下来，因为它属于这个特性本身而不只属于那次实验：那段说明只是在描述模型已经具备的
-能力，而“把能力描述得更强硬”并不会让模型去用它。保留下来的入口是普通 shell 工具背后的
-`future session history search` / `get`，以及 journal 已经在搜索结果里给出的 entry id。
-
-摘票请求本身无工具，从来也用不上它。
-
-有一个需要知道的后果：由于提示词不再在 checkpoint 处增长，会话的 system prompt 在其整个生命周期内
-现在是恒定的。这对 provider 的前缀缓存严格更好——而且摘要请求与它所属的回合因此逐字节相同，不需要
-任何代码去保持两者一致。
+需要核对原话时，明确要求检索会话历史，并给出关键词。模型可通过普通 `shell` 调用上述 CLI；摘要请求本身没有工具。运行时不会在压缩后自动附加检索指引，原因见[开卷实验](../internals/compaction/compaction-open-book-experiment.zh-CN.md)。
 
 ## 存量文本里的替换字符
 
@@ -140,6 +127,6 @@ python3 scripts/scan_replacement_chars.py --json       # 机器可读
 
 ## 边界
 
-每次查询必须显式指定会话，不存在的会话或 entry 不会回退到默认会话。entry 必须属于该 session。沿用现有的**按用户隔离的 RPC 权限模型，而不是新增加的会话级 ACL**；有权限的 CLI 用户仍能显式查询自己的其他会话，system prompt 中“只查当前会话”的要求不是安全沙箱。没有开放任意 SQL 或数据库路径。
+`search` 必须指定 `--session` 或 `--all`，二者互斥；只有 `--all` 可以配 `--sessions`。`get` 必须给出会话及其所属的条目 ID，不会回退到默认会话。
 
-触发和保留预算见 [S2 压缩策略](../internals/compaction/compaction.zh-CN.md)。原始数据库历史保持不变；召回和有条件的使用说明不保证所有模型都会主动检索而不猜测。
+查询沿用按用户隔离的 RPC 权限，没有新增会话级 ACL。能访问同一 Agent 的可信 CLI 用户可以查其他会话；提示词里的范围约束不是安全边界。接口不接受任意 SQL 或数据库路径。原始历史的保留与模型上下文的取舍见[运行时压缩](../internals/compaction/compaction.zh-CN.md)。

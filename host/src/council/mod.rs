@@ -1,0 +1,694 @@
+//! Council's authority is the executing host, not the window or the currently
+//! selected conversation. Local and paired readers enter through the same gate.
+mod account;
+mod artifacts;
+mod attention;
+mod binding;
+mod briefs;
+mod care;
+#[cfg(test)]
+mod coverage_tests;
+mod dispatch;
+mod gateway;
+mod learning;
+mod ledger;
+mod memory;
+mod policy;
+mod results;
+mod routing;
+mod watch;
+
+use std::path::Path;
+use std::time::Duration;
+
+use account::Account;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use serde_json::{json, Value};
+
+pub(crate) use account::sign_out;
+pub(crate) use watch::start;
+
+const INVALID: &str = "COUNCIL_INVALID";
+const STORAGE: &str = "COUNCIL_STORAGE";
+const SCOPE: &str = "COUNCIL_SCOPE";
+const CONFLICT: &str = "COUNCIL_CONFLICT";
+const DISABLED: &str = "COUNCIL_DISABLED";
+type Result<T> = std::result::Result<T, String>;
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn storage(_: rusqlite::Error) -> String {
+    STORAGE.into()
+}
+
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v[key]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
+        .ok_or_else(|| INVALID.into())
+}
+
+fn items<'a>(value: &'a Value, key: &str) -> Result<&'a [Value]> {
+    value[key]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| STORAGE.into())
+}
+
+fn by_id<'a>(rows: &'a [Value], id: &str) -> Result<&'a Value> {
+    rows.iter()
+        .find(|r| r["id"] == id)
+        .ok_or_else(|| "COUNCIL_NOT_FOUND".into())
+}
+
+fn check_project<'a>(state: &'a Value, id: &str) -> Result<&'a Value> {
+    by_id(items(state, "projects")?, id)
+}
+
+fn active_project<'a>(state: &'a Value, id: &str) -> Result<&'a Value> {
+    let project = check_project(state, id)?;
+    if project["paused"] != false {
+        return Err("COUNCIL_PAUSED".into());
+    }
+    Ok(project)
+}
+
+fn in_project(project: &Value, session: &str) -> Result<bool> {
+    Ok(items(project, "sessionIds")?.iter().any(|s| s == session))
+}
+
+fn mutate<T>(db: &mut Connection, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage)?;
+    let result = f(&tx)?;
+    tx.commit().map_err(storage)?;
+    Ok(result)
+}
+
+fn enabled(db: &Connection) -> Result<bool> {
+    db.query_row(
+        "SELECT enabled FROM council_settings WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(storage)
+}
+
+fn require_enabled(db: &Connection) -> Result<()> {
+    if enabled(db)? {
+        Ok(())
+    } else {
+        Err(DISABLED.into())
+    }
+}
+
+fn disable_on_logout(path: &Path) -> Result<()> {
+    if path.is_file() && !path.is_symlink() {
+        let mut db = ledger::open(path)?;
+        care::init(&db)?;
+        mutate(&mut db, |tx| {
+            pause_duties(tx, None, now())?;
+            tx.execute(
+                "UPDATE council_settings SET enabled=0 WHERE singleton=1",
+                [],
+            )
+            .map_err(storage)?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn open(path: &Path) -> Result<Connection> {
+    let db = ledger::open(path)?;
+    account::init(&db)?;
+    care::init(&db)?;
+    memory::init(&db)?;
+    binding::init(&db)?;
+    policy::init(&db)?;
+    attention::init(&db)?;
+    watch::init(&db)?;
+    results::init(&db)?;
+    learning::init(&db)?;
+    artifacts::init(&db)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS council_turn_limits(
+        request TEXT PRIMARY KEY REFERENCES council_receipts(request_id) ON DELETE CASCADE,
+        phase TEXT NOT NULL, read_only INTEGER NOT NULL CHECK (read_only IN (0,1)));
+        CREATE INDEX IF NOT EXISTS council_session_runs ON council_receipts(session_id,run_id);
+        CREATE TABLE IF NOT EXISTS council_page_epoch (
+            id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL);
+        INSERT OR IGNORE INTO council_page_epoch VALUES(1,hex(randomblob(16)));
+        CREATE TRIGGER IF NOT EXISTS council_page_off AFTER UPDATE OF enabled ON council_settings
+            WHEN NEW.enabled=0 BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
+        CREATE TRIGGER IF NOT EXISTS council_page_forget AFTER DELETE ON council_entries
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
+        CREATE TRIGGER IF NOT EXISTS council_page_memory AFTER UPDATE ON council_memory_projects
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
+        CREATE TRIGGER IF NOT EXISTS council_page_move AFTER UPDATE ON council_memberships
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
+        CREATE TRIGGER IF NOT EXISTS council_page_unassign AFTER DELETE ON council_memberships
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;",
+    )
+    .map_err(storage)?;
+    Ok(db)
+}
+
+/// SQLite work is short and transactional. In particular this closure cannot
+/// wait on an Agent, a paired peer or user confirmation while holding a lock.
+async fn database<T: Send + 'static>(
+    who: &Account,
+    f: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let who = who.clone();
+    crate::runtime::run_blocking(move || {
+        who.check()?;
+        who.prepare_directory()?;
+        let mut db = open(&who.path)?;
+        who.check()?;
+        f(&mut db)
+    })
+    .await
+    .map_err(|_| STORAGE)?
+}
+
+fn status(scope: &str, enabled: bool) -> Value {
+    json!({"enabled":enabled,"scopeId":scope,"signedIn":!scope.is_empty(),"agentAvailable":false,
+           "projects":[],"sessions":[],"entries":[],"receipts":[],"duties":[],"incidents":[],"memories":[],"trials":[],"models":[],
+           "policy":{"revision":0,"mode":"fixed","coordinatorModel":"","profiles":[],"learning":"off","frozen":true}})
+}
+
+fn merge(into: &mut Value, value: Value) -> Result<()> {
+    let Value::Object(fields) = value else {
+        return Err(STORAGE.into());
+    };
+    into.as_object_mut().ok_or(STORAGE)?.extend(fields);
+    Ok(())
+}
+
+#[cfg(test)]
+fn project_view(db: &mut Connection, scope: &str, local: bool, project: &str) -> Result<Value> {
+    snapshot_view(db, scope, local, project, vec![], &[])
+}
+
+fn snapshot_view(
+    db: &mut Connection,
+    scope: &str,
+    local: bool,
+    project: &str,
+    mut sessions: Vec<Value>,
+    pending: &[String],
+) -> Result<Value> {
+    let tx = db.transaction().map_err(storage)?;
+    require_enabled(&tx)?;
+    let mut view = status(scope, true);
+    merge(&mut view, ledger::snapshot(&tx)?)?;
+    binding::project(&tx, &mut sessions)?;
+    briefs::enrich(&tx, &mut sessions)?;
+    view["sessions"] = Value::Array(sessions);
+    let receipts = view["receipts"].as_array_mut().ok_or(STORAGE)?;
+    for id in pending {
+        if !receipts.iter().any(|r| r["requestId"] == id.as_str()) {
+            if let Some(mut received) = ledger::lookup(&tx, id)? {
+                received["requestId"] = json!(id);
+                receipts.push(received);
+            }
+        }
+    }
+    artifacts::project(&tx, &mut view)?;
+    merge(&mut view, care::snapshot(&tx)?)?;
+    merge(&mut view, policy::snapshot(&tx)?)?;
+    merge(&mut view, learning::snapshot(&tx)?)?;
+    let reminders = attention::for_reader(&tx, &view["sessions"], now())?;
+    merge(&mut view, reminders)?;
+    if !project.is_empty() {
+        check_project(&view, project)?;
+        let memories = if local {
+            memory::snapshot_for_ui(&tx, project, true)?
+        } else {
+            memory::snapshot(&tx, project)?
+        };
+        merge(&mut view, memories)?;
+    }
+    if !local {
+        view["_councilPageEpoch"] = page_epoch(&tx)?.into();
+    }
+    tx.commit().map_err(storage)?;
+    Ok(view)
+}
+
+fn page_epoch(db: &Connection) -> Result<String> {
+    db.query_row("SELECT token FROM council_page_epoch WHERE id=1 AND EXISTS (SELECT 1 FROM council_settings WHERE enabled=1)", [], |row| row.get(0)).map_err(storage)
+}
+
+// One read-only query per large page. Never rehydrate the ledger, invoke an
+// Agent or hold the transport cache lock across account or disk access.
+pub(crate) async fn page_current(scope: &str, epoch: &str) -> bool {
+    let Ok(Some(who)) = account::verified().await else {
+        return false;
+    };
+    if who.scope != scope || who.path.is_symlink() || who.path.parent().is_none_or(Path::is_symlink)
+    {
+        return false;
+    }
+    let result = crate::runtime::run_blocking(move || {
+        who.check()?;
+        let db = Connection::open_with_flags(&who.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(storage)?;
+        let token = page_epoch(&db)?;
+        who.check()?;
+        Ok::<_, String>(token)
+    })
+    .await;
+    matches!(result, Ok(Ok(token)) if token == epoch)
+}
+
+fn pause_duties(tx: &Transaction<'_>, project: Option<&str>, at: i64) -> Result<()> {
+    for duty in items(&care::snapshot(tx)?, "duties")? {
+        if duty["state"] == "active" && project.is_none_or(|p| duty["projectId"] == p) {
+            care::apply(
+                tx,
+                &json!({"requestId":uuid::Uuid::new_v4().to_string(),"op":"controlDuty","action":"pause","id":duty["id"],"revision":duty["revision"],"nowMs":at}),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_source(state: &Value, duty: &Value) -> Result<()> {
+    let project = active_project(state, field(duty, "projectId")?)?;
+    if !in_project(project, field(duty, "sourceId")?)? {
+        return Err(SCOPE.into());
+    }
+    Ok(())
+}
+
+/// Only explicitly selected user actions get into this dispatcher. Observation,
+/// settlement, policy evidence and activation permits have no wire operation.
+fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
+    let op = field(req, "op")?;
+    let at = req["nowMs"].as_i64().ok_or(INVALID)?;
+    match op {
+        "enable" => {
+            if req["enabled"] == false {
+                pause_duties(tx, None, at)?;
+            }
+            ledger::apply(tx, req)
+        }
+        "saveProject" => {
+            let receipt = ledger::apply(tx, req)?;
+            if req["paused"] == true {
+                pause_duties(tx, Some(field(&receipt, "entryId")?), at)?;
+            }
+            Ok(receipt)
+        }
+        "assign" => {
+            let sid = field(req, "sessionId")?;
+            if req["projectId"] != req["previousProjectId"]
+                && items(&care::snapshot(tx)?, "duties")?
+                    .iter()
+                    .any(|d| d["sourceId"] == sid && d["state"] != "ended")
+            {
+                return Err("COUNCIL_DUTY_BLOCKED".into());
+            }
+            ledger::apply(tx, req)
+        }
+        "removeProject" => {
+            let pid = field(req, "projectId")?;
+            if items(&care::snapshot(tx)?, "duties")?
+                .iter()
+                .any(|d| d["projectId"] == pid && d["state"] != "ended")
+            {
+                return Err("COUNCIL_DUTY_BLOCKED".into());
+            }
+            learning::apply(tx, req)?;
+            let receipt = ledger::apply(tx, req)?;
+            memory::apply(tx, req)?;
+            policy::apply(tx, req)?;
+            Ok(receipt)
+        }
+        "participation" | "mark" | "feedback" => ledger::apply(tx, req),
+        "forgetEntry" => {
+            let receipt = ledger::apply(tx, req)?;
+            memory::discard_suggestion(tx, field(req, "id")?)?;
+            Ok(receipt)
+        }
+        "snooze" => {
+            binding::check(tx, req)?;
+            attention::apply(tx, req)
+        }
+        "phaseParticipation" => attention::apply(tx, req),
+        "saveEntry" if req["kind"] == "idea" => ledger::apply(tx, req),
+        "resolveWork" => {
+            artifacts::bind(tx, req)?;
+            let receipt = ledger::apply(tx, req)?;
+            watch::outcome(tx, req)?;
+            memory::capture_verdict(tx, req)?;
+            Ok(receipt)
+        }
+        "saveDuty" => {
+            validate_source(&ledger::membership(tx)?, &req["duty"])?;
+            care::apply(tx, req)
+        }
+        "controlDuty" => {
+            if matches!(req["action"].as_str(), Some("activate" | "resume")) {
+                let duties = care::snapshot(tx)?;
+                let duty = by_id(items(&duties, "duties")?, field(req, "id")?)?;
+                validate_source(&ledger::membership(tx)?, duty)?;
+            }
+            match care::apply(tx, req) {
+                // Expiry is checked before any transition. Preserve this final
+                // refusal so even a lost response can be reconciled by ID.
+                Err(reason) if reason == "COUNCIL_EXPIRED" => Ok(json!({
+                    "requestId":req["requestId"],"status":"rejected","detail":reason
+                })),
+                result => result,
+            }
+        }
+        "saveMemory" | "forgetMemory" => {
+            let obj = if op == "saveMemory" {
+                &req["memory"]
+            } else {
+                req
+            };
+            let pid = field(obj, "projectId")?;
+            check_project(&ledger::membership(tx)?, pid)?;
+            if !local {
+                if op == "saveMemory" && obj["access"] != "shareable" {
+                    return Err("COUNCIL_FORBIDDEN".into());
+                }
+                if let Some(id) = obj.get("id").and_then(Value::as_str) {
+                    let visible = memory::snapshot(tx, pid)?;
+                    by_id(items(&visible, "memories")?, id)?;
+                }
+            }
+            memory::apply(tx, req)
+        }
+        "improvement" => learning::apply(tx, req),
+        "savePolicy" | "trialControl" => policy::apply(tx, req),
+        _ => Err(INVALID.into()),
+    }
+}
+
+#[cfg(test)]
+fn store(db: &mut Connection, req: &Value, local: bool) -> Result<Value> {
+    store_bound(db, req, local, None)
+}
+
+fn store_bound(
+    db: &mut Connection,
+    req: &Value,
+    local: bool,
+    binding: Option<&Account>,
+) -> Result<Value> {
+    mutate(db, |tx| {
+        if req["op"] != "enable" {
+            require_enabled(tx)?;
+        }
+        if let Some(receipt) = ledger::reserve(tx, req)? {
+            return Ok(receipt);
+        }
+        let receipt = apply(tx, req, local)?;
+        if req["op"] == "enable" {
+            if req["enabled"] == true {
+                if let Some(account) = binding {
+                    account.check()?;
+                    account::remember(tx, account)?;
+                }
+            } else {
+                tx.execute("DELETE FROM council_login", [])
+                    .map_err(storage)?;
+            }
+        }
+        ledger::settle(tx, &receipt)?;
+        Ok(receipt)
+    })
+}
+
+async fn catalogue(tracked: &[String]) -> (Result<(Vec<Value>, bool)>, Vec<String>) {
+    let (sessions, models) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(14), gateway::discover(tracked, 0)),
+        tokio::time::timeout(
+            Duration::from_secs(6),
+            crate::agent_bridge::list_agent_models()
+        )
+    );
+    (
+        sessions.unwrap_or_else(|_| Err("COUNCIL_AGENT_UNAVAILABLE".into())),
+        models
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.reference())
+            .collect(),
+    )
+}
+
+async fn snapshot(
+    who: &Account,
+    local: bool,
+    project: String,
+    receipt: Option<Value>,
+    pending: Vec<String>,
+) -> Result<Value> {
+    let focus = project.clone();
+    let tracked = database(who,move|db| {
+        require_enabled(db)?;
+        let mut query = db.prepare("SELECT session_id FROM council_memberships ORDER BY project_id=?1 DESC, rowid DESC LIMIT 512").map_err(storage)?;
+        let rows = query.query_map([focus],|r| r.get::<_,String>(0)).map_err(storage)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)
+    }).await?;
+    let ((sessions, models), captured) = tokio::join!(catalogue(&tracked), results::refresh(who));
+    captured?;
+    let scope = who.scope.clone();
+    let available = sessions.is_ok();
+    let (sessions, partial) = sessions.unwrap_or_else(|_| (Vec::new(), true));
+    let mut view = database(who, move |db| {
+        watch::refresh(db)?;
+        snapshot_view(db, &scope, local, &project, sessions, &pending)
+    })
+    .await?;
+    who.check()?;
+    view["agentAvailable"] = available.into();
+    view["partial"] = partial.into();
+    view["models"] = json!(models);
+    if let Some(receipt) = receipt {
+        view["receipt"] = receipt;
+    }
+    Ok(view)
+}
+
+/// The catalogue read failed before any change was admitted. Record that
+/// negative result under the original id so a reconnect can unlock the draft.
+/// A concurrent writer may already have won; its receipt always takes priority.
+fn decline_probe(db: &mut Connection, req: &Value) -> Result<Value> {
+    if !matches!(req["op"].as_str(), Some("snooze" | "assign")) {
+        return Err(INVALID.into());
+    }
+    mutate(db, |tx| {
+        require_enabled(tx)?;
+        if let Some(previous) = ledger::reserve(tx, req)? {
+            return Ok(previous);
+        }
+        let refusal = json!({"requestId":req["requestId"],"status":"rejected","detail":"COUNCIL_AGENT_UNAVAILABLE"});
+        ledger::settle(tx, &refusal)?;
+        Ok(refusal)
+    })
+}
+
+// A single user journey can await several host requests from the same task.
+// Do not inline the largest Agent RPC state machine into every caller (the
+// default test and executor stacks must also support new-session dispatch).
+fn request(req: Value, local: bool) -> futures::future::BoxFuture<'static, Result<Value>> {
+    Box::pin(request_inner(req, local))
+}
+
+async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
+    if !req.is_object() || req.to_string().len() > 128 * 1024 {
+        return Err(INVALID.into());
+    }
+    let op = field(&req, "op")?.to_owned();
+    let Some(who) = account::verified().await? else {
+        return if op == "status" {
+            Ok(status("", false))
+        } else {
+            Err("COUNCIL_AUTH_REQUIRED".into())
+        };
+    };
+    if op != "status" && req["scopeId"] != who.scope {
+        return Err(SCOPE.into());
+    }
+    let on = if who.path.is_file() {
+        database(&who, |db| enabled(db)).await?
+    } else {
+        false
+    };
+    if op == "status" {
+        return Ok(status(&who.scope, on));
+    }
+    if !on && op != "enable" {
+        return Err(DISABLED.into());
+    }
+    if op == "preview" {
+        // Inspect is a one-shot read, never applied as a board snapshot.
+        // Fetch the selected work only; opening a second version must not
+        // rescan the Agent catalogue or hydrate unrelated card bodies.
+        let scope = who.scope.clone();
+        let view = database(&who, move |db| {
+            let tx = db.transaction().map_err(storage)?;
+            require_enabled(&tx)?;
+            let mut result = status(&scope, true);
+            result["entries"] = Value::Array(ledger::read_entries(&tx, Some(field(&req, "id")?))?);
+            artifacts::project(&tx, &mut result)?;
+            result["preview"] = artifacts::preview(&tx, &req)?;
+            if !local {
+                result["_councilPageEpoch"] = page_epoch(&tx)?.into();
+            }
+            Ok(result)
+        })
+        .await?;
+        who.check()?;
+        return Ok(view);
+    }
+    if op == "suggest" {
+        // Recommendations are read only. Do not let an input carry a permit,
+        // an acceptance contract, or a request id into shadow accounting.
+        let mut view = snapshot(&who, local, String::new(), None, Vec::new()).await?;
+        let models = items(&view, "models")?
+            .iter()
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        let mut suggestion = database(&who, move |db| {
+            let tx = db.transaction().map_err(storage)?;
+            require_enabled(&tx)?;
+            let mut suggested = routing::suggest(&tx, &req)?;
+            let query = json!({"op":"submit","phase":req["phase"]});
+            if let Ok(route) = policy::select_scoped(&tx, &query, &models, &[], None) {
+                if let Some(model) = route.suggestion.or(route.selected) {
+                    suggested["model"] = model.into();
+                }
+            }
+            tx.rollback().map_err(storage)?;
+            Ok(suggested)
+        })
+        .await?;
+        if let Some(sid) = suggestion["sessionId"].as_str() {
+            if !items(&view, "sessions")?
+                .iter()
+                .any(|s| s["id"] == sid && s["question"].is_null() && s["status"] != "approval")
+            {
+                suggestion
+                    .as_object_mut()
+                    .ok_or(STORAGE)?
+                    .remove("sessionId");
+            }
+        }
+        who.check()?;
+        view["suggestion"] = suggestion;
+        return Ok(view);
+    }
+    if op == "snapshot" {
+        let pid = req
+            .get("projectId")
+            .map(|_| field(&req, "projectId"))
+            .transpose()?
+            .unwrap_or_default()
+            .to_owned();
+        let pending = match req.get("receiptIds") {
+            Some(ids) => ids
+                .as_array()
+                .filter(|ids| ids.len() <= 32)
+                .ok_or(INVALID)?
+                .iter()
+                .map(|id| {
+                    id.as_str()
+                        .filter(|s| !s.trim().is_empty() && s.len() <= 512)
+                        .map(str::to_owned)
+                        .ok_or(INVALID)
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            None => Vec::new(),
+        };
+        return snapshot(&who, local, pid, None, pending).await;
+    }
+    let request_id = field(&req, "requestId")?.to_owned();
+    req["nowMs"] = now().into();
+    // Resolve a replay before any volatile model or session lookup. Never
+    // authorize a send in this read: reserve still serializes new attempts.
+    let previous = if on {
+        let input = req.clone();
+        database(&who, move |db| {
+            let tx = db.transaction().map_err(storage)?;
+            require_enabled(&tx)?;
+            if ledger::lookup(&tx, field(&input, "requestId")?)?.is_some() {
+                ledger::reserve(&tx, &input)
+            } else {
+                Ok(None)
+            }
+        })
+        .await?
+    } else {
+        None
+    };
+    let mut receipt = if let Some(previous) = previous {
+        previous
+    } else if matches!(op.as_str(), "submit" | "answer") {
+        dispatch::execute(&who, req).await?
+    } else {
+        if op == "snooze" || (op == "assign" && !req["projectId"].is_null()) {
+            let sid = field(&req, "sessionId")?;
+            let Ok(Ok(sessions)) = tokio::time::timeout(
+                Duration::from_secs(12),
+                gateway::sessions_for(&[sid.to_owned()]),
+            )
+            .await
+            else {
+                let refusal = database(&who, move |db| decline_probe(db, &req)).await?;
+                let scope = who.scope.clone();
+                let mut view = database(&who, move |db| {
+                    snapshot_view(db, &scope, local, "", Vec::new(), &[])
+                })
+                .await?;
+                who.check()?;
+                view["receipt"] = refusal;
+                return Ok(view);
+            };
+            let session = by_id(&sessions, sid)?;
+            if op == "snooze" {
+                let input = req.clone();
+                let current = database(&who, move |db| binding::check(db, &input)).await?;
+                if session["status"] != "waiting"
+                    || session["question"]["id"] != field(&current, "questionId")?
+                {
+                    return Err("COUNCIL_STALE".into());
+                }
+            }
+        }
+        let account = who.clone();
+        database(&who, move |db| store_bound(db, &req, local, Some(&account))).await?
+    };
+    // Different devices can alias one identical answer. Acknowledge this
+    // device's own id; the canonical receipt remains in the durable list.
+    receipt["requestId"] = request_id.into();
+    if op == "enable" && !database(&who, |db| enabled(db)).await? {
+        let mut view = status(&who.scope, false);
+        view["receipt"] = receipt;
+        return Ok(view);
+    }
+    snapshot(&who, local, String::new(), Some(receipt), Vec::new()).await
+}
+
+pub async fn local(input: Value) -> std::result::Result<Value, crate::Error> {
+    request(input, true).await.map_err(crate::Error::Message)
+}
+
+pub(crate) async fn remote(input: Value) -> std::result::Result<Value, crate::Error> {
+    request(input, false).await.map_err(crate::Error::Message)
+}
+
+#[cfg(test)]
+mod tests;

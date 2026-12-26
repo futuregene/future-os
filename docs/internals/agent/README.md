@@ -13,8 +13,7 @@ The crate is also a library: `agent/src/main.rs` is an 11-line wrapper around
 the standalone binary and the embedded subcommand cannot diverge
 (`agent/src/cli.rs:1-6`).
 
-`agent/src/lib.rs` declares 22 public modules plus the private `system_one`.
-The tables below cover all of them.
+See [agent/src/lib.rs](../../../agent/src/lib.rs) for the module list. The table groups entry points by responsibility.
 
 ## Where a request goes
 
@@ -38,22 +37,27 @@ The tables below cover all of them.
 | `engine/` | Binds provider + model + tools + session + loop for one run | `agent/src/engine/mod.rs`; constructed in `agent/src/service/startup.rs` |
 | `service/` | Host-independent startup, serving and shutdown with a scoped instance lock | `agent/src/service/mod.rs` (`AgentService::prepare`, `AgentHandle`) |
 | `grpc/` | tonic `FutureAgent` service over local IPC (default) or TCP | `agent/src/grpc/mod.rs` (`AgentListener`) |
-| `rpc/` | Command dispatch (`agent/src/rpc/commands/`, one file per domain), event delivery (`agent/src/rpc/broadcaster/`), control-plane revision, interrupted-run recovery (`agent/src/rpc/resume.rs`) | `agent/src/rpc/commands/mod.rs`, `agent/src/rpc/broadcaster/mod.rs`, `agent/src/rpc/control_plane.rs`, `agent/src/rpc/resume.rs` |
+| `rpc/` | Command dispatch (`agent/src/rpc/commands/`, one file per domain), event delivery (`agent/src/rpc/broadcaster/`), control-plane revision | `agent/src/rpc/commands/mod.rs`, `agent/src/rpc/broadcaster/mod.rs`, `agent/src/rpc/control_plane.rs` |
 | `runtime/` | Per-session execution ownership: lifecycle, cancellation acknowledgement, queue budgets | `agent/src/runtime/session_runtime.rs`, `agent/src/runtime/scheduler_queue.rs` |
 | `session/` | Durable transcript: entries, ordered SQLite worker, projections, fork, history paging, repair | `agent/src/session/mod.rs` (submodule list), `agent/src/session/persistence.rs` |
 | `compaction/` | The bounded projection sent in place of the full history | `agent/src/compaction/mod.rs`, `agent/src/compaction/budget.rs`, `agent/src/compaction/durable.rs` |
 | `llm/` | HTTP + SSE model client and per-protocol adapters | `agent/src/llm/mod.rs`, `agent/src/llm/adapters/`, `agent/src/llm/schema.rs` |
 | `prompt/` | System-prompt assembly and cwd project instructions | `agent/src/prompt/mod.rs` (`build_prompt`), `agent/src/prompt/project_context.rs` |
-| `models/` | Model catalog and resolution: built-ins, Future platform cache, `models.json` | `agent/src/models/mod.rs`, `agent/src/models/future.rs` |
+| `models/` | Model catalog and resolution: built-ins, Future platform cache, `models.json` | `agent/src/models/mod.rs` (`resolve_for_request`), `agent/src/models/future.rs` |
 | `config/` | `settings.json` read/write (`Settings`) and provider settings | `agent/src/config/mod.rs`, `agent/src/config/providers.rs` |
 | `auth/` | API credentials from `~/.future/agent/auth.json` (fallback `~/.future/agent-app/auth.json`) | `agent/src/auth/mod.rs` |
 | `tools/` | Built-in read / write / edit / shell tools | `agent/src/tools/mod.rs` (`all_tools`), `agent/src/tools/shell/` |
 | `sandbox/` | OS sandbox backends and path-based approval rules | `agent/src/sandbox/mod.rs`, `agent/src/sandbox/backend.rs`, `agent/src/sandbox/rules.rs` |
 | `approval_review/` | Model review that classifies Ask requests; deterministic policy owns execution | `agent/src/approval_review/mod.rs`, `agent/src/approval_review/policy.rs` |
-| `skills/` | Skill discovery from `~/.future/agent/skills/` and `~/.agents/skills/` | `agent/src/skills/mod.rs` |
+| `skills/` | Skill discovery from `~/.future/agent/skills/` and `~/.agents/skills/` | `agent/src/skills/mod.rs`, `agent/src/skills/manager.rs` |
 | `skill_reco/` | The decider-backed `suggest_skill` recommender | `agent/src/skill_reco/mod.rs` |
+| `computer_use/` | Helper discovery, IPC and Computer Use settings | [agent/src/computer_use/mod.rs](../../../agent/src/computer_use/mod.rs) |
+| `fusion.rs` | Run-scoped adapter to the Host consultation queue | [agent/src/fusion.rs](../../../agent/src/fusion.rs) |
+| `persistent.rs` | Retained Persistent Mode implementation; activation is shelved | [agent/src/persistent.rs](../../../agent/src/persistent.rs) |
+| `console.rs` | Best-effort terminal output | [agent/src/console.rs](../../../agent/src/console.rs) |
+| `http.rs` | Re-export of shared HTTP clients and TLS setup | [agent/src/http.rs](../../../agent/src/http.rs) |
 | `cli/` | clap entry shared by `future-agent` and `future agent` | `agent/src/cli.rs` |
-| `logfile.rs` | Log-file mirroring; keeps terminal and file output identical | `agent/src/logfile.rs` |
+| `logfile.rs` | Legacy console mirroring; production uses [structured logging](../../guide/logging.md) | `agent/src/logfile.rs` |
 | `utils/` | Home/session directories, ID generation, path helpers | `agent/src/utils/mod.rs` |
 | `system_one.rs` (private) | Shared Future System One transport; callers own the classification policy | `agent/src/system_one.rs` |
 

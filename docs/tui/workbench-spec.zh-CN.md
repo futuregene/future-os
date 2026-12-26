@@ -386,9 +386,8 @@ cargo run -p future-tui --example workbench_demo -- --self-test
 
 ## 7. gRPC 约束
 
-只读使用现有 RPC。若 UI 需要的字段现有消息没有，**不要改 proto**；在
-`docs/tui/dsh-tui-parity.md` 的「gRPC 影响」表里标记 *需要新增* 并给出替代方案
-（例如从 `get_state`/session 列表事件里推导）。已确认可用：会话列表、usage/context、
+v1 工作台沿用已有 RPC，不改协议。缺少的字段可尝试从 `get_state` 或会话列表事件推导。
+当时已确认可用：会话列表、usage/context、
 模型、thinking、tool 事件、goal（本地 CLI 状态）、skills（本地目录）。
 
 ## 8. 体验目标（验收人看这三条）

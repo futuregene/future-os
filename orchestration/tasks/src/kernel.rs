@@ -271,8 +271,8 @@ pub const MIN_INTERVAL_MS: i64 = 1_000;
 /// [`MIN_INTERVAL_MS`].
 pub fn interval_step_ms(every_minutes: i64, every_seconds: Option<i64>) -> Option<i64> {
     let ms = match every_seconds {
-        Some(seconds) if seconds > 0 => seconds.saturating_mul(1_000),
-        _ => every_minutes.max(0).saturating_mul(60_000),
+        Some(seconds) if seconds > 0 => seconds.checked_mul(1_000)?,
+        _ => every_minutes.max(0).checked_mul(60_000)?,
     };
     (ms >= MIN_INTERVAL_MS).then_some(ms)
 }
@@ -291,7 +291,14 @@ pub fn next_due(task: &Task, after_ms: i64) -> Option<i64> {
     match task.trigger_kind {
         crate::types::TriggerKind::Manual => None,
         crate::types::TriggerKind::Schedule => {
-            let mode = parse_schedule(&task.trigger_json)?;
+            let mut mode = parse_schedule(&task.trigger_json)?;
+            // The forms create intervals with no explicit anchor. After the
+            // first slot, count from the slot being claimed, not the late tick.
+            if let ScheduleMode::Interval { anchor, .. } = &mut mode {
+                if *anchor <= 0 {
+                    *anchor = task.next_due_at.filter(|due| *due <= after_ms).unwrap_or(0);
+                }
+            }
             next_due_for_mode(&mode, after_ms, crate::timezone::task_timezone(task))
         }
     }
@@ -312,15 +319,16 @@ fn next_due_for_mode(mode: &ScheduleMode, after_ms: i64, tz: Tz) -> Option<i64> 
             anchor,
         } => {
             let step = interval_step_ms(*every_minutes, *every_seconds)?;
-            // `anchor <= after_ms` covers both "the anchor passed" and "there is
-            // no anchor": with 0 the next slot is one step from now, which is
-            // what "every N minutes" means when the cadence was just created.
             let anchor = if *anchor > 0 { *anchor } else { after_ms };
-            let mut due = anchor;
-            if due <= after_ms {
-                due = anchor + ((after_ms - anchor) / step + 1) * step;
-            }
-            Some(due)
+            let due = if anchor > after_ms {
+                anchor
+            } else {
+                // Add only the distance to the next grid point. A wrapped
+                // timestamp would look overdue on every scheduler tick.
+                let elapsed = after_ms - anchor;
+                after_ms.checked_add(step - elapsed % step)?
+            };
+            DateTime::from_timestamp_millis(due).map(|_| due)
         }
         ScheduleMode::Daily { time } => {
             let t = parse_time(time)?;
@@ -1507,6 +1515,32 @@ mod tests {
         t.trigger_json = serde_json::json!({"mode":"interval","every_seconds":5});
         let now = 1_700_000_123_000_i64;
         assert_eq!(next_due(&t, now), Some(now + 5_000));
+    }
+
+    #[test]
+    fn late_ticks_keep_the_unanchored_forms_original_grid() {
+        let mut t = task(
+            serde_json::json!({"mode":"interval","every_seconds":5}),
+            TriggerKind::Schedule,
+        );
+        let start = 1_700_000_000_000;
+        t.next_due_at = next_due(&t, start);
+        assert_eq!(t.next_due_at, Some(start + 5_000));
+        // Claiming the slot late must not shift all subsequent runs.
+        t.next_due_at = next_due(&t, start + 5_300);
+        assert_eq!(t.next_due_at, Some(start + 10_000));
+        assert_eq!(next_due(&t, start + 22_300), Some(start + 25_000));
+    }
+
+    #[test]
+    fn an_unrepresentable_interval_never_wraps_into_an_already_due_slot() {
+        let start = 1_700_000_000_000_i64;
+        for trigger in [
+            serde_json::json!({"mode":"interval","every_minutes":i64::MAX}),
+            serde_json::json!({"mode":"interval","every_seconds":i64::MAX / 1000, "anchor":start}),
+        ] {
+            assert_eq!(next_due(&task(trigger, TriggerKind::Schedule), start), None);
+        }
     }
 
     /// A trigger that names no positive interval schedules nothing rather than

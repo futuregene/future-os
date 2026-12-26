@@ -659,6 +659,15 @@ describe("newConversation skill guide", () => {
     expect(container.querySelector("[data-banner]")?.getAttribute("data-starting")).toBe("false");
   });
 
+  it("asks for a model before starting the guide when the catalog is empty", async () => {
+    const onNeedsModel = vi.fn();
+    render({ modelOptions: [], modelsLoading: false, onNeedsModel });
+    await click("[data-guide-start]");
+    expect(onNeedsModel).toHaveBeenCalledTimes(1);
+    expect(h.guide.fetchCoachPrompt).not.toHaveBeenCalled();
+    expect(props.onStart).not.toHaveBeenCalled();
+  });
+
   it("ignores the guide while the catalog is still loading", async () => {
     render({ modelOptions: [] });
     await click("[data-guide-start]");

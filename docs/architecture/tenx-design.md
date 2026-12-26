@@ -2,6 +2,8 @@
 
 [中文](tenx-design.zh-CN.md) · [Goals and J1–J6 acceptance](experience-10x.md) · Reference `1f4903b13` · Proposal only; no implementation or new measurements
 
+> This page preserves the original targets. See [later D1–D6 checks and memory experiments](../../benchmark/tenx/README.md) for measurements, not evidence of overall acceptance.
+
 **Start with three independent experiments: bound inactive desktop snapshots, reduce Markdown Worker copies, and shorten serial waits when opening a thread.** All three can be compared with the old path without a database migration or a public protocol change. Do not start with a UI rewrite, second persistent store or universal request cache.
 
 All proposed capacities, time limits and gates below are experimental parameters, not current settings or demonstrated gains. Local acceptance is not proof of the [six overall goals](experience-10x.md).
