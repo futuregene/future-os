@@ -202,6 +202,10 @@ export interface CouncilDiscovery {
   groups: { name: string; sessions: CouncilSession[] }[];
 }
 export interface CouncilSnapshot {
+  /** Opaque version keys only, never brief titles or choices. Missing means not yet known. */
+  briefKeys?: string[];
+  /** Host-scoped opt-in for automatic filing. An older host omits this. */
+  autoOrganize?: boolean;
   /** Summaries contain only counters. Request a page explicitly for current suggestions. */
   discovery?: CouncilDiscovery;
   partial?: boolean;
@@ -228,6 +232,7 @@ export interface CouncilSnapshot {
   agentAvailable: boolean;
 }
 export type CouncilMutation =
+  | { op: 'setAutoOrganize'; enabled: boolean }
   | { op: 'createFromSessions'; name: string; sessions: { id: string; stamp: string }[] }
   | { op: 'improvement'; id: string; revision: number; action: 'adopt' | 'withdraw' }
   | { op: 'enable'; enabled: boolean }

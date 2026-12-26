@@ -1,5 +1,16 @@
 import type { CouncilDuty, CouncilEntry, CouncilPhase, CouncilQuestion, CouncilSession, CouncilSnapshot } from './council';
 
+/** Seen is per reader, not an answer, host mutation or delivery receipt. */
+export function councilNewBriefs(keys: string[] | undefined, seen: string[]): boolean {
+  const known = new Set(seen);
+  return !!keys?.some(key => !!key && !known.has(key));
+}
+
+export function councilSeenBriefs(keys: string[], seen: string[]): string[] {
+  // Recent views go first, including already-seen questions that remain open.
+  return [...new Set([...keys, ...seen].filter(Boolean))].slice(0, 512);
+}
+
 /** Shared copy for the six live controls. Each surface owns its anchors. */
 export const councilTourKey = 'futureos.council.tips.1';
 
