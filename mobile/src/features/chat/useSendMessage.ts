@@ -39,6 +39,8 @@ export interface SendDeliveryState {
   commandId?: string | null;
 }
 
+const IDLE_DELIVERY: SendDeliveryState = { status: "idle" };
+
 interface UnknownDelivery {
   commandId: string;
   draftValue: string;
@@ -242,13 +244,17 @@ function deliveryCommandIdOf(error: unknown): string | null {
 export function useSendMessage(options: SendMessageOptions): SendMessageApi {
   const inputRef = useCommittedRef(options);
   const { captureOperation, scope } = useConversationOperation(options.remote);
-  const [delivery, setDelivery] = useState<SendDeliveryState>({ status: "idle" });
+  const scopeRef = useCommittedRef(scope);
+  const [receipt, setReceipt] = useState<{ scope: object; state: SendDeliveryState } | null>(null);
+  const delivery = receipt?.scope === scope ? receipt.state : IDLE_DELIVERY;
+  const setDelivery = useCallback((state: SendDeliveryState) => {
+    setReceipt({ scope: scopeRef.current, state });
+  }, [scopeRef]);
   const unknownRef = useRef<UnknownDelivery | null>(null);
   // ChatScreen survives navigation by session reference. Keep the durable
   // outbox intact, but never retry its old text or files in the next composer.
   useLayoutEffect(() => {
     unknownRef.current = null;
-    setDelivery(current => current.status === "idle" ? current : { status: "idle" });
   }, [scope]);
   const send = useCallback(async (
     override?: string,
@@ -324,7 +330,7 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
     } finally {
       if (isCurrent()) setTransferProgress(null);
     }
-  }, [captureOperation, inputRef]);
+  }, [captureOperation, inputRef, setDelivery]);
 
   const checkDelivery = useCallback(async (): Promise<boolean> => {
     const pending = unknownRef.current;
@@ -367,7 +373,7 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
     } finally {
       if (isCurrent()) setTransferProgress(null);
     }
-  }, [captureOperation, inputRef]);
+  }, [captureOperation, inputRef, setDelivery]);
 
   const retryMessage = useCallback(
     (item: TimelineItem) => {
