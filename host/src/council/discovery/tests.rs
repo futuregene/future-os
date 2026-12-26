@@ -50,7 +50,9 @@ fn one_generation_survives_simultaneous_starts_but_never_a_skip_or_disable() {
 fn every_conversation_can_be_reviewed_beyond_first_page_and_stale_publish_is_atomic() {
     let mut db = setup();
     let generation = begin(&mut db, "start", "").unwrap().unwrap();
-    let ids: Vec<_> = (0..39).map(|n| format!("s{n}")).collect();
+    let ids: Vec<_> = (0..(super::super::create::MAX_MEMBERS * 4 + 7))
+        .map(|n| format!("s{n}"))
+        .collect();
     let versions = ids
         .iter()
         .map(|id| (id.clone(), "v".to_owned()))
@@ -62,8 +64,8 @@ fn every_conversation_can_be_reviewed_beyond_first_page_and_stale_publish_is_ato
         }]
     };
     let counts = Counts {
-        total: 39,
-        processed: 39,
+        total: ids.len(),
+        processed: ids.len(),
         ..Counts::default()
     };
     assert!(publish(&mut db, "old", counts.clone(), group(), versions.clone()).is_err());

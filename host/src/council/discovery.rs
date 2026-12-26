@@ -3,6 +3,7 @@
 //! survive a run. Verify visibility again for every page, even after a restart.
 mod cluster;
 pub(super) mod organize;
+mod planner;
 #[cfg(test)]
 mod tests;
 
@@ -229,10 +230,10 @@ fn publish(
                     Ok((id, version))
                 })
                 .collect::<Result<_>>()?;
-            // The createFromSessions receipt covers at most eight memberships.
+            // Split only at the maximum size of an atomic membership check.
             // Keep every overflow conversation reviewable, with unique editable labels.
             let part = names.entry(group.name.to_lowercase()).or_insert(1);
-            for chunk in members.chunks(8) {
+            for chunk in members.chunks(super::create::MAX_MEMBERS) {
                 let mut name = group.name.clone();
                 while !taken.insert(name.to_lowercase()) {
                     *part += 1;
@@ -249,6 +250,10 @@ fn publish(
 }
 
 async fn scan(who: &Account, generation: &str) -> Result<()> {
+    scan_with(who, generation, planner::Planner::configured()?).await
+}
+
+async fn scan_with(who: &Account, generation: &str, model: Option<planner::Planner>) -> Result<()> {
     let ids = timeout(Duration::from_secs(30), history::ids())
         .await
         .map_err(|_| STORAGE)??;
@@ -258,6 +263,8 @@ async fn scan(who: &Account, generation: &str) -> Result<()> {
     };
     let owned = database(who, |db| assigned(db)).await?;
     let mut docs = Vec::new();
+    let mut window = Vec::new();
+    let mut groups = Vec::new();
     let mut versions = HashMap::new();
     for batch in ids.chunks(BATCH) {
         progress(who, generation, &counts).await?;
@@ -273,29 +280,52 @@ async fn scan(who: &Account, generation: &str) -> Result<()> {
                 Ok(Ok(Some(row))) if row.messages > 0 => {
                     counts.messages += row.messages;
                     counts.partial += usize::from(row.partial);
-                    if !owned.contains(id) {
-                        versions.insert(id.clone(), row.version);
-                        docs.push(cluster::extract(cluster::Document {
-                            id: id.clone(),
-                            title: row.title,
-                            cwd: row.cwd,
-                            user: row.user,
-                            assistant: row.assistant,
-                        }));
+                    if owned.contains(id) {
+                        continue;
+                    }
+                    versions.insert(id.clone(), row.version);
+                    let document = cluster::Document {
+                        id: id.clone(),
+                        title: row.title,
+                        cwd: row.cwd,
+                        user: row.user,
+                        assistant: row.assistant,
+                    };
+                    if model.is_some() {
+                        window.push(document);
+                    } else {
+                        docs.push(cluster::extract(document));
                     }
                 }
                 Ok(Ok(_)) => counts.excluded += 1,
                 _ => counts.failed += 1,
             }
         }
+        if let Some(planner) = &model {
+            if counts.processed != counts.total && !counts.processed.is_multiple_of(planner::BATCH)
+            {
+                continue;
+            }
+            let names = groups
+                .iter()
+                .map(|g: &cluster::Group| g.name.clone())
+                .collect::<Vec<_>>();
+            let proposals = planner
+                .plan(&window, &names, || progress(who, generation, &counts))
+                .await?;
+            planner::merge(&mut groups, proposals);
+            window.clear();
+        }
     }
     progress(who, generation, &counts).await?;
     if counts.failed > 0 && counts.failed + counts.excluded == counts.total {
         return Err(STORAGE.into());
     }
-    let groups = crate::runtime::run_blocking(move || cluster::group(docs))
-        .await
-        .map_err(|_| STORAGE)?;
+    if model.is_none() {
+        groups = crate::runtime::run_blocking(move || cluster::group(docs))
+            .await
+            .map_err(|_| STORAGE)?;
+    }
     let generation = generation.to_owned();
     database(who, move |db| {
         publish(db, &generation, counts, groups, versions)

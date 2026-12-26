@@ -1,0 +1,296 @@
+use super::*;
+use crate::remote::test_support::MockPlatform;
+
+fn planner(host: &MockPlatform) -> Planner {
+    let port = host.url().rsplit(':').next().unwrap();
+    Planner::new(&format!("{port}/example/model")).unwrap()
+}
+fn call(name: &str, args: Value) -> Value {
+    json!({"id":"a","type":"function","function":{"name":name,"arguments":args.to_string()}})
+}
+fn response(name: &str, args: Value) -> Value {
+    json!({"choices":[{"message":{"tool_calls":[call(name,args)]}}]})
+}
+fn docs() -> Vec<cluster::Document> {
+    vec![cluster::Document {
+        id: "private-id".into(),
+        cwd: "/not-shared".into(),
+        title: "past work".into(),
+        user: format!("{}real need", "一".repeat(400)),
+        assistant: "more details".into(),
+    }]
+}
+const URL: &str = "/v1/chat/completions";
+
+#[tokio::test]
+async fn replays_tool_read_and_saves_only_valid_batch_members() {
+    let host = MockPlatform::start().await;
+    host.push(URL, 200, response("read", json!({"sessions":[1],"page":1})));
+    host.push(
+        URL,
+        200,
+        response(
+            "finish",
+            json!({"groups":[{"name":"Studio", "sessions":[1]}]}),
+        ),
+    );
+    let model = planner(&host);
+    let groups = model
+        .plan(&docs(), &["Studio".into()], || std::future::ready(Ok(())))
+        .await
+        .unwrap();
+    assert_eq!(groups[0].ids, ["private-id"]);
+    let requests = host.requests();
+    assert_eq!(requests.len(), 2);
+    for (_, path, request) in &requests {
+        assert_eq!(path, URL);
+        assert!(!request.contains("private-id") && !request.contains("not-shared"));
+        let mut short = docs();
+        short[0].user = "甲".repeat(180) + "乙";
+        let seen = catalog(&short, &[]);
+        let head = seen["sessions"][0]["request"].as_str().unwrap();
+        let tail = seen["sessions"][0]["last"].as_str().unwrap();
+        assert_eq!(head.len(), 450);
+        assert_eq!(tail, format!("{}乙", "甲".repeat(30)));
+        let mut long = docs();
+        long[0].user = "甲".repeat(400) + "乙";
+        let seen = catalog(&long, &[]);
+        assert_eq!(
+            seen["sessions"][0]["last"],
+            format!("{}乙", "甲".repeat(89))
+        );
+    }
+    let v: Value = serde_json::from_str(&requests[1].2).unwrap();
+    assert_eq!(v["messages"][3]["role"], "tool");
+    assert_eq!(v["messages"][3]["tool_call_id"], "a");
+    assert!(v["messages"][3]["content"]
+        .as_str()
+        .unwrap()
+        .contains("real need"));
+    let mut combined = vec![cluster::Group {
+        name: "STUDIO".into(),
+        ids: vec!["first".into()],
+    }];
+    merge(&mut combined, groups);
+    merge(
+        &mut combined,
+        vec![cluster::Group {
+            name: "Later".into(),
+            ids: vec!["last".into()],
+        }],
+    );
+    assert_eq!(combined.len(), 2);
+    assert_eq!(combined[0].ids, ["first", "private-id"]);
+}
+
+#[tokio::test]
+async fn no_unbounded_retry_no_redirect_and_no_read_after_cancellation() {
+    for spec in [
+        "missing",
+        "0/name",
+        "https://host/other",
+        "11/",
+        "11/unsafe model",
+    ] {
+        assert!(Planner::new(spec).is_err());
+    }
+    let host = MockPlatform::start().await;
+    let model = planner(&host);
+    assert!(model
+        .plan(&[], &[], || std::future::ready(Ok(())))
+        .await
+        .unwrap()
+        .is_empty());
+    host.push(URL, 200, response("read", json!({"sessions":[1]})));
+    let mut remaining = 1;
+    let result = model
+        .plan(&docs(), &[], || {
+            remaining -= 1;
+            std::future::ready(if remaining == 0 {
+                Ok(())
+            } else {
+                Err("revoked".into())
+            })
+        })
+        .await;
+    assert_eq!(result.err().as_deref(), Some("revoked"));
+    assert_eq!(host.requests().len(), 1);
+    for _ in 0..6 {
+        host.push(URL, 200, response("shell", json!({})));
+    }
+    assert!(model
+        .plan(&docs(), &[], || std::future::ready(Ok(())))
+        .await
+        .is_err());
+    assert_eq!(host.requests().len(), 7);
+    for (status, body) in [
+        (302, json!({})),
+        (500, json!({})),
+        (200, json!({"choices":[{"finish_reason":"length"}]})),
+        (200, json!({"pad":"x".repeat(530000)})),
+    ] {
+        host.push(URL, status, body);
+        assert!(model.reply(&[]).await.is_err());
+    }
+    assert!(model
+        .plan(&docs(), &["x".repeat(140000)], || std::future::ready(
+            Ok(())
+        ))
+        .await
+        .is_err());
+    assert_eq!(host.requests().len(), 11);
+}
+
+#[test]
+fn reject_ambiguous_or_unsafe_writes_as_a_unit() {
+    assert!(finish(&docs(), vec![], vec![]).is_err());
+    assert!(finish(&docs(), vec![], vec![1, 1]).is_err());
+    assert!(Planner::parse(Ok("8080/local".into())).unwrap().is_some());
+    assert!(Planner::parse(Err(std::env::VarError::NotUnicode("bad".into()))).is_err());
+    for g in [
+        json!([{"name":"new","sessions":[0]}]),
+        json!([{"name":"new","sessions":[2]}]),
+        json!([{"name":"new","sessions":[1,1]}]),
+        json!([{"name":"new","sessions":[]}]),
+        json!([{"name":"../sensitive","sessions":[1]}]),
+        json!([{"name":"","sessions":[1]}]),
+        json!([{"name":"new","sessions":[1]},{"name":"NEW","sessions":[1]}]),
+    ] {
+        assert!(turn(
+            &docs(),
+            json!([call("finish", json!({"groups":g}))]),
+            &mut vec![]
+        )
+        .is_err());
+    }
+    assert!(turn(
+        &docs(),
+        json!([call("read", json!({"sessions":[1,2]}))]),
+        &mut vec![]
+    )
+    .is_err());
+    assert!(turn(&docs(), json!([call("finish", json!(false))]), &mut vec![]).is_err());
+    assert!(turn(
+        &docs(),
+        json!([call("finish", json!({"groups":[],"defer":[1]}))]),
+        &mut vec![]
+    )
+    .unwrap()
+    .unwrap()
+    .is_empty());
+}
+
+#[tokio::test]
+async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner() {
+    use super::super::{begin, organize, page, scan_with};
+    use crate::council::{account, ledger, mutate, open};
+    use crate::test_support::agent::{get_state_payload, mock_agent, TestHome};
+    let _home = TestHome::new("council-model-loop");
+    let platform = MockPlatform::start().await;
+    crate::auth_store::set_future_login("plan-tool", &format!("{}/api", platform.url())).unwrap();
+    platform.push(
+        "/client/v1/account/profile",
+        200,
+        json!({"user_id":"id","email":""}),
+    );
+    let who = account::verified().await.unwrap().unwrap();
+    who.prepare_directory().unwrap();
+    let mut db = open(&who.path).unwrap();
+    mutate(&mut db, |tx| {
+        account::remember(tx, &who)?;
+        tx.execute("UPDATE council_settings SET enabled=1", [])
+            .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let mock = mock_agent();
+    mock.default_data("list_sessions",json!({"sessions":[{"id":"s","cwd":".","model":"future/test","queryCount":1,"isStreaming":false,"updatedAtMs":123}]}));
+    mock.default_data("get_session_presence",json!({"databaseId":"db","restoreGeneration":"gen","sessions":[{"sessionId":"s","status":"present","revision":11}]}));
+    let mut state = get_state_payload("s", false);
+    state["permissionLevel"] = "none".into();
+    mock.default_data("get_state", state);
+    let entry = json!({"id":"u","kind":"user","role":"user","createdAtMs":1,"blocks":[{"kind":"text","text":"第 12 期封面再亮一点"}],"run":{"status":"completed"}});
+    let row = json!({"total":1,"nextOffset":1,"entries":[entry]});
+    mock.default_data("get_session_entries", row.clone());
+    let finish = response(
+        "finish",
+        json!({"groups":[{"name":"山行春刊","sessions":[1]}]}),
+    );
+    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    // One usable chat plus four that have vanished since enumeration. The
+    // scanner has to carry the first chat over the four-read boundary.
+    let batch:Vec<_>=["s","gone1","gone2","gone3","gone4"].into_iter().map(|id|json!({"id":id,"cwd":".","model":"future/test","queryCount":1,"isStreaming":false,"updatedAtMs":123})).collect();
+    mock.push_data("list_sessions", json!({"sessions":batch}));
+    platform.push(URL, 200, finish.clone());
+    scan_with(&who, &generation, Some(planner(&platform)))
+        .await
+        .unwrap();
+    let (_, groups) = page(&db, 0).unwrap();
+    assert_eq!(groups[0].name, "山行春刊");
+    assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
+    mutate(&mut db, |tx| organize::configure(tx, true)).unwrap();
+    let configured = || Ok(Some(planner(&platform)));
+    // A bare title without user text is not enough to file anything.
+    mock.push_data(
+        "get_session_entries",
+        json!({"total":0,"entries":[],"nextOffset":0}),
+    );
+    let before = platform.requests().len();
+    organize::tick_with(&who, configured).await.unwrap();
+    assert_eq!(before, platform.requests().len());
+    db.execute("UPDATE council_organizer SET started=0", [])
+        .unwrap();
+    platform.push(URL, 500, json!({}));
+    assert!(organize::tick_with(&who, configured).await.is_err());
+    assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
+    db.execute("UPDATE council_organizer SET started=0", [])
+        .unwrap();
+    // A protected destination cannot be cloned as a new project.
+    db.execute(
+        "INSERT INTO council_projects VALUES('p',1,'Paused','','','', 'decisions',1)",
+        [],
+    )
+    .unwrap();
+    platform.push(
+        URL,
+        200,
+        response(
+            "finish",
+            json!({"groups":[{"name":"Paused","sessions":[1]}]}),
+        ),
+    );
+    organize::tick_with(&who, configured).await.unwrap();
+    assert_eq!(
+        ledger::membership(&db).unwrap()["projects"][0]["sessionIds"],
+        json!([])
+    );
+    db.execute("UPDATE council_organizer SET started=0", [])
+        .unwrap();
+    let calls = platform.requests().len();
+    organize::tick_with(&who, configured).await.unwrap();
+    assert_eq!(platform.requests().len(), calls);
+    db.execute_batch(
+        "UPDATE council_organizer SET started=0;UPDATE council_projects SET paused=0;",
+    )
+    .unwrap();
+    platform.push(URL, 200, finish);
+    mock.push_data("get_session_entries", row.clone());
+    mock.push_data(
+        "get_session_entries",
+        json!({"entries":[],"nextOffset":1,"total":1}),
+    );
+    mock.push_data("get_session_entries", row);
+    organize::tick_with(&who, configured).await.unwrap();
+    let after = ledger::membership(&db).unwrap();
+    assert_eq!(after["projects"][0]["name"], "山行春刊");
+    assert_eq!(after["projects"][0]["sessionIds"], json!(["s"]));
+    let again = begin(&mut db, "restart", &generation).unwrap().unwrap();
+    scan_with(&who, &again, Some(planner(&platform)))
+        .await
+        .unwrap();
+    assert!(page(&db, 0).unwrap().1.is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
+    assert!(mock.requests_of("new_session").is_empty());
+    account::sign_out().await;
+    crate::auth_store::clear_future_key().unwrap();
+}

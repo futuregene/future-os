@@ -220,7 +220,7 @@ fn han(c: char) -> bool {
 }
 
 // Do not turn paths, pasted code, credentials or identifiers into labels.
-fn unsafe_line(line: &str) -> bool {
+pub(super) fn unsafe_line(line: &str) -> bool {
     if line.contains(['@', '=', '/', '\\', '_', '$', '{', '}', '<', '>', '|']) {
         return true;
     }
