@@ -815,12 +815,15 @@ read_msg
     async fn run_resumes_a_session_and_accounts_each_response_once() {
         use crate::types::{AgentMessage, ContentBlock, FunctionDef, ToolDef};
         use std::os::unix::fs::PermissionsExt;
-        let _serial = TEST_POOL.lock().await;
-        reset();
+        // PATH, CODEX_HOME and the parked lease belong to this fixture alone.
+        if crate::test_support::reexec_env_test() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("codex");
         std::fs::write(&binary, r#"#!/bin/sh
 set -eu
+if [ "$1" = --fixture-ready ]; then exit 0; fi
 read_msg() { IFS= read -r line || [ -n "$line" ]; printf '%s\n' "$line" >> "$0.log"; }
 read_msg
 echo '{"id":1,"result":{}}'
@@ -863,30 +866,19 @@ read_msg
 "#).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(dir.path().join("auth.json"), "fixture").unwrap();
-        struct Restore {
-            path: Option<std::ffi::OsString>,
-            codex: Option<std::ffi::OsString>,
-        }
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                match &self.path {
-                    Some(v) => std::env::set_var("PATH", v),
-                    None => std::env::remove_var("PATH"),
-                }
-                match &self.codex {
-                    Some(v) => std::env::set_var("CODEX_HOME", v),
-                    None => std::env::remove_var("CODEX_HOME"),
-                }
-            }
-        }
-        let restore = Restore {
-            path: std::env::var_os("PATH"),
-            codex: std::env::var_os("CODEX_HOME"),
-        };
+        // Pay the OS's first execution of the new script before the RPC
+        // budget starts. This mode never reads or records a protocol frame.
+        assert!(std::process::Command::new(&binary)
+            .arg("--fixture-ready")
+            .status()
+            .unwrap()
+            .success());
         let path = format!(
             "{}:{}",
             dir.path().display(),
-            restore.path.clone().unwrap_or_default().to_string_lossy()
+            std::env::var_os("PATH")
+                .unwrap_or_default()
+                .to_string_lossy()
         );
         std::env::set_var("PATH", &path);
         std::env::set_var("CODEX_HOME", dir.path());
@@ -1038,7 +1030,6 @@ read_msg
                 "turn/start"
             ]
         );
-        drop(restore);
         reset();
     }
 

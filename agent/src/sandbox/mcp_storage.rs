@@ -110,6 +110,29 @@ pub(super) fn initialize_sandbox_mcp(home: &Path) -> Result<(), String> {
     migrate_config(&home, &directory).map(|_| ())
 }
 
+/// The terminal durability step of a registry write. Production always calls
+/// `File::sync_all`; tests may substitute a counting or failing double without
+/// changing the lock, write, rename or error paths around it.
+trait StoreSync {
+    fn file(&self, file: &File) -> io::Result<()>;
+
+    #[cfg(unix)]
+    fn directory(&self, directory: &File) -> io::Result<()>;
+}
+
+struct DiskSync;
+
+impl StoreSync for DiskSync {
+    fn file(&self, file: &File) -> io::Result<()> {
+        file.sync_all()
+    }
+
+    #[cfg(unix)]
+    fn directory(&self, directory: &File) -> io::Result<()> {
+        directory.sync_all()
+    }
+}
+
 fn sandbox_migration_complete(directory: &Path) -> Result<bool, String> {
     let path = directory.join(SANDBOX_MIGRATION_MARKER);
     let Some(metadata) = metadata_if_present(&path).map_err(|error| read_error(&path, error))?
@@ -126,6 +149,15 @@ pub fn apply_mcp_mutation(
     home: &Path,
     mutation: McpMutation,
     sandbox_managed: bool,
+) -> Result<(), String> {
+    apply_mcp_mutation_with_sync(home, mutation, sandbox_managed, &DiskSync)
+}
+
+fn apply_mcp_mutation_with_sync(
+    home: &Path,
+    mutation: McpMutation,
+    sandbox_managed: bool,
+    sync: &dyn StoreSync,
 ) -> Result<(), String> {
     let name = match &mutation {
         McpMutation::Add { name, .. } | McpMutation::Remove { name } => name,
@@ -154,7 +186,7 @@ pub fn apply_mcp_mutation(
         }
     }
     let (home, directory, _lock) = lock_config(home)?;
-    let mut config = migrate_config(&home, &directory)?;
+    let mut config = migrate_config_with_sync(&home, &directory, sync)?;
     let path = directory.path.join(CONFIG_FILE);
 
     match mutation {
@@ -188,7 +220,7 @@ pub fn apply_mcp_mutation(
         }
     }
 
-    save_config(&directory, &config)
+    save_config_with_sync(&directory, &config, sync)
 }
 
 fn lock_config(home: &Path) -> Result<(PathBuf, RegistryDirectory, File), String> {
@@ -298,6 +330,14 @@ impl LegacyRegistry {
 }
 
 fn migrate_config(home: &Path, directory: &RegistryDirectory) -> Result<McpConfig, String> {
+    migrate_config_with_sync(home, directory, &DiskSync)
+}
+
+fn migrate_config_with_sync(
+    home: &Path,
+    directory: &RegistryDirectory,
+    sync: &dyn StoreSync,
+) -> Result<McpConfig, String> {
     let current = read_config(directory)?;
     let mut legacy_user = LegacyRegistry::load(home)?;
     let import_sandbox = !sandbox_migration_complete(&directory.path)?;
@@ -379,15 +419,15 @@ fn migrate_config(home: &Path, directory: &RegistryDirectory) -> Result<McpConfi
     }
 
     if let Some(legacy) = legacy_user.as_ref().filter(|_| copy_user_body) {
-        persist_file(directory, CONFIG_FILE, &legacy.body)?;
+        persist_file_with_sync(directory, CONFIG_FILE, &legacy.body, sync)?;
     } else if legacy_user.is_some() || legacy_sandbox.iter().any(Option::is_some) {
-        save_config(directory, &config)?;
+        save_config_with_sync(directory, &config, sync)?;
     }
     for legacy in legacy_user.iter().chain(legacy_sandbox.iter().flatten()) {
         legacy.clear_persisted_file()?;
     }
     if import_sandbox {
-        persist_file(directory, SANDBOX_MIGRATION_MARKER, b"1\n")?;
+        persist_file_with_sync(directory, SANDBOX_MIGRATION_MARKER, b"1\n", sync)?;
     }
     Ok(config)
 }
@@ -453,14 +493,23 @@ where
     })
 }
 
-fn save_config(directory: &RegistryDirectory, config: &McpConfig) -> Result<(), String> {
+fn save_config_with_sync(
+    directory: &RegistryDirectory,
+    config: &McpConfig,
+    sync: &dyn StoreSync,
+) -> Result<(), String> {
     let mut body = serde_json::to_vec_pretty(config)
         .map_err(|error| format!("could not encode the MCP configuration: {error}"))?;
     body.push(b'\n');
-    persist_file(directory, CONFIG_FILE, &body)
+    persist_file_with_sync(directory, CONFIG_FILE, &body, sync)
 }
 
-fn persist_file(directory: &RegistryDirectory, file_name: &str, body: &[u8]) -> Result<(), String> {
+fn persist_file_with_sync(
+    directory: &RegistryDirectory,
+    file_name: &str,
+    body: &[u8],
+    sync: &dyn StoreSync,
+) -> Result<(), String> {
     let path = directory.path.join(file_name);
     let mut temp = tempfile::NamedTempFile::new_in(&directory.path).map_err(|error| {
         format!(
@@ -469,12 +518,12 @@ fn persist_file(directory: &RegistryDirectory, file_name: &str, body: &[u8]) -> 
         )
     })?;
     temp.write_all(body)
-        .and_then(|()| temp.as_file().sync_all())
+        .and_then(|()| sync.file(temp.as_file()))
         .map_err(|error| format!("could not write {}: {error}", temp.path().display()))?;
     temp.persist(&path)
         .map_err(|error| format!("could not replace {}: {}", path.display(), error.error))?;
     #[cfg(unix)]
-    directory.handle.sync_all().map_err(|error| {
+    sync.directory(&directory.handle).map_err(|error| {
         format!(
             "could not sync the MCP registry directory {}: {error}",
             directory.path.display()
@@ -997,20 +1046,199 @@ mod tests {
         assert!(error.contains("not a usable server name"));
     }
 
+    #[derive(Default)]
+    struct CountingSync {
+        file: std::sync::atomic::AtomicUsize,
+        #[cfg(unix)]
+        directory: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingSync {
+        fn file_syncs(&self) -> usize {
+            self.file.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn directory_syncs(&self) -> usize {
+            #[cfg(unix)]
+            {
+                self.directory.load(std::sync::atomic::Ordering::SeqCst)
+            }
+            #[cfg(not(unix))]
+            {
+                0
+            }
+        }
+    }
+
+    impl StoreSync for CountingSync {
+        fn file(&self, _file: &File) -> io::Result<()> {
+            self.file.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        #[cfg(unix)]
+        fn directory(&self, _directory: &File) -> io::Result<()> {
+            self.directory
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct FailingFileSync;
+
+    impl StoreSync for FailingFileSync {
+        fn file(&self, _file: &File) -> io::Result<()> {
+            Err(io::Error::other("injected file sync failure"))
+        }
+
+        #[cfg(unix)]
+        fn directory(&self, _directory: &File) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    struct FailingDirectorySync;
+
+    #[cfg(unix)]
+    impl StoreSync for FailingDirectorySync {
+        fn file(&self, _file: &File) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn directory(&self, _directory: &File) -> io::Result<()> {
+            Err(io::Error::other("injected directory sync failure"))
+        }
+    }
+
     #[test]
     fn serializes_concurrent_terminal_and_sandbox_mutations() {
         let fixture = tempfile::tempdir().unwrap();
         let home = fixture.path();
+        // Registry creation and the one-time sandbox migration belong to setup.
+        // The terminal fsyncs are replaced by a deterministic counting double
+        // so the eight mutations contest only the real shared file lock and
+        // read-modify-write serialization, not host disk latency. Production
+        // writes (`apply_mcp_mutation`) still call `File::sync_all`.
+        initialize_sandbox_mcp(home).unwrap();
+        let sync = CountingSync::default();
         std::thread::scope(|scope| {
             for index in 0..8 {
+                let sync = &sync;
                 scope.spawn(move || {
-                    add(home, &format!("tool-{index}"), "tool", index % 2 == 0).unwrap()
+                    apply_mcp_mutation_with_sync(
+                        home,
+                        McpMutation::Add {
+                            name: format!("tool-{index}"),
+                            spec: Box::new(spec("tool")),
+                        },
+                        index % 2 == 0,
+                        sync,
+                    )
+                    .unwrap()
                 });
             }
         });
+        assert_eq!(
+            sync.file_syncs(),
+            8,
+            "each serialized mutation must sync its temporary configuration once"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            sync.directory_syncs(),
+            8,
+            "each serialized mutation must sync the registry directory once"
+        );
+        #[cfg(not(unix))]
+        assert_eq!(
+            sync.directory_syncs(),
+            0,
+            "Windows does not sync the registry directory"
+        );
         let config = load_mcp_config(home).unwrap();
-        assert_eq!(config.servers.len(), 8);
-        assert_eq!(config.sandbox_managed.len(), 4);
+        let expected_names: BTreeSet<String> =
+            (0..8).map(|index| format!("tool-{index}")).collect();
+        let expected_managed: BTreeSet<String> = (0..8)
+            .filter(|index| index % 2 == 0)
+            .map(|index| format!("tool-{index}"))
+            .collect();
+        assert_eq!(
+            config.servers.keys().cloned().collect::<BTreeSet<_>>(),
+            expected_names
+        );
+        assert_eq!(config.sandbox_managed, expected_managed);
+        assert!(config
+            .servers
+            .values()
+            .all(|server| server == &spec("tool")));
+    }
+
+    #[test]
+    fn a_sync_failure_does_not_publish_an_incomplete_configuration() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path();
+        initialize_sandbox_mcp(home).unwrap();
+        let add_with_sync = |name: &str, sync: &dyn StoreSync| {
+            apply_mcp_mutation_with_sync(
+                home,
+                McpMutation::Add {
+                    name: name.to_owned(),
+                    spec: Box::new(spec("tool")),
+                },
+                false,
+                sync,
+            )
+        };
+
+        // A failed file sync on an empty registry must not publish the file.
+        let error = add_with_sync("failed", &FailingFileSync).unwrap_err();
+        assert!(error.contains("injected file sync failure"), "{error}");
+        assert!(!user_mcp_config_path(home).exists());
+        assert!(load_mcp_config(home).unwrap().servers.is_empty());
+
+        // A failed file sync on an existing registry leaves the previous
+        // complete configuration in place.
+        add(home, "first", "first-tool", false).unwrap();
+        let error = add_with_sync("second", &FailingFileSync).unwrap_err();
+        assert!(error.contains("injected file sync failure"), "{error}");
+        let config = load_mcp_config(home).unwrap();
+        assert_eq!(
+            config.servers.keys().cloned().collect::<Vec<_>>(),
+            vec!["first".to_owned()]
+        );
+        assert_eq!(config.servers["first"], spec("first-tool"));
+
+        // The failed write leaves no temporary file behind, only the registry,
+        // its lock and the migration marker.
+        let registry = user_mcp_config_path(home);
+        let mut names: Vec<String> = fs::read_dir(registry.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                CONFIG_FILE.to_owned(),
+                "mcp.json.lock".to_owned(),
+                SANDBOX_MIGRATION_MARKER.to_owned(),
+            ]
+        );
+
+        #[cfg(unix)]
+        {
+            // A directory-sync failure reports the error after the rename; the
+            // published file is still the complete new configuration.
+            let error = add_with_sync("second", &FailingDirectorySync).unwrap_err();
+            assert!(
+                error.contains("could not sync the MCP registry directory"),
+                "{error}"
+            );
+            let config = load_mcp_config(home).unwrap();
+            assert_eq!(config.servers.len(), 2);
+            assert_eq!(config.servers["second"], spec("tool"));
+        }
     }
 
     #[cfg(unix)]
