@@ -207,3 +207,20 @@ fn preserve_the_subject_instead_of_the_imperative_or_the_answer_format() {
     assert_eq!(groups[1].name, "family picnic");
     assert_eq!(groups[2].name, "山行春刊");
 }
+
+#[test]
+fn longer_chinese_subjects_stay_intact_despite_generic_titles_and_requests() {
+    let groups = group(vec![
+        chat("a", "社区读书会的下次活动定在周六吧。", ""),
+        chat("b", "我要比较社区读书会的两个场地。", ""),
+        chat("c", "这期刊物还要检查几次出血线？", ""),
+        chat("d", "给周末全家野餐准备防晒用品。", ""),
+        chat("e", "这个项目叫做山茶花摄影展，请帮我整理计划。", ""),
+        chat("f", "给山茶花摄影展补充展品目录。", ""),
+    ]);
+    assert_eq!(groups.len(), 4);
+    assert_eq!(groups[0].name, "社区读书会");
+    assert_eq!(groups[1].name, "出血线");
+    assert_eq!(groups[2].name, "周末全家野餐");
+    assert_eq!(groups[3].name, "山茶花摄影展");
+}

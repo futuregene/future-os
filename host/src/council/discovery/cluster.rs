@@ -99,7 +99,7 @@ impl Subjects {
              项目 名称 会话 新建 聊天 对话 任务 问题 如何 怎么 看看 检查 修改 更新 修复 实现 优化 整理 设计 方案 编写
              生成 增加 添加 测试 代码 文件 运行 分析 功能 支持 开发 总结 结果 报告 文档 数据 系统 工具 执行 提交 确认
              给我 创建 处理 直接 解决 未命 默认 要求 按照 不要 返回 展示 计划 内容 提供 研究 详细 具体 现有 进度 用户
-             调整 完善 补充 重新 改进 部分 方面 规划 制作 开始 命名 叫做 取名 还是 上次"
+             调整 完善 补充 重新 改进 部分 方面 规划 制作 开始 命名 叫做 取名 还是 上次 这期 上期 还要 几次 比较 评估 跟进 准备"
                 .split_whitespace().collect()
         });
         // `text` consists entirely of three-byte BMP Han characters.
@@ -343,7 +343,17 @@ impl Cluster<'_> {
             .max_by_key(|(t, count)| {
                 let elsewhere = df[t.key.as_str()] - count;
                 (
-                    count * t.weight() * 100 / (4 + elsewhere.min(20)),
+                    // Do not let an internal substring outrank an equally
+                    // well-supported whole name just because it starts sooner.
+                    count
+                        * (t.weight()
+                            + if t.fragment {
+                                0
+                            } else {
+                                t.label.chars().count().min(8)
+                            })
+                        * 100
+                        / (4 + elsewhere.min(20)),
                     !t.fragment,
                     std::cmp::Reverse(t.order),
                 )
