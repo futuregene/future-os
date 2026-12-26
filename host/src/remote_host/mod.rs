@@ -43,7 +43,7 @@ impl BusinessHost for DesktopHost {
             let outcome = std::sync::Mutex::new(command_diagnostics::CommandOutcome::default());
             let sink = command_diagnostics::ObservedSink::new(reply, &outcome);
             if command.cmd_type == "get_read_chunk" {
-                match read_pages::read(&command) {
+                match read_pages::read(&command).await {
                     Ok(page) => sink.send_binary(page.header, page.body).await,
                     Err(error) => sink.send(false, Value::Null, Some(error)).await,
                 }

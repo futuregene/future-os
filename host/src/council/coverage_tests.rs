@@ -124,6 +124,52 @@ async fn profile_failure_is_not_signed_out_and_unverified_email_never_owns_a_sco
 }
 
 #[tokio::test]
+async fn a_remote_snapshot_cannot_be_completed_after_forgetting_or_reenabling() {
+    let _home = TestHome::new("council-page-token");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    let enabled = enable(&scope).await;
+    let token = field(&enabled, "_councilPageEpoch").unwrap();
+    assert!(page_current(&scope, token).await);
+    assert!(!page_current("another-scope", token).await);
+    let saved = send(
+        &scope,
+        json!({"op":"saveEntry","kind":"idea","requestId":"idea","text":"Private draft"}),
+    )
+    .await
+    .unwrap();
+    let id = field(&saved["receipt"], "entryId").unwrap();
+    let forgotten = send(
+        &scope,
+        json!({"op":"forgetEntry","projectId":"","requestId":"forget","id":id,"revision":1}),
+    )
+    .await
+    .unwrap();
+    assert!(!page_current(&scope, token).await);
+    let next = field(&forgotten, "_councilPageEpoch").unwrap();
+    assert!(page_current(&scope, next).await);
+    send(
+        &scope,
+        json!({"op":"enable","requestId":"disable","enabled":false}),
+    )
+    .await
+    .unwrap();
+    assert!(!page_current(&scope, next).await);
+    let reopened = send(
+        &scope,
+        json!({"op":"enable","requestId":"enable-again","enabled":true}),
+    )
+    .await
+    .unwrap();
+    assert!(!page_current(&scope, next).await);
+    let fresh = field(&reopened, "_councilPageEpoch").unwrap();
+    assert!(page_current(&scope, fresh).await);
+    auth_store::clear_future_key().unwrap();
+    assert!(!page_current(&scope, fresh).await);
+}
+
+#[tokio::test]
 async fn rotating_login_disarms_the_previous_owner_and_rejects_stale_device_requests() {
     let _home = TestHome::new("council-rotate");
     let mock = mock_agent();

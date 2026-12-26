@@ -138,7 +138,20 @@ fn open(path: &Path) -> Result<Connection> {
         "CREATE TABLE IF NOT EXISTS council_turn_limits(
         request TEXT PRIMARY KEY REFERENCES council_receipts(request_id) ON DELETE CASCADE,
         phase TEXT NOT NULL, read_only INTEGER NOT NULL CHECK (read_only IN (0,1)));
-        CREATE INDEX IF NOT EXISTS council_session_runs ON council_receipts(session_id,run_id);",
+        CREATE INDEX IF NOT EXISTS council_session_runs ON council_receipts(session_id,run_id);
+        CREATE TABLE IF NOT EXISTS council_page_epoch (
+            id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL);
+        INSERT OR IGNORE INTO council_page_epoch VALUES(1,hex(randomblob(16)));
+        CREATE TRIGGER IF NOT EXISTS council_page_off AFTER UPDATE OF enabled ON council_settings
+            WHEN NEW.enabled=0 BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
+        CREATE TRIGGER IF NOT EXISTS council_page_forget AFTER DELETE ON council_entries
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
+        CREATE TRIGGER IF NOT EXISTS council_page_memory AFTER UPDATE ON council_memory_projects
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
+        CREATE TRIGGER IF NOT EXISTS council_page_move AFTER UPDATE ON council_memberships
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
+        CREATE TRIGGER IF NOT EXISTS council_page_unassign AFTER DELETE ON council_memberships
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;",
     )
     .map_err(storage)?;
     Ok(db)
@@ -219,8 +232,37 @@ fn snapshot_view(
         };
         merge(&mut view, memories)?;
     }
+    if !local {
+        view["_councilPageEpoch"] = page_epoch(&tx)?.into();
+    }
     tx.commit().map_err(storage)?;
     Ok(view)
+}
+
+fn page_epoch(db: &Connection) -> Result<String> {
+    db.query_row("SELECT token FROM council_page_epoch WHERE id=1 AND EXISTS (SELECT 1 FROM council_settings WHERE enabled=1)", [], |row| row.get(0)).map_err(storage)
+}
+
+// One read-only query per large page. Never rehydrate the ledger, invoke an
+// Agent or hold the transport cache lock across account or disk access.
+pub(crate) async fn page_current(scope: &str, epoch: &str) -> bool {
+    let Ok(Some(who)) = account::verified().await else {
+        return false;
+    };
+    if who.scope != scope || who.path.is_symlink() || who.path.parent().is_none_or(Path::is_symlink)
+    {
+        return false;
+    }
+    let result = crate::runtime::run_blocking(move || {
+        who.check()?;
+        let db = Connection::open_with_flags(&who.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(storage)?;
+        let token = page_epoch(&db)?;
+        who.check()?;
+        Ok::<_, String>(token)
+    })
+    .await;
+    matches!(result, Ok(Ok(token)) if token == epoch)
 }
 
 fn pause_duties(tx: &Transaction<'_>, project: Option<&str>, at: i64) -> Result<()> {
@@ -495,6 +537,9 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             result["entries"] = Value::Array(ledger::read_entries(&tx, Some(field(&req, "id")?))?);
             artifacts::project(&tx, &mut result)?;
             result["preview"] = artifacts::preview(&tx, &req)?;
+            if !local {
+                result["_councilPageEpoch"] = page_epoch(&tx)?.into();
+            }
             Ok(result)
         })
         .await?;

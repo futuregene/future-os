@@ -32,7 +32,14 @@ impl From<&IncomingCmd> for Owner {
         }
     }
 }
+#[derive(Clone, Debug)]
+struct CouncilAccess {
+    scope: String,
+    epoch: String,
+}
+
 struct Snapshot {
+    council: Option<CouncilAccess>,
     owner: Owner,
     bytes: Vec<u8>,
     created: Instant,
@@ -46,7 +53,12 @@ impl Cache {
         self.snapshots
             .retain(|_, value| value.created.elapsed() < TTL);
     }
-    fn insert(&mut self, owner: Owner, bytes: Vec<u8>) -> Result<Page, String> {
+    fn insert(
+        &mut self,
+        owner: Owner,
+        bytes: Vec<u8>,
+        council: Option<CouncilAccess>,
+    ) -> Result<Page, String> {
         if bytes.len() > MAX_SNAPSHOT_BYTES {
             return Err("remote_read_too_large".into());
         }
@@ -72,6 +84,7 @@ impl Cache {
         }
         let id = format!("read_{}", nkeys::KeyPair::new_user().public_key());
         let snapshot = Snapshot {
+            council,
             owner,
             bytes,
             created: Instant::now(),
@@ -108,11 +121,13 @@ fn chunk(id: &str, snapshot: &Snapshot, offset: usize) -> Result<Page, String> {
             "totalBytes": snapshot.bytes.len(),
         }}),
         body: snapshot.bytes[offset..end].to_vec(),
+        council: snapshot.council.clone(),
     })
 }
 /// One page of a snapshot: the JSON that addresses it, and its bytes.
 #[derive(Debug)]
 pub(super) struct Page {
+    council: Option<CouncilAccess>,
     pub(super) header: Value,
     pub(super) body: Vec<u8>,
 }
@@ -123,13 +138,21 @@ pub(super) fn prune() {
 pub(super) fn clear() {
     CACHE.lock().unwrap().snapshots.clear();
 }
-pub(super) fn read(cmd: &IncomingCmd) -> Result<Page, String> {
-    CACHE.lock().unwrap().read(cmd)
+pub(super) async fn read(cmd: &IncomingCmd) -> Result<Page, String> {
+    let page = CACHE.lock().unwrap().read(cmd)?;
+    if let Some(access) = &page.council {
+        if !crate::council::page_current(&access.scope, &access.epoch).await {
+            CACHE.lock().unwrap().snapshots.remove(&cmd.reply_id);
+            return Err("remote_read_expired".into());
+        }
+    }
+    Ok(page)
 }
 
 pub(super) struct PagedReply<'a> {
     sink: &'a dyn ReplySink,
     owner: Owner,
+    council: bool,
     enabled: bool,
 }
 impl<'a> PagedReply<'a> {
@@ -137,6 +160,7 @@ impl<'a> PagedReply<'a> {
         Self {
             sink,
             owner: Owner::from(cmd),
+            council: cmd.cmd_type == "council_request",
             enabled: cmd.chunked_read
                 && matches!(
                     cmd.cmd_type.as_str(),
@@ -160,10 +184,34 @@ impl<'a> PagedReply<'a> {
 impl ReplySink for PagedReply<'_> {
     fn send<'a>(&'a self, success: bool, data: Value, error: Option<String>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            let mut data = data;
+            let epoch = self
+                .council
+                .then(|| data.as_object_mut()?.remove("_councilPageEpoch"))
+                .flatten();
             if success && self.enabled {
                 let bytes = serde_json::to_vec(&data).expect("response Value serializes");
                 if bytes.len() > PAGE_THRESHOLD {
-                    let page = CACHE.lock().unwrap().insert(self.owner.clone(), bytes);
+                    let access = if self.council {
+                        let scope = data["scopeId"].as_str().unwrap_or_default();
+                        let epoch = epoch.as_ref().and_then(Value::as_str).unwrap_or_default();
+                        if !crate::council::page_current(scope, epoch).await {
+                            self.sink
+                                .send(false, Value::Null, Some("remote_read_expired".into()))
+                                .await;
+                            return;
+                        }
+                        Some(CouncilAccess {
+                            scope: scope.to_owned(),
+                            epoch: epoch.to_owned(),
+                        })
+                    } else {
+                        None
+                    };
+                    let page = CACHE
+                        .lock()
+                        .unwrap()
+                        .insert(self.owner.clone(), bytes, access);
                     match page {
                         Ok(page) => self.sink.send_binary(page.header, page.body).await,
                         Err(error) => self.sink.send(false, Value::Null, Some(error)).await,
@@ -195,7 +243,9 @@ mod tests {
         let mut cmd = command();
         let value = json!({"projection": {"cursor": 123, "events": [{"data": "中文\\\"".repeat(400_000)}]}, "events": []});
         let bytes = serde_json::to_vec(&value).unwrap();
-        let first = cache.insert(Owner::from(&cmd), bytes.clone()).unwrap();
+        let first = cache
+            .insert(Owner::from(&cmd), bytes.clone(), None)
+            .unwrap();
         cmd.reply_id = first.header["readChunk"]["id"].as_str().unwrap().into();
         let mut page = first;
         let mut restored = Vec::new();
@@ -223,7 +273,7 @@ mod tests {
         let mut cache = Cache::default();
         let mut cmd = command();
         let page = cache
-            .insert(Owner::from(&cmd), vec![0; MAX_SNAPSHOT_BYTES])
+            .insert(Owner::from(&cmd), vec![0; MAX_SNAPSHOT_BYTES], None)
             .unwrap();
         cmd.reply_id = page.header["readChunk"]["id"].as_str().unwrap().into();
         cmd.offset = 1;
@@ -238,13 +288,13 @@ mod tests {
         assert_eq!(cache.read(&cmd).unwrap_err(), "remote_read_expired");
         for _ in 0..3 {
             cache
-                .insert(Owner::from(&cmd), vec![0; MAX_SNAPSHOT_BYTES])
+                .insert(Owner::from(&cmd), vec![0; MAX_SNAPSHOT_BYTES], None)
                 .unwrap();
         }
         assert_eq!(cache.snapshots.len(), 2);
         assert_eq!(
             cache
-                .insert(Owner::from(&cmd), vec![0; MAX_SNAPSHOT_BYTES + 1])
+                .insert(Owner::from(&cmd), vec![0; MAX_SNAPSHOT_BYTES + 1], None)
                 .unwrap_err(),
             "remote_read_too_large"
         );
@@ -266,6 +316,7 @@ mod tests {
             "list_session_files",
             "list_git_commits",
             "list_settings_models",
+            "council_request",
             "list_providers",
             "list_available_skills",
             "list_skills",
@@ -326,6 +377,81 @@ mod tests {
             .unwrap();
         assert_eq!(decoded, bytes[..CHUNK_BYTES]);
         clear();
+    }
+
+    #[tokio::test]
+    async fn council_pages_cannot_be_issued_from_an_unverified_account() {
+        let _home = crate::test_support::agent::TestHome::new("council-pages");
+        let inner = crate::remote::test_support::RecordingSink::default();
+        let cmd = IncomingCmd {
+            cmd_type: "council_request".into(),
+            chunked_read: true,
+            ..command()
+        };
+        let payload = json!({"scopeId":"obsolete", "_councilPageEpoch":"old", "entries":["private".repeat(PAGE_THRESHOLD / 6)]});
+        PagedReply::new(&cmd, &inner)
+            .send(true, payload, None)
+            .await;
+        let (ok, data, error) = inner.only();
+        assert!(
+            !ok && data.is_null(),
+            "must not disclose even the first page"
+        );
+        assert_eq!(error.as_deref(), Some("remote_read_expired"));
+    }
+
+    #[tokio::test]
+    async fn council_paging_rechecks_authority_without_putting_its_token_on_the_wire() {
+        if crate::test_support::reexec_test() {
+            return;
+        }
+        let _home = crate::test_support::agent::TestHome::new("council-remote-pages");
+        let _mock = crate::test_support::agent::mock_agent();
+        let platform = crate::remote::test_support::MockPlatform::start().await;
+        crate::auth_store::set_future_login("pages-key", &format!("{}/api", platform.url()))
+            .unwrap();
+        platform.push(
+            "/client/v1/account/profile",
+            200,
+            json!({"user_id":"reader","email":""}),
+        );
+        let status = crate::council::remote(json!({"op":"status"}))
+            .await
+            .unwrap();
+        let scope = &status["scopeId"];
+        let mut data = crate::council::remote(
+            json!({"op":"enable","requestId":"start","scopeId":scope,"enabled":true}),
+        )
+        .await
+        .unwrap();
+        let mut cmd = IncomingCmd {
+            cmd_type: "council_request".into(),
+            chunked_read: true,
+            ..command()
+        };
+        let plain = crate::remote::test_support::RecordingSink::default();
+        PagedReply::new(&cmd, &plain)
+            .send(true, data.clone(), None)
+            .await;
+        assert!(plain.ok_data().get("_councilPageEpoch").is_none());
+        data["entries"] = json!(["A".repeat(PAGE_THRESHOLD + 1)]);
+        let sink = BinaryRecordingSink::default();
+        PagedReply::new(&cmd, &sink).send(true, data, None).await;
+        let (header, bytes) = sink.only();
+        assert!(!String::from_utf8(bytes)
+            .unwrap()
+            .contains("_councilPageEpoch"));
+        cmd.cmd_type = "get_read_chunk".into();
+        cmd.reply_id = header["readChunk"]["id"].as_str().unwrap().to_owned();
+        cmd.offset = CHUNK_BYTES as i64;
+        assert!(read(&cmd).await.is_ok());
+        crate::council::remote(
+            json!({"op":"enable","requestId":"stop","scopeId":scope,"enabled":false}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read(&cmd).await.unwrap_err(), "remote_read_expired");
+        assert!(!CACHE.lock().unwrap().snapshots.contains_key(&cmd.reply_id));
     }
 
     /// The page reaches the sink with its bytes *apart* from its address, which
