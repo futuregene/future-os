@@ -812,24 +812,21 @@ mod tests {
         // Idle conversations are dropped once they exceed their idle timeout and
         // the table is full. Dropping one closes its mailbox, so its worker
         // exits rather than lingering forever.
-        let writer = Arc::new(StdMutex::new(Vec::<u8>::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer({
-                let writer = writer.clone();
-                move || WriterGuard(writer.clone())
-            })
-            .with_max_level(tracing::Level::DEBUG)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-
         let conversations = Conversations::new(Arc::new(|_job, _watch| Box::pin(async {})))
             .with_limits(4, 2)
             .with_idle_timeout(Duration::ZERO);
         let sink: Arc<dyn ReplySink> = Arc::new(RecordingSink::default());
+        // The table and the worker are the only owners of each busy flag.
+        // Weak handles observe both lifetimes without keeping a mailbox open.
+        let mut workers = Vec::new();
         for index in 0..4 {
-            conversations
-                .submit(job(&format!("c{index}"), sink.clone()))
-                .await;
+            let key = format!("c{index}");
+            assert_eq!(
+                conversations.submit(job(&key, sink.clone())).await,
+                SubmitOutcome::Accepted
+            );
+            let entries = conversations.entries.lock().await;
+            workers.push((key.clone(), Arc::downgrade(&entries[&key].busy)));
         }
         // Eviction happens synchronously inside `submit`, so the table is
         // already at its limit here and two workers have lost their mailbox
@@ -842,20 +839,16 @@ mod tests {
             2,
             "four submissions must leave the table at its two-entry limit"
         );
-        // 20 s is the budget its siblings use (`email` waits 20 s, the feishu
-        // bridge 15 s). At 5 s this was the only wait in the suite observed to
-        // expire: a mutation run on a saturated machine reported "an evicted
-        // conversation's worker must exit" for a mutant of `policy.rs`, which
-        // cannot affect it. The assertion is unchanged.
+        let entries = conversations.entries.lock().await;
+        workers.retain(|(key, _)| !entries.contains_key(key));
+        drop(entries);
+        assert_eq!(workers.len(), 2);
         let stopped = crate::test_support::wait_until(
-            || {
-                let logged = String::from_utf8_lossy(&writer.lock().unwrap()).to_string();
-                logged.contains("conversation worker stopped")
-            },
+            || workers.iter().all(|(_, worker)| worker.upgrade().is_none()),
             Duration::from_secs(20),
         )
         .await;
-        assert!(stopped, "an evicted conversation's worker must exit");
+        assert!(stopped, "both evicted workers must exit");
         assert!(conversations.len().await <= 2);
     }
 
@@ -1011,21 +1004,6 @@ mod tests {
         );
     }
 
-    /// A `Write` that appends to a shared buffer, so a test can read what the
-    /// subscriber wrote.
-    struct WriterGuard(Arc<StdMutex<Vec<u8>>>);
-
-    impl std::io::Write for WriterGuard {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[tokio::test]
     async fn the_test_sink_records_a_finish() {
         // The double is part of the harness: a silent no-op there would let a
@@ -1035,16 +1013,6 @@ mod tests {
         assert_eq!(sink.finished_count(), 1);
         assert_eq!(sink.superseded_count(), 0);
         assert_eq!(sink.finished_count(), 1);
-    }
-
-    #[test]
-    fn the_log_writer_flushes_cleanly() {
-        use std::io::Write as _;
-        let writer = Arc::new(StdMutex::new(Vec::new()));
-        let mut guard = WriterGuard(writer.clone());
-        guard.write_all(b"abc").unwrap();
-        guard.flush().unwrap();
-        assert_eq!(&*writer.lock().unwrap(), b"abc");
     }
 
     #[test]
