@@ -534,6 +534,17 @@ test("edits a yearly trigger's month, day and time", async () => {
 });
 
 
+test("editing an interval task keeps its CLI anchor even when minutes display as hours", async () => {
+  const trigger = { mode: "interval", every_minutes: 120, anchor: 1_699_992_800_000 };
+  detail = taskDetail({ trigger });
+  rows = [taskRow({ trigger })];
+  await remount();
+  await openTask();
+  await act(async () => input("tasks.form.name").props.onChangeText("renamed"));
+  await act(async () => button("tasks.form.save").props.onPress());
+  expect(mockRemote.updateTask).toHaveBeenLastCalledWith("tsk_1", expect.objectContaining({ trigger }));
+});
+
 test("a day unit is stored as its minutes, like the hours beside it", async () => {
   await openTask();
   await act(async () => chip("tasks.triggerMode.interval").props.onPress());

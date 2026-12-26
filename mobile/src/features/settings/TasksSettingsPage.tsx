@@ -27,6 +27,8 @@ interface DraftTrigger {
   everyValue: string;
   /** The unit an interval is stored in; seconds is the shortest offered. */
   everyUnit: IntervalUnit;
+  /** The CLI's grid origin is not an editable field. */
+  anchor?: number;
   days: string;
   day: string;
   month: string;
@@ -128,6 +130,7 @@ function triggerFrom(detail: RemoteTaskDetail): DraftTrigger {
     time: String(trigger.time ?? "09:00"),
     everyValue: String(interval.value),
     everyUnit: interval.unit,
+    anchor: typeof trigger.anchor === "number" ? trigger.anchor : undefined,
     days: Array.isArray(trigger.days) ? (trigger.days as string[]).join(",") : "mon",
     day: String(trigger.day ?? 1),
     month: String(trigger.month ?? 12),
@@ -184,7 +187,13 @@ function triggerPayload(draft: DraftTrigger): { triggerKind: string; trigger: Re
     case "once":
       return { triggerKind: "schedule", trigger: { mode: "once", date: draft.date.trim(), time } };
     case "interval":
-      return { triggerKind: "schedule", trigger: intervalTrigger(Number(draft.everyValue) || 1, draft.everyUnit) };
+      return {
+        triggerKind: "schedule",
+        trigger: {
+          ...intervalTrigger(Number(draft.everyValue) || 1, draft.everyUnit),
+          ...(draft.anchor ? { anchor: draft.anchor } : {}),
+        },
+      };
     case "weekly": {
       return { triggerKind: "schedule", trigger: { mode: "weekly", days: selectedDays(draft.days), time } };
     }
@@ -306,6 +315,7 @@ function restoredDraft(raw: unknown, base: Draft): Draft | null {
       time: text(rawTrigger.time, base.trigger.time),
       everyValue: text(rawTrigger.everyValue, text(rawTrigger.everyMinutes, base.trigger.everyValue)),
       everyUnit: oneOf(rawTrigger.everyUnit, INTERVAL_UNITS, base.trigger.everyUnit),
+      anchor: base.trigger.anchor,
       days: text(rawTrigger.days, base.trigger.days),
       day: text(rawTrigger.day, base.trigger.day),
       month: text(rawTrigger.month, base.trigger.month),
