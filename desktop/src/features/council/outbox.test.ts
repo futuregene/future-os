@@ -135,6 +135,52 @@ it("does not let the caller's post-ack reset overwrite edits made while sending"
   expect(council.book?.pending.size).toBe(0);
 });
 
+it("keeps each legacy duty request locked by ID across restarts and revision changes", async () => {
+  const storage = await storageKey("alpha", "", host.scopeId);
+  const resume = { op: "controlDuty", id: "first", revision: 1, action: "resume" } as const;
+  const end = { ...resume, revision: 3, action: "end" } as const;
+  const other = { ...end, id: "other" };
+  const pending = [resume, end].map((item, index) => ({ key: JSON.stringify(item), op: item.op, requestId: `old-${index}`, expected: "saved" }));
+  localStorage.setItem(storage, JSON.stringify({ drafts: [], pending }));
+  await render();
+  expect(council.locked(end)).toBe(true);
+  expect(council.locked(other)).toBe(false);
+  host.receipts = [{ requestId: "old-1", status: "saved" }];
+  await restart();
+  await act(async () => {
+    await council.mutate(end);
+  });
+  expect(writes()).toEqual([]);
+  host.receipts = [{ requestId: "old-0", status: "rejected", detail: "COUNCIL_EXPIRED" }];
+  await restart();
+  expect(council.locked(end)).toBe(false);
+  expect(council.notice).toBe("dutyExpired");
+  ipc.mockRejectedValueOnce(new Error("COUNCIL_EXPIRED"));
+  await act(async () => {
+    await council.mutate(resume);
+  });
+  expect(council.locked(end)).toBe(false);
+  expect(council.notice).toBe("dutyExpired");
+  ipc.mockRejectedValueOnce(new Error("COUNCIL_EXPIRED_UNKNOWN"));
+  await act(async () => {
+    await council.mutate(resume);
+  });
+  await restart();
+  expect(council.locked(end)).toBe(true);
+  expect(council.locked(other)).toBe(false);
+  expect(writes()).toHaveLength(2);
+});
+
+it.each(["controlDuty", "{}"])("does not discard an old control lock without a known duty ID: %s", (key) => {
+  const pending = [{ key, op: "controlDuty", requestId: "old", expected: "saved" }];
+  localStorage.setItem("legacy", JSON.stringify({ drafts: [], pending }));
+  const book = new Book(host.scopeId, "legacy", vi.fn());
+  const pause = { op: "controlDuty", id: "a", action: "pause", revision: 1 } as const;
+  expect(book.reserve(pause, "other")).toBeUndefined();
+  book.reconcile([{ requestId: "old", status: "rejected" }]);
+  expect(book.reserve(pause, "other")).toBeDefined();
+});
+
 it("rotates beyond 32 unresolved IDs and releases only the matching terminal", async () => {
   const storage = await storageKey("alpha", "", host.scopeId);
   const book = new Book(host.scopeId, storage, vi.fn());

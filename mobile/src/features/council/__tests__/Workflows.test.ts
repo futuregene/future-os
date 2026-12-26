@@ -110,6 +110,111 @@ test("project memory corrections keep the original source and revision and never
   expect(mutations()[1]).toMatchObject({ op: "forgetMemory", id: "rule", projectId: "atlas", revision: 5 });
 });
 
+test("an ambiguous resume locks just this duty until the exact expiry rejection, even after reopening", async () => {
+  const confirm = dialogs();
+  const old = { ...response.duties[0]!, id: "old", state: "paused" as const, title: "Archive" };
+  response.duties.push(old);
+  await mount(screen()); await more("duties"); await openCard("Archive");
+  api.mockResolvedValueOnce({ ...response, receipt: { requestId: "other", status: "rejected", detail: "COUNCIL_EXPIRED" } });
+  await press("Resume"); await confirm();
+  const id = mutations()[0]!.requestId;
+  expect(action("End duty").props.disabled).toBeTruthy();
+  expect(messages()).not.toContain("This duty has expired");
+  await act(async () => tree.unmount());
+  old.revision++;
+  response.receipts = [{ requestId: id, status: "unknown", detail: "COUNCIL_EXPIRED" }];
+  await mount(screen()); await more("duties"); await openCard("Preflight check");
+  expect(action("Pause").props.disabled).toBeFalsy();
+  await press("Pause"); await confirm();
+  await press("Back"); await openCard("Archive");
+  expect(action("End duty").props.disabled).toBeTruthy();
+  response.receipts = [{ requestId: id, status: "rejected", detail: "COUNCIL_EXPIRED" }];
+  await more("refresh"); await flush();
+  expect(messages()).toContain("This duty has expired");
+  expect(action("End duty").props.disabled).toBeFalsy();
+  await press("End duty"); await confirm();
+  await more("receipts");
+  expect(messages()).toContain("This duty has expired");
+  expect(mutations()).toMatchObject([{ id: "old", action: "resume" }, { id: "watch", action: "pause" }, { id: "old", action: "end" }]);
+});
+
+test("a legacy duty control retains its unknown scope until a matching terminal receipt", async () => {
+  const key = storageKey("mac", "shot");
+  await writeJournal(key, { drafts: {}, pending: [{ requestId: "legacy", slot: "controlDuty" }] });
+  response.receipts = [{ requestId: "another", status: "rejected", detail: "COUNCIL_EXPIRED" }, { requestId: "legacy", status: "accepted" }];
+  await mount(screen()); await more("duties"); await openCard("Preflight check");
+  expect(action("Pause").props.disabled).toBeTruthy();
+  response.receipts = [{ requestId: "legacy", status: "saved" }];
+  await more("refresh"); await flush();
+  expect(action("Pause").props.disabled).toBeFalsy();
+  expect(mutations()).toEqual([]);
+});
+
+test("a question arriving in Activity invalidates an open rework confirmation on the accepted run", async () => {
+  const confirm = dialogs();
+  const work = setupProof(false);
+  work.sessionId = "cover";
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
+  await press("Rework"); await input("Build ID", "draft"); await input("Evidence and environment", "Missing appendix");
+  await press("Record outcome");
+  response.sessions[0]!.runId = work.runId;
+  await more("refresh"); await flush();
+  expect(action("Record outcome")).toBeUndefined();
+  await confirm();
+  expect(mutations()).toEqual([]);
+  await press("Open question");
+  expect(messages()).toContain("Which cover fits the spring issue?");
+  expect(action("600")).toBeDefined();
+});
+
+test("a question replaces all outcome controls only on its own work and keeps feedback and conversation access", async () => {
+  const work = response.entries[0]!;
+  work.sessionId = "cover";
+  response.sessions[0]!.runId = work.runId;
+  await mount(screen()); await openCard("Spring page proofs");
+  expect(action("Record outcome")).toBeUndefined();
+  expect(action("Rework")).toBeUndefined();
+  expect(action("Open source conversation and files").props.disabled).toBeFalsy();
+  await input("Feedback · r3", "Keep this opinion");
+  await press("Open question");
+  expect(messages()).toContain("Which cover fits the spring issue?");
+  await press("Pine mist. Quiet hills in the morning mist."); await input("Add a note", "Check margins");
+  await press("Back");
+  expect(field("Feedback · r3").props.value).toBe("Keep this opinion");
+  await press("Open question");
+  expect(field("Add a note").props.value).toBe("Check margins");
+  expect(mutations()).toEqual([]);
+  await press("Submit answer");
+  expect(mutations()).toMatchObject([{ op: "answer", sessionId: "cover", questionId: "cover-1", text: "Check margins" }]);
+});
+
+test.each(["project", "run", "session", "unassigned", "ambiguous"])("an unrelated question does not block outcome reporting: %s", async reason => {
+  const entry = response.entries[0]!;
+  entry.sessionId = "cover";
+  response.sessions[0]!.runId = entry.runId;
+  if (reason === "project") entry.projectId = "other";
+  if (reason === "run") entry.runId = "earlier";
+  if (reason === "session") entry.sessionId = "press";
+  if (reason === "unassigned") { delete entry.projectId; response.projects[0]!.sessionIds = []; }
+  if (reason === "ambiguous") response.projects.push({ ...response.projects[0]!, id: "duplicate" });
+  await mount(screen()); await openCard("Spring page proofs");
+  expect(action("Record outcome")).toBeDefined();
+  expect(action("Open question")).toBeUndefined();
+});
+
+test("existing dispatch carries the viewed stamp, never falls back to a new conversation after it disappears", async () => {
+  response.sessions[1]!.submitStamp = "seen-press";
+  await mount(screen()); await tab(1); await openCard("Trail journal"); await press("Print proof"); await press("Continue here");
+  await input("Delegate once", "Check the proof");
+  api.mockRejectedValueOnce(new Error("COUNCIL_STALE")); await press("Send");
+  expect(mutations()).toMatchObject([{ op: "submit", sessionId: "press", sessionStamp: "seen-press" }]);
+  expect(messages()).toContain("Check for a new question");
+  expect(field("Delegate once").props.value).toBe("Check the proof");
+  response.sessions.pop(); await more("refresh"); await flush();
+  expect(action("Send").props.disabled).toBeTruthy(); await press("Send");
+  expect(mutations()).toHaveLength(1);
+});
+
 test("duty drafts need a source, exact build, criteria and renewed expiry; revisions never turn monitoring on", async () => {
   response.incidents = [{ id: "gap", dutyId: "watch", openedAtMs: 1, evidence: "Late report" }, { id: "closed", dutyId: "watch", openedAtMs: 1, closedAtMs: 2, evidence: "Restored" }];
   response.duties.push({ ...response.duties[0]!, id: "old", state: "paused", title: "Archive" });

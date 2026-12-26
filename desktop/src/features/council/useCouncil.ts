@@ -163,10 +163,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   }, [writable, current]);
   const canSend = writable && !!snapshot?.agentAvailable && (!peer || peer.agentAvailable);
   const locked = (change: CouncilMutation) => {
-    const key = lockKey(change);
     if (change.op === "submit" && snapshot?.entries.some(item => item.kind === "work" && (item.status === "pending" || item.status === "unknown") && item.text.trim() === change.text.trim() && (!change.sessionId || item.sessionId === change.sessionId) && (!change.projectId || item.projectId === change.projectId)))
       return true;
-    return current?.book.pending.has(key) || current?.book.answered.has(key);
+    return current?.book.hasPending(change) || current?.book.answered.has(lockKey(change));
   };
 
   // Read on demand only. A preview or suggestion must never replace the live
@@ -205,6 +204,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       return;
     const { scopeId, book } = current;
     const requestId = crypto.randomUUID();
+    const message = (code: string) => code === "conflict" && change.op === "submit" && change.sessionId ? "submitChanged" : code;
     const item = book.reserve(change, requestId, draftKey);
     if (!item)
       return;
@@ -227,7 +227,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       setProjection({ ...current, enabled: result.enabled, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
       if (!receipt)
         throw new Error("COUNCIL_NO_RECEIPT");
-      setNotice(receiptNotice(receipt));
+      setNotice(message(receiptNotice(receipt)));
       // A successful caller may reset its editor or navigate away. A later
       // edit owns this slot now; the receipt still belongs on the board.
       return unchanged ? receipt : undefined;
@@ -239,11 +239,11 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       // Scope/transport/projection failures are possible after admission.
       // Only explicit pre-admission refusals can release without a receipt.
       const reason = /\bCOUNCIL_[A-Z_]+\b/.exec(String(error))?.[0].slice("COUNCIL_".length);
-      if (reason && (/^(?:CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(reason) || (change.op === "snooze" && reason === "LIMIT")))
+      if (reason && (/^(?:CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(reason) || (change.op === "snooze" && reason === "LIMIT") || (change.op === "controlDuty" && reason === "EXPIRED")))
         book.reconcile([{ requestId, status: "rejected" }]);
       if (code === "access")
         setProjection(undefined);
-      setNotice(code);
+      setNotice(message(code));
     }
     finally {
       if (token === epochRef.current) {

@@ -31,6 +31,12 @@ export function storageKey(desktopId: string, scopeId: string) {
   return `futureos.council.v1:${JSON.stringify([desktopId, scopeId])}`;
 }
 export function slot(...parts: (string | number | undefined)[]) { return JSON.stringify(parts); }
+export const dutySlot = (id: string) => slot("controlDuty", id);
+export function reserved(journal: Journal, key: string) {
+  // Older versions stored no duty ID. Only the original receipt can safely
+  // release that legacy reservation; new controls lock one duty at a time.
+  return journal.pending.some(p => p.slot === key || (p.slot === "controlDuty" && key.startsWith('["controlDuty",')));
+}
 const enqueue = createAsyncOperationQueue();
 function validDraft(key: string, draft: Draft) {
   const parts: unknown = JSON.parse(key);
@@ -69,7 +75,7 @@ export function receiptPage(pending: Journal["pending"], next?: string) {
 export function terminalReceipt(item: Journal["pending"][number], receipts: CouncilReceipt[]) {
   // Older journals predate `expected`. An answer needs a run, never just a
   // saved reservation. Legacy compose slots could also be saved ideas.
-  const expected = item.expected ?? (item.slot.startsWith('["answer",') ? "accepted" : undefined);
+  const expected = item.expected ?? (item.slot.startsWith('["answer",') ? "accepted" : item.slot === "controlDuty" ? "saved" : undefined);
   return receipts.find(r => r.requestId === item.requestId && (r.status === "rejected"
     || ((r.status === "accepted" || r.status === "saved") && (!expected || expected === r.status))));
 }

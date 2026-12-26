@@ -3,10 +3,13 @@ import { AppState } from "react-native";
 import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemoteControls } from "../../remote/RemoteContext";
 import { randomId } from "../../remote/codec";
-import { readJournal, receiptPage, reconcile, storageKey, terminalReceipt, writeJournal, type Draft, type Journal } from "./journal";
+import { dutySlot, readJournal, receiptPage, reconcile, reserved, storageKey, terminalReceipt, writeJournal, type Draft, type Journal } from "./journal";
 import { labels, useWords, type Words } from "./ui";
 
-export function problem(w: Words, code: string) {
+export function problem(w: Words, code: string, mutation?: CouncilMutation) {
+  if (mutation?.op === "submit" && mutation.sessionId && (code === "COUNCIL_STALE" || code === "COUNCIL_CONFLICT"))
+    return w("草稿已保留。请核对会话是否有新问题或已换项目，再决定是否发送。", "Your draft is saved. Check for a new question or a change of project before sending again.");
+  if (code === "COUNCIL_EXPIRED") return w("这项照看已到期。如需继续，请重新拟定并设置新的到期时间。", "This duty has expired. Revise the draft and set a new expiry to continue.");
   if (/CONFLICT|STALE|REVISION|CHANGED/.test(code)) return w("内容已变更或已处理，请刷新后核对。草稿已保留。", "Changed or already handled. Refresh to compare. Your draft is retained.");
   if (/SCOPE|AUTH|SIGN_IN|LOGIN|DISABLED|ACCESS/.test(code)) return w("账号或授权已变更，请重新核对。", "Account or access changed. Check access again.");
   if (/AGENT|BUSY|PAUSED/.test(code)) return w("助手暂时无法处理。请核对会话和项目状态。", "The assistant can’t act right now. Check the conversation and project.");
@@ -65,6 +68,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     return () => { alive.current = false; generation.current += 1; };
   }, [restore]);
   const ready = !!journal;
+  const expired = problem(w, "COUNCIL_EXPIRED");
   const apply = useCallback((reply: CouncilSnapshot, memoryFor?: string) => {
     const current = local.current;
     if (!current || reply.scopeId !== scopeId || !reply.enabled || !reply.signedIn) {
@@ -74,8 +78,13 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       void recheck();
       return false;
     }
-    const next = reconcile(current, reply.receipt ? [reply.receipt, ...reply.receipts] : reply.receipts);
-    if (next !== current) void save(next);
+    const receipts = reply.receipt ? [reply.receipt, ...reply.receipts] : reply.receipts;
+    const next = reconcile(current, receipts);
+    if (next !== current) {
+      if (receipts.some(r => r.status === "rejected" && r.detail === "COUNCIL_EXPIRED" && current.pending.some(p => p.requestId === r.requestId)))
+        setNotice(expired);
+      void save(next);
+    }
     // Every accepted snapshot is a new authority check, even if a transport
     // returned a cached object. Do not re-enable a prior preview or dialog.
     currentData.current = { ...reply };
@@ -85,7 +94,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     setAging(false);
     setFresh(true);
     return true;
-  }, [scopeId, recheck, save]);
+  }, [scopeId, recheck, save, expired]);
   const refresh = useCallback(async () => {
     if (!online || !ready || !local.current || writing.current || !alive.current) return;
     currentData.current = undefined;
@@ -134,7 +143,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     return () => { detach(); connected.current = false; clearTimeout(start); clearInterval(poll); foreground.remove(); };
   }, [online, refresh]);
   const locked = !online || !fresh || busy || loading || !journal || storageError;
-  const blocked = (slot: string) => locked || !!journal?.pending.some(item => item.slot === slot);
+  const blocked = (slot: string) => locked || reserved(journal, slot);
   function edit(slot: string, patch: Partial<Draft> | null) {
     const current = local.current;
     if (!current || !alive.current || (patch === null && current.pending.some(p => p.slot === slot))) return;
@@ -182,9 +191,10 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       if (seq === generation.current) { inspecting.current = false; setBusy(false); }
     }
   }
-  async function send(mutation: CouncilMutation, slot: string = mutation.op): Promise<CouncilReceipt | undefined> {
+  async function send(mutation: CouncilMutation, editor: string = mutation.op): Promise<CouncilReceipt | undefined> {
+    const slot = mutation.op === "controlDuty" ? dutySlot(mutation.id) : editor;
     const current = local.current;
-    if (!current || blocked(slot) || !live() || current.pending.some(p => p.slot === slot)
+    if (!current || blocked(slot) || !live() || reserved(current, slot)
         || current.drafts[slot]?.version !== journal?.drafts[slot]?.version) return;
     writing.current = true;
     setBusy(true); setNotice("");
@@ -206,7 +216,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       if (seq !== generation.current || !apply(reply)) return;
       const receipt = terminalReceipt(item, reply.receipt ? [reply.receipt, ...reply.receipts] : reply.receipts);
       if (!receipt) return;
-      setNotice(receipt.status === "rejected" && receipt.detail ? problem(w, receipt.detail)
+      setNotice(receipt.status === "rejected" && receipt.detail ? problem(w, receipt.detail, mutation)
         : labels(w)[receipt.status] + (receipt.status === "accepted" ? w(" · 不代表已完成", " · not completed yet") : ""));
       if (receipt.status !== "rejected") return receipt;
     } catch (error) {
@@ -214,10 +224,10 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       const code = errorCode(error);
       // A storage or projection error can happen *after* the effect. Keep
       // the reservation unless the host positively refused admission.
-      if (code && ((mutation.op === "snooze" && code === "COUNCIL_LIMIT") || /^(CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(code.slice("COUNCIL_".length)))) {
+      if (code && ((mutation.op === "snooze" && code === "COUNCIL_LIMIT") || (mutation.op === "controlDuty" && code === "COUNCIL_EXPIRED") || /^(CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(code.slice("COUNCIL_".length)))) {
         release();
-        setNotice(problem(w, code));
-        checkAfter = /CONFLICT|STALE|NOT_FOUND/.test(code);
+        setNotice(problem(w, code, mutation));
+        checkAfter = /CONFLICT|STALE|NOT_FOUND|EXPIRED/.test(code);
       } else { currentData.current = undefined; setFresh(false); }
       if (code && /SCOPE|AUTH|SIGN_IN|LOGIN|DISABLED|ACCESS/.test(code)) {
         currentData.current = undefined; setData(undefined); setFresh(false); void recheck();

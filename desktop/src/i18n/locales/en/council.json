@@ -34,6 +34,7 @@
   "agentOffline": "The assistant is unavailable. You can’t check progress or send work right now.",
   "access": "Your account or permissions changed. Check the selected computer.",
   "conflict": "Changed or already handled. Go back to see the latest version.",
+  "submitChanged": "Your draft is saved. Check for a new question or a change of project before sending again.",
   "blocked": "Work is paused, restricted or waiting for a reply. Check the original conversation.",
   "modelError": "Check which assistants are available for this step in work settings.",
   "invalid": "Check the input, scope and time limits.",
@@ -133,6 +134,9 @@
     "rejected": "Rejected"
   },
   "outcome": "Outcome",
+  "dutyExpired": "This duty has expired. Revise the draft and set a new expiry to continue.",
+  "answerBeforeReview": "This work is waiting for your answer. Reply before recording an outcome.",
+  "openQuestion": "Open question",
   "recordOutcome": "Record outcome",
   "outcomeHint": "Record the version you can try, then verify that same version against the requirements. Verification does not release it.",
   "run": "Run: {{id}}",

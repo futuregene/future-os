@@ -34,6 +34,16 @@ export function questionFor(board: Board, session: CouncilSession): Question | n
   return { ...session, context: councilBrief(board.snapshot, session), question: session.question, project: owner(board, session.id), reminder };
 }
 
+export function workQuestion(board: Board, entry: CouncilEntry) {
+  const { sessionId, projectId, runId } = entry;
+  if (!sessionId || !projectId || !runId)
+    return;
+  const sessions = board.snapshot.sessions.filter(s => s.id === sessionId);
+  const owners = board.snapshot.projects.filter(p => p.sessionIds.includes(sessionId));
+  if (sessions.length === 1 && sessions[0]!.runId === runId && owners.length === 1 && owners[0]!.id === projectId)
+    return questionFor(board, sessions[0]!);
+}
+
 export function questionKey(item: Question) {
   return JSON.stringify([item.id, item.project?.id, item.question.id, item.question.mode, item.question.title, item.question.context, item.question.options.map(o => [o.id, o.label, o.note])]);
 }

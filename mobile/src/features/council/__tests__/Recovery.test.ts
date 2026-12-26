@@ -44,6 +44,10 @@ test("restored draft data rejects wrong types and duplicate receipt IDs before a
 });
 
 test("error messages explain safe next steps rather than echoing opaque host responses", () => {
+  const submit = { op: "submit", sessionId: "press", intent: "explore", phase: "plan", text: "Try", accept: "" } as const;
+  expect(problem(zh => zh, "COUNCIL_CONFLICT", submit)).toContain("会话是否有新问题或已换项目");
+  expect(problem(zh => zh, "COUNCIL_EXPIRED")).toContain("重新拟定");
+  expect(problem(zh => zh, "COUNCIL_EXPIRED_UNKNOWN")).not.toContain("重新拟定");
   for (const [code, phrase] of Object.entries({ CONFLICT: "already handled", ACCESS: "Account", BUSY: "Check", DUTY_BLOCKED: "duty", LIMIT: "limit", MODEL: "Model", TRIAL: "Trial", MEMORY: "memory", UNRECOGNIZED: "declined" })) {
     expect(problem((_, en) => en, `COUNCIL_${code} private text`)).toContain(phrase);
     expect(problem(zh => zh, `COUNCIL_${code} private text`)).not.toContain("private text");
@@ -153,6 +157,30 @@ test("storage reads and old draft move confirmations are inert after the user ed
   controller.preference({ all: true });
   const saved = await readJournal(storageKey("mac", "shot"));
   expect(saved.all).toBeUndefined(); expect(saved.drafts[key]?.text).toBe("v2");
+});
+
+test("only an exact duty expiry releases the control, and a similar transport error never resends", async () => {
+  const resume = { op: "controlDuty", id: "watch", revision: 1, action: "resume" } as const;
+  const key = slot("controlDuty", "watch");
+  await mount(createElement(Harness));
+  api.mockImplementationOnce(async (_, req) => {
+    if (req.op !== "controlDuty") throw new Error("expected resume");
+    return { ...response, receipt: { requestId: req.requestId, status: "rejected", detail: "COUNCIL_EXPIRED" } };
+  });
+  await act(async () => { expect(await controller.send(resume)).toBeUndefined(); });
+  expect(controller.blocked(key)).toBe(false);
+  expect(controller.notice).toContain("This duty has expired");
+  api.mockRejectedValueOnce(new Error("COUNCIL_EXPIRED"));
+  await act(async () => { await controller.send(resume); });
+  expect(controller.blocked(key)).toBe(false);
+  expect(controller.notice).toContain("This duty has expired");
+  api.mockRejectedValueOnce(new Error("COUNCIL_EXPIRED_UNKNOWN"));
+  await act(async () => { await controller.send(resume); });
+  await act(async () => controller.refresh());
+  expect(controller.blocked(key)).toBe(true);
+  expect(controller.blocked(slot("controlDuty", "another"))).toBe(false);
+  await act(async () => { await controller.send({ ...resume, action: "end" }); });
+  expect(mutations()).toHaveLength(3);
 });
 
 test("a rejected reminder limit releases only that reservation; another pending destination stays protected", async () => {

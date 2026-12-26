@@ -96,14 +96,14 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
   const { text, accept, model, phase, intent, refs } = draft;
   // A draft can outlive its recipient selection. Sharing consent cannot.
   const [consent, setConsent] = useState<{ refs: Reference[]; receiver: string }>();
-  const receiver = JSON.stringify([project?.revision, session?.model, board.peer?.bridgeInstanceId, board.snapshot.policy.revision]);
+  const receiver = JSON.stringify([project?.revision, session?.model, session?.submitStamp, board.peer?.bridgeInstanceId, board.snapshot.policy.revision]);
   const crossProject = consent?.refs === refs && consent.receiver === receiver;
   const stale = refs.some(ref => !board.snapshot.entries.some(item => sameReference(ref, item)));
   const crossing = refs.some(ref => !project || ref.projectId !== project.id);
   const references = refs.length ? refs.map(({ id, title }) => ({ id, title })) : undefined;
   const work = intent === "delegate" || intent === "explore";
   const mutation: CouncilMutation | null = work
-    ? { op: "submit", projectId: project?.id, sessionId: session?.id, cwd: target.cwd || undefined, intent, text, accept, phase, model: model || undefined, references, crossProject: (crossing && crossProject) || undefined }
+    ? { op: "submit", projectId: project?.id, sessionId: session?.id, sessionStamp: session?.submitStamp, cwd: target.cwd || undefined, intent, text, accept, phase, model: model || undefined, references, crossProject: (crossing && crossProject) || undefined }
     : intent === "idea" ? { op: "saveEntry", kind: "idea", text, projectId: project?.id } : null;
   const blocked = project?.paused || session?.status === "approval" || !!session?.question || (!!model && !models.includes(model));
   const disabled = !text.trim() || invalid || board.busy || (work && (blocked || !board.canSend || stale || (crossing && (!project || !crossProject)))) || (mutation && (!board.writable || board.locked(mutation)));

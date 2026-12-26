@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import { councilNeedsAttention, type CouncilDuty } from "@future-os/remote-protocol";
 import { Action, Card, Content, Field, Pick, confirmAction, time, useStyles, useWords, type Words } from "./ui";
 import type { ScreenProps } from "./routes";
-import { slot } from "./journal";
+import { dutySlot, slot } from "./journal";
 
 const hour = 3_600_000;
 const day = 24 * hour;
@@ -46,7 +46,7 @@ export function Duties({ c, push, dutyId }: ScreenProps & { dutyId?: string }) {
       {d.lastCheckMs && <Text style={s.hint}>{time(d.lastCheckMs)}</Text>}
       <Text style={s.hint}>{w("只看这个会话对指定版本的验收记录。不自动修复、付费或发布。暂停不会取消已开始的工作。", "Tracks reviews of this version in this conversation only. No automatic fixes, spending or publishing. Pausing won’t cancel work already started.")}</Text>
       <View style={s.wrap}>{controls.map(action => <Action key={action} label={l[action]} primary={action !== "end"} danger={action === "end"}
-        disabled={c.blocked("controlDuty") || (!!p?.paused && (action === "activate" || action === "resume"))}
+        disabled={c.blocked(dutySlot(d.id)) || (!!p?.paused && (action === "activate" || action === "resume"))}
         onPress={() => confirmAction(w, `${l[action]}?`, `${c.host} · ${p?.name} · ${d.title} · ${d.target}`, () => void c.send({ op: "controlDuty", id: d.id, revision: d.revision, action }))} />)}</View>
       {d.state !== "ended" && <Action label={w("修改并重新拟定", "Revise as draft")} onPress={() => push({ page: "dutyForm", projectId: d.projectId, dutyId: d.id })} />}
     </Card>

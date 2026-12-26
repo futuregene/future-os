@@ -38,7 +38,7 @@ export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }
       {!stale && original && <Row title={original.title} note={t("originalWork")} onClick={() => desk.go({ kind: "entry", entry: original })} />}
       <Fact label={t("accept")} text={entry.accept} />
       <Fact label={t("evidence")} text={entry.evidence} />
-      {!stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} entry={entry} board={board} />}
+      {!stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} entry={entry} desk={desk} />}
       {entry.kind === "result" && !excerpt && <small>{t("noPreview")}</small>}
       {sessionId && <SourceLink desk={desk} sessionId={sessionId} disabled={stale} />}
       {runId && <RecordDetails text={t("run", { id: runId })} />}
@@ -105,6 +105,7 @@ export function Receipts({ desk }: { desk: Desk }) {
         return (
           <div className="cc-stack cc-divider" key={receipt.requestId}>
             <b>{t(`receipt.${receipt.status}`)}</b>
+            {receipt.status === "rejected" && receipt.detail === "COUNCIL_EXPIRED" && <small>{t("dutyExpired")}</small>}
             <RecordDetails text={[receipt.requestId, receipt.runId, receipt.sessionId].filter(Boolean).join(" · ")} />
             {entry && <Row title={entry.title} onClick={() => desk.go({ kind: "entry", entry })} />}
             {receipt.sessionId && <SourceLink desk={desk} sessionId={receipt.sessionId} />}

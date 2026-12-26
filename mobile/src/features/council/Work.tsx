@@ -5,7 +5,7 @@ import { useRemoteControls } from "../../remote/RemoteContext";
 import { Preview, sameEntry, useProof } from "./Preview";
 import { ReferencePicker, referenceScope, Suggestion } from "./Routing";
 import { type Draft, slot } from "./journal";
-import { composeKey, projectFor, type ScreenProps, type Target } from "./routes";
+import { composeKey, projectFor, workQuestion, type ScreenProps, type Target } from "./routes";
 import { Action, Card, Content, Disclosure, Field, Pick, confirmAction, labels, time, useStyles, useWords } from "./ui";
 
 export function Compose({ c, back, push, target: initial }: ScreenProps & { target: Target }) {
@@ -25,7 +25,7 @@ export function Compose({ c, back, push, target: initial }: ScreenProps & { targ
   const phase = draft.phase ?? (intent === "explore" ? "plan" : "implement");
   const refs = draft.references ?? [];
   const { references, stale, crosses, needsTarget } = referenceScope(c.data, refs, target);
-  const consentKey = slot(key, draft.version, project?.revision, session?.model, draft.model, ...refs.map(r => c.data.entries.find(e => e.id === r.id)?.revision));
+  const consentKey = slot(key, draft.version, project?.revision, session?.model, session?.submitStamp, draft.model, ...refs.map(r => c.data.entries.find(e => e.id === r.id)?.revision));
   const approved = consent === consentKey;
   const original = c.data.entries.find(x => x.id === target.workId);
   const invalid = (projectId && !project) || (sessionId && (!session || projectFor(c.data, sessionId)?.id !== projectId))
@@ -60,7 +60,7 @@ export function Compose({ c, back, push, target: initial }: ScreenProps & { targ
       return;
     }
     const mutation: CouncilMutation = intent === "idea" ? { op: "saveEntry", kind: "idea", text: draft.text, projectId } : {
-      op: "submit", projectId, sessionId, cwd: sessionId ? undefined : cwd, text: draft.text, accept: draft.accept ?? "", intent,
+      op: "submit", projectId, sessionId, sessionStamp: session?.submitStamp, cwd: sessionId ? undefined : cwd, text: draft.text, accept: draft.accept ?? "", intent,
       phase, model: sessionId ? undefined : draft.model || undefined, references, crossProject: crosses && approved ? true : undefined,
     };
     if (crosses) setConsent(undefined);
@@ -127,6 +127,7 @@ export function EntryDetail({ c, push, entry, back }: ScreenProps & { entry: Cou
   const { id, projectId } = entry;
   const current = c.data.entries.find(e => e.id === id);
   const changed = !sameEntry(entry, current);
+  const question = !changed && workQuestion(c.data, entry);
   const proof = useProof(c, entry, changed);
   const revision = entry.revision;
   const feedback = slot("feedback", projectId, id, entry.buildId);
@@ -173,7 +174,11 @@ export function EntryDetail({ c, push, entry, back }: ScreenProps & { entry: Cou
       <Field multiline label={`${w("反馈", "Feedback")} · ${entry.buildId}`} value={text} onChangeText={value => c.edit(feedback, { text: value })} />
       <Action primary label={w("只记下意见，先不修改", "Record feedback only")} disabled={!text.trim() || changed || c.blocked(feedback)} onPress={() => void c.send({ op: "feedback", sourceId: id, revision, buildId: entry.buildId!, text }, feedback)} />
     </Card>}
-    {entry.kind === "work" && !!entry.runId && !changed && <Card>
+    {question && <Card>
+      <Text style={s.text}>{w("这项工作正在等你答复。请先回答问题，再记录交付或验收结果。", "This work is waiting for your answer. Reply before recording an outcome.")}</Text>
+      <Action primary label={w("打开待答问题", "Open question")} onPress={() => push({ page: "focus", batch: [question] })} />
+    </Card>}
+    {entry.kind === "work" && !!entry.runId && !changed && !question && <Card>
       <Text style={s.title}>{w("记录交付与验收", "Record delivery and verification")}</Text>
       <View style={s.wrap}>{(["delivered", "verified", "rework", "failed"] as const).map(v => <Action key={v} label={l[v]} selected={outcome === v} disabled={v === "verified" && entry.status !== "delivered"} onPress={() => setOutcome(v)} />)}</View>
       <Field label={w("版本编号", "Build ID")} value={fixed ? build : draft?.build ?? entry.buildId ?? ""} editable={!fixed} onChangeText={value => c.edit(outcomeKey, { build: value })} />

@@ -29,7 +29,9 @@ export function councilError(error: unknown) {
     return "access";
   if (/STALE|CONFLICT|REVISION|NOT_FOUND/.test(code))
     return "conflict";
-  if (/PAUSED|BUSY|BLOCK|BUDGET|LIMIT|DENIED|PROTECTED|PERMISSION|EXPIRED/.test(code))
+  if (code === "COUNCIL_EXPIRED")
+    return "dutyExpired";
+  if (/PAUSED|BUSY|BLOCK|BUDGET|LIMIT|DENIED|PROTECTED|PERMISSION/.test(code))
     return "blocked";
   if (code === "COUNCIL_AGENT_UNAVAILABLE")
     return "agentOffline";

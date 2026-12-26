@@ -1,7 +1,9 @@
 import type { CouncilArtifact, CouncilEntry, CouncilMutation, CouncilPreview } from "@future-os/remote-protocol";
+import type { Desk } from "./navigation";
 import type { Board } from "./useCouncil";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { workQuestion } from "./navigation";
 import { canPreview, checkedPreview } from "./proof";
 import { Confirm, RecordDetails } from "./Shared";
 
@@ -66,7 +68,9 @@ function Outcome({ entry, board, previews }: { entry: CouncilEntry; board: Board
 }
 
 /** At most two run-bound previews are held, only for this detail and connection. */
-export function WorkEvidence({ board, entry }: { board: Board; entry: CouncilEntry }) {
+export function WorkEvidence({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
+  const { board } = desk;
+  const question = workQuestion(board, entry);
   const { t } = useTranslation("council");
   const [previews, setPreviews] = useState<CouncilPreview[]>([]);
   const [loaded, setLoaded] = useState<string[]>([]);
@@ -145,9 +149,16 @@ export function WorkEvidence({ board, entry }: { board: Board; entry: CouncilEnt
           </div>
         )}
       </section>
-      {entry.runId && entry.sessionId && ["accepted", "delivered", "verified", "rework", "failed"].includes(entry.status) && (
-        <Outcome entry={entry} board={board} previews={previews.filter(p => p.mime === "text/plain" || loaded.includes(p.id))} />
-      )}
+      {question
+        ? (
+            <div className="cc-stack">
+              <p>{t("answerBeforeReview")}</p>
+              <button type="button" className="cc-primary" onClick={() => desk.go({ kind: "review", questions: [question] })}>{t("openQuestion")}</button>
+            </div>
+          )
+        : entry.runId && entry.sessionId && ["accepted", "delivered", "verified", "rework", "failed"].includes(entry.status) && (
+          <Outcome entry={entry} board={board} previews={previews.filter(p => p.mime === "text/plain" || loaded.includes(p.id))} />
+        )}
     </>
   );
 }

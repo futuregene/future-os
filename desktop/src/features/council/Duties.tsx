@@ -134,15 +134,18 @@ export function DutyDetail({ desk, duty }: { desk: Desk; duty: CouncilDuty }) {
         </div>
       ))}
       <div className="cc-row">
-        {controls[state].map(action => (
-          <Confirm
-            key={`${revision}:${action}`}
-            label={t(`action.${action}`)}
-            disabled={!board.writable || ((action === "activate" || action === "resume") && project?.paused)}
-            detail={`${board.host} · ${title} · ${target} · ${t("controlHint")}`}
-            onConfirm={() => void board.mutate({ op: "controlDuty", id, revision, action })}
-          />
-        ))}
+        {controls[state].map((action) => {
+          const change = { op: "controlDuty", id, revision, action } as const;
+          return (
+            <Confirm
+              key={`${revision}:${action}`}
+              label={t(`action.${action}`)}
+              disabled={!board.writable || board.locked(change) || ((action === "activate" || action === "resume") && project?.paused)}
+              detail={`${board.host} · ${title} · ${target} · ${t("controlHint")}`}
+              onConfirm={() => void board.mutate(change)}
+            />
+          );
+        })}
       </div>
       {state !== "ended" && (
         <details>

@@ -7,7 +7,7 @@ import { readableDeviceName } from "../../remote/deviceName";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { useGate } from "./Gate";
-import { useCouncil, type Controller } from "./useCouncil";
+import { problem, useCouncil, type Controller } from "./useCouncil";
 import { Action, Brand, Card, Content, Disclosure, confirmAction, labels, time, useInk, useStyles, useWords } from "./ui";
 import { answerKey, composeKey, questions, type Route, type ScreenProps, type Tab } from "./routes";
 import { Board } from "./Board";
@@ -214,6 +214,7 @@ function Detail({ route, covered, ...props }: ScreenProps & { route: Route; cove
       {c.journal.pending.filter(x => !c.data.receipts.some(r => r.requestId === x.requestId)).map(item => <Card key={item.requestId}><Text style={s.warn}>{l.unknown}</Text><Disclosure label={w("查看发送编号", "Delivery details")}><Text selectable style={s.hint}>{item.requestId}</Text></Disclosure></Card>)}
       {!c.data.receipts.length && !c.journal.pending.length && <Text style={s.text}>{w("还没有投递记录。", "No receipts to show yet.")}</Text>}
       {c.data.receipts.map(r => <Card key={r.requestId}><Text style={s.title}>{[l[r.status], c.data.entries.find(x => x.id === r.entryId)?.title ?? c.data.sessions.find(x => x.id === r.sessionId)?.title].filter(Boolean).join(" · ")}</Text>
+        {r.status === "rejected" && r.detail === "COUNCIL_EXPIRED" && <Text style={s.hint}>{problem(w, r.detail)}</Text>}
         <Disclosure label={w("查看发送编号", "Delivery details")}><Text selectable style={s.hint}>{r.requestId}</Text>
         {!!r.runId && <Text selectable style={s.hint}>{w("运行编号", "Run")} · {r.runId}</Text>}</Disclosure>
         {r.sessionId && <Action label={w("原会话", "Conversation")} disabled={!c.canOpen(r.sessionId)} onPress={() => c.openSession(r.sessionId!)} />}

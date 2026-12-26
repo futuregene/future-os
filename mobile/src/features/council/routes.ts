@@ -20,13 +20,22 @@ export const composeKey = (t: Target) => slot("compose", t.projectId, t.sessionI
 export const answerKey = ({ session, projectId }: Question) => slot("answer", projectId, session.id, session.question?.id);
 export const projectFor = (data: CouncilSnapshot, sessionId: string): CouncilProject | undefined =>
   data.projects.find(project => project.sessionIds.includes(sessionId));
+function questionFor(data: CouncilSnapshot, session: CouncilSession): Question {
+  const project = projectFor(data, session.id);
+  const reminder = data.attention?.find(a => a.sessionId === session.id && a.questionId === session.question?.id);
+  const invitation = councilBrief(data, session).kind === "invitation";
+  return { session, projectId: project?.id, invitation, reminder };
+}
+export function workQuestion(data: CouncilSnapshot, entry: CouncilEntry) {
+  if (entry.kind !== "work" || !entry.sessionId || !entry.runId || !entry.projectId) return;
+  const session = data.sessions.find(s => s.id === entry.sessionId && s.runId === entry.runId);
+  if (!session) return;
+  const item = questionFor(data, session);
+  if (item.projectId === entry.projectId && currentQuestion(data, item)) return item;
+}
 export function questions(data: CouncilSnapshot): Question[] {
-  return data.sessions.filter(session => session.question?.id && session.status === "waiting").map(session => {
-    const project = projectFor(data, session.id);
-    const reminder = data.attention?.find(a => a.sessionId === session.id && a.questionId === session.question?.id);
-    const invitation = councilBrief(data, session).kind === "invitation";
-    return { session, projectId: project?.id, invitation, reminder };
-  }).sort((a, b) => (a.reminder?.dueMs ?? Infinity) - (b.reminder?.dueMs ?? Infinity) || Number(a.invitation) - Number(b.invitation));
+  return data.sessions.filter(session => session.question?.id && session.status === "waiting").map(session => questionFor(data, session))
+    .sort((a, b) => (a.reminder?.dueMs ?? Infinity) - (b.reminder?.dueMs ?? Infinity) || Number(a.invitation) - Number(b.invitation));
 }
 export function wakeAt({ reminder }: Question) {
   return Math.min(reminder?.untilMs ?? 0, reminder?.dueMs ?? Infinity);

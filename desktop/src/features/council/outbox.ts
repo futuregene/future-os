@@ -46,6 +46,7 @@ export function lockKey(change: CouncilMutation) {
   switch (change.op) {
     case "saveMemory": return JSON.stringify([change.op, change.memory.projectId, change.memory.id]);
     case "saveDuty": return JSON.stringify([change.op, change.duty.projectId, change.duty.id]);
+    case "controlDuty": return JSON.stringify([change.op, change.id]);
     case "saveProject": return JSON.stringify([change.op, change.id]);
     case "savePolicy": return JSON.stringify([change.op, change.policy.revision, change.policy.frozen]);
     case "feedback": return JSON.stringify([change.op, change.sourceId, change.revision]);
@@ -180,9 +181,27 @@ export class Book {
       this.flush();
   }
 
+  hasPending(change: CouncilMutation) {
+    if (this.pending.has(lockKey(change)))
+      return true;
+    // The old key serialized the entire control, including revision and
+    // action. Keep all original request IDs until each one is settled.
+    return change.op === "controlDuty" && [...this.pending.values()].some((item) => {
+      if (item.op !== "controlDuty" || item.key.startsWith("["))
+        return false;
+      try {
+        const { id } = JSON.parse(item.key);
+        return !id || id === change.id;
+      }
+      catch {
+        return true; // No way to tell which duty an opaque old lock belongs to.
+      }
+    });
+  }
+
   reserve(change: CouncilMutation, requestId: string, editor?: string) {
     const key = lockKey(change);
-    if (this.pending.has(key))
+    if (this.hasPending(change))
       return;
     let draftKey = editor && slot(editor);
     if (change.op === "saveMemory") {

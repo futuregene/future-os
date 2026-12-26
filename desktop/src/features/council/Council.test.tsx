@@ -715,6 +715,28 @@ describe("council decisions and evidence", () => {
     expect(mutations()).toEqual([]);
   });
 
+  it("locks all actions on the same duty until the matching expiry rejection arrives", async () => {
+    local.duties[0]!.state = "paused";
+    send = async snapshot => ({ ...snapshot, receipt: { requestId: "other", status: "rejected", detail: "COUNCIL_EXPIRED" } });
+    await render();
+    await click("Projects");
+    await click("Ongoing care");
+    await act(async () => find(".cc-detail .cc-group .cc-item").click());
+    await click("Resume");
+    await click("Confirm: Resume");
+    expect(button("End").disabled).toBe(true);
+    const { input } = mutations()[0]!;
+    if (input.op !== "controlDuty")
+      throw new Error("Expected a duty control");
+    local.receipts.push({ requestId: input.requestId, status: "rejected", detail: "COUNCIL_EXPIRED" });
+    await click("Refresh");
+    expect(button("End").disabled).toBe(false);
+    expect(find(".cc-status").textContent).toContain("This duty has expired");
+    await click("Receipts");
+    expect(find(".cc-detail").textContent).toContain("This duty has expired");
+    expect(mutations()).toHaveLength(1);
+  });
+
   it("requires explicit target confirmation for a duty, and uses real revisions for policy and participation", async () => {
     await render();
     await act(async () => find(".cc-group:last-child .cc-item").click());
@@ -1418,9 +1440,33 @@ describe("routing without implicit consent", () => {
     expect(mutations()).toEqual([]);
   });
 
+  it("uses the unassigned conversation’s displayed stamp, retains a refused draft and never falls back to new work", async () => {
+    const session = remote.sessions[0]!;
+    session.status = "idle";
+    delete session.question;
+    session.submitStamp = "unassigned-version";
+    remote.projects[0]!.sessionIds = [];
+    send = async (view, input) => ({ ...view, receipt: { requestId: input.requestId, status: "rejected", detail: "COUNCIL_STALE" } });
+    await render();
+    await change(host, peerKey(device));
+    await click("Choose target and acceptance criteria");
+    await change(".cc-compose-options label:nth-child(2) select", "cover");
+    await change(text, "Keep in this conversation");
+    await click("Submit");
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "submit", sessionId: "cover", sessionStamp: "unassigned-version", projectId: undefined } }]);
+    expect(find(".cc-status").textContent).toContain("Check for a new question");
+    remote.sessions.shift();
+    await click("Refresh");
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep in this conversation");
+    expect(button("Submit").disabled).toBe(true);
+    await click("Submit");
+    expect(mutations()).toHaveLength(1);
+  });
+
   it("copies to an existing conversation only on request and leaves its original model in charge", async () => {
     const session = local.sessions[0]!;
     session.status = "idle";
+    session.submitStamp = "seen-cover";
     delete session.question;
     inspect = async view => ({ ...view, suggestion: { reason: "explicit", projectId: "issue", sessionId: "cover", alternatives: [] } });
     await render();
@@ -1434,7 +1480,7 @@ describe("routing without implicit consent", () => {
     expect(container.querySelector(model)).toBeNull();
     expect(mutations()).toHaveLength(0);
     await click("Submit");
-    expect(mutations()).toMatchObject([{ input: { op: "submit", sessionId: "cover", projectId: "issue", text: "same project", model: undefined } }]);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", sessionId: "cover", sessionStamp: "seen-cover", projectId: "issue", text: "same project", model: undefined } }]);
   });
 });
 
@@ -1605,6 +1651,69 @@ describe("scoped work and responsibility", () => {
     expect(button("Verified").disabled).toBe(true);
     expect(find<HTMLInputElement>("input[aria-label='Build ID']").value).toBe("");
     expect(mutations()).toEqual([]);
+  });
+
+  it("replaces a pending rework confirmation when the accepted run asks a question in Activity", async () => {
+    const work = local.entries[0]!;
+    work.status = "accepted";
+    delete work.buildId;
+    await render();
+    await click("Activity");
+    await tap(".cc-group:last-child .cc-item");
+    await change("select[aria-label=Outcome]", "rework");
+    await change("input[aria-label='Build ID']", "draft");
+    await change("textarea[aria-label='Verification evidence']", "Missing appendix");
+    await click("Rework needed");
+    expect(button("Confirm: Rework needed").disabled).toBe(false);
+    local.sessions[1]!.runId = work.runId;
+    await click("Refresh");
+    expect(find(".cc-detail").textContent).not.toContain("Rework needed");
+    await click("Open question");
+    expect(find(".cc-brief h1").textContent).toBe(local.sessions[1]!.question!.title);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("opens only the question for this exact work instead of recording an outcome", async () => {
+    const session = remote.sessions[1]!;
+    session.runId = remote.entries[0]!.runId;
+    await render();
+    await change(host, peerKey(device));
+    await tap(".cc-output");
+    expect(find(".cc-detail").textContent).not.toContain("Record outcome");
+    expect(button("Open conversation").disabled).toBe(false);
+    await change("textarea[aria-label='Report a problem or suggest a change']", "Keep this feedback");
+    await click("Open question");
+    expect(find(".cc-brief h1").textContent).toBe(session.question!.title);
+    await tap(".cc-option");
+    await change(note, "Check memory first");
+    await escape();
+    expect(find<HTMLTextAreaElement>(note).value).toBe("Keep this feedback");
+    await click("Open question");
+    expect(find<HTMLTextAreaElement>(note).value).toBe("Check memory first");
+    expect(mutations()).toEqual([]);
+    await click("Send answer");
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "answer", sessionId: "search", questionId: "search-v5", text: "Check memory first" } }]);
+  });
+
+  it.each(["project", "run", "session", "unassigned", "ambiguous"])("does not redirect an unrelated work item: %s", async (reason) => {
+    const work = local.entries[0]!;
+    local.sessions[1]!.runId = work.runId;
+    if (reason === "project")
+      work.projectId = "issue";
+    if (reason === "run")
+      work.runId = "previous";
+    if (reason === "session")
+      work.sessionId = "other";
+    if (reason === "unassigned") {
+      delete work.projectId;
+      local.projects[1]!.sessionIds = [];
+    }
+    if (reason === "ambiguous")
+      local.projects[0]!.sessionIds.push("search");
+    await render();
+    await tap(".cc-output");
+    expect(find(".cc-detail").textContent).toContain("Record outcome");
+    expect(find(".cc-detail").textContent).not.toContain("Open question");
   });
 
   it("ties rework to the delivered version rather than a proposed replacement", async () => {
