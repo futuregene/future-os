@@ -17,7 +17,6 @@ import {
   ListChecks,
   MessageSquare,
   MonitorSmartphone,
-  Mountain,
   PanelLeft,
   Pin,
   Plus,
@@ -28,6 +27,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { APPS_GLYPH } from "../../features/apps/appIcons";
+import { CouncilIcon } from "../../features/council/CouncilIcon";
 import { useCommand } from "../../features/keyboard/commands";
 import { archivedRemoteShelves, filterArchivedRemoteShelves, groupMergedRows, mergeConversations, rowKey } from "../../features/remote-peer/mergeConversations";
 import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
@@ -2077,7 +2077,7 @@ export function ActivityRail({
                       can reorder and hide the standing entries below it, never
                       this one. */}
                   <NavButton icon={SquarePen} label={t("activityRail.newChat")} onClick={() => onNewChat()} primary />
-                  {councilEnabled && <NavButton icon={Mountain} indicator={councilDot} label={t("council:brand")} active={active === "council"} onClick={() => onChange("council")} />}
+                  {councilEnabled && <NavButton icon={CouncilIcon} indicator={councilDot} label={t("council:brand")} active={active === "council"} onClick={() => onChange("council")} />}
                   {railNav.entries.map((entry) => {
                     if (!entry.visible)
                       return null;
@@ -2798,7 +2798,7 @@ export function ActivityRail({
                   <IconButton
                     icon={(
                       <span className="relative inline-flex">
-                        <Mountain className="size-4" />
+                        <CouncilIcon className="size-4" />
                         {councilDot}
                       </span>
                     )}

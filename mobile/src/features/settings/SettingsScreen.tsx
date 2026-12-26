@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ComponentType, type Ref } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
-import { Archive, ArrowLeft, Blocks, Boxes, CalendarClock, Check, KeyRound, MessageSquare, MessagesSquare, Monitor, Mountain, ShieldCheck, type LucideIcon } from "lucide-react-native";
+import { Archive, ArrowLeft, Blocks, Boxes, CalendarClock, Check, KeyRound, MessageSquare, MessagesSquare, Monitor, ShieldCheck } from "lucide-react-native";
 import { Button } from "../../components/Button";
 import { LanguageSettings } from "../../i18n/LanguageSettings";
 import { getTaskFinishedReminders, initializeTaskFinishedReminders, setTaskFinishedReminders, subscribeTaskFinishedReminders } from "../../notifications/preferences";
@@ -18,6 +18,7 @@ import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
 import { ComputerUseSettingsPage } from "./ComputerUseSettingsPage";
 import { CustomProviderPage } from "./CustomProviderPage";
 import { FollowAccountPage } from "./FollowAccountPage";
+import { CouncilIcon } from "../council/CouncilIcon";
 import { CouncilSettings } from "../council/Gate";
 import { FusionSettingsPage } from "./FusionSettingsPage";
 import { ModelsSettingsPage } from "./ModelsSettingsPage";
@@ -495,7 +496,7 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
    * a label editable while the machine is switched off.
    */
   function renderDeviceHome() {
-    function entry(name: TitledSettingsPage, Icon: LucideIcon, detail?: string) {
+    function entry(name: TitledSettingsPage, Icon: ComponentType<{ color: string; size: number }>, detail?: string) {
       const supportedPage = searchableDevicePage(name);
       const needsUpdate = !supportedPage && (name === "computerUse" || name === "fusion" || name === "council");
       return <SettingsLink
@@ -541,7 +542,7 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
                 <SettingsGroup>
                   {entry("reply", MessageSquare)}
                   {entry("storage", Archive, archive ? t("desktopSettings.archiveAfter", { days: resource.data?.autoArchiveIdleDays ?? 30 }) : undefined)}
-                  {entry("council", Mountain)}
+                  {entry("council", CouncilIcon)}
                   {entry("tasks", CalendarClock)}
                 </SettingsGroup>
               </SettingsSection>

@@ -11,6 +11,7 @@ import { startWindowDrag } from "../../lib/windowDrag";
 import { ActivityList, All, Today } from "./Briefs";
 import { targetIssue } from "./client";
 import { Composer } from "./Composer";
+import { CouncilIcon } from "./CouncilIcon";
 import { Generating } from "./Discovery";
 import { DutyDetail, DutyForm, DutyList } from "./Duties";
 import { EntryDetail, Receipts } from "./Entries";
@@ -265,10 +266,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
         <header className="cc-bar" onMouseDown={startWindowDrag}>
           <div className={isMacOS ? "cc-top cc-mac" : "cc-top"}>
             <button type="button" className="cc-brand" onClick={() => guiding ? closeTour() : navigate("today")}>
-              <svg viewBox="0 0 38 38" aria-hidden="true">
-                <rect x="1" y="1" width="36" height="36" rx="11" fill="var(--cc-vermilion)" />
-                <path d="M9 26l6-16 6 16M19 20l5-10 6 16M9 29h20M8 11h2" fill="none" stroke="var(--cc-stamp)" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <CouncilIcon size={32} className={first ? undefined : "cc-opening"} />
               {t("brand")}
             </button>
             <small className="cc-fos">{t("product")}</small>
