@@ -110,69 +110,26 @@ fn dingtalk_enabled_without_credentials_exits_nonzero() {
     assert!(!out.status.success());
 }
 
-/// Ask a running child to stop with SIGINT, retrying until it exits.
-///
-/// A single `kill` after a fixed sleep is a race this harness cannot win, in
-/// two different ways that both showed up on a loaded machine (load average
-/// ~11, these cases all at once):
-///
-/// * **Before the child's Ctrl-C listener exists**, SIGINT still has its
-///   default disposition, so the child dies *from the signal* instead of
-///   shutting down (observed: `ExitStatus(2)`). [`sigint_scenario`] retries the
-///   whole case with a longer margin for that.
-/// * **After** it exists a signal can still be missed, and the child then waits
-///   for the next one forever: the test used to hang (it had no timeout at all),
-///   and a run could only be unblocked by sending a second SIGINT by hand.
-///   Ctrl-C is a level-triggered request to stop, so re-sending it until the
-///   child exits is what the product actually promises.
-///
-/// The deadline turns a wedged child into a failure with a message instead of a
-/// hung test binary.
+/// `run_async` registers Ctrl-C before starting providers and writing the
+/// status snapshot. Signal once, only after that readiness boundary.
 #[cfg(unix)]
 fn sigint_until_exit(child: &mut std::process::Child) -> std::process::ExitStatus {
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let pid = child.id() as i32;
-    loop {
-        unsafe { libc::kill(pid, libc::SIGINT) };
-        // Give the child time to run its shutdown path before asking again.
-        let attempt = std::time::Instant::now() + std::time::Duration::from_millis(500);
-        while std::time::Instant::now() < attempt {
-            if let Some(status) = child.try_wait().expect("try_wait") {
-                return status;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            return status;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the child ignored SIGINT for 30s"
-        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    let _ = child.kill();
+    let _ = child.wait();
+    panic!("the child ignored SIGINT for 30s");
 }
 
-/// How long to wait before the first SIGINT of an attempt: long enough that the
-/// instrumented child has reached its Ctrl-C listener.
-#[cfg(unix)]
-const SIGINT_READY_WAIT: std::time::Duration = std::time::Duration::from_millis(1200);
-
-#[cfg(unix)]
-fn killed_by_signal(status: &std::process::ExitStatus) -> String {
-    use std::os::unix::process::ExitStatusExt as _;
-    format!(
-        "the child was killed by signal {:?} before it installed its Ctrl-C \
-         listener (a loaded machine widens that window to seconds)",
-        status.signal()
-    )
-}
-
-/// Spawn the bridge, optionally feed it `stdin_bytes`, stop it with SIGINT, and
-/// return `(exit status, captured stdout, captured stderr, its HOME)`.
-///
-/// Retries while the child was killed by the signal itself (it had not installed
-/// its Ctrl-C listener yet — see [`sigint_until_exit`]), with a longer margin
-/// each time. A child that exits by itself with a non-zero code is returned on
-/// the first attempt, so a real regression fails every attempt and is reported
-/// by the caller; the retry only absorbs the startup window a loaded machine
-/// widens to seconds.
+/// A fresh home makes the snapshot an unambiguous startup signal. For piped
+/// prompts we also need the provider to finish: shutdown can otherwise win
+/// the select in `spawn_provider` and cancel the prompt before it answers.
 #[cfg(unix)]
 fn sigint_scenario(
     label: &str,
@@ -180,66 +137,57 @@ fn sigint_scenario(
     stdin_bytes: Option<&[u8]>,
 ) -> (std::process::ExitStatus, String, String, std::path::PathBuf) {
     use std::io::Write as _;
-    let mut wait = SIGINT_READY_WAIT;
-    loop {
-        let home = isolated_home(label);
-        write_config(&home, config);
-        let mut child = bin_in(&home)
-            .stdin(if stdin_bytes.is_some() {
-                std::process::Stdio::piped()
-            } else {
-                std::process::Stdio::null()
-            })
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn binary");
-        if let Some(bytes) = stdin_bytes {
-            let stdin = child.stdin.as_mut().expect("piped stdin");
-            stdin.write_all(bytes).unwrap();
-            stdin.flush().unwrap();
-            // Close the write end: the terminal channel pumps stdin on a
-            // blocking-pool thread, and the runtime's teardown *waits* for that
-            // thread. Leaving the pipe open makes the child hang during its own
-            // shutdown (observed with `sample`: `BlockingPool::shutdown` parked
-            // on the stdin read) even though the Ctrl-C path itself finished.
-            drop(child.stdin.take());
-        }
-        // Drain the pipe on its own thread: what the child writes must never
-        // fill the buffer and wedge it before it can shut down.
-        let mut pipe = child.stdout.take().expect("piped stdout");
-        let reader = std::thread::spawn(move || {
-            use std::io::Read as _;
-            let mut captured = Vec::new();
-            let _ = pipe.read_to_end(&mut captured);
-            captured
-        });
-        let mut stderr = child.stderr.take().expect("piped stderr");
-        let stderr_reader = std::thread::spawn(move || {
-            use std::io::Read as _;
-            let mut captured = String::new();
-            stderr.read_to_string(&mut captured).expect("read stderr");
-            captured
-        });
-        std::thread::sleep(wait);
-        let status = sigint_until_exit(&mut child);
-        let captured = reader.join().expect("stdout reader");
-        let stderr = stderr_reader.join().expect("stderr reader");
-        if status.success() || status.code().is_some() {
-            return (
-                status,
-                String::from_utf8_lossy(&captured).into_owned(),
-                stderr,
-                home,
+    let home = isolated_home(label);
+    write_config(&home, config);
+    let stdout = home.join("stdout");
+    let stderr = home.join("stderr");
+    let mut child = bin_in(&home)
+        .stdin(if stdin_bytes.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::fs::File::create(&stdout).unwrap())
+        .stderr(std::fs::File::create(&stderr).unwrap())
+        .spawn()
+        .expect("spawn binary");
+    if let Some(bytes) = stdin_bytes {
+        // Close the pipe after the script: the blocking stdin reader must
+        // reach EOF before runtime shutdown can join it.
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+    }
+    let snapshot = home.join(".future/channels/status.json");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!(
+                "bridge exited before SIGINT: {status}: {:?}",
+                std::fs::read_to_string(&stderr)
             );
         }
-        wait += SIGINT_READY_WAIT * 3;
-        assert!(
-            wait < std::time::Duration::from_secs(30),
-            "{}",
-            killed_by_signal(&status)
-        );
-    }
+        if snapshot.exists()
+            && (stdin_bytes.is_none()
+                || std::fs::read_to_string(&stderr)
+                    .is_ok_and(|log| log.contains("channel stopped; restarting")))
+        {
+            break sigint_until_exit(&mut child);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "bridge never reached readiness: {:?}",
+                std::fs::read_to_string(&stderr)
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    (
+        status,
+        std::fs::read_to_string(stdout).unwrap(),
+        std::fs::read_to_string(stderr).unwrap(),
+        home,
+    )
 }
 
 /// Spawn the binary with the given config, wait for startup, send SIGINT,
