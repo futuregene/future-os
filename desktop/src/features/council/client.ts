@@ -56,6 +56,9 @@ export async function councilRequest(target: string, peer: RemotePeer | undefine
     throw new Error("COUNCIL_SCOPE");
   if (input.op !== "status" && snapshot.enabled && (!snapshot.policy || ![snapshot.projects, snapshot.sessions, snapshot.entries, snapshot.receipts, snapshot.duties, snapshot.incidents, snapshot.memories, snapshot.trials, snapshot.models].every(Array.isArray)))
     throw new Error("COUNCIL_UNAVAILABLE");
+  const keys = snapshot.briefKeys;
+  if (keys !== undefined && (!Array.isArray(keys) || keys.length > 160 || !keys.every(key => typeof key === "string" && key.length > 0)))
+    return { ...snapshot, briefKeys: undefined };
   return snapshot;
 }
 

@@ -32,7 +32,7 @@ import { ErrorBanner } from "../components/ErrorBanner";
 import { DialogSurface } from "../components/DialogSurface";
 import { useAppDialog } from "../components/useAppDialog";
 import { RenameModal } from "../features/chat/components/RenameModal";
-import { CouncilEntryPoint } from "../features/council/Gate";
+import { CouncilEntryPoint, type CouncilStartup } from "../features/council/Gate";
 import { DesktopScope, useRemoteControls as useRemote } from "../remote/RemoteContext";
 import { useDesktopResource } from "../features/settings/useDesktopResource";
 import { machineStatusKey, machinesConnected, pairedMachines, type MachineSummary } from "../remote/desktopStatus";
@@ -97,8 +97,10 @@ function deferPresentation(action: () => void): void {
   setTimeout(action, Platform.OS === "ios" ? 350 : 0);
 }
 
-export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpenCouncil, active = true }: {
+export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpenCouncil, onCouncilStartup, onInteract, active = true }: {
   onOpenCouncil?(desktopId: string): void;
+  onCouncilStartup?: CouncilStartup;
+  onInteract?(): void;
   onManageDesktops(): void;
   onOpenApps?(): void;
   active?: boolean;
@@ -283,6 +285,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpen
    */
   const canCommand = (desktopId: string | null): boolean => commandsFor(desktopId) !== null;
   const setTab = (next: Tab) => {
+    onInteract?.();
     lastTab = next;
     setTabState(next);
   };
@@ -777,6 +780,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpen
    * nothing else is ever picked) the chat is still created straight away.
    */
   const openNew = () => {
+    onInteract?.();
     newDialogEpochRef.current += 1;
     // More than one machine can take the conversation — the same "can this
     // machine answer" judgement its rows' actions are offered under — so which
@@ -1182,7 +1186,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpen
             desktops={remote.desktops}
             filter={scopedFilter}
             machines={machines}
-            onChange={setDesktopFilter}
+            onChange={filter => { onInteract?.(); setDesktopFilter(filter); }}
             onManage={onManageDesktops}
             onTakeControl={remote.catalogs.takeControlFor}
             fullWidth={stackHeader}
@@ -1202,15 +1206,15 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpen
             appsAvailable={catalogs.appsAvailable}
             canSelect={canSelect}
             onOpenApps={onOpenApps}
-            onSearch={() => listRef.current?.startSearch()}
-            onSelect={() => listRef.current?.startSelecting()}
-            onToggleArchived={() => setArchivedOpen(open => !open)}
+            onSearch={() => { onInteract?.(); listRef.current?.startSearch(); }}
+            onSelect={() => { onInteract?.(); listRef.current?.startSelecting(); }}
+            onToggleArchived={() => { onInteract?.(); setArchivedOpen(open => !open); }}
           />
           <View style={styles.topActions}>
             <Pressable
               accessibilityLabel={t("sessions.settings")}
               accessibilityRole="button"
-              onPress={() => setSettingsOpen(true)}
+              onPress={() => { onInteract?.(); setSettingsOpen(true); }}
               style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
             >
               <Settings color={colors.inkSoft} size={21} />
@@ -1219,7 +1223,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpen
         </View>
         {active && onOpenCouncil && councilTarget ? (
           <DesktopScope desktopId={councilTarget} key={councilTarget}>
-            <CouncilEntryPoint desktopId={councilTarget} onOpen={onOpenCouncil} />
+            <CouncilEntryPoint desktopId={councilTarget} onOpen={onOpenCouncil} onStartup={onCouncilStartup} />
           </DesktopScope>
         ) : null}
         {remote.error && connection.level === "connected" && (

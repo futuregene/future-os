@@ -1,5 +1,24 @@
 import type { CouncilDuty, CouncilEntry, CouncilPhase, CouncilQuestion, CouncilSession, CouncilSnapshot } from './council';
 
+/** Council's folded brief, in a 24-unit view box. The title slip is a cutout,
+ * not a white rectangle: native and desktop surfaces supply their own ink. */
+export const councilMark = {
+  pages: 'M2 6.8 6.4 4.2l4.4 2.6 4.4-2.6v13.2L10.8 20l-4.4-2.6L2 20ZM6.4 4.2v13.2m4.4-10.6V20',
+  cover: 'M14.45 4.2q0-1 .98-.74l6.63 2.62q.74.29.74 1.08V19.7q0 1.45-1.3.96l-7.05-2.79ZM18.35 7.55l2.1.82v6.1l-2.1-.82Z',
+  stroke: 1.65,
+} as const;
+
+/** Seen is per reader, not an answer, host mutation or delivery receipt. */
+export function councilNewBriefs(keys: string[] | undefined, seen: string[]): boolean {
+  const known = new Set(seen);
+  return !!keys?.some(key => !!key && !known.has(key));
+}
+
+export function councilSeenBriefs(keys: string[], seen: string[]): string[] {
+  // Recent views go first, including already-seen questions that remain open.
+  return [...new Set([...keys, ...seen].filter(Boolean))].slice(0, 512);
+}
+
 /** Shared copy for the six live controls. Each surface owns its anchors. */
 export const councilTourKey = 'futureos.council.tips.1';
 
@@ -38,7 +57,7 @@ export function councilTour(zh: boolean, mobile = false) {
       title: say('按你的方式一起工作', 'Choose how to work together'),
       body: mobile
         ? say('点「军机处设置」给不同工作选模型。想再看一遍提示，选「军机处使用指南」。', 'Choose Council settings to assign models to different tasks. Choose Council guide to replay these tips.')
-        : say('在「军机处设置」里选模型、查看改进建议。想再看一遍提示，点旁边的问号。', 'Open Council settings to choose models and review suggestions. Use the question mark nearby to replay these tips.'),
+        : say('点齿轮打开「设置 → 军机处」，选模型、查看改进建议。想再看一遍提示，点旁边的问号。', 'Open Settings → Council to choose models and review suggestions. Use the question mark nearby to replay these tips.'),
     },
   ] as const;
 }

@@ -5,7 +5,9 @@ use crate::auth_store;
 use crate::remote::test_support::MockPlatform;
 use crate::test_support::agent::{get_state_payload, mock_agent, MockAgentGuard, Reply, TestHome};
 
+mod badge;
 mod create;
+mod discovery;
 mod handoff;
 mod transitions;
 

@@ -48,7 +48,7 @@ export function ProjectIdea({ c, name, sessions }: Pick<ScreenProps, "c"> & { na
   const w = useWords(); const s = useStyles();
   const [title, rename] = useState(name);
   const [excluded, exclude] = useState<string[]>([]);
-  const selected = sessions.filter(x => !excluded.includes(x.id));
+  const selected = sessions.filter(x => x.submitStamp && !excluded.includes(x.id));
   const duplicate = c.data.projects.some(p => p.name.trim().toLowerCase() === title.trim().toLowerCase());
   const disabled = duplicate || !title.trim() || !selected.length || !c.data.agentAvailable || c.aging || c.blocked("createFromSessions");
   function create() {
@@ -65,6 +65,9 @@ export function ProjectIdea({ c, name, sessions }: Pick<ScreenProps, "c"> & { na
     {duplicate && <Text style={s.warn}>{w("已有同名项目，请换个名称。", "That project name is already in use.")}</Text>}
     <Text style={s.hint}>{w("选择要归入的会话", "Choose conversations")} · {selected.length}/{sessions.length}</Text>
     {sessions.map(x => {
+      if (!x.submitStamp) return <View key={x.id} style={[s.control, s.row]}>
+        <Text style={[s.text, s.fill]}>{x.title}</Text><Text style={s.hint}>{w("只读", "Read only")}</Text>
+      </View>;
       const checked = !excluded.includes(x.id);
       return <Pressable key={x.id} accessibilityRole="checkbox" accessibilityState={{ checked }} accessibilityLabel={x.title}
         style={[s.control, s.row]} onPress={() => exclude(checked ? [...excluded, x.id] : excluded.filter(id => id !== x.id))}>

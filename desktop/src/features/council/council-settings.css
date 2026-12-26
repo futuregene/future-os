@@ -1,5 +1,4 @@
-.cc-settings-page { padding-bottom: 0; }
-.cc-settings-page h1 { margin: 1.5rem 0 1rem; }
+.cc.cc-settings { display: flex; flex-direction: column; gap: .7rem; }
 .cc-policy { container-type: inline-size; }
 .cc-policy h2 + p, .cc-policy h3 + small { margin-top: .25rem; }
 .cc .cc-models, .cc .cc-learning { gap: .72rem; padding: clamp(1rem, 3cqi, 1.55rem); }
@@ -16,11 +15,14 @@
 .cc .cc-profiles .cc-panel { gap: .55rem; padding: .85rem 1rem; border-radius: .85rem; }
 .cc .cc-learning h2 { flex-basis: 12rem; }
 .cc-save-policy { position: sticky; bottom: 0; z-index: 1; padding: .8rem .2rem; background: var(--cc-paper); border-top: 1px solid var(--cc-line); }
-.cc-settings-page .cc-save-policy { padding-inline: 1.15rem; border: 1px solid var(--cc-line); border-bottom: 0; border-radius: 1rem 1rem 0 0; box-shadow: 0 -4px 18px color-mix(in srgb, var(--cc-ink) 5%, transparent); }
 .cc .cc-save-policy .cc-warn { flex-basis: 100%; order: -1; }
 .cc-policy :is(input, select, summary, button) { scroll-margin-bottom: 7rem; }
 @container (max-width: 38rem) {
-  .cc-model-grid, .cc-model-grid.cc-roles { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
-  .cc .cc-roles label { grid-template-columns: minmax(6.8rem, 30%) minmax(0, 1fr); padding: .5rem .65rem; }
+  .cc-model-grid.cc-roles { grid-template-columns: minmax(0, 1fr); gap: .38rem; }
+  .cc .cc-models { gap: .55rem; padding: .9rem; }
+  .cc .cc-roles label { grid-template-columns: minmax(6.8rem, 30%) minmax(0, 1fr); padding: .3rem .65rem; }
+}
+@container (max-width: 25rem) {
+  .cc-model-grid { grid-template-columns: minmax(0, 1fr); }
   .cc .cc-save-policy .cc-grow { flex-basis: 100%; }
 }

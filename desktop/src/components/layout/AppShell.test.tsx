@@ -435,13 +435,21 @@ vi.mock("./hooks/useRemotePeers", () => ({
     catalogs: mocks.remotePeers?.catalogs ?? [],
     error: null,
     loading: false,
+    launching: mocks.store.peersLaunching === true,
     peers: mocks.remotePeers?.peers ?? [],
     refresh: mocks.hooks.refreshRemotePeers,
     refreshPeers: mocks.hooks.refreshRemotePeerLabels,
   }),
 }));
 vi.mock("../../features/council/useCouncil", () => ({
-  useCouncil: (signedIn: boolean) => ({ enabled: signedIn && mocks.store.councilEnabled === true, book: mocks.store.councilBook, peer: mocks.store.councilPeer, target: mocks.store.councilPeer ? "paired" : "" }),
+  useCouncil: (signedIn: boolean) => ({
+    enabled: signedIn && mocks.store.councilEnabled === true,
+    book: mocks.store.councilBook,
+    peer: mocks.store.councilPeer,
+    target: mocks.store.councilPeer ? "paired" : "",
+    problem: mocks.store.councilProblem,
+    startup: mocks.store.councilStartup,
+  }),
 }));
 vi.mock("../../features/council/CouncilView", async () => {
   const { createElement } = await import("react");
@@ -683,6 +691,7 @@ function resetStore(overrides: Record<string, unknown> = {}) {
     threadDialogs: {
       ...threadDialogFns,
       archiveDialog: null,
+      batchArchiveDialog: null,
       batchDeleteDialog: null,
       confirmArchive: vi.fn(async () => {}),
       confirmBatchArchive: vi.fn(async () => {}),
@@ -1245,6 +1254,72 @@ describe("app shell layout", () => {
     act(() => railButton(view.container, "rail:tasks").click());
     expect(view.container.querySelector("[data-child=\"tasks-view\"]")).not.toBeNull();
     expect(view.container.querySelector("[data-child=\"context-panel\"]")).toBeNull();
+    view.unmount();
+  });
+
+  it("ignores a renderer reload even with a verified Council startup preference", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(performance, "getEntriesByType");
+    Object.defineProperty(performance, "getEntriesByType", { configurable: true, value: () => [{ type: "reload" }] });
+    try {
+      mocks.store.councilEnabled = true;
+      mocks.store.councilStartup = true;
+      const view = mount(<AppShell />);
+      expect(children.activityRail).toMatchObject({ active: "chat" });
+      expect(view.container.querySelector("[data-child=council]")).toBeNull();
+      view.unmount();
+    }
+    finally {
+      if (descriptor)
+        Object.defineProperty(performance, "getEntriesByType", descriptor);
+      else
+        Reflect.deleteProperty(performance, "getEntriesByType");
+    }
+  });
+
+  it.each([false, true])("opens Council on an idle launch once, never again after leaving (paired: %s)", async (paired) => {
+    if (paired) {
+      mocks.store.councilPeer = { desktopId: "studio" };
+      mocks.store.peersLaunching = true;
+    }
+    mocks.store.councilProblem = paired ? "revoked" : "checking";
+    const view = mount(<AppShell />);
+    if (paired) {
+      mocks.store.councilProblem = "offline";
+      view.rerender(<AppShell />);
+      mocks.store.peersLaunching = false;
+      mocks.store.councilProblem = "checking";
+      view.rerender(<AppShell />);
+    }
+    mocks.store.councilEnabled = true;
+    mocks.store.councilProblem = undefined;
+    mocks.store.councilStartup = true;
+    view.rerender(<AppShell />);
+    await waitForView(view.container, "[data-child=council]");
+    act(() => (children.council as { onExit: () => void }).onExit());
+    view.rerender(<AppShell />);
+    expect(view.container.querySelector("[data-child=council]")).toBeNull();
+    view.unmount();
+  });
+
+  it.each(["input", "chat", "thread", "settings", "new-chat", "offline"])("does not take focus after %s during launch", (action) => {
+    mocks.store.councilProblem = action === "offline" ? "offline" : "checking";
+    const view = mount(<AppShell />);
+    act(() => {
+      if (action === "input")
+        window.dispatchEvent(new Event("input"));
+      if (action === "chat" || action === "settings")
+        rail().onChange(action);
+      if (action === "thread")
+        rail().onSelectThread(chatThread);
+      if (action === "new-chat")
+        rail().onNewChat();
+    });
+    mocks.store.councilEnabled = true;
+    mocks.store.councilProblem = undefined;
+    mocks.store.councilStartup = true;
+    view.rerender(<AppShell />);
+    expect(view.container.querySelector("[data-child=council]")).toBeNull();
+    expect(children.activityRail).toMatchObject({ active: "chat" });
     view.unmount();
   });
 

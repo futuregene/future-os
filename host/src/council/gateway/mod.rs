@@ -1,8 +1,10 @@
 //! Local Agent boundary for Council. Neither the desktop mirror nor a client's
 //! copy of a card is authority for an answer. The ledger owns admission and
 //! retries; this module never resubmits to find out what happened.
+pub(super) mod badge;
 mod catalog;
 mod choice;
+pub(super) mod history;
 pub(crate) use catalog::{discover, sessions_page};
 #[cfg(test)]
 mod tests;

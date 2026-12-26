@@ -8,7 +8,6 @@
   --cc-jade: color-mix(in srgb, var(--color-success) 67%, var(--color-accent));
   --cc-action: color-mix(in srgb, var(--cc-jade) 59%, var(--cc-ink));
   --cc-vermilion: color-mix(in srgb, var(--color-danger) 55%, var(--color-warning));
-  --cc-stamp: var(--cc-paper);
   --cc-serif: "Songti SC", STSong, "Noto Serif CJK SC", Georgia, serif;
   color: var(--cc-ink);
   font-size: .875rem;
@@ -61,7 +60,8 @@
 .cc-top { max-width: 1580px; margin: auto; padding: 0 4vw; min-height: 4.2rem; gap: 1.1rem; }
 .cc-top.cc-mac { padding-left: max(5.3rem, 4vw); }
 .cc .cc-brand { font: 800 1.3125rem/1.2 var(--cc-serif); letter-spacing: .07em; white-space: nowrap; }
-.cc-brand svg { width: 2rem; }
+.cc-brand svg { width: 2rem; height: 2rem; }
+.cc-brand .cc-cover { fill: var(--cc-jade); }
 .cc nav { align-self: stretch; gap: 1.7rem; margin-left: 1.5rem; color: var(--cc-mid); font-weight: 550; }
 .cc :where(nav) button { align-self: stretch; position: relative; white-space: nowrap; }
 .cc nav [aria-current] { color: var(--cc-jade); }
@@ -242,9 +242,13 @@
 .cc-progress span { border-radius: 3px; height: 4px; width: 12px; background: var(--cc-line); }
 .cc-progress .cc-filled { background: var(--cc-action); }
 @media (prefers-reduced-motion: no-preference) {
+  .cc-brand .cc-opening { animation: cc-present .32s ease-out; }
+  .cc-opening .cc-pages { transform-origin: 15px 12px; animation: cc-unfold .32s ease-out; }
   .cc-tour-ring { transition: left .19s ease, top .19s ease, width .19s ease, height .19s ease; }
   .cc-tour-inner { animation: cc-tip-in .18s ease-out; }
 }
+@keyframes cc-present { from { transform: translateX(-10%); } }
+@keyframes cc-unfold { from { transform: scaleX(.6); } }
 @keyframes cc-tip-in { from { opacity: 0; transform: translateY(3px); } }
 @media (max-width: 720px) {
   .cc .cc-fact { grid-template-columns: minmax(0, 1fr); gap: .2rem; }

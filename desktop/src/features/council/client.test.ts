@@ -19,6 +19,16 @@ describe("council transport", () => {
     }
   });
 
+  it("treats malformed or oversized optional brief keys as unknown", async () => {
+    const host = exampleCouncil("local", true);
+    for (const briefKeys of [null, {}, ["ok", 1], [""], Array.from({ length: 161 }).fill("key")]) {
+      invoke.mockResolvedValueOnce({ ...host, briefKeys });
+      const result = await councilRequest("", undefined, { op: "status" });
+      expect(result.briefKeys).toBeUndefined();
+      expect(result.enabled).toBe(true);
+    }
+  });
+
   it("maps known refusal codes to localized recovery guidance and never prints arbitrary server details", () => {
     for (const [code, message] of Object.entries({ AGENT_UNAVAILABLE: "agentOffline", MODEL_UNAVAILABLE: "modelError", BAD_REQUEST: "invalid", TRIAL_BLOCKED: "blocked", AUTH_REQUIRED: "access", CONFLICT: "conflict", OTHER: "unconfirmed" }))
       expect(councilError(new Error(`COUNCIL_${code} (private)`))).toBe(message);

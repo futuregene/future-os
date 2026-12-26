@@ -1,10 +1,14 @@
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { councilPhaseModel, councilPolicyValid, councilSetPhaseModel, type CouncilImprovement, type CouncilPolicy, type CouncilTrial } from "@future-os/remote-protocol";
-import type { ScreenProps } from "./routes";
-import { Action, Card, Content, Disclosure, Pick, confirmAction, labels, useStyles, useWords } from "./ui";
+import { useAppDialog } from "../../components/useAppDialog";
+import type { Controller } from "./useCouncil";
+import { Action, Card, Disclosure, Pick, labels, useStyles, useWords } from "./ui";
 
-function Improvement({ c, item }: Pick<ScreenProps, "c"> & { item: CouncilImprovement }) {
+type PolicyProps = { c: Pick<Controller, "host" | "data" | "send" | "blocked"> };
+type Confirm = (title: string, message: string, onPress: () => void) => void;
+
+function Improvement({ c, item, confirm }: PolicyProps & { item: CouncilImprovement; confirm: Confirm }) {
   const w = useWords(); const s = useStyles(); const l = labels(w);
   const { id, projectId, phase, revision, sampleCount, problemCount, kind, state } = item;
   const project = c.data.projects.find(p => p.id === projectId);
@@ -34,12 +38,17 @@ function Improvement({ c, item }: Pick<ScreenProps, "c"> & { item: CouncilImprov
     {state !== "withdrawn" && <Action primary={!active} label={label} disabled={blocked} onPress={() => {
       if (blocked) return;
       const effect = active ? w("以后的委托不再附上这条要求。正在进行的工作不变。", "Future requests will no longer include this step. Work in progress won’t change.") : change;
-      confirmAction(w, label, `${c.host} · ${scope}\n${title}\n${effect}`, () => void c.send({ op: "improvement", id, revision, action }, slot));
+      confirm(label, `${c.host} · ${scope}\n${title}\n${effect}`, () => void c.send({ op: "improvement", id, revision, action }, slot));
     }} />}
   </View>;
 }
 
-export function Policy({ c }: ScreenProps) {
+export function Policy({ c }: PolicyProps) {
+  // Device settings may already be in a native modal. Present confirmations inside it.
+  const { alert, dialog } = useAppDialog();
+  const confirm: Confirm = (title, message, onPress) => alert(title, message, [
+    { text: w("取消", "Cancel"), style: "cancel" }, { text: w("确认", "Confirm"), onPress },
+  ]);
   const w = useWords(); const s = useStyles(); const l = labels(w);
   const { policy, trials, models, improvements } = c.data;
   const [draft, setDraft] = useState<CouncilPolicy>();
@@ -76,12 +85,12 @@ export function Policy({ c }: ScreenProps) {
       <Text style={s.hint}>{c.data.projects.find(x => x.id === t.projectId)?.name} · {names[t.status]} · v{t.revision}</Text>
       <Text style={s.title}>{t.title}</Text><Text selectable style={s.text}>{t.evidence}</Text>
       <View style={s.wrap}>{actions.map(action => <Action key={action} label={names[action]} disabled={c.blocked("trialControl") || (policy.frozen && action !== "revoke" && action !== "reject")}
-        onPress={() => confirmAction(w, `${names[action]}?`, `${c.host} · ${t.title}`, () => void c.send({ op: "trialControl", id: t.id, revision: t.revision, action }))} />)}</View>
+        onPress={() => confirm(`${names[action]}?`, `${c.host} · ${t.title}`, () => void c.send({ op: "trialControl", id: t.id, revision: t.revision, action }))} />)}</View>
     </Card>;
   }
-  return <Content testID="council-settings">
-    <Text accessibilityRole="header" style={s.hero}>{w("军机处设置", "Council settings")}</Text>
-    <Text style={s.hint}>{c.host} · {names[policy.mode]} · {policy.frozen ? w("改进已暂停", "Frozen") : names[policy.learning]}</Text>
+  return <View testID="council-settings" style={s.group}>
+    {dialog}
+    <Text style={s.hint}>{names[policy.mode]} · {policy.frozen ? w("改进已暂停", "Frozen") : names[policy.learning]}</Text>
     <Card>
       <Text style={s.title}>{w("新会话的模型", "Models for new conversations")}</Text>
       <View style={s.wrap}>{(["fixed", "suggest", "auto"] as const).map(mode => <Action key={mode} label={names[mode]} selected={mode === current.mode} onPress={() => setDraft({ ...current, mode })} />)}</View>
@@ -114,17 +123,17 @@ export function Policy({ c }: ScreenProps) {
       {!valid && <Text style={s.warn}>{w("请检查模型是否可用。模型池中的每个模型至少要选一个阶段，自动分工至少需要一个模型。", "Check model availability. Assign each model in the pool to a phase. Automatic needs at least one model.")}</Text>}
       {conflict && <Text style={s.warn}>{w("设置已变更，请核对后再保存。", "Policy changed. Check the new version.")}</Text>}
       <Action primary label={w("保存设置", "Save settings")} disabled={conflict || !draft || c.blocked("savePolicy") || !valid}
-        onPress={() => confirmAction(w, w("保存会使相关试验失效。继续？", "Changes invalidate affected trials. Continue?"), `${c.host} · ${names[current.mode]} · ${names[current.learning]}`, () => save(current))} />
+        onPress={() => confirm(w("保存会使相关试验失效。继续？", "Changes invalidate affected trials. Continue?"), `${c.host} · ${names[current.mode]} · ${names[current.learning]}`, () => save(current))} />
       {!!draft && <Action label={w("放弃改动", "Discard changes")} onPress={() => setDraft(undefined)} />}
     </Card>
     {!!improvements?.length && <>
       <Text style={s.text}>{w("采用后，只调整这个项目同一阶段的新工作。最多试 6 次或 30 天，遇到返工、失败或中断就停。不换助手，不增加权限，可随时撤回。", "Only new work in this project and stage changes. Try it for up to six assignments or 30 days. Rework, failure or interruption stops it. No new permissions or change of assistant. Undo it any time.")}</Text>
-      {improvements.map(item => <Improvement key={item.id} c={c} item={item} />)}
+      {improvements.map(item => <Improvement key={item.id} c={c} item={item} confirm={confirm} />)}
     </>}
-    <Action disabled={!!draft || c.blocked("savePolicy")} label={policy.frozen ? w("恢复改进", "Resume improvements") : w("暂停改进", "Pause improvements")} onPress={() => confirmAction(w,
+    <Action disabled={!!draft || c.blocked("savePolicy")} label={policy.frozen ? w("恢复改进", "Resume improvements") : w("暂停改进", "Pause improvements")} onPress={() => confirm(
       policy.frozen ? w("恢复改进？", "Resume improvements?") : w("暂停改进并停止正在进行的试用？", "Pause improvements and stop active trials?"), c.host, () => save({ ...policy, frozen: !policy.frozen }))} />
     {!!trials.length && <Disclosure label={w("试验与证据", "Trials and evidence")}>
       {trials.map(trialRow)}
     </Disclosure>}
-  </Content>;
+  </View>;
 }

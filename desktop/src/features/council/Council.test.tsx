@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
+import type { CouncilDiscovery, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
 import { createHash, randomUUID } from "node:crypto";
 import { councilTour, councilTourKey } from "@future-os/remote-protocol";
@@ -34,14 +34,19 @@ let remote: CouncilSnapshot;
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let requests: { target: string; input: CouncilRequest }[];
+let discover: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { op: "discoverProjects" }>) => Promise<CouncilSnapshot>;
 let inspect: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { op: "preview" | "suggest" }>) => Promise<CouncilSnapshot>;
 let send: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { requestId: string }>) => Promise<CouncilSnapshot>;
 
-function Harness({ signedIn, peer, settings, parked }: { signedIn: boolean; peer: RemotePeer; settings: boolean; parked: boolean }) {
-  const council = useCouncil(signedIn, null, [peer], !settings);
+let latest: ReturnType<typeof useCouncil>;
+function Harness({ signedIn, peer, settings, parked, covered, idle }: { signedIn: boolean; peer: RemotePeer; settings: boolean; parked: boolean; covered?: boolean; idle?: boolean }) {
+  const council = useCouncil(signedIn, null, [peer], !settings && !idle);
+  latest = council;
+  if (idle)
+    return null;
   if (!signedIn)
     return null;
-  return settings ? <CouncilSettings council={council} /> : <CouncilView parked={parked} council={council} workspacePaths={council.target ? ["remote-workspace"] : ["local-workspace"]} onOpenLocal={openLocal} onOpenRemote={openRemote} onTakeOver={takeover} onRemote={noop} onSettings={openSettings} onExit={noop} />;
+  return settings ? <CouncilSettings council={council} /> : <CouncilView parked={parked} covered={covered} council={council} workspacePaths={council.target ? ["remote-workspace"] : ["local-workspace"]} onOpenLocal={openLocal} onOpenRemote={openRemote} onTakeOver={takeover} onRemote={noop} onSettings={openSettings} onExit={noop} />;
 }
 
 async function render(peer = device, signedIn = true, settings = false, parked = false) {
@@ -90,6 +95,7 @@ beforeEach(() => {
   requests = [];
   // jsdom has no SubtleCrypto. Use the same SHA-256 over the supplied bytes.
   vi.stubGlobal("crypto", { randomUUID, subtle: { digest: async (name: string, bytes: Uint8Array) => createHash(name).update(bytes).digest() } });
+  discover = async snapshot => snapshot;
   inspect = async snapshot => snapshot;
   send = async (snapshot, input) => {
     if (input.op === "enable")
@@ -103,6 +109,8 @@ beforeEach(() => {
     const input: CouncilRequest = target === "local" ? args.input : args.command.councilRequest;
     const snapshot = target === "local" ? local : remote;
     requests.push({ target, input });
+    if (input.op === "discoverProjects")
+      return structuredClone(await discover(snapshot, input));
     if (input.op === "preview" || input.op === "suggest")
       return structuredClone(await inspect(snapshot, input));
     return structuredClone("requestId" in input ? await send(snapshot, input) : snapshot);
@@ -112,9 +120,116 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+describe("device preferences and new briefs", () => {
+  async function idle(peer = device) {
+    await act(async () => root.render(<Harness peer={peer} signedIn settings={false} parked={false} idle />));
+  }
+
+  it("uses only status off-page and acknowledges only visible Today or All snapshots, never a mutation", async () => {
+    local.briefKeys = ["a"];
+    localStorage.removeItem(councilTourKey);
+    await idle();
+    expect(requests.map(r => r.input.op)).toEqual(["status"]);
+    expect(latest.newBriefs).toBe(true);
+    await render(device, true, true);
+    expect(latest.newBriefs).toBe(true);
+    await render();
+    expect(find(".cc-tour")).toBeDefined();
+    expect(latest.newBriefs).toBe(true);
+    await click("Skip");
+    expect(latest.newBriefs).toBe(false);
+    await click("Projects");
+    local.briefKeys = ["b"];
+    await click("Refresh");
+    expect(latest.newBriefs).toBe(true);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await click("Briefs");
+    expect(latest.newBriefs).toBe(true);
+    await render(device, true, false, true);
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(latest.newBriefs).toBe(true);
+    await act(async () => root.render(<Harness peer={device} signedIn settings={false} parked={false} covered />));
+    expect(latest.newBriefs).toBe(true);
+    await render();
+    expect(latest.newBriefs).toBe(false);
+    await click("All briefs");
+    local.briefKeys = ["c"];
+    await click("Refresh");
+    expect(latest.book!.seen).toEqual(["c", "b", "a"]);
+    local.briefKeys = ["a"];
+    await idle();
+    expect(latest.newBriefs).toBe(false);
+    local.briefKeys = ["d"];
+    await act(async () => latest.refresh());
+    expect(latest.newBriefs).toBe(true);
+    local.enabled = false;
+    await act(async () => latest.refresh());
+    expect(latest.newBriefs).toBe(false);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("restores a paired startup target only for the exact pairing and never falls back", async () => {
+    remote.briefKeys = ["one"];
+    await render(device, true, true);
+    await change(host, peerKey(device));
+    expect(button(en.startup).getAttribute("aria-checked")).toBe("false");
+    await click(en.startup);
+    expect(button(en.startup).getAttribute("aria-checked")).toBe("true");
+    expect(mutations()).toEqual([]);
+    await act(async () => root.render(null));
+    requests = [];
+    await idle({ ...device, pairId: "replacement" });
+    expect(latest.newBriefs).toBe(false);
+    expect(latest.startup).toBe(false);
+    expect(requests).toEqual([]);
+    await idle();
+    expect(requests).toEqual([{ target: "remote", input: { op: "status" } }]);
+    expect(latest.startup).toBe(true);
+    expect(latest.newBriefs).toBe(true);
+    await idle({ ...device, connected: false });
+    expect(latest.newBriefs).toBe(false);
+    await render(device, true, true);
+    await click(en.startup);
+    expect(latest.home).toBe(false);
+    await act(async () => root.render(null));
+    await idle();
+    expect(latest.target).toBe("");
+    expect(latest.startup).toBe(false);
+  });
+
+  it("uses scoped receipts for organization and blocks changes while uncertain or offline", async () => {
+    delete local.autoOrganize;
+    remote.autoOrganize = false;
+    await render(device, true, true);
+    expect(container.textContent).not.toContain(en.autoOrganize);
+    await change(host, peerKey(device));
+    expect(button(en.autoOrganize).getAttribute("aria-checked")).toBe("false");
+    send = async (view, input) => {
+      if (input.op === "setAutoOrganize")
+        view.autoOrganize = input.enabled;
+      throw new Error("lost");
+    };
+    await click(en.autoOrganize);
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "setAutoOrganize", enabled: true, scopeId: remote.scopeId } }]);
+    expect(button(en.autoOrganize).disabled).toBe(true);
+    expect(button(en.autoOrganize).getAttribute("aria-checked")).toBe("true");
+    const input = mutations()[0]!.input;
+    if ("requestId" in input)
+      remote.receipts.push({ requestId: input.requestId, status: "saved" });
+    await click("Refresh");
+    expect(button(en.autoOrganize).disabled).toBe(false);
+    await render({ ...device, connected: false }, true, true);
+    expect(button(en.autoOrganize).disabled).toBe(true);
+  });
 });
 
 describe("council host gate", () => {
@@ -1010,7 +1125,7 @@ describe("work settings", () => {
   const coordinator = ".cc-models select[aria-label='Coordinator model']";
   const phase = (name: string) => `.cc-roles select[aria-label='${name}']`;
 
-  it("keeps the disabled entry in app settings, then opens a full page without replacing a brief or its drafts", async () => {
+  it("opens global settings from the disabled entry and from a live brief without replacing its drafts", async () => {
     local.enabled = false;
     await render();
     await tap("[data-tip=settings]");
@@ -1022,37 +1137,26 @@ describe("work settings", () => {
     await click("Review one by one");
     await change(note, "A private answer");
     const question = find(".cc-brief h1");
-    const gear = button("Council settings");
     await click("Council settings");
-    expect(openSettings).toHaveBeenCalledTimes(2);
-    expect(question.closest("[hidden]")).not.toBeNull();
-    expect(document.activeElement).toBe(button("Back"));
-    expect(find(".cc-settings-page h1").textContent).toBe("Council settings");
+    expect(openSettings).toHaveBeenCalledTimes(3);
+    expect(container.querySelector(".cc-policy")).toBeNull();
+    expect(find(".cc-brief h1")).toBe(question);
+    expect(find<HTMLTextAreaElement>(note).value).toBe("A private answer");
+    await click("Back");
+    expect(find<HTMLTextAreaElement>(text).value).toBe("My next request");
+    await render(device, true, true);
     expect(find(".cc-policy h2").textContent).toBe("Models and roles");
     expect(find<HTMLSelectElement>(mode).value).toBe("fixed");
     expect(button("Save policy").disabled).toBe(true);
     await change(coordinator, "studio/editor");
-    await escape(true);
-    expect(find<HTMLSelectElement>(coordinator).value).toBe("studio/editor");
-    await escape();
-    expect(document.activeElement).toBe(gear);
-    expect(find(".cc-brief h1")).toBe(question);
-    expect(find<HTMLTextAreaElement>(note).value).toBe("A private answer");
-    await click("Council settings");
-    expect(find<HTMLSelectElement>(coordinator).value).toBe("studio/editor");
     expect(mutations()).toEqual([]);
     await click("Save policy");
     expect(mutations()).toMatchObject([{ target: "local", input: { op: "savePolicy", policy: { ...local.policy, coordinatorModel: "studio/editor" } } }]);
-    await click("Back");
-    expect(document.activeElement).toBe(gear);
-    await click("Back");
-    expect(find<HTMLTextAreaElement>(text).value).toBe("My next request");
   });
 
   it("keeps unsaved choices through polling but never replays them over a new policy revision", async () => {
     delete local.improvements;
-    await render();
-    await click("Council settings");
+    await render(device, true, true);
     expect(find(".cc-policy").textContent).not.toContain(en.improve.title);
     await change(phase("Plan"), "studio/editor");
     await click("Refresh");
@@ -1071,9 +1175,8 @@ describe("work settings", () => {
       { model: "studio/planner", phases: ["review", "plan"], localOnly: true },
       { model: "studio/editor", phases: ["review"], localOnly: false },
     ];
-    await render();
+    await render(device, true, true);
     await change(host, peerKey(device));
-    await click("Council settings");
     expect(find<HTMLSelectElement>(phase("Review")).value).toBe("studio/planner");
     expect(find(`${phase("Review")} option:checked`).textContent).toContain("Local only");
     await tap(".cc-profiles summary");
@@ -1085,10 +1188,10 @@ describe("work settings", () => {
     expect(find<HTMLSelectElement>(mode).value).toBe("auto");
     expect(find(".cc-models").textContent).toContain(en.modeHint.auto);
     expect(button("Freeze policy").disabled).toBe(true);
-    await render({ ...device, control: "standby" });
+    await render({ ...device, control: "standby" }, true, true);
     expect(button("Save policy").disabled).toBe(true);
     expect(mutations()).toEqual([]);
-    await render();
+    await render(device, true, true);
     await click("Save policy");
     expect(mutations()).toMatchObject([{ target: "remote", input: { op: "savePolicy", scopeId: remote.scopeId, policy: {
       ...remote.policy,
@@ -1100,7 +1203,6 @@ describe("work settings", () => {
       ],
     } } }]);
     await change(host, "");
-    await click("Council settings");
     expect(find<HTMLSelectElement>(phase("Review")).value).toBe("");
     await change(mode, "auto");
     expect(button("Save policy").disabled).toBe(true);
@@ -1109,6 +1211,7 @@ describe("work settings", () => {
     await change(phase("Plan"), "");
     expect(button("Save policy").disabled).toBe(true);
     expect(find(".cc-save-policy [role=alert]").textContent).toBe(en.policyError);
+    await render();
     await tap(".cc-brand");
     expect(find(text)).toBeDefined();
   });
@@ -2148,5 +2251,205 @@ describe("a quiet Council", () => {
     expect(JSON.stringify(localStorage)).not.toContain("festival");
     await tap(".cc-idea input[type=checkbox]");
     expect(button("Create project (1)").disabled).toBe(true);
+  });
+});
+
+describe("history discovery", () => {
+  function scan(state: CouncilDiscovery["state"], overrides: Partial<CouncilDiscovery> = {}): CouncilDiscovery {
+    return { state, generation: state === "new" ? "" : "g1", processed: 7, total: 16, messages: 81, failed: 1, partial: 2, excluded: 3, count: 0, stale: 0, page: 0, pages: 0, groups: [], ...overrides };
+  }
+  const scans = () => requests.filter(r => r.input.op === "discoverProjects");
+  const advance = (ms: number) => act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+  const group = (name: string) => ({ name, sessions: [
+    { id: name, title: `Notes for ${name}`, submitStamp: "idle-version", updatedAtMs: 123, status: "idle" as const, cwd: "" },
+    { id: `busy-${name}`, title: "Active work", updatedAtMs: 456, status: "running" as const, cwd: "" },
+  ] });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.removeItem(councilTourKey);
+  });
+
+  it("starts only in a visible reader, waits for a real page and keeps the board separate from suggestions", async () => {
+    local.discovery = scan("new");
+    local.briefKeys = ["during-scan"];
+    discover = async (view, input) => ({ ...view, projects: [], discovery: input.action === "start" ? scan("running") : scan("ready", { count: 4, pages: 1, groups: ["Book", "Birch", "Dune", "Wind"].map(group) }) });
+    await render(device, true, true);
+    expect(find(".cc-roles")).toBeDefined();
+    await render(device, true, false, true);
+    expect(scans()).toEqual([]);
+    await render();
+    expect(find(".cc-generating h1").textContent).toBe(en.scan.title);
+    expect(latest.newBriefs).toBe(true);
+    expect(find<HTMLProgressElement>("progress").value).toBe(7);
+    expect(find(".cc-counts").textContent).toContain("81 messages read");
+    expect(container.querySelector(".cc-tour, .cc-compose, nav")).toBeNull();
+    expect(scans()).toEqual([{ target: "local", input: { op: "discoverProjects", action: "start", generation: "", scopeId: local.scopeId } }]);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await advance(3000);
+    expect(scans()).toHaveLength(1);
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(scans()[1]?.input).toMatchObject({ action: "poll", generation: "g1", page: 0 });
+    expect(find("nav [aria-current]").textContent).toBe("Projects");
+    expect(find(".cc-projects h2").textContent).toBe(local.projects[0]!.name);
+    expect(container.querySelectorAll(".cc-idea")).toHaveLength(4);
+    expect(container.querySelector(".cc-tour")).toBeNull();
+    await advance(3000);
+    expect(scans()).toHaveLength(2);
+    await click("Council guide");
+    expect(find(".cc-tour").dataset.step).toBe("start");
+    await click("Skip");
+    const busy = find<HTMLInputElement>(".cc-idea input:disabled");
+    expect(busy.checked).toBe(false);
+    expect(busy.parentElement?.textContent).toContain("Read only");
+    await click("Create project (1)");
+    expect(mutations()).toEqual([]);
+    await click("Confirm: Create project (1)");
+    expect(mutations()[0]?.input).toMatchObject({ op: "createFromSessions", name: "Book", sessions: [{ id: "Book", stamp: "idle-version" }] });
+    expect(JSON.stringify(localStorage)).not.toContain("Book");
+  });
+
+  it("opens a returning host on Today, hides the previous page during reload and rescans with the last token", async () => {
+    local.projects = [];
+    local.discovery = scan("ready", { count: 5, pages: 2 });
+    let finish!: (view: CouncilSnapshot) => void;
+    discover = async (view, input) => {
+      if (input.action === "restart")
+        return { ...view, discovery: scan("running", { generation: "g3" }) };
+      if (input.page === 1)
+        return new Promise(resolve => finish = resolve);
+      return { ...view, discovery: scan("ready", { generation: "g2", count: 5, pages: 2, groups: [group("Lake")] }) };
+    };
+    await render();
+    expect(scans()).toEqual([]);
+    expect(find(".cc-tour").dataset.step).toBe("start");
+    await click("Skip");
+    expect(find(".cc-invite").textContent).toContain("Suggested projects (5)");
+    await tap(".cc-invite");
+    expect(scans()[0]?.input).toMatchObject({ action: "poll", generation: "g1", page: 0 });
+    expect(button("Previous page").disabled).toBe(true);
+    await click("Next page");
+    expect(scans()[1]?.input).toMatchObject({ action: "poll", generation: "g2", page: 1 });
+    expect(find(".cc-discovery").textContent).toContain(en.checking);
+    expect(container.querySelector(".cc-ideas:not([hidden])")).toBeNull();
+    await act(async () => finish({ ...local, discovery: scan("ready", { generation: "g2", count: 5, pages: 2, page: 1, stale: 1 }) }));
+    expect(button("Next page").disabled).toBe(true);
+    expect(find(".cc-discovery").textContent).toContain("Hidden on this page: 1");
+    expect(container.textContent).not.toContain("Notes for Lake");
+    await click("Previous page");
+    expect(find(".cc-idea").textContent).toContain("Notes for Lake");
+    await click("Rescan history");
+    expect(scans().pop()?.input).toMatchObject({ action: "restart", generation: "g2" });
+    discover = async view => ({ ...view, discovery: scan("skipped") });
+    await click("Skip");
+    expect(scans().pop()?.input).toMatchObject({ action: "skip", generation: "g3" });
+    expect(find("nav [aria-current]").textContent).toBe("Briefs");
+    await click("Projects");
+    expect(find(".cc-discovery").textContent).toContain(en.scan.hint);
+    expect(container.querySelector(".cc-idea")).toBeNull();
+  });
+
+  it("retries a failed host scan and a lost poll without restarting completed work", async () => {
+    local.discovery = scan("error");
+    await render();
+    expect(scans()).toEqual([]);
+    discover = async view => ({ ...view, discovery: scan("running", { generation: "g4" }) });
+    await click("Retry");
+    expect(scans()[0]?.input).toMatchObject({ action: "restart", generation: "g1" });
+    discover = async () => {
+      throw new Error("lost");
+    };
+    await advance(1000);
+    expect(find(".cc-generating h1").textContent).toBe(en.scan.error);
+    await advance(3000);
+    expect(scans()).toHaveLength(2);
+    discover = async view => ({ ...view, discovery: scan("ready") });
+    await click("Retry");
+    expect(scans().pop()?.input).toMatchObject({ action: "poll", generation: "g4" });
+    expect(find(".cc-discovery").textContent).toContain(en.scan.empty);
+  });
+
+  it("allows leaving a failed start or page load without claiming the scan succeeded", async () => {
+    local.discovery = scan("new");
+    await render();
+    expect(find(".cc-generating h1").textContent).toBe(en.scan.error);
+    await click("Retry");
+    expect(scans().pop()?.input).toMatchObject({ action: "start" });
+    await click("Go to Today");
+    await click("Projects");
+    expect(find(".cc-discovery [role=alert]").textContent).toBe(en.scan.error);
+    await click("Briefs");
+    await advance(2000);
+    expect(scans()).toHaveLength(2);
+  });
+
+  it("queues a skip behind a pending start, using the returned generation and no synthetic progress", async () => {
+    local.discovery = scan("new", { processed: 0, total: 0 });
+    let resolve!: (view: CouncilSnapshot) => void;
+    discover = async () => new Promise(done => resolve = done);
+    await render();
+    expect(find("progress").hasAttribute("value")).toBe(false);
+    await click("Skip");
+    expect(scans()).toHaveLength(1);
+    discover = async view => ({ ...view, discovery: scan("skipped") });
+    await act(async () => resolve({ ...local, discovery: scan("running", { generation: "job-37" }) }));
+    await advance(1000);
+    expect(scans()[1]?.input).toMatchObject({ action: "skip", generation: "job-37" });
+    expect(find("nav [aria-current]").textContent).toBe("Briefs");
+  });
+
+  it("does not reopen Projects if the reader left while waiting for a rescan", async () => {
+    local.discovery = scan("skipped");
+    let resolve!: (view: CouncilSnapshot) => void;
+    discover = async () => new Promise(done => resolve = done);
+    await render();
+    await click("Projects");
+    await click("Rescan history");
+    await click("Go to Today");
+    await act(async () => resolve({ ...local, discovery: scan("ready", { groups: [group("Lake")] }) }));
+    expect(find("nav [aria-current]").textContent).toBe("Briefs");
+    expect(container.textContent).not.toContain("Notes for Lake");
+  });
+
+  it("does not overlap slow polls or take a refresh summary as completion", async () => {
+    local.discovery = scan("running");
+    let resolve!: (view: CouncilSnapshot) => void;
+    discover = async () => new Promise(done => resolve = done);
+    await render();
+    await advance(2500);
+    expect(scans()).toHaveLength(1);
+    local.discovery = scan("ready");
+    await click("Refresh");
+    await act(async () => resolve(local));
+    expect(find(".cc-generating h1").textContent).toBe(en.scan.title);
+    discover = async view => view;
+    await advance(1000);
+    expect(find(".cc-discovery").textContent).toContain(en.scan.empty);
+  });
+
+  it("fences the paired computer's late result after switching targets and permits leaving an offline scan", async () => {
+    local.discovery = scan("skipped");
+    remote.discovery = scan("running");
+    let resolve!: (view: CouncilSnapshot) => void;
+    discover = async () => new Promise(done => resolve = done);
+    await render();
+    await change(host, peerKey(device));
+    expect(scans()).toMatchObject([{ target: "remote", input: { action: "poll", scopeId: remote.scopeId } }]);
+    await render({ ...device, connected: false });
+    expect(button("Skip").disabled).toBe(true);
+    await click("Go to Today");
+    await change(host, "");
+    await act(async () => resolve({ ...remote, discovery: scan("ready", { groups: [group("Private")] }) }));
+    await advance(1000);
+    expect(scans()).toHaveLength(1);
+    expect(find("nav [aria-current]").textContent).toBe("Briefs");
+    expect(container.textContent).not.toContain("Private");
   });
 });

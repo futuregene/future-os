@@ -1,19 +1,24 @@
 import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
+import { councilNewBriefs } from "@future-os/remote-protocol";
 import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useAsyncResource } from "../../lib/useAsyncResource";
 import { usePolling } from "../../lib/usePolling";
 import { peerBadgeText } from "../remote-peer/peerIcons";
 import { councilError, councilRequest, peerKey, targetIssue } from "./client";
 import { Book, lockKey, storageKey } from "./outbox";
 
-type Inspection = Omit<Extract<CouncilRequest, { op: "preview" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "suggest" }>, "scopeId">;
+type Inspection = {
+  [Op in "preview" | "suggest" | "discoverProjects"]: Omit<Extract<CouncilRequest, { op: Op }>, "scopeId">;
+}["preview" | "suggest" | "discoverProjects"];
 
 interface Projection {
   account: Map<string, Book>;
   target: string;
   scopeId: string;
   enabled: boolean;
+  briefKeys?: string[];
   snapshot?: CouncilSnapshot;
   memoryProject?: string;
   at?: number;
@@ -28,7 +33,7 @@ function receiptNotice(receipt: CouncilReceipt) {
 /** One active execution host. The shell retains unsent text, never credentials or a second live feed. */
 export function useCouncil(signedIn: boolean, identity: string | null, peers: RemotePeer[], open: boolean) {
   const { t } = useTranslation("council");
-  const [target, setTarget] = useState("");
+  const [selection, setSelection] = useState<{ account: Map<string, Book>; target: string }>();
   const [settings, setSettings] = useState(false);
   const [project, setProject] = useState<string>();
   const [projection, setProjection] = useState<Projection>();
@@ -36,6 +41,25 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
   const { account } = useMemo(() => ({ account: new Map<string, Book>(), signedIn, identity }), [signedIn, identity]);
+  // Read the launch target before the first poll. Never try localhost while
+  // waiting for a saved pairing, and never retarget when the switch changes.
+  const { data: loaded, error: preferenceError } = useAsyncResource(async () => {
+    if (!signedIn)
+      return null;
+    const key = `${await storageKey(identity, "", "")}:home`;
+    try {
+      const saved: { target?: unknown; binding?: unknown } | null = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (typeof saved?.target === "string" && typeof saved.binding === "string")
+        return { account, key, target: saved.target, binding: saved.binding };
+    }
+    catch {
+      // Ignore a damaged preference; the next explicit choice can repair it.
+    }
+    return { account, key, target: "", binding: null };
+  }, [account], null);
+  const preference = loaded?.account === account ? loaded : null;
+  const [updated, setUpdated] = useState<{ account: Map<string, Book>; binding: string | null }>();
+  const target = selection?.account === account ? selection.target : preference?.target ?? "";
   const lastAccountRef = useRef(account);
   const liveRef = useRef<Projection | undefined>(undefined);
   const [, storageChanged] = useReducer((n: number) => n + 1, 0);
@@ -66,7 +90,6 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     setChecking(true);
     if (!signedIn) {
       lastAccountRef.current.forEach(book => book.clearUnsent());
-      setTarget("");
       setProjection(undefined);
     }
     lastAccountRef.current = account;
@@ -118,7 +141,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       }
       if (!enabled)
         book.clearUnsent();
-      const base = { account, target, scopeId, enabled, book };
+      const base = { account, target, scopeId, enabled, book, briefKeys: status.briefKeys };
       if (current?.scopeId !== scopeId || !enabled || !active)
         setProjection(base);
       if (enabled && active) {
@@ -129,7 +152,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
         const settled = book.reconcile(snapshot.receipts);
         if (settled)
           setNotice(receiptNotice(settled));
-        setProjection({ ...base, snapshot, memoryProject, at: Date.now() });
+        setProjection({ ...base, snapshot, briefKeys: snapshot.briefKeys, memoryProject, at: Date.now() });
       }
       setFailure(undefined);
     }
@@ -148,7 +171,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       }
     }
   }, active ? 15_000 : 60_000, {
-    enabled: signedIn && !issue,
+    enabled: signedIn && !issue && !!(preference || preferenceError),
     deps: [account, target, peer?.bridgeInstanceId, project, active, reload],
   });
 
@@ -224,7 +247,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       book.reconcile(receipts);
       if (!result.enabled)
         book.clearUnsent();
-      setProjection({ ...current, enabled: result.enabled, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
+      setProjection({ ...current, enabled: result.enabled, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
       if (!receipt)
         throw new Error("COUNCIL_NO_RECEIPT");
       setNotice(message(receiptNotice(receipt)));
@@ -260,11 +283,31 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       invalidate();
       setProject(undefined);
       setProjection(undefined);
-      setTarget(value);
+      setSelection({ account, target: value });
+    }
+  }
+
+  function setHome(value: boolean) {
+    if (!current?.enabled || !writable || !preference)
+      return;
+    const binding = value ? current.book.storage : null;
+    try {
+      if (value)
+        localStorage.setItem(preference.key, JSON.stringify({ target, binding }));
+      else
+        localStorage.removeItem(preference.key);
+      setUpdated({ account, binding });
+    }
+    catch {
+      setNotice("loadError");
     }
   }
 
   return {
+    home: !!current && current.book.storage === (updated?.account === account ? updated.binding : preference?.binding),
+    setHome,
+    startup: !!current?.enabled && !problem && current.book.storage === preference?.binding,
+    newBriefs: !!current?.enabled && !problem && councilNewBriefs(current.briefKeys, current.book.seen),
     target,
     peer,
     peers,
@@ -278,6 +321,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     mutate,
     writable,
     canSend,
+    settings,
     setSettings,
     enabled: !!current?.enabled,
     snapshot,

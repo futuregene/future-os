@@ -9,6 +9,7 @@ mod care;
 #[cfg(test)]
 mod coverage_tests;
 mod create;
+mod discovery;
 mod dispatch;
 mod gateway;
 mod learning;
@@ -126,6 +127,8 @@ fn disable_on_logout(path: &Path) -> Result<()> {
 fn open(path: &Path) -> Result<Connection> {
     let db = ledger::open(path)?;
     account::init(&db)?;
+    discovery::init(&db)?;
+    discovery::organize::init(&db)?;
     care::init(&db)?;
     memory::init(&db)?;
     binding::init(&db)?;
@@ -207,6 +210,8 @@ fn snapshot_view(
     require_enabled(&tx)?;
     let mut view = status(scope, true);
     merge(&mut view, ledger::snapshot(&tx)?)?;
+    view["discovery"] = discovery::summary(&tx)?;
+    view["autoOrganize"] = discovery::organize::enabled(&tx)?.into();
     binding::project(&tx, &mut sessions)?;
     briefs::enrich(&tx, &mut sessions)?;
     view["sessions"] = Value::Array(sessions);
@@ -308,6 +313,10 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
                 pause_duties(tx, None, at)?;
             }
             ledger::apply(tx, req)
+        }
+        "setAutoOrganize" => {
+            discovery::organize::configure(tx, req["enabled"].as_bool().ok_or(INVALID)?)?;
+            Ok(json!({"requestId":req["requestId"],"status":"saved"}))
         }
         "saveProject" => {
             let receipt = ledger::apply(tx, req)?;
@@ -457,6 +466,15 @@ async fn catalogue(tracked: &[String]) -> (Result<(Vec<Value>, bool)>, Vec<Strin
     )
 }
 
+fn tracked(db: &Connection, focus: &str) -> Result<Vec<String>> {
+    require_enabled(db)?;
+    let mut query = db.prepare("SELECT session_id FROM council_memberships ORDER BY project_id=?1 DESC, rowid DESC LIMIT 512").map_err(storage)?;
+    let rows = query
+        .query_map([focus], |r| r.get::<_, String>(0))
+        .map_err(storage)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)
+}
+
 async fn snapshot(
     who: &Account,
     local: bool,
@@ -465,12 +483,8 @@ async fn snapshot(
     pending: Vec<String>,
 ) -> Result<Value> {
     let focus = project.clone();
-    let tracked = database(who,move|db| {
-        require_enabled(db)?;
-        let mut query = db.prepare("SELECT session_id FROM council_memberships ORDER BY project_id=?1 DESC, rowid DESC LIMIT 512").map_err(storage)?;
-        let rows = query.query_map([focus],|r| r.get::<_,String>(0)).map_err(storage)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)
-    }).await?;
+    let observed = std::time::Instant::now();
+    let tracked = database(who, move |db| tracked(db, &focus)).await?;
     let ((sessions, models), captured) = tokio::join!(catalogue(&tracked), results::refresh(who));
     captured?;
     let scope = who.scope.clone();
@@ -478,7 +492,15 @@ async fn snapshot(
     let (sessions, partial) = sessions.unwrap_or_else(|_| (Vec::new(), true));
     let mut view = database(who, move |db| {
         watch::refresh(db)?;
-        snapshot_view(db, &scope, local, &project, sessions, &pending)
+        let mut view = snapshot_view(db, &scope, local, &project, sessions, &pending)?;
+        if available {
+            let keys = gateway::badge::keys(&scope, items(&view, "sessions")?, &view)?;
+            if project.is_empty() {
+                gateway::badge::publish(&scope, page_epoch(db)?, observed, keys.clone());
+            }
+            view["briefKeys"] = json!(keys);
+        }
+        Ok(view)
     })
     .await?;
     who.check()?;
@@ -534,13 +556,34 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     if op != "status" && req["scopeId"] != who.scope {
         return Err(SCOPE.into());
     }
-    let on = if who.path.is_file() {
-        database(&who, |db| enabled(db)).await?
+    // Discovery is advertised only by an initialized snapshot. Its own
+    // read/write transactions check enabled state without rerunning migrations.
+    if op == "discoverProjects" && who.path.is_file() {
+        return discovery::request(who, req, local).await;
+    }
+    let probe = op == "status";
+    let (on, keys) = if who.path.is_file() {
+        let scope = who.scope.clone();
+        database(&who, move |db| {
+            let on = enabled(db)?;
+            let keys = if on && probe {
+                gateway::badge::read(db, &scope)?
+            } else {
+                None
+            };
+            Ok((on, keys))
+        })
+        .await?
     } else {
-        false
+        (false, None)
     };
-    if op == "status" {
-        return Ok(status(&who.scope, on));
+    if probe {
+        who.check()?;
+        let mut view = status(&who.scope, on);
+        if let Some(keys) = keys {
+            view["briefKeys"] = json!(keys);
+        }
+        return Ok(view);
     }
     if !on && op != "enable" {
         return Err(DISABLED.into());

@@ -14,7 +14,7 @@ export type Route =
   | { page: "project" | "memory" | "dutyForm"; projectId: string; dutyId?: string }
   | { page: "duty"; dutyId: string }
   | { page: "session"; sessionId: string }
-  | { page: "duties" | "policy" | "receipts" | "drafts" };
+  | { page: "duties" | "receipts" | "drafts" };
 export interface ScreenProps { c: Controller; push(route: Route): void; back(): void }
 export const composeKey = (t: Target) => slot("compose", t.projectId, t.sessionId, t.cwd, t.workId, t.buildId);
 export const answerKey = ({ session, projectId }: Question) => slot("answer", projectId, session.id, session.question?.id);

@@ -3,7 +3,7 @@ import type { Desk, Detail, Tab } from "./navigation";
 import type { Council } from "./useCouncil";
 import { councilTourKey } from "@future-os/remote-protocol";
 import { Activity, ArrowLeft, CircleHelp, Folder, History, RefreshCw, Settings, SquareChartGantt, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listThreads } from "../../integrations/storage/threadStore";
 import { isMacOS } from "../../lib/platform";
@@ -11,7 +11,8 @@ import { startWindowDrag } from "../../lib/windowDrag";
 import { ActivityList, All, Today } from "./Briefs";
 import { targetIssue } from "./client";
 import { Composer } from "./Composer";
-import { Policy } from "./CouncilSettings";
+import { CouncilIcon } from "./CouncilIcon";
+import { Generating } from "./Discovery";
 import { DutyDetail, DutyForm, DutyList } from "./Duties";
 import { EntryDetail, Receipts } from "./Entries";
 import { owner } from "./navigation";
@@ -19,6 +20,7 @@ import { ProjectDetail, Projects, SessionDetail } from "./Projects";
 import { Review } from "./Review";
 import { Confirm, HostPicker, Row, Status } from "./Shared";
 import { Tour } from "./Tour";
+import { useDiscovery, useReaderVisible } from "./useDiscovery";
 import "./council.css";
 
 function firstVisit() {
@@ -42,6 +44,7 @@ function finishTour() {
 interface Props {
   council: Council;
   parked?: boolean;
+  covered?: boolean;
   workspacePaths?: string[];
   onExit: () => void;
   onSettings: () => void;
@@ -133,7 +136,7 @@ function Body({ desk, tab, navigate, detail, hidden }: { desk: Desk; tab: Tab; n
   );
 }
 
-function Surface({ council, parked = false, workspacePaths = [], onExit, onRemote, onTakeOver, onOpenLocal, onOpenRemote, onSettings }: Props) {
+function Surface({ council, parked = false, covered, workspacePaths = [], onExit, onRemote, onTakeOver, onOpenLocal, onOpenRemote, onSettings }: Props) {
   const { t } = useTranslation("council");
   const [tab, setTab] = useState<Tab>(() => council.book?.drafts.get("all") ? "all" : "today");
   const [pages, setPages] = useState<Detail[]>([]);
@@ -143,18 +146,25 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
   const rootRef = useRef<HTMLDivElement>(null);
   const { peer, snapshot, problem } = council;
   const detail = pages[pages.length - 1];
-  const [tour, setTour] = useState(firstVisit);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const settings = settingsOpen && council.enabled && !!snapshot;
-  const settingsBackRef = useRef<HTMLButtonElement>(null);
+  const [tour, setTour] = useState<boolean>();
+  const [first] = useState(firstVisit);
+  const visible = useReaderVisible() && !parked && !covered;
+  const discovery = useDiscovery(council, visible, tab === "projects" && !detail, navigate);
+  const generating = discovery?.generating;
   const wasParkedRef = useRef(false);
   const { refresh } = council;
   useLayoutEffect(() => {
-    if (wasParkedRef.current && !parked)
+    if (wasParkedRef.current && !parked && !generating)
       refresh(); // The reader may have answered directly in the conversation.
     wasParkedRef.current = parked;
-  }, [parked, refresh]);
-  const guiding = tour && !!snapshot && council.enabled;
+  }, [parked, refresh, generating]);
+  const guiding = (tour ?? (first && (!discovery || tab === "today"))) && !!snapshot && council.enabled && !generating;
+  const reading = visible && !council.settings && !guiding && !generating && !detail && (tab === "today" || tab === "all");
+  const { book, enabled } = council;
+  useEffect(() => {
+    if (reading && enabled && !problem && snapshot?.briefKeys?.length)
+      book!.markSeen(snapshot.briefKeys);
+  }, [reading, enabled, problem, snapshot, book]);
   const bookmarkRef = useRef<{ focus: HTMLElement; scroll: number } | null>(null);
   const readerRef = useRef<HTMLDivElement>(null);
   const guideButtonRef = useRef<HTMLButtonElement>(null);
@@ -168,10 +178,6 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
     bookmarkRef.current = { focus, scroll: readerRef.current?.querySelector(":scope > .cc-layer:not([hidden]) > .cc-scroll")?.scrollTop ?? 0 };
   }
   useLayoutEffect(() => {
-    if (settings) {
-      settingsBackRef.current?.focus({ preventScroll: true });
-      return;
-    }
     if (parked || guiding || !bookmarkRef.current)
       return;
     const { focus, scroll } = bookmarkRef.current;
@@ -181,7 +187,7 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
       page.scrollTop = scroll;
     const target = focus.isConnected && !focus.matches(":disabled") ? focus : rootRef.current?.querySelector<HTMLElement>(".cc-layer:not([hidden]) .cc-back-button");
     target?.focus({ preventScroll: true });
-  }, [parked, guiding, settings]);
+  }, [parked, guiding]);
   useLayoutEffect(() => {
     if (openersRef.current.length > pages.length) {
       const opener = openersRef.current.pop();
@@ -196,10 +202,7 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
     return () => {
       generationRef.current = next + 1;
     };
-  }, [detail, problem, snapshot, peer?.bridgeInstanceId, guiding, parked, settings]);
-  function closeSettings() {
-    setSettingsOpen(false);
-  }
+  }, [detail, problem, snapshot, peer?.bridgeInstanceId, guiding, parked, generating]);
   function navigate(next: Tab) {
     openersRef.current = [];
     setError("");
@@ -240,7 +243,7 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
       setError("noThread");
     }
   }
-  const desk: Desk | undefined = snapshot && council.enabled && council.book ? { board: { ...council, snapshot, book: council.book }, workspacePaths, go, back, conversation } : undefined;
+  const desk: Desk | undefined = snapshot && council.enabled && council.book ? { board: { ...council, snapshot, book: council.book }, workspacePaths, go, back, conversation, discovery } : undefined;
   const tabs = [["today", SquareChartGantt], ["projects", Folder], ["activity", Activity]] as const;
   return (
     <div
@@ -254,8 +257,6 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
         e.stopPropagation();
         if (guiding)
           closeTour();
-        else if (settings)
-          closeSettings();
         else if (detail)
           back();
         else onExit();
@@ -264,21 +265,12 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
       <div className="cc-layer" inert={guiding}>
         <header className="cc-bar" onMouseDown={startWindowDrag}>
           <div className={isMacOS ? "cc-top cc-mac" : "cc-top"}>
-            <button type="button" className="cc-brand" onClick={settings ? closeSettings : () => guiding ? closeTour() : navigate("today")}>
-              <svg viewBox="0 0 38 38" aria-hidden="true">
-                <rect x="1" y="1" width="36" height="36" rx="11" fill="var(--cc-vermilion)" />
-                <path d="M9 26l6-16 6 16M19 20l5-10 6 16M9 29h20M8 11h2" fill="none" stroke="var(--cc-stamp)" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+            <button type="button" className="cc-brand" onClick={() => guiding ? closeTour() : navigate("today")}>
+              <CouncilIcon size={32} className={first ? undefined : "cc-opening"} />
               {t("brand")}
             </button>
             <small className="cc-fos">{t("product")}</small>
-            {settings && (
-              <button className="cc-back-button cc-link" type="button" ref={settingsBackRef} onClick={closeSettings}>
-                <ArrowLeft size={17} />
-                {t("back")}
-              </button>
-            )}
-            {desk && !settings && (
+            {desk && !generating && (
               <nav>
                 {tabs.map(([name, Icon]) => (
                   <button key={name} data-tip={name} type="button" aria-current={tab === name || (tab === "all" && name === "today") ? "page" : undefined} onClick={() => navigate(name === "today" && council.book?.drafts.get("all") ? "all" : name)}>
@@ -291,8 +283,8 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
             <div className="cc-end cc-tools">
               <HostPicker council={council} />
               <button type="button" aria-label={t("refresh")} title={t("refresh")} onClick={council.refresh}><RefreshCw size={17} /></button>
-              {desk && !settings && <button type="button" aria-label={t("receipts")} title={t("receipts")} onClick={() => go({ kind: "receipts" })}><History size={18} /></button>}
-              {desk && !settings && (
+              {desk && !generating && <button type="button" aria-label={t("receipts")} title={t("receipts")} onClick={() => go({ kind: "receipts" })}><History size={18} /></button>}
+              {desk && !generating && (
                 <button
                   type="button"
                   ref={guideButtonRef}
@@ -309,15 +301,9 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
               <button
                 data-tip="settings"
                 type="button"
-                hidden={settings}
                 aria-label={t("settings")}
                 title={t("settings")}
-                onClick={desk
-                  ? (event) => {
-                      remember(event.currentTarget);
-                      setSettingsOpen(true);
-                    }
-                  : onSettings}
+                onClick={onSettings}
               >
                 <Settings size={18} />
               </button>
@@ -335,30 +321,20 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
             {peer && <button type="button" onClick={onRemote}>{t("manage")}</button>}
           </div>
         )}
-        {desk
-          ? (
-              <>
-                <div className="cc-layer" ref={readerRef} hidden={settings}>
-                  <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} /></div>
-                  {detail && <div className="cc-layer" hidden={guiding} key={pages.length}><Body desk={desk} tab={tab} navigate={navigate} detail={detail} /></div>}
-                </div>
-                <div className="cc-layer" hidden={!settings}>
-                  <div className="cc-scroll cc-settings-page cc-settings">
-                    <div className="cc-wrap cc-tight">
-                      {settings && <h1>{t("settings")}</h1>}
-                      <Policy key={desk.board.snapshot.policy.revision} council={council} policy={desk.board.snapshot.policy} hidden={!settings} />
-                    </div>
-                  </div>
-                </div>
-              </>
-            )
-          : (
-              <div className="cc-wrap cc-heading cc-stack">
-                <h1>{t("brand")}</h1>
-                <p>{t(!problem && !council.enabled ? "disabled" : problem ?? "checking")}</p>
-                <button className="cc-primary" type="button" onClick={onSettings}>{t("settings")}</button>
-              </div>
-            )}
+        {desk && generating && <Generating discovery={discovery} host={council.host} />}
+        {desk && !generating && (
+          <div className="cc-layer" ref={readerRef}>
+            <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} /></div>
+            {detail && <div className="cc-layer" hidden={guiding} key={pages.length}><Body desk={desk} tab={tab} navigate={navigate} detail={detail} /></div>}
+          </div>
+        )}
+        {!desk && (
+          <div className="cc-wrap cc-heading cc-stack">
+            <h1>{t("brand")}</h1>
+            <p>{t(!problem && !council.enabled ? "disabled" : problem ?? "checking")}</p>
+            <button className="cc-primary" type="button" onClick={onSettings}>{t("settings")}</button>
+          </div>
+        )}
       </div>
       {guiding && <Tour close={closeTour} />}
     </div>
@@ -366,5 +342,7 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
 }
 
 export function CouncilView(props: Props) {
-  return <Surface key={props.council.binding} {...props} />;
+  const { binding, peer, enabled, snapshot } = props.council;
+  const key = JSON.stringify([binding, peer?.bridgeInstanceId, enabled, !!snapshot?.discovery]);
+  return <Surface key={key} {...props} />;
 }

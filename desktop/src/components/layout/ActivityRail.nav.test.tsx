@@ -127,6 +127,26 @@ afterEach(() => {
 });
 
 describe("activity rail navigation", () => {
+  it.each([true, false])("labels new Council briefs without changing navigation (expanded: %s)", (expanded) => {
+    const p = props([], { expanded, councilEnabled: true, councilNewBriefs: true });
+    const view = mount(<ActivityRail {...p} />);
+    const selector = "[data-testid=council-new-briefs]";
+    const dot = view.container.querySelector(selector)!;
+    expect(dot.getAttribute("aria-label")).toBe("New briefs");
+    expect(dot.classList.contains("bg-success")).toBe(true);
+    const mark = dot.closest("button")!.querySelector("svg")!;
+    expect(mark.getAttribute("aria-hidden")).toBe("true");
+    expect(mark.querySelector(".cc-cover")?.getAttribute("fill")).toBe("currentColor");
+    expect(mark.querySelector(".cc-cover")?.getAttribute("fill-rule")).toBe("evenodd");
+    act(() => dot.closest("button")!.click());
+    expect(p.onChange).toHaveBeenCalledWith("council");
+    view.rerender(<ActivityRail {...p} councilNewBriefs={false} />);
+    expect(view.container.querySelector(selector)).toBeNull();
+    view.rerender(<ActivityRail {...p} councilEnabled={false} />);
+    expect(view.container.querySelector(selector)).toBeNull();
+    view.unmount();
+  });
+
   it("routes every expanded nav entry and the workspace/chat '+' buttons", () => {
     const p = props([thread("root"), thread("ws-thread", { mode: "workspace", workspaceId: "ws-a" })]);
     const view = mount(<ActivityRail {...p} />);

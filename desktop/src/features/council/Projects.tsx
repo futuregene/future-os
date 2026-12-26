@@ -4,6 +4,7 @@ import { Folder, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
+import { DiscoverySummary } from "./Discovery";
 import { DutyList } from "./Duties";
 import { ProjectIdeas } from "./GettingStarted";
 import { Memory } from "./Memory";
@@ -20,7 +21,7 @@ export function Projects({ desk }: { desk: Desk }) {
         <h1>{t("projects")}</h1>
         <button type="button" className="cc-sub cc-end" onClick={() => desk.go({ kind: "duties" })}>{t("duties")}</button>
       </div>
-      {!projects.length && <p>{t("projectHint")}</p>}
+      {!projects.length && !desk.discovery && <p>{t("projectHint")}</p>}
       <div className="cc-projects">
         {projects.map(project => (
           <button type="button" className="cc-panel cc-pad cc-stack" key={project.id} onClick={() => desk.go({ kind: "project", id: project.id })}>
@@ -33,6 +34,7 @@ export function Projects({ desk }: { desk: Desk }) {
           </button>
         ))}
       </div>
+      {desk.discovery && <DiscoverySummary discovery={desk.discovery} />}
       <ProjectIdeas desk={desk} />
       {!!unassigned.length && (
         <>

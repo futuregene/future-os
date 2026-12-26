@@ -85,12 +85,9 @@ function Improvements({ council }: { council: Council }) {
 
 const roles = [["plan", ClipboardList], ["implement", PenLine], ["review", ListChecks]] as const;
 
-export function Policy({ council, policy, hidden }: { council: Council; policy: CouncilPolicy; hidden?: boolean }) {
+function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }) {
   const { t } = useTranslation("council");
   const [draft, setDraft] = useState(policy);
-  // The board keeps this revision's draft while the reader moves back and forth.
-  if (hidden)
-    return null;
   const { models, trials, improvements } = council.snapshot!;
   const choices = Array.from(new Set([...draft.profiles.map(p => p.model), ...models, draft.coordinatorModel].filter(Boolean)));
   const options = choices.map(model => (
@@ -225,6 +222,7 @@ export function Policy({ council, policy, hidden }: { council: Council; policy: 
 export function CouncilSettings({ council }: { council: Council }) {
   const { t } = useTranslation("council");
   const { enabled, setSettings, snapshot } = council;
+  const organize = { op: "setAutoOrganize", enabled: !snapshot?.autoOrganize } as const;
   useEffect(() => {
     setSettings(true);
     return () => setSettings(false);
@@ -243,6 +241,24 @@ export function CouncilSettings({ council }: { council: Council }) {
         <Switch checked={enabled} label={t("enable")} disabled={!council.writable} onChange={value => void council.mutate({ op: "enable", enabled: value })} />
       </div>
       <small>{t("disableHint")}</small>
+      {enabled && (
+        <div className="cc-row">
+          <div className="cc-grow">
+            <h3>{t("startup")}</h3>
+            <p>{t("startupHint", { host: council.host })}</p>
+          </div>
+          <Switch label={t("startup")} checked={council.home} disabled={!council.writable} onChange={council.setHome} />
+        </div>
+      )}
+      {enabled && snapshot?.autoOrganize !== undefined && (
+        <div className="cc-row">
+          <div className="cc-grow">
+            <h3>{t("autoOrganize")}</h3>
+            <p>{t("autoOrganizeHint")}</p>
+          </div>
+          <Switch label={t("autoOrganize")} checked={snapshot.autoOrganize} disabled={!council.writable || council.locked(organize)} onChange={() => void council.mutate(organize)} />
+        </div>
+      )}
       <Status council={council} />
       {enabled && snapshot && <Policy key={`${council.binding}:${snapshot.policy.revision}`} council={council} policy={snapshot.policy} />}
     </div>

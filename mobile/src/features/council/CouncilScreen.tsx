@@ -7,28 +7,31 @@ import { readableDeviceName } from "../../remote/deviceName";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { useGate } from "./Gate";
+import { acknowledgeBriefs } from "./reader";
 import { problem, useCouncil, type Controller } from "./useCouncil";
 import { Action, Brand, Card, Content, Disclosure, confirmAction, labels, time, useInk, useStyles, useWords } from "./ui";
 import { answerKey, composeKey, questions, type Route, type ScreenProps, type Tab } from "./routes";
+import { Generating, useDiscovery } from "./Discovery";
 import { Board } from "./Board";
 import { Focus } from "./Brief";
 import { Compose, EntryDetail } from "./Work";
 import { Memory, Project, SessionDetail } from "./Projects";
 import { Duties, DutyForm } from "./Duties";
-import { Policy } from "./Policy";
 import { Guide, useGuide } from "./Guide";
 import { useSource, type SourceProps } from "./Source";
 
 interface Props extends SourceProps {
   desktopId: string;
+  startup?: { pairId: string; scopeId: string };
   onBack(): void;
+  onSettings(): void;
   onSwitch(id: string): void;
 }
 export function CouncilScreen(props: Props) {
   const { desktops } = useRemoteControls();
   const desktop = desktops.find(item => item.desktopId === props.desktopId);
   // DesktopScope otherwise falls back to the open machine for an unknown ID.
-  if (!desktop) return <Unavailable onBack={props.onBack} />;
+  if (!desktop || (props.startup && desktop.pairId !== props.startup.pairId)) return <Unavailable onBack={props.onBack} />;
   return <DesktopScope key={JSON.stringify([desktop.desktopId, desktop.pairId])} desktopId={desktop.desktopId}><BoundScreen {...props} /></DesktopScope>;
 }
 function Unavailable({ onBack }: Pick<Props, "onBack">) {
@@ -57,7 +60,8 @@ function BoundScreen(props: Props) {
   const w = useWords(); const s = useStyles();
   const [error, setError] = useState(false);
   const revoked = remote.phase === "revoked" || remote.phase === "unpaired";
-  const active = allowed && !!status && !revoked && !standby && (!desktopOnline || supported);
+  const wrongAccount = props.startup && status && props.startup.scopeId !== status.scopeId;
+  const active = allowed && !!status && !wrongAccount && !revoked && !standby && (!desktopOnline || supported);
   const { onBack } = props;
   useEffect(() => {
     if (active) return;
@@ -68,6 +72,7 @@ function BoundScreen(props: Props) {
     setError(false);
     void run().catch(() => setError(true));
   };
+  if (wrongAccount) return <Unavailable onBack={props.onBack} />;
   if (active) return <Workspace key={status.scopeId} {...props} gate={gate} scopeId={status.scopeId} />;
   return <Surface><Content>
     <Brand /><Text style={s.title}>{target}</Text>
@@ -84,7 +89,7 @@ function BoundScreen(props: Props) {
   </Content></Surface>;
 }
 
-function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwitch, onBack }: Props & { gate: ReturnType<typeof useGate>; scopeId: string }) {
+function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwitch, onBack, onSettings }: Props & { gate: ReturnType<typeof useGate>; scopeId: string }) {
   const s = useStyles(); const w = useWords(); const ink = useInk();
   const [stack, setStack] = useState<Route[]>([]);
   const [tab, setTab] = useState<Tab>("today");
@@ -96,9 +101,19 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const remote = gate.remote;
   const projectId = route?.page === "memory" ? route.projectId : undefined;
   const state = useCouncil(desktopId, scopeId, gate.desktopOnline && gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh);
-  const guide = useGuide(!!state.data && !!state.journal);
-  const { anchors: { start, more, compose, brief, project, watch }, measure } = guide;
   const source = useSource({ desktopId, remote, onOpenSession, renderChat, refresh: state.refresh, brief: route?.page === "focus" });
+  const scan = useDiscovery({ desktopId, board: state.data, synced: state.synced, request: remote.councilRequest, refresh: state.refresh, setTab,
+    visible: !route && !source.active && state.online && state.fresh && !state.loading && !state.busy, projects: tab === "projects" });
+  const guide = useGuide(!!state.data && !!state.journal && !scan.generating, !!scan.status && tab === "projects");
+  const { anchors: { start, more, compose, brief, project, watch }, measure } = guide;
+  // Only a foreground, uncovered Today/All board counts. Never acknowledge
+  // the gate's status keys: the actual snapshot may have changed since then.
+  const reader = gate.reader;
+  const viewed = scan.enabled && !scan.generating && guide.visible === false && !menu && tab === "today"
+    && gate.verified && !gate.checking && state.journal && state.data?.briefKeys;
+  useEffect(() => {
+    if (reader && viewed && viewed.length) void acknowledgeBriefs(reader, viewed).catch(() => {});
+  }, [reader, viewed]);
   const push = (r: Route) => { Keyboard.dismiss(); setStack(old => [...old, r]); };
   const back = () => { Keyboard.dismiss(); if (route) setStack(old => old.slice(0, -1)); else onBack(); };
   useEffect(() => {
@@ -145,7 +160,8 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     } else if (value === "exit") onBack();
     else if (value === "guide") guide.replay();
     else if (value === "refresh") refresh();
-    else if (value === "policy" || value === "drafts" || value === "receipts" || value === "duties") push({ page: value });
+    else if (value === "policy") onSettings();
+    else if (value === "drafts" || value === "receipts" || value === "duties") push({ page: value });
   }
   const tabs = [["today", w("奏折", "Today"), ScrollText, brief], ["projects", w("项目", "Projects"), Folder, project], ["activity", w("运行中", "Activity"), Activity, watch]] as const;
   const pending = c?.journal.pending.length ?? 0;
@@ -154,11 +170,11 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     <Surface hidden={source.active || guide.visible}>
       <View style={s.head}>
         <Pressable accessibilityRole="button" accessibilityLabel={w("返回", "Back")} style={s.touch} onPress={back}><ChevronLeft size={22} color={ink.ink} /></Pressable>
-        <Brand ref={start} onLayout={measure} />
+        <Brand heading={guide.unfold ? "unfold" : "still"} ref={start} onLayout={measure} />
         <Pressable accessibilityRole="button" accessibilityLabel={`${w("工作电脑", "Work computer")} · ${gate.target}`} onPress={() => setMenu("devices")} style={[s.row, s.fill, s.device]}>
           <Text numberOfLines={1} ellipsizeMode="middle" style={s.deviceName}>{gate.target}</Text><ChevronDown size={15} color={ink.accent} />
         </Pressable>
-        <Pressable ref={more} onLayout={measure} accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>
+        {!scan.generating && <Pressable ref={more} onLayout={measure} accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>}
       </View>
       {menu && <SelectionSheet visible title={menu === "devices" ? w("工作电脑", "Work computer") : menu === "intent" ? w("想做点什么？", "What would you like to do?") : w("更多", "More")}
         options={menuItems[menu]} selectedValue={menu === "devices" ? desktopId : null} onSelect={select} onClose={() => setMenu(undefined)} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用设备", "No devices")} />}
@@ -178,9 +194,9 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       </View>}
       {state.busy || (state.loading && !c) ? <ActivityIndicator color={ink.accent} /> : null}
       {!!state.notice && <View style={[s.note, s.row]}><Text accessibilityLiveRegion="polite" style={[s.text, s.fill]}>{state.notice}</Text><Pressable style={s.touch} accessibilityRole="button" accessibilityLabel={w("关闭", "Close")} onPress={state.dismiss}><X color={ink.accent} size={18} /></Pressable></View>}
-      {common && c && <View style={s.fill}>
+      {scan.generating ? <Generating scan={scan} /> : common && c && <View style={s.fill}>
         <View style={[s.fill, route && !guide.visible && { display: "none" }]}>
-          <Board {...common} tab={tab} key={tab} openProjects={() => setTab("projects")} examplesHidden={examplesHidden} hideExamples={hideExamples} />
+          <Board {...common} scan={scan} tab={tab} key={tab} openProjects={() => setTab("projects")} examplesHidden={examplesHidden} hideExamples={hideExamples} />
           <View style={s.foot} onLayout={measure}>
             <View ref={compose} onLayout={measure} style={s.inputBar}>
               <Pressable accessibilityRole="button" accessibilityLabel={w("选择意图", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
@@ -216,7 +232,6 @@ function Detail({ route, covered, ...props }: ScreenProps & { route: Route; cove
     case "duties": return <Duties {...props} />;
     case "duty": return <Duties {...props} dutyId={route.dutyId} />;
     case "dutyForm": return <DutyForm {...props} projectId={route.projectId} dutyId={route.dutyId} />;
-    case "policy": return <Policy {...props} />;
     case "receipts": return <Content>
       <Text style={s.hero}>{w("发送记录", "Receipts")}</Text>
       <Text style={s.hint}>{w("已送达不代表工作完成。", "Receipt does not mean the work is complete.")}</Text>

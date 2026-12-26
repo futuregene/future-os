@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ComponentType, type Ref } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
-import { Archive, ArrowLeft, Blocks, Boxes, CalendarClock, Check, KeyRound, MessageSquare, MessagesSquare, Monitor, Mountain, ShieldCheck, type LucideIcon } from "lucide-react-native";
+import { Archive, ArrowLeft, Blocks, Boxes, CalendarClock, Check, KeyRound, MessageSquare, MessagesSquare, Monitor, ShieldCheck } from "lucide-react-native";
 import { Button } from "../../components/Button";
 import { LanguageSettings } from "../../i18n/LanguageSettings";
 import { getTaskFinishedReminders, initializeTaskFinishedReminders, setTaskFinishedReminders, subscribeTaskFinishedReminders } from "../../notifications/preferences";
@@ -18,6 +18,7 @@ import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
 import { ComputerUseSettingsPage } from "./ComputerUseSettingsPage";
 import { CustomProviderPage } from "./CustomProviderPage";
 import { FollowAccountPage } from "./FollowAccountPage";
+import { CouncilIcon } from "../council/CouncilIcon";
 import { CouncilSettings } from "../council/Gate";
 import { FusionSettingsPage } from "./FusionSettingsPage";
 import { ModelsSettingsPage } from "./ModelsSettingsPage";
@@ -72,8 +73,8 @@ function useTaskFinishedReminders(): boolean {
  * Two entry points, one implementation. With no `deviceId` it is this phone's
  * own settings (reached from the session list header); with one it is that
  * paired desktop's page (reached from the paired list), which owns every
- * setting that is read from or written to that machine. A machine's settings
- * are not offered anywhere else: the phone's own screen must not silently edit
+ * setting that is read from or written to that machine. Council links directly
+ * to its device page. The phone's own screen must not silently edit
  * whichever desktop happens to be connected.
  *
  * What is *not* on the device page is the phone's own label for the machine —
@@ -89,9 +90,11 @@ function useTaskFinishedReminders(): boolean {
  * already connected, and being the machine the phone is *reading* is a different
  * thing from being reachable.
  */
-export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdate, onOpenConversation, ref }: {
+export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, checkingUpdate, onOpenConversation, ref }: {
   /** The paired desktop to configure. Omitted: this phone's own settings. */
   deviceId?: string;
+  /** A device shortcut returns directly to its caller. */
+  initialPage?: "council";
   onClose(): void;
   /** Offered on the phone's own screen only. */
   onCheckUpdate?(): void;
@@ -106,7 +109,7 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
   const { t, i18n } = useTranslation();
   const insets = useSafeAreaInsets();
   const remote = useRemoteControls();
-  const [routes, setRoutes] = useState<SettingsRoute[]>([{ name: "home" }]);
+  const [routes, setRoutes] = useState<SettingsRoute[]>([{ name: initialPage ?? "home" }]);
   const page = routes[routes.length - 1]!;
   const push = useCallback((route: SettingsRoute) => setRoutes(current => [...current, route]), []);
   // The visible page may have a level of its own to leave first. Held in a ref
@@ -137,6 +140,12 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
   // Which of the two surfaces this stack is: this phone's own settings, or one
   // paired desktop's.
   const deviceMode = deviceId !== undefined;
+  // A shortcut from phone settings must name and keep the original pairing.
+  const [phonePair] = useState(() => remote.credentials && { desktopId: remote.credentials.expectedDesktopId, pairId: remote.credentials.pairId });
+  const phoneTarget = !deviceMode && phonePair && remote.activeDesktopId === phonePair.desktopId
+    && remote.credentials?.pairId === phonePair.pairId && remote.credentials.expectedDesktopId === phonePair.desktopId
+    ? remote.desktops.find(item => item.desktopId === phonePair.desktopId && item.pairId === phonePair.pairId) : undefined;
+  const phoneCouncil = phoneTarget && remote.capabilities?.has("council_v1");
   // This phone's own reminder preference, read from the store the delivery path
   // reads: no desktop is written, and the row is reachable with none paired.
   const taskFinishedReminders = useTaskFinishedReminders();
@@ -300,8 +309,10 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
         return <ProviderKeyPage key={page.provider.id} provider={page.provider} onSaved={goBackFromEditor} />;
       case "providerForm":
         return <CustomProviderPage key={page.provider?.id ?? "new"} onDone={goBackFromEditor} provider={page.provider} />;
-      case "council":
-        return deviceId ? <CouncilSettings desktopId={deviceId} key={deviceId} /> : null;
+      case "council": {
+        const target = deviceId ?? phoneTarget?.desktopId;
+        return target ? <CouncilSettings desktopId={target} targetInHeader={deviceMode} key={target} /> : <Text style={styles.notice}>{t("desktopSettings.offline")}</Text>;
+      }
       case "fusion":
         return <FusionSettingsPage />;
       case "models":
@@ -420,19 +431,21 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
   /**
    * This phone's own settings.
    *
-   * Nothing here reaches a desktop: the machine's settings moved to its own
-   * page, so this screen works with no desktop paired, offline, or asleep.
+   * The home itself never requests desktop data. The Council shortcut names
+   * the computer whose page will open alongside the phone startup preference.
    */
   function renderPhoneHome() {
     const searching = query.trim().length > 0;
     return <ScrollView contentContainerStyle={settingsStyles.content} keyboardShouldPersistTaps="handled">
       <SettingsSearchField onChange={setQuery} value={query} />
       {searching
-        ? <SettingsSearchResults matches={searchMobileSettings(t, query, PHONE_SETTINGS_ENTRIES)} onOpen={openPage} />
+        ? <SettingsSearchResults matches={searchMobileSettings(t, query, PHONE_SETTINGS_ENTRIES.filter(entry => entry.page !== "council" || phoneCouncil))} onOpen={openPage} />
         : <>
             <SettingsSection title={t("desktopSettings.thisPhone")}>
               <SettingsLink label={t("appearance.title")} onPress={() => push({ name: "appearance" })} />
               <SettingsLink label={t("language.title")} onPress={() => push({ name: "language" })} />
+              {phoneCouncil && <SettingsLink label={t("desktopSettings.council")} detail={readableDeviceName(phoneTarget.name) ?? phoneTarget.desktopId}
+                onPress={() => openPage("council")} />}
               {/* Deliberately never disabled: following the official account needs no
                   desktop connection, unlike every other row that used to be here. */}
               <SettingsLink label={t("desktopSettings.followAccount")} onPress={() => push({ name: "followAccount" })} />
@@ -483,7 +496,7 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
    * a label editable while the machine is switched off.
    */
   function renderDeviceHome() {
-    function entry(name: TitledSettingsPage, Icon: LucideIcon, detail?: string) {
+    function entry(name: TitledSettingsPage, Icon: ComponentType<{ color: string; size: number }>, detail?: string) {
       const supportedPage = searchableDevicePage(name);
       const needsUpdate = !supportedPage && (name === "computerUse" || name === "fusion" || name === "council");
       return <SettingsLink
@@ -529,7 +542,7 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
                 <SettingsGroup>
                   {entry("reply", MessageSquare)}
                   {entry("storage", Archive, archive ? t("desktopSettings.archiveAfter", { days: resource.data?.autoArchiveIdleDays ?? 30 }) : undefined)}
-                  {entry("council", Mountain)}
+                  {entry("council", CouncilIcon)}
                   {entry("tasks", CalendarClock)}
                 </SettingsGroup>
               </SettingsSection>

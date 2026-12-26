@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Text, View, useWindowDimensions } from "react-native";
 import { Archive, PackageOpen, ScrollText } from "lucide-react-native";
 import { councilProjectIdeas, type CouncilEntry } from "@future-os/remote-protocol";
+import { Suggestions, type useDiscovery } from "./Discovery";
 import { Examples, ProjectIdea, type ExampleState } from "./GettingStarted";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { Action, Card, Content, Field, Pick, labels, time, useInk, useStyles, useWords } from "./ui";
@@ -18,7 +19,7 @@ export function EntryRow({ entry, push }: Pick<ScreenProps, "push"> & { entry: C
   </Card>;
 }
 
-export function Board({ c, push, tab, openProjects, examplesHidden, hideExamples }: ScreenProps & ExampleState & { tab: Tab; openProjects(): void }) {
+export function Board({ c, push, tab, scan, openProjects, examplesHidden, hideExamples }: ScreenProps & ExampleState & { scan: ReturnType<typeof useDiscovery>; tab: Tab; openProjects(): void }) {
   const w = useWords(); const s = useStyles(); const ink = useInk(); const l = labels(w);
   const { width, fontScale } = useWindowDimensions();
   const [filter, setFilter] = useState<"all" | "questions" | "invitations" | "later" | "results" | "seen" | "approval">("all");
@@ -31,7 +32,7 @@ export function Board({ c, push, tab, openProjects, examplesHidden, hideExamples
   const tiles = all && !!c.journal.tiles && canTile;
   const data = c.data;
   const batch = useMemo(() => questions(data), [data]);
-  const ideas = useMemo(() => councilProjectIdeas(data), [data]);
+  const ideas = useMemo(() => data.discovery ? [] : councilProjectIdeas(data), [data]);
   const now = useReminderClock(batch, c.synced);
   const today = batch.filter(x => wakeAt(x) <= now);
   const later = batch.length - today.length;
@@ -63,6 +64,7 @@ export function Board({ c, push, tab, openProjects, examplesHidden, hideExamples
   </Card>;
   if (tab === "projects") return <Content>
     <Text accessibilityRole="header" style={s.hero}>{w("项目", "Projects")}</Text>
+    {data.discovery && <Suggestions c={c} scan={scan} />}
     <Action primary label={w("开始一件新工作", "Start new work")} onPress={() => push({ page: "compose", target: {} })} />
     {!data.projects.length && <Text style={s.hint}>{w("从一次委托开始，无需先建项目。", "Start with an assignment. No project form required.")}</Text>}
     {data.projects.map(p => <Card key={p.id} onPress={() => push({ page: "project", projectId: p.id })}>
@@ -151,7 +153,7 @@ export function Board({ c, push, tab, openProjects, examplesHidden, hideExamples
     {entries.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
     {!all && gaps.slice(0, 2).map(duty => <DutyRow key={duty.id} duty={duty} push={push} />)}
     {all && !data.partial && !shownBatch.length && !permissions.length && !entries.length && <Text style={s.hint}>{w("没有匹配的记录", "No matching records")}</Text>}
-    {!all && !data.projects.length && <Action testID="council-open-projects" label={ideas.length ? w("查看建议项目 →", "See suggested projects →") : w("前往项目 →", "Go to projects →")} onPress={openProjects} />}
+    {!all && !data.projects.length && <Action testID="council-open-projects" label={ideas.length || scan.status?.count ? w("查看建议项目 →", "See suggested projects →") : w("前往项目 →", "Go to projects →")} onPress={openProjects} />}
     {!all && c.online && c.fresh && data.agentAvailable && !batch.length && !approvals.length && !review.length && !recent.length && <Examples examplesHidden={examplesHidden} hideExamples={hideExamples} />}
   </Content>;
 }
