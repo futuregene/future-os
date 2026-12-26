@@ -25,6 +25,7 @@ const pairedDesktops = (): PairedDesktop[] => [
   { pairId: "pair", desktopId: "desktop", name: "Work computer" },
 ];
 const mockRemote = {
+  activeDesktopId: "desktop",
   councilRequest: jest.fn(async () => ({ enabled: false, signedIn: true, scopeId: "bound" })),
   credentials: { pairId: "pair", expectedDesktopId: "desktop" },
   // Typed as the real thing: a device page's banner names the machine and draws
@@ -565,6 +566,18 @@ test("the scoped banner wears the bound desktop's own icon", async () => {
   ];
   await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
   expect(glyphIds()).toEqual(["rocket"]);
+});
+
+test("the global Council shortcut names the active computer and never silently retargets another pairing", async () => {
+  mockRemote.capabilities.add("council_v1");
+  await remountPhone();
+  expect(link("desktopSettings.council").props.detail).toBe("Work computer");
+  expect(mockRemote.councilRequest).not.toHaveBeenCalled();
+  await act(async () => link("desktopSettings.council").props.onPress());
+  expect(tree.root.findAllByProps({ testID: "council-device-settings" }).length).toBeGreaterThan(0);
+  mockRemote.credentials = { pairId: "other", expectedDesktopId: "other-desktop" };
+  await act(async () => tree.update(createElement(SettingsScreen, props)));
+  expect(tree.root.findAllByProps({ testID: "council-device-settings" })).toHaveLength(0);
 });
 
 test("the phone's own screen holds no device settings", async () => {

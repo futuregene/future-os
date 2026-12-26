@@ -292,7 +292,7 @@ test("rejected takeover, connection failure, unsupported hosts and account gates
 
 test("settings never infer success from a missing receipt and serialize duplicate taps", async () => {
   await mount(createElement(CouncilSettings, { desktopId: "mac" }));
-  const toggle = tree.root.findByType(Switch).props.onValueChange;
+  const toggle = tree.root.findAllByType(Switch).find(item => item.props.accessibilityLabel === "Enable Council")!.props.onValueChange;
   api.mockRejectedValueOnce(new Error("offline"));
   await act(async () => { toggle(false); toggle(false); });
   expect(mutations()).toHaveLength(1);
@@ -301,7 +301,7 @@ test("settings never infer success from a missing receipt and serialize duplicat
   await act(async () => toggle(false)); expect(messages()).toContain("Receipt unavailable");
   mockRemote.capabilities.clear();
   await act(async () => tree.update(createElement(CouncilSettings, { desktopId: "mac" })));
-  expect(tree.root.findByType(Switch).props.disabled).toBe(true);
+  expect(tree.root.findAllByType(Switch).find(item => item.props.accessibilityLabel === "Enable Council")!.props.disabled).toBe(true);
   expect(messages()).toContain("Update the host");
 });
 
@@ -430,9 +430,9 @@ test("status probes discard late responses and settings do not attribute a confi
   await mount(createElement(CouncilSettings, { desktopId: "mac" }));
   await press("Refresh");
   await act(async () => { resolve({ ...response, enabled: false }); });
-  expect(tree.root.findByType(Switch).props.value).toBe(true);
+  expect(tree.root.findAllByType(Switch).find(item => item.props.accessibilityLabel === "Enable Council")!.props.value).toBe(true);
   response.enabled = false;
-  await act(async () => tree.root.findByType(Switch).props.onValueChange(false));
+  await act(async () => tree.root.findAllByType(Switch).find(item => item.props.accessibilityLabel === "Enable Council")!.props.onValueChange(false));
   expect(messages()).toContain("Saved on host");
   response.scopeId = "other-account"; await press("Refresh"); expect(messages()).not.toContain("Saved on host");
   api.mockRejectedValueOnce(new Error("offline")); await press("Refresh");
@@ -462,7 +462,7 @@ test("returning to a device without a display name uses its ID, and a late faile
     await mount(createElement(CouncilSettings, { desktopId: "mac" }));
     await press("Refresh"); await act(async () => { fail(new Error("interrupted")); });
     expect(messages()).toContain("mac");
-    expect(tree.root.findByType(Switch).props.disabled).toBe(false);
+    expect(tree.root.findAllByType(Switch).find(item => item.props.accessibilityLabel === "Enable Council")!.props.disabled).toBe(false);
   } finally { mockRemote.desktops[0]!.name = "Studio"; }
 });
 

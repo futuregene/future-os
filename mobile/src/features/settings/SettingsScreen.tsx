@@ -139,6 +139,12 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
   // Which of the two surfaces this stack is: this phone's own settings, or one
   // paired desktop's.
   const deviceMode = deviceId !== undefined;
+  // A shortcut from phone settings must name and keep the original pairing.
+  const [phonePair] = useState(() => remote.credentials && { desktopId: remote.credentials.expectedDesktopId, pairId: remote.credentials.pairId });
+  const phoneTarget = !deviceMode && phonePair && remote.activeDesktopId === phonePair.desktopId
+    && remote.credentials?.pairId === phonePair.pairId && remote.credentials.expectedDesktopId === phonePair.desktopId
+    ? remote.desktops.find(item => item.desktopId === phonePair.desktopId && item.pairId === phonePair.pairId) : undefined;
+  const phoneCouncil = phoneTarget && remote.capabilities?.has("council_v1");
   // This phone's own reminder preference, read from the store the delivery path
   // reads: no desktop is written, and the row is reachable with none paired.
   const taskFinishedReminders = useTaskFinishedReminders();
@@ -302,8 +308,10 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
         return <ProviderKeyPage key={page.provider.id} provider={page.provider} onSaved={goBackFromEditor} />;
       case "providerForm":
         return <CustomProviderPage key={page.provider?.id ?? "new"} onDone={goBackFromEditor} provider={page.provider} />;
-      case "council":
-        return deviceId ? <CouncilSettings desktopId={deviceId} key={deviceId} /> : null;
+      case "council": {
+        const target = deviceId ?? phoneTarget?.desktopId;
+        return target ? <CouncilSettings desktopId={target} targetInHeader={deviceMode} key={target} /> : <Text style={styles.notice}>{t("desktopSettings.offline")}</Text>;
+      }
       case "fusion":
         return <FusionSettingsPage />;
       case "models":
@@ -422,19 +430,21 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
   /**
    * This phone's own settings.
    *
-   * Nothing here reaches a desktop: the machine's settings moved to its own
-   * page, so this screen works with no desktop paired, offline, or asleep.
+   * The home itself never requests desktop data. The Council shortcut names
+   * the computer whose page will open alongside the phone startup preference.
    */
   function renderPhoneHome() {
     const searching = query.trim().length > 0;
     return <ScrollView contentContainerStyle={settingsStyles.content} keyboardShouldPersistTaps="handled">
       <SettingsSearchField onChange={setQuery} value={query} />
       {searching
-        ? <SettingsSearchResults matches={searchMobileSettings(t, query, PHONE_SETTINGS_ENTRIES)} onOpen={openPage} />
+        ? <SettingsSearchResults matches={searchMobileSettings(t, query, PHONE_SETTINGS_ENTRIES.filter(entry => entry.page !== "council" || phoneCouncil))} onOpen={openPage} />
         : <>
             <SettingsSection title={t("desktopSettings.thisPhone")}>
               <SettingsLink label={t("appearance.title")} onPress={() => push({ name: "appearance" })} />
               <SettingsLink label={t("language.title")} onPress={() => push({ name: "language" })} />
+              {phoneCouncil && <SettingsLink label={t("desktopSettings.council")} detail={readableDeviceName(phoneTarget.name) ?? phoneTarget.desktopId}
+                onPress={() => openPage("council")} />}
               {/* Deliberately never disabled: following the official account needs no
                   desktop connection, unlike every other row that used to be here. */}
               <SettingsLink label={t("desktopSettings.followAccount")} onPress={() => push({ name: "followAccount" })} />

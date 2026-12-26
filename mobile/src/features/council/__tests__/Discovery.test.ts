@@ -34,7 +34,7 @@ test("only Council entry starts history analysis; results precede the guide and 
   await AsyncStorage.removeItem(councilTourKey);
   response.discovery = scan("new", { total: 0, processed: 0 });
   await mount(settings()); await tick();
-  expect(tree.root.findByType(Switch).props.value).toBe(true);
+  expect(tree.root.findAllByType(Switch).find(item => item.props.accessibilityLabel === "Enable Council")!.props.value).toBe(true);
   expect(has("council-settings")).toBe(true);
   expect(requests()).toEqual([]);
   act(() => tree.unmount()); await mount(screen());

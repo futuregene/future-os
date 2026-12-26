@@ -1,7 +1,8 @@
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { BackHandler } from "react-native";
+import { AppState, BackHandler, Linking } from "react-native";
 import App from "../../../App";
+import * as Notifications from "expo-notifications";
 import { SessionsScreen } from "../../screens/SessionsScreen";
 import { AppsScreen } from "../../screens/AppsScreen";
 import { ChatScreen } from "../../features/chat/ChatScreen";
@@ -13,7 +14,9 @@ import { markShareLanded } from "../../share/shareInbox";
 
 const mockRemote: {
   phase: string;
-  credentials: { pairId: string } | null;
+  credentials: { pairId: string; expectedDesktopId?: string } | null;
+  desktopReadable: boolean;
+  capabilities: Set<string>;
   activeDesktopId: string | null;
   desktops: { desktopId: string; pairId: string }[];
   connectionPresentation: { level: string };
@@ -23,6 +26,8 @@ const mockRemote: {
 } = {
   openSessionOnDesktop: jest.fn(),
   phase: "ready",
+  desktopReadable: true,
+  capabilities: new Set(["council_v1"]),
   credentials: { pairId: "pair" },
   activeDesktopId: "desktop",
   desktops: [{ desktopId: "desktop", pairId: "pair" }],
@@ -231,6 +236,58 @@ test("opening a Council source keeps the workspace alive and gives chat a return
     expect(tree.root.findAllByType(CouncilScreen)).toHaveLength(0);
     expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(1);
   } finally { act(() => tree.unmount()); }
+});
+
+test.each(["normal", "peer", "different pairing", "tap", "session", "draft", "reconnect", "share", "notification", "link", "apps", "no preference"])("cold launch respects the active pairing and prior intent: %s", async kind => {
+  const initial = Object.getOwnPropertyDescriptor(AppState, "currentState")!;
+  Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });
+  const initialURL = Linking.getInitialURL;
+  Linking.getInitialURL = async () => kind === "link" ? "future://open/conversation" : null;
+  mockRemote.credentials = { expectedDesktopId: "desktop", pairId: "pair" };
+  mockRemote.phase = "connecting";
+  mockRemote.desktops.push({ desktopId: "peer", pairId: "another" });
+  let tree!: ReactTestRenderer;
+  try {
+    await act(async () => { tree = create(createElement(App)); });
+    const render = () => act(() => tree.update(createElement(App)));
+    const list = () => tree.root.findByType(SessionsScreen).props;
+    mockRemote.phase = "booting"; render();
+    mockRemote.phase = "connecting"; render();
+    mockRemote.phase = "ready"; render();
+    if (kind === "tap") act(() => list().onInteract());
+    if (kind === "share") act(() => markShareLanded());
+    if (kind === "notification") {
+      mockRemote.openSessionOnDesktop.mockResolvedValueOnce(undefined);
+      const tap = jest.mocked(Notifications.addNotificationResponseReceivedListener).mock.calls[0]![0];
+      const content: Notifications.NotificationContent = {
+        title: "Task", subtitle: null, body: null, sound: null, categoryIdentifier: null,
+        launchImageName: null, threadIdentifier: null, badge: null, attachments: [],
+        data: { desktopId: "peer", sessionId: "explicit" },
+      };
+      act(() => tap({ actionIdentifier: "default", notification: { date: 1, request: { identifier: "task", trigger: null, content } } }));
+      expect(mockRemote.openSessionOnDesktop).toHaveBeenCalledWith("peer", "explicit");
+    }
+    if (kind === "apps") {
+      act(() => list().onOpenApps());
+      act(() => tree.root.findByType(AppsScreen).props.onBack());
+    }
+    if (kind === "session") { mockRemote.selectedSessionId = "s"; render(); mockRemote.selectedSessionId = ""; render(); }
+    if (kind === "draft") { mockRemote.draft = true; render(); mockRemote.draft = false; render(); }
+    if (kind === "reconnect") { mockRemote.phase = "reconnecting"; render(); mockRemote.phase = "ready"; render(); }
+    if (kind === "link") expect(list().onCouncilStartup).toBeUndefined();
+    else act(() => list().onCouncilStartup(kind === "peer" ? "peer" : "desktop", kind === "different pairing" ? "another" : "pair", kind === "no preference" ? undefined : "account"));
+    if (kind === "normal") {
+      const council = tree.root.findByType(CouncilScreen);
+      expect(council.props).toMatchObject({ desktopId: "desktop", startup: { pairId: "pair", scopeId: "account" } });
+      act(() => council.props.onBack());
+    }
+    expect(tree.root.findAllByType(CouncilScreen)).toHaveLength(0);
+    act(() => list().onCouncilStartup?.("desktop", "pair", "account"));
+    expect(tree.root.findAllByType(CouncilScreen)).toHaveLength(0);
+  } finally {
+    act(() => tree.unmount()); Linking.getInitialURL = initialURL; Object.defineProperty(AppState, "currentState", initial);
+    mockRemote.phase = "ready"; mockRemote.desktops.pop(); mockRemote.credentials = { pairId: "pair" };
+  }
 });
 
 test("pairing returns to device management before the conversation list", () => {

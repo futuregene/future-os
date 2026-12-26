@@ -7,6 +7,7 @@ import { readableDeviceName } from "../../remote/deviceName";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { useGate } from "./Gate";
+import { acknowledgeBriefs } from "./reader";
 import { problem, useCouncil, type Controller } from "./useCouncil";
 import { Action, Brand, Card, Content, Disclosure, confirmAction, labels, time, useInk, useStyles, useWords } from "./ui";
 import { answerKey, composeKey, questions, type Route, type ScreenProps, type Tab } from "./routes";
@@ -21,6 +22,7 @@ import { useSource, type SourceProps } from "./Source";
 
 interface Props extends SourceProps {
   desktopId: string;
+  startup?: { pairId: string; scopeId: string };
   onBack(): void;
   onSettings(): void;
   onSwitch(id: string): void;
@@ -29,7 +31,7 @@ export function CouncilScreen(props: Props) {
   const { desktops } = useRemoteControls();
   const desktop = desktops.find(item => item.desktopId === props.desktopId);
   // DesktopScope otherwise falls back to the open machine for an unknown ID.
-  if (!desktop) return <Unavailable onBack={props.onBack} />;
+  if (!desktop || (props.startup && desktop.pairId !== props.startup.pairId)) return <Unavailable onBack={props.onBack} />;
   return <DesktopScope key={JSON.stringify([desktop.desktopId, desktop.pairId])} desktopId={desktop.desktopId}><BoundScreen {...props} /></DesktopScope>;
 }
 function Unavailable({ onBack }: Pick<Props, "onBack">) {
@@ -58,7 +60,8 @@ function BoundScreen(props: Props) {
   const w = useWords(); const s = useStyles();
   const [error, setError] = useState(false);
   const revoked = remote.phase === "revoked" || remote.phase === "unpaired";
-  const active = allowed && !!status && !revoked && !standby && (!desktopOnline || supported);
+  const wrongAccount = props.startup && status && props.startup.scopeId !== status.scopeId;
+  const active = allowed && !!status && !wrongAccount && !revoked && !standby && (!desktopOnline || supported);
   const { onBack } = props;
   useEffect(() => {
     if (active) return;
@@ -69,6 +72,7 @@ function BoundScreen(props: Props) {
     setError(false);
     void run().catch(() => setError(true));
   };
+  if (wrongAccount) return <Unavailable onBack={props.onBack} />;
   if (active) return <Workspace key={status.scopeId} {...props} gate={gate} scopeId={status.scopeId} />;
   return <Surface><Content>
     <Brand /><Text style={s.title}>{target}</Text>
@@ -102,6 +106,14 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     visible: !route && !source.active && state.online && state.fresh && !state.loading && !state.busy, projects: tab === "projects" });
   const guide = useGuide(!!state.data && !!state.journal && !scan.generating, !!scan.status && tab === "projects");
   const { anchors: { start, more, compose, brief, project, watch }, measure } = guide;
+  // Only a foreground, uncovered Today/All board counts. Never acknowledge
+  // the gate's status keys: the actual snapshot may have changed since then.
+  const reader = gate.reader;
+  const viewed = scan.enabled && !scan.generating && guide.visible === false && !menu && tab === "today"
+    && gate.verified && !gate.checking && state.journal && state.data?.briefKeys;
+  useEffect(() => {
+    if (reader && viewed && viewed.length) void acknowledgeBriefs(reader, viewed).catch(() => {});
+  }, [reader, viewed]);
   const push = (r: Route) => { Keyboard.dismiss(); setStack(old => [...old, r]); };
   const back = () => { Keyboard.dismiss(); if (route) setStack(old => old.slice(0, -1)); else onBack(); };
   useEffect(() => {

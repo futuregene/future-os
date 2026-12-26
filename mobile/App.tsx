@@ -1,8 +1,8 @@
 import { StatusBar } from "expo-status-bar";
 import "./src/i18n";
 import { AppDialogHost } from "./src/components/AppDialogHost";
-import { useEffect, useState, useSyncExternalStore, type PropsWithChildren } from "react";
-import { ActivityIndicator, Animated, BackHandler, Easing, StyleSheet, View } from "react-native";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type PropsWithChildren } from "react";
+import { ActivityIndicator, Animated, AppState, BackHandler, Easing, Linking, Platform, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 import { CouncilScreen } from "./src/features/council/CouncilScreen";
 import { SettingsScreen } from "./src/features/settings/SettingsScreen";
@@ -51,10 +51,41 @@ function AppContent() {
   const styles = useStyles();
   const { colors } = useTheme();
   const remote = useRemote();
-  const [screen, setScreen] = useState<"main" | "desktops" | "pair" | "apps" | { council: string; settings?: boolean }>("main");
+  const [screen, setScreen] = useState<"main" | "desktops" | "pair" | "apps" | { council: string; settings?: boolean; startup?: { pairId: string; scopeId: string } }>("main");
+  // One chance per cold start, tied to the first selection, never a peer
+  // from the list filter or a later successful reconnect.
+  const launch = useRef<{ desktopId?: string; pairId?: string; ready?: boolean } | null>({});
+  const cancelLaunch = useCallback(() => { launch.current = null; }, []);
+  useLayoutEffect(() => {
+    const intent = launch.current;
+    if (!intent) return;
+    if (screen !== "main" || remote.selectedSessionId || remote.draft || remote.connectionPresentation.customerState === "desktopNotServing") return cancelLaunch();
+    if (remote.phase === "booting" && !intent.desktopId) return;
+    const desktop = remote.desktops.find(item => item.desktopId === remote.activeDesktopId);
+    if (!desktop || (intent.desktopId && (intent.desktopId !== desktop.desktopId || intent.pairId !== desktop.pairId))) return cancelLaunch();
+    intent.desktopId = desktop.desktopId;
+    intent.pairId = desktop.pairId;
+    if ((remote.phase === "booting" || remote.phase === "connecting") && !intent.ready && !remote.hasConnectedContent) return;
+    if (remote.phase !== "ready" || !remote.desktopReadable || remote.credentials?.pairId !== desktop.pairId
+        || remote.credentials.expectedDesktopId !== desktop.desktopId || !remote.capabilities.has("council_v1")) return cancelLaunch();
+    intent.ready = true;
+  });
+  const [normalLaunch, setNormalLaunch] = useState(Platform.OS === "web");
+  useEffect(() => {
+    if (Platform.OS !== "web") void Linking.getInitialURL().then(url => setNormalLaunch(!url), cancelLaunch);
+    const state = AppState.addEventListener("change", next => { if (next !== "active") cancelLaunch(); });
+    const links = Linking.addEventListener("url", cancelLaunch);
+    return () => { state.remove(); links.remove(); };
+  }, [cancelLaunch]);
+  const startCouncil = useCallback((desktopId: string, pairId: string, scopeId?: string) => {
+    const intent = launch.current;
+    cancelLaunch();
+    if (intent?.ready && intent.desktopId === desktopId && intent.pairId === pairId && scopeId && AppState.currentState === "active")
+      setScreen({ council: desktopId, startup: { pairId, scopeId } });
+  }, [cancelLaunch]);
   useEffect(() => {
     if (typeof screen !== "object" || !screen.settings) return;
-    const back = BackHandler.addEventListener("hardwareBackPress", () => { setScreen({ council: screen.council }); return true; });
+    const back = BackHandler.addEventListener("hardwareBackPress", () => { setScreen({ ...screen, settings: false }); return true; });
     return () => back.remove();
   }, [screen]);
   const showDesktops = () => setScreen("desktops");
@@ -65,7 +96,7 @@ function AppContent() {
     void remote.selectSession(sessionId);
   };
   useUpdateReminder();
-  useEffect(() => subscribeShareLanded(() => setScreen("main")), []);
+  useEffect(() => subscribeShareLanded(() => { cancelLaunch(); setScreen("main"); }), [cancelLaunch]);
   // A task-completion reminder names the conversation it finished in, so a tap on
   // it opens that conversation on the machine that owns it — wherever the phone
   // happens to be and whichever screen is showing. The opener reports what it
@@ -73,9 +104,10 @@ function AppContent() {
   // pairing screens is this layer's half, because they are drawn above the chat.
   const { openSessionOnDesktop } = remote;
   useEffect(() => subscribeTaskNotificationTap((target) => {
+    cancelLaunch();
     setScreen("main");
     return openSessionOnDesktop(target.desktopId, target.sessionId);
-  }), [openSessionOnDesktop]);
+  }), [openSessionOnDesktop, cancelLaunch]);
   // A share stages its payload in the composer draft; when the app is already
   // showing that same draft, the key below is what makes the composer re-read
   // it (see src/share/shareInbox.ts).
@@ -90,12 +122,13 @@ function AppContent() {
   }
   if (typeof screen === "object" && screen.settings) {
     const device = remote.desktops.find(item => item.desktopId === screen.council);
-    if (device) return <DesktopScope desktopId={device.desktopId} key={device.pairId}>
-      <SettingsScreen deviceId={device.desktopId} initialPage="council" onClose={() => setScreen({ council: screen.council })} />
+    if (device && (!screen.startup || screen.startup.pairId === device.pairId)) return <DesktopScope desktopId={device.desktopId} key={device.pairId}>
+      <SettingsScreen deviceId={device.desktopId} initialPage="council" onClose={() => setScreen({ ...screen, settings: false })} />
     </DesktopScope>;
   }
   if (typeof screen === "object") return <CouncilScreen
     desktopId={screen.council}
+    startup={screen.startup}
     onSettings={() => setScreen({ ...screen, settings: true })}
     onSwitch={council => setScreen({ council })}
     onBack={() => setScreen("main")}
@@ -116,7 +149,7 @@ function AppContent() {
   if (!remote.activeDesktopId) return <DesktopsScreen onAdd={() => setScreen("pair")} />;
   const inChat = !!remote.credentials && remote.connectionPresentation.level !== "disconnected" && Boolean(remote.selectedSessionId || remote.draft);
   return (
-    <View style={styles.fill}>
+    <View style={styles.fill} onTouchStart={cancelLaunch} onFocus={cancelLaunch}>
       {/* Keep the list and its native scroll position in place on pop. A new
           list + reverse entry animation caused a visible restoration jump. */}
       <View
@@ -130,6 +163,8 @@ function AppContent() {
           onManageDesktops={showDesktops}
           onOpenApps={() => setScreen("apps")}
           onOpenCouncil={council => setScreen({ council })}
+          onCouncilStartup={normalLaunch ? startCouncil : undefined}
+          onInteract={cancelLaunch}
         />
       </View>
       {inChat && (
