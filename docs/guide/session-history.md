@@ -136,26 +136,9 @@ locate those candidates; use the returned `entryId` for the precise read. One
 entry can have several blocks. Search/read results make these references visible
 to the model without adding IDs to every historical message.
 
-## How the model learns to use it
+## Looking up text after compaction
 
-The runtime does **not** tell the model that this exists. A session's system prompt is its
-own, unchanged: the earlier post-checkpoint `Archived conversation recall` section was
-removed because it did not change behaviour (see
-[compaction-open-book-experiment.md](../internals/compaction/compaction-open-book-experiment.md) for
-the measurement), so what remains is the CLI plus whatever the session's own prompt says.
-
-The reasoning behind the removal is worth keeping, because it is a property of this feature
-rather than of that experiment: the guidance only ever described a capability the model
-already had, and describing a capability more firmly is not what makes a model use it. The
-retained affordance is `future session history search` / `get` behind the ordinary shell
-tool, plus the entry ids the journal already puts in search and read results.
-
-Summarization requests are tool-free and were never able to use it.
-
-One consequence to know about: because the prompt no longer grows at a checkpoint, a
-session's system prompt is now constant for its whole life. That is strictly better for
-provider prefix caching, and it means the summary request and the turn it belongs to are
-byte-identical without any code keeping them in step.
+When exact wording matters, ask for a history search and give a search term. The model can use the CLI through the ordinary `shell` tool; the summarization request itself has no tools. Compaction does not append a special recall instruction. See the [open-book experiment](../internals/compaction/compaction-open-book-experiment.md) for why.
 
 ## Replacement characters in stored text
 
@@ -192,14 +175,6 @@ The scan is not part of CI: a hit is worth recording, not gating a build on.
 
 ## Scope and limitations
 
-Every request requires an explicit session ID; unknown IDs never fall back to a
-default session. Entry reads require the entry to belong to that exact session.
-The service uses the existing per-user RPC access model, **not a new per-session
-ACL**. A trusted CLI user can explicitly browse another session they can access;
-the model's instruction to stay in its current session is not a sandbox or an
-authorization mechanism. No arbitrary SQL endpoint or database path is exposed.
+`search` requires either `--session` or `--all`, never both. Only `--all` accepts `--sessions`. `get` requires a session ID and an entry belonging to it; unknown IDs never fall back to a default session.
 
-The [S2 compaction policy](../internals/compaction/compaction.md) defines trigger and retention budgets;
-the authoritative database history remains intact. Retrieval and conditional
-usage guidance do not guarantee that every model will choose to retrieve
-rather than guess. Search excludes hidden reasoning and is deliberately bounded.
+The service uses per-user RPC access, not a new per-session ACL. A trusted CLI user with access to the Agent can search other sessions. Prompt instructions are not a security boundary. No arbitrary SQL or database path is accepted. See [runtime compaction](../internals/compaction/compaction.md) for how the model context differs from stored history.
