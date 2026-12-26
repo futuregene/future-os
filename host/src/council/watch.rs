@@ -1,5 +1,5 @@
-//! Drain evidence recorded by the authoritative work transition, never a
-//! model's prose, untrusted feedback, or the mere end of an Agent run.
+//! Human acceptance is a ledger decision, not a technical observation. Only
+//! adverse verdicts propagate from the ledger to duty and policy observers.
 use super::*;
 use rusqlite::{params, OptionalExtension};
 
@@ -29,14 +29,15 @@ pub(super) fn handoff(tx: &Transaction<'_>, work: &str, phase: &str, at: i64) ->
 /// substitute the evidence of a different build in an earlier decision.
 pub(super) fn outcome(tx: &Transaction<'_>, req: &Value) -> Result<()> {
     let outcome = field(req, "outcome")?;
-    if outcome == "delivered" {
+    if !matches!(outcome, "failed" | "rework") {
         return Ok(());
     }
     tx.execute(
         "INSERT INTO council_verifications(work,revision,at_ms,outcome,build)
                 SELECT o.work_id,o.revision,o.at_ms,o.outcome,o.build_id FROM council_outcomes o
                 JOIN council_entries e ON e.id=o.work_id
-                WHERE o.work_id=?1 AND o.revision=?2+1 AND e.project_id IS NOT NULL",
+                WHERE o.work_id=?1 AND o.revision=?2+1 AND o.outcome IN ('failed','rework')
+                  AND e.project_id IS NOT NULL",
         params![field(req, "id")?, req["revision"].as_i64().ok_or(INVALID)?],
     )
     .map_err(storage)?;
@@ -44,11 +45,18 @@ pub(super) fn outcome(tx: &Transaction<'_>, req: &Value) -> Result<()> {
 }
 
 fn process_outcomes(db: &mut Connection) -> Result<()> {
+    // Older hosts queued approvals too. Drain these without issuing a pass,
+    // crediting a model, or overwriting an earlier negative observation.
+    db.execute(
+        "DELETE FROM council_verifications WHERE outcome NOT IN ('failed','rework')",
+        [],
+    )
+    .map_err(storage)?;
     let rows = {
-        let mut stmt=db.prepare("SELECT v.revision,v.work,v.at_ms,v.outcome,v.build,e.session_id,e.run_id,e.project_id,h.phase,o.evidence
+        let mut stmt=db.prepare("SELECT v.revision,v.work,o.at_ms,o.outcome,o.build_id,e.session_id,e.run_id,e.project_id,h.phase,o.evidence
             FROM council_verifications v JOIN council_entries e ON e.id=v.work
             JOIN council_handoffs h ON h.work=e.id JOIN council_outcomes o ON o.work_id=v.work AND o.revision=v.revision
-            ORDER BY v.seq LIMIT 32").map_err(storage)?;
+            WHERE o.outcome=v.outcome AND o.outcome IN ('failed','rework') ORDER BY v.seq LIMIT 32").map_err(storage)?;
         let list = stmt
             .query_map([], |r| {
                 Ok((
@@ -71,14 +79,13 @@ fn process_outcomes(db: &mut Connection) -> Result<()> {
     for (revision, work, at, outcome, build, source, run, project, phase, evidence) in rows {
         let bound:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM council_memberships WHERE session_id=? AND project_id=?)",params![source,project],|r|r.get(0)).map_err(storage)?;
         if bound {
-            // An explicit verdict applies only to its matching source and target.
-            // More clicks on the same run are not independent passing windows.
+            // An explicit failure applies only to its matching source and target.
             let evidence = evidence.trim().chars().take(1024).collect::<String>();
             care::observe(
                 db,
                 &json!({"sourceId":source,"target":build,"atMs":at,
                 "eventId":format!("{work}/{revision}"),"windowId":run,
-                "outcome":if outcome=="verified" {"pass"} else {"hardFail"},"evidence":evidence}),
+                "outcome":"hardFail","evidence":evidence}),
             )?;
         }
         // Run identity comes from the actual execution, never from the picker.
@@ -172,6 +179,7 @@ pub(super) fn refresh(db: &mut Connection) -> Result<()> {
     if has_pending(db)? {
         process_outcomes(db)?;
     }
+    artifacts::observe_inline(db)?;
     policy::tick(db, now())?;
     care::tick(db, now())
 }

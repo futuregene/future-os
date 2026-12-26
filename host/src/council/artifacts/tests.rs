@@ -7,7 +7,13 @@ use uuid::Uuid;
 const ANSWER: &str = "结果：42\nReviewed totals.";
 const INLINE: &str = "Report: totals by region";
 
+const CHOICE: &str = "```futureos-choice\ntitle: Which?\noption: a | A\noption: b | B\n```";
+
 fn fixture() -> Connection {
+    with_reply(ANSWER, false)
+}
+
+fn with_reply(reply: &str, continuation: bool) -> Connection {
     // Exercise real Agent encoding, including native UUIDs, segmented text and
     // a newer, unrelated run. No live Agent or model calls.
     let manager = Manager::new(crate::future_home_root().join("agent/sessions"));
@@ -29,7 +35,12 @@ fn fixture() -> Connection {
         String::new(),
         String::new(),
     ));
-    for (key, text) in [(run.as_str(), ANSWER), ("newer", "unrelated")] {
+    let next = format!("council_{}", hash_fields(&[&source, sid, "followup"]));
+    let mut runs = vec![(run.as_str(), reply), ("newer", "unrelated")];
+    if continuation {
+        runs.push((&next, ANSWER));
+    }
+    for (key, text) in runs {
         session.entries.push(SessionEntry::run_started(key, 1));
         let mut answer = SessionEntry::new_assistant(
             json!([{"type":"reasoning","text":"private"},{"type":"text","text":text}]),
@@ -55,7 +66,17 @@ fn fixture() -> Connection {
         watch::handoff(tx,field(&receipt,"entryId")?,"review",1)?;
         receipt["status"]="accepted".into();
         receipt["runId"]=json!(run);
-        ledger::settle(tx,&receipt)
+        ledger::settle(tx,&receipt)?;
+        if continuation {
+            let input = json!({"op":"answer","requestId":"followup","sessionId":sid,"questionId":"q","selectedIds":["b"],"text":""});
+            ledger::reserve(tx,&input)?;
+            tx.execute("INSERT INTO council_entries(id,project_id,session_id,request_id,kind,title,body,updated_at_ms,status,acceptance,source_id)
+                SELECT 'child',project_id,session_id,'followup','work',title,body,updated_at_ms+1,'pending',acceptance,id
+                FROM council_entries WHERE request_id=?", [&request]).unwrap();
+            watch::handoff(tx,"child","review",2)?;
+            ledger::settle(tx,&json!({"requestId":"followup","entryId":"child","runId":next,"status":"accepted"}))?;
+        }
+        Ok(())
     }).unwrap();
     let app = app();
     app.execute_batch("INSERT INTO workspaces(id,name,kind,path,created_at,updated_at) VALUES ('w','w','user','.',1,1);
@@ -94,12 +115,274 @@ fn request(row: &Value, index: usize) -> Value {
 
 fn resolve(db: &mut Connection, outcome: &str, build: &str, proof: Option<&Value>) -> Result<()> {
     let row = row(db);
-    let mut req = json!({"op":"resolveWork","id":row["id"],"revision":row["revision"],"outcome":outcome,"buildId":build,"evidence":"human check","requestId":Uuid::new_v4().to_string(),"nowMs":10});
+    let mut req = json!({"op":"resolveWork","id":row["id"],"revision":row["revision"],"outcome":outcome,"buildId":build,"evidence":"human check","requestId":Uuid::new_v4().to_string(),"nowMs":crate::council::now()+100});
     if let Some(p) = proof {
         req["artifactId"] = p["id"].clone();
         req["artifactDigest"] = p["digest"].clone();
     }
     crate::council::store(db, &req, true).map(|_| ())
+}
+
+fn activate(db: &mut Connection, work: &Value, target: &str, check: &str) {
+    let at = crate::council::now() - 1000;
+    let draft = json!({"op":"saveDuty","requestId":"draft","nowMs":at,"duty":{
+        "projectId":work["projectId"],"sourceId":work["sessionId"],"title":"Check report",
+        "target":target,"check":check,"freshnessMs":60_000,"expiresAtMs":at+3_600_000}});
+    let saved = crate::council::store(db, &draft, true).unwrap();
+    let enable = json!({"op":"controlDuty","requestId":"activate","nowMs":at+1,
+        "action":"activate","id":saved["entryId"],"revision":1});
+    crate::council::store(db, &enable, true).unwrap();
+}
+
+fn duty(db: &Connection) -> Value {
+    crate::council::care::snapshot(db).unwrap()["duties"][0].take()
+}
+
+#[test]
+fn inline_integrity_is_an_independent_precommitted_byte_check_not_a_general_pass() {
+    for (case, expected) in [
+        ("pinned", "healthy"),
+        ("mismatch", "deviated"),
+        ("stale", "unknown"),
+        ("reactivated", "unknown"),
+        ("rework", "deviated"),
+        ("manual", "unknown"),
+        ("answer", "unknown"),
+        ("late", "unknown"),
+        ("other-check", "unknown"),
+        ("other-build", "unknown"),
+    ] {
+        let _home = TestHome::new("proof-inline-measure");
+        let mut db = fixture();
+        let work = row(&db);
+        let proof = preview(&db, &request(&work, usize::from(case == "answer"))).unwrap();
+        let expected_bytes = match case {
+            "answer" => ANSWER,
+            "mismatch" => "different bytes",
+            _ => INLINE,
+        };
+        let target = format!("sha256:{:x}", Sha256::digest(expected_bytes.as_bytes()));
+        let check = if case == "other-check" {
+            "test on phone"
+        } else {
+            "council:inline-sha256:v1"
+        };
+        activate(&mut db, &work, &target, check);
+        if case != "late" {
+            db.execute(
+                "UPDATE council_handoffs SET created_ms=?",
+                [crate::council::now()],
+            )
+            .unwrap();
+        }
+        let build = if case == "other-build" {
+            "alternate"
+        } else {
+            &target
+        };
+        resolve(
+            &mut db,
+            "delivered",
+            build,
+            (case != "manual").then_some(&proof),
+        )
+        .unwrap();
+        if case == "stale" {
+            app()
+                .execute(
+                    "UPDATE artifacts SET content='changed' WHERE id='inline'",
+                    [],
+                )
+                .unwrap();
+        }
+        if case == "reactivated" {
+            let at = crate::council::now() + 1;
+            for action in ["pause", "resume"] {
+                let d = duty(&db);
+                let req = json!({"op":"controlDuty","requestId":action,"nowMs":at,
+                    "action":action,"id":d["id"],"revision":d["revision"]});
+                crate::council::store(&mut db, &req, true).unwrap();
+            }
+        }
+        if case == "rework" {
+            resolve(&mut db, "rework", build, None).unwrap();
+        }
+        watch::refresh(&mut db).unwrap();
+        assert_eq!(duty(&db)["health"], expected, "{case}");
+        assert_eq!(
+            row(&db)["status"],
+            if case == "rework" {
+                "rework"
+            } else {
+                "delivered"
+            }
+        );
+        if case == "pinned" {
+            assert!(duty(&db)["evidence"].as_str().unwrap().contains(&target));
+        }
+        if !matches!(case, "stale" | "rework") {
+            resolve(
+                &mut db,
+                "verified",
+                build,
+                (case != "manual").then_some(&proof),
+            )
+            .unwrap();
+            watch::refresh(&mut db).unwrap();
+            assert_eq!(duty(&db)["health"], expected, "{case}");
+        }
+        let observations: i64 = db
+            .query_row("SELECT count(*) FROM council_care_reports", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(observations, i64::from(expected != "unknown"), "{case}");
+    }
+}
+
+#[test]
+fn human_approval_and_matching_final_text_never_measure_health_or_reward_the_model() {
+    let _home = TestHome::new("proof-human");
+    let mut db = fixture();
+    let work = row(&db);
+    activate(&mut db, &work, "release", "test on a phone");
+    let agent = Connection::open(crate::future_home_root().join("agent/agent.db")).unwrap();
+    agent.execute_batch("UPDATE entries SET content_json=json_set(content_json,'$.model','provider/model') WHERE entry_type='run_terminal'").unwrap();
+    assert!(
+        crate::council::results::telemetry(&db, work["runId"].as_str().unwrap())
+            .unwrap()
+            .is_some()
+    );
+    let proof = preview(&db, &request(&work, 1)).unwrap();
+    resolve(&mut db, "delivered", "release", Some(&proof)).unwrap();
+    resolve(&mut db, "verified", "release", Some(&proof)).unwrap();
+    assert_eq!(row(&db)["status"], "verified");
+    assert!(!watch::has_pending(&db).unwrap());
+    // Simulate a positive still queued at upgrade, before the observer ran.
+    db.execute_batch("INSERT OR IGNORE INTO council_verifications(work,revision,at_ms,outcome,build)
+        SELECT work_id,revision,at_ms,outcome,build_id FROM council_outcomes WHERE outcome='verified'").unwrap();
+    watch::refresh(&mut db).unwrap();
+    assert!(!watch::has_pending(&db).unwrap());
+    assert_eq!(duty(&db)["health"], "unknown");
+    assert_eq!(duty(&db)["coverage"], "baseline");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM council_policy_samples", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    resolve(&mut db, "rework", "release", None).unwrap();
+    watch::refresh(&mut db).unwrap();
+    assert_eq!(duty(&db)["health"], "deviated");
+    let sample: String = db
+        .query_row("SELECT outcome FROM council_policy_samples", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sample, "rework");
+    resolve(&mut db, "delivered", "manual", None).unwrap();
+    resolve(&mut db, "verified", "manual", None).unwrap();
+    assert!(!watch::has_pending(&db).unwrap());
+    watch::refresh(&mut db).unwrap();
+    assert_eq!(duty(&db)["health"], "deviated");
+    let sample: String = db
+        .query_row("SELECT outcome FROM council_policy_samples", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sample, "rework");
+}
+
+#[test]
+fn an_unmarked_choice_in_the_actual_reply_blocks_manual_and_inline_delivery() {
+    let _home = TestHome::new("proof-choice");
+    let mut db = with_reply(CHOICE, false);
+    assert_eq!(
+        resolve(&mut db, "delivered", "a", None).unwrap_err(),
+        CONFLICT
+    );
+    assert!(row(&db).get("artifacts").is_none());
+}
+
+#[test]
+fn answer_is_a_new_run_and_only_its_exact_output_can_be_accepted() {
+    let _home = TestHome::new("proof-continuation");
+    let mut db = with_reply(CHOICE, true);
+    let child = row(&db);
+    assert_eq!(child["id"], "child");
+    let proof = preview(&db, &request(&child, 0)).unwrap();
+    assert_eq!(proof["content"], ANSWER);
+    assert_eq!(proof["runId"], child["runId"]);
+    activate(&mut db, &child, "report-v1", "Check report");
+    resolve(&mut db, "delivered", "report-v1", Some(&proof)).unwrap();
+    resolve(&mut db, "verified", "report-v1", Some(&proof)).unwrap();
+    watch::refresh(&mut db).unwrap();
+    assert_eq!(duty(&db)["health"], "unknown");
+    assert_eq!(duty(&db)["coverage"], "baseline");
+    let parent = &ledger::snapshot(&db).unwrap()["entries"][1];
+    assert_eq!(parent["id"], child["sourceId"]);
+    assert_eq!(parent["status"], "accepted");
+    assert_ne!(parent["runId"], child["runId"]);
+}
+
+#[test]
+fn even_a_clean_old_reply_cannot_supersede_its_continuation_or_a_failure() {
+    let _home = TestHome::new("proof-superseded");
+    let mut db = with_reply("Earlier reply", true);
+    let mut view = ledger::snapshot(&db).unwrap();
+    project(&db, &mut view).unwrap();
+    let parent = &view["entries"][1];
+    assert!(parent.get("artifacts").is_none());
+    let stale = json!({"op":"resolveWork","requestId":"old","nowMs":20,
+        "id":parent["id"],"revision":parent["revision"],"buildId":"old","outcome":"delivered","evidence":"ok"});
+    assert_eq!(
+        crate::council::store(&mut db, &stale, false).unwrap_err(),
+        CONFLICT
+    );
+    let proof = preview(&db, &request(&row(&db), 0)).unwrap();
+    resolve(&mut db, "failed", "a", None).unwrap();
+    assert_eq!(
+        resolve(&mut db, "delivered", "b", None).unwrap_err(),
+        CONFLICT
+    );
+    resolve(&mut db, "rework", "a", None).unwrap();
+    assert_eq!(
+        resolve(&mut db, "delivered", "b", Some(&proof)).unwrap_err(),
+        CONFLICT
+    );
+}
+
+#[test]
+fn every_positive_transition_rechecks_the_authoritative_terminal_even_without_a_digest() {
+    let _home = TestHome::new("proof-terminal");
+    let mut db = fixture();
+    let agent = Connection::open(crate::future_home_root().join("agent/agent.db")).unwrap();
+    let work = row(&db);
+    let proof = preview(&db, &request(&work, 0)).unwrap();
+    resolve(&mut db, "delivered", "manual", None).unwrap();
+    agent.execute_batch("CREATE TEMP TABLE original AS SELECT position,content_json FROM entries WHERE entry_type='run_terminal'").unwrap();
+    for sql in [
+        "UPDATE runs SET status='running'",
+        "UPDATE runs SET status='cancelled'",
+        "UPDATE runs SET error='failed'",
+        "UPDATE entries SET content_json=json_set(content_json,'$.offers_choice',json('true')) WHERE entry_type='run_terminal'",
+        "UPDATE entries SET content_json=json_set(content_json,'$.error','failed') WHERE entry_type='run_terminal'",
+        "UPDATE entries SET content_json=json_set(content_json,'$.state','cancelled') WHERE entry_type='run_terminal'",
+        "UPDATE entries SET role='tool' WHERE entry_type='assistant'",
+        "UPDATE entries SET entry_type='start_missing' WHERE entry_type='run_started'",
+        "UPDATE entries SET entry_type='missing' WHERE entry_type='run_terminal'",
+    ] {
+        agent.execute_batch(sql).unwrap();
+        assert_eq!(resolve(&mut db, "verified", "manual", None).unwrap_err(), CONFLICT, "{sql}");
+        assert_eq!(resolve(&mut db, "delivered", "new", None).unwrap_err(), CONFLICT, "{sql}");
+        assert_eq!(resolve(&mut db, "delivered", "inline", Some(&proof)).unwrap_err(), CONFLICT, "{sql}");
+        agent.execute_batch("UPDATE runs SET status='completed',error=NULL;
+            UPDATE entries SET role='assistant' WHERE entry_type='assistant';
+            UPDATE entries SET entry_type='run_started' WHERE entry_type='start_missing';
+            UPDATE entries SET entry_type='run_terminal',content_json=(SELECT content_json FROM original WHERE position=entries.position)
+            WHERE position IN (SELECT position FROM original)").unwrap();
+    }
+    resolve(&mut db, "verified", "manual", None).unwrap();
 }
 
 #[test]

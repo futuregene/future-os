@@ -47,18 +47,43 @@ impl Sources {
         }
     }
 
-    pub(super) fn candidates(&self, work: &Work) -> Vec<Artifact> {
-        let (Some(agent), Some(app)) = (self.agent.as_ref(), self.app.as_ref()) else {
-            return vec![];
-        };
-        let Some(run) = completed(agent, work) else {
-            return vec![];
-        };
-        if !visible(app, work, &run).unwrap_or(false) {
-            return vec![];
+    // Reading a completed, non-question response is mandatory even for a
+    // manual decision or an inline document. Whether that response can itself
+    // be displayed as safe plain text is a separate decision.
+    pub(super) fn output(&self, work: &Work) -> Option<Output<'_>> {
+        if !work.current {
+            return None;
         }
-        let mut items = inline(app, work).unwrap_or_default();
-        if let Some(answer) = answer(agent, work, &run) {
+        let agent = self.agent.as_ref()?;
+        let app = self.app.as_ref()?;
+        let run = completed(agent, work)?;
+        if !visible(app, work, &run).ok()? {
+            return None;
+        }
+        let (entry, text) = answer(agent, work, &run)?;
+        if text.trim().is_empty() || future_agent::prompt::reply_offers_choice(&text) {
+            return None;
+        }
+        Some(Output { app, entry, text })
+    }
+}
+
+pub(super) struct Output<'a> {
+    app: &'a Connection,
+    entry: String,
+    text: String,
+}
+
+impl Output<'_> {
+    pub(super) fn candidates(self, work: &Work) -> Vec<Artifact> {
+        let mut items = inline(self.app, work).unwrap_or_default();
+        if let Some(answer) = Artifact::new(
+            work,
+            "answer",
+            &self.entry,
+            "最终答复 / Final reply".into(),
+            self.text,
+        ) {
             items.push(answer);
         }
         items
@@ -114,7 +139,11 @@ fn completed(db: &Connection, work: &Work) -> Option<Run> {
          WHERE r.session_id=?1 AND r.run_id=?2 AND r.status='completed' AND coalesce(r.error,'')=''
            AND e.entry_type='run_terminal' AND json_extract(e.content_json,'$.run_id')=?2
            AND json_extract(e.content_json,'$.state')='completed'
-           AND e.position=(SELECT max(position) FROM entries WHERE session_id=?1 AND run_id=?2 AND entry_type='run_terminal')",
+           AND json_extract(e.content_json,'$.error') IS NULL
+           AND json_extract(e.content_json,'$.truncation') IS NULL
+           AND json_extract(e.content_json,'$.interruption_cause') IS NULL
+           AND coalesce(json_type(e.content_json,'$.offers_choice'),'false')='false'
+           AND e.position=(SELECT max(position) FROM entries WHERE session_id=?1 AND run_id=?2 AND entry_type IN ('run_started','run_terminal','run_stop_requested'))",
         params![session,work.run], |r| r.get(0)).ok()?;
     Some(Run {
         session,
@@ -172,13 +201,14 @@ fn inline(db: &Connection, work: &Work) -> rusqlite::Result<Vec<Artifact>> {
 
 // The last assistant output of this run, not the latest message in the session
 // or an excerpt in the Council ledger. Do not fall back past a tool call.
-fn answer(db: &Connection, work: &Work, run: &Run) -> Option<Artifact> {
+fn answer(db: &Connection, work: &Work, run: &Run) -> Option<(String, String)> {
     let (position, entry): (i64, String) = db
         .query_row(
             "SELECT position,hex(entry_id) FROM entries WHERE session_id=?1 AND run_id=?2
            AND entry_type='assistant' AND role='assistant' AND position=(
              SELECT max(position) FROM entries WHERE session_id=?1 AND run_id=?2
-                 AND entry_type IN ('user','assistant','tool')) AND position<?3",
+                 AND entry_type IN ('user','assistant','tool')) AND position<?3
+           AND position>(SELECT max(position) FROM entries WHERE session_id=?1 AND run_id=?2 AND entry_type='run_started')",
             params![run.session, work.run, run.terminal],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -226,13 +256,7 @@ fn answer(db: &Connection, work: &Work, run: &Run) -> Option<Artifact> {
         }
         text.push_str(&part);
     }
-    Artifact::new(
-        work,
-        "answer",
-        &entry,
-        "最终答复 / Final reply".into(),
-        text,
-    )
+    Some((entry, text))
 }
 
 fn sealed_text(db: &Connection, id: i64, len: usize, digest: &str) -> Option<String> {

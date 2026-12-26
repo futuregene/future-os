@@ -97,7 +97,7 @@ fn membership_and_active_mandate_are_checked_in_one_transaction() {
 }
 
 #[test]
-fn only_a_matching_human_verdict_reaches_the_observer_and_rework_reopens_it() {
+fn acceptance_without_a_terminal_is_not_delivery_but_rework_still_opens_an_incident() {
     let _home = crate::test_support::agent::TestHome::new("council-outcomes");
     let tmp = tempfile::tempdir().unwrap();
     let mut db = open(&tmp.path().join("local.db")).unwrap();
@@ -120,26 +120,29 @@ fn only_a_matching_human_verdict_reaches_the_observer_and_rework_reopens_it() {
         Ok(work)
     })
     .unwrap();
-    for (index, (outcome, expected)) in [
-        ("delivered", "unknown"),
-        ("verified", "healthy"),
-        ("rework", "deviated"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, outcome) in ["delivered", "verified", "rework"].into_iter().enumerate() {
         let before = ledger::snapshot(&db).unwrap();
         let revision = before["entries"][0]["revision"].clone();
         let verdict = request_with_clock(
             json!({"op":"resolveWork","id":work,"revision":revision,"buildId":"build42","outcome":outcome,"evidence":"test report"}),
             at + 1 + index as i64,
         );
-        store(&mut db, &verdict, true).unwrap();
+        let result = store(&mut db, &verdict, true);
+        if outcome == "rework" {
+            result.unwrap();
+        } else {
+            assert_eq!(result.unwrap_err(), CONFLICT, "{outcome}");
+            assert_eq!(ledger::snapshot(&db).unwrap(), before);
+        }
         watch::refresh(&mut db).unwrap();
         assert!(!watch::has_pending(&db).unwrap());
         assert_eq!(
             care::snapshot(&db).unwrap()["duties"][0]["health"],
-            expected,
+            if outcome == "rework" {
+                "deviated"
+            } else {
+                "unknown"
+            },
             "{outcome}"
         );
     }

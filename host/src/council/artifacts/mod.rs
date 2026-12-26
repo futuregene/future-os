@@ -1,6 +1,8 @@
 //! Council proof is an exact, run-scoped byte sequence, not a filename, a
 //! display excerpt, a successful process exit or an assertion of verification.
+mod integrity;
 mod source;
+pub(super) use integrity::observe_inline;
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +23,11 @@ pub(super) fn init(db: &Connection) -> Result<()> {
             artifact TEXT NOT NULL, digest TEXT NOT NULL,
             PRIMARY KEY(work,build), UNIQUE(work,digest),
             FOREIGN KEY(work,revision) REFERENCES council_outcomes(work_id,revision)
-                ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED);",
+                ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED);
+         CREATE TABLE IF NOT EXISTS council_inline_checks(
+            work TEXT NOT NULL, build TEXT NOT NULL, measured TEXT NOT NULL,
+            PRIMARY KEY(work,build), FOREIGN KEY(work,build)
+                REFERENCES council_artifact_bindings(work,build) ON DELETE CASCADE);",
     )
     .map_err(storage)
 }
@@ -33,15 +39,24 @@ struct Work {
     request: String,
     build: Option<String>,
     binding: Option<(String, String)>,
+    current: bool,
 }
 
 // Reuse the authoritative join for handoff, receipt, active project and exact
 // membership (including unassigned sessions), never a client-selected scope.
+// A continuation reserves its parent's place even before its receipt arrives.
+// Only work edges supersede: a result excerpt, feedback or independent work
+// in the same session is not a successor. Failed attempts need a new run.
 fn work(db: &Connection, req: &Value) -> Result<Option<Work>> {
     let id = field(req, "id")?;
     let revision = req["revision"].as_i64().filter(|n| *n > 0).ok_or(INVALID)?;
     db.prepare_cached(
-        "SELECT b.session,b.run,b.request,e.build_id,a.artifact,a.digest
+        "SELECT b.session,b.run,b.request,e.build_id,a.artifact,a.digest,
+           b.status IN ('accepted','delivered','verified','rework')
+           AND NOT EXISTS(SELECT 1 FROM council_outcomes WHERE work_id=e.id AND outcome='failed')
+           AND NOT EXISTS(SELECT 1 FROM council_entries child WHERE child.source_id=e.id AND child.kind='work')
+           AND NOT EXISTS(SELECT 1 FROM council_entries sibling JOIN council_receipts r ON r.request_id=sibling.request_id
+               WHERE sibling.source_id=e.source_id AND sibling.kind='work' AND sibling.id<>e.id AND r.status<>'rejected')
          FROM council_bound_runs b JOIN council_entries e ON b.work=e.id
          LEFT JOIN council_artifact_bindings a ON a.work=e.id AND a.build=e.build_id
          WHERE b.work=? AND b.revision=?",
@@ -55,6 +70,7 @@ fn work(db: &Connection, req: &Value) -> Result<Option<Work>> {
             request: r.get(2)?,
             build: r.get(3)?,
             binding: r.get::<_, Option<String>>(4)?.zip(r.get(5)?),
+            current: r.get(6)?,
         })
     })
     .optional()
@@ -71,6 +87,7 @@ fn hash_fields(fields: &[&str]) -> String {
 }
 
 struct Artifact {
+    kind: &'static str,
     id: String,
     title: String,
     digest: String,
@@ -78,7 +95,13 @@ struct Artifact {
 }
 
 impl Artifact {
-    fn new(work: &Work, kind: &str, source: &str, title: String, content: String) -> Option<Self> {
+    fn new(
+        work: &Work,
+        kind: &'static str,
+        source: &str,
+        title: String,
+        content: String,
+    ) -> Option<Self> {
         // Do not truncate or sanitize a different version into the same proof.
         // No rich text, HTML, SVG, embedded controls, or directional overrides.
         let unsafe_char = |c: char| matches!(c,'<'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}');
@@ -107,6 +130,7 @@ impl Artifact {
             &digest,
         ]);
         Some(Self {
+            kind,
             id,
             title,
             digest,
@@ -115,13 +139,15 @@ impl Artifact {
     }
 }
 
+fn is_digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn token<'a>(req: &'a Value, name: &str) -> Result<&'a str> {
     let s = field(req, name)?;
-    if s.len() != 64
-        || !s
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !is_digest(s) {
         return Err(INVALID.into());
     }
     Ok(s)
@@ -146,8 +172,10 @@ pub(super) fn project(db: &Connection, view: &mut Value) -> Result<()> {
             row["artifactId"] = json!(id);
             row["artifactDigest"] = json!(digest);
         }
-        let items: Vec<_> = sources
-            .get_or_insert_with(Sources::open)
+        let Some(output) = sources.get_or_insert_with(Sources::open).output(&work) else {
+            continue;
+        };
+        let items: Vec<_> = output
             .candidates(&work)
             .into_iter()
             .map(|a| json!({"id":a.id,"title":a.title}))
@@ -159,8 +187,8 @@ pub(super) fn project(db: &Connection, view: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn current(work: &Work, id: &str) -> Result<Artifact> {
-    Sources::open()
+fn current(output: source::Output<'_>, work: &Work, id: &str) -> Result<Artifact> {
+    output
         .candidates(work)
         .into_iter()
         .find(|a| a.id == id)
@@ -181,7 +209,8 @@ pub(super) fn preview(db: &Connection, req: &Value) -> Result<Value> {
     }
     let id = token(req, "artifactId")?;
     let work = work(db, req)?.ok_or(CONFLICT)?;
-    let a = current(&work, id)?;
+    let sources = Sources::open();
+    let a = current(sources.output(&work).ok_or(CONFLICT)?, &work, id)?;
     Ok(
         json!({"id":a.id,"title":a.title,"workId":work.id,"revision":req["revision"],
         "runId":work.run,"digest":a.digest,"mime":"text/plain","content":a.content}),
@@ -236,6 +265,10 @@ pub(super) fn bind(tx: &Transaction<'_>, req: &Value) -> Result<()> {
     {
         return Err(CONFLICT.into());
     }
+    // The receipt alone proves admission, not a successful final response.
+    // Use one read snapshot for this check and the optional byte binding.
+    let sources = Sources::open();
+    let output = sources.output(&work).ok_or(CONFLICT)?;
     if !supplied {
         return if binding.is_some() {
             Err(CONFLICT.into())
@@ -245,7 +278,8 @@ pub(super) fn bind(tx: &Transaction<'_>, req: &Value) -> Result<()> {
     }
     let id = token(req, "artifactId")?;
     let digest = token(req, "artifactDigest")?;
-    if current(&work, id)?.digest != digest {
+    let artifact = current(output, &work, id)?;
+    if artifact.digest != digest {
         return Err(CONFLICT.into());
     }
     if let Some((prior, hash)) = binding {
@@ -271,5 +305,5 @@ pub(super) fn bind(tx: &Transaction<'_>, req: &Value) -> Result<()> {
     {
         return Err(CONFLICT.into());
     }
-    Ok(())
+    integrity::measure(tx, &work, build, &artifact)
 }
