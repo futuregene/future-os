@@ -5,6 +5,7 @@ import { isDeferredRequestError, isTransientNatsRequestError, type RemoteClient 
 import type { QueuedAttachmentUpload } from "./sessionQueue";
 import { clearSessionDraftIfMatches } from "./draftStorage";
 import { desktopDraftKey } from "./desktopDraftKey";
+import { samePromptAttachments } from "./promptAttachments";
 import { uploadAttachments as uploadTransferAttachments } from "./files";
 import {
   clearPendingContinuation,
@@ -95,8 +96,6 @@ function samePendingPrompt(
   pending: PendingPrompt,
   candidate: Omit<PendingPrompt, "version" | "commandId" | "createdAt">,
 ): boolean {
-  const attachmentKey = (items: MobileAttachment[]) =>
-    items.map((item) => `${item.localUri}\u0000${item.name}\u0000${item.transferSize}`).sort();
   return (
     pending.draftKey === candidate.draftKey &&
     pending.sessionId === candidate.sessionId &&
@@ -107,8 +106,7 @@ function samePendingPrompt(
     pending.workspaceId === candidate.workspaceId &&
     (pending.busyPolicy ?? "") === (candidate.busyPolicy ?? "") &&
     (pending.appId ?? "") === (candidate.appId ?? "") &&
-    JSON.stringify(attachmentKey(pending.attachments)) ===
-      JSON.stringify(attachmentKey(candidate.attachments))
+    samePromptAttachments(pending.attachments, candidate.attachments)
   );
 }
 

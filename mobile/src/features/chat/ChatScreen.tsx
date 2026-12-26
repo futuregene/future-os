@@ -707,7 +707,9 @@ export function ChatScreen() {
         if (remote.capabilities?.has("queued_attachments_v1")) {
           try {
             const uploaded = await remote.uploadPromptAttachments(added);
-            await remote.editQueuedRun(sessionId, row.runId, row.text, undefined, uploaded);
+            // Empty text means append only. Another client may have edited the
+            // words since the picker opened; do not send our stale copy back.
+            await remote.editQueuedRun(sessionId, row.runId, "", undefined, uploaded);
             return;
           }
           catch (error) {

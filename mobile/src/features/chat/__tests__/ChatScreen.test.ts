@@ -1941,7 +1941,14 @@ test("adding a photo to a waiting message edits it in place, keeping its place",
     },
   ]);
   mockRemote.capabilities = new Set(["queued_attachments_v1"]);
-  mockRemote.uploadPromptAttachments.mockResolvedValueOnce([{ uploadId: "upload-1" }]);
+  let serverText = "look";
+  mockRemote.uploadPromptAttachments.mockImplementationOnce(async () => {
+    serverText = "edited on desktop";
+    return [{ uploadId: "upload-1" }];
+  });
+  mockRemote.editQueuedRun.mockImplementationOnce(async (_session, _run, text) => {
+    if (text.trim()) serverText = text;
+  });
   await mountWithQueue([
     queueRow({ attachments: [queuedPhoto], runId: "run_a", text: "look" }),
   ]);
@@ -1957,10 +1964,11 @@ test("adding a photo to a waiting message edits it in place, keeping its place",
   expect(mockRemote.uploadPromptAttachments).toHaveBeenCalledWith([
     expect.objectContaining({ name: "new.png" }),
   ]);
+  expect(serverText).toBe("edited on desktop");
   expect(mockRemote.editQueuedRun).toHaveBeenCalledWith(
     "history",
     "run_a",
-    "look",
+    "",
     undefined,
     [{ uploadId: "upload-1" }],
   );

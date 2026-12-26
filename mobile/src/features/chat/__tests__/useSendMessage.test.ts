@@ -641,6 +641,34 @@ describe("the desktop's file quotas, said with its own numbers", () => {
 });
 
 describe("D6 unknown delivery receipts", () => {
+  test("a different conversation cannot check or reuse a previous delivery", async () => {
+    const error = Object.assign(new Error("not_connected"), { commandId: "cmd-original" });
+    const original = remoteFor({ sendMessage: jest.fn().mockRejectedValue(error) });
+    mount({ remote: original, message: "hello", attachments: [attachment] });
+    await act(async () => { await api.send(); });
+    expect(api.delivery.status).toBe("unknown");
+    const check = api.checkDelivery;
+    const next = remoteFor({ selectedSessionId: "session-2" });
+    mount({ remote: next, message: "hello" });
+    await act(async () => { await check(); });
+    expect(next.sendMessage).not.toHaveBeenCalled();
+    expect(api.delivery.status).toBe("idle");
+    await act(async () => { await api.send(); });
+    expect(next.sendMessage).toHaveBeenCalledWith("hello", [], expect.any(Function), undefined);
+  });
+
+  test("editing the files on an image-only draft does not reuse the first image's receipt", async () => {
+    const error = Object.assign(new Error("not_connected"), { commandId: "cmd-first" });
+    const sendMessage = jest.fn().mockRejectedValueOnce(error).mockResolvedValueOnce(undefined);
+    const remote = remoteFor({ sendMessage });
+    mount({ remote, attachments: [attachment] });
+    await act(async () => { await api.send(); });
+    const replacement = { ...attachment, localUri: "file:///tmp/second.png" };
+    mount({ remote, attachments: [replacement] });
+    await act(async () => { await api.send(); });
+    expect(sendMessage).toHaveBeenLastCalledWith("", [replacement], expect.any(Function), undefined);
+  });
+
   test("a recorded request interrupted by the link is unknown, keeps its command id and offers a check", async () => {
     const error = Object.assign(new Error("not_connected"), { commandId: "cmd-1" });
     const remote = remoteFor({ sendMessage: jest.fn(async () => { throw error; }) });
