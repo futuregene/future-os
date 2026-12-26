@@ -114,7 +114,7 @@ import { useApprovals } from "./hooks/useApprovals";
 import { useAppSettings } from "./hooks/useAppSettings";
 import { useAppStartup } from "./hooks/useAppStartup";
 import { useAutoUpgradeSkills } from "./hooks/useAutoUpgradeSkills";
-import { useCouncilVisit } from "./hooks/useCouncilVisit";
+import { useCouncilStartup, useCouncilVisit } from "./hooks/useCouncilVisit";
 import { useFutureAccount } from "./hooks/useFutureAccount";
 import { useFutureSubscription } from "./hooks/useFutureSubscription";
 import { useHasProviders } from "./hooks/useHasProviders";
@@ -467,6 +467,7 @@ function ReadyAppShell({
     catalogs: remoteCatalogs,
     error: remotePeersError,
     loading: remotePeersLoading,
+    launching: peersLaunching,
     refresh: refreshRemotePeers,
     refreshPeers: refreshRemotePeerLabels,
     reconnectAll: reconnectRemotePeers,
@@ -962,6 +963,20 @@ function ReadyAppShell({
     confirmDelete: confirmWorkspaceDelete,
   } = useWorkspaceDialogs({ refreshStore });
   const unreadThreadIds = useUnreadThreads(threadRunStatuses, activeThreadId);
+  const shellOverlayOpen = settingsOpen || modelSetupOpen || paletteOpen || cheatSheetOpen || vibeOpen
+    || renameDialog !== null || deleteDialog !== null || batchDeleteDialog !== null
+    || archiveDialog !== null || batchArchiveDialog !== null
+    || workspaceRenameDialog !== null || workspaceDeleteDialog !== null
+    || archiveWorkspaceDialog !== null || remoteRename !== null || remoteWorkspaceRename !== null
+    || appActionResult !== null || pendingAppAction !== null
+    || workspaceDeviceChoice || newChatDeviceChoice || remoteWorkspaceHost !== null;
+  const cancelCouncilStartup = useCouncilStartup(
+    council,
+    peersLaunching,
+    authenticated && !showGate && !shellOverlayOpen && !pendingPrompt && !activeRemote && section === "chat" && centerMode === "thread",
+    setSection,
+  );
+
   // Stable identity: an inline `.filter()` would hand NewConversation a fresh
   // array every render (and this component re-renders on every poll tick),
   // re-firing its workspace-adoption effect.
@@ -1152,6 +1167,7 @@ function ReadyAppShell({
   // user's current binding, the palette and the menu converge on one handler. An
   // id this build does not know is ignored rather than guessed at.
   useTauriEvent<string>("menu-command", (id) => {
+    cancelCouncilStartup();
     if (isCommandId(id))
       runCommand(id);
   });
@@ -1232,6 +1248,7 @@ function ReadyAppShell({
   }, []);
 
   function handleSectionChange(nextSection: ActivitySection) {
+    cancelCouncilStartup();
     if (nextSection === "settings") {
       setSettingsTab("appearance");
       setSettingsOpen(true);
@@ -1275,6 +1292,7 @@ function ReadyAppShell({
   }, []);
 
   function handleSelectThread(thread: StoredThread) {
+    cancelCouncilStartup();
     setSection(thread.mode === "workspace" ? "workspace" : "chat");
     setActiveThreadId(thread.id);
     setCenterMode("thread");
@@ -1288,6 +1306,7 @@ function ReadyAppShell({
 
   /// Open the conversation a task run produced (from the Tasks panel).
   function handleOpenTaskThread(threadId: string) {
+    cancelCouncilStartup();
     const thread = threads.find(candidate => candidate.id === threadId);
     if (thread) {
       handleSelectThread(thread);
@@ -1822,6 +1841,7 @@ function ReadyAppShell({
 
   /** Open a shelved conversation read-only (its banner carries the restore). */
   function handleOpenArchivedThread(thread: StoredThread) {
+    cancelCouncilStartup();
     selectThread(thread);
     setSection(thread.mode === "workspace" ? "workspace" : "chat");
     setCenterMode("thread");
@@ -2377,6 +2397,7 @@ function ReadyAppShell({
     activeThreadId: centerMode === "new-chat" ? null : activeThreadId,
     appsEnabled: appSettings.appsEnabled,
     councilEnabled: council.enabled,
+    councilNewBriefs: council.newBriefs,
     remotePeers,
     remoteCatalogs,
     remoteSessionsRemaining,
@@ -2576,18 +2597,11 @@ function ReadyAppShell({
   const recycleStreaming = useMemo(() => streamingThreadIds(threadStreamingStatuses), [threadStreamingStatuses]);
   const recycleActiveRuns = useMemo(() => activeRunThreadIds(threadRunStatuses), [threadRunStatuses]);
   const recycleStopping = stoppingThreadIds();
-  const recycleOverlayOpen = settingsOpen || modelSetupOpen || paletteOpen || cheatSheetOpen || vibeOpen
-    || renameDialog !== null || deleteDialog !== null || batchDeleteDialog !== null
-    || archiveDialog !== null || batchArchiveDialog !== null
-    || workspaceRenameDialog !== null || workspaceDeleteDialog !== null
-    || archiveWorkspaceDialog !== null || remoteRename !== null || remoteWorkspaceRename !== null
-    || appActionResult !== null || pendingAppAction !== null
-    || workspaceDeviceChoice || newChatDeviceChoice || remoteWorkspaceHost !== null;
   useRendererRecycle({
     activeThreadId: activeThread?.id ?? null,
     isMacOS,
     localThreadVisible: centerMode === "thread" && (section === "chat" || section === "workspace") && activeRemote === null,
-    overlayOpen: recycleOverlayOpen,
+    overlayOpen: shellOverlayOpen,
     streamingThreadIds: recycleStreaming,
     activeRunThreadIds: recycleActiveRuns,
     stoppingThreadIds: recycleStopping,
@@ -2979,6 +2993,7 @@ function ReadyAppShell({
                         <Suspense fallback={null}>
                           <CouncilView
                             parked={visiting}
+                            covered={shellOverlayOpen}
                             council={council}
                             workspacePaths={council.target
                               ? (remoteCatalogs.find(catalog => catalog.desktopId === council.peer?.desktopId)?.workspaces ?? [])

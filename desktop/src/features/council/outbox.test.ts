@@ -64,6 +64,55 @@ afterEach(() => {
   localStorage.clear();
 });
 
+it("keeps launch and read preferences local to the verified controller and host scope", async () => {
+  host.briefKeys = ["opaque"];
+  await render("alpha", false);
+  expect(council.newBriefs).toBe(false);
+  act(() => council.setHome(true));
+  await render();
+  expect(council.home).toBe(false);
+  expect(council.newBriefs).toBe(true);
+  act(() => {
+    council.book!.markSeen(host.briefKeys!);
+    council.setHome(true);
+  });
+  expect(council.startup).toBe(false);
+  expect(council.home).toBe(true);
+  expect(council.newBriefs).toBe(false);
+  await restart();
+  expect(council.startup).toBe(true);
+  expect(council.newBriefs).toBe(false);
+  await render("beta");
+  expect(council.home).toBe(false);
+  expect(council.newBriefs).toBe(true);
+  host.scopeId = "other";
+  await restart();
+  expect(council.startup).toBe(false);
+  expect(council.newBriefs).toBe(true);
+  expect(writes()).toEqual([]);
+});
+
+it("isolates damaged reading history and storage limits from send authority", async () => {
+  localStorage.setItem(`${await storageKey("alpha", "", "")}:home`, "bad");
+  const key = `${await storageKey("alpha", "", host.scopeId)}:seen`;
+  localStorage.setItem(key, "bad");
+  await render();
+  expect(council.book!.seen).toEqual([]);
+  localStorage.setItem(key, "{}");
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("full");
+  });
+  act(() => {
+    council.book!.markSeen(["one"]);
+    council.book!.markSeen(["one"]);
+    council.setHome(true);
+  });
+  expect(council.book!.seen).toEqual(["one"]);
+  expect(council.notice).toBe("loadError");
+  expect(council.home).toBe(false);
+  expect(council.writable).toBe(true);
+});
+
 it("reopens an uncertain draft, asks for its original ID beyond the latest 200 and never resends", async () => {
   await render();
   update();
@@ -342,7 +391,12 @@ it.each(["status", "storage", "snapshot"])("discards a late %s result when the a
     resume = resolve;
   });
   if (stage === "storage") {
-    vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async () => {
+    // The startup target lookup also hashes its key before polling. Delay
+    // only the scoped book, after status has verified the host.
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, "digest").mockImplementation(async (name, bytes) => {
+      if (!requests().length)
+        return digest(name, bytes);
       await wait;
       return new ArrayBuffer(32);
     });

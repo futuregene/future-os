@@ -1,7 +1,35 @@
 import type { RemotePeer } from "../../../features/remote-peer/remotePeerClient";
 import type { StoredThread } from "../../../integrations/storage/threadStore";
-import { useLayoutEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useCouncil } from "../../../features/council/useCouncil";
+
+// A late status response is never a navigation request. Wait only for the
+// initial pairing pass and first verified status, while the launch is idle.
+export function useCouncilStartup(council: ReturnType<typeof useCouncil>, launching: boolean, idle: boolean, open: (section: "council") => void) {
+  const doneRef = useRef(false);
+  const cancel = useCallback(() => {
+    doneRef.current = true;
+  }, []);
+  const { startup, problem, target } = council;
+  const waiting = problem === "checking" || (!!target && launching && (problem === "offline" || problem === "revoked"));
+  useLayoutEffect(() => {
+    const navigation = performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
+    if (!idle || document.hidden || location.search || location.hash || (navigation && navigation.type !== "navigate"))
+      cancel();
+    if (doneRef.current)
+      return;
+    if (!waiting) {
+      cancel();
+      if (startup)
+        open("council");
+      return;
+    }
+    const events = ["pointerdown", "keydown", "input", "click", "wheel", "hashchange", "popstate", "visibilitychange"];
+    events.forEach(name => window.addEventListener(name, cancel, true));
+    return () => events.forEach(name => window.removeEventListener(name, cancel, true));
+  }, [idle, waiting, startup, cancel, open]);
+  return cancel;
+}
 
 type Destination = { desktopId: string; sessionId: string } | { threadId: string; sessionId: string };
 

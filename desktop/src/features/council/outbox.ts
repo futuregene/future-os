@@ -1,4 +1,5 @@
 import type { CouncilMutation, CouncilReceipt } from "@future-os/remote-protocol";
+import { councilSeenBriefs } from "@future-os/remote-protocol";
 import { operationKey } from "./client";
 
 interface Draft {
@@ -47,6 +48,7 @@ export function lockKey(change: CouncilMutation) {
     case "saveMemory": return JSON.stringify([change.op, change.memory.projectId, change.memory.id]);
     case "saveDuty": return JSON.stringify([change.op, change.duty.projectId, change.duty.id]);
     case "controlDuty": return JSON.stringify([change.op, change.id]);
+    case "setAutoOrganize":
     case "createFromSessions": return JSON.stringify([change.op]);
     case "saveProject": return JSON.stringify([change.op, change.id]);
     case "savePolicy": return JSON.stringify([change.op, change.policy.revision, change.policy.frozen]);
@@ -96,7 +98,8 @@ export class Book {
   readonly pending = new Map<string, Pending>();
   readonly answered = new Set<string>();
   private readonly records = new Map<string, Draft>();
-  private readonly storage: string;
+  readonly storage: string;
+  seen: string[];
   private readonly changed: () => void;
   private last: string | null;
   private nextReceipt?: string;
@@ -107,6 +110,7 @@ export class Book {
     this.scopeId = scopeId;
     this.storage = storage;
     this.changed = changed;
+    this.seen = this.readSeen();
     this.last = localStorage.getItem(storage);
     if (this.last === null)
       return;
@@ -127,6 +131,33 @@ export class Book {
       seen.add(item.requestId);
       this.pending.set(item.key, item);
     }
+  }
+
+  // Local reading history is independent of the write-ahead journal. Losing
+  // this preference must not block a send or change any pending request.
+  private readSeen(): string[] {
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem(`${this.storage}:seen`) ?? "[]");
+      return Array.isArray(value) ? value.filter(key => typeof key === "string") : [];
+    }
+    catch {
+      return [];
+    }
+  }
+
+  markSeen(keys: string[]) {
+    const next = councilSeenBriefs(keys, [...this.seen, ...this.readSeen()]);
+    const raw = JSON.stringify(next);
+    if (raw === JSON.stringify(this.seen))
+      return;
+    this.seen = next;
+    try {
+      localStorage.setItem(`${this.storage}:seen`, raw);
+    }
+    catch {
+      // Keep the acknowledgement for this visit even if storage is full.
+    }
+    this.changed();
   }
 
   // Keep the existing Map-like surface so copies and explicit draft deletes

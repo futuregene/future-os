@@ -38,11 +38,15 @@ let discover: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { op: "
 let inspect: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { op: "preview" | "suggest" }>) => Promise<CouncilSnapshot>;
 let send: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { requestId: string }>) => Promise<CouncilSnapshot>;
 
-function Harness({ signedIn, peer, settings, parked }: { signedIn: boolean; peer: RemotePeer; settings: boolean; parked: boolean }) {
-  const council = useCouncil(signedIn, null, [peer], !settings);
+let latest: ReturnType<typeof useCouncil>;
+function Harness({ signedIn, peer, settings, parked, covered, idle }: { signedIn: boolean; peer: RemotePeer; settings: boolean; parked: boolean; covered?: boolean; idle?: boolean }) {
+  const council = useCouncil(signedIn, null, [peer], !settings && !idle);
+  latest = council;
+  if (idle)
+    return null;
   if (!signedIn)
     return null;
-  return settings ? <CouncilSettings council={council} /> : <CouncilView parked={parked} council={council} workspacePaths={council.target ? ["remote-workspace"] : ["local-workspace"]} onOpenLocal={openLocal} onOpenRemote={openRemote} onTakeOver={takeover} onRemote={noop} onSettings={openSettings} onExit={noop} />;
+  return settings ? <CouncilSettings council={council} /> : <CouncilView parked={parked} covered={covered} council={council} workspacePaths={council.target ? ["remote-workspace"] : ["local-workspace"]} onOpenLocal={openLocal} onOpenRemote={openRemote} onTakeOver={takeover} onRemote={noop} onSettings={openSettings} onExit={noop} />;
 }
 
 async function render(peer = device, signedIn = true, settings = false, parked = false) {
@@ -120,6 +124,112 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+describe("device preferences and new briefs", () => {
+  async function idle(peer = device) {
+    await act(async () => root.render(<Harness peer={peer} signedIn settings={false} parked={false} idle />));
+  }
+
+  it("uses only status off-page and acknowledges only visible Today or All snapshots, never a mutation", async () => {
+    local.briefKeys = ["a"];
+    localStorage.removeItem(councilTourKey);
+    await idle();
+    expect(requests.map(r => r.input.op)).toEqual(["status"]);
+    expect(latest.newBriefs).toBe(true);
+    await render(device, true, true);
+    expect(latest.newBriefs).toBe(true);
+    await render();
+    expect(find(".cc-tour")).toBeDefined();
+    expect(latest.newBriefs).toBe(true);
+    await click("Skip");
+    expect(latest.newBriefs).toBe(false);
+    await click("Projects");
+    local.briefKeys = ["b"];
+    await click("Refresh");
+    expect(latest.newBriefs).toBe(true);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await click("Briefs");
+    expect(latest.newBriefs).toBe(true);
+    await render(device, true, false, true);
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(latest.newBriefs).toBe(true);
+    await act(async () => root.render(<Harness peer={device} signedIn settings={false} parked={false} covered />));
+    expect(latest.newBriefs).toBe(true);
+    await render();
+    expect(latest.newBriefs).toBe(false);
+    await click("All briefs");
+    local.briefKeys = ["c"];
+    await click("Refresh");
+    expect(latest.book!.seen).toEqual(["c", "b", "a"]);
+    local.briefKeys = ["a"];
+    await idle();
+    expect(latest.newBriefs).toBe(false);
+    local.briefKeys = ["d"];
+    await act(async () => latest.refresh());
+    expect(latest.newBriefs).toBe(true);
+    local.enabled = false;
+    await act(async () => latest.refresh());
+    expect(latest.newBriefs).toBe(false);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("restores a paired startup target only for the exact pairing and never falls back", async () => {
+    remote.briefKeys = ["one"];
+    await render(device, true, true);
+    await change(host, peerKey(device));
+    expect(button(en.startup).getAttribute("aria-checked")).toBe("false");
+    await click(en.startup);
+    expect(button(en.startup).getAttribute("aria-checked")).toBe("true");
+    expect(mutations()).toEqual([]);
+    await act(async () => root.render(null));
+    requests = [];
+    await idle({ ...device, pairId: "replacement" });
+    expect(latest.newBriefs).toBe(false);
+    expect(latest.startup).toBe(false);
+    expect(requests).toEqual([]);
+    await idle();
+    expect(requests).toEqual([{ target: "remote", input: { op: "status" } }]);
+    expect(latest.startup).toBe(true);
+    expect(latest.newBriefs).toBe(true);
+    await idle({ ...device, connected: false });
+    expect(latest.newBriefs).toBe(false);
+    await render(device, true, true);
+    await click(en.startup);
+    expect(latest.home).toBe(false);
+    await act(async () => root.render(null));
+    await idle();
+    expect(latest.target).toBe("");
+    expect(latest.startup).toBe(false);
+  });
+
+  it("uses scoped receipts for organization and blocks changes while uncertain or offline", async () => {
+    delete local.autoOrganize;
+    remote.autoOrganize = false;
+    await render(device, true, true);
+    expect(container.textContent).not.toContain(en.autoOrganize);
+    await change(host, peerKey(device));
+    expect(button(en.autoOrganize).getAttribute("aria-checked")).toBe("false");
+    send = async (view, input) => {
+      if (input.op === "setAutoOrganize")
+        view.autoOrganize = input.enabled;
+      throw new Error("lost");
+    };
+    await click(en.autoOrganize);
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "setAutoOrganize", enabled: true, scopeId: remote.scopeId } }]);
+    expect(button(en.autoOrganize).disabled).toBe(true);
+    expect(button(en.autoOrganize).getAttribute("aria-checked")).toBe("true");
+    const input = mutations()[0]!.input;
+    if ("requestId" in input)
+      remote.receipts.push({ requestId: input.requestId, status: "saved" });
+    await click("Refresh");
+    expect(button(en.autoOrganize).disabled).toBe(false);
+    await render({ ...device, connected: false }, true, true);
+    expect(button(en.autoOrganize).disabled).toBe(true);
+  });
 });
 
 describe("council host gate", () => {
@@ -2163,6 +2273,7 @@ describe("history discovery", () => {
 
   it("starts only in a visible reader, waits for a real page and keeps the board separate from suggestions", async () => {
     local.discovery = scan("new");
+    local.briefKeys = ["during-scan"];
     discover = async (view, input) => ({ ...view, projects: [], discovery: input.action === "start" ? scan("running") : scan("ready", { count: 4, pages: 1, groups: ["Book", "Birch", "Dune", "Wind"].map(group) }) });
     await render(device, true, true);
     expect(find(".cc-roles")).toBeDefined();
@@ -2170,6 +2281,7 @@ describe("history discovery", () => {
     expect(scans()).toEqual([]);
     await render();
     expect(find(".cc-generating h1").textContent).toBe(en.scan.title);
+    expect(latest.newBriefs).toBe(true);
     expect(find<HTMLProgressElement>("progress").value).toBe(7);
     expect(find(".cc-counts").textContent).toContain("81 messages read");
     expect(container.querySelector(".cc-tour, .cc-compose, nav")).toBeNull();

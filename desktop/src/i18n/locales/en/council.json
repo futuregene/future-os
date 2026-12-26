@@ -31,6 +31,11 @@
     "create": "Create project ({{n}})"
   },
   "brand": "Council",
+  "newBriefs": "New briefs",
+  "startup": "Open Council on startup",
+  "startupHint": "Next time you start FutureOS on this device, open Council for {{host}} if it’s available.",
+  "autoOrganize": "Organize conversations automatically",
+  "autoOrganizeHint": "After the first scan, Council checks other conversations on your work computer about every 15 minutes. It adds clear matches to existing projects and creates new projects when it’s confident. It sends nothing, uses no external models and moves no files.",
   "estimate": {
     "title": "Compare estimates",
     "scope": "Exploring does not change your choice",
@@ -76,7 +81,7 @@
   "manage": "Manage remote devices",
   "noThread": "No matching local conversation. Refresh and try again.",
   "enable": "Enable Council",
-  "intro": "See decisions across projects in one place. The first time you open Council, your work computer reads past messages locally to suggest projects. You choose which to create.",
+  "intro": "See decisions across projects in one place. The first time you open Council, your work computer reads past messages locally to suggest projects. By default, you choose which to create.",
   "disableHint": "Turning Council off pauses ongoing checks, not work already in progress.",
   "disabled": "Council is off on this host.",
   "headline": {

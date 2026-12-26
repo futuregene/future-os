@@ -11,11 +11,14 @@ function subscribe(notify: () => void) {
   return () => document.removeEventListener("visibilitychange", notify);
 }
 
+export function useReaderVisible() {
+  return useSyncExternalStore(subscribe, () => !document.hidden);
+}
+
 // Mounted only in the reader, keyed by the host binding. The board supplies
 // initial status; only an explicit discovery reply can advance this visit.
-export function useDiscovery(council: Council, parked: boolean, projects: boolean, navigate: (tab: Tab) => void) {
+export function useDiscovery(council: Council, visible: boolean, projects: boolean, navigate: (tab: Tab) => void) {
   const { snapshot, writable, settings, inspect } = council;
-  const visible = useSyncExternalStore(subscribe, () => !document.hidden);
   const [data, setData] = useState(snapshot?.discovery);
   const [loaded, setLoaded] = useState<CouncilSnapshot>();
   const [command, setCommand] = useState<Command>();
@@ -70,7 +73,7 @@ export function useDiscovery(council: Council, parked: boolean, projects: boolea
       setCommand(current => current === command ? undefined : current);
     }
   }, 1000, {
-    enabled: !!data && visible && !parked && !settings && writable && !failed && (!!command || waiting || needsPage),
+    enabled: !!data && visible && !settings && writable && !failed && (!!command || waiting || needsPage),
     deps: [sequence],
   });
 

@@ -3,7 +3,7 @@ import type { Desk, Detail, Tab } from "./navigation";
 import type { Council } from "./useCouncil";
 import { councilTourKey } from "@future-os/remote-protocol";
 import { Activity, ArrowLeft, CircleHelp, Folder, History, RefreshCw, Settings, SquareChartGantt, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listThreads } from "../../integrations/storage/threadStore";
 import { isMacOS } from "../../lib/platform";
@@ -19,7 +19,7 @@ import { ProjectDetail, Projects, SessionDetail } from "./Projects";
 import { Review } from "./Review";
 import { Confirm, HostPicker, Row, Status } from "./Shared";
 import { Tour } from "./Tour";
-import { useDiscovery } from "./useDiscovery";
+import { useDiscovery, useReaderVisible } from "./useDiscovery";
 import "./council.css";
 
 function firstVisit() {
@@ -43,6 +43,7 @@ function finishTour() {
 interface Props {
   council: Council;
   parked?: boolean;
+  covered?: boolean;
   workspacePaths?: string[];
   onExit: () => void;
   onSettings: () => void;
@@ -134,7 +135,7 @@ function Body({ desk, tab, navigate, detail, hidden }: { desk: Desk; tab: Tab; n
   );
 }
 
-function Surface({ council, parked = false, workspacePaths = [], onExit, onRemote, onTakeOver, onOpenLocal, onOpenRemote, onSettings }: Props) {
+function Surface({ council, parked = false, covered, workspacePaths = [], onExit, onRemote, onTakeOver, onOpenLocal, onOpenRemote, onSettings }: Props) {
   const { t } = useTranslation("council");
   const [tab, setTab] = useState<Tab>(() => council.book?.drafts.get("all") ? "all" : "today");
   const [pages, setPages] = useState<Detail[]>([]);
@@ -146,7 +147,8 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
   const detail = pages[pages.length - 1];
   const [tour, setTour] = useState<boolean>();
   const [first] = useState(firstVisit);
-  const discovery = useDiscovery(council, parked, tab === "projects" && !detail, navigate);
+  const visible = useReaderVisible() && !parked && !covered;
+  const discovery = useDiscovery(council, visible, tab === "projects" && !detail, navigate);
   const generating = discovery?.generating;
   const wasParkedRef = useRef(false);
   const { refresh } = council;
@@ -156,6 +158,12 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
     wasParkedRef.current = parked;
   }, [parked, refresh, generating]);
   const guiding = (tour ?? (first && (!discovery || tab === "today"))) && !!snapshot && council.enabled && !generating;
+  const reading = visible && !council.settings && !guiding && !generating && !detail && (tab === "today" || tab === "all");
+  const { book, enabled } = council;
+  useEffect(() => {
+    if (reading && enabled && !problem && snapshot?.briefKeys?.length)
+      book!.markSeen(snapshot.briefKeys);
+  }, [reading, enabled, problem, snapshot, book]);
   const bookmarkRef = useRef<{ focus: HTMLElement; scroll: number } | null>(null);
   const readerRef = useRef<HTMLDivElement>(null);
   const guideButtonRef = useRef<HTMLButtonElement>(null);
