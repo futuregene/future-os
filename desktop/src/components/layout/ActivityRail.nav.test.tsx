@@ -134,6 +134,10 @@ describe("activity rail navigation", () => {
     const dot = view.container.querySelector(selector)!;
     expect(dot.getAttribute("aria-label")).toBe("New briefs");
     expect(dot.classList.contains("bg-success")).toBe(true);
+    const mark = dot.closest("button")!.querySelector("svg")!;
+    expect(mark.getAttribute("aria-hidden")).toBe("true");
+    expect(mark.querySelector(".cc-cover")?.getAttribute("fill")).toBe("currentColor");
+    expect(mark.querySelector(".cc-cover")?.getAttribute("fill-rule")).toBe("evenodd");
     act(() => dot.closest("button")!.click());
     expect(p.onChange).toHaveBeenCalledWith("council");
     view.rerender(<ActivityRail {...p} councilNewBriefs={false} />);

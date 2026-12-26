@@ -5,13 +5,14 @@ import type { AppSettings } from "../../integrations/storage/appSettings";
 import type { Council } from "../council/useCouncil";
 import type { AppsSetupView } from "./AppsPage";
 import type { SettingsEntry } from "./settingsIndex";
-import { Boxes, FlaskConical, HardDrive, Info, Keyboard, MessageSquareText, Mountain, MousePointer2, Palette, PanelsTopLeft, Puzzle, RefreshCw, RotateCcw, ShieldCheck, Sparkles, UserRound, UserRoundGroup } from "lucide-react";
+import { Boxes, FlaskConical, HardDrive, Info, Keyboard, MessageSquareText, MousePointer2, Palette, PanelsTopLeft, Puzzle, RefreshCw, RotateCcw, ShieldCheck, Sparkles, UserRound, UserRoundGroup } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Overlay } from "../../components/ui/Overlay";
 import { TextInput } from "../../components/ui/TextInput";
 import { useBuildInfo } from "../../integrations/tauri/useBuildInfo";
 import { cn } from "../../lib/cn";
+import { CouncilIcon } from "../council/CouncilIcon";
 import { CouncilSettings } from "../council/CouncilSettings";
 import { AboutPage } from "./AboutPage";
 import { AccountPage } from "./AccountPage";
@@ -57,7 +58,7 @@ const NAV_GROUPS = [
       { icon: Sparkles, labelKey: "dialog.tabs.models", value: "models" as const },
       { icon: Puzzle, labelKey: "dialog.tabs.skills", value: "skills" as const },
       { icon: PanelsTopLeft, labelKey: "dialog.tabs.apps", value: "apps" as const },
-      { icon: Mountain, labelKey: "dialog.tabs.council", value: "council" as const },
+      { icon: CouncilIcon, labelKey: "dialog.tabs.council", value: "council" as const },
       { icon: MousePointer2, labelKey: "dialog.tabs.computerUse", value: "computerUse" as const },
       { icon: UserRoundGroup, labelKey: "dialog.tabs.fusion", value: "fusion" as const },
     ],
