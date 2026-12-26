@@ -294,7 +294,11 @@ fn append_crash_log(root: Option<std::path::PathBuf>, report: &str) {
 /// by the panicking thread); falls back to the standard handle elsewhere.
 #[cfg(unix)]
 fn raw_write_stderr(bytes: &[u8]) {
-    raw_write_fd(2, bytes);
+    #[cfg(test)]
+    let fd = tests::CAPTURE_FD.get().unwrap_or(2);
+    #[cfg(not(test))]
+    let fd = 2;
+    raw_write_fd(fd, bytes);
 }
 
 #[cfg(unix)]
@@ -379,17 +383,17 @@ mod tests {
         home.join(".future").join("tui").join("crash.log")
     }
 
-    /// Redirect this process's fd 2 into `path` for as long as it lives.
-    ///
-    /// The hook writes its note with a raw `write(2, ..)`, which is exactly
-    /// what the test log must not receive: the note is a *deliberate* part of
-    /// this test, and a gate log containing it looks identical to the leak
-    /// these tests exist to prevent. Capturing lets the note be asserted
-    /// verbatim instead. RAII, so a failing assertion still restores fd 2 for
-    /// the rest of the run.
+    // Redirect only the hook on this thread. Swapping fd 2 captured other
+    // tests' diagnostics too, including a concurrent missing-file error.
+    #[cfg(unix)]
+    thread_local! {
+        pub(super) static CAPTURE_FD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    }
+
     #[cfg(unix)]
     struct CapturedStderr {
-        saved: i32,
+        _file: std::fs::File,
+        previous: Option<i32>,
     }
 
     #[cfg(unix)]
@@ -397,21 +401,18 @@ mod tests {
         fn start(path: &std::path::Path) -> Self {
             use std::os::fd::AsRawFd as _;
             let file = std::fs::File::create(path).unwrap();
-            let saved = unsafe { libc::dup(2) };
-            assert!(saved >= 0, "dup(2) failed");
-            assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2, "dup2 failed");
-            Self { saved }
+            let previous = CAPTURE_FD.replace(Some(file.as_raw_fd()));
+            Self {
+                _file: file,
+                previous,
+            }
         }
     }
 
     #[cfg(unix)]
     impl Drop for CapturedStderr {
         fn drop(&mut self) {
-            // Unbuffered writes: whatever the hook wrote is already on disk.
-            unsafe {
-                libc::dup2(self.saved, 2);
-                libc::close(self.saved);
-            }
+            CAPTURE_FD.set(self.previous);
         }
     }
 
@@ -425,6 +426,7 @@ mod tests {
         // the future home into nothing (`FLAKES.md` §4c: a mutex is not a
         // restore).
         let _home = crate::test_env::EnvVarGuard::set("HOME", home.path());
+        let _root = crate::test_env::EnvVarGuard::remove("FUTURE_HOME");
 
         let _hook = InstalledHook::install();
         let log = crash_log(home.path());
@@ -460,8 +462,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn raw_write_stderr_writes_bytes() {
-        // This test writes raw bytes to the real fd 2, so it must not overlap
-        // a test that captures fd 2 (the lock is also what serialises HOME).
+        // This test writes raw bytes to the real fd 2.
         let _guard = crate::test_env::lock();
         raw_write_stderr(b"");
         raw_write_stderr(b"crash.rs probe\n");
@@ -488,6 +489,7 @@ mod tests {
         // One guard per value, all alive to the end of the test: they restore in
         // reverse order, so the original `HOME` comes back even when an assertion
         // between them panics.
+        let _root = crate::test_env::EnvVarGuard::remove("FUTURE_HOME");
         let _home = crate::test_env::EnvVarGuard::set("HOME", &fake_home);
         let no_home = std::panic::catch_unwind(|| panic!("coverage-test-no-home"));
         assert_eq!(panic_message(no_home), "coverage-test-no-home");
