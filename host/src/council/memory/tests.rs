@@ -560,3 +560,182 @@ fn deletion_retires_project_and_schema_is_independent() {
         .unwrap();
     assert_eq!(init(&db).unwrap_err(), "COUNCIL_SCHEMA");
 }
+
+#[test]
+fn initialization_participates_in_the_host_transaction() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let tx = db.transaction().unwrap();
+    init(&tx).unwrap();
+    assert_eq!(snapshot(&tx, "alpha").unwrap()["memories"], json!([]));
+    tx.rollback().unwrap();
+    assert_eq!(snapshot(&db, "alpha").unwrap_err(), STORAGE);
+    init(&db).unwrap();
+    assert_eq!(snapshot(&db, "alpha").unwrap()["memories"], json!([]));
+}
+
+#[test]
+fn invalid_scope_and_unknown_commands_cannot_retire_a_project() {
+    let db = database();
+    save_item(&db, 1, memory("original", json!({})));
+    for req in [
+        json!({"op":"removeProject","projectId":"alpha","id":"beta"}),
+        json!({"op":"removeProject","projectId":"alpha ","id":"alpha "}),
+        json!({"op":"clearMemory","projectId":"alpha"}),
+    ] {
+        assert_eq!(mutate(&db, 2, req).unwrap_err(), INVALID);
+    }
+    assert_selection(
+        &db,
+        "unchanged project",
+        json!({"expectedRevision":1}),
+        Some(&["original"]),
+    );
+}
+
+#[test]
+fn non_object_required_memory_fails_closed_for_both_ui_and_handoff() {
+    let db = database();
+    save_item(&db, 1, memory("required", json!({})));
+    db.execute("UPDATE council_memory_versions SET body='[]'", [])
+        .unwrap();
+    assert_eq!(snapshot(&db, "alpha").unwrap_err(), STORAGE);
+    assert_eq!(resolve(&db, &query(json!({}))).unwrap_err(), STORAGE);
+}
+
+#[test]
+fn withdrawn_optional_evidence_does_not_block_or_consume_the_last_slot() {
+    let db = database();
+    let optional = json!({"required":false,"topic":"cache"});
+    save_item(&db, 1, memory("available", optional.clone()));
+    let id = save_item(&db, 2, memory("newest", optional));
+    assert_selection(
+        &db,
+        "newest first",
+        json!({"optionalSlots":1}),
+        Some(&["newest"]),
+    );
+    forget(&db, &id, 1);
+    // The topic filter already excludes an optional row with scrubbed body.
+    // Even an as-of read must neither resurrect it nor lose the next match.
+    for fields in [
+        json!({"nowMs":60,"optionalSlots":1}),
+        json!({"nowMs":60,"asOf":3,"optionalSlots":1}),
+    ] {
+        assert_selection(&db, "after withdrawal", fields, Some(&["available"]));
+    }
+}
+
+mod verdicts {
+    use super::*;
+    use crate::council::{ledger, open, store, watch};
+    use std::path::Path;
+
+    fn write(db: &mut Connection, mut req: Value) -> Value {
+        req["requestId"] = json!(Uuid::new_v4().to_string());
+        req["nowMs"] = json!(20);
+        store(db, &req, true).unwrap()["entryId"].clone()
+    }
+
+    fn project() -> (Connection, Value) {
+        let mut db = open(Path::new(":memory:")).unwrap();
+        write(&mut db, json!({"op":"enable","enabled":true}));
+        let p = write(
+            &mut db,
+            json!({"op":"saveProject","name":"Search","goal":"Correct results",
+            "description":"","brief":"","paused":false}),
+        );
+        write(
+            &mut db,
+            json!({"op":"assign","sessionId":"s","projectId":p,"previousProjectId":null}),
+        );
+        (db, p)
+    }
+
+    fn accepted_work(db: &mut Connection, project: &Value) -> Value {
+        let tx = db.transaction().unwrap();
+        let req = json!({"op":"submit","requestId":Uuid::new_v4().to_string(),"projectId":project,
+            "sessionId":"s","phase":"implement","intent":"delegate","text":"Search fix",
+            "accept":"No stale results","nowMs":20});
+        assert_eq!(ledger::reserve(&tx, &req).unwrap(), None);
+        let mut receipt = ledger::apply(&tx, &req).unwrap();
+        let work = receipt["entryId"].clone();
+        watch::handoff(&tx, work.as_str().unwrap(), "implement", 20).unwrap();
+        receipt["runId"] = json!(Uuid::new_v4().to_string());
+        receipt["status"] = json!("accepted");
+        ledger::settle(&tx, &receipt).unwrap();
+        tx.commit().unwrap();
+        work
+    }
+
+    fn correct(db: &mut Connection, work: &Value, evidence: &str) {
+        let row = ledger::read_entries(db, Some(work.as_str().unwrap()))
+            .unwrap()
+            .remove(0);
+        write(
+            db,
+            json!({"op":"resolveWork","id":work,"revision":row["revision"],
+            "outcome":"rework","buildId":"test-build","evidence":evidence}),
+        );
+    }
+
+    fn notes(db: &Connection, p: &Value) -> Vec<Value> {
+        snapshot_for_ui(db, p.as_str().unwrap(), true).unwrap()["memories"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn unsafe_correction_scrubs_old_drafts_without_erasing_explicit_notes() {
+        let (mut db, p) = project();
+        let work = accepted_work(&mut db, &p);
+        correct(&mut db, &work, "first measurement");
+        correct(&mut db, &work, "revised measurement");
+        let prior = notes(&db, &p);
+        assert_eq!(prior.len(), 1);
+        assert_eq!(prior[0]["revision"], 2);
+        let explicit = write(
+            &mut db,
+            json!({"op":"saveMemory","memory":memory("decision",json!({"projectId":p}))}),
+        );
+        correct(&mut db, &work, "oversized report: ".repeat(300).as_str());
+        let remaining = notes(&db, &p);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0]["id"], explicit);
+        let retained: i64 = db
+            .query_row(
+                "SELECT count(body) FROM council_memory_versions WHERE item_id=?",
+                [prior[0]["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, 0);
+    }
+
+    #[test]
+    fn full_candidate_queue_keeps_existing_drafts_and_allows_corrections() {
+        let (mut db, p) = project();
+        let mut works = Vec::new();
+        for _ in 0..20 {
+            let work = accepted_work(&mut db, &p);
+            correct(&mut db, &work, "check ordering");
+            works.push(work);
+        }
+        let before = notes(&db, &p);
+        assert_eq!(before.len(), 20);
+        let overflow = accepted_work(&mut db, &p);
+        correct(&mut db, &overflow, "more evidence");
+        assert_eq!(notes(&db, &p), before);
+        correct(&mut db, &works[0], "corrected ordering");
+        let after = notes(&db, &p);
+        assert_eq!(after.len(), 20);
+        assert!(after
+            .iter()
+            .any(|n| n["revision"] == 2
+                && n["text"].as_str().unwrap().contains("corrected ordering")));
+        assert_eq!(
+            snapshot(&db, p.as_str().unwrap()).unwrap()["memories"],
+            json!([])
+        );
+    }
+}

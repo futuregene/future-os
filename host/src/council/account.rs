@@ -241,6 +241,42 @@ mod tests {
         assert!(recover(&path, &who.stamp).unwrap().is_none());
     }
 
+    #[tokio::test]
+    async fn expired_login_preserves_the_same_scope_only_until_rejection() {
+        use crate::{
+            auth_store,
+            remote::test_support::MockPlatform,
+            test_support::{agent::TestHome, EnvGuard},
+        };
+        let home = TestHome::new("council-expiry");
+        let custom = home.path().join("alternate");
+        let _root = EnvGuard::set("FUTURE_HOME", custom.as_os_str());
+        let server = MockPlatform::start().await;
+        auth_store::set_future_login("expiring", &format!("{}/api", server.url())).unwrap();
+        let profile = "/client/v1/account/profile";
+        for _ in 0..2 {
+            server.push(
+                profile,
+                200,
+                serde_json::json!({"user_id":"same","email":""}),
+            );
+        }
+        let first = verified().await.unwrap().unwrap();
+        assert!(first.path.starts_with(custom.join("council")));
+        first.prepare_directory().unwrap();
+        let db = super::super::open(&first.path).unwrap();
+        db.execute("UPDATE council_settings SET enabled=1", [])
+            .unwrap();
+        VERIFIED.lock().await.as_mut().unwrap().checked -= CACHE_AGE;
+        assert_eq!(verified().await.unwrap().unwrap().scope, first.scope);
+        assert!(super::super::enabled(&db).unwrap());
+        VERIFIED.lock().await.as_mut().unwrap().checked -= CACHE_AGE;
+        server.push(profile, 401, serde_json::json!({}));
+        assert!(verified().await.unwrap().is_none());
+        assert!(!super::super::enabled(&db).unwrap());
+        assert!(VERIFIED.lock().await.is_none());
+    }
+
     #[test]
     fn account_and_platform_are_distinct_and_paths_are_opaque() {
         let dir = Path::new("council");

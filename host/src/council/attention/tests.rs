@@ -297,3 +297,16 @@ fn unknown_phase_mode_and_invalid_revisions_never_create_defaults() {
         json!({"attention":[],"phasePreferences":[]})
     );
 }
+
+#[test]
+fn unknown_schema_does_not_reset_existing_reminders() {
+    let mut db = memory();
+    store(&mut db, snooze("save", "session", "question", 500)).unwrap();
+    let before = snapshot(&db, 101).unwrap();
+    db.execute("UPDATE council_attention_meta SET version=99", [])
+        .unwrap();
+    assert_eq!(init(&db).unwrap_err(), "COUNCIL_SCHEMA");
+    assert!(db.is_autocommit());
+    assert_eq!(snapshot(&db, 101).unwrap(), before);
+    assert_eq!(init(&db).unwrap_err(), "COUNCIL_SCHEMA");
+}

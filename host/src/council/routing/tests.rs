@@ -256,3 +256,16 @@ fn no_silent_drop_of_malformed_references_or_duplicate_ids() {
     req["op"] = "answer".into();
     assert_eq!(references(&db, &req, Some("a")).unwrap_err(), INVALID);
 }
+
+#[test]
+fn explicit_unscoped_session_receives_only_the_inbox_label() {
+    let db = db();
+    let mut req = json!({"op":"submit","sessionId":"inbox-session",
+        "references":[{"id":"four","title":"Inbox"}]});
+    let labels = references(&db, &req, None).unwrap();
+    assert!(labels.contains(&req["references"].to_string()));
+    assert!(!labels.contains("unbound text"));
+    req["references"][0] = first();
+    req["crossProject"] = true.into();
+    assert_eq!(references(&db, &req, None).unwrap_err(), SCOPE);
+}

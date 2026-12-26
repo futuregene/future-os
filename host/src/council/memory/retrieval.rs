@@ -124,10 +124,9 @@ pub(crate) fn resolve(db: &Connection, query: &Value) -> Result<Value, String> {
             row.get_ref("body").map_err(storage)?,
             rusqlite::types::ValueRef::Null
         ) {
-            if required {
-                return Ok(blocked(revision));
-            }
-            continue;
+            // SELECT_ITEMS already filters inaccessible optional rows. A null
+            // body is a withheld requirement, never permission to omit it.
+            return Ok(blocked(revision));
         }
         let item = project_item(row)?;
         let source = item["source"].as_str().ok_or(STORAGE)?;

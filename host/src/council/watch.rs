@@ -180,34 +180,128 @@ pub(super) fn refresh(db: &mut Connection) -> Result<()> {
         process_outcomes(db)?;
     }
     artifacts::observe_inline(db)?;
-    policy::tick(db, now())?;
-    care::tick(db, now())
+    let at = now();
+    policy::tick(db, at)?;
+    care::tick(db, at)?;
+    learning::refresh(db, at)
 }
 
 /// A dormant installation must neither contact the platform nor create a DB.
 /// One bounded pass per wake, never a catch-up storm or an automatic model call.
 pub(crate) fn start() {
-    crate::runtime::spawn(async {
-        while !crate::request_scope::is_stopping() {
-            tokio::time::sleep(Duration::from_secs(45)).await;
-            if crate::request_scope::is_stopping() {
-                break;
-            }
-            if !crate::future_home_root().join("council").is_dir() {
-                continue;
-            }
-            if let Ok(Some(who)) = account::verified().await {
-                if who.path.is_file() && reconcile(&who).await.is_err() {
-                    tracing::warn!(event = "council", "Council reconciliation deferred");
-                }
-            }
+    crate::runtime::spawn(monitor());
+}
+
+async fn monitor() {
+    while !crate::request_scope::is_stopping() {
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        if crate::request_scope::is_stopping() {
+            break;
         }
-    });
+        wake().await;
+    }
+}
+
+async fn wake() {
+    if !crate::future_home_root().join("council").is_dir() {
+        return;
+    }
+    if let Ok(Some(who)) = account::verified().await {
+        if who.path.is_file() && reconcile(&who).await.is_err() {
+            tracing::warn!(event = "council", "Council reconciliation deferred");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn dormant_monitor_sleeps_and_shutdown_prevents_another_wake() {
+        // Admission is process-global. Never close it in another fixture's runtime.
+        if crate::test_support::reexec_test() {
+            return;
+        }
+        let _home = crate::test_support::agent::TestHome::new("council-sleep");
+        let root = crate::future_home_root().join("council");
+        let task = tokio::spawn(monitor());
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(45)).await;
+        tokio::task::yield_now().await;
+        assert!(!root.exists());
+        assert!(!task.is_finished());
+        let _stop = crate::request_scope::close_admission_guard_for_test();
+        start();
+        tokio::time::advance(Duration::from_secs(45)).await;
+        task.await.unwrap();
+        assert!(!root.exists());
+    }
+
+    #[tokio::test]
+    async fn wake_matches_only_the_exact_lost_receipt_and_never_submits_work() {
+        use crate::test_support::agent::{get_state_payload, mock_agent, TestHome};
+        let _home = TestHome::new("council-watch");
+        let server = crate::remote::test_support::MockPlatform::start().await;
+        crate::auth_store::set_future_login("watch", &format!("{}/api", server.url())).unwrap();
+        server.push(
+            "/client/v1/account/profile",
+            200,
+            json!({"user_id":"watch","email":""}),
+        );
+        let who = account::verified().await.unwrap().unwrap();
+        let mock = mock_agent();
+        mock.default_data("get_state", get_state_payload("s", false));
+        mock.default_data("get_session_presence",json!({"databaseId":"test-agent-database","restoreGeneration":"test-generation","sessions":[{"sessionId":"s","status":"present","revision":7}]}));
+        who.prepare_directory().unwrap();
+        wake().await;
+        assert!(!who.path.exists());
+        let mut db = open(&who.path).unwrap();
+        for id in ["seen", "absent"] {
+            mutate(&mut db, |tx| {
+                ledger::reserve(tx, &json!({"op":"submit","requestId":id,"sessionId":"s"}))?;
+                ledger::settle(tx, &json!({"requestId":id,"status":"unknown"}))
+            })
+            .unwrap();
+        }
+        wake().await;
+        assert!(mock.requests_of("get_state").is_empty());
+        db.execute("UPDATE council_settings SET enabled=1", [])
+            .unwrap();
+        // Read the real lookup key rather than copy the host's identity algorithm.
+        assert!(gateway::lookup("s", "seen").await.unwrap().is_none());
+        let run = mock.requests_of("get_state").pop().unwrap().run_id;
+        let mut response = get_state_payload("s", false);
+        response["requestedRun"] = json!({"runId":run,"status":"completed"});
+        mock.push_run_state(&run, response);
+        wake().await;
+        let seen = ledger::lookup(&db, "seen").unwrap().unwrap();
+        assert_eq!(seen["status"], "accepted");
+        assert_eq!(seen["runId"], run);
+        assert_eq!(
+            ledger::lookup(&db, "absent").unwrap().unwrap()["status"],
+            "unknown"
+        );
+        let probes = mock.requests_of("get_state").len();
+        wake().await;
+        assert_eq!(mock.requests_of("get_state").len(), probes);
+        db.execute(
+            "ALTER TABLE council_reconciliations RENAME COLUMN checked_ms TO missing",
+            [],
+        )
+        .unwrap();
+        assert_eq!(reconcile(&who).await.unwrap_err(), STORAGE);
+        wake().await;
+        assert_eq!(
+            ledger::lookup(&db, "absent").unwrap().unwrap()["status"],
+            "unknown"
+        );
+        assert!(mock.requests_of("prompt").is_empty());
+        sign_out().await;
+        crate::auth_store::clear_future_key().unwrap();
+        wake().await;
+        assert_eq!(mock.requests_of("get_state").len(), probes);
+    }
 
     #[test]
     fn checking_unknown_submissions_rotates_and_does_not_issue_a_new_request() {

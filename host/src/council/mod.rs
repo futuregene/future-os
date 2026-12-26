@@ -6,8 +6,11 @@ mod attention;
 mod binding;
 mod briefs;
 mod care;
+#[cfg(test)]
+mod coverage_tests;
 mod dispatch;
 mod gateway;
+mod learning;
 mod ledger;
 mod memory;
 mod policy;
@@ -129,6 +132,7 @@ fn open(path: &Path) -> Result<Connection> {
     attention::init(&db)?;
     watch::init(&db)?;
     results::init(&db)?;
+    learning::init(&db)?;
     artifacts::init(&db)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS council_turn_limits(
@@ -204,6 +208,7 @@ fn snapshot_view(
     artifacts::project(&tx, &mut view)?;
     merge(&mut view, care::snapshot(&tx)?)?;
     merge(&mut view, policy::snapshot(&tx)?)?;
+    merge(&mut view, learning::snapshot(&tx)?)?;
     merge(&mut view, attention::snapshot(&tx, now())?)?;
     if !project.is_empty() {
         check_project(&view, project)?;
@@ -276,6 +281,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
             {
                 return Err("COUNCIL_DUTY_BLOCKED".into());
             }
+            learning::apply(tx, req)?;
             let receipt = ledger::apply(tx, req)?;
             memory::apply(tx, req)?;
             policy::apply(tx, req)?;
@@ -331,6 +337,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool) -> Result<Value> {
             }
             memory::apply(tx, req)
         }
+        "improvement" => learning::apply(tx, req),
         "savePolicy" | "trialControl" => policy::apply(tx, req),
         _ => Err(INVALID.into()),
     }
@@ -443,7 +450,14 @@ fn decline_probe(db: &mut Connection, req: &Value) -> Result<Value> {
     })
 }
 
-async fn request(mut req: Value, local: bool) -> Result<Value> {
+// A single user journey can await several host requests from the same task.
+// Do not inline the largest Agent RPC state machine into every caller (the
+// default test and executor stacks must also support new-session dispatch).
+fn request(req: Value, local: bool) -> futures::future::BoxFuture<'static, Result<Value>> {
+    Box::pin(request_inner(req, local))
+}
+
+async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     if !req.is_object() || req.to_string().len() > 128 * 1024 {
         return Err(INVALID.into());
     }

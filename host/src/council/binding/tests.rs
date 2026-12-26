@@ -293,3 +293,30 @@ fn legacy_possible_sends_cannot_be_relabelled_as_clean_context() {
     );
     mutate(&mut db, |tx| history(tx, "clean", None)).unwrap();
 }
+
+#[test]
+fn shared_project_context_does_not_make_question_ids_interchangeable() {
+    let mut db = open(Path::new(":memory:"));
+    save(&mut db, true);
+    let mut rows = ["one", "two"].map(|sid| {
+        assign(&mut db, sid, None, Some("a"));
+        json!({"id":sid,"question":{"id":"turn.1"}})
+    });
+    project(&db, &mut rows).unwrap();
+    for row in &rows {
+        let mut req =
+            json!({"op":"answer","sessionId":row["id"],"questionId":row["question"]["id"]});
+        assert_eq!(check(&db, &req).unwrap()["questionId"], "turn.1");
+        req["sessionId"] = if row["id"] == "one" { "two" } else { "one" }.into();
+        stale(&db, &req);
+    }
+}
+
+#[test]
+fn overlong_scoped_id_is_rejected_instead_of_truncated() {
+    let db = open(Path::new(":memory:"));
+    let mut rows = [json!({"id":"one","question":{"id":"q".repeat(512)}})];
+    let original = rows.clone();
+    assert_eq!(project(&db, &mut rows).unwrap_err(), STORAGE);
+    assert_eq!(rows, original);
+}

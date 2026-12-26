@@ -1,5 +1,7 @@
 use super::*;
 
+mod admission;
+
 fn write(db: &mut Connection, mut req: Value) -> Value {
     req["requestId"] = uuid::Uuid::new_v4().to_string().into();
     req["nowMs"] = now().into();
@@ -30,6 +32,55 @@ fn admit(db: &mut Connection, input: &Value) -> Plan {
         panic!("unexpected replay")
     };
     plan
+}
+
+#[test]
+fn workflow_adoption_affects_only_new_assignments_and_withdrawal_invalidates_prepared_text() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    let mut input = setup(&mut db);
+    let mut policy = policy::snapshot(&db).unwrap()["policy"].clone();
+    policy["learning"] = "propose".into();
+    policy["frozen"] = false.into();
+    write(&mut db, json!({"op":"savePolicy","policy":policy}));
+    let project = input["projectId"].as_str().unwrap().to_owned();
+    for id in ["first", "second"] {
+        input["requestId"] = id.into();
+        let plan = admit(&mut db, &input);
+        let work = field(&plan.receipt, "entryId").unwrap();
+        mutate(&mut db, |tx| {
+            let original = prepare(tx, &plan, "s1", &input)?;
+            assert!(!original.contains("evidence for this version"));
+            ledger::settle(tx, &json!({"requestId":id,"status":"accepted","runId":format!("run-{id}")}))?;
+            let entry = ledger::read_entries(tx, Some(work))?.remove(0);
+            ledger::apply(tx, &json!({"op":"resolveWork","id":work,"revision":entry["revision"],"requestId":format!("verdict-{id}"),"outcome":"rework","buildId":id,"evidence":"wrong order","nowMs":now()}))
+        }).unwrap();
+    }
+    watch::refresh(&mut db).unwrap();
+    let change = learning::snapshot(&db).unwrap()["improvements"][0].clone();
+    assert_eq!(change["problemCount"], 2);
+    write(
+        &mut db,
+        json!({"op":"improvement","action":"adopt","id":change["id"],"revision":change["revision"]}),
+    );
+    input["requestId"] = "third".into();
+    let plan = admit(&mut db, &input);
+    let prepared = mutate(&mut db, |tx| prepare(tx, &plan, "s1", &input)).unwrap();
+    assert!(prepared.contains("evidence for this version"));
+    assert!(learning::guidance(&db, &project, "review")
+        .unwrap()
+        .is_empty());
+    let active = learning::snapshot(&db).unwrap()["improvements"][0].clone();
+    write(
+        &mut db,
+        json!({"op":"improvement","action":"withdraw","id":active["id"],"revision":active["revision"]}),
+    );
+    let checked = mutate(&mut db, |tx| prepare(tx, &plan, "s1", &input)).unwrap();
+    assert_ne!(
+        prepared, checked,
+        "the final dispatch fence must see a mismatch"
+    );
+    assert!(!checked.contains("evidence for this version"));
+    assert!(checked.contains("100 identical queries"));
 }
 
 #[test]

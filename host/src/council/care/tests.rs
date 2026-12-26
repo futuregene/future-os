@@ -509,3 +509,86 @@ fn expiry_is_enforced_with_or_without_a_tick_and_end_preserves_unresolved_risk()
         assert_status(&db, ("ended", "missing", "unknown", 1));
     }
 }
+
+#[test]
+fn an_open_incident_cannot_be_cleared_by_switching_measurement_or_source() {
+    let mut db = database();
+    let id = activate(&mut db);
+    report(&mut db, 1, "bad", "hardFail");
+    let before = snapshot(&db).unwrap();
+    for (field, value) in [
+        ("check", "availability only"),
+        ("sourceId", "different-session"),
+    ] {
+        let mut edit = draft();
+        edit["duty"]["id"] = json!(id);
+        edit["duty"]["revision"] = json!(2);
+        edit["duty"][field] = json!(value);
+        assert_eq!(request(&mut db, edit, 2).unwrap_err(), CONFLICT, "{field}");
+    }
+    assert_eq!(
+        request(&mut db, json!({"op":"clearIncident","id":id}), 2).unwrap_err(),
+        INVALID
+    );
+    assert_eq!(snapshot(&db).unwrap(), before);
+    let mut g = grant(&id, before["incidents"][0]["id"].as_str().unwrap());
+    g.expires_at_ms = 2;
+    assert_eq!(
+        reserve(&mut db, &g, "repair", 1, 2).unwrap_err(),
+        "COUNCIL_BLOCKED"
+    );
+    g.expires_at_ms = 3;
+    assert_eq!(
+        reserve(&mut db, &g, "repair", 1, 2).unwrap(),
+        Admission::Reserved
+    );
+}
+
+#[test]
+fn consecutive_missing_reports_share_one_gap_until_fresh_evidence() {
+    let mut db = database();
+    activate(&mut db);
+    report(&mut db, 1, "first", "unknown");
+    report(&mut db, 2, "second", "unknown");
+    assert_status(&db, ("active", "missing", "unknown", 0));
+    report(&mut db, 3, "third", "pass");
+    let gap: (i64, i64, i64) = db
+        .query_row(
+            "SELECT count(*),min(start_ms),max(end_ms) FROM council_care_gaps",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(gap, (1, 1, 3));
+    assert_status(&db, ("active", "fresh", "healthy", 0));
+}
+
+#[test]
+fn recovery_does_not_mark_healthy_if_the_incident_row_is_missing() {
+    let mut db = database();
+    activate(&mut db);
+    report(&mut db, 1, "bad", "hardFail");
+    report(&mut db, 2, "recheck", "pass");
+    report(&mut db, 3, "confirm", "pass");
+    assert_status(&db, ("active", "fresh", "recovering", 1));
+    // Simulate a partially restored ledger with the timer but no incident.
+    assert_eq!(
+        db.execute("DELETE FROM council_care_incidents", [])
+            .unwrap(),
+        1
+    );
+    let before = snapshot(&db).unwrap();
+    assert_eq!(tick(&mut db, 5).unwrap_err(), STORAGE);
+    assert_eq!(snapshot(&db).unwrap(), before);
+}
+
+#[test]
+fn read_only_storage_never_acknowledges_a_draft() {
+    let mut db = database();
+    db.execute_batch("PRAGMA query_only=ON").unwrap();
+    assert_eq!(request(&mut db, draft(), 1).unwrap_err(), STORAGE);
+    assert_eq!(snapshot(&db).unwrap()["duties"], json!([]));
+    db.execute_batch("PRAGMA query_only=OFF").unwrap();
+    request(&mut db, draft(), 2).unwrap();
+    assert_status(&db, ("draft", "baseline", "unknown", 0));
+}

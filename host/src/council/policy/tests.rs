@@ -534,3 +534,132 @@ fn rejected_or_withdrawn_trials_stay_dead_and_removal_purges_dependencies() {
     assert_eq!(trials(&db).len(), 1);
     assert_eq!(trials(&db)[0]["status"], "rejected");
 }
+
+#[test]
+fn an_invalid_clock_or_expired_candidate_cannot_start_a_shadow_before_the_sweep() {
+    let mut db = candidate();
+    let before = trials(&db);
+    for invalid in [-1, MAX_SAFE + 1] {
+        assert_eq!(tick(&db, invalid).unwrap_err(), INVALID);
+    }
+    for now in [0, 31 * DAY] {
+        assert_eq!(
+            control(&mut db, &before[0], "shadow", now).unwrap_err(),
+            BLOCKED
+        );
+    }
+    assert_eq!(trials(&db), before);
+    tick(&db, 31 * DAY).unwrap();
+    assert_eq!(trials(&db)[0]["status"], "revoked");
+}
+
+#[test]
+fn control_never_acknowledges_a_transition_that_updated_no_rows() {
+    let mut db = candidate();
+    let before = trials(&db);
+    // Inject a silent write veto: a successful SQL statement alone is not
+    // evidence that the requested revision was actually installed.
+    db.execute_batch(
+        "CREATE TEMP TRIGGER veto_transition BEFORE UPDATE OF status
+        ON council_policy_trials BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        control(&mut db, &before[0], "shadow", 20).unwrap_err(),
+        CONFLICT
+    );
+    assert_eq!(trials(&db), before);
+    db.execute_batch("DROP TRIGGER veto_transition").unwrap();
+    assert_eq!(advance(&mut db, "shadow", 21)["status"], "shadow");
+}
+
+#[test]
+fn shadow_needs_a_root_and_an_eligible_challenger_to_count_a_comparison() {
+    let mut db = candidate();
+    let shadow = advance(&mut db, "shadow", 20);
+    let mut req = submit();
+    req["nowMs"] = json!(21);
+    let tx = db.transaction().unwrap();
+    assert_eq!(select(&tx, &req, &pool()).unwrap().as_deref(), Some(A));
+    req["requestId"] = json!("baseline-only");
+    assert_eq!(select(&tx, &req, &[A.into()]).unwrap().as_deref(), Some(A));
+    tx.commit().unwrap();
+    assert_eq!(trials(&db), vec![shadow.clone()]);
+    assert_eq!(control(&mut db, &shadow, "start", 22).unwrap_err(), BLOCKED);
+}
+
+#[test]
+fn only_auto_submissions_can_use_a_permit_and_shadow_roots_cannot_enter_holdout() {
+    let (mut db, trial) = limited();
+    assert_eq!(
+        assign(&mut db, &trial, "shadow-0", 40).unwrap_err(),
+        CONFLICT
+    );
+    let mut answer = submit();
+    answer["op"] = json!("answer");
+    assert_eq!(select(&db, &answer, &pool()).unwrap_err(), INVALID);
+    let mut unknown = submit();
+    unknown["phase"] = json!("publish");
+    assert_eq!(select(&db, &unknown, &pool()).unwrap_err(), INVALID);
+    assert_eq!(
+        send(&mut db, json!({"op":"promote","id":trial["id"]}), 41).unwrap_err(),
+        INVALID
+    );
+    let mut p = snapshot(&db).unwrap()["policy"].clone();
+    p["mode"] = json!("fixed");
+    save(&mut db, p).unwrap();
+    assert_eq!(assign(&mut db, &trial, "fresh", 42).unwrap_err(), BLOCKED);
+    assert_eq!(trials(&db)[0]["status"], "revoked");
+}
+
+#[test]
+fn a_holdout_root_needs_matching_scope_time_and_one_actual_run() {
+    let (mut db, trial) = limited();
+    let before = samples(&db);
+    let obs = observe_assignment(&mut db, &trial, 0);
+    for (field, value) in [
+        ("phase", json!("review")),
+        ("projectId", json!("different")),
+        ("atMs", json!(99)),
+    ] {
+        let mut invalid = obs.clone();
+        invalid[field] = value;
+        assert_eq!(reflect(&mut db, &invalid).unwrap_err(), CONFLICT, "{field}");
+    }
+    assert_eq!(samples(&db), before);
+    reflect(&mut db, &obs).unwrap();
+    let mut other = obs.clone();
+    other["runId"] = json!("second-run");
+    assert_eq!(reflect(&mut db, &other).unwrap_err(), CONFLICT);
+    assert_eq!(samples(&db), before + 1);
+    assert_eq!(trials(&db)[0]["status"], "trial");
+}
+
+#[test]
+fn an_unassigned_root_without_a_phase_pool_is_observed_but_never_proposed() {
+    let mut db = database();
+    let mut p = settings();
+    p["profiles"] = json!([]);
+    save(&mut db, p).unwrap();
+    for (field, value) in [
+        ("model", "unqualified"),
+        ("phase", "publish"),
+        ("outcome", "accepted"),
+    ] {
+        let mut malformed = event(0);
+        malformed[field] = json!(value);
+        assert_eq!(
+            reflect(&mut db, &malformed).unwrap_err(),
+            INVALID,
+            "{field}"
+        );
+    }
+    assert_eq!(samples(&db), 0);
+    for n in 0..8 {
+        let mut obs = event(n);
+        obs["rootId"] = json!(format!("ordinary-{n}"));
+        reflect(&mut db, &obs).unwrap();
+    }
+    assert_eq!(samples(&db), 8);
+    assert!(trials(&db).is_empty());
+}

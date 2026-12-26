@@ -308,6 +308,7 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
         }
         if req["op"] == "submit" {
             message.push_str(&context(tx, pid, req, field(&plan.receipt, "entryId")?)?);
+            message.push_str(&learning::guidance(tx, pid, field(req, "phase")?)?);
         }
     } else if items(&state, "projects")?
         .iter()
@@ -397,11 +398,11 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
         mutate(db, |tx| {
             let message = prepare(tx, &plan, &target, &input)?;
             if plan.session.is_none() {
-                // Our own assignment incremented the project's revision.
-                if let Some(pid) = plan.project.as_deref() {
-                    plan.project_rev =
-                        active_project(&ledger::membership(tx)?, pid)?["revision"].as_i64();
-                }
+                // Admission always creates or selects a project for a new session.
+                // Rebind only after our own assignment increments its revision.
+                let pid = plan.project.as_deref().ok_or(SCOPE)?;
+                plan.project_rev =
+                    active_project(&ledger::membership(tx)?, pid)?["revision"].as_i64();
                 plan.session = Some(target);
             }
             Ok((message, plan, binding::check(tx, &input)?))
@@ -425,6 +426,11 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                         return Err(CONFLICT.into());
                     }
                     binding::history(tx, session, plan.project.as_deref())?;
+                    if input["op"] == "submit" {
+                        if let Some(project) = &plan.project {
+                            learning::link(tx, field(&plan.receipt, "entryId")?, project, field(&input, "phase")?)?;
+                        }
+                    }
                     let key = field(&input,"requestId")?;
                     if let Some(run) = parent {
                         let previous=tx.query_row("SELECT t.phase,t.read_only FROM council_receipts r JOIN council_turn_limits t ON r.request_id=t.request WHERE r.session_id=? AND r.run_id=? AND r.status='accepted'",rusqlite::params![session,run],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?))).optional().map_err(storage)?;

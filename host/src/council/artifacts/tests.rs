@@ -711,3 +711,261 @@ fn symlinked_agent_directory_cannot_authorize_even_real_bytes() {
     fs::rename(&moved, &dir).unwrap();
     assert_eq!(row(&db), work);
 }
+
+#[test]
+fn projection_never_attaches_a_binding_to_unrelated_or_stale_rows() {
+    let _home = TestHome::new("proof-mixed-view");
+    let mut db = fixture();
+    let proof = preview(&db, &request(&row(&db), 0)).unwrap();
+    resolve(&mut db, "delivered", "report", Some(&proof)).unwrap();
+    let current = ledger::snapshot(&db).unwrap()["entries"][0].take();
+    let mut rows = vec![
+        json!({"kind":"idea","text":"draft"}),
+        json!({"kind":"work","status":"pending"}),
+    ];
+    for key in ["sessionId", "runId"] {
+        let mut stale = current.clone();
+        stale[key] = "unrelated".into();
+        rows.push(stale);
+    }
+    let mut view = json!({"entries":rows});
+    view["entries"].as_array_mut().unwrap().push(current);
+    project(&db, &mut view).unwrap();
+    let projected = view["entries"].as_array().unwrap();
+    assert_eq!(&projected[..rows.len()], rows.as_slice());
+    assert_eq!(projected[rows.len()]["artifactDigest"], proof["digest"]);
+}
+
+#[test]
+fn negative_outcomes_reject_proof_and_a_superseded_build_cannot_be_reused() {
+    let _home = TestHome::new("proof-rejected-bindings");
+    let mut db = fixture();
+    let work = row(&db);
+    let proof = preview(&db, &request(&work, 0)).unwrap();
+    let extra = json!({"op":"resolveWork","id":work["id"],"revision":work["revision"],
+        "outcome":"delivered","buildId":"a","evidence":"checked","path":"report.txt",
+        "requestId":"untrusted-path","nowMs":10});
+    assert_eq!(
+        crate::council::store(&mut db, &extra, false).unwrap_err(),
+        INVALID
+    );
+    assert!(ledger::lookup(&db, "untrusted-path").unwrap().is_none());
+    for outcome in ["failed", "rework"] {
+        assert_eq!(
+            resolve(&mut db, outcome, "a", Some(&proof)).unwrap_err(),
+            INVALID
+        );
+        assert_eq!(row(&db), work);
+    }
+    resolve(&mut db, "delivered", "a", Some(&proof)).unwrap();
+    resolve(&mut db, "delivered", "b", None).unwrap();
+    let manual = row(&db);
+    for stale in [None, Some(&proof)] {
+        assert_eq!(
+            resolve(&mut db, "delivered", "a", stale).unwrap_err(),
+            CONFLICT
+        );
+        assert_eq!(row(&db), manual);
+    }
+}
+
+#[test]
+fn inline_outbox_retries_storage_failure_but_never_credits_superseded_or_detached_work() {
+    for case in ["retry", "manual-replacement", "detached"] {
+        let _home = TestHome::new("proof-outbox");
+        let mut db = fixture();
+        let work = row(&db);
+        let proof = preview(&db, &request(&work, 0)).unwrap();
+        let target = format!("sha256:{}", proof["digest"].as_str().unwrap());
+        activate(&mut db, &work, &target, "council:inline-sha256:v1");
+        db.execute(
+            "UPDATE council_handoffs SET created_ms=?",
+            [crate::council::now()],
+        )
+        .unwrap();
+        resolve(&mut db, "delivered", &target, Some(&proof)).unwrap();
+        let pending = |db: &Connection| {
+            db.query_row("SELECT count(*) FROM council_inline_checks", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(pending(&db), 1);
+        match case {
+            "retry" => {
+                db.execute_batch("PRAGMA query_only=ON").unwrap();
+                assert_eq!(observe_inline(&mut db).unwrap_err(), STORAGE);
+                db.execute_batch("PRAGMA query_only=OFF").unwrap();
+                assert_eq!(pending(&db), 1);
+                assert_eq!(duty(&db)["health"], "unknown");
+            }
+            "manual-replacement" => resolve(&mut db, "delivered", "manual", None).unwrap(),
+            _ => {
+                let detach = json!({"op":"assign","requestId":"detach","sessionId":work["sessionId"],
+                    "previousProjectId":work["projectId"],"projectId":null});
+                mutate(&mut db, |tx| ledger::apply(tx, &detach)).unwrap();
+            }
+        }
+        observe_inline(&mut db).unwrap();
+        assert_eq!(pending(&db), 0, "{case}");
+        assert_eq!(
+            duty(&db)["health"],
+            if case == "retry" {
+                "healthy"
+            } else {
+                "unknown"
+            },
+            "{case}"
+        );
+        let reports: i64 = db
+            .query_row("SELECT count(*) FROM council_care_reports", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(reports, i64::from(case == "retry"), "{case}");
+    }
+}
+
+#[test]
+fn missing_inline_store_cannot_substitute_a_reply_for_an_existing_binding() {
+    let _home = TestHome::new("proof-missing-inline");
+    let mut db = fixture();
+    let proof = preview(&db, &request(&row(&db), 0)).unwrap();
+    resolve(&mut db, "delivered", "build", Some(&proof)).unwrap();
+    let delivered = row(&db);
+    let reply = request(&delivered, 1);
+    app()
+        .execute_batch("ALTER TABLE artifacts RENAME TO artifacts_unavailable")
+        .unwrap();
+    let current = row(&db);
+    assert_eq!(current["artifactId"], proof["id"]);
+    assert_eq!(current["artifacts"], json!([delivered["artifacts"][1]]));
+    assert_eq!(preview(&db, &reply).unwrap()["content"], ANSWER);
+    assert_eq!(
+        resolve(&mut db, "verified", "build", Some(&proof)).unwrap_err(),
+        CONFLICT
+    );
+}
+
+#[test]
+fn legacy_text_blocks_are_contiguous_and_share_one_utf8_byte_budget() {
+    let _home = TestHome::new("proof-legacy-blocks");
+    let db = fixture();
+    let expected = preview(&db, &request(&row(&db), 1)).unwrap();
+    let agent = Connection::open(crate::future_home_root().join("agent/agent.db")).unwrap();
+    // Legacy messages store the text in the block, not a sealed reference.
+    agent.execute("DELETE FROM content_references WHERE content_id IN (SELECT content_id FROM content_segments WHERE body=?)", [ANSWER]).unwrap();
+    agent
+        .execute(
+            "UPDATE message_blocks SET text=? WHERE kind='text'",
+            [ANSWER],
+        )
+        .unwrap();
+    assert_eq!(preview(&db, &request(&row(&db), 1)).unwrap(), expected);
+    agent
+        .execute_batch(
+            "INSERT INTO message_blocks(session_id,entry_position,ordinal,kind,text,metadata_json)
+        SELECT session_id,entry_position,2,'text','界','{}' FROM message_blocks WHERE ordinal=1",
+        )
+        .unwrap();
+    let prefix = "x".repeat(MAX_BYTES - "界".len());
+    agent
+        .execute(
+            "UPDATE message_blocks SET text=? WHERE ordinal=1",
+            [&prefix],
+        )
+        .unwrap();
+    let exact = request(&row(&db), 1);
+    assert_eq!(
+        preview(&db, &exact).unwrap()["content"],
+        format!("{prefix}界")
+    );
+    for (change, undo) in [
+        ("SET text='界!'", "SET text='界'"),
+        ("SET kind='tool_call'", "SET kind='text'"),
+        ("SET ordinal=3", "SET ordinal=2"),
+    ] {
+        agent
+            .execute_batch(&format!("UPDATE message_blocks {change} WHERE ordinal=2"))
+            .unwrap();
+        assert!(row(&db).get("artifacts").is_none(), "{change}");
+        assert_eq!(preview(&db, &exact).unwrap_err(), CONFLICT, "{change}");
+        agent
+            .execute_batch(&format!("UPDATE message_blocks {undo} WHERE ordinal>=2"))
+            .unwrap();
+    }
+    assert_eq!(
+        preview(&db, &exact).unwrap()["content"],
+        format!("{prefix}界")
+    );
+}
+
+#[test]
+fn partial_references_gapped_segments_and_unknown_compression_invalidate_the_reply() {
+    let _home = TestHome::new("proof-segments");
+    let db = fixture();
+    let original = row(&db);
+    let req = request(&original, 1);
+    let agent = Connection::open(crate::future_home_root().join("agent/agent.db")).unwrap();
+    let id: i64 = agent
+        .query_row(
+            "SELECT content_id FROM content_segments WHERE body=?",
+            [ANSWER],
+            |r| r.get(0),
+        )
+        .unwrap();
+    for (damage, repair) in [
+        (
+            "UPDATE content_references SET byte_length=byte_length-1 WHERE content_id=?",
+            "UPDATE content_references SET byte_length=byte_length+1 WHERE content_id=?",
+        ),
+        (
+            "UPDATE content_segments SET byte_offset=1 WHERE content_id=?",
+            "UPDATE content_segments SET byte_offset=0 WHERE content_id=?",
+        ),
+    ] {
+        assert_eq!(agent.execute(damage, [id]).unwrap(), 1);
+        assert!(row(&db).get("artifacts").is_none(), "{damage}");
+        assert_eq!(preview(&db, &req).unwrap_err(), CONFLICT);
+        agent.execute(repair, [id]).unwrap();
+        assert_eq!(row(&db), original);
+    }
+    // Simulate a newer Agent store: today's schema allows only text and gzip.
+    // An older host must not treat an unfamiliar codec as raw text, even if
+    // these bytes happen to match the existing seal.
+    agent.execute_batch("DROP TABLE content_compressed;
+        CREATE TABLE content_compressed(content_id INTEGER PRIMARY KEY REFERENCES content_objects(id) ON DELETE CASCADE,
+            encoding TEXT NOT NULL CHECK(encoding IN ('gzip','text','zstd')))").unwrap();
+    agent
+        .execute("INSERT INTO content_compressed VALUES (?,'text')", [id])
+        .unwrap();
+    assert_eq!(row(&db), original);
+    agent
+        .execute(
+            "UPDATE content_compressed SET encoding='zstd' WHERE content_id=?",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(preview(&db, &req).unwrap_err(), CONFLICT);
+    assert!(row(&db).get("artifacts").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_home_cannot_supply_the_agent_or_app_store() {
+    use std::{fs, os::unix::fs::symlink};
+    let home = TestHome::new("proof-root-link");
+    let db = fixture();
+    let original = row(&db);
+    let root = crate::future_home_root();
+    let moved = home.path().join("original-store");
+    fs::rename(&root, &moved).unwrap();
+    symlink(&moved, &root).unwrap();
+    let hidden = row(&db);
+    let result = preview(&db, &request(&original, 0));
+    fs::remove_file(&root).unwrap();
+    fs::rename(&moved, &root).unwrap();
+    assert!(hidden.get("artifacts").is_none());
+    assert_eq!(result.unwrap_err(), CONFLICT);
+    assert_eq!(row(&db), original);
+}

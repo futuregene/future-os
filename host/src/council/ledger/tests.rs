@@ -584,3 +584,141 @@ fn duplicate_device_claims_follow_reconciliation_and_never_persist_answer_body()
     drop(conn);
     assert!(!String::from_utf8_lossy(&std::fs::read(path).unwrap()).contains("private supplement"));
 }
+
+#[test]
+fn alias_cannot_settle_the_canonical_answer_or_supply_a_missing_run() {
+    let conn = db();
+    let tx = conn.unchecked_transaction().unwrap();
+    reserve(&tx, &answer("phone")).unwrap();
+    settle(&tx, &json!({"requestId":"phone","status":"pending"})).unwrap();
+    let replay = reserve(&tx, &answer("desktop")).unwrap().unwrap();
+    assert_eq!(replay["requestId"], "desktop");
+    tx.commit().unwrap();
+    assert_eq!(
+        update(
+            &conn,
+            json!({"requestId":"desktop","status":"accepted","runId":"other"})
+        )
+        .unwrap_err(),
+        CONFLICT
+    );
+    assert_eq!(
+        update(&conn, json!({"requestId":"phone","status":"accepted"})).unwrap_err(),
+        INVALID
+    );
+    assert_eq!(
+        lookup(&conn, "desktop").unwrap().unwrap()["status"],
+        "pending"
+    );
+    update(
+        &conn,
+        json!({"requestId":"phone","status":"accepted","runId":"actual"}),
+    )
+    .unwrap();
+    assert_eq!(
+        lookup(&conn, "desktop").unwrap().unwrap()["runId"],
+        "actual"
+    );
+}
+
+#[test]
+fn assigning_an_existing_member_preserves_the_revision_and_all_sessions() {
+    let conn = db();
+    let p = project(&conn);
+    for sid in ["first", "second"] {
+        mutate(
+            &conn,
+            json!({"op":"assign","sessionId":sid,"previousProjectId":null,"projectId":p}),
+        )
+        .unwrap();
+    }
+    let before = membership(&conn).unwrap();
+    assert_eq!(
+        before["projects"][0]["sessionIds"],
+        json!(["first", "second"])
+    );
+    mutate(
+        &conn,
+        json!({"op":"assign","sessionId":"first","previousProjectId":p,"projectId":p}),
+    )
+    .unwrap();
+    assert_eq!(membership(&conn).unwrap(), before);
+}
+
+#[test]
+fn project_edits_require_a_name_and_deletion_requires_matching_scope() {
+    let conn = db();
+    let p = project(&conn);
+    let before = snapshot(&conn).unwrap();
+    let blank = json!({"op":"saveProject","id":p,"revision":1,"name":" \t ","description":"","goal":"","brief":"","paused":false});
+    assert_eq!(mutate(&conn, blank).unwrap_err(), INVALID);
+    let wrong = json!({"op":"removeProject","id":p,"revision":1,"projectId":"other"});
+    assert_eq!(mutate(&conn, wrong).unwrap_err(), CONFLICT);
+    assert_eq!(snapshot(&conn).unwrap(), before);
+}
+
+#[test]
+fn a_submission_claim_can_create_only_one_work_and_lookup_never_returns_other_cards() {
+    let conn = db();
+    let p = project(&conn);
+    let mut req = submit(&p);
+    req["nowMs"] = json!(10);
+    let work = mutate(&conn, req.clone()).unwrap()["entryId"].clone();
+    mutate(
+        &conn,
+        json!({"op":"saveEntry","kind":"idea","text":"other card"}),
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    assert_eq!(apply(&tx, &req).unwrap_err(), CONFLICT);
+    tx.rollback().unwrap();
+    assert_eq!(
+        read_entries(&conn, Some(work.as_str().unwrap())).unwrap(),
+        vec![find(&conn, "entries", &work)]
+    );
+    assert!(read_entries(&conn, Some("missing")).unwrap().is_empty());
+    assert_eq!(
+        snapshot(&conn).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn malformed_work_and_no_op_marks_leave_no_receipts_or_revisions() {
+    let conn = db();
+    let p = project(&conn);
+    let work = mutate(&conn, submit(&p)).unwrap()["entryId"].clone();
+    let before = snapshot(&conn).unwrap();
+    let mut bad_phase = submit(&p);
+    bad_phase["phase"] = json!("publish");
+    for mut req in [
+        bad_phase,
+        json!({"op":"mark","id":work,"revision":1}),
+        json!({"op":"resolveWork","id":work,"revision":1,"outcome":"published","buildId":"build","evidence":"receipt"}),
+        json!({"op":"publish","id":work,"revision":1}),
+    ] {
+        req["requestId"] = json!("retry");
+        assert_eq!(mutate(&conn, req).unwrap_err(), INVALID);
+        assert_eq!(lookup(&conn, "retry").unwrap(), None);
+    }
+    assert_eq!(snapshot(&conn).unwrap(), before);
+}
+
+#[test]
+fn missing_settings_never_look_like_a_successful_enable_or_a_disabled_account() {
+    let conn = db();
+    conn.execute("DELETE FROM council_settings", []).unwrap();
+    let enable = json!({"requestId":"enable","op":"enable","enabled":true});
+    assert_eq!(mutate(&conn, enable).unwrap_err(), CONFLICT);
+    assert_eq!(lookup(&conn, "enable").unwrap(), None);
+    assert_eq!(snapshot(&conn).unwrap_err(), STORAGE);
+}
+
+#[test]
+fn empty_ledger_path_cannot_silently_use_a_temporary_rollback_journal() {
+    // SQLite treats an empty filename as a private temporary database without WAL.
+    assert_eq!(open(Path::new("")).unwrap_err(), STORAGE);
+}

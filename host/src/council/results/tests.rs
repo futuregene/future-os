@@ -453,3 +453,264 @@ fn writeback_revalidates_pause_membership_enabled_work_and_human_decision() {
         );
     }
 }
+
+#[tokio::test]
+async fn refresh_recovers_after_outages_and_a_stalled_catalogue_without_resubmitting() {
+    use crate::remote::test_support::{sign_in, MockPlatform};
+    use crate::test_support::agent::Reply;
+    use tokio::sync::oneshot;
+
+    let _home = TestHome::new("results-refresh");
+    let mock = mock_agent();
+    let platform = MockPlatform::start().await;
+    platform.push(
+        "/client/v1/account/profile",
+        200,
+        json!({"user_id":"reviewer","email":""}),
+    );
+    sign_in(platform.url());
+    let who = crate::council::account::verified().await.unwrap().unwrap();
+    refresh(&who).await.unwrap();
+    assert!(mock.requests_of("get_session_presence").is_empty());
+    let mut db = open(&who.path);
+    let project = setup(&mut db);
+    let run = submit(&mut db, &project, "review");
+    let initial = entries(&db);
+    // Expire each poll lease without sleeping or changing the dispatch time.
+    let expire = || {
+        assert_eq!(entries(&db), initial);
+        assert_eq!(
+            db.execute(
+                "UPDATE council_run_checks SET checked_ms=? WHERE run=? AND done=0",
+                params![CLOCK, run]
+            )
+            .unwrap(),
+            1
+        );
+    };
+    mock.set_down(true);
+    refresh(&who).await.unwrap();
+    mock.set_down(false);
+    assert!(mock.requests_of("get_session_presence").is_empty());
+    expire();
+    mock.push(
+        "get_session_presence",
+        Reply::Reject("temporarily unavailable".into()),
+    );
+    refresh(&who).await.unwrap();
+    expire();
+
+    let (entered, started) = oneshot::channel();
+    let (hold, data) = oneshot::channel();
+    mock.push("get_session_presence", Reply::Deferred { entered, data });
+    let (result, ()) = tokio::join!(timeout(Duration::from_secs(15), refresh(&who)), async {
+        timeout(Duration::from_secs(5), started)
+            .await
+            .unwrap()
+            .unwrap();
+        // Start virtual time only after the real mock transport has connected.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(7)).await;
+    });
+    tokio::time::resume();
+    drop(hold);
+    result
+        .expect("stalled catalogue must not block refresh")
+        .unwrap();
+    expire();
+    assert!(mock.requests_of("get_state").is_empty());
+
+    mock.push_run_state(&run, terminal(&run, "completed"));
+    mock.push_typed_data(
+        "get_session_entries",
+        json!({"entries":[answer(&run,"Totals reviewed.")],"nextOffset":0,"hasMore":false}),
+    );
+    refresh(&who).await.unwrap();
+    refresh(&who).await.unwrap();
+    let rows = entries(&db);
+    assert_eq!(rows.len(), 2);
+    let excerpt = rows.iter().find(|row| row["kind"] == "result").unwrap();
+    assert_eq!(excerpt["text"], "Totals reviewed.");
+    assert_eq!(excerpt["sourceId"], initial[0]["id"]);
+    assert_eq!(excerpt["runId"], run);
+    assert_eq!(mock.requests_of("get_state").len(), 1);
+    assert!(mock.requests_of("prompt").is_empty());
+    crate::council::sign_out().await;
+}
+
+#[tokio::test]
+async fn only_matching_negative_queue_acks_are_final_without_a_durable_terminal() {
+    use crate::test_support::agent::Reply;
+    let _home = TestHome::new("results-acks");
+    let mock = mock_agent();
+    let agent = crate::agent_client::connect_agent().await.unwrap();
+    let work = batch(&mut fixture(), CLOCK).pop().unwrap();
+    let command = format!("get_state#{}", work.run);
+    mock.push(
+        &command,
+        Reply::RejectCode(
+            future_rpc::session_errors::SESSION_NOT_FOUND_CODE,
+            "removed".into(),
+        ),
+    );
+    assert!(matches!(
+        observe::probe(agent.clone(), &work).await,
+        Some(Observation::Missing)
+    ));
+    mock.push(&command, Reply::Reject("busy".into()));
+    assert!(observe::probe(agent.clone(), &work).await.is_none());
+    for (status, expected) in [
+        ("cancelled", Some(CANCELLED)),
+        ("failed", Some(FAILED)),
+        ("completed", None),
+    ] {
+        let mut state = get_state_payload(SESSION, false);
+        state["recentTerminalAcks"] = json!([
+            {"runId":work.run,"runSequence":1,"clientRequestId":"other","state":"failed","reason":"foreign request"},
+            {"runId":"other","runSequence":2,"clientRequestId":work.run,"state":"cancelled","reason":"foreign run"},
+            {"runId":work.run,"runSequence":3,"clientRequestId":work.run,"state":status,"reason":"private"}
+        ]);
+        mock.push_typed_data(&command, state);
+        let actual = match observe::probe(agent.clone(), &work).await {
+            Some(Observation::Failure(message)) => Some(message),
+            Some(Observation::Missing) => None,
+            _ => panic!("unexpected observation for {status}"),
+        };
+        assert_eq!(actual, expected, "{status}");
+    }
+    let mut inconsistent = terminal(&work.run, "completed");
+    inconsistent["requestedRun"]["error"] = "journal unavailable".into();
+    mock.push_run_state(&work.run, inconsistent);
+    assert!(matches!(
+        observe::probe(agent, &work).await,
+        Some(Observation::Missing)
+    ));
+    assert!(mock.requests_of("get_session_entries").is_empty());
+}
+
+#[tokio::test]
+async fn incomplete_history_does_not_import_an_earlier_step_or_cross_a_user_boundary() {
+    use crate::test_support::agent::Reply;
+    let _home = TestHome::new("results-history-fences");
+    let mock = mock_agent();
+    let agent = crate::agent_client::connect_agent().await.unwrap();
+    let mut work = batch(&mut fixture(), CLOCK).pop().unwrap();
+    work.before = Some(8);
+    let step = answer(&work.run, "Earlier step");
+    let mut failed = answer(&work.run, "Conflicting reply");
+    failed["run"]["status"] = "failed".into();
+    let probe = || {
+        mock.push_run_state(&work.run, terminal(&work.run, "completed"));
+        observe::probe(agent.clone(), &work)
+    };
+    mock.push("get_session_entries", Reply::Reject("busy".into()));
+    assert!(probe().await.is_none());
+    for page in [
+        json!({"entries":[step],"nextOffset":8,"hasMore":true}),
+        json!({"entries":[step,failed],"nextOffset":6,"hasMore":true}),
+    ] {
+        mock.push_typed_data("get_session_entries", page);
+        assert!(probe().await.is_none());
+    }
+    let event = |kind| json!({"id":kind,"kind":kind,"role":kind,"runId":work.run,"createdAtMs":CLOCK,"blocks":[]});
+    for page in [
+        json!({"entries":[event("user"),event("tool")],"nextOffset":6,"hasMore":true}),
+        json!({"entries":[answer("other", "Unrelated reply")],"nextOffset":0,"hasMore":false}),
+    ] {
+        mock.push_typed_data("get_session_entries", page);
+        assert!(matches!(probe().await, Some(Observation::Ended(None))));
+    }
+}
+
+#[test]
+fn failed_runs_can_incur_cost_but_estimates_and_ambiguous_models_never_count() {
+    let _home = TestHome::new("results-billing-states");
+    let mut db = fixture();
+    let run = batch(&mut db, CLOCK).pop().unwrap().run;
+    let dir = crate::future_home_root().join("agent");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("agent.db");
+    let agent = Connection::open(&path).unwrap();
+    agent.execute_batch("CREATE TABLE storage_meta(key TEXT PRIMARY KEY,value TEXT);
+        CREATE TABLE runs(session_id TEXT,run_id TEXT,request_usage_json TEXT);
+        CREATE TABLE entries(session_id TEXT,run_id TEXT,position INTEGER,entry_type TEXT,content_json TEXT);").unwrap();
+    agent
+        .execute(
+            "INSERT INTO storage_meta VALUES ('database_id',?)",
+            [SOURCE],
+        )
+        .unwrap();
+    agent
+        .execute("INSERT INTO runs VALUES (?,?,NULL)", params![SESSION, run])
+        .unwrap();
+    agent
+        .execute(
+            "INSERT INTO entries VALUES (?,?,1,'run_terminal','{}')",
+            params![SESSION, run],
+        )
+        .unwrap();
+    let model = "provider/executor";
+    let mut header = json!({"run_id":run,"model":model,"input_tokens":2,"run_tokens":1,"cache_read_tokens":0,"cache_write_tokens":0,
+        "request_usage":[{"source":"provider","model":model,"requestId":"charge","creditCost":0.25,
+            "inputTokens":2,"outputTokens":1,"cacheReadTokens":0,"cacheWriteTokens":0}]});
+    let read = |header: &Value| {
+        agent
+            .execute("UPDATE entries SET content_json=?", [header.to_string()])
+            .unwrap();
+        telemetry(&db, &run).unwrap()
+    };
+    for state in [
+        "error",
+        "failed",
+        "incomplete",
+        "interrupted_by_restart",
+        "cancelled",
+    ] {
+        header["state"] = state.into();
+        assert_eq!(
+            read(&header),
+            Some((model.to_owned(), Some(250_000))),
+            "{state}"
+        );
+    }
+    header["state"] = "running".into();
+    assert_eq!(read(&header), None);
+    header["state"] = "failed".into();
+    for bad in [
+        "unqualified",
+        "provider/../executor",
+        "provider/other model",
+    ] {
+        header["model"] = bad.into();
+        assert_eq!(read(&header), None, "{bad}");
+    }
+    header["model"] = model.into();
+    for (key, val) in [
+        ("source", json!("estimate")),
+        ("creditCost", json!(-0.25)),
+        ("model", json!("provider/other")),
+    ] {
+        let mut invalid = header.clone();
+        invalid["request_usage"][0][key] = val;
+        assert_eq!(read(&invalid), Some((model.to_owned(), None)), "{key}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let valid = Some((model.to_owned(), Some(250_000)));
+        assert_eq!(read(&header), valid);
+        drop(agent);
+        let permissions = path.metadata().unwrap().permissions();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root can still read mode 000; only genuine access denial means
+        // missing evidence. The ledger stays usable in either case.
+        let readable = std::fs::File::open(&path).is_ok();
+        let observed = telemetry(&db, &run);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        assert_eq!(
+            observed.unwrap(),
+            if readable { valid.clone() } else { None }
+        );
+        assert_eq!(telemetry(&db, &run).unwrap(), valid);
+    }
+}
