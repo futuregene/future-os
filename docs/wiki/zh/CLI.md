@@ -116,7 +116,7 @@ future account profile  # 邮箱、用户 ID、验证状态、创建日期
 future account balance  # 余额(--json 输出机器可读结果)
 ```
 
-两条命令都免费。它们是 CLI 中唯一会离机的读取：通过网络访问 Future 平台，需要
+两条命令都免费，通过网络访问 Future 平台，需要
 先 `future auth login`。API key 由 CLI 自己读取，无需手动传入——而余额偏低应当
 转达给用户，不是去创建充值订单的理由。
 
@@ -356,12 +356,11 @@ future task runs "Git status"
 future data backup <new-directory>
 future data verify <backup-directory>
 future data restore <backup-directory> --yes
-future data resume | rollback
+future data resume
+future data rollback
 ```
 
-先停止桌面、agent 以及其他写入者。备份包含两个数据库、托管的图片/工作区/审查数据、
-兼容导入的旧数据源，以及包含凭据的 agent 配置——请妥善保管。恢复以原来的 FutureOS home
-为目标；未完成的恢复会阻止启动，直到 `resume` 或 `rollback` 完成。
+先停止桌面、Agent 以及其他写入者。备份包含 Agent、桌面和可选的 Fusion 数据库、受管理的文件及凭据，不含 `apps/`、`tasks/tasks.db` 和外部项目目录。恢复目标是原来的 FutureOS home。恢复中断后，按需选择 `resume` 完成恢复或 `rollback` 回滚，不要依次执行。见[备份与恢复](../../guide/data-backup.zh-CN.md)。
 
 ### `models` —— 列出、配置与探测模型
 
@@ -369,6 +368,10 @@ future data resume | rollback
 future models            # 列出运行中 agent 的模型
 future models --json     # 机器可读输出
 future models refresh    # 拉取 Future 平台模型目录
+
+future models codex status --json
+future models opencode status --json
+future models agy status --json
 
 future models providers [--json]                    # 每个 provider 与模型的全部设置
 future models provider set <id> --key <key>         # 内置 provider：key / Base URL

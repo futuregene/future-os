@@ -122,8 +122,7 @@ future account profile  # email, user ID, verification status, creation date
 future account balance  # credit balance (--json for machine output)
 ```
 
-Both commands are free. They are the only CLI reads that leave the machine: they
-call the Future platform over the network and need a login (`future auth login`).
+Both commands are free. They call the Future platform over the network and need a login (`future auth login`).
 The CLI reads the stored API key itself, so no key ever needs to be passed — and
 seeing a low balance is information to report, not a reason to create a recharge
 order.
@@ -396,14 +395,11 @@ The first `--timeout` limits command execution. The second limits how long the C
 future data backup <new-directory>
 future data verify <backup-directory>
 future data restore <backup-directory> --yes
-future data resume | rollback
+future data resume
+future data rollback
 ```
 
-Stop the desktop, the agent and every other writer first. A backup takes both
-databases, managed images/workspaces/review data, legacy import sources and the
-agent configuration including credentials — keep it private. Restore targets the
-original FutureOS home; an incomplete restore fences startup until `resume` or
-`rollback` finishes it.
+Stop Desktop, the agent and other writers first. The backup includes the agent, desktop and optional Fusion databases, managed files and credentials. It excludes `apps/`, `tasks/tasks.db` and external projects. Restore targets the original FutureOS home. After an interrupted restore, choose **either** `resume` to finish **or** `rollback` to undo it. See [Backup and recovery](../../guide/data-backup.md).
 
 ### `models` — list, configure and probe models
 
@@ -411,6 +407,10 @@ original FutureOS home; an incomplete restore fences startup until `resume` or
 future models            # list models from the running agent
 future models --json     # machine-readable output
 future models refresh    # pull the Future platform catalogue
+
+future models codex status --json
+future models opencode status --json
+future models agy status --json
 
 future models providers [--json]                    # every provider + model setting
 future models provider set <id> --key <key>         # built-in: key / base URL

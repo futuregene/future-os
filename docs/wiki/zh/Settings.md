@@ -94,6 +94,8 @@ provider 就是你的模型来源。
 
 **内置**里第一行是 **Future**，也就是你的 FutureOS 账号：这一行只显示登录状态与**更新模型列表**——登录与退出都在**账号**页，未登录时这里的按钮直接跳到那一页。列表里还有其他内置提供商（如 DeepSeek、OpenAI、Anthropic、Google 等），点**设置**填入或更新自己的 API key；用**更多供应商**展开完整列表。
 
+**主机上的 CLI 模型**：在运行 Agent 的电脑上安装并登录 Codex、OpenCode 或 Antigravity CLI，在这里启用对应提供商，再到**模型**页选择检测到的模型。手机连接远程主机时，检查的是主机上的 CLI，不是手机。安装、账号切换和模型限制见 [Desktop Agent 指南](../../guide/desktop-agent.zh-CN.md)。
+
 **自定义**可以添加自己的 provider。点 **+ 添加自定义提供商**，填写：
 
 - **名称** —— 显示名（可选）。

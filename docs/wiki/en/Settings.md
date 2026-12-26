@@ -94,6 +94,8 @@ A provider is where your models come from.
 
 The first row under **Built-in** is **Future**, which is your FutureOS account: that row shows only the sign-in status and **Update model list** — signing in and out both live on the **Account** page, and while you are signed out the button there takes you to it. Other built-in providers (such as DeepSeek, OpenAI, Anthropic, Google, and more) are listed too — click **Configure** to set or update the API key for any of them. Use **More providers** to reveal the full list.
 
+**CLI models on the host:** install and sign in to Codex, OpenCode or Antigravity CLI on the computer running the agent. Enable the provider here, then choose from the detected models under **Models**. A paired phone uses the host's CLI, not a phone installation. See the [Desktop Agent guide](../../guide/desktop-agent.md) for setup, account changes and limits.
+
 **Custom** providers are your own. Click **+ Add custom provider** and fill in:
 
 - **Name** — a display name (optional).
