@@ -27,7 +27,9 @@ A phone can start work, review briefs, inspect results, leave feedback and manag
 | [Host](../../host/src/council/mod.rs) | Account scope, project ledger, context, delivery, reconciliation and improvements | Local and paired clients share one authority. Clients cannot provide executor identities, bills or technical verdicts. |
 | [Agent](../../agent/src/rpc/council.rs) | Check the original question, permissions, conversation settings and idle state at admission | Do not queue a decision that can expire. Unsupported Agents refuse the protected command; never retry as ordinary text. |
 
-The introduction illustrates a single journey: express an intent, review a brief, organize a project, monitor an ongoing concern and receive a result. Motion illustrates cause and effect, never advances past unread text, and has an equivalent reduced-motion presentation. Dictation belongs to the keyboard. Council adds no recording or transcription service.
+Once the live screen is ready, highlight the Council name, composer, briefs, projects, activity and settings (More on mobile). Show one tip above or below its actual control. On desktop, prefer a fully visible pending brief when there is room; otherwise use the Briefs tab. Mobile uses the actual bottom navigation. Never insert a sample item.
+
+Readers advance, go back or skip at their own pace. Prevent accidental activation of covered controls. Replay preserves the page, reading position and draft. Completion or dismissal is local to the device. Reposition on resize or rotation and keep the information usable without motion. Dictation belongs to the system keyboard.
 
 ## Interactive briefs: separate calculation from presentation
 

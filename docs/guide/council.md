@@ -8,7 +8,9 @@
 
 Sign in and turn on Council in Settings. On a phone or another computer, pair first and choose the computer that will do the work. Its name appears on the page. Switching computers does not move existing work.
 
-Watch the short introduction or skip it. The examples do not send messages or start real work. To replay it, open the guide from Council’s help entry.
+On your first visit, tips highlight one control at a time on the actual screen. Choose **Next** to continue, go back a step or skip the guide. The tips never send messages or start work.
+
+To replay, select **?** at the top right on either desktop, or **⋯ → Council guide** on your phone. If you start from a brief, you return to your place with your selections and note intact.
 
 ## Start with one request
 

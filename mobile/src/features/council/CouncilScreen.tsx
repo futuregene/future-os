@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type PropsWithChildren } from "react";
-import { ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren, type ComponentRef } from "react";
+import { ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Activity, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ScrollText, X } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
@@ -38,9 +38,14 @@ function Unavailable({ onBack }: Pick<Props, "onBack">) {
 function Surface({ children, hidden = false }: PropsWithChildren<{ hidden?: boolean }>) {
   const s = useStyles();
   const insets = useSafeAreaInsets(); const keyboardHeight = useKeyboardHeight();
+  const content = useRef<ComponentRef<typeof View>>(null);
+  useLayoutEffect(() => {
+    // Pointer events alone do not prevent tabbing into a covered web button.
+    if (Platform.OS === "web") (content.current as unknown as HTMLElement).inert = hidden;
+  }, [hidden]);
   return <KeyboardAvoidingView enabled={!hidden} behavior={Platform.OS === "ios" ? "padding" : undefined} style={s.screen}
     pointerEvents={hidden ? "none" : "auto"} accessibilityElementsHidden={hidden} importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}>
-    <View style={[s.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: Math.max(hidden ? 0 : keyboardHeight, insets.bottom) }]}>
+    <View ref={content} style={[s.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: Math.max(hidden ? 0 : keyboardHeight, insets.bottom) }]}>
       {children}
     </View>
   </KeyboardAvoidingView>;
@@ -90,7 +95,8 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const remote = gate.remote;
   const projectId = route?.page === "memory" ? route.projectId : undefined;
   const state = useCouncil(desktopId, scopeId, gate.desktopOnline && gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh);
-  const guide = useGuide();
+  const guide = useGuide(!!state.data && !!state.journal);
+  const { anchors: { start, more, compose, brief, project, watch }, measure } = guide;
   const source = useSource({ desktopId, remote, onOpenSession, renderChat, refresh: state.refresh, brief: route?.page === "focus" });
   const push = (r: Route) => { Keyboard.dismiss(); setStack(old => [...old, r]); };
   const back = () => { Keyboard.dismiss(); if (route) setStack(old => old.slice(0, -1)); else onBack(); };
@@ -140,18 +146,18 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     else if (value === "refresh") refresh();
     else if (value === "policy" || value === "drafts" || value === "receipts" || value === "duties") push({ page: value });
   }
-  const tabs = [["today", w("奏折", "Today"), ScrollText], ["projects", w("项目", "Projects"), Folder], ["activity", w("运行中", "Activity"), Activity]] as const;
+  const tabs = [["today", w("奏折", "Today"), ScrollText, brief], ["projects", w("项目", "Projects"), Folder, project], ["activity", w("运行中", "Activity"), Activity, watch]] as const;
   const pending = c?.journal.pending.length ?? 0;
   if (guide.visible === undefined) return <Surface><ActivityIndicator color={ink.accent} /></Surface>;
   return <View style={s.screen}>
     <Surface hidden={source.active || guide.visible}>
       <View style={s.head}>
         <Pressable accessibilityRole="button" accessibilityLabel={w("返回", "Back")} style={s.touch} onPress={back}><ChevronLeft size={22} color={ink.ink} /></Pressable>
-        <Brand />
+        <Brand ref={start} onLayout={measure} />
         <Pressable accessibilityRole="button" accessibilityLabel={`${w("工作电脑", "Work computer")} · ${gate.target}`} onPress={() => setMenu("devices")} style={[s.row, s.fill, s.device]}>
           <Text numberOfLines={1} ellipsizeMode="middle" style={s.deviceName}>{gate.target}</Text><ChevronDown size={15} color={ink.accent} />
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>
+        <Pressable ref={more} onLayout={measure} accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>
       </View>
       {menu && <SelectionSheet visible title={menu === "devices" ? w("工作电脑", "Work computer") : menu === "intent" ? w("想做点什么？", "What would you like to do?") : w("更多", "More")}
         options={menuItems[menu]} selectedValue={menu === "devices" ? desktopId : null} onSelect={select} onClose={() => setMenu(undefined)} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用设备", "No devices")} />}
@@ -171,25 +177,28 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       </View>}
       {state.busy || (state.loading && !c) ? <ActivityIndicator color={ink.accent} /> : null}
       {!!state.notice && <View style={[s.note, s.row]}><Text accessibilityLiveRegion="polite" style={[s.text, s.fill]}>{state.notice}</Text><Pressable style={s.touch} accessibilityRole="button" accessibilityLabel={w("关闭", "Close")} onPress={state.dismiss}><X color={ink.accent} size={18} /></Pressable></View>}
-      {common && c && <>
-        <View style={[s.fill, route && { display: "none" }]}>
+      {common && c && <View style={s.fill}>
+        <View style={[s.fill, route && !guide.visible && { display: "none" }]}>
           <Board {...common} tab={tab} key={tab} />
-          <View style={s.foot}>
-            <View style={s.inputBar}>
+          <View style={s.foot} onLayout={measure}>
+            <View ref={compose} onLayout={measure} style={s.inputBar}>
               <Pressable accessibilityRole="button" accessibilityLabel={w("选择意图", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
               <TextInput style={[s.field, s.flat]} accessibilityLabel={w("本机草稿", "Local draft")} placeholder={w("想做点什么？说给我听…", "What’s on your mind?")} placeholderTextColor={ink.muted}
                 value={draft?.text ?? ""} onChangeText={text => c.edit(key, { text })} />
               <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={[s.touch, s.primary, { borderRadius: 14 }]} onPress={() => push({ page: "compose", target: {} })}><ArrowUp size={21} color={ink.page} /></Pressable>
             </View>
-            {!keyboard && <View style={s.row}>{tabs.map(([name, label, Icon]) => <Pressable key={name} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => setTab(name)} style={[s.fill, s.touch, s.wrap]}>
+            {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => setTab(name)} style={[s.fill, s.touch, s.wrap]}>
               <Icon size={17} color={tab === name ? ink.accent : ink.muted} /><Text style={tab === name ? s.actionText : s.hint}>{label}</Text>
             </Pressable>)}</View>}
           </View>
         </View>
-        {route && <Detail covered={source.active || guide.visible} key={`${stack.length}:${route.page}`} route={route} {...common} />}
-      </>}
+        {/* Keep the detail's native scroll view and pending choices mounted at full size during replay. */}
+        {route && <View style={[StyleSheet.absoluteFill, guide.visible && { opacity: 0 }]}>
+          <Detail covered={source.active || guide.visible} key={`${stack.length}:${route.page}`} route={route} {...common} />
+        </View>}
+      </View>}
     </Surface>
-    {guide.visible && <View style={s.overlay}><Surface><Guide close={guide.close} /></Surface></View>}
+    {guide.visible && <Guide guide={guide} />}
     {source.overlay}
   </View>;
 }

@@ -2,11 +2,11 @@ import {
   mockRemote, mockDimensions, response, setResponse, setLanguage, tree, api,
   messages, action, field, flush, mount, props, press,
   openCard, pick, screen, update, input, tab,
-  more, dialogs, mutations,
+  more, dialogs, mutations, layoutTour,
 } from "./harness";
-import { createElement } from "react";
+import { createElement, type ComponentRef } from "react";
 import { act } from "react-test-renderer";
-import { AccessibilityInfo, Animated, AppState, BackHandler, Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Switch } from "react-native";
+import { AccessibilityInfo, Animated, AppState, BackHandler, Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Switch, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { councilTour, councilTourKey, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { SelectionSheet } from "../../../components/SelectionSheet";
@@ -15,54 +15,110 @@ import { CouncilEntryPoint, CouncilSettings } from "../Gate";
 import { answerKey, questions } from "../routes";
 import { readJournal, storageKey } from "../journal";
 
-test("first visit shows five read-only examples without auto-advance; dismissal survives entry and replay", async () => {
+const styleOf = (id: string) => StyleSheet.flatten(tree.root.findAllByType(View).find(node => node.props.testID === id)!.props.style);
+
+test("first visit highlights six live controls on a narrow phone; dismissal survives entry and replay", async () => {
   await AsyncStorage.removeItem(councilTourKey);
-  jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(false);
-  const animate = jest.spyOn(Animated, "timing");
   const back = jest.spyOn(BackHandler, "addEventListener");
+  const dismiss = jest.spyOn(Keyboard, "dismiss");
+  const announce = jest.spyOn(AccessibilityInfo, "announceForAccessibility");
   await mount(screen());
-  const steps = councilTour(false);
-  expect(animate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ duration: 650, toValue: 1 }));
+  const { anchors, layer } = layoutTour();
+  const steps = councilTour(false, true);
+  expect(layer.props.accessibilityViewIsModal).toBe(true);
+  expect(tree.root.findByType(KeyboardAvoidingView).props).toMatchObject({
+    pointerEvents: "none", accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants",
+  });
+  expect(dismiss).toHaveBeenCalled();
+  expect(announce).toHaveBeenCalledWith(expect.stringContaining(steps[0].title));
+  expect(anchors.more.current.props.accessibilityLabel).toBe("More");
+  expect([anchors.brief, anchors.project, anchors.watch].map(anchor => anchor.current.props.accessibilityRole)).toEqual(["tab", "tab", "tab"]);
+  expect(messages()).toContain("Which cover fits the spring issue?");
   await act(async () => jest.advanceTimersByTime(7000));
-  for (const step of steps) {
+  const targets = [[50, 35, 102], [8, 487, 304], [8, 547, 100], [110, 547, 100], [212, 547, 100], [262, 25, 56]];
+  for (const [i, step] of steps.entries()) {
     expect(messages()).toContain(step.title);
     expect(messages()).toContain(step.body);
-    expect(messages()).toContain(step.example);
-    expect(messages()).toContain(step.action);
-    if (step.key !== "result") await press("Next");
+    const spot = styleOf("tour-spotlight"); const tip = styleOf("tour-tip");
+    expect([spot.left, spot.top, spot.width]).toEqual(targets[i]);
+    expect(tip.left).toBeGreaterThanOrEqual(12);
+    expect(tip.left + tip.width).toBeLessThanOrEqual(308);
+    if (step.key === "start" || step.key === "more") expect(tip.top).toBeGreaterThan(spot.top + spot.height);
+    else expect(640 - tip.bottom).toBeLessThan(spot.top);
+    if (step.key !== "more") await press("Next");
   }
   await act(async () => action("Back").props.onPress());
   // Hardware back in the guide moves a single step, not the hidden workspace.
   await act(async () => { back.mock.calls.at(-1)![1]({ type: "hardwareBackPress", timeStamp: 10 }); });
-  expect(messages()).toContain(steps[2].title);
+  expect(messages()).toContain(steps[3].title);
   await press("Next"); await press("Next"); await press("Done");
   expect(await AsyncStorage.getItem(councilTourKey)).toBe("1");
   act(() => tree.unmount()); await mount(screen());
   expect(messages()).not.toContain(steps[0].title);
-  await more("guide");
+  await more("guide"); layoutTour();
   expect(messages()).toContain(steps[0].title);
   await press("Skip");
   expect(messages()).not.toContain(steps[0].title);
   expect(mutations()).toEqual([]);
 });
 
-test("Chinese guide respects motion changes, hardware dismissal, and a failed preference write", async () => {
+test("web replay blocks focus behind the tip, remeasures on rotation, and discards late and empty measurements", async () => {
+  const platform = Platform.OS;
+  Platform.OS = "web";
+  try {
+    await mount(screen()); await tab(1); await input("Local draft", "saved on Projects");
+    const content = tree.root.findByType(KeyboardAvoidingView).props.children.props.ref.current;
+    const board = tree.root.findAllByType(ScrollView)[0];
+    await more("guide");
+    const { layer, start, resize } = layoutTour();
+    expect(content.inert).toBe(true);
+    let delayed!: Parameters<ComponentRef<typeof View>["measureInWindow"]>[0];
+    start.mockImplementationOnce(done => { delayed = done; }); resize();
+    start.mockImplementationOnce(done => done(0, 0, 0, 0)); resize();
+    expect(styleOf("tour-spotlight").left).toBe(50);
+    await press("Next"); layoutTour(640, 320);
+    act(() => { delayed(20, 20, 90, 40); });
+    expect(styleOf("tour-spotlight")).toMatchObject({ left: 8, width: 624, top: 167 });
+    expect(styleOf("tour-tip")).toMatchObject({ width: 324, left: 158, maxHeight: 121 });
+    await act(async () => layer.props.onAccessibilityEscape());
+    expect(content.inert).toBe(false);
+    expect(tree.root.findAllByType(ScrollView)[0]).toBe(board);
+    expect(messages()).toContain("Start new work");
+    expect(field("Local draft").props.value).toBe("saved on Projects");
+    expect(mutations()).toEqual([]);
+  } finally { Platform.OS = platform; }
+});
+
+test("replaying over a brief retains its scroll, answer, and draft without a submission", async () => {
+  await mount(screen()); await press("Review →");
+  await press("Dusk. Warmer and more saturated."); await input("Add a note", "hold for review");
+  const brief = () => tree.root.findAllByType(ScrollView).find(x => x.props.testID === "council-brief")!;
+  const original = brief();
+  act(() => original.props.onScroll({ nativeEvent: { contentOffset: { y: 123 } } }));
+  await more("guide"); layoutTour(); await press("Next");
+  expect(messages()).toContain(councilTour(false, true)[1].body);
+  act(() => original.props.onScroll({ nativeEvent: { contentOffset: { y: 0 } } }));
+  await press("Skip");
+  expect(brief()).toBe(original);
+  expect(original.instance.scrollTo).toHaveBeenCalledWith({ y: 123, animated: false });
+  expect(field("Add a note").props.value).toBe("hold for review");
+  expect(action("Submit answer").props.disabled).toBeFalsy();
+  expect(mutations()).toEqual([]);
+});
+
+test("Chinese guide uses no animation and supports hardware dismissal even after a failed preference write", async () => {
   setLanguage("zh-CN");
   await AsyncStorage.removeItem(councilTourKey);
   const back = jest.spyOn(BackHandler, "addEventListener");
-  const motion = jest.spyOn(AccessibilityInfo, "addEventListener");
-  jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(true);
   const animate = jest.spyOn(Animated, "timing");
-  await mount(screen());
-  expect(messages()).toContain(councilTour(true)[0].title);
+  await mount(screen()); layoutTour();
+  expect(messages()).toContain(councilTour(true, true)[0].title);
+  await press("下一步"); expect(messages()).toContain(councilTour(true, true)[1].body);
+  await press("上一步");
   expect(animate).not.toHaveBeenCalled();
-  const listener = motion.mock.calls.slice().reverse().find(([event]) => event === "reduceMotionChanged")![1] as (reduce: boolean) => void;
-  act(() => listener(false));
-  expect(animate).toHaveBeenCalledTimes(1);
-  act(() => listener(true));
   jest.spyOn(AsyncStorage, "setItem").mockRejectedValueOnce(new Error("full"));
   await act(async () => { back.mock.calls.at(-1)![1]({ type: "hardwareBackPress", timeStamp: 10 }); });
-  expect(messages()).not.toContain(councilTour(true)[0].title);
+  expect(messages()).not.toContain(councilTour(true, true)[0].title);
   expect(messages()).toContain("今日奏折");
   expect(mutations()).toEqual([]);
 });
@@ -410,7 +466,7 @@ test("returning to a device without a display name uses its ID, and a late faile
   } finally { mockRemote.desktops[0]!.name = "Studio"; }
 });
 
-test("a delayed intro preference and motion probe are ignored after leaving the screen or receiving a newer setting", async () => {
+test("a delayed tip preference is ignored after leaving; the next visit waits for a fresh result", async () => {
   const read = AsyncStorage.getItem.bind(AsyncStorage);
   let resolve!: (v: string | null) => void;
   let reject!: (e: Error) => void;
@@ -420,15 +476,10 @@ test("a delayed intro preference and motion probe are ignored after leaving the 
   await act(async () => { resolve(null); });
   await mount(screen()); act(() => tree.unmount());
   await act(async () => { reject(new Error("offline")); });
-  let motion!: (v: boolean) => void;
-  const listeners = jest.spyOn(AccessibilityInfo, "addEventListener");
-  jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockImplementationOnce(() => new Promise(done => { motion = done; }));
-  const animate = jest.spyOn(Animated, "timing");
-  await mount(screen()); await act(async () => { resolve(null); });
-  const listener = listeners.mock.calls.slice().reverse().find(([event]) => event === "reduceMotionChanged")![1] as (reduce: boolean) => void;
-  await act(async () => { listener(true); motion(false); });
-  expect(animate).not.toHaveBeenCalled();
-  expect(messages()).toContain(councilTour(false)[0].title);
+  await mount(screen());
+  expect(tree.root.findAllByProps({ testID: "council-tour" })).toHaveLength(0);
+  await act(async () => { resolve(null); }); layoutTour();
+  expect(messages()).toContain(councilTour(false, true)[0].title);
 });
 
 test("a deadline becoming urgent blocks snooze without a refresh, even in a mixed invitation and permission queue", async () => {

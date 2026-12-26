@@ -248,77 +248,76 @@ function Surface({ council, parked = false, workspacePaths = [], onExit, onRemot
         else onExit();
       }}
     >
-      <header className="cc-bar" onMouseDown={startWindowDrag}>
-        <div className={isMacOS ? "cc-top cc-mac" : "cc-top"}>
-          <button type="button" className="cc-brand" onClick={() => guiding ? closeTour() : navigate("today")}>
-            <svg viewBox="0 0 38 38" aria-hidden="true">
-              <rect x="1" y="1" width="36" height="36" rx="11" fill="var(--cc-vermilion)" />
-              <path d="M9 26l6-16 6 16M19 20l5-10 6 16M9 29h20M8 11h2" fill="none" stroke="var(--cc-stamp)" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            {t("brand")}
-          </button>
-          <small className="cc-fos">{t("product")}</small>
-          {desk && !guiding && (
-            <nav>
-              {tabs.map(([name, Icon]) => (
-                <button key={name} type="button" aria-current={tab === name || (tab === "all" && name === "today") ? "page" : undefined} onClick={() => navigate(name === "today" && council.book?.drafts.get("all") ? "all" : name)}>
-                  <Icon size={17} />
-                  {t(name === "today" ? "briefs" : name)}
-                </button>
-              ))}
-            </nav>
-          )}
-          <div className="cc-end cc-tools">
-            <HostPicker council={council} />
-            <button type="button" aria-label={t("refresh")} title={t("refresh")} onClick={council.refresh}><RefreshCw size={17} /></button>
-            {desk && !guiding && <button type="button" aria-label={t("receipts")} title={t("receipts")} onClick={() => go({ kind: "receipts" })}><History size={18} /></button>}
+      <div className="cc-layer" inert={guiding}>
+        <header className="cc-bar" onMouseDown={startWindowDrag}>
+          <div className={isMacOS ? "cc-top cc-mac" : "cc-top"}>
+            <button type="button" className="cc-brand" onClick={() => guiding ? closeTour() : navigate("today")}>
+              <svg viewBox="0 0 38 38" aria-hidden="true">
+                <rect x="1" y="1" width="36" height="36" rx="11" fill="var(--cc-vermilion)" />
+                <path d="M9 26l6-16 6 16M19 20l5-10 6 16M9 29h20M8 11h2" fill="none" stroke="var(--cc-stamp)" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              {t("brand")}
+            </button>
+            <small className="cc-fos">{t("product")}</small>
             {desk && (
-              <button
-                type="button"
-                ref={guideButtonRef}
-                hidden={guiding}
-                aria-label={t("tour.open")}
-                title={t("tour.open")}
-                onClick={(e) => {
-                  remember(e.currentTarget);
-                  setTour(true);
-                }}
-              >
-                <CircleHelp size={18} />
-              </button>
+              <nav>
+                {tabs.map(([name, Icon]) => (
+                  <button key={name} data-tip={name} type="button" aria-current={tab === name || (tab === "all" && name === "today") ? "page" : undefined} onClick={() => navigate(name === "today" && council.book?.drafts.get("all") ? "all" : name)}>
+                    <Icon size={17} />
+                    {t(name === "today" ? "briefs" : name)}
+                  </button>
+                ))}
+              </nav>
             )}
-            <button type="button" aria-label={t("settings")} title={t("settings")} onClick={onSettings}><Settings2 size={18} /></button>
-            <button type="button" aria-label={t("exit")} title={t("exit")} onClick={onExit}><X size={19} /></button>
-          </div>
-        </div>
-      </header>
-      <Status council={council} />
-      {(error || (peer && problem)) && (
-        <div className="cc-row cc-status">
-          {error && <span role="alert">{t(error)}</span>}
-          {peer && problem === "standby" && (
-            <Confirm label={t("takeOver")} detail={t("takeHint", { host: council.host })} onConfirm={() => void onTakeOver(peer.desktopId).catch(() => setError("loadError"))} />
-          )}
-          {peer && <button type="button" onClick={onRemote}>{t("manage")}</button>}
-        </div>
-      )}
-      {desk
-        ? (
-            <>
-              {guiding && <Tour close={closeTour} />}
-              <div className="cc-layer" ref={readerRef} hidden={guiding}>
-                <div className="cc-layer" hidden={!!detail}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail} /></div>
-                {detail && <div className="cc-layer" key={pages.length}><Body desk={desk} tab={tab} navigate={navigate} detail={detail} /></div>}
-              </div>
-            </>
-          )
-        : (
-            <div className="cc-wrap cc-heading cc-stack">
-              <h1>{t("brand")}</h1>
-              <p>{t(!problem && !council.enabled ? "disabled" : problem ?? "checking")}</p>
-              <button className="cc-primary" type="button" onClick={onSettings}>{t("settings")}</button>
+            <div className="cc-end cc-tools">
+              <HostPicker council={council} />
+              <button type="button" aria-label={t("refresh")} title={t("refresh")} onClick={council.refresh}><RefreshCw size={17} /></button>
+              {desk && <button type="button" aria-label={t("receipts")} title={t("receipts")} onClick={() => go({ kind: "receipts" })}><History size={18} /></button>}
+              {desk && (
+                <button
+                  type="button"
+                  ref={guideButtonRef}
+                  aria-label={t("tour.open")}
+                  title={t("tour.open")}
+                  onClick={(e) => {
+                    remember(e.currentTarget);
+                    setTour(true);
+                  }}
+                >
+                  <CircleHelp size={18} />
+                </button>
+              )}
+              <button data-tip="settings" type="button" aria-label={t("settings")} title={t("settings")} onClick={onSettings}><Settings2 size={18} /></button>
+              <button type="button" aria-label={t("exit")} title={t("exit")} onClick={onExit}><X size={19} /></button>
             </div>
-          )}
+          </div>
+        </header>
+        <Status council={council} />
+        {(error || (peer && problem)) && (
+          <div className="cc-row cc-status">
+            {error && <span role="alert">{t(error)}</span>}
+            {peer && problem === "standby" && (
+              <Confirm label={t("takeOver")} detail={t("takeHint", { host: council.host })} onConfirm={() => void onTakeOver(peer.desktopId).catch(() => setError("loadError"))} />
+            )}
+            {peer && <button type="button" onClick={onRemote}>{t("manage")}</button>}
+          </div>
+        )}
+        {desk
+          ? (
+              <div className="cc-layer" ref={readerRef}>
+                <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} /></div>
+                {detail && <div className="cc-layer" hidden={guiding} key={pages.length}><Body desk={desk} tab={tab} navigate={navigate} detail={detail} /></div>}
+              </div>
+            )
+          : (
+              <div className="cc-wrap cc-heading cc-stack">
+                <h1>{t("brand")}</h1>
+                <p>{t(!problem && !council.enabled ? "disabled" : problem ?? "checking")}</p>
+                <button className="cc-primary" type="button" onClick={onSettings}>{t("settings")}</button>
+              </div>
+            )}
+      </div>
+      {guiding && <Tour close={closeTour} />}
     </div>
   );
 }
