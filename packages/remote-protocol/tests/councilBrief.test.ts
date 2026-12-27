@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CouncilEntry, CouncilEstimate, CouncilQuestion, CouncilSession, CouncilSnapshot } from '../src/council';
 import { councilEstimate, councilReadPage, councilResolvePage } from '../src/council';
-import { councilBrief, councilBriefOrder, councilNewBriefs, councilSeenBriefs, councilWaitingSession, councilIsDelivery, councilNeedsAttention, councilPick, councilTour, councilTourKey } from '../src/councilBrief';
+import { councilBrief, councilBriefOrder, councilNewBriefs, councilOutcomes, councilSeenBriefs, councilWaitingSession, councilIsDelivery, councilNeedsAttention, councilPick, councilTour, councilTourKey } from '../src/councilBrief';
 
 const q: CouncilQuestion = { id: 'q', title: 'Paper?', context: 'Next issue', background: 'Use a print proof.', phase: 'plan', mode: 'single', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] };
 const s: CouncilSession = { id: 's', runId: 'last', title: 'Pricing', cwd: 'studio', status: 'waiting', updatedAtMs: 10, question: q };
@@ -36,6 +36,8 @@ describe('Council native brief contract', () => {
       expect(phone[1].body).not.toBe(councilTour(cn)[1].body);
       expect(phone[5].body).toContain(cn ? '军机处使用指南' : 'Council guide');
     }
+    expect(zh[4].body).toContain('成果');
+    expect(en[4].body).toContain('Results');
     expect(zh[0].title).toBe('事情交给我，时间留给你。');
     en.forEach((step, i) => expect(step.body).not.toBe(zh[i]!.body));
   });
@@ -163,4 +165,41 @@ it('applies only the named matching sections, never reuses decisions after a cha
   for (const changed of [{ sessions: view.sessions }, { historyPage: 1 }, { snapshotTag: 'other.a.p.e' }, { retained: ['policy'] }, { retained: ['entries'] }]) {
     expect(() => councilResolvePage(input, { ...delta, ...changed } as CouncilSnapshot, cached)).toThrow(/STALE/);
   }
+});
+
+
+describe('Council results are a view, not an acceptance action', () => {
+  const done: CouncilEntry = { ...entry, status: 'delivered', seen: true, buildId: 'v1', evidence: 'Build notes.' };
+  const excerpt: CouncilEntry = { ...entry, id: 'e', kind: 'result', sourceId: 'w', status: 'saved', text: 'Notes.' };
+  it('keeps read deliveries visible in time order without changing the ledger', () => {
+    const accepted: CouncilEntry = { ...done, id: 'second', updatedAtMs: 20, status: 'verified' };
+    const rows = Object.freeze([done, excerpt, accepted]);
+    expect(councilOutcomes(rows)).toEqual({ previews: [], deliveries: [accepted, done], excerpts: [] });
+    expect(rows[0]).toBe(done);
+    for (const patch of [{ evidence: ' ' }, { status: 'failed' }, { status: 'rework' }, { buildId: '' }, { folded: true } ] as const) {
+      expect(councilOutcomes([{ ...done, ...patch }, excerpt])).toEqual({ previews: [], deliveries: [], excerpts: [] });
+    }
+    expect(councilOutcomes([{ ...done, id: 'next', sourceId: 'w', runId: 'next-run' }, done]).deliveries.map(x => x.id)).toEqual(['next']);
+  });
+  it('opens a preview-only work without counting it as delivered or duplicating an excerpt', () => {
+    const image = { ...entry, artifacts: [{ id: 'image', title: 'Page 2' }] };
+    expect(councilOutcomes([image])).toEqual({ previews: [image], deliveries: [], excerpts: [] });
+    expect(councilOutcomes([image, excerpt])).toEqual({ previews: [], deliveries: [], excerpts: [excerpt] });
+    for (const patch of [{ folded: true }, { runId: '' }, { sessionId: '' }, { status: 'rework' }, { artifacts: [{ id: 'image', title: ' ' }] },
+      { control: { mode: 'lead', version: 1, phase: 'plan', paused: false, readOnly: true, active: true, events: [] } }] as const) {
+      expect(councilOutcomes([{ ...image, ...patch } as CouncilEntry]).previews).toEqual([]);
+    }
+  });
+  it('never promotes an excerpt, crosses scope, or surfaces a turn already continued', () => {
+    expect(councilOutcomes([entry, excerpt])).toEqual({ previews: [], deliveries: [], excerpts: [excerpt] });
+    const other = { ...entry, id: 'other', runId: 'other-run' };
+    const newer = { ...excerpt, id: 'newer', sourceId: other.id, runId: other.runId, updatedAtMs: 3 };
+    expect(councilOutcomes([entry, other, excerpt, newer]).excerpts).toEqual([newer, excerpt]);
+    for (const patch of [{ sessionId: 'wrong' }, { projectId: 'wrong' }, { runId: 'wrong' }, { sessionId: '' }, { runId: '' }, { folded: true }, { text: ' ' }, { sourceId: '' }]) {
+      expect(councilOutcomes([entry, { ...excerpt, ...patch }]).excerpts).toEqual([]);
+    }
+    for (const rows of [[entry, entry], [excerpt, entry], [{ ...entry, folded: true }], [{ ...entry, kind: 'idea' as const }], [entry, { ...other, sourceId: 'w', status: 'pending' as const }], []]) {
+      expect(councilOutcomes([...rows, excerpt]).excerpts).toEqual([]);
+    }
+  });
 });

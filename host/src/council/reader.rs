@@ -11,6 +11,8 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS council_starred ON council_entries(updated_at_ms DESC) WHERE pinned=1 AND folded=0;
         CREATE INDEX IF NOT EXISTS council_delivery_counts ON council_entries(project_id,status) WHERE kind='work' AND status IN ('delivered','verified');
         CREATE INDEX IF NOT EXISTS council_unseen_outputs ON council_entries(updated_at_ms DESC) WHERE status IN ('delivered','verified') AND seen=0 AND folded=0;
+        CREATE INDEX IF NOT EXISTS council_read_outputs ON council_entries(updated_at_ms DESC) WHERE status IN ('delivered','verified') AND seen=1 AND folded=0;
+        CREATE INDEX IF NOT EXISTS council_reply_excerpts ON council_entries(updated_at_ms DESC) WHERE kind='result' AND status='saved' AND folded=0;
         CREATE INDEX IF NOT EXISTS council_work_summary ON council_entries(project_id, status) WHERE kind='work' AND source_id IS NULL;").map_err(storage)
 }
 
@@ -44,13 +46,18 @@ pub(super) fn project(
 /// write an inferred description into a project's durable brief or memory.
 pub(super) fn portraits(db: &Connection, view: &mut Value) -> Result<()> {
     let mut counts=db.prepare_cached("SELECT (SELECT count(*) FROM council_entries WHERE project_id=?1 AND kind='work' AND source_id IS NULL),
-            (SELECT count(*) FROM council_entries WHERE project_id=?1 AND kind='work' AND status IN ('delivered','verified'))").map_err(storage)?;
+            (SELECT count(*) FROM council_entries WHERE project_id=?1 AND kind='work' AND status IN ('delivered','verified')),
+            (SELECT coalesce(max(updated_at_ms),0) FROM council_entries WHERE project_id=?1 AND folded=0)").map_err(storage)?;
     let mut recent=db.prepare_cached("SELECT id,title FROM council_entries WHERE project_id=? AND kind IN ('work','idea') AND source_id IS NULL AND folded=0 ORDER BY updated_at_ms DESC,rowid DESC LIMIT 3").map_err(storage)?;
     for p in view["projects"].as_array_mut().ok_or(STORAGE)? {
         let id = field(p, "id")?;
-        let (work, delivered) = counts
+        let (work, delivered, latest) = counts
             .query_row([id], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
             })
             .map_err(storage)?;
         let activity = recent
@@ -60,6 +67,7 @@ pub(super) fn portraits(db: &Connection, view: &mut Value) -> Result<()> {
             .map_err(storage)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(storage)?;
+        p["lastActivityMs"] = latest.into();
         let mut directions: Vec<_> = items(p, "workstreams")?
             .iter()
             .filter_map(|s| {
@@ -189,6 +197,7 @@ mod tests {
                 times.push(before.elapsed().as_micros());
                 assert_eq!(result["entries"].as_array().unwrap().len(), 40);
                 assert_eq!(result["entries"][0]["updatedAtMs"], end);
+                assert_eq!(result["projects"][0]["lastActivityMs"], end);
                 let same = conditional(view, "home", result["snapshotTag"].as_str()).unwrap();
                 full = result.to_string().len();
                 fresh = same.to_string().len();
@@ -267,5 +276,37 @@ mod paging_tests {
         for scope in ["", "p"] {
             assert_eq!(ledger::window(&db, scope, 0, &[]).unwrap_err(), STORAGE);
         }
+    }
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+    #[test]
+    fn a_busy_history_does_not_bury_recent_read_deliveries_or_their_reply_context() {
+        let db = super::super::open(std::path::Path::new(":memory:")).unwrap();
+        db.execute_batch("INSERT INTO council_projects(id,name,description,goal,brief,paused) VALUES('p','Spring','','','',0),('q','Other','','','',0);
+        INSERT INTO council_receipts(request_id,operation,status,session_id,run_id) VALUES('one','submit','accepted','s','r'),('two','submit','accepted','s','r2'),('three','submit','accepted','other','r3');
+        INSERT INTO council_entries(id,project_id,kind,request_id,status,title,body,acceptance,updated_at_ms,build_id,evidence,seen,session_id,run_id) VALUES
+        ('read','p','work','one','verified','Proof','body','criteria',1,'v1','actual check',1,'s','r'),
+        ('source','p','work','two','accepted','Task','body','criteria',2,NULL,NULL,0,'s','r2'),
+        ('other','q','work','three','delivered','Report','body','criteria',3,'v2','other evidence',1,'other','r3');
+        INSERT INTO council_entries(id,project_id,kind,source_id,status,title,body,updated_at_ms,session_id,run_id) VALUES('note','p','result','source','saved','Summary','summary',4,'s','r2');
+        WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<80) INSERT INTO council_entries(id,kind,project_id,title,body,updated_at_ms) SELECT 'i'||n,'idea','p','Idea','Text',n+10 FROM ids;").unwrap();
+        for scope in ["", "p"] {
+            let (rows, more) = ledger::window(&db, scope, 0, &[]).unwrap();
+            assert!(more);
+            for id in ["read", "source", "note"] {
+                assert_eq!(rows.iter().filter(|e| e["id"] == id).count(), 1, "{id}");
+            }
+            assert_eq!(rows.iter().any(|e| e["id"] == "other"), scope.is_empty());
+            assert_eq!(rows.iter().filter(|e| e["kind"] == "idea").count(), 40);
+        }
+        db.execute(
+            "UPDATE council_entries SET folded=1 WHERE id IN ('read','note')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(ledger::window(&db, "p", 0, &[]).unwrap().0.len(), 40);
     }
 }

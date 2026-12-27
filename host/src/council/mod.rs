@@ -253,6 +253,7 @@ fn history_view(
     workstreams::enrich(&tx, &mut view)?;
     reader::portraits(&tx, &mut view)?;
     view["runHealth"] = true.into();
+    view["autoIntent"] = true.into();
     view["organizeLocalOnly"] = discovery::organize::local_only(&tx)?.into();
     view["filingSuggestions"] =
         Value::Array(discovery::organize::visible_suggestions(&tx, &sessions)?);
@@ -567,7 +568,7 @@ async fn snapshot(
     captured?;
     let scope = who.scope.clone();
     let available = sessions.is_ok();
-    let (sessions, partial, more) = sessions.unwrap_or_else(|_| (Vec::new(), true, false));
+    let (sessions, read_incomplete, more) = sessions.unwrap_or_else(|_| (Vec::new(), true, false));
     let mut view = database(who, move |db| {
         watch::refresh(db)?;
         let mut view = history_view(
@@ -594,7 +595,8 @@ async fn snapshot(
     .await?;
     who.check()?;
     view["agentAvailable"] = available.into();
-    view["partial"] = (partial || more || page > 0 || view["moreHistory"] == true).into();
+    view["readIncomplete"] = read_incomplete.into();
+    view["partial"] = (read_incomplete || page > 0 || view["moreHistory"] == true).into();
     view["models"] = json!(models);
     if let Some(receipt) = receipt {
         view["receipt"] = receipt;
@@ -713,9 +715,11 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             require_enabled(&tx)?;
             let mut suggested = routing::suggest(&tx, &req)?;
             let query = json!({"op":"submit","phase":req["phase"]});
-            if let Ok(route) = policy::select_scoped(&tx, &query, &models, &[], None) {
-                if let Some(model) = route.suggestion.or(route.selected) {
-                    suggested["model"] = model.into();
+            if req.get("automatic").is_none() {
+                if let Ok(route) = policy::select_scoped(&tx, &query, &models, &[], None) {
+                    if let Some(model) = route.suggestion.or(route.selected) {
+                        suggested["model"] = model.into();
+                    }
                 }
             }
             tx.rollback().map_err(storage)?;
@@ -733,7 +737,9 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
                     .remove("sessionId");
             }
         }
-        if view["decider"]["enabled"] == true {
+        if question.get("automatic").is_some() {
+            advisor::automatic(&who, &question, &view, &mut suggestion).await?;
+        } else if view["decider"]["enabled"] == true {
             let revision = view["decider"]["revision"].as_i64().ok_or(STORAGE)?;
             let mut proposed = suggestion.clone();
             // A partial or failed remote answer must not change the local suggestion.

@@ -422,6 +422,10 @@ async fn session_scan_is_bounded_and_a_bad_row_cannot_hide_live_work() {
 async fn new_session_is_fresh_exactly_modelled_and_bounded_before_any_prompt() {
     let home = TestHome::new("council-create");
     let mock = mock_agent();
+    mock.default_data(
+        "set_sandbox_policy",
+        json!({"tier":"sandbox","effectiveMode":"auto","reviewer":"model","sandboxAvailable":true}),
+    );
     let cwd = home.path().to_str().unwrap();
     mock.default_data("list_models",json!({"models":[{"provider":"p","id":"p/model","label":"one","supportsImages":false,"thinkingLevel":"default","contextWindow":1000,"isDefault":true,"recommended":false}],"defaultModel":"p/p/model","isScoped":false}));
     assert_eq!(
@@ -466,7 +470,7 @@ async fn new_session_is_fresh_exactly_modelled_and_bounded_before_any_prompt() {
             .as_ref()
             .unwrap()
             .tier,
-        "manual"
+        "sandbox"
     );
     mock.push_data("new_session", json!({"sessionId":"preexisting"}));
     mock.push_data("get_state", current("preexisting"));
@@ -1058,6 +1062,10 @@ async fn creation_never_widens_existing_limits_or_overrides_disabled_cards() {
     })
     .unwrap();
     mock.default_data("list_models", json!({"models":[{"provider":"p","id":"model","label":"one","supportsImages":false,"thinkingLevel":"default","contextWindow":1000,"isDefault":true,"recommended":false}],"defaultModel":"p/model","isScoped":false}));
+    mock.default_data(
+        "set_sandbox_policy",
+        json!({"tier":"sandbox","effectiveMode":"auto","reviewer":"model","sandboxAvailable":true}),
+    );
     for (level, read_only) in [
         ("workspace", false),
         ("none", false),
@@ -1092,11 +1100,46 @@ async fn creation_never_widens_existing_limits_or_overrides_disabled_cards() {
     }
     let policies = mock.requests_of("set_sandbox_policy");
     assert_eq!(policies.len(), 3);
-    assert!(policies
-        .iter()
-        .all(|p| !p.session_id.contains("unsupported")
-            && p.sandbox_policy.as_ref().unwrap().tier == "manual"));
+    for p in policies {
+        let policy = p.sandbox_policy.unwrap();
+        assert_eq!(policy.tier, "sandbox");
+        assert_eq!(
+            policy.reviewer,
+            if p.session_id.contains("workspace") {
+                "model"
+            } else {
+                "user"
+            }
+        );
+    }
     for op in ["set_permission_level", "set_choice_cards", "prompt"] {
         assert!(mock.requests_of(op).is_empty(), "{op}");
     }
+}
+
+#[tokio::test]
+async fn sandbox_unavailable_or_manual_fallback_never_starts_an_unprotected_run() {
+    let _home = TestHome::new("council-sandbox-fallback");
+    let mock = mock_agent();
+    let mut agent = client().await.unwrap();
+    for (key, value) in [
+        ("sandboxAvailable", json!(false)),
+        ("tier", json!("manual")),
+        ("reviewer", json!("user")),
+        ("effectiveMode", Value::Null),
+    ] {
+        let mut effective = json!({"tier":"sandbox","effectiveMode":"auto","reviewer":"model","sandboxAvailable":true});
+        effective[key] = value;
+        mock.push_data("set_sandbox_policy", effective);
+        assert_eq!(
+            initialize_sandbox(&mut agent, "s", true).await.unwrap_err(),
+            "COUNCIL_PERMISSION"
+        );
+    }
+    mock.reject_default("set_sandbox_policy", "unavailable");
+    assert_eq!(
+        initialize_sandbox(&mut agent, "s", true).await.unwrap_err(),
+        "COUNCIL_PERMISSION"
+    );
+    assert!(mock.requests_of("prompt").is_empty());
 }

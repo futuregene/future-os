@@ -42,7 +42,8 @@ test("the initial view is passive, compact and recommends only an available Futu
   expect(messages()).toContain("Coordinator model"); expect(messages()).toContain("Automatic filing runs locally without models");
   for (const text of ["Models by phase", "How to improve", "manual replies", "Review project", "Decider", "Save settings"]) expect(messages()).not.toContain(text);
   expect(field(limit)).toBeUndefined();
-  await press(recommended);
+  expect(messages()).not.toContain("Review model"); expect(messages()).toContain("3 paid reviews a day");
+  await press(details); await press(recommended);
   expect(tree.root.findByType(SelectionSheet).props.options).toEqual([
     { label: "future/other", value: "future/other" }, { label: `${reviewer} · Recommended`, value: reviewer },
   ]);
@@ -84,8 +85,9 @@ test("manual comparisons never grant permission; draft uses the selected model, 
 
 test("draft edits, a refreshed snapshot and lost control all invalidate global execution consent", async () => {
   const confirm = dialogs(); setup(); await mount(settings());
-  await toggle(execute, true); await pick(recommended, "future/other"); await confirm();
-  await toggle(execute, true); await press(details); await input(limit, "14"); await confirm();
+  await toggle(execute, true); await press(details); await pick(recommended, "future/other"); await confirm();
+  await toggle(execute, true); await input(limit, "14"); await confirm();
+  await press(details); expect(messages()).toContain("14 paid reviews a day"); await press(details); expect(field(limit).props.value).toBe("14");
   await toggle(execute, true); await press("Refresh"); await confirm();
   await toggle(execute, true); mockRemote.presence.control = "standby";
   await act(async () => tree.update(settings())); await confirm();
@@ -203,7 +205,7 @@ test("returning to text-only filing and inspecting a finished comparison grants 
   setup(); response.organizeLocalOnly = false;
   response.improvements = [{ id: "trial", version: 2, projectId: "atlas", kind: "verification", revision: 3, phase: "plan", state: "withdrawn", result: "inconclusive", sampleCount: 2, problemCount: 2 }];
   await mount(settings()); await press(advanced);
-  expect(messages()).toContain("Inconclusive, no rollout");
+  await press("How to improve"); expect(messages()).toContain("Inconclusive, no rollout");
   await press("Use local matching without models");
   expect(mutations()).toEqual([expect.objectContaining({ op: "resumeLocalFiling" })]);
 });

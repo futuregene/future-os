@@ -49,6 +49,8 @@ pub(in crate::council) fn window(
           UNION SELECT rowid FROM council_entries WHERE status IN ('pending','unknown')
           UNION SELECT rowid FROM (SELECT rowid FROM council_entries WHERE pinned=1 AND folded=0 AND (?2='' OR project_id=?2) ORDER BY updated_at_ms DESC,rowid DESC LIMIT 16)
           UNION SELECT rowid FROM (SELECT rowid FROM council_entries WHERE ?3=0 AND status IN ('delivered','verified') AND seen=0 AND folded=0 AND (?2='' OR project_id=?2) ORDER BY updated_at_ms DESC,rowid DESC LIMIT 4)
+          UNION SELECT rowid FROM (SELECT rowid FROM council_entries WHERE ?3=0 AND status IN ('delivered','verified') AND seen=1 AND folded=0 AND (?2='' OR project_id=?2) ORDER BY updated_at_ms DESC,rowid DESC LIMIT 4)
+          UNION SELECT rowid FROM (SELECT rowid FROM council_entries WHERE ?3=0 AND kind='result' AND status='saved' AND folded=0 AND (?2='' OR project_id=?2) ORDER BY updated_at_ms DESC,rowid DESC LIMIT 4)
           ) ORDER BY updated_at_ms DESC,rowid DESC",params![runs.to_string(),project,page as i64])?;
     let mut ids = rows
         .iter()

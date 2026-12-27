@@ -31,7 +31,7 @@ export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }
     <>
       <div className="cc-row">
         <BriefState tone={entryTone(entry)} />
-        <small>{[project?.name, buildId, formatDateTime(new Date(entry.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")}</small>
+        <small>{[project?.name ?? projectId, buildId, formatDateTime(new Date(entry.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")}</small>
       </div>
       <h1>{entry.title}</h1>
       {stale && <p role="alert">{t("conflict")}</p>}
@@ -40,47 +40,55 @@ export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }
       {!stale && original && <Row title={original.title} note={t("originalWork")} onClick={() => desk.go({ kind: "entry", entry: original })} />}
       <Fact label={t("accept")} text={entry.accept} />
       <Fact label={t("evidence")} text={entry.evidence} />
-      <WorkControl desk={desk} entry={entry} />
       {!stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} entry={entry} desk={desk} />}
+      <WorkControl desk={desk} entry={entry} />
       {entry.kind === "result" && !excerpt && <small>{t("noPreview")}</small>}
       {sessionId && !(board.snapshot.workControl && board.snapshot.entries.find(row => row.id === id)?.control && entry.kind === "work" && runId && !stale) && <SourceLink desk={desk} sessionId={sessionId} disabled={stale} />}
-      {runId && <RecordDetails text={t("run", { id: runId })} />}
       {buildId?.trim() && ["delivered", "verified", "rework"].includes(entry.status) && (
-        <div className="cc-stack">
-          <h3>{t("feedback")}</h3>
-          <small>{t("feedbackHint", { build: buildId })}</small>
-          <textarea aria-label={t("feedback")} value={feedback} disabled={board.busy} onChange={e => update(e.target.value)} />
-          <button type="button" className="cc-primary" disabled={!feedback.trim() || disabled} onClick={() => void sendFeedback(buildId)}>{t("sendFeedback")}</button>
-        </div>
+        <details className="cc-feedback">
+          <summary>
+            {t("feedback")}
+            {feedback.trim() && ` · ${t("settingsUnsaved")}`}
+          </summary>
+          <div className="cc-stack">
+            <small>{t("feedbackHint", { build: buildId })}</small>
+            <textarea aria-label={t("feedback")} value={feedback} disabled={board.busy} onChange={e => update(e.target.value)} />
+            <button type="button" className="cc-primary" disabled={!feedback.trim() || disabled} onClick={() => void sendFeedback(buildId)}>{t("sendFeedback")}</button>
+          </div>
+        </details>
       )}
       {board.snapshot.entries.filter(item => item.sourceId === id && item.projectId === projectId && item.sessionId === sessionId && item.runId === runId).map(report => <Row key={report.id} title={report.title} note={report.buildId} onClick={() => desk.go({ kind: "entry", entry: report })} />)}
-      <div className="cc-row">
-        {(["pinned", "seen", "folded"] as const).map(flag => (
-          <button
-            className="cc-sub"
-            type="button"
-            disabled={disabled}
-            key={flag}
-            onClick={async () => {
-              const receipt = await board.mutate({ op: "mark", id, revision, [flag]: !entry[flag] });
+      <details className="cc-organize">
+        <summary>{t("organizeEntry")}</summary>
+        <div className="cc-row">
+          {(["pinned", "seen", "folded"] as const).map(flag => (
+            <button
+              className="cc-sub"
+              type="button"
+              disabled={disabled}
+              key={flag}
+              onClick={async () => {
+                const receipt = await board.mutate({ op: "mark", id, revision, [flag]: !entry[flag] });
+                if (receipt?.status === "saved")
+                  desk.back();
+              }}
+            >
+              {t(`mark.${flag}${entry[flag] ? "Off" : "On"}`)}
+            </button>
+          ))}
+          <Confirm
+            disabled={disabled || ["pending", "unknown"].includes(entry.status)}
+            label={t("forget")}
+            detail={t("forgetHint", { host: board.host })}
+            onConfirm={async () => {
+              const receipt = await board.mutate({ op: "forgetEntry", id, revision, projectId: projectId ?? "" });
               if (receipt?.status === "saved")
                 desk.back();
             }}
-          >
-            {t(`mark.${flag}${entry[flag] ? "Off" : "On"}`)}
-          </button>
-        ))}
-        <Confirm
-          disabled={disabled || ["pending", "unknown"].includes(entry.status)}
-          label={t("forget")}
-          detail={t("forgetHint", { host: board.host })}
-          onConfirm={async () => {
-            const receipt = await board.mutate({ op: "forgetEntry", id, revision, projectId: projectId ?? "" });
-            if (receipt?.status === "saved")
-              desk.back();
-          }}
-        />
-      </div>
+          />
+        </div>
+        {runId && <small className="cc-digest">{t("run", { id: runId })}</small>}
+      </details>
     </>
   );
 }
@@ -95,22 +103,21 @@ export function Receipts({ desk }: { desk: Desk }) {
       <h1>{t("receipts")}</h1>
       <small>{t("receiptHint")}</small>
       {missing.map(id => (
-        <p key={id}>
-          {t("unconfirmed")}
-          {" "}
-          ·
-          {" "}
-          {id}
-        </p>
+        <div key={id} className="cc-row">
+          <strong className="cc-warn">{t("unconfirmed")}</strong>
+          <RecordDetails text={id} />
+        </div>
       ))}
       {receipts.map((receipt) => {
         const entry = entries.find(item => item.id === receipt.entryId && (!receipt.sessionId || receipt.sessionId === item.sessionId) && (!receipt.runId || receipt.runId === item.runId));
         return (
           <div className="cc-stack cc-divider" key={receipt.requestId}>
-            <b>{t(`receipt.${receipt.status}`)}</b>
+            <div className="cc-row">
+              <b className="cc-grow">{t(`receipt.${receipt.status}`)}</b>
+              <RecordDetails text={[receipt.requestId, receipt.runId, receipt.sessionId].filter(Boolean).join(" · ")} />
+            </div>
             {receipt.status === "rejected" && receipt.detail === "COUNCIL_EXPIRED" && <small>{t("dutyExpired")}</small>}
-            <RecordDetails text={[receipt.requestId, receipt.runId, receipt.sessionId].filter(Boolean).join(" · ")} />
-            {entry && <Row title={entry.title} onClick={() => desk.go({ kind: "entry", entry })} />}
+            {entry && <Row title={entry.title} note={board.snapshot.projects.find(p => p.id === entry.projectId)?.name} onClick={() => desk.go({ kind: "entry", entry })} />}
             {receipt.sessionId && <SourceLink desk={desk} sessionId={receipt.sessionId} />}
           </div>
         );

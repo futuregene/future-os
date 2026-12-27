@@ -19,9 +19,9 @@ export function DailyBriefing({ c, children }: PropsWithChildren<{ c: Controller
       <View style={s.rule} />
       <View style={s.row}>
         <Text style={[s.hint, s.fill]}>{w(`最近自动答复 ${sent.length} 条 · 已发送不代表完成`, `${sent.length} recent ${sent.length === 1 ? "auto-reply" : "auto-replies"} · Sent, not proof of completion`)}</Text>
-        {sent.length > 1 && <Action compact label={expanded ? w("收起", "Less") : w("展开", "Show all")} onPress={() => expand(!expanded)} />}
+        <Action compact label={expanded ? w("收起", "Less") : w("展开", "Show all")} onPress={() => expand(!expanded)} />
       </View>
-      {sent.slice(0, expanded ? sent.length : 1).map(item => {
+      {expanded && sent.map(item => {
         const owners = c.data.projects.filter(p => p.sessionIds.includes(item.sessionId));
         const current = owners.length === 1 && owners[0]?.id === item.projectId && c.canOpen(item.sessionId);
         const title = [item.title, item.label].filter(Boolean).join(" · ");

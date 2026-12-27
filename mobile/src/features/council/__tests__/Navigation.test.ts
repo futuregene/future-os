@@ -12,6 +12,7 @@ import { councilTour, councilTourKey, type CouncilSnapshot } from "@future-os/re
 import { SelectionSheet } from "../../../components/SelectionSheet";
 import { councilScene } from "../../../../shot/mock/council";
 import { CouncilEntryPoint, CouncilSettings } from "../Gate";
+import { StatusCard } from "../StatusCard";
 import { answerKey, questions } from "../routes";
 import { readJournal, storageKey } from "../journal";
 
@@ -137,9 +138,9 @@ test("only the same run contributes background and acceptance; returning from ch
   await press("Skip this time");
   expect(field("Add a note (optional)").props.value).toBe("");
   expect(messages()).toContain("Compare the actual offers");
-  expect(messages()).toContain(q.background!);
+  expect(messages()).not.toContain(q.background!);
   expect(messages()).toContain("Stay under 3000");
-  await press("Project goals and limits");
+  await press("Background and project details"); expect(messages()).toContain(q.background!);
   await press("600"); await press("Source and calculations");
   await press("Dusk. Warmer and more saturated.");
   await input("Add a note (optional)", "keep the margins");
@@ -224,13 +225,15 @@ test("incomplete snapshots are not an all-clear, including when no session or ac
   await mount(screen());
   expect(messages()).toContain("Only some records");
   expect(messages()).not.toContain("0 to decide");
-  await tab(2);
+  await press("Running");
+  expect(messages()).not.toContain("Nothing is running right now");
+  await press("Details and receipts");
   expect(messages()).not.toContain("No new progress");
   setResponse({ ...response, partial: false });
   await press("Check");
   expect(messages()).toContain("No new progress");
-  await tab(0);
-  expect(messages()).toContain("0 to decide");
+  await press("Back");
+  expect(messages()).toContain("Nothing needs your decision");
 });
 
 test("narrow multi-select stays vertical across rotation and malformed estimates never replace the native options", async () => {
@@ -378,9 +381,9 @@ test("the board keeps approvals separate, filters by project and background, and
   expect(messages()).toContain(q.question!.title); expect(messages()).not.toContain("Read proof");
   await input("Search goals, decisions, results or projects", ""); await press("Read");
   expect(messages()).toContain("Read proof"); expect(messages()).not.toContain("Earlier proof");
-  await pick("Folded 1", "old"); expect(action("Unfold")).toBeDefined(); await press("Back");
+  await pick("Folded 1", "old"); await press("Manage record"); expect(action("Unfold")).toBeDefined(); await press("Back");
   await press("Today"); await press("1 invitation ›"); expect(messages()).toContain(q.question!.title);
-  await press("Today"); await press("3 results ›"); expect(messages()).not.toContain(q.question!.title);
+  await press("Today"); await press("2 results ›"); expect(messages()).not.toContain(q.question!.title);
   expect(mutations()).toEqual([]);
 });
 
@@ -391,8 +394,10 @@ test("long lists reveal more items and activity avoids duplicating a running wor
   response.entries.push(...Array.from({ length: 32 }, (_, i) => ({ ...response.entries[0]!, status: "accepted" as const, title: `Task ${i}`, id: `work${i}`, runId: i ? `run${i}` : "work-run", sourceId: "old" })));
   await mount(screen()); await press("2 more items"); await press("Show more");
   expect(messages()).toContain("Task 31"); await tab(1);
+  await press("Unassigned conversations · 32");
   expect(messages()).not.toContain("Page 31"); await press("Show more"); expect(messages()).toContain("Page 31");
-  await tab(2); expect(messages()).not.toContain("Print proof"); expect(messages()).toContain("Task 0");
+  await tab(0); await press("Today"); await press("Running"); await press("Details and receipts");
+  expect(tree.root.findAllByType(StatusCard).filter(row => row.props.status === "running")).toHaveLength(0); expect(messages()).toContain("Task 0");
   await press("Receipts"); expect(messages()).toContain("No receipts");
 });
 

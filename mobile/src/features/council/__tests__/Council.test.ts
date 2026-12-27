@@ -50,6 +50,36 @@ test("device settings explain sign-in in Chinese and only write an explicit scop
   expect(api.mock.calls[2]).toEqual(["mac", { op: "enable", enabled: true, scopeId: "shot", requestId: expect.any(String) }]);
 });
 
+test("Chinese brief details have a full touch target, expose expanded state and never change the draft", async () => {
+  setLanguage("zh-CN"); await mount(createElement(CouncilScreen, props));
+  const question = response.sessions[0]!.question!;
+  await openCard(question.title);
+  const label = "背景与项目约定";
+  const details = () => tree.root.findAll(node => node.props.accessibilityLabel === label && !!node.props.onPress)[0]!;
+  expect(details().props.accessibilityState.expanded).toBe(false);
+  expect(StyleSheet.flatten(details().props.style).minHeight).toBeGreaterThanOrEqual(48);
+  expect(messages()).toContain(question.context); expect(messages()).not.toContain(question.background);
+  await press(label); expect(details().props.accessibilityState.expanded).toBe(true);
+  expect(messages()).toContain(question.background); await press(label);
+  expect(messages()).not.toContain(question.background);
+  expect((await readJournal(storageKey("mac", "shot"))).drafts).toEqual({});
+  expect(api.mock.calls.map(([, request]) => request.op)).toEqual(["status", "snapshot"]);
+});
+
+test("a project agreement remains discoverable without a background or a goal", async () => {
+  const project = response.projects[0]!;
+  const question = response.sessions[0]!.question!;
+  project.goal = "";
+  project.brief = "Keep the trail names bilingual";
+  question.background = question.context;
+  await mount(createElement(CouncilScreen, props));
+  await openCard(question.title);
+  expect(messages()).not.toContain(project.brief);
+  await press("Background and project details");
+  expect(messages()).toContain(project.brief);
+  expect(api.mock.calls.map(([, request]) => request.op)).toEqual(["status", "snapshot"]);
+});
+
 test("the estimate mounts only in focus and works locally without touching the answer", async () => {
   await mount(createElement(CouncilScreen, props));
   expect(messages()).not.toContain("Compare estimates");
@@ -57,7 +87,7 @@ test("the estimate mounts only in focus and works locally without touching the a
   expect(messages()).toContain("620 CNY");
   await act(async () => action("600").props.onPress());
   expect(messages()).toContain("2,400 CNY");
-  await act(async () => action("Source and calculations").props.onPress());
+  await press("Source and calculations");
   expect(messages()).toContain("Printer quote");
   expect(api.mock.calls.map(([, req]) => req.op)).toEqual(["status", "snapshot"]);
   expect(action("Submit answer").props.disabled).toBeTruthy();
@@ -119,6 +149,7 @@ test("project preferences and shareable memory carry the explicit project and re
   await act(async () => tree.root.findAll(x => x.props.accessibilityRole === "tab" && typeof x.props.onPress === "function")[1]!.props.onPress());
   const project = tree.root.findAllByType(Card).find(x => x.findAllByType(Text).some(t => t.props.children === "Trail journal"))!;
   await act(async () => project.props.onPress());
+  expect(action("I lead")).toBeUndefined(); await press("Project settings");
   await press("I lead");
   expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ op: "participation", id: "atlas", revision: 1, participation: "lead" });
   await press("Memory");
@@ -297,6 +328,7 @@ test("phase overrides use project and phase scoped CAS, never the global project
   await mount(createElement(CouncilScreen, props));
   await act(async () => tree.root.findAll(x => x.props.accessibilityRole === "tab" && typeof x.props.onPress === "function")[1]!.props.onPress());
   await openCard("Trail journal");
+  expect(messages()).toContain("Review: I lead"); await press("Project settings");
   await pick("Plan · Project default · Explore together", "decisions");
   await pick("Review · I lead", "delegate");
   expect(api.mock.calls.slice(2)).toEqual([[
@@ -355,8 +387,14 @@ test("cross-project sharing needs a named project and separate consent reset by 
   expect(action("Send").props.disabled).toBe(true);
   expect(action("Allow cross-project references once")).toBeUndefined();
   await pick("Project · Create a new project", "b");
+  await press("More options");
+  expect(messages()).toContain("Trail journal · Spring page proofs");
+  expect(messages()).toContain("Photo desk · Second");
+  expect(messages()).toContain("Only reference IDs and titles cross projects");
+  expect(messages()).not.toContain("do not disclose");
+  expect(api.mock.calls.map(([, request]) => request.op)).toEqual(["status", "snapshot"]);
   expect(action("Send").props.disabled).toBe(true);
-  await press("Allow cross-project references once");
+  await press("More options"); await press("Allow cross-project references once");
   expect(action("Send").props.disabled).toBeFalsy();
   await pick("References · 2", "second", "second");
   expect(action("Send").props.disabled).toBe(true);
@@ -390,6 +428,7 @@ test("two independent previews can be compared; only the chosen digest and ID ar
   await press("File details · First");
   expect(messages()).toContain(a.digest);
   await press("Select this version");
+  await press("Record delivery and verification (optional)");
   await act(async () => field("Build ID").props.onChangeText("r4"));
   await act(async () => field("Evidence and environment").props.onChangeText("Tested print margins"));
   expect(action("Record outcome").props.disabled).toBeFalsy();
@@ -405,6 +444,7 @@ test("a bound build needs the same preview and digest before verification; a dif
   setupProof(true);
   await mount(createElement(CouncilScreen, props));
   await openCard("Spring page proofs");
+  await press("Record delivery and verification (optional)");
   await act(async () => field("Evidence and environment").props.onChangeText("Proof checked"));
   expect(action("Record outcome").props.disabled).toBe(true);
   api.mockResolvedValueOnce({ ...response, preview: b }).mockResolvedValueOnce({ ...response, preview: { ...a, content: "Changed" } }).mockResolvedValueOnce({ ...response, preview: a });
@@ -495,7 +535,7 @@ test("a saved excerpt with a missing source does not claim delivery or open a di
   const original = response.entries[0]!;
   response.entries = [{ ...original, status: "saved", kind: "result", buildId: undefined, sessionId: "missing" }];
   await mount(createElement(CouncilScreen, props));
-  await openCard(original.title);
+  await press("All items"); await openCard(original.title);
   expect(messages()).toContain("Run excerpt · not delivered");
   expect(messages()).toContain("No separate preview");
   expect(action("Record outcome")).toBeUndefined();

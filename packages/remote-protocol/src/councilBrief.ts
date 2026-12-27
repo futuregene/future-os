@@ -28,14 +28,14 @@ export function councilTour(zh: boolean, mobile = false) {
     {
       key: 'start',
       title: say('事情交给我，时间留给你。', 'Hand off the work. Keep your time.'),
-      body: say('军机处把几个项目里需要你拿主意的事放在一起。助手跟进工作，你来决定哪些部分想亲自做。', 'Council brings decisions from your projects together. Your assistant follows up while you choose where to take part.'),
+      body: say('告诉助手你想要什么结果、有哪些限制。日常细节交给助手，重要取舍由你决定。', 'Describe the result you want and any limits. Your assistant handles routine details and leaves important decisions to you.'),
     },
     {
       key: 'compose',
       title: say('从这里交代一件事', 'Start with a request'),
       body: mobile
-        ? say('试着写「帮我比较两份报价」。点左边的＋选择只记下来、一起想，还是交给助手做。', 'Try “Compare two quotes for me.” Tap + to save an idea, explore it together or delegate it.')
-        : say('比如「帮我比较两份报价，先别下单」。点＋选项目，发出前看一眼交给了谁。', 'Try “Compare two quotes, but don’t order yet.” Use + to choose the project and check the destination before sending.'),
+        ? say('试着写「帮我比较两份报价」。也可以直接说「只讨论」或「只记录」。', 'Try “Compare two quotes for me.” You can also say “Just discuss” or “Just save a note.”')
+        : say('比如「帮我比较两份报价，先别下单」。说清需要什么，发出前看一眼交给了谁。', 'Try “Compare two quotes, but don’t order yet.” Check the destination before sending.'),
     },
     {
       key: 'brief',
@@ -51,15 +51,15 @@ export function councilTour(zh: boolean, mobile = false) {
     },
     {
       key: 'watch',
-      title: say('想知道做到哪儿了？', 'See what needs attention'),
-      body: say('在「运行中」看哪些事还在做，哪些在等你。遇到需要授权的操作，回原会话确认。', 'Activity shows what’s in progress and what’s waiting for you. Review permission requests in the original conversation.'),
+      title: say('在这里看成果', 'Find your results here'),
+      body: say('打开「成果」看交付的内容和版本。助手的回复摘录会单独列出，不用逐条确认。需要改变方向时，再到「运行中」找这件事。', 'Open Results to see deliveries and versions. Reply excerpts are separate and need no sign-off. Use Activity if you need to change course.'),
     },
     {
       key: 'more',
       title: say('按你的方式一起工作', 'Choose how to work together'),
       body: mobile
-        ? say('点「军机处设置」给不同工作选模型。想再看一遍提示，选「军机处使用指南」。', 'Choose Council settings to assign models to different tasks. Choose Council guide to replay these tips.')
-        : say('点齿轮打开「设置 → 军机处」，选模型、查看改进建议。想再看一遍提示，点旁边的问号。', 'Open Settings → Council to choose models and review suggestions. Use the question mark nearby to replay these tips.'),
+        ? say('在「军机处设置」管理这台电脑的授权。想再看一遍提示，选「军机处使用指南」。', 'Manage permissions for this computer in Council settings. Choose Council guide to replay these tips.')
+        : say('点齿轮打开「设置 → 军机处」，查看这台电脑的授权。想再看一遍提示，点旁边的问号。', 'Open Settings → Council to check permissions for this computer. Use the question mark nearby to replay these tips.'),
     },
   ] as const;
 }
@@ -68,6 +68,47 @@ export function councilIsDelivery(entry: CouncilEntry) {
   return (entry.kind === 'work' || entry.kind === 'result')
     && (entry.status === 'delivered' || entry.status === 'verified')
     && !!entry.buildId?.trim() && !!entry.evidence?.trim();
+}
+
+/** One host snapshot at a time. Never join different computers by a local ID.
+ * An assistant excerpt is useful reading, not proof of delivery or acceptance. */
+export function councilOutcomes(entries: readonly CouncilEntry[]) {
+  const unique = new Map<string, CouncilEntry | null>();
+  const continued = new Set<string>();
+  for (const row of entries) {
+    unique.set(row.id, unique.has(row.id) ? null : row);
+    if (row.kind === 'work' && row.sourceId) continued.add(row.sourceId);
+  }
+  const deliveries: CouncilEntry[] = [];
+  const excerpts: CouncilEntry[] = [];
+  const previews: CouncilEntry[] = [];
+  for (const entry of entries) {
+    if (!entry.id || unique.get(entry.id) !== entry || entry.folded || entry.control?.active || continued.has(entry.id)) continue;
+    if (councilIsDelivery(entry)) {
+      deliveries.push(entry);
+      continue;
+    }
+    // An image or formatted reply may have no safe plain excerpt. Keep the
+    // original work as the target for the host's version-checked preview, not
+    // a synthetic delivery, and do not fetch the contents while browsing.
+    if (entry.kind === 'work' && entry.status === 'accepted' && entry.sessionId && entry.runId
+      && entry.artifacts?.some(a => a.id.trim() && a.title.trim())) {
+      previews.push(entry);
+    }
+    if (entry.kind !== 'result' || entry.status !== 'saved' || !entry.text.trim()
+      || !entry.sourceId || !entry.runId || !entry.sessionId || continued.has(entry.sourceId)) continue;
+    const source = unique.get(entry.sourceId);
+    if (source?.kind === 'work' && !source.folded && !source.control?.active && source.status === 'accepted'
+      && source.sessionId === entry.sessionId && source.runId === entry.runId
+      && source.projectId === entry.projectId) excerpts.push(entry);
+  }
+  const newest = (a: CouncilEntry, b: CouncilEntry) => b.updatedAtMs - a.updatedAtMs;
+  const summarized = new Set(excerpts.map(e => e.sourceId));
+  return {
+    deliveries: deliveries.sort(newest),
+    excerpts: excerpts.sort(newest),
+    previews: previews.filter(e => !summarized.has(e.id)).sort(newest),
+  };
 }
 
 export function councilNeedsAttention(duty: CouncilDuty) {

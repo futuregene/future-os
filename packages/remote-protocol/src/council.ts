@@ -1,5 +1,6 @@
 /** The host owns the entire projection. Never combine two hosts' identities. */
 export type CouncilParticipation = 'delegate' | 'decisions' | 'explore' | 'lead';
+export type CouncilIntent = 'delegate' | 'explore' | 'idea' | 'duty';
 export type CouncilPhase = 'plan' | 'implement' | 'review';
 export interface CouncilEstimate {
   kind: 'estimate-v1';
@@ -56,6 +57,7 @@ export interface CouncilWorkstream {
   sessionIds: string[];
 }
 export interface CouncilProject {
+  lastActivityMs?: number;
   portrait?: { focus: string[]; recent: { id: string; title: string }[]; workCount: number; delivered: number };
   /** A view over memberships, never a second owner or permission boundary. */
   workstreams?: CouncilWorkstream[];
@@ -197,6 +199,7 @@ export interface CouncilPhasePreference {
   revision: number;
 }
 export interface CouncilSuggestion {
+  intent?: CouncilIntent;
   decider?: boolean;
   reason: 'explicit' | 'reference' | 'name' | 'ambiguous' | 'none';
   projectId?: string;
@@ -225,6 +228,7 @@ export interface CouncilImprovement {
   state: 'suggested' | 'active' | 'withdrawn';
 }
 export interface CouncilDiscovery {
+  minNewSessions?: number;
   targetId?: string;
   generation: string;
   state: 'new' | 'running' | 'ready' | 'skipped' | 'error';
@@ -278,6 +282,10 @@ export interface CouncilBriefReview {
   feedback?: 'good' | 'bad';
 }
 export interface CouncilSnapshot {
+  /** Supported by this host, not permission to send text. */
+  autoIntent?: true;
+  /** Requested session projection is incomplete, independent of normal history pagination. */
+  readIncomplete?: boolean;
   workControl?: true;
   reviewPolicy?: CouncilReviewPolicy;
   briefReviews?: CouncilBriefReview[];
@@ -362,7 +370,7 @@ export type CouncilMutation =
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[]; historyPage?: number; ifSnapshot?: string }
   | { op: 'discoverProjects'; scopeId: string; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
-  | { op: 'suggest'; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
+  | { op: 'suggest'; automatic?: true; deciderRevision?: number; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });
 
 /** A tag is only a bandwidth hint. Never reuse data from another authority or

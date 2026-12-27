@@ -54,7 +54,7 @@ test("only Council entry starts history analysis; results precede the guide and 
   expect(requests()[1]).toMatchObject({ action: "poll", generation: "g1" });
   await act(async () => poll.resolve({ ...response, projects: [], discovery: ready }));
   expect(messages()).toContain("Trail journal");
-  expect(messages()).toContain("Notes for Linen");
+  await press("New · Linen · 2 chats"); expect(messages()).toContain("Notes for Linen");
   expect(has("council-tour")).toBe(false);
   await more("guide"); expect(has("council-tour")).toBe(true);
   await press("Skip"); await tick(5000); expect(requests()).toHaveLength(2);
@@ -67,7 +67,7 @@ test("ready visits start on Today; page navigation hides the previous page, expl
   await mount(screen()); await tick(); expect(requests()).toEqual([]);
   await tab(1); next(ready); await flush();
   expect(requests()[0]).toMatchObject({ action: "poll", generation: "g1", page: 0 });
-  expect(field("Project name").props.value).toBe("Iris");
+  await press("New · Iris · 2 chats"); expect(field("Project name").props.value).toBe("Iris");
   expect(messages()).toContain("Read only");
   expect(action("Previous").props.disabled).toBe(true);
   const load = pending(); await press("Next");
@@ -78,12 +78,13 @@ test("ready visits start on Today; page navigation hides the previous page, expl
   expect(action("Next").props.disabled).toBe(true);
   next(ready); await press("Previous");
   expect(requests().at(-1)).toMatchObject({ page: 0 });
+  await press("New · Iris · 2 chats");
   await press("Notes for Iris"); expect(action("Create project").props.disabled).toBe(true);
   await press("Notes for Iris"); await press("Create project"); await confirm("Iris\n• Notes for Iris");
   expect(mutations()).toEqual([expect.objectContaining({ op: "createFromSessions", sessions: [{ id: "Iris", stamp: "s-Iris" }] })]);
   expect(messages()).not.toContain("Notes for Iris");
   next(scan("ready")); await flush(); expect(messages()).toContain("No new projects found");
-  await tab(0); await tab(1); next(ready); await flush(); expect(field("Project name").props.value).toBe("Iris");
+  await tab(0); await tab(1); next(ready); await flush(); await press("New · Iris · 2 chats"); expect(field("Project name").props.value).toBe("Iris");
   next(scan("running", { generation: "g2" }));
   const rescan = action("Rescan").props.onPress;
   await act(async () => { rescan(); rescan(); });
@@ -96,6 +97,41 @@ test("ready visits start on Today; page navigation hides the previous page, expl
   await tab(1); expect(action("Rescan")).toBeDefined(); expect(field("Project name")).toBeUndefined();
 });
 
+test("conflicting stamps stay read-only and closing a suggestion invalidates pending confirmation", async () => {
+  const confirm = dialogs();
+  response.discovery = scan("ready"); await mount(screen()); await tab(1);
+  const iris = group("Iris");
+  const ink = group("Ink").sessions[0]!;
+  next(scan("ready", { count: 1, groups: [{ ...iris, sessions: [...iris.sessions, ink, { ...ink, submitStamp: "other" }] }] }));
+  await flush(); await press("New · Iris · 3 chats");
+  expect(messages().match(/Notes for Ink/g)).toHaveLength(1);
+  await press("Notes for Iris"); expect(action("Create project").props.disabled).toBe(true);
+  await press("Notes for Iris"); await press("Create project");
+  await press("New · Iris · 3 chats"); expect(field("Project name")).toBeUndefined();
+  await confirm("Iris\n• Notes for Iris"); expect(mutations()).toEqual([]);
+});
+
+test("the initial minimum applies to distinct checked, stamped sessions, never to existing projects", async () => {
+  const confirm = dialogs();
+  response.discovery = scan("ready", { minNewSessions: 3 }); await mount(screen()); await tab(1);
+  const iris = group("Iris");
+  const sessions = [...iris.sessions, iris.sessions[0]!, group("Ink").sessions[0]!, group("Map").sessions[0]!];
+  next(scan("ready", { minNewSessions: 3, count: 2, groups: [{ ...iris, sessions }, { ...group("Spring"), projectId: "atlas", projectRevision: 1 }] }));
+  await flush();
+  expect(field("Project name")).toBeUndefined(); expect(messages()).not.toContain("Notes for Iris");
+  expect(messages().indexOf("Trail journal")).toBeLessThan(messages().indexOf("Project suggestions"));
+  await press("Add to Trail journal · 2 chats"); expect(action("Add to Trail journal").props.disabled).toBe(false);
+  await press("New · Iris · 4 chats"); expect(action("Add to Trail journal")).toBeUndefined();
+  expect(messages()).toContain("at least 3"); expect(action("Create project").props.disabled).toBe(false);
+  await press("Notes for Map"); expect(action("Create project").props.disabled).toBe(true);
+  await press("Create project"); expect(AppAlert.alert).not.toHaveBeenCalled();
+  await press("Notes for Map"); await press("Create project"); expect(mutations()).toEqual([]);
+  await confirm("Studio\nIris\n• Notes for Iris\n• Notes for Ink\n• Notes for Map");
+  expect(mutations()).toEqual([expect.objectContaining({ op: "createFromSessions", sessions: [
+    { id: "Iris", stamp: "s-Iris" }, { id: "Ink", stamp: "s-Ink" }, { id: "Map", stamp: "s-Map" },
+  ] })]);
+});
+
 test("an existing project gets a named, non-editable addition with exact scope and no workstream metadata in the write", async () => {
   const confirm = dialogs();
   const shot = councilShotRequest(false, "?councilDiscovery=1");
@@ -103,6 +139,7 @@ test("an existing project gets a named, non-editable addition with exact scope a
   await mount(screen()); await tab(1);
   api.mockResolvedValueOnce(await shot("mac", { op: "discoverProjects", action: "poll", generation: "sample", scopeId: "shot" }));
   await flush();
+  await press("Add to Trail journal · 1 chat");
   expect(messages()).toMatch(/Suggested workstreams\s+·\s+Print/);
   expect(field("Project name")).toBeUndefined(); expect(action("Create project")).toBeUndefined();
   expect(action("Add to Trail journal").props.disabled).toBe(false);
@@ -121,6 +158,7 @@ test.each([
   response.discovery = scan("ready");
   await mount(screen()); await tab(1);
   next(scan("ready", { count: 1, groups: [{ ...group("Trail journal"), projectId, projectRevision, generation: "g1" }] })); await flush();
+  await press("Add to Trail journal · 2 chats");
   expect(messages()).toContain("Project changed or paused"); expect(action("Add to Trail journal").props.disabled).toBe(true);
   await press("Add to Trail journal"); expect(mutations()).toEqual([]);
 });
@@ -130,9 +168,10 @@ test("a confirmation cannot outlive its generation, even when every session id i
   response.discovery = scan("ready"); await mount(screen()); await tab(1);
   const row = { ...group("Spring"), generation: "g1" };
   next(scan("ready", { count: 1, groups: [row] })); await flush();
-  await press("Create project");
+  await press("New · Spring · 2 chats"); await press("Create project");
   next(scan("ready", { generation: "g2", count: 1, groups: [{ ...row, generation: "g2", projectId: "atlas", projectRevision: 1 }] }));
   await press("Rescan"); await confirm();
+  await press("Add to Trail journal · 2 chats");
   expect(mutations()).toEqual([]); expect(action("Add to Trail journal")).toBeDefined();
 });
 
@@ -140,6 +179,7 @@ test("a new project retains the group generation and still rejects duplicate nam
   const confirm = dialogs();
   response.discovery = scan("ready"); await mount(screen()); await tab(1);
   next(scan("ready", { count: 1, groups: [{ ...group("Spring"), generation: "g1" }] })); await flush();
+  await press("New · Spring · 2 chats");
   await act(async () => field("Project name").props.onChangeText("Trail journal"));
   expect(action("Create project").props.disabled).toBe(true);
   await act(async () => field("Project name").props.onChangeText("  Page layout  "));
@@ -168,7 +208,7 @@ test("retry reuses a failed start or poll; only a reported scan error needs a re
   next(scan("error")); await press("Retry"); expect(messages()).toContain("stopped before it finished");
   next(ready); await press("Retry");
   expect(requests().map(r => r.action)).toEqual(["start", "start", "poll", "poll", "restart"]);
-  expect(messages()).toContain("Notes for Linen");
+  await press("New · Linen · 2 chats"); expect(messages()).toContain("Notes for Linen");
 });
 
 test("an offline scan lets the user read Today; no timer or late poll can force navigation", async () => {
@@ -177,7 +217,7 @@ test("an offline scan lets the user read Today; no timer or late poll can force 
   mockRemote.desktopOnline = mockRemote.desktopReadable = false;
   await update(); await flush(); await press("Go to Today");
   await act(async () => poll.resolve({ ...response, discovery: ready })); await tick(3000);
-  expect(messages()).not.toContain("Notes for Iris"); expect(requests()).toHaveLength(1);
+  expect(messages()).not.toContain("New · Iris"); expect(messages()).not.toContain("Notes for Iris"); expect(requests()).toHaveLength(1);
   expect(has("council-generating")).toBe(false);
 });
 
@@ -189,16 +229,16 @@ test("a background workspace waits for a checked foreground snapshot and a refre
   await act(async () => { for (const [key, fn] of events.mock.calls) if (key === "change") (fn as (s: string) => void)("active"); });
   expect(has("council-generating")).toBe(true);
   next(ready); await flush(); expect(requests()[0]).toMatchObject({ action: "poll" });
-  expect(field("Project name").props.value).toBe("Iris");
+  await press("New · Iris · 2 chats"); expect(field("Project name").props.value).toBe("Iris");
 });
 
 test("mismatched scopes and rejected late pages never leak suggestions", async () => {
   response.discovery = scan("ready"); await mount(screen()); await tab(1);
   api.mockResolvedValueOnce({ ...response, scopeId: "another", discovery: ready }); await flush();
-  expect(field("Project name")).toBeUndefined();
+  expect(field("Project name")).toBeUndefined(); expect(messages()).not.toContain("New · Iris");
   const load = pending(); await press("Retry"); await tab(0);
   await act(async () => load.reject(new Error("offline")));
-  await tab(1); next(ready); await flush(); expect(field("Project name").props.value).toBe("Iris");
+  await tab(1); next(ready); await flush(); await press("New · Iris · 2 chats"); expect(field("Project name").props.value).toBe("Iris");
 });
 
 test("authorization loss triggers a fresh board check; stale content disappears", async () => {
@@ -225,6 +265,6 @@ test("a long first scan refreshes an expired board before allowing a project con
   await act(async () => slow.resolve({ ...response, discovery: ready }));
   next(ready); await flush();
   expect(api.mock.calls.filter(([, request]) => request.op === "snapshot").length).toBeGreaterThan(1);
-  expect(action("Create project").props.disabled).toBe(false);
+  await press("New · Iris · 2 chats"); expect(action("Create project").props.disabled).toBe(false);
   expect(mutations()).toEqual([]);
 });

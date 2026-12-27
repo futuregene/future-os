@@ -236,6 +236,32 @@ pub(super) fn enroll(
     Ok(())
 }
 
+/// Carry explicit ask-first limits into the original handoff, before a model
+/// could silently choose a default. Only emit fixed labels, never vote counts,
+/// previous answers, raw categories, or inferred preferences. This is guidance;
+/// the final dispatch veto in worker::authorize remains mandatory.
+pub(super) fn reserved_decisions(db: &Connection, pid: &str, message: &mut String) -> Result<()> {
+    let mut stmt = db
+        .prepare_cached("SELECT category FROM council_review_ask WHERE project=? ORDER BY category")
+        .map_err(storage)?;
+    let mut rows = stmt.query([pid]).map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let category = row.get::<_, String>(0).map_err(storage)?;
+        let subject = match category.as_str() {
+            "format" => "local draft format",
+            "layout" => "report layout",
+            "length" => "report length",
+            "order" => "test versus implementation order",
+            "prototype" => "local prototype layout",
+            _ => return Err(STORAGE.into()),
+        };
+        message.push_str("\nAsk the user before deciding on ");
+        message.push_str(subject);
+        message.push_str(" if relevant and not already specified.");
+    }
+    Ok(())
+}
+
 pub(super) fn guidance(db: &Connection, pid: &str) -> Result<String> {
     let Some((_, execute)) = scope(db, pid)? else {
         return Ok(String::new());

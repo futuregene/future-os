@@ -5,6 +5,7 @@ import type { AppSettings } from "../../integrations/storage/appSettings";
 import type { Council } from "../council/useCouncil";
 import type { AppsSetupView } from "./AppsPage";
 import type { SettingsEntry } from "./settingsIndex";
+import type { CliAdapter } from "./useCliAdapter";
 import { Boxes, FlaskConical, HardDrive, Info, Keyboard, MessageSquareText, MousePointer2, Palette, PanelsTopLeft, Puzzle, RefreshCw, RotateCcw, ShieldCheck, Sparkles, UserRound, UserRoundGroup } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -127,6 +128,7 @@ export function SettingsDialog({
   onChangeSettings,
   onClose,
   onProvidersChanged,
+  onStartCliSetup,
   appsSetup,
   onUpdateSeen,
   open,
@@ -155,6 +157,8 @@ export function SettingsDialog({
   onClose: () => void;
   /** Refresh the available model list after a provider mutation. */
   onProvidersChanged?: () => void;
+  /** Start a conversation that installs and signs in to a host CLI (codex/opencode/agy). */
+  onStartCliSetup?: (adapter: CliAdapter) => void;
   /** The apps switch's server side: runtime, skill and starter apps. */
   appsSetup?: AppsSetupView;
   /** Called when the user navigates to the "Check for updates" tab. */
@@ -418,6 +422,7 @@ export function SettingsDialog({
                     onOpenAccount={() => setTab("account")}
                     onProvidersChanged={onProvidersChanged}
                     onRefreshFutureAuth={onRefreshFutureAuth}
+                    onStartCliSetup={onStartCliSetup}
                   />
                 )
               : null}

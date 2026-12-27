@@ -1,18 +1,19 @@
 import type { CouncilProject, CouncilSession } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
+import { councilProjectList } from "@future-os/remote-protocol";
 import { FolderPlus, ShieldAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
-import { DiscoverySummary } from "./Discovery";
+import { DiscoverySummary, ProjectIdeas } from "./Discovery";
 import { DutyList } from "./Duties";
-import { ProjectIdeas } from "./GettingStarted";
 import { HistoryPager } from "./HistoryPager";
 import { Memory } from "./Memory";
 import { delivered, owner, projectStreams, questionFor } from "./navigation";
 import { FilingSuggestions, ProjectCard, ProjectSources } from "./ProjectPortrait";
 import { Confirm, RecordDetails, Row, SourceLink } from "./Shared";
 import { SessionStreams, StreamFilter, StreamManager } from "./Workstreams";
+import "./project-list.css";
 
 function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
   const { t } = useTranslation("council");
@@ -66,19 +67,22 @@ function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
 export function Projects({ desk }: { desk: Desk }) {
   const { t } = useTranslation("council");
   const [creating, setCreating] = useState(false);
-  const { projects, sessions, decider } = desk.board.snapshot;
-  const suggestions = (
-    <>
-      {desk.discovery && <DiscoverySummary discovery={desk.discovery} />}
-      <ProjectIdeas desk={desk} />
-    </>
-  );
-  const scoped = desk.discovery?.data.targetId;
+  const [order, setOrder] = useState<"recent" | "name" | "size">("recent");
+  const { sessions, decider } = desk.board.snapshot;
+  const projects = councilProjectList(desk.board.snapshot, order);
   const unassigned = sessions.filter(item => !owner(desk.board, item.id));
   return (
     <>
       <div className="cc-row cc-heading">
         <h1>{t("projects")}</h1>
+        {projects.length > 1 && (
+          <label className="cc-project-sort">
+            {t("projectList.sort")}
+            <select value={order} onChange={event => setOrder(event.target.value as typeof order)}>
+              {(["recent", "name", "size"] as const).map(value => <option key={value} value={value}>{t(`projectList.${value}`)}</option>)}
+            </select>
+          </label>
+        )}
         <button type="button" className="cc-sub cc-end" onClick={() => desk.go({ kind: "duties" })}>{t("duties")}</button>
         {decider && !creating && (
           <button type="button" className="cc-new-project cc-primary" disabled={!desk.board.writable} onClick={() => setCreating(true)}>
@@ -89,19 +93,21 @@ export function Projects({ desk }: { desk: Desk }) {
       </div>
       {decider && creating && <NewProject desk={desk} close={() => setCreating(false)} />}
       {!projects.length && !desk.discovery && <p>{t("projectHint")}</p>}
-      {scoped && suggestions}
-      <div className="cc-projects">
-        {projects.map(project => <ProjectCard key={project.id} project={project} desk={desk} />)}
-      </div>
+      {!!projects.length && (
+        <div className="cc-projects cc-project-list cc-panel">
+          {projects.map(project => <ProjectCard key={project.id} project={project} desk={desk} />)}
+        </div>
+      )}
+      {desk.discovery && <DiscoverySummary discovery={desk.discovery} />}
+      <ProjectIdeas desk={desk} />
       <FilingSuggestions desk={desk} />
-      {!scoped && suggestions}
       {!!unassigned.length && (
-        <>
-          <h2 className="cc-heading">{t("unassigned")}</h2>
+        <details className="cc-unassigned">
+          <summary>{t("unassigned")}</summary>
           <div className="cc-panel cc-group">
             {unassigned.map(item => <Row key={item.id} title={item.title} note={t(`state.${item.status}`)} onClick={() => desk.go({ kind: "session", id: item.id })} />)}
           </div>
-        </>
+        </details>
       )}
     </>
   );
@@ -115,6 +121,7 @@ function ProjectForm({ desk, project }: { desk: Desk; project: CouncilProject })
     <details>
       <summary>{t("editProject")}</summary>
       <div className="cc-stack">
+        <small>{t("revision", { n: revision })}</small>
         {(["name", "description", "goal", "brief"] as const).map(field => (
           <label key={field}>
             {t(field)}
@@ -176,10 +183,19 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
   );
   return (
     <>
-      <small>{[board.host, t("revision", { n: revision }), paused && t("state.paused")].filter(Boolean).join(" · ")}</small>
+      {paused && <strong className="cc-warn">{t("state.paused")}</strong>}
       <h1>{name}</h1>
-      <p>{goal || description}</p>
-      {brief && <p>{brief}</p>}
+      {(goal || description) && <p>{goal || description}</p>}
+      {brief && (
+        <details>
+          <summary>{t("brief")}</summary>
+          <p>{brief}</p>
+        </details>
+      )}
+      {supportsStreams && <StreamFilter view={view} selected={stream?.id ?? ""} select={setSelected} />}
+      {!!outputs.length && <h2>{t("outputs")}</h2>}
+      {outputs.map(item => <Row key={item.id} title={item.title} note={item.buildId} onClick={() => desk.go({ kind: "entry", entry: item })} />)}
+      {supportsStreams && questions}
       {!stream && <ProjectSources project={project} desk={desk} />}
       {snapshot.decider && desk.discovery && (
         <div className="cc-related cc-row">
@@ -193,10 +209,6 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
           <small className="cc-grow">{t(snapshot.autoOrganize ? "manual.automatic" : "manual.future")}</small>
         </div>
       )}
-      {supportsStreams && <StreamFilter view={view} selected={stream?.id ?? ""} select={setSelected} />}
-      {!!outputs.length && <h2>{t("outputs")}</h2>}
-      {outputs.map(item => <Row key={item.id} title={item.title} note={item.buildId} onClick={() => desk.go({ kind: "entry", entry: item })} />)}
-      {supportsStreams && questions}
       {supportsStreams && history}
       {supportsStreams && <StreamManager board={board} project={project} revision={workstreamRevision} />}
       <div className={supportsStreams ? "cc-row cc-divider" : "cc-row"}>
@@ -205,22 +217,24 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
       </div>
       {!!duties.length && <DutyList desk={desk} duties={duties} />}
       {!supportsStreams && questions}
-      <h2 className="cc-divider">{t("participate")}</h2>
-      <div className="cc-row">
-        {(["delegate", "decisions", "explore", "lead"] as const).map(mode => (
-          <button
-            className="cc-sub"
-            key={mode}
-            type="button"
-            aria-pressed={participation === mode}
-            disabled={!board.writable}
-            onClick={() => void board.mutate({ op: "participation", id, revision, participation: mode })}
-          >
-            {t(`participation.${mode}`)}
-          </button>
-        ))}
-      </div>
-      <small>{t("participationHint")}</small>
+      <details className="cc-participation cc-divider">
+        <summary>{[t("participate"), t(`participation.${participation}`)].join(" · ")}</summary>
+        <div className="cc-row">
+          {(["delegate", "decisions", "explore", "lead"] as const).map(mode => (
+            <button
+              className="cc-sub"
+              key={mode}
+              type="button"
+              aria-pressed={participation === mode}
+              disabled={!board.writable}
+              onClick={() => void board.mutate({ op: "participation", id, revision, participation: mode })}
+            >
+              {t(`participation.${mode}`)}
+            </button>
+          ))}
+        </div>
+        <small>{t("participationHint")}</small>
+      </details>
       <details>
         <summary>{t("phasePrefs")}</summary>
         {(["plan", "implement", "review"] as const).map((phase) => {
@@ -276,7 +290,7 @@ export function SessionDetail({ desk, session }: { desk: Desk; session: CouncilS
   const approval = session.status === "approval";
   return (
     <>
-      <small>{[board.host, project?.name, t(`state.${session.status}`), formatDateTime(new Date(session.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")}</small>
+      <small>{[project?.name ?? t("noProject"), t(`state.${session.status}`), formatDateTime(new Date(session.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")}</small>
       <h1>{session.title}</h1>
       <p>{session.summary}</p>
       {approval && (
@@ -289,19 +303,22 @@ export function SessionDetail({ desk, session }: { desk: Desk; session: CouncilS
         <SourceLink desk={desk} sessionId={session.id} label={t(approval ? "authorize" : "conversation")} />
         {question && <button type="button" className="cc-sub" onClick={() => desk.go({ kind: "review", questions: [question] })}>{question.question.title}</button>}
       </div>
-      <RecordDetails text={[session.cwd, session.model, session.runId].filter(Boolean).join(" · ")} />
-      <div className="cc-row">
-        <label>
-          {t("project")}
-          <select value={target} onChange={e => setTarget(e.target.value)}>
-            <option value="">{t("noProject")}</option>
-            {board.snapshot.projects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-          </select>
-        </label>
-        <button type="button" className="cc-sub" disabled={!board.writable || target === (project?.id ?? "")} onClick={() => void board.mutate({ op: "assign", projectId: target || null, previousProjectId: project?.id ?? null, sessionId: session.id })}>{t("assign")}</button>
-      </div>
-      {project?.workstreamRevision !== undefined && <SessionStreams key={project.workstreamRevision} board={board} project={project} revision={project.workstreamRevision} sessionId={session.id} />}
       {board.snapshot.entries.filter(item => item.sessionId === session.id).map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => desk.go({ kind: "entry", entry })} />)}
+      <details className="cc-assignment">
+        <summary>{t("assignment")}</summary>
+        <div className="cc-row">
+          <label>
+            {t("project")}
+            <select value={target} onChange={e => setTarget(e.target.value)}>
+              <option value="">{t("noProject")}</option>
+              {board.snapshot.projects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <button type="button" className="cc-sub" disabled={!board.writable || target === (project?.id ?? "")} onClick={() => void board.mutate({ op: "assign", projectId: target || null, previousProjectId: project?.id ?? null, sessionId: session.id })}>{t("assign")}</button>
+        </div>
+        {project?.workstreamRevision !== undefined && <SessionStreams key={project.workstreamRevision} board={board} project={project} revision={project.workstreamRevision} sessionId={session.id} />}
+      </details>
+      <RecordDetails text={[session.cwd, session.model, session.runId].filter(Boolean).join(" · ")} />
     </>
   );
 }

@@ -185,7 +185,7 @@ export function DutyDetail({ desk, duty }: { desk: Desk; duty: CouncilDuty }) {
   const time = (ms: number) => formatDateTime(new Date(ms).toISOString(), i18n.language);
   return (
     <>
-      <small>{[board.host, project?.name, t("revision", { n: revision })].join(" · ")}</small>
+      <small>{project?.name ?? projectId}</small>
       <h1>{title}</h1>
       <b>{[t(`state.${state}`), t(`state.${duty.coverage}`), auto && health === "healthy" ? t("dutyAuto.clear") : t(`state.${health}`)].join(" · ")}</b>
       {auto
@@ -234,6 +234,7 @@ export function DutyDetail({ desk, duty }: { desk: Desk; duty: CouncilDuty }) {
       {state !== "ended" && (
         <details>
           <summary>{t("edit")}</summary>
+          <small>{t("revision", { n: revision })}</small>
           <DutyForm key={revision} desk={desk} duty={duty} projectId={projectId} title={title} />
         </details>
       )}

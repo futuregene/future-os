@@ -18,6 +18,7 @@ test("improvements require confirmation, use the original revision and can be wi
   const item = { id: "tip", kind: "verification" as const, state: "suggested" as const, sampleCount: 5, problemCount: 2, revision: 7, projectId: "atlas", phase: "review" as const };
   response.improvements = [item];
   await mount(settings()); await press("Advanced settings");
+  expect(action("Use suggestion")).toBeUndefined(); await press("How to improve");
   expect(messages()).toContain("5 records, 2 with problems");
   expect(messages()).toContain("Check each original requirement");
   expect(messages()).not.toContain("Add to model pool");
@@ -51,7 +52,7 @@ test("role edits remain drafts, empty role selections block automatic routing an
   await pick("Add to model pool · Choose", "local/b");
   await press("Plan"); expect(action("Save settings").props.disabled).toBeTruthy();
   await press("Review"); await press("Run only on this computer");
-  await press("Suggest improvements"); await press("Save settings");
+  await press("How to improve"); await press("Suggest improvements"); await press("Save settings");
   expect(mutations()).toEqual([]); await confirm();
   expect(mutations()[0]).toMatchObject({ op: "savePolicy", policy: { mode: "auto", learning: "propose", coordinatorModel: "local/a", profiles: [{ model: "local/b", phases: ["review"], localOnly: true }] } });
   await pick("Add to model pool · Choose", "local/b"); await press("Remove"); await press("Discard changes");
@@ -86,7 +87,7 @@ test("empty projects can be removed only after confirmation; a project disappear
   response.projects.push({ ...project, id: "empty", name: "Empty", paused: true, sessionIds: [] });
   await mount(screen()); await tab(1); await openCard("Empty");
   await press("Resume"); await confirm(); expect(mutations()[0]).toMatchObject({ op: "saveProject", id: "empty", paused: false });
-  await press("Remove empty project"); await confirm(); expect(mutations()[1]).toMatchObject({ op: "removeProject", projectId: "empty", revision: 1 });
+  await press("Project settings"); await press("Remove empty project"); await confirm(); expect(mutations()[1]).toMatchObject({ op: "removeProject", projectId: "empty", revision: 1 });
   await openCard("Trail journal"); await press("Edit");
   setResponse({ ...response, projects: [{ ...project, revision: 2 }] }); await more("refresh");
   expect(action("Save").props.disabled).toBeTruthy();
@@ -101,7 +102,10 @@ test("project memory corrections keep the original source and revision and never
   await mount(screen()); await tab(1); await openCard("Trail journal"); await press("Memory"); await flush();
   expect(messages()).not.toContain("private note");
   await press("Correct"); await press("Cancel"); await press("Correct"); await press("Preference");
-  await input("Topic (optional)", "Design"); await input("Build (optional)", "r3");
+  await press("Topic and build"); await input("Topic (optional)", "Design"); await input("Build (optional)", "r3");
+  await press("Topic and build"); expect(messages()).toContain("Design · r3");
+  await press("Topic and build"); expect(field("Build (optional)").props.value).toBe("r3");
+  expect(mutations()).toEqual([]);
   await pick("Work scope · Whole project", "proof"); await press("Required before dispatch");
   await press("Plan"); await press("Plan"); await press("Review");
   await pick("Validity · No expiry", "7"); await press("Save shareable memory");
@@ -154,8 +158,8 @@ test("a question arriving in Activity invalidates an open rework confirmation on
   const confirm = dialogs();
   const work = setupProof(false);
   work.sessionId = "cover";
-  await mount(screen()); await tab(2); await openCard("Spring page proofs");
-  await press("Rework"); await input("Build ID", "draft"); await input("Evidence and environment", "Missing appendix");
+  await mount(screen()); await press("Running"); await press("Details and receipts"); await openCard("Spring page proofs");
+  await press("Record delivery and verification (optional)"); await press("Rework"); await input("Build ID", "draft"); await input("Evidence and environment", "Missing appendix");
   await press("Record outcome");
   response.sessions[0]!.runId = work.runId;
   await more("refresh"); await flush();
@@ -198,7 +202,7 @@ test.each(["project", "run", "session", "unassigned", "ambiguous"])("an unrelate
   if (reason === "unassigned") { delete entry.projectId; response.projects[0]!.sessionIds = []; }
   if (reason === "ambiguous") response.projects.push({ ...response.projects[0]!, id: "duplicate" });
   await mount(screen()); await openCard("Spring page proofs");
-  expect(action("Record outcome")).toBeDefined();
+  await press("Record delivery and verification (optional)"); expect(action("Record outcome")).toBeDefined();
   expect(action("Open question")).toBeUndefined();
 });
 
@@ -256,9 +260,9 @@ test("local drafts recover the correct editor, version, selections and duty; onl
 
 test("drafting a duty from the intent menu never starts it; occupied slots are not overwritten", async () => {
   await mount(screen()); await pick("Choose intent", "duty");
-  await input("What do you need?", "Preflight"); await pick("Project · Unassigned", "atlas"); await press("Continue");
+  await input("What do you need?", "Preflight"); await press("More options"); await pick("Project · Unassigned", "atlas"); await press("Continue");
   expect(field("What to protect").props.value).toBe("Preflight");
-  await press("Back"); await pick("How to help · Do the work", "duty"); await input("What do you need?", "Different check"); await pick("Project · Unassigned", "atlas"); await press("Continue");
+  await press("Back"); await press("More options"); await pick("How to help · Auto", "duty"); await input("What do you need?", "Different check"); await pick("Project · Unassigned", "atlas"); await press("Continue");
   expect(messages()).toContain("already has a draft");
   const drafts = (await readJournal(storageKey("mac", "shot"))).drafts;
   expect(drafts[slot("duty", "atlas")]?.text).toBe("Preflight");
@@ -269,8 +273,8 @@ test("drafting a duty from the intent menu never starts it; occupied slots are n
 test("explicit workspace and model are scoped to new work; notes, references and idea-only saves stay distinct", async () => {
   const confirm = dialogs();
   response.models = ["local/model"];
-  await compose("Try a proof"); await pick("Project · Create a new project", "atlas");
-  await press("More options");
+  await compose("Try a proof"); await press("More options");
+  await pick("Project · Create a new project", "atlas");
   await pick("Workspace on host · Fresh private workspace", "editorial"); await confirm();
   await pick("Model · Computer default", "local/model"); await press("Review");
   await pick("References · 0", "proof"); await press("Remove"); await press("Send");
@@ -298,10 +302,15 @@ test("changed references and unknown models invalidate suggestions without repla
 test("marking and forgetting records never verify the result; manual delivery does not bind a preview", async () => {
   const confirm = dialogs(); setupProof(false); await mount(screen()); await press("All items"); await openCard("Spring page proofs");
   await press("View project"); await press("Back");
-  await press("Rework"); await press("Delivered"); await press("Manual delivery without a preview");
+  await press("Record delivery and verification (optional)"); await press("Rework"); await press("Delivered"); await press("Manual delivery without a preview");
   await input("Build ID", "r4"); await input("Evidence and environment", "Saw the proof");
+  await press("Record delivery and verification (optional)"); expect(field("Build ID")).toBeUndefined();
+  await press("Record delivery and verification (optional)"); expect(field("Build ID").props.value).toBe("r4");
+  expect(field("Evidence and environment").props.value).toBe("Saw the proof"); expect(mutations()).toEqual([]);
   await press("Record outcome"); await confirm(); expect(mutations()[0]).not.toHaveProperty("artifactId");
-  await openCard("Spring page proofs"); await press("Mark read"); await press("Pin"); await press("Fold");
+  await openCard("Spring page proofs");
+  expect(action("Mark read")).toBeUndefined(); expect(action("Forget record")).toBeUndefined(); expect(messages()).not.toContain("proof-run");
+  await press("Manage record"); expect(messages()).toContain("proof-run"); await press("Mark read"); await press("Pin"); await press("Fold");
   expect(mutations().slice(1)).toEqual(["seen", "pinned", "folded"].map(flag => expect.objectContaining({ op: "mark", id: "proof", [flag]: true })));
   await press("Forget record"); await confirm(); expect(mutations().at(-1)).toMatchObject({ op: "forgetEntry", id: "proof", projectId: "atlas" });
 });
@@ -361,9 +370,9 @@ test("assignment reads the previous project at confirmation; references preserve
 
 test("only an explicit same-project suggestion changes the new-session model; stale confirmations are ignored", async () => {
   response.models = ["models/A"];
-  await compose("Find a destination"); await pick("Project · Create a new project", "atlas");
+  await compose("Find a destination"); await press("More options");
+  await pick("Project · Create a new project", "atlas");
   await pick("Project · Trail journal", "atlas");
-  await press("More options");
   await press("Suggest project and model"); expect(messages()).toContain("Suggestion unavailable");
   const suggestion = { reason: "name" as const, model: "models/A", alternatives: [] };
   api.mockResolvedValueOnce({ ...response, suggestion }); await press("Suggest project and model");
@@ -390,12 +399,28 @@ test("the reference picker caps selected IDs at 32 without truncating or silentl
   expect(mutations()).toHaveLength(0);
 });
 
+test("project details keep origin and restrictions visible without exposing technical IDs or another project's memory source", async () => {
+  response.projects[0]!.description = "A paper journal";
+  response.sessions[1]!.model = "studio/print";
+  response.entries.push({ ...response.entries[0]!, id: "foreign-id", projectId: "other", title: "Private work elsewhere" });
+  response.memories = [{ id: "memo", revision: 3, projectId: "atlas", kind: "decision", text: "Ask before printing", source: "Editorial",
+    workId: "foreign-id", state: "stale", access: "shareable", required: true }];
+  await mount(screen()); await tab(1); await openCard("Trail journal");
+  expect(messages()).toContain("A paper journal"); expect(action("Remove empty project")).toBeUndefined();
+  await press("Print proof"); expect(messages()).toContain("Trail journal"); expect(messages()).not.toContain("studio/print");
+  await press("Conversation details"); expect(messages()).toContain("studio/print");
+  await press("Back"); await press("Memory"); await flush();
+  expect(messages()).toContain("Work not loaded"); expect(messages()).toContain("Stale"); expect(messages()).toContain("Required");
+  expect(messages()).not.toContain("Private work elsewhere"); expect(messages()).not.toContain("foreign-id");
+  expect(mutations()).toEqual([]);
+});
+
 test("a duty without project membership stays a draft; removal is blocked by a live duty even with no conversations", async () => {
   response.projects[0]!.sessionIds = [];
   response.projects[0]!.goal = ""; response.projects[0]!.description = "Print a journal";
   response.entries = [];
   await mount(screen()); await tab(1); await openCard("Trail journal");
-  expect(action("Remove empty project").props.disabled).toBe(true);
+  await press("Project settings"); expect(action("Remove empty project").props.disabled).toBe(true);
   await press("+ Draft ongoing duty"); expect(messages()).toContain("Assign a source");
   expect(action("Save draft").props.disabled).toBeTruthy();
   setResponse({ ...response, projects: [], duties: [] }); await more("refresh");
@@ -408,7 +433,7 @@ test("disabled checks and previews cannot act during a refresh or authorize a ch
   const blank = proof(a.id, a.title, " ");
   expect(checkedPreview({ ...response, preview: blank }, "shot", entry, a.id)).toBeUndefined();
   await mount(screen()); await press("All items"); await openCard("Spring page proofs");
-  await press("Record outcome"); expect(mutations()).toEqual([]);
+  await press("Record delivery and verification (optional)"); await press("Record outcome"); expect(mutations()).toEqual([]);
   let resolve!: (value: CouncilSnapshot) => void;
   api.mockImplementationOnce(async () => response).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
   await more("refresh");
@@ -442,11 +467,11 @@ test("failed project, memory and duty edits keep forms intact for review; phase 
   response.projects[0]!.sessionIds.push("unlisted");
   response.memories = [{ id: "memo", revision: 2, projectId: "atlas", kind: "decision", text: "No prints", source: "brief", topic: "Spring", build: "r1", workId: "proof", state: "active", access: "shareable", required: false, validUntil: until }];
   await mount(screen()); await tab(1); await openCard("Trail journal");
-  await pick("Plan · Project default · Explore together", ""); expect(mutations()).toHaveLength(0);
+  await press("Project settings"); await pick("Plan · Project default · Explore together", ""); expect(mutations()).toHaveLength(0);
   await press("Edit"); await input("Name", "Keep this"); refuse(); await press("Save");
   expect(field("Name").props.value).toBe("Keep this"); await press("Cancel");
   await press("Memory"); await flush(); await press("Correct");
-  await input("Topic (optional)", ""); await input("Build (optional)", "");
+  await press("Topic and build"); await input("Topic (optional)", ""); await input("Build (optional)", "");
   await pick("Work scope · Spring page proofs", "");
   const validity = `Validity · ${new Date(until).toLocaleString()}`;
   await pick(validity, String(until)); await pick(validity, "");
@@ -466,8 +491,8 @@ test("session and project controls keep an unavailable session distinct from ano
   await press("missing"); expect(action("Open conversation")).toBeUndefined();
   await pick("Project membership · Trail journal", ""); await confirm("missing");
   expect(mutations()[0]).toMatchObject({ op: "assign", sessionId: "missing", previousProjectId: "atlas", projectId: null });
-  await press("Back"); await press("Back"); await openCard("No home");
-  expect(messages()).toContain("r42");
+  await press("Back"); await press("Back"); await press("Unassigned conversations · 1"); await openCard("No home");
+  expect(messages()).not.toContain("r42"); await press("Conversation details"); expect(messages()).toContain("r42");
   await pick("Project membership · Unassigned", "atlas"); await confirm();
   expect(mutations()[1]).toMatchObject({ op: "assign", previousProjectId: null, sessionId: "unassigned" });
 });
@@ -507,13 +532,13 @@ test("a rejected delivery or deletion cannot clear evidence, and reselecting a p
   const confirm = dialogs(); const entry = setupProof(true);
   Object.assign(entry, { accept: "Match dimensions", seen: true, pinned: true });
   await mount(screen()); await openCard(entry.title);
-  expect(messages()).toContain("Match dimensions"); expect(action("Unpin")).toBeDefined(); expect(action("Mark unread")).toBeDefined();
+  await press("Manage record"); expect(messages()).toContain("Match dimensions"); expect(action("Unpin")).toBeDefined(); expect(action("Mark unread")).toBeDefined();
   await press("Draft a preview request"); await input("What do you need?", "my request"); await press("Back");
   await press("Draft a preview request"); expect(field("What do you need?").props.value).toBe("my request"); await press("Back");
-  await press("Delivered"); await input("Evidence and environment", "tested"); expect(action("Record outcome").props.disabled).toBeTruthy();
+  await press("Record delivery and verification (optional)"); await press("Delivered"); await input("Evidence and environment", "tested"); expect(action("Record outcome").props.disabled).toBeTruthy();
   await press("Rework"); await press("Record outcome"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
   expect(field("Evidence and environment").props.value).toBe("tested");
-  await press("Forget record"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
+  await press("Manage record"); await press("Forget record"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
   expect(action("Forget record")).toBeDefined();
   setResponse({ ...response, entries: [{ ...entry, revision: 13 }] }); await more("refresh");
   expect(messages()).toContain("Version or status changed");
@@ -526,16 +551,16 @@ test("unassigned results and an empty project remain visible after rejected dele
   response.projects.push({ ...response.projects[0]!, id: "empty", name: "Empty", sessionIds: [] });
   await mount(screen()); await openCard("Spring page proofs");
   expect(action("Draft a preview request").props.disabled).toBe(true);
-  await press("Forget record"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
+  await press("Manage record"); await press("Forget record"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
   expect(mutations()[0]).toMatchObject({ op: "forgetEntry", projectId: "" });
   await press("Back"); await tab(1); await openCard("Empty");
-  await press("Remove empty project"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
+  await press("Project settings"); await press("Remove empty project"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
   expect(action("Remove empty project")).toBeDefined();
 });
 
 test("an unbound delivered version cannot silently acquire an unrelated preview on a second record", async () => {
   const entry = setupProof(false); entry.status = "delivered"; entry.buildId = "v3";
-  await mount(screen()); await openCard(entry.title); await press("Delivered");
+  await mount(screen()); await openCard(entry.title); await press("Record delivery and verification (optional)"); await press("Delivered");
   expect(action("Manual delivery without a preview")).toBeUndefined();
   expect(messages()).toContain("Manual evidence only");
 });

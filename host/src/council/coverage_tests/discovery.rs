@@ -30,7 +30,7 @@ async fn discovers_from_body_without_a_prompt_then_checks_every_version_again() 
         "id":"turn","kind":"user","role":"user","runId":"r","run":{"status":"completed"},"createdAtMs":1,
         "blocks":[{"kind":"text","text":text}]
     }]}));
-    let start = json!({"op":"discoverProjects","action":"start","generation":""});
+    let start = json!({"op":"discoverProjects","action":"restart","generation":""});
     let id = send(&scope, start.clone()).await.unwrap()["discovery"]["generation"].clone();
     let result = poll(&scope).await;
     let d = &result["discovery"];
@@ -187,7 +187,7 @@ async fn current_project_is_offered_as_an_append_not_a_second_project() {
     mock.default_data("get_session_entries",json!({"total":1,"nextOffset":1,"entries":[{"id":"turn","kind":"user","role":"user","run":{"status":"completed"},"createdAtMs":1,"blocks":[{"kind":"text","text":"Project MeadowLark: organize the spring show"}]}]}));
     send(
         &scope,
-        json!({"op":"discoverProjects","action":"start","generation":""}),
+        json!({"op":"discoverProjects","action":"restart","generation":""}),
     )
     .await
     .unwrap();

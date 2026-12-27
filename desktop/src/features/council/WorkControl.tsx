@@ -12,7 +12,7 @@ type Control = Extract<CouncilMutation, { op: "controlWork" }>;
 type Action = Control["action"];
 const modes: CouncilInvolvement[] = ["delegate", "decisions", "lead"];
 
-export function Agreement({ mode, change, phase, accept, readOnly }: { mode: CouncilInvolvement; change: (mode: CouncilInvolvement) => void; phase: string; accept: string; readOnly: boolean }) {
+export function Agreement({ mode, change }: { mode: CouncilInvolvement; change: (mode: CouncilInvolvement) => void }) {
   const { t } = useTranslation("council");
   return (
     <div className="cc-agreement cc-row">
@@ -22,7 +22,7 @@ export function Agreement({ mode, change, phase, accept, readOnly }: { mode: Cou
           {modes.map(value => <option key={value} value={value}>{t(`steer.mode.${value}`)}</option>)}
         </select>
       </label>
-      <small className="cc-grow">{[t(phase), t(`steer.summary.${mode}`), t(readOnly ? "steer.noTools" : "steer.limits"), accept.trim() && t("steer.goal", { accept })].filter(Boolean).join(" · ")}</small>
+      <small className="cc-grow">{t(`steer.summary.${mode}`)}</small>
     </div>
   );
 }
@@ -31,10 +31,6 @@ function Timeline({ control }: { control: CouncilWorkControl }) {
   const { t, i18n } = useTranslation("council");
   return (
     <section className="cc-timeline">
-      <h2>
-        <History size={17} />
-        {t("steer.timeline")}
-      </h2>
       <ol>
         {control.events.map(({ kind, atMs, text }, index) => (
           <li key={JSON.stringify([atMs, kind, index])}>
@@ -157,7 +153,12 @@ export function WorkControl({ desk, entry, card }: { desk: Desk; entry: CouncilE
         <SourceLink desk={desk} sessionId={entry.sessionId} />
       </div>
       <Actions key={JSON.stringify([entry.id, entry.revision, entry.projectId, entry.sessionId, entry.runId])} desk={desk} entry={entry} control={control} />
-      {!card && <Timeline control={control} />}
+      {!card && (
+        <details open={control.active}>
+          <summary>{t("steer.timeline")}</summary>
+          <Timeline control={control} />
+        </details>
+      )}
     </section>
   );
 }

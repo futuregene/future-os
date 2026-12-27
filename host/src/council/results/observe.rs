@@ -121,6 +121,11 @@ fn excerpt(entry: &SessionEntryPayload) -> Option<String> {
             _ => return None,
         }
     }
+    // A choice may follow several paragraphs. Check the full reply with the
+    // Agent's parser before truncation, or a question becomes a second result.
+    if future_agent::prompt::reply_offers_choice(&text) {
+        return None;
+    }
     let line = text
         .trim()
         .lines()

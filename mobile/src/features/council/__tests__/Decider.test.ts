@@ -74,7 +74,12 @@ it("requires a unique trimmed name, submits only saveProject, opens the receiptâ
   await input("Project name (required)", "  "); expect(action("Create project").props.disabled).toBe(true);
   await press("Create project"); expect(mutations()).toEqual([]);
   await input("Project name (required)", " TRAIL Journal "); expect(messages()).toContain("name is already in use");
-  await input("Project name (required)", " Iris "); await input("Short goal", " Paint "); await input("Description", " Flowers ");
+  await input("Project name (required)", " Iris ");
+  const optional = "Goal and description (optional)";
+  expect(field("Short goal")).toBeUndefined(); await press(optional);
+  await input("Short goal", " Paint "); await input("Description", " Flowers ");
+  await press(optional); expect(messages()).toContain("Flowers"); expect(mutations()).toEqual([]);
+  await press(optional); expect(field("Short goal").props.value).toBe(" Paint "); await press(optional);
   const submit = action("Create project").props.onPress;
   api.mockImplementationOnce(async (_, req) => ({ ...response, projects: [...response.projects, { ...response.projects[0]!, id: "new", name: "Iris", sessionIds: [] }],
     receipt: { requestId: "requestId" in req ? req.requestId : "", status: "saved", entryId: "new" } }));
@@ -107,7 +112,8 @@ it("uses a single scoped restart, plain polls, then the existing stamped append 
   api.mockResolvedValueOnce(await shot("mac", restart));
   await act(async () => { jest.advanceTimersByTime(1000); });
   expect(scans()[1]).toEqual({ op: "discoverProjects", scopeId: "shot", generation: "scoped", page: 0, action: "poll" });
-  expect(messages()).toContain("Related conversations"); expect(messages()).toContain("Spring paper stock");
+  expect(messages()).toContain("Related conversations"); expect(messages()).not.toContain("Spring paper stock");
+  await press("Add to Trail journal Â· 1 chat"); expect(messages()).toContain("Spring paper stock");
   expect(present("council-project")).toBe(false); expect(mutations()).toEqual([]);
   await press("Add to Trail journal"); expect(mutations()).toEqual([]); await confirm("Spring paper stock");
   expect(mutations()).toEqual([{ op: "createFromSessions", requestId: expect.any(String), scopeId: "shot", generation: "rescan",

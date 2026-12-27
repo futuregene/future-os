@@ -1,4 +1,4 @@
-import { action, dialogs, field, flush, input, messages, mockRemote, mount, press, props, tab, tree } from "./harness";
+import { action, dialogs, field, flush, input, messages, mockDimensions, mockRemote, mount, press, props, tab, tree } from "./harness";
 import { createContext, createElement, useContext } from "react";
 import { act } from "react-test-renderer";
 import { AppState, BackHandler, Pressable } from "react-native";
@@ -63,7 +63,7 @@ test("work controls and reply preferences use the tapped computer, even when wor
     const shot = await councilShotRequest(false, "?council=1&controls=1")("mac", { op: "snapshot", scopeId: "shot" });
     Object.assign(data, shot, { scopeId: data.scopeId });
   }
-  await enter(); await tab(2);
+  await enter(); await jump("Running"); await jump("Details and receipts");
   const card = tree.root.findAllByType(WorkCard).find(row => row.props.host === "Studio B")!;
   const add = card.findAllByType(Action).find(button => button.props.label === "Add detail")!;
   await act(async () => add.props.onPress()); await load();
@@ -74,6 +74,36 @@ test("work controls and reply preferences use the tapped computer, even when wor
     ["B", expect.objectContaining({ op: "controlWork", action: "supplement", text: "Check dates", scopeId: "account-B", id: "check", runId: "check-pages" })],
     ["B", expect.objectContaining({ op: "reviewPreference", id: "check-layout", action: "ask", scopeId: "account-B" })],
   ]);
+});
+
+test("Results resolves continuation and excerpt IDs within one host and keeps feedback on its exact pairing", async () => {
+  host("A").desktops = devices.slice(0, 2);
+  const a = host("A").data, b = host("B").data;
+  const proof = a.entries[0]!;
+  a.entries.push({ ...proof, id: "new", title: "Superseding work", sourceId: proof.id, status: "accepted" },
+    { ...proof, id: "partial", title: "Only an excerpt", sourceId: "new", kind: "result", status: "saved", text: "First page only" });
+  b.entries[0]!.seen = true;
+  await enter(); await jump("Running"); await jump("Back"); expect(props.onBack).not.toHaveBeenCalled();
+  await tab(2); expect(messages()).toContain("First page only");
+  expect(tree.root.findAllByProps({ accessibilityLabel: "Studio A · Spring page proofs" })).toHaveLength(0);
+  await jump("Studio A · Only an excerpt"); expect(messages()).toContain("Run excerpt · not delivered"); await jump("Back");
+  await jump("Studio B · Spring page proofs");
+  expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe("Studio B");
+  await input("Feedback · r3", "Keep this layout"); await jump("Record feedback only");
+  expect(writes()).toEqual([["B", expect.objectContaining({ op: "feedback", sourceId: "proof", scopeId: "account-B", buildId: "r3" })]]);
+  await jump("Back"); expect(tree.root.findByType(FleetBoard).props.tab).toBe("results");
+});
+
+test("Running uses only visible readers, retains the tapped host and distinguishes no access from zero", async () => {
+  host("A").desktops = devices.slice(0, 3);
+  host("C").desktopOnline = false;
+  const count = () => tree.root.findByProps({ testID: "council-running-count" }).props.accessibilityValue.text;
+  await enter(); await jump("Running"); expect(count()).toBe("Loaded: 2");
+  await jump("Studio B · Print proof");
+  expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe("Studio B");
+  await jump("Back"); await press("Filter computers"); await pick(deviceKey(devices[0]!)); expect(count()).toBe("1");
+  await press("Filter computers"); await pick(deviceKey(devices[2]!)); expect(count()).toBe("Unavailable");
+  expect(messages()).toContain("Running status unavailable"); expect(messages()).toContain("Offline"); expect(writes()).toEqual([]);
 });
 
 test("five independent hosts with colliding IDs: sequential decisions go to the originating scope, never the active chat", async () => {
@@ -120,6 +150,22 @@ test("a revoked pairing cannot inherit a pending batch slot or redirect to the a
   expect(messages()).toContain("Nothing was redirected");
   await act(async () => stale()); await jump("Skip this item");
   expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe("Studio B");
+  expect(writes()).toEqual([]);
+});
+
+test("narrow screens give the filter the title space without losing its spoken connection status", async () => {
+  mockDimensions.width = 320;
+  await enter();
+  const filter = () => byId("fleet-filter")!.props.accessibilityValue.text;
+  expect(filter()).toBe("All computers · 5/5 computers synced");
+  expect(messages()).toContain("5/5 synced");
+  await press("Filter computers"); await pick(deviceKey(devices[1]!));
+  expect(filter()).toBe("Studio B · Connected");
+  await press("Filter computers"); await pick("");
+  mockDimensions.width = 390; mockDimensions.fontScale = 1.5; await rerender();
+  expect(messages()).toContain("5/5 synced");
+  mockDimensions.fontScale = 1; await rerender();
+  expect(messages()).toContain("5/5 computers synced");
   expect(writes()).toEqual([]);
 });
 
@@ -266,13 +312,31 @@ test.each(["work", "idea"])("the overview confirms a delivered %s on the chosen 
   await enter(); await press("New work"); await pick(deviceKey(devices[1]!)); await load();
   const idea = kind === "idea";
   await input("What do you need?", "Packing list");
-  await press("How to help · Do the work"); await pick(idea ? "idea" : "bad-option");
+  await press("More options"); await press("How to help · Auto"); await pick(idea ? "idea" : "bad-option");
   expect(writes()).toEqual([]);
   await jump(idea ? "Save idea" : "Send");
   expect(writes()).toEqual([["B", expect.objectContaining({ op: idea ? "saveEntry" : "submit", text: "Packing list" })]]);
   expect(messages()).toContain(idea ? "Idea saved on Studio B" : "Studio B received your request");
   await jump("Dismiss");
   expect(messages()).not.toMatch(/received your request|Idea saved on/);
+});
+
+test("an automatic suggestion belongs only to the chosen computer and expires with its pairing", async () => {
+  for (const id of ["A", "B"]) {
+    host(id).data.decider = { enabled: true, revision: 3 };
+    host(id).data.autoIntent = true;
+  }
+  await enter(); await press("New work"); await pick(deviceKey(devices[1]!)); await load();
+  await input("What do you need?", "Only for B");
+  const b = host("B");
+  let resolve!: (reply: CouncilSnapshot) => void;
+  b.councilRequest.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  await press("Send");
+  expect(b.councilRequest.mock.calls.at(-1)).toEqual(["B", expect.objectContaining({ op: "suggest", automatic: true, scopeId: "account-B", text: "Only for B" })]);
+  expect(host("A").councilRequest.mock.calls.some(([, request]) => request.op === "suggest")).toBe(false);
+  host("A").desktops = devices.filter(d => d.desktopId !== "B"); await rerender();
+  await act(async () => resolve({ ...b.data, suggestion: { intent: "delegate", reason: "none", alternatives: [], decider: true } }));
+  expect(writes()).toEqual([]);
 });
 
 test("a missing receipt keeps the draft open without claiming delivery", async () => {
@@ -292,6 +356,6 @@ test("a single question also has a clear next step and a shortcut to the activit
   await jump("Review →"); await press("Dusk. Warmer and more saturated."); await jump("Submit answer");
   expect(messages()).toContain("1 reply delivered");
   expect(messages()).not.toMatch(/Skipped|Unconfirmed|Snoozed/);
-  await jump("View progress"); expect(tree.root.findByType(FleetBoard).props.tab).toBe("activity");
+  await jump("View progress"); expect(tree.root.findAllByType(FleetBoard)[0]!.props.tab).toBe("activity");
   expect(writes()).toHaveLength(1);
 });

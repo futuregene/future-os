@@ -13,9 +13,12 @@ use tokio::time::timeout;
 
 const BATCH: usize = 8;
 const POLL_MS: i64 = 10_000;
+// A poll that returned no observation proves nothing about the run. Retry it
+// soon instead of hiding the terminal state for another full polling interval.
+const RETRY_MS: i64 = 1_000;
 const STALE_MS: i64 = 5 * 60_000;
 const MISSING: &str = "未能确认这次运行的终态，请查看原会话。 / Run outcome not confirmed. Check the original conversation.";
-const REVIEW: &str = "运行已结束，尚未验收。请对照原要求核实版本和证据。 / Run ended, not verified. Check the version and evidence against the original request.";
+const REVIEW: &str = "本轮已结束，未登记交付。 / Run ended. No delivery recorded.";
 const FAILED: &str = "运行失败或中断，请查看原会话。未自动重试。 / Run failed or was interrupted. Check the original conversation. No automatic retry.";
 const CANCELLED: &str =
     "运行已取消或撤回。未自动重试。 / Run cancelled or withdrawn. No automatic retry.";
@@ -43,7 +46,7 @@ pub(super) fn init(db: &Connection) -> Result<()> {
     .map_err(storage)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Work {
     id: String,
     revision: i64,
@@ -145,11 +148,23 @@ fn record(
         tx.execute(
             "INSERT INTO council_entries(id,project_id,session_id,run_id,kind,title,body,updated_at_ms,
                  status,source_id,evidence)
-             SELECT ?1,project_id,session_id,run_id,'result','待核对 / Review · ' || substr(?2,1,64),?2,?3,
+             SELECT ?1,project_id,session_id,run_id,'result',title,?2,?3,
                  'saved',id,?4 FROM council_entries WHERE id=?5",
             params![uuid::Uuid::new_v4().to_string(), text, at,
-                "Agent 最终回复摘录。请在原工作中核实后再登记交付。 / Agent final reply excerpt. Review the original work before recording delivery.",work.id],
+                "助手回复摘录，不是已验收的成果。 / Reply excerpt, not a verified delivery.",work.id],
         ).map_err(storage)?;
+    }
+    Ok(())
+}
+
+fn release(tx: &Transaction<'_>, work: &[&Work], claim_ms: i64, at: i64) -> Result<()> {
+    for item in work {
+        tx.execute(
+            "UPDATE council_run_checks SET checked_ms=?1
+             WHERE work=?2 AND run=?3 AND checked_ms=?4 AND done=0",
+            params![at - POLL_MS + RETRY_MS, item.id, item.run, claim_ms],
+        )
+        .map_err(storage)?;
     }
     Ok(())
 }
@@ -161,19 +176,24 @@ pub(super) async fn refresh(who: &Account) -> Result<()> {
         return Ok(());
     }
     who.check()?;
-    let Ok(observations) = timeout(Duration::from_secs(6), poll(work)).await else {
-        return Ok(());
-    };
-    if observations.is_empty() {
-        return Ok(());
-    }
+    let observations = timeout(Duration::from_secs(6), poll(work.clone()))
+        .await
+        .unwrap_or_default();
+    let observed: std::collections::HashSet<String> = observations
+        .iter()
+        .map(|(item, _)| item.id.clone())
+        .collect();
     database(who, move |db| {
         mutate(db, |tx| {
             let checked = now();
-            for (work, observed) in observations {
-                record(tx, &work, observed, at, checked)?;
+            for (item, observation) in observations {
+                record(tx, &item, observation, at, checked)?;
             }
-            Ok(())
+            let missed: Vec<_> = work
+                .iter()
+                .filter(|item| !observed.contains(&item.id))
+                .collect();
+            release(tx, &missed, at, checked)
         })
     })
     .await

@@ -301,3 +301,31 @@ fn reviewed_batches_can_extend_only_the_confirmed_project_and_epoch() {
     assert_eq!(projects["projects"].as_array().unwrap().len(), 1);
     assert_eq!(projects["projects"][0]["sessionIds"], json!(["a", "b"]));
 }
+
+#[test]
+fn initial_review_cannot_create_from_a_tiny_or_mixed_selection() {
+    let mut db = setup();
+    db.execute_batch(r#"UPDATE council_discovery SET generation='scan',state='ready',counters='{"minNewSessions":3}';
+        INSERT INTO council_suggestions VALUES(0,'Atlas','[]'),(1,'Birch','[]');
+        INSERT INTO council_suggested_streams VALUES('a',0,'[]'),('b',0,'[]'),('c',0,'[]'),('d',1,'[]');"#).unwrap();
+    for (ids, expected) in [
+        ("a", INVALID),
+        ("ab", INVALID),
+        ("abd", "COUNCIL_STALE"),
+        ("abc", "saved"),
+    ] {
+        let rows: Vec<_> = ids
+            .chars()
+            .map(|id| json!({"id":id.to_string(),"status":"completed","submitStamp":"raw"}))
+            .collect();
+        let mut req = observed(&db, &rows);
+        req["generation"] = "scan".into();
+        let outcome = store_bound(&mut db, &req, false, None, &rows);
+        if expected == "saved" {
+            assert_eq!(outcome.unwrap()["status"], expected);
+        } else {
+            assert_eq!(outcome.unwrap_err(), expected);
+            assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
+        }
+    }
+}

@@ -28,6 +28,24 @@ pub(super) struct Input {
     pub incremental: bool,
 }
 impl Input {
+    // The whole inventory retains at most two short openings per chat.
+    // Only the local tool model can read beyond them, within its own window.
+    pub(super) fn overview(id: String, row: &history::Read) -> (Self, bool) {
+        let mut doc = Self::from_history(id, row, None);
+        let mut more = doc.turns.len() > 2;
+        doc.turns = doc
+            .turns
+            .into_iter()
+            .take(2)
+            .map(|turn| {
+                let short: String = turn.chars().take(480).collect();
+                more |= short.len() < turn.len();
+                short
+            })
+            .collect();
+        (doc, more)
+    }
+
     pub fn from_history(id: String, row: &history::Read, fixed: Option<String>) -> Self {
         let workspace = cluster::workspace(&row.cwd)
             .map(|w| history::clean_label(&w))
@@ -54,11 +72,14 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    // Reuse both names and directions across windows. With many members a
-    // project may span a large number of batches, but it is still one project.
+    // Derive both names and directions from the global overview, never
+    // incrementally from assignments returned for the first window.
     pub(super) fn targets(&self, existing: &[Target]) -> Vec<Target> {
         let mut names = existing.to_vec();
-        for g in &self.groups {
+        let mut ranked = self.groups.iter().collect::<Vec<_>>();
+        ranked.sort_by_cached_key(|g| (std::cmp::Reverse(g.ids.len()), &g.name));
+        // Bound provisional hints, not the set of sessions or real projects.
+        for g in ranked.into_iter().take(128) {
             let target = if let Some(index) = names
                 .iter()
                 .position(|p| p.name.eq_ignore_ascii_case(&g.name))
@@ -69,6 +90,9 @@ impl Plan {
                 names.last_mut().unwrap()
             };
             for tag in g.ids.iter().filter_map(|id| self.streams.get(id)).flatten() {
+                if target.workstreams.len() == 8 {
+                    break;
+                }
                 if !target.workstreams.contains(tag) {
                     target.workstreams.push(tag.clone());
                 }

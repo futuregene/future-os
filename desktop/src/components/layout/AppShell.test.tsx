@@ -2491,6 +2491,23 @@ describe("app shell workspace handlers", () => {
     view.unmount();
   });
 
+  it("starts the CLI adapter setup conversation with the adapter's prompt", async () => {
+    const view = mount(<AppShell />);
+    act(() => railButton(view.container, "rail:settings").click());
+    const settings = children.settingsDialog as { onStartCliSetup: (adapter: "codex" | "opencode" | "agy") => void };
+    await act(async () => {
+      settings.onStartCliSetup("opencode");
+    });
+    expect(mocks.hooks.startNewConversation).toHaveBeenCalledWith(expect.objectContaining({
+      content: i18n.t("settings:providers.opencode.setup.autoPrompt"),
+      mode: "chat",
+      modelId: "future/m1",
+      thinkingLevel: "medium",
+    }));
+    expect((children.settingsDialog as { open: boolean }).open).toBe(false);
+    view.unmount();
+  });
+
   it("starts the coach conversation with the composer's current pick", async () => {
     const view = mount(<AppShell />);
     act(() => railButton(view.container, "rail:skill").click());
@@ -4577,6 +4594,52 @@ describe("app shell keyboard commands", () => {
     // Beta has the newer activity; alpha must still reuse alpha's own conversation.
     expect(mocks.hooks.stagePromptForThread).toHaveBeenCalledWith(alphaThread.id, "Make the header blue", undefined);
     expect(mocks.hooks.startNewConversation).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("sends a paired desktop's app modification through that host's app workspace", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "prepare_app_modify")
+          return { workspace: { id: "ws-remote-apps", name: "应用", path: "/host/apps" }, sessionId: null, threadId: null };
+        if (payload.command.type === "prompt")
+          return { sessionId: "sess-new", threadId: "thread-new" };
+      }
+      return undefined;
+    });
+    const view = mount(<AppShell />);
+    act(() => rail().onChange("apps"));
+    await vi.waitFor(() => expect(children.appsView).toBeTruthy());
+    const onSendRemoteModify = (children.appsView as {
+      onSendRemoteModify: (desktopId: string, appId: string, prompt: string) => Promise<void>;
+    }).onSendRemoteModify;
+    await act(async () => {
+      await onSendRemoteModify("desktop_studio", "trade-os", "Make the header blue");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("remote_peer_request", {
+      command: { appId: "trade-os", type: "prepare_app_modify" },
+      desktopId: "desktop_studio",
+      lane: "list",
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("remote_peer_request", {
+      command: expect.objectContaining({
+        busyPolicy: "enqueue_coalescing",
+        message: "Make the header blue",
+        mode: "workspace",
+        sessionId: "",
+        type: "prompt",
+        workspaceId: "ws-remote-apps",
+      }),
+      desktopId: "desktop_studio",
+      lane: "new",
+    });
     view.unmount();
   });
 

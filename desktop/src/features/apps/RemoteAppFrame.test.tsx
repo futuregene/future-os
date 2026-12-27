@@ -15,7 +15,7 @@ vi.mock("../remote-peer/remotePeerClient", () => ({
   renewRemoteAppToken: (...args: unknown[]) => renewRemoteAppToken(...args),
   requestRemoteAppHttp: (...args: unknown[]) => requestRemoteAppHttp(...args),
 }));
-vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => "dark" }));
+vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => "dark", useThemePalette: () => "futureos" }));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -178,6 +178,125 @@ describe("remote app frame history seam", () => {
 
     expect(adapter.rollback).toHaveBeenCalledWith(APP.id, commits[1]!.sha, true);
     expect(openRemoteApp).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("remote app modification", () => {
+  it("hides the Modify control when the host does not offer modification", async () => {
+    await renderFrame();
+    expect(container.querySelector("[data-testid='remote-app-modify-button']")).toBeNull();
+  });
+
+  it("collects element comments and sends them through the injected modify handler", async () => {
+    const onSendModify = vi.fn();
+    act(() => root.render(
+      <RemoteAppFrame
+        desktopId="desktop_studio"
+        app={APP}
+        active
+        fullscreen={false}
+        onFullscreenChange={vi.fn()}
+        onBack={vi.fn()}
+        onSendModify={onSendModify}
+      />,
+    ));
+    await flush();
+    const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='remote-app-frame']")!;
+    expect(frame).not.toBeNull();
+
+    const button = container.querySelector<HTMLButtonElement>("[data-testid='remote-app-modify-button']")!;
+    expect(button).not.toBeNull();
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-testid='app-modify-app']")).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-app:comment", selector: "main > h1", text: "Token usage", comment: "Make the title larger" },
+        origin: "null",
+        source: frame.contentWindow,
+      }));
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll("[data-testid='app-annotation']")).toHaveLength(1);
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("[data-testid='app-annotation-input']")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      setValue.call(textarea, "Use a lighter palette");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+    });
+    const send = container.querySelector<HTMLButtonElement>("[data-testid='app-modify-send']")!;
+    await act(async () => {
+      send.click();
+      await Promise.resolve();
+    });
+
+    expect(onSendModify).toHaveBeenCalledTimes(1);
+    expect(onSendModify.mock.calls[0]?.[0]).toBe(APP.id);
+    const prompt = String(onSendModify.mock.calls[0]?.[1] ?? "");
+    expect(prompt).toContain("Modify the app \"Token usage\" (subdirectory `token-usage/`):");
+    expect(prompt).toContain("Element `main > h1` (text: Token usage):");
+    expect(prompt).toContain("Make the title larger");
+    expect(prompt).toContain("General:");
+    expect(prompt).toContain("Use a lighter palette");
+    expect(container.querySelector("[data-testid='app-modify-app']")).toBeNull();
+  });
+
+  it("ignores element comments that did not come from the remote app frame", async () => {
+    const onSendModify = vi.fn();
+    act(() => root.render(
+      <RemoteAppFrame
+        desktopId="desktop_studio"
+        app={APP}
+        active
+        fullscreen={false}
+        onFullscreenChange={vi.fn()}
+        onBack={vi.fn()}
+        onSendModify={onSendModify}
+      />,
+    ));
+    await flush();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-testid='remote-app-modify-button']")!.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-app:comment", selector: "body", text: "forged", comment: "forged" },
+        origin: "null",
+        source: window,
+      }));
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll("[data-testid='app-annotation']")).toHaveLength(0);
+  });
+
+  it("passes the modify handler to a remote lite app", async () => {
+    const onSendModify = vi.fn();
+    const inlineLite: AppSummary = {
+      ...APP,
+      id: "quick-reference",
+      title: "Quick reference",
+      hasBackend: false,
+      lite: { title: "Around here", components: [{ type: "text", title: "Cheat sheet", text: "First step" }] },
+    };
+    act(() => root.render(
+      <RemoteAppFrame
+        active
+        app={inlineLite}
+        desktopId="desktop_studio"
+        fullscreen={false}
+        onBack={vi.fn()}
+        onFullscreenChange={vi.fn()}
+        onSendModify={onSendModify}
+      />,
+    ));
+    await flush();
+    expect(container.querySelector("[data-testid='lite-modify-button']")).not.toBeNull();
   });
 });
 

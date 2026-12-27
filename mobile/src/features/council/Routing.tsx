@@ -1,5 +1,5 @@
-import type { CouncilPhase, CouncilReference, CouncilSnapshot, CouncilSuggestion } from "@future-os/remote-protocol";
-import { useState } from "react";
+import { councilAutoIntent, type CouncilIntent, type CouncilPhase, type CouncilReference, type CouncilSnapshot, type CouncilSuggestion } from "@future-os/remote-protocol";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import type { Draft } from "./journal";
@@ -79,6 +79,37 @@ function checkedSuggestion(before: CouncilSnapshot, reply: CouncilSnapshot, targ
 export function suggestionNotice(w: Words) {
   return w("你已开启 Decider。请求建议时，Future 平台可能收到部分草稿、工作阶段、项目名、会话标题和候选模型名，并扣除积分。开启自动分工时，即使不请求建议，发送新工作也可能分享部分草稿和候选模型名并扣费。",
     "Decider may send draft excerpts, the work stage, project names, conversation titles and candidate model names to the Future platform for suggestions. Automatic model selection can also share draft excerpts and model names when you send new work, even if you don’t ask for a suggestion. Both use credits.");
+}
+
+export function automaticNotice(w: Words) {
+  return w("发送时，Decider 可能将草稿片段、阶段和项目名发给 Future 平台并扣费。自动分工还可能发送候选模型名并另扣费。",
+    "On send, Decider may share draft excerpts, stage and project names with Future and use credits. Automatic model selection may also share model names and cost extra.");
+}
+
+/** Only a matching explicit send may continue after inspection. The controller
+ * guards the host generation; the editor also guards navigation and edits. */
+export function useIntentCheck(c: Controller, target: Target) {
+  const editor = useMemo(() => ({ target, data: c.data, journal: c.journal, storageError: c.storageError }), [target, c.data, c.journal, c.storageError]);
+  const [result, setResult] = useState<{ editor: typeof editor; decision: ReturnType<typeof councilAutoIntent> }>();
+  const review = result?.editor === editor ? result : undefined;
+  // Once review replaces Send, a queued tap on the old button is no longer valid.
+  const step = review ?? editor;
+  const active = useRef<typeof step | undefined>(undefined);
+  useLayoutEffect(() => {
+    active.current = step;
+    return () => { active.current = undefined; };
+  }, [step]);
+  const live = () => active.current === step && c.live();
+  async function check(text: string, phase: CouncilPhase, intent: CouncilIntent, deciderRevision: number) {
+    const projectId = target.projectId;
+    const reply = await c.inspect({ op: "suggest", automatic: true, deciderRevision, text, phase, intent: "delegate", projectId });
+    if (!live()) return false;
+    const decision = councilAutoIntent(c.data, reply, text, projectId);
+    if (decision && decision.intent === intent && decision.projectId === projectId) return true;
+    setResult({ editor, decision });
+    return false;
+  }
+  return { live, review, check };
 }
 
 /** Remount for each draft version. A late suggestion can never retarget later edits. */

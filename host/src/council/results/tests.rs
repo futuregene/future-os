@@ -415,6 +415,20 @@ fn rotation_reclaims_crashes_ignores_stale_reads_and_never_fails_an_unknown_run(
 }
 
 #[test]
+fn unobserved_claims_retry_after_a_short_grace_not_a_full_poll_interval() {
+    let mut db = fixture();
+    let claimed = batch(&mut db, CLOCK + 1);
+    assert_eq!(claimed.len(), 1);
+    let checked = CLOCK + 6_001;
+    let items: Vec<_> = claimed.iter().collect();
+    mutate(&mut db, |tx| release(tx, &items, CLOCK + 1, checked)).unwrap();
+    assert!(batch(&mut db, checked + RETRY_MS - 1).is_empty());
+    let retried = batch(&mut db, checked + RETRY_MS);
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].id, claimed[0].id);
+}
+
+#[test]
 fn writeback_revalidates_pause_membership_enabled_work_and_human_decision() {
     for change in ["pause", "move", "disable", "forget", "resolve", "race"] {
         let mut db = fixture();
@@ -490,6 +504,14 @@ async fn refresh_recovers_after_outages_and_a_stalled_catalogue_without_resubmit
     };
     mock.set_down(true);
     refresh(&who).await.unwrap();
+    let released: i64 = db
+        .query_row(
+            "SELECT checked_ms FROM council_run_checks WHERE run=? AND done=0",
+            [&run],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(released <= now() - POLL_MS + RETRY_MS, "{released}");
     mock.set_down(false);
     assert!(mock.requests_of("get_session_presence").is_empty());
     expire();
@@ -713,4 +735,34 @@ fn failed_runs_can_incur_cost_but_estimates_and_ambiguous_models_never_count() {
         );
         assert_eq!(telemetry(&db, &run).unwrap(), valid);
     }
+}
+
+#[tokio::test]
+async fn a_decision_with_leading_prose_is_not_a_result_excerpt() {
+    let _home = TestHome::new("outcome-question");
+    let mock = mock_agent();
+    let mut db = fixture();
+    let work = batch(&mut db, CLOCK).pop().unwrap();
+    let text="The comparison is ready.\n\n```futureos-choice\ntitle: Which design?\ncontext: Select a direction.\noption: dusk | Dusk\noption: dawn | Dawn\n```";
+    assert!(future_agent::prompt::reply_offers_choice(text));
+    mock.push_run_state(&work.run, terminal(&work.run, "completed"));
+    mock.push_typed_data(
+        "get_session_entries",
+        json!({"entries":[answer(&work.run,text)],"nextOffset":0,"total":1,"hasMore":false}),
+    );
+    let agent = crate::agent_client::connect_agent().await.unwrap();
+    finish(
+        &mut db,
+        &work,
+        observe::probe(agent, &work).await.unwrap(),
+        CLOCK,
+    );
+    let rows = entries(&db);
+    assert_eq!(
+        rows.len(),
+        1,
+        "a choice belongs to the inbox only: {rows:?}"
+    );
+    assert_eq!(rows[0]["status"], "accepted");
+    assert!(mock.requests_of("prompt").is_empty());
 }

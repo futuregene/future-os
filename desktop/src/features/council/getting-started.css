@@ -3,7 +3,7 @@
 .cc-practice > summary { color: var(--cc-ink); list-style: none; display: flex; align-items: center; gap: 1rem; padding: .85rem 1.1rem; }
 .cc-practice > summary::-webkit-details-marker { display: none; }
 .cc-practice strong { font-size: 1.03rem; }
-.cc-practice .cc-icon { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: .9rem; background: var(--color-success-soft); color: var(--cc-action); }
+.cc-practice .cc-icon { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: .9rem; background: var(--color-surface-selected); color: var(--cc-action); }
 .cc-practice:nth-of-type(2) .cc-icon { background: var(--color-warning-soft); color: var(--color-warning); }
 .cc-practice:nth-of-type(3) .cc-icon { background: var(--color-surface-subtle); color: var(--cc-ink); }
 .cc-practice[open] > summary > svg:last-child { transform: rotate(180deg); }

@@ -109,15 +109,15 @@ export function Preview({ c, entry, proof }: { c: Controller; entry: CouncilEntr
   const { width, fontScale } = useWindowDimensions();
   const pair = proof.views.length === 2 && width >= 365 && fontScale <= 1.15;
   const artifacts = entry.artifacts ?? [];
+  const details = entry.artifactDigest && <Disclosure label={w("查看交付文件的校验信息", "Delivery file details")}><Text selectable style={s.hint}>SHA-256 · {entry.artifactDigest}</Text></Disclosure>;
+  if (!artifacts.length || !entry.runId || !entry.sessionId) return <>
+    <Text style={s.hint}>{w("没有独立预览，打开原会话不代表验收。", "No separate preview. Opening the conversation does not verify a build.")}</Text>
+    {details}
+  </>;
   return <Card>
-    <Text style={s.title}>{w("查看这次的成果", "Preview the result")}</Text>
-    {entry.artifactDigest && <Disclosure label={w("查看交付文件的校验信息", "Delivery file details")}><Text selectable style={s.hint}>SHA-256 · {entry.artifactDigest}</Text></Disclosure>}
-    {!artifacts.length || !entry.runId || !entry.sessionId ? <Text style={s.hint}>{w("没有独立预览，打开原会话不代表验收。", "No separate preview. Opening the conversation does not verify a build.")}</Text>
-      : <>
-        {artifacts.length > 1 && <Text style={s.hint}>{w("打开两份就能对比。只保留最近打开的两份。", "Open two to compare them. Only the two most recent previews stay here.")}</Text>}
-        {artifacts.map((a, i) => <Action key={a.id} label={`${w("预览", "Preview")} ${i + 1} · ${a.title}${a.id === entry.artifactId ? w(" · 交付版", " · delivered version") : ""}`}
-          disabled={!proof.available || c.locked} onPress={() => void proof.open(a.id)} />)}
-      </>}
+    {artifacts.length > 1 && <Text style={s.hint}>{w("打开两份就能对比。只保留最近打开的两份。", "Open two to compare them. Only the two most recent previews stay here.")}</Text>}
+    {artifacts.map((a, i) => <Action key={a.id} label={`${w("预览", "Preview")} ${i + 1} · ${a.title}${a.id === entry.artifactId ? w(" · 交付版", " · delivered version") : ""}`}
+      disabled={!proof.available || c.locked} onPress={() => void proof.open(a.id)} />)}
     {proof.error && <Text style={s.warn}>{w("预览缺失、内容不符或已过期，请重新核对。", "Preview missing, mismatched or stale. Refresh and check again.")}</Text>}
     <View style={pair ? s.tiles : s.group}>{proof.views.map(p => <View style={[s.group, pair && s.tile]} key={p.id}>
       <Text style={s.title}>{p.title}</Text>
@@ -126,5 +126,6 @@ export function Preview({ c, entry, proof }: { c: Controller; entry: CouncilEntr
         source={{ uri: `data:${p.mime};base64,${p.content}` }} onLoad={() => proof.imageLoaded(p, true)} onError={() => proof.imageLoaded(p, false)} />}
       <Action selected={proof.selected?.id === p.id} disabled={!proof.ready(p) || c.locked} label={proof.selected?.id === p.id ? w("已选中", "Selected") : w("选择这份", "Select this version")} onPress={() => proof.select(p.id)} />
     </View>)}</View>
+    {details}
   </Card>;
 }

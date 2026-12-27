@@ -26,7 +26,7 @@ function Trial({ council, trial }: { council: Council; trial: CouncilTrial }) {
   return (
     <article className="cc-panel cc-pad cc-stack">
       <h3>{title}</h3>
-      <small>{[project?.name ?? projectId, t(`state.${status}`), t("revision", { n: revision })].join(" · ")}</small>
+      <small>{[project?.name ?? projectId, t(`state.${status}`)].join(" · ")}</small>
       <p>{evidence || t("noEvidence")}</p>
       <div className="cc-row">
         {actions[status]?.map(action => (
@@ -114,7 +114,7 @@ function ModelStats({ council }: { council: Council }) {
 function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }) {
   const { t } = useTranslation("council");
   const [draft, setDraft] = useState(policy);
-  const { models, trials, improvements, decider, reviewPolicy, autoOrganize, organizeLocalOnly } = council.snapshot!;
+  const { models, trials, improvements, decider, reviewPolicy, autoOrganize, organizeLocalOnly, autoIntent } = council.snapshot!;
   const authority = [council.binding, council.peer?.bridgeInstanceId, council.problem];
   const choices = Array.from(new Set([...draft.profiles.map(p => p.model), ...models, draft.coordinatorModel].filter(Boolean)));
   const options = choices.map(model => (
@@ -142,20 +142,20 @@ function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }
           {options}
         </select>
       </label>
-      {reviewPolicy && (
+      {!autoIntent && reviewPolicy && (
         <ReviewSettings
           key={JSON.stringify([...authority, reviewPolicy.supportsGlobal && reviewPolicy.revision, reviewPolicy.supportsGlobal])}
           council={council}
         />
       )}
-      <details className="cc-advanced cc-settings-advanced">
+      <details className="cc-advanced cc-settings-advanced" open={autoIntent}>
         <summary>
-          {t("settingsAdvanced")}
+          {t(autoIntent ? "existingRules" : "settingsAdvanced")}
           {advancedDirty && ` · ${t("settingsUnsaved")}`}
         </summary>
         <div className="cc-stack">
-          {autoOrganize !== undefined && <Filing key={JSON.stringify([...authority, autoOrganize, organizeLocalOnly, decider?.revision])} council={council} />}
-          {decider && <Decider key={JSON.stringify([...authority, decider.revision, organizeLocalOnly])} council={council} />}
+          {!autoIntent && autoOrganize !== undefined && <Filing key={JSON.stringify([...authority, autoOrganize, organizeLocalOnly, decider?.revision])} council={council} />}
+          {!autoIntent && decider && <Decider key={JSON.stringify([...authority, decider.revision, organizeLocalOnly])} council={council} />}
           <section className="cc-stack cc-panel cc-pad cc-models">
             <h2>
               <Layers size={19} />
@@ -223,7 +223,7 @@ function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }
                 })}
               </div>
             </details>
-            <ModelStats council={council} />
+            {!autoIntent && <ModelStats council={council} />}
           </section>
           <section className="cc-stack cc-panel cc-pad cc-learning">
             <div className="cc-row">
@@ -253,7 +253,7 @@ function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }
         </div>
       </details>
       <div className="cc-row cc-save-policy" data-clean={!dirty && !invalid}>
-        <small className="cc-grow">{[council.host, t("revision", { n: policy.revision })].join(" · ")}</small>
+        <small className="cc-grow">{council.host}</small>
         {invalid && <small className="cc-warn" role="alert">{t("policyError")}</small>}
         {dirty && <button type="button" onClick={() => setDraft(policy)}>{t("resetPolicy")}</button>}
         <button className="cc-primary" type="button" disabled={!council.writable || invalid || !dirty || council.locked(save)} onClick={() => void council.mutate(save)}>{t("savePolicy")}</button>
@@ -264,7 +264,7 @@ function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }
 
 function Filing({ council }: { council: Council }) {
   const { t } = useTranslation("council");
-  const { autoOrganize, organizeLocalOnly, decider } = council.snapshot!;
+  const { autoOrganize, organizeLocalOnly, decider, autoIntent } = council.snapshot!;
   const [confirming, setConfirming] = useState(false);
   // Explicit enable, even when already on, opts out of local-only analysis.
   // Never send it just to acknowledge a newly provisioned account's default.
@@ -276,7 +276,7 @@ function Filing({ council }: { council: Council }) {
       <div className="cc-row">
         <div className="cc-grow">
           <h3>{t("autoOrganize")}</h3>
-          <p>{t("autoOrganizeHint")}</p>
+          {!autoIntent && <p>{t("autoOrganizeHint")}</p>}
           {local && <small>{t("filingLocal")}</small>}
           {(!autoOrganize && organizeLocalOnly !== undefined) ? <small>{t("filingLocal")}</small> : !local && <small>{t("filingModels")}</small>}
           {autoOrganize && !local && decider?.enabled && <small>{t("decider.history")}</small>}
@@ -288,7 +288,7 @@ function Filing({ council }: { council: Council }) {
           onChange={(value) => {
             if (value && organizeLocalOnly !== undefined)
               void council.mutate({ op: "resumeLocalFiling" });
-            else if (value && decider?.enabled)
+            else if (value && (autoIntent || decider?.enabled))
               setConfirming(true);
             else
               void council.mutate({ op: "setAutoOrganize", enabled: value });
@@ -324,7 +324,8 @@ function Filing({ council }: { council: Council }) {
 function Decider({ council }: { council: Council }) {
   const { t } = useTranslation("council");
   const [confirming, setConfirming] = useState(false);
-  const { enabled, revision } = council.snapshot!.decider!;
+  const { autoIntent, decider } = council.snapshot!;
+  const { enabled, revision } = decider!;
   const change = { op: "setDecider", enabled: !enabled, revision } as const;
   const disabled = !council.writable || council.locked(change);
   return (
@@ -332,7 +333,7 @@ function Decider({ council }: { council: Council }) {
       <div className="cc-row">
         <div className="cc-grow">
           <h3>{t("decider.title")}</h3>
-          {!confirming && <p>{t("decider.hint")}</p>}
+          {!confirming && (autoIntent ? <small>{t("decider.intent")}</small> : <p>{t("decider.hint")}</p>)}
         </div>
         <Switch
           label={t("decider.title")}
@@ -344,6 +345,7 @@ function Decider({ council }: { council: Council }) {
       {confirming && (
         <div className="cc-panel cc-pad cc-stack">
           <strong>{t("decider.ask", { host: council.host })}</strong>
+          {autoIntent && <p>{t("decider.intent")}</p>}
           <p>{t("decider.consent")}</p>
           {council.snapshot!.organizeLocalOnly && <small>{t("filingLocal")}</small>}
           <div className="cc-row">
@@ -366,9 +368,38 @@ function Decider({ council }: { council: Council }) {
   );
 }
 
+function Permissions({ council }: { council: Council }) {
+  const { t } = useTranslation("council");
+  const { policy, trials, improvements, reviewPolicy, decider, autoOrganize, organizeLocalOnly, projects, models } = council.snapshot!;
+  const [manage, setManage] = useState(false);
+  // Default policy is fixed to the host default with passive observation. Do not
+  // offer new overrides, but keep existing restrictions and grants manageable.
+  const custom = policy.frozen || policy.coordinatorModel || policy.profiles.length || policy.mode !== "fixed" || policy.learning !== "observe"
+    || trials.some(trial => actions[trial.status].length) || improvements?.some(item => item.state === "active");
+  const project = projects.find(p => p.id === reviewPolicy?.projectId);
+  // Changes to paid consent invalidate an open confirmation, not just its text.
+  // Do not reset it on ordinary polling of usage counters or review history.
+  const authority = [council.host, council.problem, decider, autoOrganize, organizeLocalOnly, reviewPolicy?.revision];
+  const reviewKey = reviewPolicy && JSON.stringify([...authority, reviewPolicy.supportsGlobal, reviewPolicy.mode, reviewPolicy.model, reviewPolicy.global, reviewPolicy.projectId, reviewPolicy.dailyLimit, reviewPolicy.learn, reviewPolicy.semantic, models, project?.name, project?.revision, project?.paused]);
+  return (
+    <div className="cc-stack cc-permissions">
+      {reviewPolicy && <ReviewSettings key={reviewKey} council={council} />}
+      {decider && <Decider key={JSON.stringify(["decider", ...authority])} council={council} />}
+      {autoOrganize !== undefined && <Filing key={JSON.stringify(["filing", ...authority])} council={council} />}
+      {!!custom && (
+        <>
+          <button className="cc-sub" type="button" aria-expanded={manage} onClick={() => setManage(!manage)}>{t("manageRules")}</button>
+          {manage && <Policy council={council} policy={policy} />}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function CouncilSettings({ council }: { council: Council }) {
   const { t } = useTranslation("council");
   const { enabled, setSettings, snapshot } = council;
+  const key = JSON.stringify([council.binding, council.peer?.bridgeInstanceId, snapshot?.policy.revision]);
   useEffect(() => {
     setSettings(true);
     return () => setSettings(false);
@@ -384,7 +415,7 @@ export function CouncilSettings({ council }: { council: Council }) {
           <h3>{t("enable")}</h3>
           {!enabled && <p>{t("intro")}</p>}
           {enabled && <small>{t("disableHint")}</small>}
-          {enabled && snapshot?.autoOrganize && <small>{t(snapshot.organizeLocalOnly ? "filingLocalStatus" : "filingModelStatus")}</small>}
+          {enabled && !snapshot?.autoIntent && snapshot?.autoOrganize && <small>{t(snapshot.organizeLocalOnly ? "filingLocalStatus" : "filingModelStatus")}</small>}
         </div>
         <Switch checked={enabled} label={t("enable")} disabled={!council.writable} onChange={value => void council.mutate({ op: "enable", enabled: value })} />
       </div>
@@ -398,7 +429,9 @@ export function CouncilSettings({ council }: { council: Council }) {
         </div>
       )}
       <Status council={council} />
-      {enabled && snapshot && <Policy key={JSON.stringify([council.binding, council.peer?.bridgeInstanceId, snapshot.policy.revision])} council={council} policy={snapshot.policy} />}
+      {enabled && snapshot && (snapshot.autoIntent === true
+        ? <Permissions key={key} council={council} />
+        : <Policy key={key} council={council} policy={snapshot.policy} />)}
     </div>
   );
 }

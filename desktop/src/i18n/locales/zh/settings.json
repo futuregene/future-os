@@ -318,6 +318,8 @@
       "title": "Antigravity CLI",
       "hint": "请在主机上安装 agy 并登录。已验证的 Gemini 模型支持图片、音频和 MP4 视频，具体以主机在「模型」中列出的输入类型为准。工具调用由 FutureOS 审批。为避免消耗套餐外积分，使用 ACP 前请在 agy /config 中关闭 Use AI Credits。隐私提醒：在 ACP 模式下，CLI 可能会自动将你的输入（包括媒体附件）另发给其他模型生成标题。费用估算不含这些标题请求。CLI 会附加时间和模型信息，并可能在主机上保存对话历史。所有客户端共享此设置，默认关闭。",
       "setup": {
+        "auto": "让助手帮我安装并登录",
+        "autoPrompt": "帮我在这台电脑上安装并登录 Antigravity CLI（agy），让 FutureOS 可以使用它的模型。\n\n步骤：\n1. 先运行 `future models agy status --json`，确认当前是未安装、需要登录还是不兼容。\n2. 如果未安装或版本不兼容，按 https://antigravity.google/docs/install?tab=cli 安装或更新 Antigravity CLI（agy）；安装前先告诉我准备执行什么命令。\n3. 如果尚未登录，运行 `agy login` 完成 Google 授权；需要我在浏览器里操作时提醒我。\n4. 登录成功后运行 `future models agy recheck`，确认状态变为可用。\n5. 完成后简短告诉我结果。\n\n不要修改其他提供商或设置。",
         "local": "请登录本机的 Antigravity CLI。在浏览器完成 Google 授权后，模型列表会自动刷新。",
         "paired": "请在配对电脑的终端运行下方命令，完成登录后回到这里点「重新检查」。",
         "signIn": "使用 Google 登录",
@@ -347,6 +349,8 @@
       "title": "OpenCode CLI",
       "hint": "使用主机上的 OpenCode Go 模型。所有客户端共享，默认关闭。",
       "setup": {
+        "auto": "让助手帮我安装并登录",
+        "autoPrompt": "帮我在这台电脑上安装并登录 OpenCode CLI，让 FutureOS 可以使用 OpenCode Go 模型。\n\n步骤：\n1. 先运行 `future models opencode status --json`，确认当前是未安装、需要登录还是不兼容。\n2. 如果未安装或版本过旧，按当前系统安装 OpenCode v2（参考 https://opencode.ai/docs/，例如使用对应平台的开源包并确保可执行文件在 PATH 中）；安装前先告诉我准备执行什么命令。\n3. 如果尚未登录，运行 `opencode auth login opencode` 完成设备码或浏览器登录，并把授权链接或验证码发给我。\n4. 登录成功后运行 `future models opencode recheck`，确认状态变为可用。\n5. 完成后简短告诉我结果。\n\n不要修改其他提供商或设置。",
         "local": "请在 OpenCode 应用中连接账号，或在终端运行下方命令，完成后点「重新检查」。"
       },
       "checked": "上次检查：{{time}}",
@@ -370,6 +374,8 @@
       "title": "Codex CLI",
       "hint": "使用主机上的 Codex 账号，所有客户端共享，默认关闭。「超强」和「持续」的实际行为由 Codex CLI 决定。",
       "setup": {
+        "auto": "让助手帮我安装并登录",
+        "autoPrompt": "帮我在这台电脑上安装并登录 Codex CLI，让 FutureOS 可以使用 Codex 账号。\n\n步骤：\n1. 先运行 `future models codex status --json`，确认当前是未安装、需要登录还是不兼容。\n2. 如果未安装或版本不兼容，按当前系统安装或更新 Codex CLI（参考 https://developers.openai.com/codex/cli/，macOS 可用 Homebrew，其他系统用官方安装方式或对应的包管理器）；安装前先告诉我准备执行什么命令。\n3. 如果尚未登录，运行 `codex login` 完成浏览器登录；需要我在浏览器里操作时提醒我。\n4. 登录成功后运行 `future models codex recheck`，确认状态变为可用。\n5. 完成后简短告诉我结果。\n\n不要修改其他提供商或设置。",
         "local": "请在浏览器中登录 Codex，完成后自动刷新模型列表。",
         "signIn": "登录 Codex",
         "waiting": "等待 Codex 授权…",

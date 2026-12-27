@@ -151,6 +151,44 @@ fn evidence(id: &str, name: &str, strong: bool) -> Evidence {
 }
 
 #[test]
+fn startup_deferral_only_blocks_recreating_the_same_old_work() {
+    let mut db = setup();
+    db.execute_batch("UPDATE council_discovery SET generation='first',state='ready'")
+        .unwrap();
+    for id in ["old", "edited", "pending"] {
+        defer(&db, id, "v").unwrap();
+    }
+    let submit = |db: &mut Connection, rows| {
+        let catalog = projects(db).unwrap();
+        mutate(db, |tx| file(tx, &catalog, rows, "offline:")).unwrap();
+    };
+    let old = || evidence("old", "Comet", true);
+    let pending = || evidence("pending", "Wren", true);
+    submit(&mut db, vec![old(), pending()]);
+    assert!(untouched(&db, "old").unwrap());
+    assert!(untouched(&db, "pending").unwrap());
+    let mut edited = evidence("edited", "Comet", true);
+    edited.version = "new".into();
+    submit(&mut db, vec![edited]);
+    assert!(!untouched(&db, "edited").unwrap());
+    // Reconsidering the catalog permits a real append, not an unrelated
+    // singleton based on the same evidence that startup rejected.
+    submit(&mut db, vec![old(), pending()]);
+    assert!(!untouched(&db, "old").unwrap());
+    assert!(untouched(&db, "pending").unwrap());
+    let remaining = || {
+        db.query_row("SELECT count(*) FROM council_discovery_deferred", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(remaining(), 1);
+    db.execute_batch("UPDATE council_settings SET enabled=0")
+        .unwrap();
+    assert_eq!(remaining(), 0);
+}
+
+#[test]
 fn pending_review_owns_sessions_even_without_stream_metadata() {
     for kind in ["legacy", "first", "find"] {
         let mut db = setup();

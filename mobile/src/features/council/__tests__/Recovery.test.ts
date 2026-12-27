@@ -49,7 +49,7 @@ test("error messages explain safe next steps rather than echoing opaque host res
   expect(problem(zh => zh, "COUNCIL_CONFLICT", submit)).toContain("会话是否有新问题或已换项目");
   expect(problem(zh => zh, "COUNCIL_EXPIRED")).toContain("重新拟定");
   expect(problem(zh => zh, "COUNCIL_EXPIRED_UNKNOWN")).not.toContain("重新拟定");
-  for (const [code, phrase] of Object.entries({ CONFLICT: "already handled", ACCESS: "Account", BUSY: "Check", DUTY_BLOCKED: "duty", LIMIT: "limit", MODEL: "Model", TRIAL: "Trial", MEMORY: "memory", UNRECOGNIZED: "declined" })) {
+  for (const [code, phrase] of Object.entries({ CONFLICT: "already handled", ACCESS: "Account", BUSY: "Check", DUTY_BLOCKED: "duty", LIMIT: "limit", MODEL: "model", TRIAL: "Trial", MEMORY: "memory", UNRECOGNIZED: "declined" })) {
     expect(problem((_, en) => en, `COUNCIL_${code} private text`)).toContain(phrase);
     expect(problem(zh => zh, `COUNCIL_${code} private text`)).not.toContain("private text");
   }

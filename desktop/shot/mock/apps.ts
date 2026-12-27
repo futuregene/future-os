@@ -161,6 +161,58 @@ export function appsSnapshot() {
   };
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/**
+ * The self-contained page a paired host returns for `open_app`. The real host
+ * inlines the app's own files and its runtime; a static fixture is enough to
+ * capture the remote app frame's toolbar and modify composer.
+ */
+export function remoteAppBundle(args: { appId?: unknown; appTheme?: unknown } | null | undefined) {
+  const id = String(args?.appId ?? "");
+  const app = APPS.find(item => item.id === id);
+  const title = escapeHtml(app?.title ?? id);
+  const description = escapeHtml(app?.description ?? "");
+  const theme = args?.appTheme === "light" ? "light" : "dark";
+  const html = `<!doctype html><html lang="zh" data-theme="${theme}"><head><meta charset="utf-8">
+<style>
+:root{color-scheme:${theme};--bg:#0e1116;--panel:#161a21;--line:#272d38;--ink:#e7ebf1;--muted:#98a2b3;--accent:#5b8def}
+[data-theme=light]{--bg:#f5f6f8;--panel:#fff;--line:#e2e6ed;--ink:#1b2230;--muted:#657084;--accent:#2f6fde}
+*{box-sizing:border-box}body{margin:0;font:14px/1.55 -apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;padding:18px 24px;border-bottom:1px solid var(--line);background:var(--panel)}h1{margin:0;font-size:16px}.desc{margin:4px 0 0;color:var(--muted);font-size:12px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;padding:24px}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:16px}.label{font-size:11px;color:var(--muted)}.value{margin-top:8px;font-size:22px;font-weight:600}.up{color:#3fb950}.accent{color:var(--accent)}
+</style></head><body><header><div><h1>${title}</h1><p class="desc">${description}</p></div></header>
+<main><div class="card"><div class="label">今日涨跌分布</div><div class="value up">+1.84%</div></div>
+<div class="card"><div class="label">领涨行业</div><div class="value">半导体</div></div>
+<div class="card"><div class="label">宏观情绪</div><div class="value accent">偏积极</div></div>
+<div class="card"><div class="label">数据来源</div><div class="value">trade_os</div></div></main></body></html>`;
+  return {
+    appId: id,
+    title: app?.title ?? id,
+    token: "shot-remote-app-token",
+    html,
+  };
+}
+
+/** The app workspace and reusable conversation a host reports for `prepare_app_modify`. */
+export function remoteAppModifyTarget(appId: string) {
+  const app = appsSnapshot().apps.find(item => item.id === appId);
+  if (!app)
+    return null;
+  return {
+    workspace: { id: "ws_remote_apps", name: "应用", path: "/Users/studio/.future/apps", description: null },
+    sessionId: "rs_forest",
+    threadId: "th_forest",
+  };
+}
+
 /** The settings switch's server side, as `?apps=1` has it. */
 export function appsSetupStatus(enabled: boolean) {
   const runtime = enabled ? { kind: "node", program: "/opt/homebrew/bin/node", version: "v26.3.0" } : null;

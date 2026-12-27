@@ -18,7 +18,7 @@ export function problem(w: Words, code: string, mutation?: CouncilMutation) {
   if (/AGENT|BUSY|PAUSED/.test(code)) return w("助手暂时无法处理。请核对会话和项目状态。", "The assistant can’t act right now. Check the conversation and project.");
   if (/DUTY_BLOCKED/.test(code)) return w("还有照看事项需要这段会话。请先到「长期照看」里处理。", "A duty still uses this conversation. Resolve it first.");
   if (/LIMIT/.test(code)) return w("这台电脑上的记录已满，请先整理旧记录。", "Host limit reached. Clear older records first.");
-  if (/MODEL/.test(code)) return w("模型不可用，请到「军机处设置」核对模型和适用阶段。", "Model unavailable. Check models and phases in Council settings.");
+  if (/MODEL/.test(code)) return w("当前模型暂不可用，请稍后重试，或检查电脑上的模型连接。", "This model isn’t available yet. Try again later or check the model connection on this computer.");
   if (/TRIAL/.test(code)) return w("尚未满足试验条件，请先查看依据和设置。", "Trial requirements not met. Check evidence and policy.");
   if (/MEMORY/.test(code)) return w("请先核对项目记忆的来源和适用范围。", "Check project memory sources and scope first.");
   return w("电脑没有接受这次操作，请核对内容和所选项目。", "Host declined this action. Check the scope and input.");

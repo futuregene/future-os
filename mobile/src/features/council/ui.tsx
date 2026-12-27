@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode, type Ref } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
 import { useTranslation } from "react-i18next";
 import { ChevronDown } from "lucide-react-native";
 import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
+import type { Theme } from "../../theme/theme";
 import { SelectionSheet, type SelectionSheetOption } from "../../components/SelectionSheet";
 import { AppAlert } from "../../components/appAlerts";
 import { CouncilHeadingMark, CouncilIcon } from "./CouncilIcon";
@@ -13,37 +14,39 @@ export function useWords(): Words {
   return i18n?.language?.startsWith("zh") ? (zh => zh) : ((_, en) => en);
 }
 
-const paper = {
-  light: { page: "#F7F6F1", card: "#FFFEFA", ink: "#202F2C", muted: "#52645F", accent: "#1C5147", line: "#DADCD3", wash: "#E4EFE9", warning: "#944211" },
-  dark: { page: "#141E20", card: "#1D2B2D", ink: "#ECF1E9", muted: "#B0C3BB", accent: "#A0DECA", line: "#3E514D", wash: "#27443D", warning: "#FFBD89" },
-};
-export const useInk = () => paper[useTheme().scheme];
+// Use the app palette so system and design themes stay consistent across
+// FutureOS. Accent expresses interaction; semantic colors remain for state.
+function palette(theme: Theme) {
+  const c = theme.colors;
+  return { page: c.canvas, card: c.surface, ink: c.ink, muted: c.inkSoft, accent: c.accent,
+    line: c.line, wash: c.accentSoft, warning: c.warning };
+}
+export const useInk = () => palette(useTheme());
 // The combined view uses the app list's surface. Cards only draw an outline.
 export function useFleetOutline() {
   return { backgroundColor: "transparent", borderColor: useTheme().colors.line };
 }
 export const useStyles = createThemedStyles(theme => {
-  const c = paper[theme.scheme];
-  const serif = Platform.select({ ios: "Georgia", default: "serif" });
+  const c = palette(theme);
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: c.page },
     fleetScreen: { flex: 1, backgroundColor: theme.colors.surface },
     overlay: { ...StyleSheet.absoluteFill, backgroundColor: c.page },
-    inset: { backgroundColor: c.wash, borderRadius: 14, padding: 13, gap: 6 },
+    inset: { backgroundColor: c.wash, borderRadius: 12, paddingHorizontal: 11, paddingVertical: 8, gap: 5 },
     rule: { height: StyleSheet.hairlineWidth, backgroundColor: c.line },
     accent: { fontWeight: "600", color: c.accent, fontSize: theme.font(14), flexShrink: 1 },
     control: { minHeight: 48, minWidth: 48, justifyContent: "center", gap: 5, maxWidth: "100%" },
     fill: { flex: 1, minWidth: 0 },
     row: { flexDirection: "row", alignItems: "center", gap: 8 },
     wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
-    group: { gap: 12 },
-    panel: { minHeight: 48, padding: 14, borderWidth: 1, borderColor: c.line, backgroundColor: c.card, borderRadius: 17, gap: 9 },
-    head: { flexDirection: "row", alignItems: "center", backgroundColor: c.card, paddingHorizontal: 6, borderBottomWidth: 1, borderColor: c.line, minHeight: 58 },
-    foot: { borderTopWidth: 1, borderColor: c.line, paddingVertical: 7, paddingHorizontal: 12, gap: 4, backgroundColor: c.card },
-    device: { minHeight: 48, minWidth: 48, marginLeft: 14, justifyContent: "flex-end", gap: 4 },
+    group: { gap: 9 },
+    panel: { minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: c.line, backgroundColor: c.card, borderRadius: 14, gap: 5 },
+    head: { flexDirection: "row", alignItems: "center", backgroundColor: c.card, paddingHorizontal: 6, borderBottomWidth: 1, borderColor: c.line, minHeight: 50 },
+    foot: { borderTopWidth: 1, borderColor: c.line, paddingVertical: 3, paddingHorizontal: 10, gap: 2, backgroundColor: c.card },
+    device: { minHeight: 48, minWidth: 48, marginLeft: 8, justifyContent: "flex-end", gap: 4 },
     deviceName: { color: c.accent, fontWeight: "500", fontSize: theme.font(13), flexShrink: 1 },
-    brand: { fontFamily: serif, fontSize: theme.font(19), fontWeight: "700", color: c.ink, flexShrink: 1 },
-    hero: { fontFamily: serif, fontSize: theme.font(25), fontWeight: "700", color: c.ink },
+    brand: { fontSize: theme.font(19), fontWeight: "700", color: c.ink, flexShrink: 1 },
+    hero: { fontSize: theme.font(21), fontWeight: "700", color: c.ink },
     title: { color: c.ink, fontSize: theme.font(17), fontWeight: "700", flexShrink: 1 },
     text: { color: c.ink, fontSize: theme.font(16), lineHeight: theme.leading(24), flexShrink: 1 },
     hint: { color: c.muted, fontSize: theme.font(13), lineHeight: theme.leading(20), flexShrink: 1 },
@@ -56,7 +59,7 @@ export const useStyles = createThemedStyles(theme => {
     onPrimary: { color: c.page },
     disabled: { opacity: 0.48 },
     field: { paddingHorizontal: 12, paddingVertical: 10, color: c.ink, backgroundColor: c.card, borderRadius: 13, borderWidth: 1, borderColor: c.line, minHeight: 48, fontSize: theme.font(16) },
-    inputBar: { flexDirection: "row", alignItems: "center", padding: 3, borderRadius: 18, borderWidth: 1, borderColor: c.line, backgroundColor: c.card },
+    inputBar: { flexDirection: "row", alignItems: "center", padding: 1, borderRadius: 16, borderWidth: 1, borderColor: c.line, backgroundColor: c.card },
     flat: { borderWidth: 0, paddingHorizontal: 4, flex: 1 },
     tiles: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 10 },
     tile: { width: "48%" },
@@ -87,7 +90,7 @@ export function Content({ children, covered, testID, onViewport }: PropsWithChil
       offset.current = Math.max(0, contentOffset.y);
       onViewport?.(contentOffset.y, layoutMeasurement.height);
     }}
-    keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: width < 360 ? 12 : 17, gap: 14, width: "100%", maxWidth: 760, alignSelf: "center" }}>{children}</ScrollView>;
+    keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingHorizontal: width < 360 ? 10 : 12, paddingVertical: 8, gap: 9, width: "100%", maxWidth: 840, alignSelf: "center" }}>{children}</ScrollView>;
 }
 export function Disclosure({ label, children, summary }: PropsWithChildren<{ label: string; summary?: ReactNode }>) {
   const [open, setOpen] = useState(false);
@@ -99,11 +102,18 @@ export function Disclosure({ label, children, summary }: PropsWithChildren<{ lab
     {open ? children : summary}
   </View>;
 }
+// On small displays reserve the header for the actual destination, not the wordmark.
+export function useCompactHeader() {
+  const { width, fontScale } = useWindowDimensions();
+  return width < 380 || fontScale > 1.1;
+}
 export function Brand({ ref, onLayout, heading }: { ref?: Ref<ComponentRef<typeof View>>; onLayout?: () => void; heading?: "unfold" | "still" }) {
   const s = useStyles(); const w = useWords(); const ink = useInk();
-  return <View ref={ref} onLayout={onLayout} style={[s.row, { flexShrink: 1 }]}>
+  const compact = useCompactHeader();
+  const label = w("军机处", "Council");
+  return <View ref={ref} onLayout={onLayout} accessible accessibilityRole="header" accessibilityLabel={label} style={[s.row, { flexShrink: 1 }]}>
     {heading ? <CouncilHeadingMark ink={ink.ink} accent={ink.accent} unfold={heading === "unfold"} /> : <CouncilIcon size={28} color={ink.ink} />}
-    <Text numberOfLines={1} style={s.brand}>{w("军机处", "Council")}</Text>
+    {!(heading && compact) && <Text numberOfLines={1} style={s.brand}>{label}</Text>}
   </View>;
 }
 export function Action({ label, onPress, disabled, primary, selected, icon, danger, testID, compact }: {

@@ -1,4 +1,4 @@
-import { useState, type PropsWithChildren } from "react";
+import { useLayoutEffect, useRef, useState, type PropsWithChildren } from "react";
 import { Text, View } from "react-native";
 import { councilComparison, councilPhaseModel, councilPolicyValid, councilSetPhaseModel, type CouncilImprovement, type CouncilPolicy, type CouncilTrial } from "@future-os/remote-protocol";
 import { useAppDialog } from "../../components/useAppDialog";
@@ -46,14 +46,44 @@ function Improvement({ c, item, confirm }: PolicyProps & { item: CouncilImprovem
 }
 
 export function Policy({ c, children }: PropsWithChildren<PolicyProps>) {
+  const w = useWords(); const s = useStyles();
   // Device settings may already be in a native modal. Present confirmations inside it.
   const { alert, dialog } = useAppDialog();
   const confirm: Confirm = (title, message, onPress) => alert(title, message, [
     { text: w("取消", "Cancel"), style: "cancel" }, { text: w("确认", "Confirm"), onPress },
   ]);
+  const { policy, trials, improvements, reviewPolicy, autoIntent } = c.data;
+  const review = reviewPolicy && <ReviewSettings c={c} policy={reviewPolicy} confirm={confirm} />;
+  // Observation is the host default. Historical results alone don't require an editor.
+  const custom = policy.mode !== "fixed" || policy.coordinatorModel || policy.profiles.length || policy.frozen || policy.learning !== "observe"
+    || trials.some(t => t.status !== "rejected" && t.status !== "revoked") || improvements?.some(i => i.state === "active");
+  return <View testID="council-settings" style={s.group}>
+    {dialog}
+    {autoIntent === true ? <>
+      {review}
+      {children}
+      {!!custom && <Disclosure label={w("管理已有规则", "Manage existing rules")}>
+        <ModelPolicy c={c} confirm={confirm} />
+      </Disclosure>}
+    </> : <ModelPolicy c={c} confirm={confirm} review={review}>{children}</ModelPolicy>}
+  </View>;
+}
+
+function ModelPolicy({ c, children, confirm: ask, review }: PropsWithChildren<PolicyProps & { confirm: Confirm; review?: React.ReactNode }>) {
   const w = useWords(); const s = useStyles(); const l = labels(w);
   const { policy, trials, models, improvements } = c.data;
   const [draft, setDraft] = useState<CouncilPolicy>();
+  const ticket = useRef(0);
+  const blocked = c.blocked("savePolicy");
+  useLayoutEffect(() => () => { ticket.current++; }, [c.data, c.host, draft, blocked]);
+  const confirm: Confirm = (title, message, proceed) => {
+    const id = ++ticket.current;
+    ask(title, message, () => {
+      if (ticket.current !== id) return;
+      ticket.current++;
+      proceed();
+    });
+  };
   const current = draft ?? policy;
   const conflict = current.revision !== policy.revision;
   const names = {
@@ -86,18 +116,17 @@ export function Policy({ c, children }: PropsWithChildren<PolicyProps>) {
   function trialRow(t: CouncilTrial) {
     const actions = ({ candidate: ["shadow", "reject"], shadow: ["start", "reject"], trial: ["promote", "reject", "revoke"], stable: ["revoke"], rejected: [], revoked: [] } as const)[t.status];
     return <Card key={t.id}>
-      <Text style={s.hint}>{c.data.projects.find(x => x.id === t.projectId)?.name} · {names[t.status]} · v{t.revision}</Text>
+      <Text style={s.hint}>{c.data.projects.find(x => x.id === t.projectId)?.name} · {names[t.status]}</Text>
       <Text style={s.title}>{t.title}</Text><Text selectable style={s.text}>{t.evidence}</Text>
       <View style={s.wrap}>{actions.map(action => <Action key={action} label={names[action]} disabled={c.blocked("trialControl") || (policy.frozen && action !== "revoke" && action !== "reject")}
         onPress={() => confirm(`${names[action]}?`, `${c.host} · ${t.title}`, () => void c.send({ op: "trialControl", id: t.id, revision: t.revision, action }))} />)}</View>
     </Card>;
   }
-  return <View testID="council-settings" style={s.group}>
-    {dialog}
+  return <>
     <Pick title={w("总管模型", "Coordinator model")} value={current.coordinatorModel} options={[{ value: "", label: w("电脑默认", "Computer default") }, ...options]} onSelect={coordinatorModel => setDraft({ ...current, coordinatorModel })} />
     <Text style={s.hint}>{current.mode === "auto" ? w("自动分工已开启，新会话使用各阶段的模型，不用总管。", "Automatic is on. New conversations use phase models instead of the coordinator.") : explanation[current.mode]}</Text>
-    {c.data.reviewPolicy && <ReviewSettings c={c} policy={c.data.reviewPolicy} confirm={confirm} />}
-    <Disclosure label={w("高级设置", "Advanced settings")}>
+    {review}
+    <Disclosure label={w("高级设置", "Advanced settings")} summary={current.mode === "auto" && c.data.decider?.enabled && <Text style={s.warn}>{explanation.auto}</Text>}>
       {children}
       <View style={s.rule} />
       <Text style={s.title}>{w("按阶段选模型", "Models by phase")}</Text>
@@ -109,7 +138,7 @@ export function Policy({ c, children }: PropsWithChildren<PolicyProps>) {
         onSelect={model => setDraft(councilSetPhaseModel(current, phase, model))} />)}
       {!models.length && <Text style={s.warn}>{w("电脑未列出可选模型，请检查电脑上的模型设置。", "No models listed. Check model settings on the computer.")}</Text>}
       {current.mode === "auto" && !!unassigned.length && <Text style={s.warn}>{w("未指定模型的阶段无法自动派工。", "Unassigned phases cannot start work automatically.")}</Text>}
-      {!!c.data.modelStats?.length && <Disclosure label={w("模型表现与费用", "Model results and costs")}>
+      {!c.data.autoIntent && !!c.data.modelStats?.length && <Disclosure label={w("模型表现与费用", "Model results and costs")}>
         <Text style={s.hint}>{w("按模型和阶段统计。运行结束不代表已验收，费用只汇总有账单的记录。", "By model and phase. Finished work isn’t necessarily verified. Costs include only known charges.")}</Text>
         {c.data.modelStats.map(({ model, phase, attempts, failed, rework, verified, knownCosts, totalCostMicros }) => <View key={`${phase}:${model}`} style={s.inset}>
           <Text selectable style={s.accent}>{l[phase]} · {model}</Text>
@@ -130,16 +159,15 @@ export function Policy({ c, children }: PropsWithChildren<PolicyProps>) {
           onSelect={model => setDraft({ ...current, profiles: [...current.profiles, { model, phases: ["plan"], localOnly: false }] })} />
       </Disclosure>
       <View style={s.rule} />
-      <Text style={s.title}>{w("允许的改进方式", "How to improve")}</Text>
-      <Text style={s.hint}>{names[policy.mode]} · {policy.frozen ? w("改进已暂停", "Frozen") : names[policy.learning]}</Text>
-      <Text style={s.hint}>{w("只观察不会改变做法。选择提出建议后，可以逐条决定是否采用。", "Observation alone changes nothing. Turn on suggestions to review each proposed change.")}</Text>
-      <View style={s.wrap}>{(["off", "observe", "propose", "managed"] as const).map(learning => <Action key={learning} label={names[learning]} selected={learning === current.learning} onPress={() => setDraft({ ...current, learning })} />)}</View>
-      <View style={s.rule} />
-      {!!improvements?.length && <>
-        <Text style={s.text}>{w("采用后，只调整这个项目同一阶段的新工作。最多试 6 次或 30 天，遇到返工、失败或中断就停。不换助手，不增加权限，可随时撤回。", "Only new work in this project and stage changes. Try it for up to six assignments or 30 days. Rework, failure or interruption stops it. No new permissions or change of assistant. Undo it any time.")}</Text>
-        {improvements.map(item => <Improvement key={item.id} c={c} item={item} confirm={confirm} />)}
-      </>}
-      <Action disabled={!!draft || c.blocked("savePolicy")} label={policy.frozen ? w("恢复改进", "Resume improvements") : w("暂停改进", "Pause improvements")} onPress={() => confirm(
+      <Disclosure label={w("允许的改进方式", "How to improve")} summary={<Text style={s.hint}>{policy.frozen ? w("改进已暂停", "Frozen") : names[policy.learning]}</Text>}>
+        <Text style={s.hint}>{w("只观察不会改变做法。选择提出建议后，可以逐条决定是否采用。", "Observation alone changes nothing. Turn on suggestions to review each proposed change.")}</Text>
+        <View style={s.wrap}>{(["off", "observe", "propose", "managed"] as const).map(learning => <Action key={learning} label={names[learning]} selected={learning === current.learning} onPress={() => setDraft({ ...current, learning })} />)}</View>
+        {!!improvements?.length && <>
+          <Text style={s.text}>{w("采用后，只调整这个项目同一阶段的新工作。最多试 6 次或 30 天，遇到返工、失败或中断就停。不换助手，不增加权限，可随时撤回。", "Only new work in this project and stage changes. Try it for up to six assignments or 30 days. Rework, failure or interruption stops it. No new permissions or change of assistant. Undo it any time.")}</Text>
+          {improvements.map(item => <Improvement key={item.id} c={c} item={item} confirm={confirm} />)}
+        </>}
+      </Disclosure>
+      <Action disabled={!!draft || blocked} label={policy.frozen ? w("恢复改进", "Resume improvements") : w("暂停改进", "Pause improvements")} onPress={() => confirm(
         policy.frozen ? w("恢复改进？", "Resume improvements?") : w("暂停改进并停止正在进行的试用？", "Pause improvements and stop active trials?"), c.host, () => save({ ...policy, frozen: !policy.frozen }))} />
       {!!trials.length && <Disclosure label={w("试验与证据", "Trials and evidence")}>
         {trials.map(trialRow)}
@@ -150,10 +178,10 @@ export function Policy({ c, children }: PropsWithChildren<PolicyProps>) {
     {!!draft && <View style={s.group}>
       <Text style={s.hint}>{w("待保存", "Unsaved")} · {names[current.mode]} · {names[current.learning]}</Text>
       <View style={s.wrap}>
-        <Action primary label={w("保存设置", "Save settings")} disabled={conflict || c.blocked("savePolicy") || !valid}
+        <Action primary label={w("保存设置", "Save settings")} disabled={conflict || blocked || !valid}
           onPress={() => confirm(w("保存会使相关试验失效。继续？", "Changes invalidate affected trials. Continue?"), `${c.host} · ${current.coordinatorModel || w("电脑默认", "Computer default")} · ${names[current.mode]} · ${names[current.learning]}`, () => save(current))} />
         <Action label={w("放弃改动", "Discard changes")} onPress={() => setDraft(undefined)} />
       </View>
     </View>}
-  </View>;
+  </>;
 }

@@ -24,7 +24,7 @@ const demo = async (zh = false) => {
   setResponse(await shot("mac", { scopeId: "shot", op: "snapshot" }));
   return response.briefReviews![0]!;
 };
-const openReader = async () => { await mount(screen()); await openCard(response.sessions[0]!.question!.title); };
+const openReader = async () => { await mount(screen()); if (action("All items")) await press("All items"); await openCard(response.sessions[0]!.question!.title); };
 const execute = "Auto-reply and execute";
 async function executionDemo(zh = false) {
   const shot = councilShotRequest(zh, "?council=1&review=1&execute=1");
@@ -59,7 +59,10 @@ test("a dismissed execution confirmation cannot survive a local change back to s
   const confirm = dialogs(); await demo(); await mount(settings()); await press(openAuto); await press("Edit review settings");
   await press(execute); await press(save); await press("Suggest only"); await confirm();
   expect(mutations()).toEqual([]); expect(messages()).not.toContain("excerpts of the original task");
-  await press(execute); await press(save); await press("Edit review settings"); await confirm();
+  await press(execute); await input(limit, "7"); await press(save); await press("Edit review settings"); await confirm();
+  expect(mutations()).toEqual([]);
+  await press(openAuto); await press(openAuto); await press("Edit review settings");
+  expect(field(limit).props.value).toBe("7"); expect(action(execute).props.selected).toBe(true);
   expect(mutations()).toEqual([]);
 });
 

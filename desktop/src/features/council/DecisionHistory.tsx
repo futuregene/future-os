@@ -15,7 +15,7 @@ function categoryKey(category: string) {
 export function Insights({ council }: { council: Council }) {
   const { t } = useTranslation("council");
   const { projects, reviewPolicy } = council.snapshot!;
-  return reviewPolicy?.insights?.map((row) => {
+  const rows = reviewPolicy?.insights?.map((row) => {
     const project = projects.find(p => p.id === row.projectId);
     return (
       <div key={JSON.stringify([row.projectId, row.category])} className="cc-context">
@@ -24,6 +24,14 @@ export function Insights({ council }: { council: Council }) {
       </div>
     );
   });
+  return rows?.length
+    ? (
+        <details className="cc-insights">
+          <summary>{t("reflection.comparisons")}</summary>
+          <div className="cc-stack">{rows}</div>
+        </details>
+      )
+    : null;
 }
 
 // Correct a decision only in the exact concluded conversation. An active run

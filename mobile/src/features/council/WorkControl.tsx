@@ -157,11 +157,11 @@ export function WorkProcess({ c, push, route }: ScreenProps & { route: Extract<R
   }
   const button = (action: Change) => ({ label: names[action], danger: action === "stop", disabled: blocked(action) });
   return <Content testID="council-work-process">
-    <View style={s.row}><Text style={[s.hero, s.fill]}>{entry.title}</Text><Action compact label={w("刷新", "Refresh")} disabled={c.busy} onPress={() => void c.refresh()} /></View>
+    <View style={s.row}><Text accessibilityRole="header" style={[s.title, s.fill]}>{entry.title}</Text><Action compact label={w("刷新", "Refresh")} disabled={c.busy} onPress={() => void c.refresh()} /></View>
     <Text style={s.hint}>{target}</Text>
     <Card>
       <Text style={s.accent}>{summary(w, control)}</Text>
-      <Text selectable style={s.text}>{entry.text}</Text>
+      {entry.text !== entry.title && <Text selectable style={s.text}>{entry.text}</Text>}
       {!!entry.accept && <Text selectable style={s.hint}>{w("验收要求", "Done when")} · {entry.accept}</Text>}
       {!!stop && <Text style={s.warn}>{stopText(w, stop)}</Text>}
       {prompt && <Text style={s.warn}>{w("请先到原会话处理待答问题或授权。", "Handle the question or permission in the original conversation first.")}</Text>}

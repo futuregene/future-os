@@ -12,9 +12,8 @@ export function ProjectPortrait({ c, push, project }: Props) {
   if (!portrait) return null;
   const { focus, recent, workCount, delivered } = portrait;
   return <View testID="council-portrait" style={s.inset}>
-    <Text style={s.hint}>{w("项目概览 · 自动整理", "Project overview · Automatic")}</Text>
     {!!focus.length && <Text style={s.title} numberOfLines={2}>{focus.join("  ·  ")}</Text>}
-    <Text style={s.text}>{w(`${project.sessionIds.length} 段会话 · ${workCount} 项工作 · 已交付 ${delivered}`,
+    <Text style={s.hint}>{w("自动整理", "Automatic")} · {w(`${project.sessionIds.length} 段会话 · ${workCount} 项工作 · 已交付 ${delivered}`,
       `Conversations ${project.sessionIds.length} · Work ${workCount} · Delivered ${delivered}`)}</Text>
     {!!recent.length && <Text style={s.hint}>{w("最近的工作与想法 · 点开核对原记录", "Recent work and ideas · View sources")}</Text>}
     {recent.map(source => {

@@ -461,6 +461,13 @@ where
     {
         return Err(STALE.into());
     }
+    if current.created_by == "council"
+        && current.source_meta["autoSandbox"] == true
+        && !read_only
+        && current.sandbox_tier.as_deref() != Some("auto")
+    {
+        return Err("COUNCIL_PERMISSION".into());
+    }
     if current.event_journal_error.is_some() {
         return Err(UNAVAILABLE.into());
     }
@@ -548,6 +555,26 @@ pub(crate) async fn default_model() -> Result<String> {
     catalog_model(&mut client().await?, None).await
 }
 
+async fn initialize_sandbox(agent: &mut AgentClient, id: &str, tools: bool) -> Result<()> {
+    let policy = future_rpc::proto::SandboxPolicy {
+        tier: "sandbox".into(),
+        reviewer: if tools { "model" } else { "user" }.into(),
+    };
+    let response = execute(agent, cmd::set_sandbox_policy_command(policy, id.into()))
+        .await
+        .map_err(|_| "COUNCIL_PERMISSION")?;
+    let effective = decode::response_data(&response);
+    if tools
+        && (effective["sandboxAvailable"] != true
+            || effective["tier"] != "sandbox"
+            || effective["reviewer"] != "model"
+            || effective["effectiveMode"] != "auto")
+    {
+        return Err("COUNCIL_PERMISSION".into());
+    }
+    Ok(())
+}
+
 pub(crate) async fn create(
     cwd: &str,
     name: &str,
@@ -574,7 +601,7 @@ pub(crate) async fn create(
     }
     // Empty session_id *only*: passing a caller-selected id to new_session
     // would ask the Agent to reopen and reconfigure an existing session.
-    let marker = json!({"councilCreation": uuid::Uuid::new_v4().to_string(), "initialModel": selected, "initialCwd": cwd});
+    let marker = json!({"autoSandbox": !read_only, "councilCreation": uuid::Uuid::new_v4().to_string(), "initialModel": selected, "initialCwd": cwd});
     let mut command = cmd::new_session_command(
         String::new(),
         cwd.into(),
@@ -618,9 +645,11 @@ pub(crate) async fn create(
         )
         .await?;
     }
-    agent_bridge::set_agent_sandbox_policy_tier(&mut agent, id, "manual")
-        .await
-        .map_err(|_| "COUNCIL_PERMISSION")?;
+    // Session-only initialization. The GUI's fallback helper can rewrite
+    // global settings; never do this from a Council dispatch. A successful
+    // RPC can report a downgrade. Fail closed before admitting any tools.
+    let tools = !read_only && fresh.permission_level != "none";
+    initialize_sandbox(&mut agent, id, tools).await?;
     if store::get_app_settings()
         .map_err(|_| UNAVAILABLE)?
         .choice_cards

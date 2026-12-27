@@ -4,6 +4,7 @@ import { TextInput } from "react-native";
 
 test("one sentence starts ordinary work without choosing technical settings", async () => {
   await compose("Make a packing list");
+  expect(messages()).not.toContain("How to help");
   expect(messages()).toContain("What do you need?");
   expect(messages()).toContain("More options");
   expect(messages()).not.toContain("Workspace on host");
@@ -19,8 +20,9 @@ test("one sentence starts ordinary work without choosing technical settings", as
 test("closing options keeps explicit instructions, a named model and shared references visible before sending", async () => {
   response.models = ["press/model"];
   await compose("Check copies");
-  await pick("Project · Create a new project", "atlas");
   await press("More options");
+  await pick("How to help · Auto", "unsupported");
+  await pick("Project · Create a new project", "atlas");
   await input("What counts as done? (optional)", "No purchases");
   await pick("Model · Computer default", "press/model");
   await pick("References · 0", "proof");

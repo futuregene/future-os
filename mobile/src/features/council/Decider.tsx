@@ -28,19 +28,29 @@ export function deciderHistory(w: Words) {
 }
 
 export function DeciderSwitch({ c, host, checking, setting }: {
-  c: Pick<Controller, "blocked" | "send">; host: string; checking: boolean; setting: NonNullable<CouncilSnapshot["decider"]>;
+  c: Pick<Controller, "blocked" | "send"> & { data?: CouncilSnapshot }; host: string; checking: boolean; setting: NonNullable<CouncilSnapshot["decider"]>;
 }) {
   const w = useWords();
   const { alert, dialog } = useAppDialog();
   const disabled = checking || c.blocked("setDecider");
+  const consent = useRef(0);
+  useLayoutEffect(() => () => { consent.current++; }, [c.data, disabled, host]);
+  const intent = c.data?.autoIntent === true && w(
+    "点发送时，Decider 可将清理后的需求和项目名称发给 Future 平台以判断意图。也可协助整理会话和选择模型。使用时消耗账号额度。",
+    "When you tap Send, Decider can share your sanitized request and project names with the Future platform to understand your intent. It can also help file conversations and select models. Uses account credits.");
   const dispatch = w(
     "在「自动分工」模式下，Decider 可从符合条件的模型中为新工作自动选派模型，无需先请求建议。推荐和自动选派都会将工作阶段、草稿片段和候选模型名称发给 Future 平台。不改变默认模型、固定模型和已有会话的模型。",
     "In Automatic mode, Decider can choose among eligible models for new work without a suggestion request. For suggestions and automatic selection, it sends the work stage, draft excerpts and candidate model names to the Future platform. Default and fixed models stay unchanged. Existing conversations keep their models.");
   function change(enabled: boolean) {
     if (disabled || enabled === setting.enabled) return;
-    const save = () => void c.send({ op: "setDecider", enabled, revision: setting.revision });
+    const ticket = ++consent.current;
+    const save = () => {
+      if (ticket !== consent.current) return;
+      consent.current++;
+      void c.send({ op: "setDecider", enabled, revision: setting.revision });
+    };
     if (!enabled) { save(); return; }
-    const message = [host, w("整理历史会话或自动整理新会话时：", "For history scans and automatic filing:"), deciderHistory(w), dispatch];
+    const message = [host, intent, w("整理历史会话或自动整理新会话时：", "For history scans and automatic filing:"), deciderHistory(w), dispatch].filter(Boolean);
     alert(w("开启 Decider？", "Enable Decider?"), message.join("\n"), [
       { text: w("取消", "Cancel"), style: "cancel" }, { text: w("开启", "Enable"), onPress: save },
     ]);
@@ -48,7 +58,7 @@ export function DeciderSwitch({ c, host, checking, setting }: {
   return <>
     {dialog}
     <SettingsSwitch label="Decider" value={setting.enabled} disabled={disabled} onChange={change}
-      description={w("协助整理会话、建议项目和模型。默认关闭，使用时消耗账号额度。",
+      description={intent || w("协助整理会话、建议项目和模型。默认关闭，使用时消耗账号额度。",
         "Helps file conversations and suggest projects and models. Off by default. Uses account credits. ") + dispatch} />
   </>;
 }

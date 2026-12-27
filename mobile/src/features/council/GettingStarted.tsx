@@ -45,7 +45,7 @@ export function Examples({ examplesHidden, hideExamples }: ExampleState) {
 }
 
 type Suggestion = CouncilDiscovery["groups"][number];
-export function ProjectIdea({ c, name, sessions, projectId, projectRevision, generation, workstreams }: Pick<ScreenProps, "c"> & Suggestion) {
+export function ProjectIdea({ c, name, sessions, projectId, projectRevision, generation, workstreams, minNewSessions }: Pick<ScreenProps, "c"> & Suggestion & { minNewSessions?: number }) {
   const w = useWords(); const s = useStyles();
   // A rescan can replace this group without replacing the board snapshot.
   // A native confirmation for the previous generation must expire with it.
@@ -62,7 +62,8 @@ export function ProjectIdea({ c, name, sessions, projectId, projectRevision, gen
   const stale = adding && (!target || target.revision !== projectRevision || target.paused);
   const title = adding ? target?.name ?? name : draft;
   const duplicate = !adding && c.data.projects.some(p => p.name.trim().toLowerCase() === title.trim().toLowerCase());
-  const disabled = stale || duplicate || !title.trim() || !selected.length || !c.data.agentAvailable || c.aging || c.blocked("createFromSessions");
+  const minimum = adding ? 1 : minNewSessions ?? 1;
+  const disabled = stale || duplicate || !title.trim() || !selected.length || selected.length < minimum || !c.data.agentAvailable || c.aging || c.blocked("createFromSessions");
   function create() {
     if (disabled) return;
     const preview = [c.host, title.trim(), ...selected.map(x => `• ${x.title}`)].join("\n");
@@ -84,6 +85,7 @@ export function ProjectIdea({ c, name, sessions, projectId, projectRevision, gen
     {!!workstreams?.length && <Text style={s.hint}>{w("建议方向", "Suggested workstreams")} · {workstreams.join(" · ")}</Text>}
     {duplicate && <Text style={s.warn}>{w("已有同名项目，请换个名称。", "That project name is already in use.")}</Text>}
     <Text style={s.hint}>{w("选择要归入的会话", "Choose conversations")} · {selected.length}/{sessions.length}</Text>
+    {minimum > 1 && <Text style={selected.length < minimum ? s.warn : s.hint}>{w(`首次整理时，至少选 ${minimum} 段会话才能新建项目。`, `For initial setup, select at least ${minimum} conversations to create a project.`)}</Text>}
     {sessions.map(x => {
       if (!x.submitStamp) return <View key={x.id} style={[s.control, s.row]}>
         <Text style={[s.text, s.fill]}>{x.title}</Text><Text style={s.hint}>{w("只读", "Read only")}</Text>

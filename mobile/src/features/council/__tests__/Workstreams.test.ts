@@ -31,7 +31,7 @@ test("overlap is counted once per filter; untagged work stays in All and project
   await press("Print 2"); expect(messages()).toContain("Spring page proofs");
   await press("Paper 0"); expect(messages()).toContain("No conversations in this workstream");
   expect(action("Invitations 1")).toBeUndefined(); expect(action("Cover design")).toBeUndefined();
-  expect(action("Remove empty project").props.disabled).toBe(true);
+  await press("Project settings"); expect(action("Remove empty project").props.disabled).toBe(true);
   expect(messages()).toContain("Preflight check"); expect(action("Memory")).toBeDefined();
   await press("All 3"); expect(action("Printer notes")).toBeDefined(); expect(messages()).toContain("Unsorted proof");
   expect(mutations()).toEqual([]);
@@ -73,10 +73,11 @@ test("creating, renaming and removing use the workstream revision and stable fil
 test("manual choices include overlaps, an explicit empty set, and reset even after the last workstream disappears", async () => {
   const project = response.projects[0]!;
   await openProject(); await press("Cover design");
+  expect(action("Cover")).toBeUndefined(); expect(messages()).toContain("Automatic · Cover · Print"); await press("Workstreams");
   expect(action("Cover").props.selected).toBe(true); expect(action("Print").props.selected).toBe(true);
   expect(action("Use automatic sorting")).toBeUndefined();
   await press("Save selection"); await press("Cover"); await press("Print"); await press("Save selection");
-  await press("Back"); await press("Print proof"); await press("Cover"); await press("Save selection");
+  await press("Back"); await press("Print proof"); await press("Workstreams"); await press("Cover"); await press("Save selection");
   setResponse({ ...response, projects: [{ ...project, workstreamRevision: 5, workstreams: undefined }] }); await more("refresh");
   await press("Use automatic sorting");
   expect(mutations()).toEqual([
@@ -92,10 +93,11 @@ test("host errors retain edits; newer versions require review rather than applyi
   expect(field("Workstream name").props.value).toBe("Proofs"); expect(messages()).toContain("Host declined");
   setResponse({ ...response, projects: [{ ...project, workstreamRevision: 5 }] }); await more("refresh");
   expect(action("Save name").props.disabled).toBe(true); await press("Cancel");
-  await press("Print proof"); await press("Cover");
+  await press("Print proof"); await press("Workstreams"); await press("Cover");
   setResponse({ ...response, projects: [{ ...project, workstreamRevision: 6 }] });
   api.mockRejectedValueOnce(new Error("COUNCIL_STALE")); await press("Save selection");
   expect(action("Save selection").props.disabled).toBe(true); expect(messages()).toContain("Workstreams changed");
+  await press("Workstreams"); expect(messages()).toContain("Workstreams changed"); await press("Workstreams");
   await press("Save selection"); expect(mutations()).toHaveLength(2); await press("Cancel");
   expect(action("Cover").props.selected).toBe(false); expect(action("Save selection").props.disabled).toBe(false);
 });
@@ -127,5 +129,5 @@ test("Chinese demo offers a single horizontal filter row and exact manual choice
   await mount(screen()); await tab(1); await openCard("山行编辑部");
   expect(tree.root.findAllByType(ScrollView).find(x => x.props.testID === "council-workstreams")!.props.horizontal).toBe(true);
   await press("封面 1"); expect(action("打样检查")).toBeUndefined(); await press("春刊封面");
-  expect(action("印刷").props.selected).toBe(true); expect(action("保存选择")).toBeDefined();
+  await press("工作方向"); expect(action("印刷").props.selected).toBe(true); expect(action("保存选择")).toBeDefined();
 });

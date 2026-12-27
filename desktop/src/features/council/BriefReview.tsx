@@ -9,11 +9,18 @@ export function ReviewResult({ council, review }: { council: Council; review: Co
   const stop = { op: "stopReview", id } as const;
   // The record, not the current policy, tells us what the original assignment authorized.
   const execution = review.execute && (status === "queued" || status === "sent");
+  const settled = status === "sent" || status === "answered";
+  const explanation = (
+    <>
+      {reason && <p dir="auto">{reason}</p>}
+      {review.basis && <small dir="auto">{t("reflection.basis", { basis: review.basis })}</small>}
+    </>
+  );
   return (
     <>
       <div className="cc-row">
         <strong>{t(execution ? `briefReview.execution.${status}` : `briefReview.status.${status}`)}</strong>
-        <small className="cc-grow">{model}</small>
+        {!settled && <small className="cc-grow">{model}</small>}
         {(status === "checking" || status === "queued") && (
           <button type="button" className="cc-sub" disabled={!council.writable || council.locked(stop)} onClick={() => void council.mutate(stop)}>
             {t(status === "queued" ? "briefReview.stop" : "briefReview.cancel")}
@@ -21,8 +28,15 @@ export function ReviewResult({ council, review }: { council: Council; review: Co
         )}
       </div>
       {label && <b dir="auto">{t(execution ? `briefReview.execution.${status}Choice` : "briefReview.suggestion", { label })}</b>}
-      {reason && <p dir="auto">{reason}</p>}
-      {review.basis && <small dir="auto">{t("reflection.basis", { basis: review.basis })}</small>}
+      {settled
+        ? (
+            <details>
+              <summary>{t("reflection.reviewDetails")}</summary>
+              <small>{model}</small>
+              {explanation}
+            </details>
+          )
+        : explanation}
       {status === "queued" && <small className="cc-warn">{t(execution ? "briefReview.execution.wait" : "briefReview.wait")}</small>}
     </>
   );

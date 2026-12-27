@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { CouncilInvolvement, CouncilPhase, CouncilReceipt, CouncilReference } from "@future-os/remote-protocol";
+import type { CouncilIntent, CouncilInvolvement, CouncilPhase, CouncilReceipt, CouncilReference } from "@future-os/remote-protocol";
 import { createAsyncOperationQueue } from "../../remote/asyncOperationQueue";
 
 // No host documents, messages, preview data or credentials are cached on disk.
@@ -11,7 +11,9 @@ export interface Draft {
   accept?: string;
   phase?: CouncilPhase;
   involvement?: CouncilInvolvement;
-  intent?: "idea" | "explore" | "delegate" | "duty";
+  intent?: CouncilIntent;
+  // Absent on legacy drafts: opening one must not opt it into Decider.
+  autoIntent?: boolean;
   model?: string;
   check?: string;
   target?: string;
@@ -48,6 +50,7 @@ function validDraft(key: string, draft: Draft) {
     && ["compose", "answer", "duty", "feedback", "outcome", "controlWork"].includes(parts[0])
     && typeof draft?.text === "string"
     && (draft.involvement === undefined || ["delegate", "decisions", "lead"].includes(draft.involvement))
+    && (draft.autoIntent === undefined || typeof draft.autoIntent === "boolean")
     && (draft.intent === undefined || ["delegate", "explore", "idea", "duty"].includes(draft.intent))
     && (!draft.references || (Array.isArray(draft.references) && draft.references.every(r => typeof r?.id === "string" && typeof r.title === "string")))
     && (!draft.selected || (Array.isArray(draft.selected) && draft.selected.every(x => typeof x === "string")));

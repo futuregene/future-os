@@ -237,19 +237,21 @@ it("keeps real deadlines ahead of invitations and gaps even in a partial snapsho
   await render();
   expect(element(".cc-status").textContent).toContain(en.partial);
   const time = formatDateTime(new Date(view.attention[0]!.dueMs!).toISOString(), "en");
-  expect(element(".cc-hero h1")).toBeNull();
-  expect(element(".cc-hero").textContent).not.toContain(time);
+  expect(element(".cc-today h1")).toBeNull();
+  expect(element(".cc-today").textContent).not.toContain(time);
   expect(element(".cc-task .cc-due").textContent).toBe(en.cards.due.replace("{{time}}", time));
   expect(element(".cc-task").textContent).toContain(view.sessions[0]!.question!.title);
   expect(element(".cc-handled article").textContent).toContain(en.daily.accepted);
-  expect(element(".cc-handled details").textContent).toContain(en.daily.sent);
+  expect(element(".cc-handled").hasAttribute("open")).toBe(false);
+  await tap(".cc-handled summary");
+  expect(element(".cc-handled article:last-child").textContent).toContain(en.daily.sent);
   expect(element(".cc-handled").textContent).toContain("Compact");
   expect(element(".cc-handled").textContent).not.toMatch(/Moved|Archived|Human reply|Still pending|Completed/);
   await tap(".cc-handled .cc-source");
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ agentSessionId: "ridge" }));
   view.attention[0]!.dueMs = 10;
   await refresh();
-  expect(element(".cc-hero h1")).toBeNull();
+  expect(element(".cc-today h1")).toBeNull();
   expect(element(".cc-task .cc-due").textContent).toContain(formatDateTime(new Date(10).toISOString(), "en"));
   view.attention = [];
   await refresh();
@@ -268,11 +270,11 @@ it("shows the host deadline without declaring it overdue when the snapshot has n
   view.attention = [{ sessionId: "search", questionId: "search-v5", untilMs: 0, dueMs }];
   await render({ withoutSyncTime: true });
   const time = formatDateTime(new Date(dueMs).toISOString(), "en");
-  expect(element(".cc-hero h1")).toBeNull();
-  expect(element(".cc-hero").textContent).not.toContain(time);
+  expect(element(".cc-today h1")).toBeNull();
+  expect(element(".cc-today").textContent).not.toContain(time);
   expect(element(".cc-task .cc-due").textContent).toBe(en.cards.due.replace("{{time}}", time));
   await render();
-  expect(element(".cc-hero h1")).toBeNull();
+  expect(element(".cc-today h1")).toBeNull();
   expect(element(".cc-task .cc-due").textContent).toBe(en.cards.due.replace("{{time}}", time));
   expect(mutations()).toEqual([]);
 });
@@ -283,12 +285,14 @@ it("keeps a queued auto-reply separate from a decision, receipt or delivery and 
   view.sessions = [session];
   view.briefReviews = [{ id: "queue", status: "queued", sessionId: session.id, projectId: "store", questionId: session.question!.id, model: "example", execute: true, title: session.question!.title, updatedAtMs: 42 }];
   await render();
-  expect(element(".cc-hero h1")).toBeNull();
-  expect(element(".cc-summary").textContent).toContain(zh.daily.queued.replace("{{n}}", "1"));
+  expect(element(".cc-today h1")).toBeNull();
+  expect(element(".cc-automatic details").hasAttribute("open")).toBe(false);
+  expect(element(".cc-automatic summary").textContent).toContain(zh.daily.queued.replace("{{n}}", "1"));
   expect(element(".cc-task").textContent).toContain(zh.briefReview.status.queued);
   expect(element(".cc-summary").textContent).not.toContain(zh.decisionCount.replace("{{n}}", "1"));
   expect(element(".cc-handled")).toBeNull();
-  await click(zh.daily.queued.replace("{{n}}", "1"));
+  await tap(".cc-automatic summary");
+  await tap(".cc-task[data-tone=queued]");
   expect(element(".cc-brief h1").textContent).toBe(session.question!.title);
   expect(mutations()).toEqual([]);
 });
@@ -299,17 +303,17 @@ it("links ready results to the full catalogue and resets older history when retu
   view.briefKeys = [];
   view.moreHistory = true;
   await render();
-  expect(element(".cc-summary").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
-  await tap(".cc-board section:last-child .cc-head button");
-  expect(element(".cc-tile").textContent).toContain(view.entries[0]!.title);
+  expect(element(".cc-result-count").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
+  await tap(".cc-result-count");
+  expect(element(".cc-outcomes .cc-output").textContent).toContain(view.entries[0]!.title);
   await click(en.scan.next);
   expect(board.page).toBe(1);
-  await click(en.briefs);
+  await click(en.results);
   expect(board.page).toBe(1);
-  await click(en.today);
+  await click(en.briefs);
   expect(board.page).toBe(0);
   expect(board.snapshot?.historyPage).toBe(0);
-  expect(element(".cc-summary").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
+  expect(element(".cc-result-count").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
   expect(mutations()).toEqual([]);
 });
 
@@ -328,6 +332,10 @@ it("shows the first page without a page echo and opens the supported duty guide 
   expect(mutations()).toEqual([]);
 });
 
+function projectRow(name: string) {
+  return [...node.querySelectorAll<HTMLButtonElement>(".cc-project-card")].find(item => item.querySelector("h2")?.textContent === name)!;
+}
+
 it("pages only the requested history and retains a focused project page while visiting its entries", async () => {
   view.moreHistory = true;
   view.projects[0]!.sessionIds.push("not-loaded");
@@ -340,7 +348,7 @@ it("pages only the requested history and retains a focused project page while vi
   await click(en.scan.previous);
   expect(board.page).toBe(0);
   await click(en.projects);
-  await tap(".cc-project-card");
+  await act(async () => projectRow(view.projects[0]!.name).click());
   expect(button(en.detach)).toBeUndefined();
   await click(en.scan.next);
   expect(requests[requests.length - 1]).toMatchObject({ op: "snapshot", projectId: "issue", historyPage: 1 });
@@ -372,13 +380,17 @@ it("shows host aggregates but only quotes traceable current project sources, nev
   project.portrait = { focus: ["Indexing", "Indexing"], recent: [view.entries[1]!, view.entries[2]!, entry], workCount: 72, delivered: 15 };
   await render();
   await click(en.projects);
-  const card = element(".cc-project-card:nth-child(2)");
-  expect(card.textContent).toContain("Assignments: 72");
-  expect(card.textContent).toContain("Results: 15");
-  expect(card.textContent).toContain(entry.title);
+  const card = projectRow(project.name);
+  expect(card.textContent).toContain("1 conversation");
+  expect(card.textContent).not.toContain(entry.title);
   expect(card.textContent).not.toContain("Private body");
-  expect(card.querySelectorAll(".cc-focus-tags span")).toHaveLength(1);
   await act(async () => card.click());
+  const sources = element(".cc-project-sources");
+  expect(sources.textContent).toContain("Assignments: 72");
+  expect(sources.textContent).toContain("Results: 15");
+  expect(sources.textContent).toContain(entry.title);
+  expect(sources.textContent).not.toContain("Private body");
+  expect(sources.textContent!.match(/Indexing/g)).toHaveLength(1);
   expect(node.querySelectorAll(".cc-project-sources button")).toHaveLength(1);
   await tap(".cc-project-sources button");
   expect(element(".cc-layer:not([hidden]) > .cc-scroll > .cc-detail h1").textContent).toBe(entry.title);
@@ -423,4 +435,23 @@ it("requires a current named, unassigned conversation and explicit consent, inva
   view.projects[0]!.sessionIds.push("proofs");
   await refresh();
   expect(element(".cc-filing-suggestions")).toBeNull();
+});
+
+it("keeps a single decision, two deliveries and an invitation together on the default wall", async () => {
+  await render();
+  const wall = element(".cc-board .cc-wall");
+  const tones = () => [...wall.children].map(card => card.getAttribute("data-tone"));
+  expect(tones()).toEqual(["decision", "delivered", "verified", "invite"]);
+  expect(wall.dataset.layout).toBe("grid");
+  expect(wall.querySelectorAll("button button")).toHaveLength(0);
+  expect(wall.querySelectorAll(".cc-card-foot")).toHaveLength(4);
+  expect(element(".cc-main-wall [data-tone=invite] .cc-link").textContent).toBe(en.cards.join);
+  expect(element(".cc-main-wall .cc-output .cc-link").textContent).toBe(en.cards.result);
+  expect(wall.querySelectorAll(".cc-output[data-brief-key]")).toHaveLength(0);
+  await click(en.cards.list);
+  expect(wall.dataset.layout).toBe("list");
+  expect(tones()).toEqual(["decision", "delivered", "verified", "invite"]);
+  await tap(".cc-wall .cc-output");
+  expect(element(".cc-detail h1").textContent).toBe(view.entries[0]!.title);
+  expect(mutations()).toEqual([]);
 });

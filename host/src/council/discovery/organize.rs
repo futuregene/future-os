@@ -37,6 +37,12 @@ pub(in crate::council) fn init(db: &Connection) -> Result<()> {
                          THEN 0 ELSE 2 END,'',0,'';
          CREATE TABLE IF NOT EXISTS council_organizer_seen(
            session TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, hint BLOB);
+         CREATE TABLE IF NOT EXISTS council_discovery_deferred(
+           session TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS council_deferred_off AFTER UPDATE OF enabled ON council_settings
+           WHEN NEW.enabled=0 BEGIN DELETE FROM council_discovery_deferred; END;
+         CREATE TRIGGER IF NOT EXISTS council_deferred_member AFTER INSERT ON council_memberships
+           BEGIN DELETE FROM council_discovery_deferred WHERE session=NEW.session_id; END;
          CREATE TABLE IF NOT EXISTS council_filing_suggestions(
            session TEXT PRIMARY KEY NOT NULL REFERENCES council_organizer_seen(session) ON DELETE CASCADE,
            project TEXT NOT NULL REFERENCES council_projects(id) ON DELETE CASCADE,
@@ -480,6 +486,40 @@ impl Evidence {
     }
 }
 
+// Startup leftovers are not fresh evidence on the next organizer tick. Cache
+// the version for both classification routes; a catalog edit invalidates the
+// cache as usual. The separate fence prevents an unrelated edit from causing
+// creation, without blocking a new matching destination or a revised chat.
+const REVIEW: &str = "review:";
+
+// A fresh publication replaces the previous review policy: suggestions keep
+// their own pending fence, while explicitly reviewed singleton work must not
+// stay invisible to background filing just because an earlier startup hid it.
+pub(super) fn reset_deferred(db: &Connection) -> Result<()> {
+    db.execute("DELETE FROM council_discovery_deferred", [])
+        .map_err(storage)?;
+    db.execute(
+        "DELETE FROM council_organizer_seen WHERE version LIKE 'review:%'",
+        [],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+pub(super) fn defer(db: &Connection, id: &str, version: &str) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO council_discovery_deferred VALUES(?,?)",
+        params![id, version],
+    )
+    .map_err(storage)?;
+    db.execute(
+        "INSERT OR REPLACE INTO council_organizer_seen VALUES(?,?,NULL)",
+        params![id, format!("{REVIEW}{version}")],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
 type Input = (String, Option<String>);
 
 async fn read(inputs: Vec<Input>, projects: &[Project]) -> Vec<Evidence> {
@@ -487,7 +527,10 @@ async fn read(inputs: Vec<Input>, projects: &[Project]) -> Vec<Evidence> {
         .map(|(id, seen)| async move {
             let row = timeout(
                 Duration::from_secs(4),
-                history::routine(&id, seen.as_deref()),
+                history::routine(
+                    &id,
+                    seen.as_deref().map(|s| s.strip_prefix(REVIEW).unwrap_or(s)),
+                ),
             )
             .await
             .ok()?
@@ -574,10 +617,18 @@ fn file(
         )
         .map_err(storage)?;
         if let Some(topic) = &row.topic {
-            groups
-                .entry(topic.name.to_lowercase())
-                .or_default()
-                .push(row);
+            let key = topic.name.to_lowercase();
+            if !catalog.iter().any(|p| p.key == key) {
+                let deferred: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM council_discovery_deferred WHERE session=? AND version=?)",
+                    params![row.id, row.version],
+                    |r| r.get(0),
+                ).map_err(storage)?;
+                if deferred {
+                    continue;
+                }
+            }
+            groups.entry(key).or_default().push(row);
         }
     }
     for (key, members) in groups {
@@ -692,7 +743,9 @@ async fn propose(
     let prefix = key.as_str();
     let rows = stream::iter(inputs)
         .map(|(id, seen)| async move {
-            let version = seen.as_deref().and_then(|v| v.strip_prefix(prefix));
+            let version = seen
+                .as_deref()
+                .and_then(|v| v.strip_prefix(prefix).or_else(|| v.strip_prefix(REVIEW)));
             let row = timeout(Duration::from_secs(6), history::for_planner(&id, version))
                 .await
                 .ok()?
