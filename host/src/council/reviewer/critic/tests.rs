@@ -216,6 +216,75 @@ fn unsafe_or_ambiguous_input_defers_whole_not_redacted_or_truncated() {
     assert!(prompt("other/model", &card(), &json!({}), None).is_none());
 }
 
+#[test]
+fn semantic_review_is_strictly_classified_and_never_an_execution_hint() {
+    let mut q = card();
+    assert!(!can_advise(MODEL, &q)); // a canonical projection with an unverified raw reply
+    q["title"] = json!("摘要适合写多长？");
+    let request = advice_prompt(MODEL, &q).unwrap();
+    let wire = request.body.to_string();
+    assert!(!wire.contains("private-question"));
+    let evidence: Value =
+        serde_json::from_str(request.body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        evidence,
+        json!({"title":q["title"],"context":q["context"],"options":[{"label":"简短"},{"label":"详细"}],"preferences":{}})
+    );
+    for bad in [
+        "Publish the draft",
+        "一并删除原文件",
+        "需要工具权限",
+        "Allow access this time",
+        "同意订阅",
+        "Upload my notes",
+        "API key: abc",
+    ] {
+        let mut changed = q.clone();
+        changed["options"][1]["note"] = json!(bad);
+        assert!(!can_advise(MODEL, &changed), "{bad}");
+    }
+    for key in ["brief", "background", "tools"] {
+        let mut changed = q.clone();
+        changed[key] = json!("separate evidence");
+        assert!(!can_advise(MODEL, &changed));
+    }
+    let interpret = |v: &Value| {
+        decode(
+            completion(&v.to_string()).to_string().as_bytes(),
+            &request.ids,
+            request.policy,
+        )
+    };
+    let a = json!({"category":"length","risk":"routine","confidence":1,"choice":1,"reason":"更多细节便于对照。"});
+    let verdict = interpret(&a).unwrap().unwrap();
+    assert!(!verdict.automatic);
+    assert_eq!(verdict.topic.as_deref(), Some("length"));
+    assert_eq!(verdict.selected_id, "detailed");
+    assert!(interpret(&answer()).is_err());
+    for (key, bad) in [
+        ("category", json!("execute")),
+        ("risk", json!(true)),
+        ("tool", json!("run")),
+        ("choice", json!("1")),
+        ("confidence", json!(1.01)),
+    ] {
+        let mut changed = a.clone();
+        changed[key] = bad;
+        assert!(interpret(&changed).is_err(), "{changed}");
+    }
+    for (key, v) in [
+        ("risk", json!("human")),
+        ("category", json!("human")),
+        ("choice", json!("defer")),
+        ("confidence", json!(0.79)),
+        ("reason", json!("Send it now.")),
+    ] {
+        let mut changed = a.clone();
+        changed[key] = v;
+        assert!(interpret(&changed).unwrap().is_none(), "{changed}");
+    }
+}
+
 fn order() -> Value {
     json!({"id":"private-question", "mode":"single", "title":"Which should I write first?",
            "context":"Only the order changes. Both tests and implementation are required.",

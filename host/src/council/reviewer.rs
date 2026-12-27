@@ -7,6 +7,7 @@ use rusqlite::{params, OptionalExtension};
 mod boundary;
 mod critic;
 mod habits;
+mod insights;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -30,11 +31,12 @@ pub(super) fn init(db: &Connection) -> Result<()> {
 pub(super) fn snapshot(db: &Connection, at: i64) -> Result<Value> {
     let mut policy=db.query_row("SELECT revision,iif(mode='auto' AND revision IN (SELECT revision FROM council_review_execute),'execute',mode),
         project,model,daily_limit,learn,iif(day=?1,spent,0),
-        mode<>'off' AND project='' AND revision IN (SELECT revision FROM council_review_global)
+        mode<>'off' AND project='' AND revision IN (SELECT revision FROM council_review_global),
+        mode<>'off' AND revision IN (SELECT revision FROM council_review_semantic)
         FROM council_review_policy",[at/DAY],|r|Ok(json!({
         "revision":r.get::<_,i64>(0)?,"mode":r.get::<_,String>(1)?,"projectId":r.get::<_,String>(2)?,
         "model":r.get::<_,String>(3)?,"dailyLimit":r.get::<_,i64>(4)?,"learn":r.get::<_,bool>(5)?,"today":r.get::<_,i64>(6)?,
-        "supportsGlobal":true,"global":r.get::<_,bool>(7)?
+        "supportsGlobal":true,"global":r.get::<_,bool>(7)?,"semantic":r.get::<_,bool>(8)?
     }))).map_err(storage)?;
     policy["examples"] = if policy["learn"] != true {
         0.into()
@@ -51,18 +53,8 @@ pub(super) fn snapshot(db: &Connection, at: i64) -> Result<Value> {
             |r| Ok(json!({"compared":r.get::<_,i64>(0)?, "agreed":r.get::<_,i64>(1)?})),
         )
         .map_err(storage)?;
-    let mut q = db.prepare("SELECT r.id,e.project,e.session,r.question,r.title,r.model,iif(r.state='sending','unknown',r.state),r.updated,
-        r.selected,r.label,r.reason,r.feedback,EXISTS(SELECT 1 FROM council_review_grants g WHERE g.work=r.work) FROM council_reviews r JOIN council_review_enrolled e USING(work)
-        ORDER BY r.updated DESC,r.rowid DESC LIMIT 24").map_err(storage)?;
-    let reviews = q.query_map([], |r| {
-        let mut item=json!({"id":r.get::<_,String>(0)?,"projectId":r.get::<_,String>(1)?,"sessionId":r.get::<_,String>(2)?,
-          "questionId":r.get::<_,String>(3)?,"title":r.get::<_,String>(4)?,"model":r.get::<_,String>(5)?,"status":r.get::<_,String>(6)?,"updatedAtMs":r.get::<_,i64>(7)?});
-        if r.get::<_,bool>(12)? {item["execute"]=true.into();}
-        for (i,key) in ["selectedId","label","reason","feedback"].iter().enumerate(){
-            if let Some(v)=r.get::<_,Option<String>>(8+i)? {item[*key]=v.into();}
-        }
-        Ok(item)
-    }).map_err(storage)?.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)?;
+    policy["insights"] = insights::summary(db)?;
+    let reviews = insights::recent(db)?;
     Ok(json!({"reviewPolicy":policy,"briefReviews":reviews}))
 }
 
@@ -74,6 +66,10 @@ fn configure(tx: &Transaction<'_>, req: &Value) -> Result<()> {
         .filter(|n| (1..=30).contains(n))
         .ok_or(INVALID)?;
     let learn = mode != "off" && req["learn"].as_bool().ok_or(INVALID)?;
+    let semantic = match req.get("semantic") {
+        None => false,
+        Some(v) => v.as_bool().ok_or(INVALID)? && mode != "off",
+    };
     let global = match req.get("global") {
         None | Some(Value::Bool(false)) => false,
         Some(Value::Bool(true)) if req["projectId"] == "" => true,
@@ -110,6 +106,13 @@ fn configure(tx: &Transaction<'_>, req: &Value) -> Result<()> {
     if execute {
         tx.execute(
             "INSERT INTO council_review_execute VALUES(?)",
+            [revision + 1],
+        )
+        .map_err(storage)?;
+    }
+    if semantic {
+        tx.execute(
+            "INSERT INTO council_review_semantic VALUES(?)",
             [revision + 1],
         )
         .map_err(storage)?;
@@ -168,6 +171,7 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value) -> Result<Value> {
     match field(req,"op")? {
         "setReviewPolicy"=>configure(tx,req)?,
         "reviewFeedback"=>feedback(tx,req,at)?,
+        "reviewPreference"=>insights::preference(tx,req,at)?,
         "stopReview"=>{
             if tx.execute("UPDATE council_reviews SET state='stopped',updated=? WHERE id=? AND state IN ('checking','draft','queued')",params![at,field(req,"id")?]).map_err(storage)?!=1 {return Err(CONFLICT.into());}
         },
@@ -204,7 +208,9 @@ pub(super) fn enroll(
     let phase = field(req, "phase")?;
     let pref = attention::preference(tx, pid, phase)?;
     let participation = pref.as_deref().unwrap_or(field(p, "participation")?);
-    if global && (matches!(participation, "lead" | "explore") || req["intent"] == "explore") {
+    if req["involvement"] == "lead"
+        || (global && (matches!(participation, "lead" | "explore") || req["intent"] == "explore"))
+    {
         return Ok(());
     }
     let delegated = req["intent"] == "delegate" && participation == "delegate";

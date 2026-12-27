@@ -102,3 +102,21 @@ CREATE TABLE IF NOT EXISTS council_review_grants (
 CREATE TRIGGER IF NOT EXISTS council_review_drop_execute AFTER UPDATE OF revision ON council_review_policy BEGIN
     DELETE FROM council_review_execute;
 END;
+
+-- A new revision must explicitly opt in to broader *advice*. A topic supplied
+-- by the critic is never written to council_reviews.category, the exact-card
+-- authorization and learning boundary. Even a downgraded host sees NULL there.
+CREATE TABLE IF NOT EXISTS council_review_semantic(revision INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS council_review_drop_semantic AFTER UPDATE OF revision ON council_review_policy BEGIN
+    DELETE FROM council_review_semantic;
+END;
+CREATE TABLE IF NOT EXISTS council_review_advice(
+    review TEXT PRIMARY KEY REFERENCES council_reviews(id) ON DELETE CASCADE,
+    topic TEXT CHECK(topic IN ('length','layout','order','format','prototype')));
+
+-- Explicit limits are not learned examples. They remain in force until the
+-- user resets them or removes the project, regardless of the review model.
+CREATE TABLE IF NOT EXISTS council_review_ask(
+    project TEXT NOT NULL REFERENCES council_projects(id) ON DELETE CASCADE,
+    category TEXT NOT NULL CHECK(category IN ('length','layout','order','format','prototype')),
+    PRIMARY KEY(project,category));

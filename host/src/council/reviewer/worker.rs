@@ -14,6 +14,8 @@ struct Assessment {
     preferences: Value,
     question: Value,
     work: Option<(String, String)>,
+    advice: bool,
+    allow_queue: bool,
 }
 
 enum Action {
@@ -30,22 +32,35 @@ struct Eligible {
     learn: bool,
     automatic: bool,
     execute: bool,
+    semantic: bool,
 }
 fn eligible(tx: &Connection, session: &str, question: &str, run: &str) -> Result<Option<Eligible>> {
-    tx.query_row("SELECT e.work,e.project,p.model,p.learn,
-        p.mode='auto' AND e.delegated AND coalesce(a.participation,j.participation)='delegate',p.execution
+    let row = tx.query_row("SELECT e.work,e.project,p.model,p.learn,
+        p.mode='auto' AND e.delegated AND coalesce(a.participation,j.participation)='delegate',p.execution,
+        p.revision IN (SELECT revision FROM council_review_semantic)
         FROM council_review_enrolled e JOIN council_review_scope p ON e.revision=p.revision AND e.project=p.project
         JOIN council_bound_runs b ON b.work=e.work AND b.project=e.project AND b.session=e.session
         JOIN council_handoffs h ON h.work=b.work JOIN council_projects j ON j.id=b.project
         LEFT JOIN council_attention_phases a ON a.project_id=b.project AND a.phase=h.phase
         WHERE b.status='accepted' AND e.session=?1 AND b.run=?2
           AND p.execution=EXISTS(SELECT 1 FROM council_review_grants WHERE work=e.work)
+          AND (NOT p.execution OR (e.delegated AND coalesce(a.participation,j.participation)='delegate'))
           AND coalesce(a.participation,j.participation) NOT IN ('lead','explore')
           AND NOT EXISTS(SELECT 1 FROM council_attention_snoozes WHERE session_id=?1 AND question_id=?3)
           AND NOT EXISTS(SELECT 1 FROM council_receipts WHERE session_id=?1 AND (question_id=?3 OR status IN ('pending','unknown')))",
         params![session,run,question],|r|Ok(Eligible {
-            work:r.get(0)?,project:r.get(1)?,model:r.get(2)?,learn:r.get(3)?,automatic:r.get(4)?,execute:r.get(5)?,
-        })).optional().map_err(storage)
+            work:r.get(0)?,project:r.get(1)?,model:r.get(2)?,learn:r.get(3)?,automatic:r.get(4)?,execute:r.get(5)?,semantic:r.get(6)?,
+        })).optional().map_err(storage)?;
+    let Some(mut eligible) = row else {
+        return Ok(None);
+    };
+    // A work-level choice can only narrow the original enrollment. Reused by
+    // valid() both before transmitting evidence and before publishing a vote.
+    let Some(permit) = super::super::control::permit(tx, &eligible.work)? else {
+        return Ok(None);
+    };
+    eligible.automatic &= permit;
+    Ok(Some(eligible))
 }
 
 // Each ticket names one exact answer target. Keep title, model and a short
@@ -74,6 +89,7 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
             learn,
             automatic,
             execute,
+            semantic,
         }) = eligible(tx, sid, key, run)?
         else {
             continue;
@@ -85,11 +101,17 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
         let category = template.filter(|s| {
             boundary::category(q) == Some(*s) && (execute || matches!(*s, "length" | "layout"))
         });
-        // Unsupported execution cards must not reserve a paid slot or
-        // fall back to an ordinary review with a weaker policy.
-        if execute && (!automatic || category.is_none()) {
+        // The broader advice path must not weaken the exact raw template
+        // test, expose an assignment or learn from arbitrary option IDs.
+        let advice = semantic && template.is_none();
+        if execute && category.is_none() && !advice {
             continue;
         }
+        let automatic = automatic
+            && match category {
+                Some(kind) => !insights::asks(tx, &project, kind)?,
+                None => false,
+            };
         let prior=tx.query_row("SELECT id,question,state,updated,selected,category FROM council_reviews WHERE work=?",[&work],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?))).optional().map_err(storage)?;
         if let Some((id, old, state, updated, selected, kind)) = prior {
             if state == "queued"
@@ -130,6 +152,9 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
             continue;
         }
         if candidate.is_none() {
+            if advice && !critic::can_advise(&model, q) {
+                continue;
+            }
             let preferences = if let Some(kind) = category.filter(|_| learn) {
                 habits::counts(tx, &project, kind, at)?
             } else {
@@ -147,10 +172,17 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .map_err(storage)?;
-                if !critic::can_assess_execution(&model, q, &preferences, &task, &accept) {
-                    continue;
+                if advice {
+                    if !critic::safe_assignment(&task, &accept) {
+                        continue;
+                    }
+                    None
+                } else {
+                    if !critic::can_assess_execution(&model, q, &preferences, &task, &accept) {
+                        continue;
+                    }
+                    Some((task, accept))
                 }
-                Some((task, accept))
             } else {
                 None
             };
@@ -164,6 +196,8 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
                     preferences,
                     question: q.clone(),
                     work: contract,
+                    advice,
+                    allow_queue: automatic,
                 },
             ));
         }
@@ -182,19 +216,34 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
         return Ok(None);
     }
     tx.execute("INSERT INTO council_reviews(id,work,question,title,model,state,updated,category) VALUES(?,?,?,?,?,'checking',?,?)",params![job.ticket,work,field(&job.question,"id")?,title,job.model,at,category]).map_err(storage)?;
+    if job.advice {
+        tx.execute(
+            "INSERT INTO council_review_advice(review) VALUES(?)",
+            [&job.ticket],
+        )
+        .map_err(storage)?;
+    }
     Ok(Some(Action::Assess(job)))
 }
 
 pub(super) fn valid(db: &Connection, id: &str, state: &str, scope: &str) -> Result<bool> {
-    let (session,question,run)=db.query_row("SELECT b.session,r.question,b.run FROM council_reviews r JOIN council_bound_runs b USING(work)
-        JOIN council_login l ON l.scope=? WHERE r.id=? AND r.state=?",params![scope,id,state],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional().map_err(storage)?.ok_or(STALE)?;
+    let (session,question,run,work,category,advice)=db.query_row("SELECT b.session,r.question,b.run,b.work,r.category,a.review IS NOT NULL
+        FROM council_reviews r JOIN council_bound_runs b USING(work) LEFT JOIN council_review_advice a ON a.review=r.id
+        JOIN council_login l ON l.scope=? WHERE r.id=? AND r.state=?",params![scope,id,state],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,bool>(5)?))).optional().map_err(storage)?.ok_or(STALE)?;
     binding::check(
         db,
         &json!({"op":"answer","sessionId":session,"questionId":question}),
     )?;
-    Ok(eligible(db, &session, &question, &run)?
-        .ok_or(STALE)?
-        .automatic)
+    let current = eligible(db, &session, &question, &run)?.ok_or(STALE)?;
+    if current.work != work || (advice && !current.semantic) {
+        return Err(STALE.into());
+    }
+    Ok(current.automatic
+        && !advice
+        && match category {
+            Some(kind) => !insights::asks(db, &current.project, &kind)?,
+            None => false,
+        })
 }
 
 // History may veto the model, never authorize it. A split vote has no
@@ -206,6 +255,9 @@ fn consistent(db: &Connection, id: &str, selected: &str) -> Result<bool> {
     let Some((project, category)) = row else {
         return Ok(true);
     };
+    if insights::needs_check(db, id, selected)? {
+        return Ok(false);
+    }
     let label = boundary::preference(&category, selected).ok_or(INVALID)?;
     let counts = habits::counts(db, &project, &category, now())?;
     let support = counts[label].as_u64().unwrap_or_default();
@@ -248,6 +300,13 @@ fn finish(
         .find(|o| o["id"] == verdict.selected_id)
         .and_then(|o| o["label"].as_str())
         .ok_or(INVALID)?;
+    if job.advice {
+        tx.execute(
+            "UPDATE council_review_advice SET topic=? WHERE review=?",
+            params![verdict.topic, job.ticket],
+        )
+        .map_err(storage)?;
+    }
     tx.execute(
         "UPDATE council_reviews SET updated=?1, selected=?2,label=?3,reason=?4,
           state=CASE WHEN ?5 AND category IS NOT NULL THEN 'queued' ELSE 'draft' END WHERE id=?6",
@@ -256,7 +315,10 @@ fn finish(
             verdict.selected_id,
             label,
             verdict.reason,
-            auto && verdict.automatic && consistent(tx, &job.ticket, &verdict.selected_id)?,
+            job.allow_queue
+                && auto
+                && verdict.automatic
+                && consistent(tx, &job.ticket, &verdict.selected_id)?,
             job.ticket
         ],
     )
@@ -281,7 +343,21 @@ pub(in crate::council) fn authorize(
         Reply::Execute => Some(environment.ok_or(STALE)?),
         Reply::Display => None,
     };
+    let (ticket, work): (String, String) = tx
+        .query_row(
+            "SELECT id,work FROM council_reviews WHERE request=? AND state='sending'",
+            [request],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(storage)?
+        .ok_or(STALE)?;
+    if super::super::control::permit(tx, &work)? != Some(true) || !consistent(tx, &ticket, picked)?
+    {
+        return Err(STALE.into());
+    }
     let matched=tx.execute("UPDATE council_reviews AS r SET state='unknown',automatic=1 WHERE r.state='sending' AND r.request=?1
+        AND NOT EXISTS(SELECT 1 FROM council_review_advice WHERE review=r.id)
         AND r.question=?2 AND r.category=?3 AND r.selected=?4 AND r.updated BETWEEN ?7-60000 AND ?7
         AND ((?8 IS NULL AND r.category IN ('length','layout') AND NOT EXISTS(SELECT 1 FROM council_review_grants WHERE work=r.work))
          OR (?8 IS NOT NULL AND EXISTS(SELECT 1 FROM council_review_grants g JOIN council_review_enrolled e USING(work)
@@ -295,20 +371,11 @@ pub(in crate::council) fn authorize(
             LEFT JOIN council_attention_phases a ON a.project_id=b.project AND a.phase=h.phase
             WHERE e.work=r.work AND e.session=?5 AND b.run=?6 AND b.status='accepted'
             AND e.delegated AND p.mode='auto' AND p.execution=(?8 IS NOT NULL)
+            AND NOT EXISTS(SELECT 1 FROM council_review_ask v WHERE v.project=e.project AND v.category=r.category)
             AND coalesce(a.participation,j.participation)='delegate'
             AND NOT EXISTS(SELECT 1 FROM council_attention_snoozes WHERE session_id=?5 AND question_id=?2))",
         params![request,field(req,"questionId")?,category,picked,field(req,"sessionId")?,run,now(),proof]).map_err(storage)?;
     if matched != 1 {
-        return Err(STALE.into());
-    }
-    let ticket: String = tx
-        .query_row(
-            "SELECT id FROM council_reviews WHERE request=?",
-            [request],
-            |r| r.get(0),
-        )
-        .map_err(storage)?;
-    if !consistent(tx, &ticket, picked)? {
         return Err(STALE.into());
     }
     Ok(())
@@ -331,7 +398,9 @@ async fn run(who: &Account, cards: Vec<Card>) -> Result<()> {
         Some(Action::Assess(job)) => {
             let response = match gateway::review_model(&job.model).await {
                 Ok(()) => {
-                    if let Some((task, accept)) = &job.work {
+                    if job.advice {
+                        critic::advise(who, &job.ticket, &job.model, &job.question).await
+                    } else if let Some((task, accept)) = &job.work {
                         critic::assess_execution(
                             who,
                             &job.ticket,
@@ -376,6 +445,9 @@ async fn run(who: &Account, cards: Vec<Card>) -> Result<()> {
 }
 
 #[cfg(test)]
+mod evidence_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -397,6 +469,8 @@ mod tests {
             preferences: json!({}),
             question: json!({}),
             work: None,
+            allow_queue: false,
+            advice: false,
         };
         assert!(valid(&db, "t", "checking", "scope").is_err());
         mutate(&mut db, |tx| finish(tx, "scope", &job, Ok(None), now())).unwrap();

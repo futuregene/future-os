@@ -17,6 +17,7 @@ struct Plan {
     read_only: bool,
     project_rev: Option<i64>,
     new_workspace: Option<PathBuf>,
+    forwarded_from: Option<String>,
 }
 
 enum Admission {
@@ -76,7 +77,7 @@ fn read_only(db: &Connection, req: &Value, project: Option<&str>, state: &Value)
         // chat turn. Refuse without consuming a claim, including on recheck.
         check_confirmed(db, field(req, "sessionId")?, field(req, "requestId")?)?;
     }
-    if req["intent"] == "explore" {
+    if req["intent"] == "explore" || (req["op"] == "submit" && req["involvement"] == "lead") {
         return Ok(true);
     }
     let prior = if req["op"] == "answer" {
@@ -228,6 +229,7 @@ fn admit_request(
         let entry = field(&saved, "entryId")?;
         receipt["entryId"] = entry.into();
         watch::handoff(tx, entry, field(req, "phase")?, now())?;
+        control::register(tx, entry, req)?;
         if let Some(pid) = project.as_deref() {
             context(tx, pid, req, entry)?;
         }
@@ -245,6 +247,7 @@ fn admit_request(
         model,
         project_rev,
         new_workspace,
+        forwarded_from: None,
     }))
 }
 
@@ -275,7 +278,12 @@ fn context(db: &Connection, pid: &str, req: &Value, work: &str) -> Result<String
     let state = ledger::membership(db)?;
     let p = active_project(&state, pid)?;
     let preference = attention::preference(db, pid, phase)?;
-    let involvement = preference.as_deref().unwrap_or(field(p, "participation")?);
+    let original = preference.as_deref().unwrap_or(field(p, "participation")?);
+    let involvement = match req["involvement"].as_str() {
+        Some("lead") => "lead",
+        Some("decisions") if original == "delegate" => "decisions",
+        _ => original,
+    };
     let guidance = match involvement {
         "lead" => {
             "The user leads this stage. Return options and wait for direction before changing work."
@@ -370,6 +378,7 @@ fn continuation(tx: &Transaction<'_>, input: &Value, parent_run: &str) -> Result
         tx.execute("INSERT INTO council_handoffs(work,phase,created_ms)
             SELECT ?1,h.phase,?2 FROM council_handoffs h JOIN council_entries e ON e.source_id=h.work WHERE e.id=?1",
             rusqlite::params![id,at]).map_err(storage)?;
+        control::inherit(tx, &id)?;
         ledger::settle(
             tx,
             &json!({"requestId":key,"status":"pending","entryId":id,"sessionId":sid}),
@@ -441,7 +450,9 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                     }
                     binding::submit_stamp(tx, &input)?;
                     binding::history(tx, session, plan.project.as_deref())?;
-                    if input["op"] == "submit" {
+                    if let Some(work)=plan.forwarded_from.as_deref(){
+                        control::authorize(tx,work,field(&input,"requestId")?)?;
+                    } else if input["op"] == "submit" {
                         if let Some(project) = &plan.project {
                             let work=field(&plan.receipt,"entryId")?;
                             learning::link(tx, work, project, field(&input, "phase")?)?;
@@ -481,19 +492,24 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
 }
 
 pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
-    execute_inner(who, req, None).await
+    execute_inner(who, req, None, None).await
 }
 
 // Only the monitor can request an automatic answer. A wire field,
 // even one carrying the same name, must never change the provenance.
 pub(super) async fn automatic(who: &Account, req: Value, reply: reviewer::Reply) -> Result<Value> {
-    execute_inner(who, req, Some(reply)).await
+    execute_inner(who, req, Some(reply), None).await
+}
+
+pub(super) async fn forward(who: &Account, req: Value, work: String) -> Result<Value> {
+    execute_inner(who, req, None, Some(work)).await
 }
 
 async fn execute_inner(
     who: &Account,
     req: Value,
     automatic: Option<reviewer::Reply>,
+    forwarded_from: Option<String>,
 ) -> Result<Value> {
     let id = field(&req, "requestId")?.to_owned();
     let models = if req["op"] == "submit" && req.get("sessionId").is_none() {
@@ -526,6 +542,7 @@ async fn execute_inner(
         Admission::New(plan) => plan,
     };
     plan.automatic = automatic;
+    plan.forwarded_from = forwarded_from;
     // The reservation above deduplicates simultaneous submissions before any
     // paid selection. Never reroute an explicit model, a reply or a continuation.
     let result = async {

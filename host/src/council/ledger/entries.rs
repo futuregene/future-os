@@ -35,7 +35,12 @@ pub(in crate::council) fn window(
     let runs = Value::Array(
         sessions
             .iter()
-            .filter(|s| s["status"] == "waiting" && s["runId"].is_string())
+            .filter(|s| {
+                matches!(
+                    s["status"].as_str(),
+                    Some("waiting" | "running" | "approval")
+                ) && s["runId"].is_string()
+            })
             .map(|s| s["runId"].clone())
             .collect(),
     );

@@ -4,10 +4,12 @@
 pub(super) mod badge;
 mod catalog;
 mod choice;
+mod control;
 pub(super) mod history;
 #[cfg(test)]
 use catalog::discover;
 pub(crate) use catalog::sessions_page;
+pub(super) use control::{stop_work, work_probe};
 #[cfg(test)]
 mod tests;
 
@@ -89,6 +91,16 @@ async fn catalog(agent: &mut AgentClient) -> Result<Vec<Summary>> {
             && !first.contains("future_tasks_run_envelope")
     });
     Ok(rows)
+}
+
+/// A run-specific observation. A terminal outcome alone never authorizes a
+/// follow-up; compare the saved environment and require a fresh submit stamp.
+#[derive(Debug)]
+pub(in crate::council) struct WorkProbe {
+    pub active: bool,
+    pub ended: bool,
+    pub stamp: Option<String>,
+    pub environment: String,
 }
 
 struct Source {

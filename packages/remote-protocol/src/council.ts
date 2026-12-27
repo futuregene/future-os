@@ -82,7 +82,21 @@ export interface CouncilPreview extends CouncilArtifact {
   /** UTF-8 plain text or standard base64 for raster images; never HTML or a URL. */
   content: string;
 }
+/** A work-specific override can only narrow an existing delegation. */
+export type CouncilInvolvement = 'delegate' | 'decisions' | 'lead';
+export interface CouncilWorkControl {
+  version: number;
+  mode: CouncilInvolvement;
+  paused: boolean;
+  phase: CouncilPhase;
+  readOnly: boolean;
+  active: boolean;
+  stop?: 'requested' | 'ended' | 'unknown';
+  pending?: { kind: 'supplement' | 'redirect'; text: string; atMs: number; state: 'waiting' | 'blocked' | 'sending' | 'unknown' };
+  events: { kind: string; atMs: number; text?: string }[];
+}
 export interface CouncilEntry {
+  control?: CouncilWorkControl;
   artifacts?: CouncilArtifact[];
   artifactId?: string;
   artifactDigest?: string;
@@ -227,6 +241,9 @@ export interface CouncilDiscovery {
   groups: { name: string; sessions: CouncilSession[]; workstreams?: string[]; projectId?: string; projectRevision?: number; generation?: string }[];
 }
 export interface CouncilReviewPolicy {
+  /** Optional paid advice for non-standard questions, never extra execution authority. */
+  semantic?: boolean;
+  insights?: { category: string; compared: number; agreed: number; repeated: number; ask: boolean; projectId: string }[];
   supportsGlobal?: boolean;
   global?: boolean;
   shadow?: { compared: number; agreed: number };
@@ -240,6 +257,12 @@ export interface CouncilReviewPolicy {
   examples: number;
 }
 export interface CouncilBriefReview {
+  workId?: string;
+  category?: string;
+  preference?: 'ask';
+  basis?: string;
+  shadow?: 'agreed' | 'different';
+  nextWorkId?: string;
   execute?: boolean;
   id: string;
   projectId: string;
@@ -255,6 +278,7 @@ export interface CouncilBriefReview {
   feedback?: 'good' | 'bad';
 }
 export interface CouncilSnapshot {
+  workControl?: true;
   reviewPolicy?: CouncilReviewPolicy;
   briefReviews?: CouncilBriefReview[];
   decider?: { enabled: boolean; revision: number };
@@ -298,9 +322,12 @@ export interface CouncilSnapshot {
   agentAvailable: boolean;
 }
 export type CouncilMutation =
-  | ({ op: 'setReviewPolicy' } & Omit<CouncilReviewPolicy, 'today' | 'examples' | 'supportsGlobal' | 'shadow'>)
+  | ({ op: 'setReviewPolicy' } & Omit<CouncilReviewPolicy, 'today' | 'examples' | 'supportsGlobal' | 'shadow' | 'insights'>)
   | { op: 'reviewFeedback'; id: string; feedback: 'good' | 'bad' }
   | { op: 'stopReview'; id: string }
+  | { op: 'reviewPreference'; id: string; action: 'ask' | 'reset' }
+  | { op: 'controlWork'; id: string; revision: number; version: number; sessionId: string; runId: string; projectId?: string;
+      action: 'pause' | 'resume' | 'stop' | 'supplement' | 'redirect' | 'cancelPending' | CouncilInvolvement; text?: string }
   | { op: 'setDecider'; enabled: boolean; revision: number }
   | ({ op: 'workstream'; projectId: string; revision: number } & (
     | { action: 'create'; name: string }
@@ -326,7 +353,7 @@ export type CouncilMutation =
   | { op: 'answer'; sessionId: string; questionId: string; selectedIds: string[]; text: string }
   | ({ op: 'snooze' } & CouncilAttention)
   | ({ op: 'phaseParticipation' } & CouncilPhasePreference)
-  | { op: 'submit'; projectId?: string; sessionId?: string; sessionStamp?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
+  | { op: 'submit'; involvement?: CouncilInvolvement; projectId?: string; sessionId?: string; sessionStamp?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
   | { op: 'saveMemory'; memory: Omit<CouncilMemory, 'id' | 'revision' | 'state'> & { id?: string; revision?: number } }
   | { op: 'saveDuty'; duty: Pick<CouncilDuty, 'projectId' | 'title' | 'sourceId' | 'target' | 'check' | 'freshnessMs' | 'expiresAtMs'> & { id?: string; revision?: number } }
   | { op: 'controlDuty'; id: string; revision: number; action: 'activate' | 'pause' | 'resume' | 'end' }
