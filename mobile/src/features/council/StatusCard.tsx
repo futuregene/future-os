@@ -50,7 +50,7 @@ function useStatus(raw: CardStatus, neutral = false) {
     ...labels(w), decision: w("待决定", "Decision"), invitation: w("共创邀请", "Invitation"),
     later: w("稍后提醒", "Snoozed"), auto: w("等待自动批复", "Auto-reply pending"),
     accepted: w("已送达 · 未确认完成", "Received · completion unconfirmed"),
-    delivered: w("已交付 · 待验收", "Delivered · awaiting review"), completed: w("运行已完成", "Run completed"),
+    completed: w("运行已完成", "Run completed"),
     excerpt: w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered"), check: w("待核对", "Check needed"),
   }[status];
   const [tone, Icon] = states[status];

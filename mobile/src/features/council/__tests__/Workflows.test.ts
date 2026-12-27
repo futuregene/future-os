@@ -154,8 +154,8 @@ test("a question arriving in Activity invalidates an open rework confirmation on
   const confirm = dialogs();
   const work = setupProof(false);
   work.sessionId = "cover";
-  await mount(screen()); await tab(2); await openCard("Spring page proofs");
-  await press("Rework"); await input("Build ID", "draft"); await input("Evidence and environment", "Missing appendix");
+  await mount(screen()); await press("Activity"); await openCard("Spring page proofs");
+  await press("Record delivery and verification (optional)"); await press("Rework"); await input("Build ID", "draft"); await input("Evidence and environment", "Missing appendix");
   await press("Record outcome");
   response.sessions[0]!.runId = work.runId;
   await more("refresh"); await flush();
@@ -198,7 +198,7 @@ test.each(["project", "run", "session", "unassigned", "ambiguous"])("an unrelate
   if (reason === "unassigned") { delete entry.projectId; response.projects[0]!.sessionIds = []; }
   if (reason === "ambiguous") response.projects.push({ ...response.projects[0]!, id: "duplicate" });
   await mount(screen()); await openCard("Spring page proofs");
-  expect(action("Record outcome")).toBeDefined();
+  await press("Record delivery and verification (optional)"); expect(action("Record outcome")).toBeDefined();
   expect(action("Open question")).toBeUndefined();
 });
 
@@ -298,7 +298,7 @@ test("changed references and unknown models invalidate suggestions without repla
 test("marking and forgetting records never verify the result; manual delivery does not bind a preview", async () => {
   const confirm = dialogs(); setupProof(false); await mount(screen()); await press("All items"); await openCard("Spring page proofs");
   await press("View project"); await press("Back");
-  await press("Rework"); await press("Delivered"); await press("Manual delivery without a preview");
+  await press("Record delivery and verification (optional)"); await press("Rework"); await press("Delivered"); await press("Manual delivery without a preview");
   await input("Build ID", "r4"); await input("Evidence and environment", "Saw the proof");
   await press("Record outcome"); await confirm(); expect(mutations()[0]).not.toHaveProperty("artifactId");
   await openCard("Spring page proofs"); await press("Mark read"); await press("Pin"); await press("Fold");
@@ -408,7 +408,7 @@ test("disabled checks and previews cannot act during a refresh or authorize a ch
   const blank = proof(a.id, a.title, " ");
   expect(checkedPreview({ ...response, preview: blank }, "shot", entry, a.id)).toBeUndefined();
   await mount(screen()); await press("All items"); await openCard("Spring page proofs");
-  await press("Record outcome"); expect(mutations()).toEqual([]);
+  await press("Record delivery and verification (optional)"); await press("Record outcome"); expect(mutations()).toEqual([]);
   let resolve!: (value: CouncilSnapshot) => void;
   api.mockImplementationOnce(async () => response).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
   await more("refresh");
@@ -510,7 +510,7 @@ test("a rejected delivery or deletion cannot clear evidence, and reselecting a p
   expect(messages()).toContain("Match dimensions"); expect(action("Unpin")).toBeDefined(); expect(action("Mark unread")).toBeDefined();
   await press("Draft a preview request"); await input("What do you need?", "my request"); await press("Back");
   await press("Draft a preview request"); expect(field("What do you need?").props.value).toBe("my request"); await press("Back");
-  await press("Delivered"); await input("Evidence and environment", "tested"); expect(action("Record outcome").props.disabled).toBeTruthy();
+  await press("Record delivery and verification (optional)"); await press("Delivered"); await input("Evidence and environment", "tested"); expect(action("Record outcome").props.disabled).toBeTruthy();
   await press("Rework"); await press("Record outcome"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
   expect(field("Evidence and environment").props.value).toBe("tested");
   await press("Forget record"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
@@ -535,7 +535,7 @@ test("unassigned results and an empty project remain visible after rejected dele
 
 test("an unbound delivered version cannot silently acquire an unrelated preview on a second record", async () => {
   const entry = setupProof(false); entry.status = "delivered"; entry.buildId = "v3";
-  await mount(screen()); await openCard(entry.title); await press("Delivered");
+  await mount(screen()); await openCard(entry.title); await press("Record delivery and verification (optional)"); await press("Delivered");
   expect(action("Manual delivery without a preview")).toBeUndefined();
   expect(messages()).toContain("Manual evidence only");
 });

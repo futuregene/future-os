@@ -390,6 +390,7 @@ test("two independent previews can be compared; only the chosen digest and ID ar
   await press("File details · First");
   expect(messages()).toContain(a.digest);
   await press("Select this version");
+  await press("Record delivery and verification (optional)");
   await act(async () => field("Build ID").props.onChangeText("r4"));
   await act(async () => field("Evidence and environment").props.onChangeText("Tested print margins"));
   expect(action("Record outcome").props.disabled).toBeFalsy();
@@ -405,6 +406,7 @@ test("a bound build needs the same preview and digest before verification; a dif
   setupProof(true);
   await mount(createElement(CouncilScreen, props));
   await openCard("Spring page proofs");
+  await press("Record delivery and verification (optional)");
   await act(async () => field("Evidence and environment").props.onChangeText("Proof checked"));
   expect(action("Record outcome").props.disabled).toBe(true);
   api.mockResolvedValueOnce({ ...response, preview: b }).mockResolvedValueOnce({ ...response, preview: { ...a, content: "Changed" } }).mockResolvedValueOnce({ ...response, preview: a });
@@ -495,7 +497,7 @@ test("a saved excerpt with a missing source does not claim delivery or open a di
   const original = response.entries[0]!;
   response.entries = [{ ...original, status: "saved", kind: "result", buildId: undefined, sessionId: "missing" }];
   await mount(createElement(CouncilScreen, props));
-  await openCard(original.title);
+  await press("All items"); await openCard(original.title);
   expect(messages()).toContain("Run excerpt · not delivered");
   expect(messages()).toContain("No separate preview");
   expect(action("Record outcome")).toBeUndefined();

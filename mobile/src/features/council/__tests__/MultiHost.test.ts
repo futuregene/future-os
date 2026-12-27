@@ -63,7 +63,7 @@ test("work controls and reply preferences use the tapped computer, even when wor
     const shot = await councilShotRequest(false, "?council=1&controls=1")("mac", { op: "snapshot", scopeId: "shot" });
     Object.assign(data, shot, { scopeId: data.scopeId });
   }
-  await enter(); await tab(2);
+  await enter(); await jump("Activity");
   const card = tree.root.findAllByType(WorkCard).find(row => row.props.host === "Studio B")!;
   const add = card.findAllByType(Action).find(button => button.props.label === "Add detail")!;
   await act(async () => add.props.onPress()); await load();
@@ -74,6 +74,24 @@ test("work controls and reply preferences use the tapped computer, even when wor
     ["B", expect.objectContaining({ op: "controlWork", action: "supplement", text: "Check dates", scopeId: "account-B", id: "check", runId: "check-pages" })],
     ["B", expect.objectContaining({ op: "reviewPreference", id: "check-layout", action: "ask", scopeId: "account-B" })],
   ]);
+});
+
+test("Results resolves continuation and excerpt IDs within one host and keeps feedback on its exact pairing", async () => {
+  host("A").desktops = devices.slice(0, 2);
+  const a = host("A").data, b = host("B").data;
+  const proof = a.entries[0]!;
+  a.entries.push({ ...proof, id: "new", title: "Superseding work", sourceId: proof.id, status: "accepted" },
+    { ...proof, id: "partial", title: "Only an excerpt", sourceId: "new", kind: "result", status: "saved", text: "First page only" });
+  b.entries[0]!.seen = true;
+  await enter(); await jump("Activity"); await jump("Back"); expect(props.onBack).not.toHaveBeenCalled();
+  await tab(2); expect(messages()).toContain("First page only");
+  expect(tree.root.findAllByProps({ accessibilityLabel: "Studio A · Spring page proofs" })).toHaveLength(0);
+  await jump("Studio A · Only an excerpt"); expect(messages()).toContain("Run excerpt · not delivered"); await jump("Back");
+  await jump("Studio B · Spring page proofs");
+  expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe("Studio B");
+  await input("Feedback · r3", "Keep this layout"); await jump("Record feedback only");
+  expect(writes()).toEqual([["B", expect.objectContaining({ op: "feedback", sourceId: "proof", scopeId: "account-B", buildId: "r3" })]]);
+  await jump("Back"); expect(tree.root.findByType(FleetBoard).props.tab).toBe("results");
 });
 
 test("five independent hosts with colliding IDs: sequential decisions go to the originating scope, never the active chat", async () => {
@@ -292,6 +310,6 @@ test("a single question also has a clear next step and a shortcut to the activit
   await jump("Review →"); await press("Dusk. Warmer and more saturated."); await jump("Submit answer");
   expect(messages()).toContain("1 reply delivered");
   expect(messages()).not.toMatch(/Skipped|Unconfirmed|Snoozed/);
-  await jump("View progress"); expect(tree.root.findByType(FleetBoard).props.tab).toBe("activity");
+  await jump("View progress"); expect(tree.root.findAllByType(FleetBoard)[0]!.props.tab).toBe("activity");
   expect(writes()).toHaveLength(1);
 });

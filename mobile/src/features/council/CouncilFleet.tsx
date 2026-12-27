@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Activity, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ScrollText } from "lucide-react-native";
+import { PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ScrollText } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { computerLabel } from "../../remote/deviceName";
 import { SelectionSheet } from "../../components/SelectionSheet";
@@ -9,6 +9,7 @@ import { Action, Brand, Content, useFleetOutline, useInk, useStyles, useWords } 
 import { ownerKey, type Origin, type Feed, type Progress, type Step, type Ticket, type Visit } from "./fleet";
 import { FleetFeed, deviceKey, type Device, type Reading } from "./FleetFeed";
 import { ReviewSummary } from "./ReviewSummary";
+import { ActivityLink } from "./Outcomes";
 import { FleetBoard } from "./FleetBoard";
 import { answerKey, questions, type Route, type Tab } from "./routes";
 
@@ -77,11 +78,12 @@ export function Fleet({ onBack, settings, detail }: {
   };
   const ready = current && identity(current.owner);
   const sent = batch?.results.filter(x => x === "sent").length ?? 0;
+  const leave = () => { if (tab === "activity") selectTab("today"); else onBack(); };
   useEffect(() => {
     if (ready) return;
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => { if (covered) back(); else onBack(); return true; });
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => { if (covered) back(); else leave(); return true; });
     return () => sub.remove();
-  }, [covered, ready, onBack]);
+  });
   const all = w("全部电脑", "All computers");
   const titles = { filter: w("筛选电脑", "Filter computers"), work: w("在哪台电脑上开始？", "Where should work start?"),
     computer: w("打开单台电脑", "Open one computer"), more: w("更多", "More"), settings: w("设置哪台电脑？", "Which computer’s settings?") };
@@ -106,7 +108,8 @@ export function Fleet({ onBack, settings, detail }: {
     else if (machine?.reading.state === "ready") open(machine.reading.feed, menu === "work" ? { page: "compose", target: {} } : undefined);
   };
   const unavailable = focused ? focused.reading.state !== "ready" : feeds.length !== machines.length;
-  const tabs = [["today", w("奏折", "Today"), ScrollText], ["projects", w("项目", "Projects"), Folder], ["activity", w("运行中", "Activity"), Activity]] as const;
+  const board = { feeds: visible, unavailable, open, review, browse: (feed: Feed) => open(feed), openActivity: () => selectTab("activity") };
+  const tabs = [["today", w("奏折", "Today"), ScrollText], ["projects", w("项目", "Projects"), Folder], ["results", w("成果", "Results"), PackageOpen]] as const;
   const padding = { paddingTop: safe.top, paddingBottom: safe.bottom, paddingLeft: safe.left, paddingRight: safe.right };
   return <View style={s.fleetScreen}>
     {machines.map(({ device, key }) => <DesktopScope key={key} desktopId={device.desktopId}>
@@ -114,7 +117,7 @@ export function Fleet({ onBack, settings, detail }: {
     </DesktopScope>)}
     <View style={[s.fleetScreen, padding, covered && { display: "none" }]} accessibilityElementsHidden={covered} importantForAccessibility={covered ? "no-hide-descendants" : "auto"}>
       {!covered && <View style={[s.head, outline]}>
-        <Pressable accessibilityLabel={w("返回", "Back")} accessibilityRole="button" style={s.touch} onPress={onBack}><ChevronLeft color={ink.ink} size={22} /></Pressable>
+        <Pressable accessibilityLabel={w("返回", "Back")} accessibilityRole="button" style={s.touch} onPress={leave}><ChevronLeft color={ink.ink} size={22} /></Pressable>
         <Brand heading="unfold" />
         <Pressable accessibilityLabel={titles.filter} testID="fleet-filter" accessibilityRole="button" style={[s.row, s.fill, s.device]} onPress={() => setMenu("filter")}>
           <Text style={s.deviceName} numberOfLines={1}>{focused?.device.name ?? w("全部电脑", "All")}</Text><ChevronDown size={15} color={ink.accent} />
@@ -131,15 +134,22 @@ export function Fleet({ onBack, settings, detail }: {
       {recipient && <View style={[s.note, s.row, outline]}>
         <Text style={[s.accent, s.fill]} accessibilityLiveRegion="polite">{notice.kind === "idea"
           ? w(`想法已保存在「${recipient.name}」，没有开始工作。`, `Idea saved on ${recipient.name}. No work started.`)
-          : w(`「${recipient.name}」已收到。到「运行中」查看进展。`, `${recipient.name} received your request. See Activity for progress.`)}</Text>
+          : w(`「${recipient.name}」已收到。交付后可在「成果」查看。`, `${recipient.name} received your request. Deliveries will appear in Results.`)}</Text>
         <Action compact label={w("知道了", "Dismiss")} onPress={() => notify(undefined)} />
       </View>}
       {unavailable && <Pressable accessibilityLabel={w("查看连接状态", "Check connections")} style={[s.note, outline]} accessibilityRole="button" onPress={() => setMenu("filter")}>
         <Text style={s.hint} numberOfLines={2}>{(focused ? [focused] : machines).filter(m => m.reading.state !== "ready").map(m => `${m.device.name} · ${status[m.reading.state]}`).join("　")}</Text>
       </Pressable>}
-      {visible.length ? <FleetBoard key={JSON.stringify([tab, filter])} feeds={visible} tab={tab} covered={covered || !!menu} open={open} review={review} browse={feed => open(feed)} />
-        : <View style={s.fill}><Action label={w("刷新", "Refresh")} onPress={() => bump(n => n + 1)} /></View>}
-      <View style={[s.row, s.foot, outline]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch, s.wrap]} onPress={() => selectTab(id)}>
+      {visible.length ? <>
+        {tab === "activity" && <FleetBoard {...board} tab="activity" covered={covered || !!menu} />}
+        <View style={[s.fill, tab === "activity" && { display: "none" }]}>
+          <FleetBoard key={filter} {...board} tab={tab === "activity" ? "today" : tab} covered={covered || !!menu || tab === "activity"} />
+        </View>
+      </> : <View style={s.fill}>
+        <Action label={w("刷新", "Refresh")} onPress={() => bump(n => n + 1)} />
+        {tab === "today" && <ActivityLink snapshots={[]} partial onPress={board.openActivity} />}
+      </View>}
+      <View style={[s.row, s.foot, outline]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} testID={`council-tab-${id}`} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch, s.wrap]} onPress={() => selectTab(id)}>
         <Icon size={17} color={tab === id ? ink.accent : ink.muted} /><Text style={tab === id ? s.actionText : s.hint}>{label}</Text>
       </Pressable>)}</View>
     </View>

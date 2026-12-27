@@ -28,7 +28,7 @@ export function councilScene(zh: boolean): CouncilSnapshot {
       { id: "press", title: zh ? "打样检查" : "Print proof", status: "running", cwd: "Editorial", updatedAtMs: now },
     ],
     entries: [{ id: "proof", kind: "work", status: "delivered", buildId: "r3", projectId: "atlas", sessionId: "press", runId: "proof-run", updatedAtMs: now, revision: 2,
-      title: zh ? "春刊内页校样" : "Spring page proofs", text: zh ? "版心与出血线已调整。" : "Margins and bleed adjusted.", evidence: zh ? "已生成第三版校样，待核对。" : "Third proof ready to review." }],
+      title: zh ? "春刊内页校样" : "Spring page proofs", text: zh ? "版心与出血线已调整。" : "Margins and bleed adjusted.", evidence: zh ? "已导出第三版校样，版心和出血线已按印厂要求调整。" : "Third proof exported with the printer’s margins and bleed." }],
     duties: [{ id: "watch", revision: 1, projectId: "atlas", title: zh ? "印刷前检查" : "Preflight check", sourceId: "press", check: zh ? "核对每版出血线" : "Check the bleed in each proof", target: "r3", freshnessMs: 86400000, expiresAtMs: now + 30 * 86400000, state: "active", health: "unknown", coverage: "missing" }],
     policy: { revision: 1, frozen: false, coordinatorModel: "", profiles: [], mode: "fixed", learning: "observe" },
     models: [], incidents: [], receipts: [], trials: [], memories: [],

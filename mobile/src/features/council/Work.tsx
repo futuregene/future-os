@@ -104,10 +104,6 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
         if (selected) change({ intent: selected.value });
       }} />
       {dispatch && (c.data.workControl || unsupported) ? <View testID="council-work-contract" style={s.group}>
-        <Pick title={w("我怎么参与", "My role")} disabled={c.busy || unsupported} options={[...options]} value={involvement} onSelect={value => {
-          const selected = options.find(option => option.value === value);
-          if (selected) change({ involvement: selected.value });
-        }} />
         <Text style={s.hint}>{l[phase]} · {options.find(option => option.value === involvement)?.description} {involvement !== "lead" && (restricted ? w("按项目设置，这一步只讨论，不用工具。", "Project settings limit this stage to discussion without tools.") : mode.description)}</Text>
         {unsupported && <Text style={s.warn}>{w("电脑不支持草稿里的参与方式，请先更新电脑。", "Update this computer to honor the role in your draft.")}</Text>}
         <Field label={w("怎样算做好？（可不填）", "What counts as done? (optional)")} value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />
@@ -123,6 +119,10 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
       {dispatch && <>
         {c.data.decider?.enabled && <Text style={s.warn}>{suggestionNotice(w)}</Text>}
         <Disclosure label={w("更多选项", "More options")} summary={details ? <Text style={s.hint}>{details}</Text> : undefined}>
+          {(c.data.workControl || unsupported) && <Pick title={w("我怎么参与", "My role")} disabled={c.busy || unsupported} options={[...options]} value={involvement} onSelect={value => {
+            const selected = options.find(option => option.value === value);
+            if (selected) change({ involvement: selected.value });
+          }} />}
           <Pick title={w("接着哪段对话做", "Conversation")} disabled={!!target.workId} value={sessionId ?? ""} onSelect={id => choose({ projectId, sessionId: id || undefined })} options={[
             { value: "", label: w("新会话", "New conversation") },
             ...c.data.sessions.filter(x => projectFor(c.data, x.id)?.id === projectId).map(x => ({ label: x.title, description: `${l[x.status]} · ${x.cwd}`, value: x.id })),
@@ -220,21 +220,22 @@ export function EntryDetail({ c, push, entry, back }: ScreenProps & { entry: Cou
       <Action primary label={w("打开待答问题", "Open question")} onPress={() => push({ page: "focus", batch: [question] })} />
     </Card>}
     {entry.kind === "work" && !!entry.runId && !changed && !question && <Card>
-      <Text style={s.title}>{w("记录交付与验收", "Record delivery and verification")}</Text>
-      <View style={s.wrap}>{(["delivered", "verified", "rework", "failed"] as const).map(v => <Action key={v} label={l[v]} selected={outcome === v} disabled={v === "verified" && entry.status !== "delivered"} onPress={() => setOutcome(v)} />)}</View>
-      <Field label={w("版本编号", "Build ID")} value={fixed ? build : draft?.build ?? entry.buildId ?? ""} editable={!fixed} onChangeText={value => c.edit(outcomeKey, { build: value })} />
-      <Field label={w("在哪里试过？结果如何？", "Evidence and environment")} multiline value={draft?.evidence ?? ""} onChangeText={value => c.edit(outcomeKey, { evidence: value })} />
-      {canBind && <Action label={w("只提交我的检查记录，不附预览", "Manual delivery without a preview")} selected={manual} onPress={() => setManual(!manual)} />}
-      {mismatch ? <Text style={s.warn}>{w("请选中当时交付的那份预览。系统会核对文件是否一致。", "Select the original delivery preview. We’ll check that the files match.")}</Text>
-        : attachment ? <Text selectable style={s.hint}>{w("本次记录使用", "Included in this record")} · {selected?.title}</Text>
-        : canBind && !manual ? <Text style={s.hint}>{w("请先打开预览，或选择手动交付。", "Preview a version first, or choose manual delivery.")}</Text>
-        : ["delivered", "verified"].includes(outcome) && <Text style={s.hint}>{w("本次只记录你填写的检查结果，不附预览。", "Manual evidence only. No preview is bound.")}</Text>}
-      <Action primary label={w("提交记录", "Record outcome")} disabled={blocked} onPress={() => {
-        if (blocked) return;
-        confirmAction(w, `${l[outcome]} · ${build}`, [c.host, entry.title, attachment?.artifactDigest].filter(Boolean).join(" · "), () => {
-          void c.send({ op: "resolveWork", id, revision, outcome, buildId: build, evidence, ...attachment }, outcomeKey).then(r => { if (r) back(); });
-        });
-      }} />
+      <Disclosure label={w("记录交付与验收（可选）", "Record delivery and verification (optional)")}>
+        <View style={s.wrap}>{(["delivered", "verified", "rework", "failed"] as const).map(v => <Action key={v} label={l[v]} selected={outcome === v} disabled={v === "verified" && entry.status !== "delivered"} onPress={() => setOutcome(v)} />)}</View>
+        <Field label={w("版本编号", "Build ID")} value={fixed ? build : draft?.build ?? entry.buildId ?? ""} editable={!fixed} onChangeText={value => c.edit(outcomeKey, { build: value })} />
+        <Field label={w("在哪里试过？结果如何？", "Evidence and environment")} multiline value={draft?.evidence ?? ""} onChangeText={value => c.edit(outcomeKey, { evidence: value })} />
+        {canBind && <Action label={w("只提交我的检查记录，不附预览", "Manual delivery without a preview")} selected={manual} onPress={() => setManual(!manual)} />}
+        {mismatch ? <Text style={s.warn}>{w("请选中当时交付的那份预览。系统会核对文件是否一致。", "Select the original delivery preview. We’ll check that the files match.")}</Text>
+          : attachment ? <Text selectable style={s.hint}>{w("本次记录使用", "Included in this record")} · {selected?.title}</Text>
+          : canBind && !manual ? <Text style={s.hint}>{w("请先打开预览，或选择手动交付。", "Preview a version first, or choose manual delivery.")}</Text>
+          : ["delivered", "verified"].includes(outcome) && <Text style={s.hint}>{w("本次只记录你填写的检查结果，不附预览。", "Manual evidence only. No preview is bound.")}</Text>}
+        <Action primary label={w("提交记录", "Record outcome")} disabled={blocked} onPress={() => {
+          if (blocked) return;
+          confirmAction(w, `${l[outcome]} · ${build}`, [c.host, entry.title, attachment?.artifactDigest].filter(Boolean).join(" · "), () => {
+            void c.send({ op: "resolveWork", id, revision, outcome, buildId: build, evidence, ...attachment }, outcomeKey).then(r => { if (r) back(); });
+          });
+        }} />
+      </Disclosure>
     </Card>}
     <View style={s.wrap}>
       <Action label={current?.seen ? w("标为未阅", "Mark unread") : w("标为已阅", "Mark read")} disabled={changed || c.blocked("mark")} onPress={() => mark("seen")} />

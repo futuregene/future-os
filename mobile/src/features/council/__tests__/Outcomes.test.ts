@@ -1,0 +1,58 @@
+import { action, field, flush, input, messages, more, mount, api, mutations, openCard, press, props, response, screen, setResponse, tab, tree } from "./harness";
+import { OutcomeRow } from "../Outcomes";
+
+const deliveries = () => tree.root.findAllByType(OutcomeRow).map(row => row.props.entry.id);
+const count = () => tree.root.findByProps({ testID: "council-activity" }).props.accessibilityValue.text;
+
+test("Today counts only running sessions, keeps failed work visible and restores All filters on return from Activity", async () => {
+  const session = response.sessions[1]!;
+  response.sessions.push({ ...session, id: "permission", status: "approval" }, { ...session, id: "error", status: "failed", title: "Paper jam" });
+  await mount(screen());
+  expect(tree.root.findAll(x => x.props.accessibilityRole === "tab" && !!x.props.onPress).map(x => x.props.testID))
+    .toEqual(["council-tab-today", "council-tab-projects", "council-tab-results"]);
+  expect(count()).toBe("1"); expect(messages()).toContain("Paper jam");
+  await press("All items"); await press("Results");
+  const search = "Search goals, decisions, results or projects";
+  await input(search, "r3"); await press("Activity"); await press("Back");
+  expect(field(search).props.value).toBe("r3"); expect(action("Results").props.selected).toBe(true);
+  expect(props.onBack).not.toHaveBeenCalled(); expect(mutations()).toEqual([]);
+});
+
+test("Results retains read work, puts excerpts below deliveries, and never treats superseded, folded or failed work as delivery", async () => {
+  const entry = response.entries[0]!;
+  entry.seen = true;
+  const accepted = { ...entry, id: "source", status: "accepted" as const, runId: "another", buildId: undefined, evidence: undefined };
+  response.entries.push(accepted, { ...accepted, id: "quote", kind: "result", sourceId: accepted.id, status: "saved", text: "Only a note", updatedAtMs: entry.updatedAtMs + 5 },
+    { ...entry, id: "old" }, { ...entry, id: "redo", sourceId: "old", status: "rework" }, { ...entry, id: "failed", status: "failed" },
+    { ...entry, id: "hidden", folded: true }, { ...entry, id: "missing", evidence: "" }, { ...entry, id: "new", title: "Revised proof", updatedAtMs: entry.updatedAtMs + 1 });
+  await mount(screen()); expect(deliveries()).toEqual(["new", "proof"]);
+  await tab(2); expect(deliveries()).toEqual(["new", "proof", "quote"]);
+  for (const text of ["Studio · Trail journal · Print proof", "Read", entry.evidence!, "Reply excerpts · unverified", "Only a note"]) expect(messages()).toContain(text);
+  expect(messages()).not.toContain("Which cover"); await openCard("Revised proof");
+  expect(action("Record outcome")).toBeUndefined(); expect(field("Feedback · r3")).toBeDefined();
+  await press("Back"); expect(deliveries()).toEqual(["new", "proof", "quote"]); expect(mutations()).toEqual([]);
+});
+
+test("even zero links to Activity; Results can expand, read older pages and return to the latest Today snapshot", async () => {
+  response.sessions = []; response.duties = [];
+  response.entries = Array.from({ length: 31 }, (_, n) => ({ ...response.entries[0]!, id: `proof-${n}` }));
+  await mount(screen()); expect(count()).toBe("0"); await press("Activity"); await press("Back");
+  setResponse({ ...response, moreHistory: true, historyPage: 0 }); await more("refresh");
+  expect(count()).toBe("Loaded: 0"); await tab(2); expect(deliveries()).toHaveLength(30);
+  await press("Show more"); expect(deliveries()).toHaveLength(31);
+  const latest = response;
+  setResponse({ ...response, moreHistory: false, historyPage: 1, entries: [] }); await press("Next page"); await flush();
+  expect(messages()).toContain("No deliveries in the loaded records");
+  setResponse(latest); await tab(0); await flush();
+  expect(api.mock.calls.at(-1)?.[1]).toEqual({ op: "snapshot", scopeId: "shot" }); expect(mutations()).toEqual([]);
+});
+
+test("a decision leads Today, followed by delivery, then optional invitations", async () => {
+  const invite = response.sessions[0]!;
+  response.sessions.push({ ...invite, id: "manual", question: { ...invite.question!, id: "manual", title: "Choose paper", kind: "decision" } });
+  await mount(screen());
+  const copy = messages();
+  expect(copy.indexOf("Choose paper")).toBeGreaterThan(-1);
+  expect(copy.indexOf("Choose paper")).toBeLessThan(copy.indexOf("Spring page proofs"));
+  expect(copy.indexOf("Spring page proofs")).toBeLessThan(copy.indexOf("Which cover"));
+});

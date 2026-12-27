@@ -2,7 +2,7 @@ import type { CouncilSnapshot } from "@future-os/remote-protocol";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren, type ComponentRef } from "react";
 import { ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Activity, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ScrollText, X } from "lucide-react-native";
+import { PackageOpen, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ScrollText, X } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { computerLabel } from "../../remote/deviceName";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
@@ -153,7 +153,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const reader = scan.enabled && !scan.generating && guide.visible === false && !menu && tab === "today"
     && gate.verified && !gate.checking && !state.locked && !state.memoryProject ? gate.reader : undefined;
   const push = (r: Route) => { Keyboard.dismiss(); setStack(old => [...old, r]); };
-  const back = () => { Keyboard.dismiss(); if (route && (!initial || stack.length > 1)) setStack(old => old.slice(0, -1)); else onBack(); };
+  const back = () => { Keyboard.dismiss(); if (route && (!initial || stack.length > 1)) setStack(old => old.slice(0, -1)); else if (tab === "activity") setTab("today"); else onBack(); };
   useEffect(() => {
     const show = Keyboard.addListener("keyboardDidShow", () => setKeyboard(true));
     const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboard(false));
@@ -198,7 +198,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     else if (value === "policy") onSettings();
     else if (value === "drafts" || value === "receipts" || value === "duties") push({ page: value });
   }
-  const tabs = [["today", w("奏折", "Today"), ScrollText, brief], ["projects", w("项目", "Projects"), Folder, project], ["activity", w("运行中", "Activity"), Activity, watch]] as const;
+  const tabs = [["today", w("奏折", "Today"), ScrollText, brief], ["projects", w("项目", "Projects"), Folder, project], ["results", w("成果", "Results"), PackageOpen, watch]] as const;
   const pending = c?.journal.pending.length ?? 0;
   if (guide.visible === undefined) return <Surface><ActivityIndicator color={ink.accent} /></Surface>;
   return <View style={s.screen}>
@@ -231,8 +231,12 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       {!!state.notice && <View style={[s.note, s.row]}><Text accessibilityLiveRegion="polite" style={[s.text, s.fill]}>{state.notice}</Text><Pressable style={s.touch} accessibilityRole="button" accessibilityLabel={w("关闭", "Close")} onPress={state.dismiss}><X color={ink.accent} size={18} /></Pressable></View>}
       {scan.generating ? <Generating scan={scan} /> : common && c && <View style={s.fill}>
         {!initial && <View style={[s.fill, route && !guide.visible && { display: "none" }]}>
-          <Board {...common} scan={scan} tab={tab} key={tab} reader={reader} covered={boardCovered}
-            openProjects={() => setTab("projects")} examplesHidden={examplesHidden} hideExamples={hideExamples} />
+          {tab === "activity" && <Board {...common} scan={scan} tab="activity" covered={boardCovered}
+            setTab={setTab} examplesHidden={examplesHidden} hideExamples={hideExamples} />}
+          <View style={[s.fill, tab === "activity" && { display: "none" }]}>
+            <Board {...common} scan={scan} tab={tab === "activity" ? "today" : tab} key={tab === "activity" ? "today" : tab}
+              reader={reader} covered={boardCovered || tab === "activity"} setTab={setTab} examplesHidden={examplesHidden} hideExamples={hideExamples} />
+          </View>
           <View style={s.foot} onLayout={measure}>
             <View ref={compose} onLayout={measure} style={s.inputBar}>
               <Pressable accessibilityRole="button" accessibilityLabel={w("选择帮忙方式", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
@@ -240,7 +244,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
                 value={draft?.text ?? ""} onChangeText={text => c.edit(key, { text })} />
               <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={[s.touch, s.primary, { borderRadius: 14 }]} onPress={() => push({ page: "compose", target: {} })}><ArrowUp size={21} color={ink.page} /></Pressable>
             </View>
-            {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => setTab(name)} style={[s.fill, s.touch, s.wrap]}>
+            {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} testID={`council-tab-${name}`} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => { if (name === "today" && !c.journal.all && c.page) c.setPage(0); setTab(name); }} style={[s.fill, s.touch, s.wrap]}>
               <Icon size={17} color={tab === name ? ink.accent : ink.muted} /><Text style={tab === name ? s.actionText : s.hint}>{label}</Text>
             </Pressable>)}</View>}
           </View>

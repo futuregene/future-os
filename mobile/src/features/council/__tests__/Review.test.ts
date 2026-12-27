@@ -24,7 +24,7 @@ const demo = async (zh = false) => {
   setResponse(await shot("mac", { scopeId: "shot", op: "snapshot" }));
   return response.briefReviews![0]!;
 };
-const openReader = async () => { await mount(screen()); await openCard(response.sessions[0]!.question!.title); };
+const openReader = async () => { await mount(screen()); if (action("All items")) await press("All items"); await openCard(response.sessions[0]!.question!.title); };
 const execute = "Auto-reply and execute";
 async function executionDemo(zh = false) {
   const shot = councilShotRequest(zh, "?council=1&review=1&execute=1");

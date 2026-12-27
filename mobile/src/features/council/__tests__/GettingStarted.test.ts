@@ -22,7 +22,7 @@ test("three practice briefs handle choices and estimates locally, without adding
   await mount(screen());
   const examples = councilExamples(false);
   const calls = api.mock.calls.length;
-  expect(action("0 to decide ›")).toBeDefined();
+  expect(messages()).toContain("Nothing needs your decision");
   expect(action("Review →")).toBeUndefined();
   expect(examples).toHaveLength(3);
   for (const [i, q] of examples.entries()) {

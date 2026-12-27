@@ -40,19 +40,19 @@ test("only sent auto-replies link to their original member conversation, never t
     ...(["answered", "queued", "unknown", "failed"] as const).map(status => ({ ...item, status, id: status, title: `Other ${status}` }))];
   response.sessions.push({ ...response.sessions[1]!, id: "detached" });
   await mount(screen()); expect(messages()).toContain("2 recent auto-replies"); expect(messages()).toContain("not proof of completion");
-  checkPressFeedback("Source · Layout · Short");
-  await press("Show all"); expect(messages()).not.toContain("Other ");
+  expect(messages()).not.toContain("Layout · Short");
+  await press("Show all"); checkPressFeedback("Source · Layout · Short"); expect(messages()).not.toContain("Other ");
   await press("Source unavailable · Order · Short"); expect(props.onOpenSession).not.toHaveBeenCalled();
-  await press("Less"); await press("Source · Layout · Short"); expect(props.onOpenSession).toHaveBeenCalledWith("press");
+  await press("Less"); await press("Show all"); await press("Source · Layout · Short"); expect(props.onOpenSession).toHaveBeenCalledWith("press");
   await press("Back to Council"); expect(messages()).toContain("Daily briefing"); expect(mutations()).toEqual([]);
 });
 
 test("a sent reply on an otherwise empty day is real activity, and long history remains reachable", async () => {
-  pages(); response.entries = [];
-  response.sessions = Array.from({ length: 32 }, (_, n) => ({ ...response.sessions[1]!, id: `history-${n}`, title: `Archive item ${n}` }));
+  response.entries = []; response.duties = [];
+  response.sessions = Array.from({ length: 32 }, (_, n) => ({ ...response.sessions[1]!, id: `history-${n}`, title: `Archive item ${n}`, status: "idle" as const }));
   response.briefReviews = [{ id: "sent", status: "sent", projectId: "atlas", sessionId: "history-1", questionId: "length", title: "Format", updatedAtMs: Date.now(), model: "reviewer" }];
   await mount(screen()); expect(action("Hide examples")).toBeUndefined(); expect(messages()).toContain("1 recent auto-reply");
-  await press("All items"); expect(messages()).not.toContain("Archive item 31");
+  pages(); await more("refresh"); await press("All items"); expect(messages()).not.toContain("Archive item 31");
   await press("More conversations"); expect(messages()).toContain("Archive item 31");
 });
 

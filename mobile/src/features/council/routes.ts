@@ -4,7 +4,7 @@ import type { CouncilAttention, CouncilEntry, CouncilProject, CouncilSession, Co
 import { slot } from "./journal";
 import type { Controller } from "./useCouncil";
 
-export type Tab = "today" | "projects" | "activity";
+export type Tab = "today" | "projects" | "results" | "activity";
 export type Question = { session: CouncilSession; projectId?: string; invitation: boolean; reminder?: CouncilAttention };
 export type Target = { projectId?: string; sessionId?: string; cwd?: string; workId?: string; buildId?: string };
 export type WorkView = "progress" | "source" | "supplement" | "redirect" | "manage";

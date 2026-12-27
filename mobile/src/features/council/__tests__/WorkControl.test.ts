@@ -1,7 +1,7 @@
 import { act } from "react-test-renderer";
 import { Switch } from "react-native";
 import { councilShotRequest } from "../../../../shot/mock/council";
-import { action, api, compose, dialogs, field, input, messages, more, mount, mutations, pick, press, props, response, screen, setLanguage, setResponse, settings, tab, tree } from "./harness";
+import { action, api, compose, dialogs, field, input, messages, more, mount, mutations, pick, press, props, response, screen, setLanguage, setResponse, settings, tree } from "./harness";
 import { readJournal, storageKey, writeJournal } from "../journal";
 import { Action } from "../ui";
 
@@ -11,7 +11,7 @@ const demo = async (zh = false) => {
   setResponse(await request("mac", { op: "snapshot", scopeId: "shot" }));
   return response.entries[1]!.control!;
 };
-async function activity() { await mount(screen()); await tab(2); }
+async function activity(label = "Activity") { await mount(screen()); await press(label); }
 const latest = async (label: string) => {
   const button = tree.root.findAllByType(Action).filter(node => node.props.label === label).at(-1)!;
   await act(async () => button.props.onPress());
@@ -23,6 +23,7 @@ const history = "Recent auto-replies · 1 ›";
 
 test("new assignments carry the chosen role but never grant tools in lead, and legacy hosts cannot drop a restriction", async () => {
   await demo(); await compose("Check the proof");
+  expect(messages()).not.toContain("My role"); await press("More options");
   await pick("My role · Follow settings", "unknown", "lead");
   expect(messages()).toContain("No tools or automatic review");
   await input("What counts as done? (optional)", "All pages checked");
@@ -177,6 +178,6 @@ test("project participation can narrow a delegation without changing the selecte
 });
 
 test("Chinese demo shows work, real acceptance criteria and advice on the same computer", async () => {
-  setLanguage("zh"); await demo(true); await activity(); await press("看进展"); expect(messages()).toContain("逐页列出缺图和错页");
+  setLanguage("zh"); await demo(true); await activity("运行中"); await press("看进展"); expect(messages()).toContain("逐页列出缺图和错页");
   await press("返回"); await press("最近自动答复 · 1 ›"); expect(messages()).toContain("分点列出"); expect(action("下次先问我")).toBeDefined();
 });

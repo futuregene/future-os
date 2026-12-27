@@ -15,7 +15,7 @@ import type { Feed } from "../fleet";
 import type { Tab } from "../routes";
 
 const open = jest.fn(), browse = jest.fn(), review = jest.fn();
-const board = (feeds: Feed[], tab: Tab = "today", covered = false) => createElement(FleetBoard, { feeds, tab, covered, open, browse, review });
+const board = (feeds: Feed[], tab: Tab = "today", covered = false) => createElement(FleetBoard, { feeds, tab, covered, open, browse, review, unavailable: false, openActivity: jest.fn() });
 const update = async (...args: Parameters<typeof board>) => { await act(async () => tree.update(board(...args))); };
 function feed(name: string, pairId = "pair"): Feed {
   const data = councilScene(false);
@@ -56,12 +56,13 @@ test("deadline order crosses hosts but exact tickets, auto-replies, invitations,
   studio.data.briefReviews = [auto, { ...auto, status: "sent", label: "Pine", title: "First edition" }, { ...auto, status: "sent", updatedAtMs: 20, title: "Old edition" }];
   lab.data.briefReviews = [{ ...auto, projectId: "elsewhere", sessionId: choice.id, questionId: choice.id }, { ...auto, status: "answered" }];
   await mount(board([lab, studio]));
-  expect(messages()).toContain("Before the press closes"); expect(messages()).toContain("Recent auto-replies: 2");
-  expect(messages()).toContain("First edition"); expect(messages()).not.toContain("Old edition");
-  for (const label of ["Pine", "Decisions", "Invitations", "Auto-reply pending", "Permissions", "Due", "Snoozed until", "Duties to check"]) expect(messages()).toContain(label);
+  expect(messages()).toContain("Before the press closes"); expect(messages()).not.toContain("Recent auto-replies");
+  expect(messages()).not.toContain("First edition"); expect(messages()).not.toContain("Old edition");
+  for (const label of ["Decisions", "Invitations", "Auto-reply pending", "Permissions", "Due", "Snoozed until", "Duties to check"]) expect(messages()).toContain(label);
   await press("Review →");
   const ticket = (feed: Feed, session: CouncilSession) => ({ feed, item: expect.objectContaining({ session, projectId: "atlas" }) });
   expect(review).toHaveBeenLastCalledWith([ticket(studio, first), ticket(lab, choice), ticket(lab, lab.data.sessions[0]!)]);
+  expect(titles()).not.toContain("Studio · auto"); await press("Auto-reply pending · 1");
   await press("Studio · auto"); expect(review).toHaveBeenLastCalledWith([ticket(studio, queued)]);
   await press("Lab · Later"); expect(review).toHaveBeenLastCalledWith([ticket(lab, later)]);
   await press("Lab · Print proof"); expect(open).toHaveBeenLastCalledWith(lab, { page: "session", sessionId: "press" });
@@ -95,7 +96,7 @@ test("identical project names and ids remain separate; counts and navigation com
 test("activity attributes overlapping runs, superseded work, receipts, duties and deliveries to the correct source", async () => {
   const desk = feed("Desk"), lab = feed("Lab");
   const entry = desk.data.entries[0]!;
-  const work = { ...entry, id: "rework", status: "accepted" as const, title: "Retouch", sourceId: "v1", evidence: "" };
+  const work = { ...entry, id: "rework", status: "accepted" as const, title: "Retouch", pinned: true, seen: true, sourceId: "v1", evidence: "" };
   desk.data.entries.push({ ...work, id: "v1", title: "Superseded" }, work, { ...work, id: "other", title: "Retouch v2", folded: true });
   lab.data.entries.push({ ...work, id: "v1", sourceId: undefined, title: "Separate", sessionId: "alternate" });
   lab.data.entries[0]!.seen = true;
@@ -111,11 +112,12 @@ test("activity attributes overlapping runs, superseded work, receipts, duties an
   expect(titles()).toEqual(expect.arrayContaining(["Desk · Cover design", "Lab · Failed job", "Lab · Cover design", "Desk · Retouch", "Lab · Separate", "Desk · Receipt"]));
   expect(titles().filter(title => title === "Lab · Print proof")).toHaveLength(2); // Live and receipt, not hidden by Desk's work
   expect(titles()).not.toContain("Desk · Print proof"); expect(messages()).not.toContain("Superseded"); expect(messages()).not.toContain("Retouch v2");
-  expect(titles().slice(-5)).toEqual(["Lab · Preflight check", "Desk · Preflight check", "Desk · Pinned", "Desk · Spring page proofs", "Lab · Spring page proofs"]);
-  for (const label of ["Read", "Paused", "Check needed", "Rejected", "Unconfirmed", "Received"]) expect(messages()).toContain(label);
+  expect(titles().slice(-2)).toEqual(["Lab · Preflight check", "Desk · Preflight check"]);
+  for (const label of ["Paused", "Check needed", "Rejected", "Unconfirmed", "Received"]) expect(messages()).toContain(label);
   await press("Receipts · Lab"); expect(open).toHaveBeenLastCalledWith(lab, { page: "receipts" });
   await press("Desk · Receipt"); expect(open).toHaveBeenLastCalledWith(desk, { page: "receipts" });
   await press("Desk · Retouch"); expect(open).toHaveBeenLastCalledWith(desk, { page: "entry", entry: work });
+  await update([desk, lab], "results"); expect(titles()).toEqual(["Desk · Spring page proofs", "Desk · Pinned", "Lab · Spring page proofs"]); expect(messages()).toContain("Read");
   await update([desk, lab]); expect(messages()).not.toContain("Paused"); expect(messages()).not.toContain("Only an excerpt");
 });
 
@@ -123,11 +125,17 @@ test("no feeds is left to the parent; empty and partial snapshots never claim a 
   const a = feed("Desk");
   await mount(board([])); expect(tree.toJSON()).toBeNull();
   Object.assign(a.data, { agentAvailable: false, projects: [], sessions: [], entries: [], duties: [] });
-  await update([a]); expect(messages()).toContain("No pending items in the loaded records");
+  await update([a]); expect(messages()).not.toContain("Nothing needs your decision");
   expect(messages()).toContain("Loaded records only"); expect(action("Review →")).toBeUndefined();
-  await update([a], "activity"); expect(messages()).toContain("No active work in the loaded records");
+  await update([a], "activity"); expect(messages()).not.toContain("No active work in the loaded records");
   await update([a], "projects"); expect(messages()).toContain("No projects in the loaded records");
-  a.data.agentAvailable = true; a.data.partial = true; await update([a]); expect(messages()).toContain("Loaded records only");
+  await update([a], "results"); expect(messages()).toContain("No deliveries in the loaded records");
+  a.data.agentAvailable = true; await update([a]); expect(messages()).toContain("Nothing needs your decision");
+  await update([a], "activity"); expect(messages()).toContain("No active work in the loaded records");
+  a.data.sessions.push({ id: "held", status: "waiting", title: "Waiting for a reply", cwd: "Studio", updatedAtMs: 20 });
+  await update([a]); expect(messages()).not.toContain("Nothing needs your decision");
+  await press("Desk · Waiting for a reply"); expect(open).toHaveBeenLastCalledWith(a, { page: "session", sessionId: "held" });
+  a.data.partial = true; await update([a]); expect(messages()).toContain("Loaded records only");
 });
 
 const scrollView = () => tree.root.findByType(ScrollView);
