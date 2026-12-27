@@ -1,6 +1,6 @@
 //! Only committed host records. A file path (even one in a real artifact row)
 //! is neither a grant to open a file nor evidence of the bytes a run produced.
-use super::{hash_fields, raster, Artifact, Work, MAX_BYTES};
+use super::{hash_fields, raster, Artifact, Work, MAX_ANSWER, MAX_BYTES, MAX_REPORT};
 use rusqlite::{params, Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::{io::Read, time::Duration};
@@ -88,6 +88,7 @@ impl Sources {
             text,
             images,
         } = answer(agent, work, &run)?;
+        let report = html_report(&text);
         if entry.is_empty()
             || (text.trim().is_empty() && images.is_empty())
             || images.len() > 2
@@ -110,6 +111,7 @@ impl Sources {
             app,
             entry,
             text,
+            report,
             pictures,
         })
     }
@@ -119,11 +121,53 @@ pub(super) struct Output<'a> {
     app: &'a Connection,
     entry: String,
     text: String,
+    report: Option<String>,
     pictures: Vec<raster::Picture>,
+}
+
+// The deliverable the user reads is one fenced ```html page in the final reply.
+// When present it is the only candidate: the report is the result, not one of
+// several files to compare.
+fn html_report(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some(language) = line.trim_start().strip_prefix("```") else {
+            continue;
+        };
+        if !language.trim().eq_ignore_ascii_case("html") {
+            continue;
+        }
+        let mut body = String::new();
+        let mut closed = false;
+        for inner in lines.by_ref() {
+            if inner.trim() == "```" {
+                closed = true;
+                break;
+            }
+            body.push_str(inner);
+            body.push('\n');
+        }
+        let body = body.trim();
+        if closed && !body.is_empty() && body.len() <= MAX_REPORT {
+            return Some(body.to_owned());
+        }
+    }
+    None
 }
 
 impl Output<'_> {
     pub(super) fn candidates(self, work: &Work) -> Vec<Artifact> {
+        if let Some(report) = self.report {
+            if let Some(page) = Artifact::html(
+                work,
+                "report",
+                &self.entry,
+                "成果报告 / Report".into(),
+                report,
+            ) {
+                return vec![page];
+            }
+        }
         let mut items = inline(self.app, work).unwrap_or_default();
         if let Some(answer) = Artifact::new(
             work,
@@ -277,6 +321,10 @@ fn answer(db: &Connection, work: &Work, run: &Run) -> Option<Answer> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok()?;
+    // A reply may carry a 256 KiB report page plus surrounding prose; any
+    // other reply keeps the 64 KiB answer budget. Plain text artifacts keep
+    // their own 64 KiB bound in Artifact::new.
+    let limit = MAX_ANSWER;
     let mut stmt = db.prepare_cached(
         "SELECT b.ordinal,b.kind,
             CASE WHEN b.kind='text' AND length(CAST(b.text AS BLOB))<=?3 THEN b.text END,
@@ -287,7 +335,7 @@ fn answer(db: &Connection, work: &Work, run: &Run) -> Option<Answer> {
          LEFT JOIN content_objects o ON o.id=c.content_id
          WHERE b.session_id=?1 AND b.entry_position=?2 ORDER BY b.ordinal LIMIT 33").ok()?;
     let mut rows = stmt
-        .query(params![run.session, position, MAX_BYTES as i64])
+        .query(params![run.session, position, limit as i64])
         .ok()?;
     let mut text = String::new();
     let mut images = Vec::new();
@@ -306,15 +354,18 @@ fn answer(db: &Connection, work: &Work, run: &Run) -> Option<Answer> {
             "text" => (),
             _ => return None,
         }
-        let part = match referenced(db, row, MAX_BYTES - text.len())? {
+        let part = match referenced(db, row, limit - text.len())? {
             Some((encoding, body)) if encoding == "text" => body,
             Some(_) => return None,
             None => row.get::<_, String>(2).ok()?,
         };
-        if part.len() > MAX_BYTES - text.len() {
+        if part.len() > limit - text.len() {
             return None;
         }
         text.push_str(&part);
+    }
+    if text.len() > MAX_BYTES && (text.len() > limit || html_report(&text).is_none()) {
+        return None;
     }
     Some(Answer {
         entry,

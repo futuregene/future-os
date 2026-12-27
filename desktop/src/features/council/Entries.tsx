@@ -1,16 +1,69 @@
-import type { CouncilEntry } from "@future-os/remote-protocol";
+import type { CouncilEntry, CouncilPreview } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { BriefState } from "./BriefState";
 import { entryTone, sourceWork } from "./navigation";
-import { WorkEvidence } from "./Preview";
-import { currentEntry } from "./proof";
+import { Outcome, ReportFrame, WorkEvidence } from "./Preview";
+import { canPreview, checkedPreview, currentEntry } from "./proof";
 import { Confirm, Fact, RecordDetails, Row, SourceLink } from "./Shared";
 import { useCouncilDraft } from "./useCouncil";
 import { WorkControl } from "./WorkControl";
 
+// A delivered result is one page, not a dossier. The report page replaces all
+// bookkeeping once a version is recorded; before that the record control sits
+// collapsed under the same page so the result can still be accepted.
+function reportArtifact(entry: CouncilEntry, stale: boolean, blocked: boolean) {
+  if (entry.kind !== "work" || stale || blocked || !["accepted", "delivered", "verified"].includes(entry.status))
+    return undefined;
+  const available = (entry.artifacts ?? []).filter(item => canPreview(entry, item));
+  if (entry.artifactId !== undefined)
+    return available.find(item => item.id === entry.artifactId);
+  return available.length === 1 ? available[0] : undefined;
+}
+
 export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
+  const { board } = desk;
+  const stale = !currentEntry(entry, board.snapshot);
+  const artifact = reportArtifact(entry, stale, !!board.problem);
+  const key = artifact
+    ? JSON.stringify([entry.id, entry.revision, artifact.id, artifact.title, entry.artifactId, entry.artifactDigest, board.host, board.peer?.bridgeInstanceId, board.snapshot.scopeId])
+    : "";
+  const inspect = useRef(board.inspect);
+  inspect.current = board.inspect;
+  const [report, setReport] = useState<CouncilPreview | null>(null);
+  useEffect(() => {
+    setReport(null);
+    if (!artifact)
+      return;
+    let live = true;
+    inspect.current({ op: "preview", id: entry.id, revision: entry.revision, artifactId: artifact.id }, view => checkedPreview(entry, artifact, view))
+      .then((proof) => {
+        if (live && proof.mime === "text/html")
+          setReport(proof);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  if (report) {
+    return (
+      <>
+        <ReportFrame title={entry.title} html={report.content} />
+        {entry.status === "accepted" && (
+          <section className="cc-stack">
+            <Outcome entry={entry} board={board} previews={[report]} preselect={report.id} />
+          </section>
+        )}
+      </>
+    );
+  }
+  return <EntryDetailBody desk={desk} entry={entry} />;
+}
+
+function EntryDetailBody({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
   const { t, i18n } = useTranslation("council");
   const { board } = desk;
   const { id, sessionId, runId, buildId, projectId } = entry;

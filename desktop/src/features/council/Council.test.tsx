@@ -4757,3 +4757,27 @@ describe("host-bound Council work controls", () => {
     expect(find<HTMLTextAreaElement>(editor).value).toBe("Still here");
   });
 });
+
+it("shows a delivered report as one plain HTML page, with no bookkeeping around it", async () => {
+  const work = local.entries[0]!;
+  const page = "<!DOCTYPE html><html><body><h1>军机处奏折</h1><p>结果正文</p></body></html>";
+  work.status = "delivered";
+  work.buildId = "report-v1";
+  work.evidence = "report v1";
+  work.artifacts = [{ id: digest(page), title: "成果报告 / Report" }];
+  work.artifactId = digest(page);
+  work.artifactDigest = digest(page);
+  inspect = async view => ({ ...view, preview: { ...work.artifacts![0]!, workId: work.id, revision: work.revision, runId: work.runId!, mime: "text/html", content: page, digest: digest(page) } });
+  await render();
+  await tap(".cc-output");
+  await vi.waitFor(() => expect(container.querySelector(".cc-detail iframe.cc-report")).not.toBeNull());
+  expect(requests.filter(r => r.input.op === "preview")).toHaveLength(1);
+  const frame = find<HTMLIFrameElement>(".cc-detail iframe.cc-report");
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(frame.getAttribute("srcdoc")).toContain("<h1>军机处奏折</h1><p>结果正文</p>");
+  expect(frame.getAttribute("srcdoc")).toContain("futureos-report-height");
+  expect(find(".cc-detail").textContent).not.toContain(en.recordOutcome);
+  expect(find(".cc-detail").textContent).not.toContain(en.files);
+  expect(container.querySelector(".cc-detail h1")).toBeNull();
+  expect(container.querySelector(".cc-detail pre")).toBeNull();
+});
