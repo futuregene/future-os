@@ -80,6 +80,17 @@ One entry point coordinates multiple projects without combining all their conver
 - **Delivery:** Distinguish saved, received, run ended, delivered and accepted by a user. Even manual delivery requires a successful, current terminal run that did not end in a question. A text preview is capped at 64 KiB and bound to work, run, evidence revision and byte digest. A reply is not an installable build. An old verdict cannot verify a new version. Feedback does not trigger deployment.
 - **Responsibilities:** Draft, active, paused, expired and ended are independent from coverage, measured health and incident recovery. User satisfaction is not a technical pass. Only `council:inline-sha256:v1` checks host inline text against a pre-dispatch target of `sha256:<64 lowercase hex digits>`. It does not verify behavior, performance or installation. Repeated reports do not count as new checks. Unknown remains unknown without independent evidence.
 
+### Workstreams within a project (accepted design, not yet shipped)
+
+A project describes what the user is building over time. A workstream helps them pick up one part of it. For example, FutureOS is the project; Council, remote desktop, and release quality can be workstreams. **A workstream is a filtered view within a project, not a subproject.** It does not introduce another coordinator, budget, memory store or permission boundary.
+
+- **Everyday use:** Open a project on all conversations. Pick a workstream to focus on related conversations, decisions and deliverables. Use a single-line filter on mobile and the same names and counts on both desktop surfaces. Restore the filter, position and draft when returning from the source conversation. Unclassified work remains in All and its briefs remain visible.
+- **Overlap:** A discussion about a phone losing its remote connection can belong to both Mobile and Remote connections. Keep one conversation. Deduplicate by the original conversation, question or deliverable identity rather than adding workstream counts. Filtering alone must not change the green dot, read state, recipient or project membership.
+- **Discovery:** A workspace is evidence, not ownership. Give the model the project goal, current workstreams, titles and chronological meaningful user turns. Let it request later user turns. Do not treat assistant replies as user intent or count relays, system notifications or a bare “continue” as new goals. The model may reuse, propose, merge or omit workstreams. No fixed taxonomy or quota. Initial excerpt depth controls reading cost, not which later turns may be read.
+- **Corrections and reversal:** Give each workstream a stable identity within its project. Renaming preserves links; removing a workstream never deletes conversations. Respect explicit user assignments, exclusions and names on later passes. Remove a conversation from the old views when it leaves the project. Recheck membership and revision before applying an old suggestion. Splitting out an independent project requires separate confirmation.
+
+Evaluate project assignment and the ability to find work within a project separately, varying input depth on the same cohort. Measure time to find the right conversation, missed conversations and manual corrections. Correct project assignment is not evidence of good workstream discovery. Initial and periodic filing currently produce only project-level suggestions or memberships.
+
 ### Start from what the reader saw
 
 | Action | What the host checks | When state differs |
