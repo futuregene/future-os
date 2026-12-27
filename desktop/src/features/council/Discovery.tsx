@@ -1,7 +1,6 @@
 import type { Discovery } from "./useDiscovery";
 import { ArrowLeft, ArrowRight, FolderPlus, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { Landscape } from "./Landscape";
 import { Confirm } from "./Shared";
 import "./discovery.css";
 
@@ -44,7 +43,6 @@ export function Generating({ discovery, host }: { discovery: Discovery; host: st
   return (
     <div className="cc-scroll cc-generating">
       <section className="cc-wrap cc-stack">
-        <Landscape />
         <small>{[host, discovery.target?.name].filter(Boolean).join(" · ")}</small>
         <h1 aria-live="polite">{t(error ? "scan.error" : discovery.consent ? "scan.ask" : "scan.title")}</h1>
         <p>{t("scan.hint")}</p>

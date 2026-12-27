@@ -8,7 +8,6 @@ import { formatDateTime } from "../../lib/date";
 import { DutyList } from "./Duties";
 import { PracticeBriefs, ProjectInvite } from "./GettingStarted";
 import { HistoryPager } from "./HistoryPager";
-import { Landscape } from "./Landscape";
 import { attention, delivered, invitation, needsReview, owner, questionFor, questionKey } from "./navigation";
 import { Row, SourceLink } from "./Shared";
 import { useBriefReading } from "./useBriefReading";
@@ -139,23 +138,20 @@ export function Today({ desk, navigate, reading }: ListProps) {
   const date = new Intl.DateTimeFormat(i18n.language, { month: "long", day: "numeric", weekday: "long" });
   return (
     <>
-      <div className="cc-hero">
-        <Landscape />
-        <div>
-          <small>{date.format(board.at)}</small>
-          <h1>{headline()}</h1>
-          <div className="cc-row cc-summary">
-            {!!decisions.length && <button type="button" onClick={() => go({ kind: "review", questions: decisions })}>{t("decisionCount", { n: decisions.length })}</button>}
-            {!!invites.length && <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>}
-            {!!queued.length && <button type="button" onClick={() => go({ kind: "review", questions: queued })}>{t("daily.queued", { n: queued.length })}</button>}
-            {!!approvals.length && <button type="button" onClick={() => navigate("activity")}>{t("approvalCount", { n: approvals.length })}</button>}
-            {!!deferred && <button type="button" onClick={() => navigate("all")}>{t("deferred", { n: deferred })}</button>}
-            {!!gaps && <button type="button" className="cc-warn" onClick={() => go({ kind: "duties" })}>{t("gapCount", { n: gaps })}</button>}
-            {!!outputs.length && <button type="button" onClick={() => navigate("all")}>{t("outputCount", { n: outputs.length })}</button>}
-            {!board.snapshot.partial && !allQuestions.length && !approvals.length && !gaps && !outputs.length && !review.length && <span>{t(offline ? "draftOnly" : "quietHint")}</span>}
-          </div>
+      <header className="cc-hero">
+        <small>{date.format(board.at)}</small>
+        <h1>{headline()}</h1>
+        <div className="cc-row cc-summary">
+          {!!decisions.length && <button type="button" onClick={() => go({ kind: "review", questions: decisions })}>{t("decisionCount", { n: decisions.length })}</button>}
+          {!!invites.length && <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>}
+          {!!queued.length && <button type="button" onClick={() => go({ kind: "review", questions: queued })}>{t("daily.queued", { n: queued.length })}</button>}
+          {!!approvals.length && <button type="button" onClick={() => navigate("activity")}>{t("approvalCount", { n: approvals.length })}</button>}
+          {!!deferred && <button type="button" onClick={() => navigate("all")}>{t("deferred", { n: deferred })}</button>}
+          {!!gaps && <button type="button" className="cc-warn" onClick={() => go({ kind: "duties" })}>{t("gapCount", { n: gaps })}</button>}
+          {!!outputs.length && <button type="button" onClick={() => navigate("all")}>{t("outputCount", { n: outputs.length })}</button>}
+          {!board.snapshot.partial && !allQuestions.length && !approvals.length && !gaps && !outputs.length && !review.length && <span>{t(offline ? "draftOnly" : "quietHint")}</span>}
         </div>
-      </div>
+      </header>
       <div className="cc-board" ref={listRef}>
         <section>
           <div className="cc-head cc-row">

@@ -1127,6 +1127,7 @@ describe("guided entry and reading a brief", () => {
   it("keeps optional work behind decisions, and shows snoozed work without calling the inbox empty", async () => {
     await render();
     expect(find(".cc-hero").textContent).toContain("A decision needs your input");
+    expect(find(".cc-hero").querySelector(".cc-landscape")).toBeNull();
     expect(find(".cc-task").textContent).toContain("Keep offline search");
     local.attention = local.sessions.map(s => ({ sessionId: s.id, questionId: s.question!.id, untilMs: Date.now() + 90_000 }));
     await click("Refresh");
@@ -3603,6 +3604,7 @@ describe("history discovery", () => {
     await advance(3000);
     expect(scans()).toEqual([]);
     expect(find(".cc-generating").textContent).toContain(en.decider.history);
+    expect(find(".cc-generating").querySelector(".cc-landscape")).toBeNull();
     discover = async view => ({ ...view, discovery: scan("ready") });
     await click(en.scan.start);
     expect(scans()[0]!.input).toMatchObject({ action: "start" });
