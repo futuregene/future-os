@@ -6,13 +6,13 @@ import { councilBrief, councilIsDelivery, councilWaitingSession } from "@future-
 export { councilNeedsAttention as attention, councilIsDelivery as delivered } from "@future-os/remote-protocol";
 
 export type Question = CouncilSession & { question: CouncilQuestion; context: ReturnType<typeof councilBrief>; project?: CouncilProject; reminder?: CouncilAttention };
-export type Tab = "today" | "all" | "projects" | "activity";
+export type Tab = "today" | "all" | "projects" | "results";
 export type Detail
   = | { kind: "review"; questions: Question[] }
     | { kind: "session" | "project" | "duty"; id: string }
     | { kind: "entry"; entry: CouncilEntry }
     | { kind: "draft"; projectId: string; title: string }
-    | { kind: "duties" | "receipts" | "pile" | "decisions" };
+    | { kind: "duties" | "receipts" | "pile" | "decisions" | "activity" };
 
 export interface Desk {
   board: Board;
@@ -79,11 +79,6 @@ export function sourceWork(item: CouncilEntry, entries: CouncilEntry[]) {
     return;
   return entries.find(source => source.kind === "work" && item.sourceId === source.id
     && source.projectId === item.projectId && source.sessionId === item.sessionId && (source.runId === item.runId || item.kind === "work"));
-}
-
-export function needsReview(item: CouncilEntry, entries: CouncilEntry[]) {
-  const source = sourceWork(item, entries);
-  return item.kind === "result" && item.status === "saved" && source?.status === "accepted";
 }
 
 export function dutyState(duty: CouncilDuty) {

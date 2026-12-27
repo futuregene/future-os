@@ -199,7 +199,7 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
             : undefined}
         />
       )}
-      {work && board.snapshot.workControl && (!!text.trim() || expanded) && (
+      {work && expanded && board.snapshot.workControl && (
         <Agreement mode={involvement} phase={phase} readOnly={readOnly} accept={accept} change={value => update({ ...draft, involvement: value })} />
       )}
       <div className="cc-compose">

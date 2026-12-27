@@ -9,7 +9,7 @@ const targets = {
   compose: ".cc-footer .cc-compose",
   brief: "[data-tip=today]",
   project: "[data-tip=projects]",
-  watch: "[data-tip=activity]",
+  watch: "[data-tip=results]",
   more: "[data-tip=settings]",
 };
 

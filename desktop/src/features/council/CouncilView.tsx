@@ -2,7 +2,7 @@ import type { StoredThread } from "../../integrations/storage/threadStore";
 import type { Desk, Detail, Tab } from "./navigation";
 import type { Council } from "./useCouncil";
 import { councilTourKey } from "@future-os/remote-protocol";
-import { Activity, ArrowLeft, CircleHelp, Folder, History, RefreshCw, Settings, SquareChartGantt, X } from "lucide-react";
+import { ArrowLeft, CircleHelp, Folder, History, Package, RefreshCw, Settings, SquareChartGantt, X } from "lucide-react";
 import { Activity as KeepAlive, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listThreads } from "../../integrations/storage/threadStore";
@@ -18,6 +18,7 @@ import { DutyDetail, DutyForm, DutyList } from "./Duties";
 import { EntryDetail, Receipts } from "./Entries";
 import { owner } from "./navigation";
 import { ProjectDetail, Projects, SessionDetail } from "./Projects";
+import { Results } from "./Results";
 import { Review } from "./Review";
 import { Confirm, HostPicker, Row, Status } from "./Shared";
 import { Tour } from "./Tour";
@@ -82,6 +83,7 @@ function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { ki
         {projects.map(p => <Row key={p.id} title={p.name} note={t("intent.duty")} onClick={() => desk.go({ kind: "draft", projectId: p.id, title: "" })} />)}
       </>
     );
+    case "activity": return <ActivityList desk={desk} />;
     case "decisions": return <RecentDecisions desk={desk} />;
     case "receipts": return <Receipts desk={desk} />;
     case "entry": return <EntryDetail desk={desk} entry={detail.entry} />;
@@ -122,13 +124,13 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false }: { desk: 
         : (
             <div key={tab} className={detail?.kind === "pile" ? "cc-scroll cc-drawer" : "cc-scroll"}>
               {detail
-                ? <article className="cc-wrap cc-tight cc-panel cc-detail cc-stack"><DetailPage detail={detail} desk={desk} /></article>
+                ? <article className={detail.kind === "activity" ? "cc-wrap" : "cc-wrap cc-tight cc-panel cc-detail cc-stack"}><DetailPage detail={detail} desk={desk} /></article>
                 : (
                     <div className={tab === "all" ? "cc-wrap cc-wide" : "cc-wrap"}>
                       {tab === "today" && <Today desk={desk} navigate={navigate} reading={reading} />}
                       {tab === "all" && <All desk={desk} navigate={navigate} reading={reading} />}
                       {tab === "projects" && <Projects desk={desk} />}
-                      {tab === "activity" && <ActivityList desk={desk} />}
+                      {tab === "results" && <Results desk={desk} />}
                     </div>
                   )}
             </div>
@@ -255,7 +257,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
     }
   }
   const desk: Desk | undefined = snapshot && council.enabled && council.book ? { board: { ...council, snapshot, book: council.book }, workspacePaths, go, back, conversation, discovery } : undefined;
-  const tabs = [["today", SquareChartGantt], ["projects", Folder], ["activity", Activity]] as const;
+  const tabs = [["today", SquareChartGantt], ["projects", Folder], ["results", Package]] as const;
   return (
     <div
       ref={rootRef}
@@ -336,9 +338,9 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
         {desk && !generating && (
           <div className="cc-layer" ref={readerRef}>
             <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} reading={reading} /></div>
-            {/* Park the project while reading a session or brief. Keep its filter, scroll and edits, but suspend effects. */}
-            {pages.map(page => (page === detail || page.kind === "project") && (
-              <KeepAlive key={page.kind === "project" ? `project:${page.id}` : pages.length} mode={page === detail ? "visible" : "hidden"}>
+            {/* Park projects and Activity while reading a child page. Keep scroll and edits, but suspend effects. */}
+            {pages.map(page => (page === detail || page.kind === "project" || page.kind === "activity") && (
+              <KeepAlive key={page.kind === "project" ? `project:${page.id}` : page.kind === "activity" ? "activity" : pages.length} mode={page === detail ? "visible" : "hidden"}>
                 <div className="cc-layer" hidden={guiding || page !== detail}><Body desk={desk} tab={tab} navigate={navigate} detail={page} hidden={page !== detail} /></div>
               </KeepAlive>
             ))}

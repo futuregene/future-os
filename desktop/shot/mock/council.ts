@@ -260,6 +260,11 @@ function controlExample(state: CouncilSnapshot, en: boolean) {
   session.runId = "ridge-guide";
   delete session.question;
   state.workControl = true;
+  const prior = { ...common, runId: "ridge-notes", revision: 1, updatedAtMs: now - 7200000 };
+  state.entries.push(
+    { ...prior, id: "notes", kind: "work", title: say("整理走访笔记", "Organize field notes"), text: say("整理东坡的补水点。", "List the water stops on the east slope."), status: "accepted" },
+    { ...prior, id: "notes-reply", sourceId: "notes", kind: "result", title: say("东坡补水点", "Water stops on the east slope"), text: say("起点游客中心和半山亭都能接水。", "Refill your bottle at the visitor center or the pavilion halfway up."), status: "saved", seen: true },
+  );
   state.entries.unshift({
     ...common,
     id: "guide",

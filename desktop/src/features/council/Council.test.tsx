@@ -421,9 +421,9 @@ describe("run-bound delivery", () => {
     await change("input[aria-label='Build ID']", "r4");
     await change(".cc-detail details label select", second.id);
     await change("textarea[aria-label='Verification evidence']", "Read the draft");
-    await click("Delivered for review");
+    await click("Delivered");
     expect(mutations()).toHaveLength(0);
-    await click("Confirm: Delivered for review");
+    await click("Confirm: Delivered");
     expect(mutations()).toMatchObject([{ target: "remote", input: { op: "resolveWork", id: "report", revision: 2, buildId: "r4", outcome: "delivered", artifactId: second.id, artifactDigest: digest("Alternate version") } }]);
     expect(ipc.mock.calls.some(([op]) => op === "list_threads" || op === "list_artifacts")).toBe(false);
   });
@@ -442,11 +442,11 @@ describe("run-bound delivery", () => {
     await act(async () => image.dispatchEvent(new Event("load")));
     await change(".cc-detail details label select", first.id);
     await click("Preview: Revision A");
-    expect(button("Delivered for review").disabled).toBe(true);
+    expect(button("Delivered").disabled).toBe(true);
     await click("Preview: Revision A");
     await act(async () => find(".cc-previews img").dispatchEvent(new Event("error")));
     expect(find(".cc-detail [role=alert]").textContent).toContain("Preview unavailable");
-    expect(button("Delivered for review").disabled).toBe(true);
+    expect(button("Delivered").disabled).toBe(true);
   });
 
   it("requires the exact delivered preview and digest before verifying the same build", async () => {
@@ -556,12 +556,12 @@ describe("council decisions and evidence", () => {
     expect(find(".cc-task").querySelector("button")).toBeNull();
     await click("Show 2 more");
     expect(container.querySelectorAll(".cc-task")).toHaveLength(14);
-    expect(find(".cc-task:last-child").dataset.tone).toBe("invite");
+    expect(find(".cc-optional .cc-task").dataset.tone).toBe("invite");
     expect(container.querySelector(".cc-estimate")).toBeNull();
     await change(text, "Keep this draft");
     await click("Compact list");
     expect(find(".cc-wall").dataset.layout).toBe("list");
-    await act(async () => find(".cc-task:last-child").click());
+    await act(async () => find(".cc-optional .cc-task").click());
     expect(find(".cc-brief h1").textContent).toContain("cover");
     await click("Back");
     expect(container.querySelectorAll(".cc-task")).toHaveLength(14);
@@ -993,6 +993,118 @@ function escape(composing = false) {
     find(".cc-page").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: composing }));
   });
 }
+
+describe("results and secondary activity", () => {
+  it("keeps read deliveries on Today and in Results, with source, evidence, search and optional feedback on the selected host", async () => {
+    const report = remote.entries[0]!;
+    report.seen = true;
+    remote.sessions[1]!.title = "Quarterly review";
+    remote.entries[1]!.updatedAtMs -= 100;
+    remote.entries.push(
+      { ...report, id: "hidden", title: "Hidden", folded: true },
+      { ...report, id: "failed", title: "Failed run", status: "failed" },
+      { ...report, id: "old", title: "Old report" },
+      { ...report, id: "retry", title: "Rework", status: "rework", sourceId: "old" },
+    );
+    await render();
+    await change(host, peerKey(device));
+    expect([...container.querySelectorAll("nav [data-tip]")].map(el => el.textContent)).toEqual([en.briefs, en.projects, en.results]);
+    expect(find(".cc-latest .cc-output").textContent).toContain(report.title);
+    await tap("[data-tip=results]");
+    expect(find("nav [aria-current]").textContent).toBe(en.results);
+    expect(container.querySelectorAll(".cc-output")).toHaveLength(2);
+    expect(container.querySelector(".cc-task, .cc-tile, .cc-active-work")).toBeNull();
+    for (const text of [report.buildId, report.evidence, remote.projects[1]!.name, "Quarterly review"])
+      expect(find(".cc-output").textContent).toContain(text);
+    const input = ".cc-outcomes input";
+    await change(input, "Old report");
+    expect(find(".cc-outcomes").textContent).toContain(en.empty);
+    await change(input, " pdf R3 ");
+    expect(container.querySelectorAll(".cc-output")).toHaveLength(1);
+    await tap(".cc-output");
+    expect(find(".cc-detail").textContent).toContain(en.feedback);
+    expect(find(".cc-detail").textContent).toContain(en.openBound.replace("{{title}}", "PDF r3"));
+    await tap(".cc-source");
+    expect(openRemote).toHaveBeenCalledWith(device.desktopId, "search");
+    await click(en.back);
+    expect(find<HTMLInputElement>(input).value).toBe(" pdf R3 ");
+    expect(mutations()).toEqual([]);
+  });
+
+  it("lists only attached reply excerpts under a separate label, never as deliveries", async () => {
+    const work = local.entries[0]!;
+    work.status = "accepted";
+    const reply = { ...work, id: "excerpt", sourceId: work.id, status: "saved", kind: "result", seen: true, title: "Final summary", text: "A useful excerpt" } as const;
+    local.entries = [work, reply, { ...reply, id: "moved", runId: "other" }];
+    await render();
+    await click(en.results);
+    expect(find(".cc-outcomes h2").textContent).toBe(en.outputCount.replace("{{n}}", "0"));
+    expect(find(".cc-outcomes").textContent).toContain(en.noOutputs);
+    expect(find(".cc-replies h2").textContent).toBe(en.excerpts);
+    expect(container.querySelectorAll(".cc-replies button")).toHaveLength(1);
+    expect(find(".cc-replies button").textContent).toContain(reply.text);
+    await tap(".cc-replies button");
+    expect(find(".cc-detail").textContent).toContain(en.excerpt);
+    await click(en.back);
+    work.status = "delivered";
+    await click(en.refresh);
+    expect(container.querySelector(".cc-replies")).toBeNull();
+    expect(find(".cc-output").textContent).toContain(work.title);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("does not prompt for superseded failures or give an all-clear for a waiting conversation without a valid brief", async () => {
+    const old = local.entries[0]!;
+    old.status = "failed";
+    local.entries.push({ ...old, id: "replacement", runId: "next", sourceId: old.id, status: "accepted" });
+    local.sessions = [];
+    local.duties = [];
+    await render();
+    expect(find(".cc-summary").textContent).not.toContain(en.exceptions);
+    local.sessions.push({ id: "waiting", status: "waiting", title: "Missing question", cwd: "", updatedAtMs: 100 });
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(en.quietHint);
+    await click(en.exceptions);
+    expect(find("h2.cc-heading + .cc-group").textContent).toContain("Missing question");
+  });
+
+  it("counts only running sessions, keeps failures reachable and returns to the same draft, scroll and focus", async () => {
+    local.entries = [];
+    local.duties = [];
+    local.sessions = [{ ...local.sessions[2]!, status: "failed" }];
+    await render();
+    const row = find("[data-tip=activity]");
+    expect(row.textContent).toBe(`${en.activity}0`);
+    expect(container.textContent).not.toContain(en.quietHint);
+    await click(en.exceptions);
+    expect(find("h2.cc-heading + .cc-group").textContent).toContain(en.state.failed);
+    await escape();
+    await click(en.seeAll);
+    expect(find(".cc-detail").textContent).toContain(en.noDuties);
+    await click(en.back);
+    const running = { ...local.sessions[0]!, id: "run", status: "running" } as const;
+    local.sessions.push(running, { ...running, id: "" }, { ...running, id: "ask", status: "approval" });
+    await click(en.refresh);
+    expect(row.textContent).toBe(`${en.activity}1`);
+    await change(text, "Draft only");
+    find(".cc-scroll").scrollTop = 52;
+    row.focus();
+    await tap("[data-tip=activity]");
+    await click(en.back);
+    expect(document.activeElement).toBe(row);
+    expect(find(".cc-scroll").scrollTop).toBe(52);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Draft only");
+    for (const status of [{ partial: true }, { partial: false, agentAvailable: false }]) {
+      local.sessions = [];
+      Object.assign(local, status);
+      await click(en.refresh);
+      expect(row.textContent).toContain(en.activityUnknown);
+      expect(container.textContent).not.toContain(en.quietHint);
+    }
+    await escape();
+    expect(mutations()).toEqual([]);
+  });
+});
 
 describe("guided entry and reading a brief", () => {
   it("walks the real controls and lets a reader skip or replay without touching a draft", async () => {
@@ -1798,7 +1910,7 @@ describe("projects, delivered work and care", () => {
 
   it("drills through activity and receipts and marks just the selected result as read", async () => {
     await render();
-    await click("Activity");
+    await tap("[data-tip=activity]");
     await tap("h2.cc-heading + .cc-panel .cc-item");
     expect(find(".cc-detail h1").textContent).toBe("Summit editorial");
     await click("Back");
@@ -1839,7 +1951,7 @@ describe("board shortcuts and refusal recovery", () => {
     await click("Invitations: 1");
     expect(find(".cc-brief h1").textContent).toContain("cover");
     await click("Back");
-    await tap(".cc-board section:first-child .cc-item");
+    await tap(".cc-notes .cc-item");
     expect(find(".cc-detail h1").textContent).toBe(local.entries[2]!.title);
     await click("Back");
     expect(container.querySelectorAll(".cc-task")).toHaveLength(3);
@@ -1847,8 +1959,8 @@ describe("board shortcuts and refusal recovery", () => {
     expect(find(".cc-tile").textContent).toContain(local.entries[2]!.title);
     await tap(".cc-brand");
     await click("Results: 2");
-    expect(find(".cc-grid").children.length).toBe(local.sessions.length + local.entries.length);
-    await click("Today");
+    expect(find(".cc-results").children.length).toBe(2);
+    await click(en.briefs);
     await click("See all");
     expect(find(".cc-detail h1").textContent).toBe("Ongoing care");
     await click("Back");
@@ -1863,7 +1975,7 @@ describe("board shortcuts and refusal recovery", () => {
     work.status = "accepted";
     local.entries.push({ ...work, kind: "result", status: "saved", id: "sample", sourceId: work.id, title: "Review sample" });
     await render();
-    await tap(".cc-board section:first-child .cc-item");
+    await tap(".cc-notes .cc-item");
     expect(find(".cc-detail h1").textContent).toBe("Review sample");
     await tap(".cc-detail .cc-item");
     expect(find(".cc-detail h1").textContent).toBe(work.title);
@@ -1871,7 +1983,8 @@ describe("board shortcuts and refusal recovery", () => {
     expect(find(".cc-detail h1").textContent).toBe("Review sample");
     local.entries.push({ ...work, id: "retry", runId: "r2", sourceId: work.id });
     await click("Refresh");
-    await click("Activity");
+    await tap(".cc-brand");
+    await tap("[data-tip=activity]");
     expect(find(".cc-group:last-child").children).toHaveLength(1);
   });
 
@@ -2033,7 +2146,7 @@ describe("changing projections", () => {
     await click("Refresh");
     await tap(".cc-brand");
     expect(find(".cc-hero").textContent).toContain("Local draft only");
-    await click("Activity");
+    await tap("[data-tip=activity]");
     expect(container.querySelectorAll(".cc-group p")).toHaveLength(2);
   });
 
@@ -2044,7 +2157,7 @@ describe("changing projections", () => {
     local.sessions[1]!.summary = "Memory issue";
     await render();
     expect(find(".cc-task").textContent).toContain("Memory issue");
-    expect(find(".cc-task + .cc-task").textContent).toContain("printer sent two quotes");
+    expect(find(".cc-optional .cc-task").textContent).toContain("printer sent two quotes");
     await click("All briefs");
     const filter = ".cc-filters select[aria-label=Filter]";
     for (const [value, count] of [["decision", 1], ["invite", 1], ["output", 2], ["unseen", local.sessions.length + local.entries.length - 1]] as const) {
@@ -2229,7 +2342,7 @@ describe("rejected changes keep the original scope and draft", () => {
     delete idea.projectId;
     idea.pinned = true;
     await render();
-    await tap(".cc-board section:first-child .cc-item");
+    await tap(".cc-notes .cc-item");
     await click("Forget");
     await click("Confirm: Forget");
     expect(mutations()).toMatchObject([{ input: { op: "forgetEntry", id: idea.id, revision: idea.revision, projectId: "" } }]);
@@ -2328,7 +2441,7 @@ describe("scoped work and responsibility", () => {
   it("sends the actual previous assignment on detach and reattach", async () => {
     const issue = local.projects[0]!;
     await render();
-    await click("Activity");
+    await tap("[data-tip=activity]");
     await tap("h2.cc-heading + .cc-group .cc-item");
     await change(".cc-detail select", "");
     await click("Change assignment");
@@ -2348,11 +2461,11 @@ describe("scoped work and responsibility", () => {
     local.entries.push({ ...source, kind: "result", id: "excerpt", sourceId: source.id, runId: "r2", status: "saved", title: "Unrelated note", pinned: true });
     local.entries.push({ ...source, id: "followup", sourceId: source.id, runId: "r3", title: "Follow up", pinned: true });
     await render();
-    await tap(".cc-board section:first-child .cc-item");
+    await tap(".cc-notes .cc-item");
     expect(find(".cc-detail h1").textContent).toBe("Unrelated note");
     expect(find(".cc-detail").textContent).not.toContain("Review the original work");
     await click("Back");
-    await tap(".cc-board section:first-child .cc-item:last-child");
+    await tap(".cc-notes .cc-item:last-child");
     expect(find(".cc-detail h1").textContent).toBe("Follow up");
     expect(find(".cc-detail").textContent).toContain("Review the original work");
   });
@@ -2377,7 +2490,7 @@ describe("scoped work and responsibility", () => {
     work.status = "accepted";
     delete work.buildId;
     await render();
-    await click("Activity");
+    await tap("[data-tip=activity]");
     await tap(".cc-group:last-child .cc-item");
     await change("select[aria-label=Outcome]", "rework");
     await change("input[aria-label='Build ID']", "draft");
@@ -2493,7 +2606,7 @@ describe("returning to a reader when conditions change", () => {
     expect(container.querySelector(".cc-task")).toBeNull();
     await act(async () => finish(local));
     expect(find(".cc-task").textContent).toContain(local.sessions[1]!.question!.title);
-    expect(find(".cc-task + .cc-task").textContent).toContain(local.sessions[0]!.question!.title);
+    expect(find(".cc-optional .cc-task").textContent).toContain(local.sessions[0]!.question!.title);
     expect(mutations()).toEqual([]);
   });
 
@@ -3145,6 +3258,7 @@ describe("opt-in AI brief review", () => {
     try {
       await i18n.changeLanguage(lang);
       await render();
+      await tap(".cc-automatic summary");
       await tap(".cc-task[data-tone=queued]");
       const result = find(".cc-review-result");
       expect(result.textContent).toContain(lang === "zh" ? "自动答复等待发送" : copy.status.queued);
@@ -3225,6 +3339,7 @@ describe("opt-in AI brief review", () => {
     try {
       await i18n.changeLanguage(lang);
       await render();
+      await tap(".cc-automatic summary");
       await tap(".cc-task[data-tone=queued]");
       expect(find(".cc-brief h1").textContent).toBe(zh ? "先写测试还是先写实现代码？" : "Which should I write first?");
       expect(find(".cc-context").textContent).toContain(zh ? "已有搜索测试全部通过" : "Existing search tests still pass");
@@ -3268,6 +3383,7 @@ describe("opt-in AI brief review", () => {
     const host = `handoff-${label}`;
     local = councilShot({ op: "snapshot", scopeId: `shot-${host}` }, host);
     await render();
+    await tap(".cc-automatic summary");
     await tap(".cc-task[data-tone=queued]");
     expect(find(".cc-answer").textContent).toContain(copy.execution.pending);
     const row = local.briefReviews![0]!;
@@ -3293,6 +3409,7 @@ describe("opt-in AI brief review", () => {
     local = councilShot({ op: "snapshot", scopeId }, host);
     send = async (_, input) => (local = councilShot(input, host));
     await render();
+    await tap(".cc-automatic summary");
     await tap(".cc-task[data-tone=queued]");
     await click(copy.stop);
     expect(mutations()).toMatchObject([{ input: { op: "stopReview", id: "order-review", scopeId } }]);
@@ -4010,7 +4127,7 @@ describe("host-bound Council work controls", () => {
     remote = setup("course");
     await render();
     await change(host, peerKey(device));
-    await click("Activity");
+    await tap("[data-tip=activity]");
     expect(find<HTMLDetailsElement>(".cc-management").open).toBe(false);
     await tap(".cc-management summary");
     expect(find<HTMLDetailsElement>(".cc-management").open).toBe(true);
@@ -4019,6 +4136,7 @@ describe("host-bound Council work controls", () => {
     await tap(".cc-work-detail .cc-source");
     expect(openRemote).toHaveBeenCalledWith(device.desktopId, "ridge");
     await click("Back");
+    expect(find<HTMLDetailsElement>(".cc-management").open).toBe(true);
     await tap(".cc-process");
     await tap("[data-action=supplement]");
     expect(find(".cc-work-confirm .cc-primary").disabled).toBe(true);
@@ -4049,7 +4167,7 @@ describe("host-bound Council work controls", () => {
     const control = local.entries[0]!.control!;
     control.readOnly = true;
     await render();
-    await click("Activity");
+    await tap("[data-tip=activity]");
     await tap(".cc-process");
     expect(find(".cc-work-detail").textContent).toContain(en.steer.noTools);
     await tap("[data-action=stop]");
@@ -4062,7 +4180,7 @@ describe("host-bound Council work controls", () => {
   it("confirms each pause, handover and stop without sending drafts; blocks ambiguous retries", async () => {
     local = setup("handover");
     await render();
-    await click("Activity");
+    await tap("[data-tip=activity]");
     for (const action of ["pause", "resume", "lead", "decisions", "delegate", "stop"]) {
       await tap(`[data-action=${action}]`);
       await confirm();
@@ -4087,10 +4205,11 @@ describe("host-bound Council work controls", () => {
     expect(find(".cc-active-work").textContent).toContain(en.unconfirmed);
   });
 
-  it("keeps participation visible and does not downgrade a lead draft on an old host", async () => {
+  it("keeps participation in options and does not downgrade a lead draft on an old host", async () => {
     local = setup("agreement");
     await render();
     await change(text, "Compare routes");
+    expect(container.querySelector(".cc-agreement")).toBeNull();
     await click(en.options);
     await change(`input[aria-label="${en.accept}"]`, "Two options");
     expect(find(".cc-agreement").textContent).toContain("Two options");
@@ -4143,7 +4262,7 @@ describe("host-bound Council work controls", () => {
     row.category = "unrecognized";
     local.reviewPolicy!.insights![0]!.projectId = "hidden";
     await render();
-    await click("Activity");
+    await tap("[data-tip=activity]");
     await click(en.reflection.recent);
     expect(find(".cc-detail").textContent).toContain(en.reflection.category.other);
     expect(find(".cc-detail").textContent).toContain(en.briefReview.feedback);

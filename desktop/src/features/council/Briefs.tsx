@@ -1,8 +1,8 @@
-import type { CouncilSession } from "@future-os/remote-protocol";
+import type { CouncilEntry, CouncilSession } from "@future-os/remote-protocol";
 import type { BriefTone } from "./BriefState";
 import type { Desk, Question, Tab } from "./navigation";
-import { councilBriefOrder } from "@future-os/remote-protocol";
-import { Activity, ArrowRight, CheckCheck, ChevronRight, Clock3, Layers, LayoutGrid, List, Package, ShieldCheck, SquareChartGantt } from "lucide-react";
+import { councilBriefOrder, councilOutcomes } from "@future-os/remote-protocol";
+import { Activity, ArrowRight, ChevronRight, Clock3, Layers, LayoutGrid, List, Package, ShieldCheck, SquareChartGantt } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
@@ -10,7 +10,8 @@ import { BriefState } from "./BriefState";
 import { DutyList } from "./Duties";
 import { PracticeBriefs, ProjectInvite } from "./GettingStarted";
 import { HistoryPager } from "./HistoryPager";
-import { attention, delivered, entryTone, invitation, needsReview, owner, questionFor, questionKey, questionTone } from "./navigation";
+import { attention, delivered, entryTone, invitation, owner, questionFor, questionKey, questionTone } from "./navigation";
+import { Deliveries } from "./Results";
 import { Row, SourceLink } from "./Shared";
 import { useBriefReading } from "./useBriefReading";
 import { WorkControl } from "./WorkControl";
@@ -106,20 +107,15 @@ function Handled({ desk }: { desk: Desk }) {
     </article>
   ));
   return (
-    <div className="cc-panel cc-handled">
-      <h2>
-        <CheckCheck size={17} />
-        {t("daily.handled", { n: records.length })}
-      </h2>
-      {rows[0]}
-      {rows.length > 1 && (
-        <details>
-          <summary>{t("daily.other", { n: rows.length - 1 })}</summary>
-          {rows.slice(1)}
-        </details>
-      )}
-    </div>
+    <details className="cc-handled">
+      <summary>{t("daily.handled", { n: records.length })}</summary>
+      {rows}
+    </details>
   );
+}
+
+function previousWork(entries: CouncilEntry[]) {
+  return new Set(entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
 }
 
 interface ListProps {
@@ -138,18 +134,30 @@ export function Today({ desk, navigate, reading }: ListProps) {
   const allQuestions = questionsFor(desk);
   const questions = allQuestions.filter(item => !item.reminder);
   const deferred = allQuestions.length - questions.length;
-  const previous = new Set(entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
-  const review = entries.filter(item => !item.seen && !item.folded && !previous.has(item.sourceId) && needsReview(item, entries));
+  const { deliveries, excerpts } = councilOutcomes(entries);
+  const running = new Set(sessions.filter(item => item.status === "running" && item.id).map(item => item.id)).size;
+  const previous = previousWork(entries);
+  const exception = sessions.filter(item => item.status === "waiting").length !== allQuestions.length
+    || sessions.some(item => item.status === "failed" || item.status === "unknown")
+    || entries.some(item => item.kind === "work" && !item.folded && !previous.has(item.id) && ["failed", "unknown", "rework"].includes(item.status));
   const approvals = sessions.filter(item => item.status === "approval");
   const cards = questions.map(item => ({ item, tone: questionTone(board, item) }));
   const queued = cards.filter(card => card.tone === "queued");
   const manual = cards.filter(card => card.tone !== "queued");
   const decisions = manual.filter(card => card.tone === "decision").map(card => card.item);
   const invites = manual.filter(card => card.tone === "invite").map(card => card.item);
-  const outputs = entries.filter(item => delivered(item) && !item.folded && (!item.seen || item.pinned));
-  const active = duties.filter(d => d.state === "active" || d.state === "expired").sort((a, b) => Number(attention(b)) - Number(attention(a)));
-  const gaps = active.filter(attention).length;
+  const visible = manual.slice(0, limit);
+  const priority = visible.filter(card => card.tone === "decision" || deadline(card.item));
+  const optional = visible.filter(card => !priority.includes(card));
+  const gaps = duties.filter(attention);
   const offline = !!board.problem || !board.snapshot.agentAvailable || board.peer?.agentAvailable === false;
+  const incomplete = offline || board.snapshot.partial || !!board.snapshot.historyPage;
+  const quiet = !incomplete && !exception && !allQuestions.length && !approvals.length && !gaps.length && !board.book.pending.size && !board.busy;
+  const wall = (items: typeof cards) => !!items.length && (
+    <div className="cc-wall" data-layout={layout.list ? "list" : "grid"}>
+      {items.map(({ item, tone }) => <QuestionCard key={questionKey(item)} item={item} desk={desk} tone={tone} />)}
+    </div>
+  );
   const date = new Intl.DateTimeFormat(i18n.language, { month: "long", day: "numeric", weekday: "long" });
   return (
     <>
@@ -157,35 +165,39 @@ export function Today({ desk, navigate, reading }: ListProps) {
         <small>{date.format(board.at)}</small>
         <div className="cc-row cc-summary">
           {!!decisions.length && <button type="button" onClick={() => go({ kind: "review", questions: decisions })}>{t("decisionCount", { n: decisions.length })}</button>}
-          {!!invites.length && <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>}
-          {!!queued.length && <button type="button" onClick={() => go({ kind: "review", questions: queued.map(card => card.item) })}>{t("daily.queued", { n: queued.length })}</button>}
-          {!!approvals.length && <button type="button" onClick={() => navigate("activity")}>{t("approvalCount", { n: approvals.length })}</button>}
+          {!!approvals.length && <button type="button" onClick={() => go({ kind: "activity" })}>{t("approvalCount", { n: approvals.length })}</button>}
+          {exception && <button type="button" className="cc-warn" onClick={() => go({ kind: "activity" })}>{t("exceptions")}</button>}
+          {!!gaps.length && <button type="button" className="cc-warn" onClick={() => go({ kind: "duties" })}>{t("gapCount", { n: gaps.length })}</button>}
           {!!deferred && <button type="button" onClick={() => navigate("all")}>{t("deferred", { n: deferred })}</button>}
-          {!!gaps && <button type="button" className="cc-warn" onClick={() => go({ kind: "duties" })}>{t("gapCount", { n: gaps })}</button>}
-          {!!outputs.length && <button type="button" onClick={() => navigate("all")}>{t("outputCount", { n: outputs.length })}</button>}
-          <DecisionLink desk={desk} />
-          {!board.snapshot.partial && !allQuestions.length && !approvals.length && !gaps && !outputs.length && !review.length && <span>{t(offline ? "draftOnly" : "quietHint")}</span>}
+          {quiet && <span>{t("quietHint")}</span>}
+          {offline && <span>{t("draftOnly")}</span>}
         </div>
+        <button className="cc-end cc-activity" data-tip="activity" type="button" onClick={() => go({ kind: "activity" })}>
+          <Activity size={15} />
+          <span>{t("activity")}</span>
+          <span>{incomplete ? t("activityUnknown") : running}</span>
+          <ChevronRight size={14} />
+        </button>
       </header>
+      <div className="cc-head cc-row">
+        <h2>
+          <SquareChartGantt size={17} />
+          {t("today")}
+        </h2>
+        <button type="button" className="cc-end" onClick={() => navigate("all")}>
+          {t("all")}
+        </button>
+        {markAll}
+        {manual.length > 0 && <LayoutSwitch {...layout} />}
+        {!!manual.length && (
+          <button type="button" className="cc-link" onClick={() => go({ kind: "review", questions: manual.map(card => card.item) })}>
+            {t("focus")}
+            <ArrowRight size={15} />
+          </button>
+        )}
+      </div>
       <div className="cc-board" ref={listRef}>
-        <section>
-          <div className="cc-head cc-row">
-            <h2>
-              <SquareChartGantt size={17} />
-              {t("today")}
-            </h2>
-            <button type="button" className="cc-end" onClick={() => navigate("all")}>
-              {t("all")}
-            </button>
-            {markAll}
-            {cards.length > 0 && <LayoutSwitch {...layout} />}
-            {!!manual.length && (
-              <button type="button" className="cc-primary" onClick={() => go({ kind: "review", questions: manual.map(card => card.item) })}>
-                {t("focus")}
-                <ArrowRight size={15} />
-              </button>
-            )}
-          </div>
+        <section className="cc-priority">
           {!!approvals.length && (
             <div className="cc-permissions">
               {approvals.map(item => (
@@ -198,43 +210,35 @@ export function Today({ desk, navigate, reading }: ListProps) {
               ))}
             </div>
           )}
-          {!!cards.length && (
-            <div className="cc-wall" data-layout={layout.list ? "list" : "grid"}>
-              {[...manual, ...queued].slice(0, limit).map(({ item, tone }) => <QuestionCard key={questionKey(item)} item={item} desk={desk} tone={tone} />)}
+          {wall(priority)}
+          {!!deliveries.length && (
+            <div className="cc-latest">
+              <div className="cc-head cc-row">
+                <h2>
+                  <Package size={18} />
+                  {t("outputs")}
+                </h2>
+                <button type="button" className="cc-end" onClick={() => navigate("results")}>
+                  {t("outputCount", { n: deliveries.length })}
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+              <Deliveries desk={desk} entries={deliveries.slice(0, 2)} />
             </div>
           )}
-          {cards.length > limit && <button className="cc-link cc-expand" type="button" onClick={() => setLimit(limit + 12)}>{t("daily.other", { n: Math.min(cards.length - limit, 12) })}</button>}
-          <Handled desk={desk} />
-          {!allQuestions.length && !approvals.length && !review.length && !outputs.length && (offline
-            ? <div className="cc-panel cc-pad"><p>{t("agentOffline")}</p></div>
-            : <PracticeBriefs book={board.book} />)}
-          {review.slice(0, 2).map(entry => <Row key={entry.id} title={entry.title} note={t("reviewResult")} onClick={() => go({ kind: "entry", entry })} />)}
-          {entries.filter(e => e.pinned && !e.folded && !delivered(e) && !review.includes(e)).map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => go({ kind: "entry", entry })} />)}
         </section>
         <section className="cc-follow">
           <ProjectInvite desk={desk} open={() => navigate("projects")} />
-          <div>
-            <div className="cc-head cc-row">
-              <h2>
-                <Package size={18} />
-                {t("outputs")}
-              </h2>
-              <button type="button" className="cc-end" onClick={() => navigate("all")}>{t("outputCount", { n: outputs.length })}</button>
+          {!!invites.length && (
+            <div className="cc-optional">
+              <div className="cc-head cc-row">
+                <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>
+                <small>{t("optional")}</small>
+              </div>
+              {wall(optional)}
             </div>
-            <div className="cc-panel cc-group cc-results">
-              {outputs.slice(0, 2).map(entry => (
-                <button className="cc-item cc-output" data-tone={entry.status} type="button" key={entry.id} onClick={() => go({ kind: "entry", entry })}>
-                  <BriefState tone={entry.status} />
-                  <span className="cc-grow">
-                    <b>{entry.title}</b>
-                    <small>{[board.snapshot.projects.find(project => project.id === entry.projectId)?.name, entry.buildId].filter(Boolean).join(" · ")}</small>
-                  </span>
-                  <ChevronRight size={16} />
-                </button>
-              ))}
-              {!outputs.length && <p className="cc-pad">{t("noOutputs")}</p>}
-            </div>
-          </div>
+          )}
+          {manual.length > limit && <button className="cc-link cc-expand" type="button" onClick={() => setLimit(limit + 12)}>{t("daily.other", { n: Math.min(manual.length - limit, 12) })}</button>}
           <div className="cc-care">
             <div className="cc-head cc-row">
               <h2>
@@ -246,9 +250,24 @@ export function Today({ desk, navigate, reading }: ListProps) {
                 <ChevronRight size={14} />
               </button>
             </div>
-            <DutyList desk={desk} duties={active.slice(0, 3)} />
+            {!!gaps.length && <DutyList desk={desk} duties={gaps.slice(0, 3)} />}
           </div>
         </section>
+        <div className="cc-notes">
+          {excerpts.filter(entry => !entry.seen).slice(0, 2).map(entry => <Row key={entry.id} title={entry.title} note={t("reviewResult")} onClick={() => go({ kind: "entry", entry })} />)}
+          {entries.filter(e => e.pinned && !e.folded && !delivered(e) && !excerpts.includes(e)).map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => go({ kind: "entry", entry })} />)}
+        </div>
+        <div className="cc-automatic">
+          {!!queued.length && (
+            <details>
+              <summary>{t("daily.queued", { n: queued.length })}</summary>
+              {wall(queued)}
+            </details>
+          )}
+          <Handled desk={desk} />
+          <DecisionLink desk={desk} />
+        </div>
+        {quiet && !deliveries.length && !excerpts.length && !running && <PracticeBriefs book={board.book} />}
       </div>
     </>
   );
@@ -263,6 +282,7 @@ export function All({ desk, navigate, reading }: ListProps) {
   const [filter, setFilter] = useState("");
   const { entries, sessions, projects } = board.snapshot;
   const { listRef, markAll } = useBriefReading(board, reading, JSON.stringify([query, project, filter]));
+  const outputs = new Set(councilOutcomes(entries).deliveries);
   const cards = [
     ...sessions.map((session) => {
       const item = questionFor(board, session);
@@ -289,7 +309,7 @@ export function All({ desk, navigate, reading }: ListProps) {
       title: entry.title,
       body: entry.evidence || entry.text,
       seen: entry.seen,
-      output: delivered(entry),
+      output: outputs.has(entry),
       pinned: !!entry.pinned,
       open: () => go({ kind: "entry", entry }),
     })),
@@ -354,7 +374,7 @@ export function ActivityList({ desk }: { desk: Desk }) {
   const { board, go } = desk;
   const { sessions, entries, duties } = board.snapshot;
   const active = sessions.filter(item => priority(item) !== -1).sort((a, b) => priority(a) - priority(b));
-  const previous = new Set(entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
+  const previous = previousWork(entries);
   const controlled = entries.filter(item => board.snapshot.workControl && item.kind === "work" && item.runId && item.sessionId && (item.control?.active || item.control?.pending || item.control?.paused));
   const outstanding = entries.filter(item => item.kind === "work" && !controlled.includes(item) && !previous.has(item.id) && ["unknown", "pending", "rework", "failed", "accepted", "delivered"].includes(item.status));
   const exceptions = duties.filter(attention);

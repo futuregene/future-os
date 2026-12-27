@@ -3,7 +3,8 @@
 .cc-wrap:has(> .cc-board .cc-task:nth-child(4)) { width: min(1584px, 94%); }
 .cc-wall, .cc-follow, .cc-permissions { display: grid; gap: 1rem; }
 .cc-wall { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
-.cc-follow { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 1.25rem; }
+.cc-follow { grid-template-columns: repeat(auto-fit, minmax(min(23rem, 100%), 1fr)); align-items: start; gap: 1.25rem; }
+.cc-follow .cc-expand { grid-column: 1 / -1; justify-self: start; order: 1; }
 .cc-follow .cc-invite { grid-column: 1 / -1; margin: 0; }
 .cc-permissions { margin-bottom: 1rem; gap: .45rem; }
 .cc button.cc-approval { width: 100%; padding: .7rem 1rem; text-align: left; }
@@ -36,10 +37,9 @@
   line-height: 1.4;
 }
 .cc .cc-panel:is([data-tone="decision"], [data-tone="invite"], [data-tone="approval"], [data-tone="failed"], [data-tone="rework"], [data-tone="unknown"]) {
-  background: linear-gradient(140deg, color-mix(in srgb, var(--tint) 75%, var(--cc-paper)), var(--cc-paper) 90%);
-  border-color: color-mix(in srgb, var(--signal) 36%, var(--cc-line));
+  background: color-mix(in srgb, var(--tint) 18%, var(--cc-paper));
+  border-color: color-mix(in srgb, var(--signal) 22%, var(--cc-line));
 }
-.cc .cc-panel[data-tone="decision"] { box-shadow: inset 0 .19rem color-mix(in srgb, var(--signal) 78%, var(--cc-paper)); }
 .cc .cc-panel:is([data-tone="completed"], [data-tone="verified"], [data-tone="idle"], [data-tone="snoozed"], [data-tone="queued"]) {
   background: color-mix(in srgb, var(--cc-wash) 55%, var(--cc-paper));
   box-shadow: none;
@@ -62,7 +62,6 @@
 .cc-card-head small, .cc-card-foot small:not(.cc-due) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .cc-card-head .cc-state, .cc-card-foot .cc-link { flex: none; max-width: 100%; }
 .cc-card-head .cc-state { max-width: 75%; }
-.cc .cc-state:is([data-tone="decision"], [data-tone="approval"]) { background: var(--label); color: var(--color-surface); }
 .cc-task strong, .cc-tile b, .cc-excerpt { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; -webkit-line-clamp: 2; }
 .cc-task strong { font-size: 1.125rem; font-weight: 650; line-height: 1.45; }
 .cc-excerpt { color: var(--cc-mid); }
