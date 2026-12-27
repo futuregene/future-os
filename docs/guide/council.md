@@ -27,7 +27,7 @@ In the conversation list, choose **All desktops → Council**. With multiple pai
 
 The phone’s **waiting** number counts pending questions in the latest hint, not unread items. A **green dot** means this device hasn’t shown at least one of them. Scroll to see individual cards. Opening the list doesn’t clear offscreen cards on current hosts. **Mark all briefs seen** includes filtered briefs in the current snapshot. Neither action sends an answer.
 
-1. Start with a decision or invitation. Check the project, original request, deadline if shown and options. For more context, open the conversation and use **Back to brief**. If the question changed, review it again rather than reusing an old answer.
+1. Open a brief (**Review and reply** on desktop). Check the project, original request, deadline if shown and options. For more context, open the conversation and use **Back to brief**. If the question changed, review it again rather than reusing an old answer.
 2. Try any estimate. Changing a print run can change which printer costs less. Check the source and assumptions; changing the quantity doesn’t choose a printer or place an order. Add the quantity to your note if it matters.
 3. Choose, add a note if needed, check the recipient and submit. Or snooze the question. Handle tool approvals separately in the source conversation.
 
@@ -35,10 +35,13 @@ Today also shows recent automatic replies. **Sent means handed off, not finished
 
 ## Start work and find it again
 
-Try “Compare the two print quotes for the spring issue. Show the differences. Don’t order anything.” Choose the project, workspace and, if continuing, the original conversation. Check which titles you’re sharing before referencing another project.
+Try “Make a weekend camping checklist, grouped by purpose.” You don’t have to create a project or choose a model first.
 
-- **Save an idea** to keep it without starting work. **Explore** to discuss without changes.
-- **Delegate** to start work. State the result and how to check it. Choose which project stages you want to lead or delegate.
+- **Phone:** In the combined view, tap **New work** and choose a computer. In a single computer’s Council, you can also type at the bottom and tap the arrow. Check the computer and project, then tap **Send**. Open **More options** to continue an earlier conversation.
+- **Desktop:** Type at the bottom, check the destination under the input and click **Send task**. Open **+ Project & options** to change the project, conversation or how to handle the request.
+- **Not ready to act?** Choose **Discuss first** on mobile or **Explore together** on desktop to discuss without editing files. Save an idea to keep a note without starting work. A monitoring plan only starts once enabled.
+- **Specific requirements?** Include them in your request or add completion criteria in the options. Check the recipients and titles before sharing references across projects.
+
 - **Projects → New project** only needs a name. Add a goal and use **Find related conversations** to look for earlier unassigned work. Starting a new search replaces unconfirmed suggestions.
 - The project overview shows frequently used workstreams, assignment and delivery counts, and recent work or ideas. Open a loaded source to check it. Workstreams are filters: one conversation can appear in several. Manual selections, including none, take priority until you restore automatic assignment.
 

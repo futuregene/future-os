@@ -5,7 +5,7 @@ import { SelectionSheet } from "../../components/SelectionSheet";
 import type { Draft } from "./journal";
 import { useCouncilConfirm } from "./Decider";
 import { projectFor, type Target } from "./routes";
-import { Action, Card, useStyles, useWords } from "./ui";
+import { Action, Card, useStyles, useWords, type Words } from "./ui";
 import type { Controller } from "./useCouncil";
 
 type References = NonNullable<Draft["references"]>;
@@ -76,6 +76,11 @@ function checkedSuggestion(before: CouncilSnapshot, reply: CouncilSnapshot, targ
   return v;
 }
 
+export function suggestionNotice(w: Words) {
+  return w("你已开启 Decider。请求建议时，Future 平台可能收到部分草稿、工作阶段、项目名、会话标题和候选模型名，并扣除积分。开启自动分工时，即使不请求建议，发送新工作也可能分享部分草稿和候选模型名并扣费。",
+    "Decider may send draft excerpts, the work stage, project names, conversation titles and candidate model names to the Future platform for suggestions. Automatic model selection can also share draft excerpts and model names when you send new work, even if you don’t ask for a suggestion. Both use credits.");
+}
+
 /** Remount for each draft version. A late suggestion can never retarget later edits. */
 export function Suggestion({ c, text, target, phase, intent, references, disabled, apply }: Props) {
   const w = useWords(); const s = useStyles();
@@ -89,8 +94,7 @@ export function Suggestion({ c, text, target, phase, intent, references, disable
   }
   const ask = useCouncilConfirm(c, disabled || c.locked);
   const label = w("建议项目与模型", "Suggest project and model");
-  const warning = w("请求建议时，Decider 可将草稿片段、工作阶段、项目名称、会话标题和候选模型名称发给 Future 平台，消耗账号额度。「自动分工」模式下，即使不请求建议，发送新工作时也可能提交草稿片段和候选模型名称，供 Decider 自动选派模型。",
-    "For suggestions, Decider may send draft excerpts, the work stage, project names, conversation titles and candidate model names to the Future platform. In Automatic mode, sending new work can also share draft excerpts and candidate model names for automatic selection, even if you don’t ask for a suggestion. This uses account credits.");
+  const warning = suggestionNotice(w);
   const reasons = {
     explicit: w("沿用所选项目", "Selected project"), reference: w("根据参考记录", "Based on references"), name: w("提到了项目名", "Project named in your text"),
     ambiguous: w("匹配多个项目，请手动选择", "Several matches. Choose a project manually"), none: w("未匹配到项目", "No project matched"),
@@ -100,8 +104,7 @@ export function Suggestion({ c, text, target, phase, intent, references, disable
   const continuing = !!target.sessionId || !!suggestion?.sessionId;
   const model = continuing ? undefined : suggestion?.model;
   return <Card>
-    <Text style={s.hint}>{w("不确定发到哪里？点下面的按钮，把草稿、阶段、意图、所选项目和参考的编号与标题发给这台电脑。只给建议，不开始工作。", "Not sure where to send it? Ask this computer for a suggestion. It gets your draft, stage, intent, project and reference IDs and titles. No work starts.")}</Text>
-    {c.data.decider?.enabled && <Text style={s.warn}>{warning}</Text>}
+    <Text style={s.hint}>{w("不确定放在哪个项目？这台电脑会根据草稿、工作方式、阶段、项目和参考资料的编号与标题给出建议，不会开始工作。", "Not sure where to send it? Ask this computer for a suggestion. It gets your draft, stage, intent, project and reference IDs and titles. No work starts.")}</Text>
     <Action label={label} disabled={disabled || c.locked} onPress={() => c.data.decider?.enabled ? ask(label, warning, request) : void request()} />
     {result?.data === c.data && !suggestion && <Text style={s.warn}>{w("建议不可用，请核对项目、会话和参考。", "Suggestion unavailable. Check the project, conversation and references.")}</Text>}
     {suggestion && <>

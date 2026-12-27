@@ -83,14 +83,14 @@ export function Content({ children, covered, testID, onViewport }: PropsWithChil
     }}
     keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: width < 360 ? 12 : 17, gap: 14, width: "100%", maxWidth: 760, alignSelf: "center" }}>{children}</ScrollView>;
 }
-export function Disclosure({ label, children }: PropsWithChildren<{ label: string }>) {
+export function Disclosure({ label, children, summary }: PropsWithChildren<{ label: string; summary?: ReactNode }>) {
   const [open, setOpen] = useState(false);
   const s = useStyles(); const ink = useInk();
   return <View style={s.group}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} style={[s.control, s.row]}>
       <Text style={[s.actionText, s.fill]}>{label}</Text><ChevronDown color={ink.accent} size={18} style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }} />
     </Pressable>
-    {open && children}
+    {open ? children : summary}
   </View>;
 }
 export function Brand({ ref, onLayout, heading }: { ref?: Ref<ComponentRef<typeof View>>; onLayout?: () => void; heading?: "unfold" | "still" }) {

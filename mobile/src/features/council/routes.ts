@@ -8,7 +8,7 @@ export type Tab = "today" | "projects" | "activity";
 export type Question = { session: CouncilSession; projectId?: string; invitation: boolean; reminder?: CouncilAttention };
 export type Target = { projectId?: string; sessionId?: string; cwd?: string; workId?: string; buildId?: string };
 export type Route =
-  | { page: "compose"; target: Target }
+  | { page: "compose"; target: Target; onDelivered?(kind: "idea" | "work"): void }
   | { page: "focus"; batch: Question[] }
   | { page: "entry"; entry: CouncilEntry }
   | { page: "project" | "memory" | "dutyForm"; projectId: string; dutyId?: string }

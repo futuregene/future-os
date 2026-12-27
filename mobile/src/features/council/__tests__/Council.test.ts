@@ -69,7 +69,7 @@ test("choosing does not send; explicit submit preserves the authoritative questi
   await act(async () => action("Review →").props.onPress());
   const choice = tree.root.findAll(x => x.props.accessibilityRole === "radio" && typeof x.props.onPress === "function")[1]!;
   await act(async () => choice.props.onPress());
-  await act(async () => field("Add a note").props.onChangeText("keep the title"));
+  await act(async () => field("Add a note (optional)").props.onChangeText("keep the title"));
   expect(api.mock.calls.map(([, req]) => req.op)).toEqual(["status", "snapshot"]);
   await act(async () => {
     const submit = action("Submit answer");
@@ -77,7 +77,7 @@ test("choosing does not send; explicit submit preserves the authoritative questi
     submit.props.onPress(); submit.props.onPress();
   });
   expect(api.mock.calls.slice(2)).toEqual([["mac", { op: "answer", scopeId: "shot", requestId: expect.any(String), sessionId: "cover", questionId: "cover-1", selectedIds: ["dusk"], text: "keep the title" }]]);
-  expect(messages()).toContain("Received 1");
+  expect(messages()).toContain("1 reply delivered");
   expect((await readJournal(storageKey("mac", "shot"))).drafts).toEqual({});
 });
 
@@ -94,7 +94,8 @@ test("the global input is only a local draft until a reviewed one-time assignmen
   await mount(createElement(CouncilScreen, props));
   await act(async () => field("Local draft").props.onChangeText("Plan a proof"));
   await press("Review target and content");
-  await act(async () => field("Acceptance and limits (defaults to your instructions)").props.onChangeText("No printing"));
+  await press("More options");
+  await act(async () => field("What counts as done? (optional)").props.onChangeText("No printing"));
   expect(api.mock.calls).toHaveLength(2);
   await press("Send");
   expect(api.mock.calls[2]).toEqual(["mac", {
@@ -107,9 +108,9 @@ test("a missing preview can be requested from the original conversation without 
   const result = tree.root.findAllByType(Card).find(x => x.findAllByType(Text).some(t => t.props.children === "Spring page proofs"))!;
   await act(async () => result.props.onPress());
   await press("Draft a preview request");
-  expect(field("Explore together").props.value).toContain("build r3");
+  expect(field("What do you need?").props.value).toContain("build r3");
   expect(api.mock.calls).toHaveLength(2);
-  await press("Send");
+  await press("Discuss");
   expect(api.mock.calls[2]?.[1]).toMatchObject({ op: "submit", intent: "explore", sessionId: "press", projectId: "atlas", phase: "review", text: expect.stringContaining("r3") });
 });
 
@@ -161,7 +162,7 @@ test("disconnect never enables a stale answer and revocation removes the entire 
   await flush();
   expect(messages()).toContain("Offline");
   expect(action("Submit answer").props.disabled).toBeTruthy();
-  await act(async () => field("Add a note").props.onChangeText("offline"));
+  await act(async () => field("Add a note (optional)").props.onChangeText("offline"));
   expect(api.mock.calls).toHaveLength(2);
   mockRemote.phase = "revoked";
   await act(async () => tree.update(createElement(CouncilScreen, props)));
@@ -246,14 +247,15 @@ test("snoozing an invitation keeps the answer draft, finishes a fixed batch and 
   expect(messages()).toContain("1 invitation");
   expect(messages()).not.toContain("1 to decide");
   await press("Review →");
-  await act(async () => field("Add a note").props.onChangeText("later draft"));
+  await act(async () => field("Add a note (optional)").props.onChangeText("later draft"));
   const untilMs = Date.now() + 3_600_000;
   const reminder = { sessionId: "cover", questionId: "cover-1", kind: "invitation" as const, untilMs };
   const next = { ...response.sessions[0]!, id: "late", question: { ...response.sessions[0]!.question!, title: "Late arrival" } };
   setResponse({ ...response, attention: [reminder], sessions: [...response.sessions, next] });
   await press("Snooze for 1 hour");
   expect(api.mock.calls.at(-1)).toEqual(["mac", { op: "snooze", scopeId: "shot", requestId: expect.any(String), ...reminder }]);
-  expect(messages()).toContain("Received 0 · Unconfirmed 0 · Snoozed 1 · Skipped 0");
+  expect(messages()).toContain("Snoozed 1");
+  expect(messages()).not.toMatch(/delivered|Unconfirmed|Skipped/);
   await press("Back");
   expect(messages()).not.toContain("Which cover");
   expect(messages()).toContain("Late arrival");
@@ -262,7 +264,7 @@ test("snoozing an invitation keeps the answer draft, finishes a fixed batch and 
   expect(messages()).toContain("Which cover");
   expect(messages()).not.toContain("Late arrival");
   await press("Review →");
-  expect(field("Add a note").props.value).toBe("later draft");
+  expect(field("Add a note (optional)").props.value).toBe("later draft");
   setResponse({ ...response, attention: [] });
   await press("Unsnooze");
   expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ op: "snooze", sessionId: "cover", questionId: "cover-1", untilMs: 0 });
@@ -307,6 +309,7 @@ test("phase overrides use project and phase scoped CAS, never the global project
 test("only opt-in suggest sends the current draft and reference labels; confirmation moves the text but does not dispatch", async () => {
   response.models = ["studio/model"];
   await compose("Spring page proofs");
+  await press("More options");
   await pick("References · 0", "proof");
   expect(api.mock.calls).toHaveLength(2);
   expect(action("Send").props.disabled).toBe(true);
@@ -314,11 +317,11 @@ test("only opt-in suggest sends the current draft and reference labels; confirma
   api.mockResolvedValueOnce({ ...response, suggestion: { reason: "reference", projectId: "atlas", model: "studio/model", alternatives: [] } });
   await press("Suggest project and model");
   expect(api.mock.calls.at(-1)).toEqual(["mac", { op: "suggest", scopeId: "shot", phase: "implement", intent: "delegate", text: "Spring page proofs", references }]);
-  expect(messages()).toContain("New work");
+  expect(messages()).toContain("Create a new project");
   expect(messages()).toContain("studio/model");
   expect(action("Send").props.disabled).toBe(true);
   await press("Confirm suggestion");
-  expect(field("Delegate once").props.value).toBe("Spring page proofs");
+  expect(field("What do you need?").props.value).toBe("Spring page proofs");
   expect(api.mock.calls).toHaveLength(3);
   expect(action("Send").props.disabled).toBeFalsy();
   await press("Send");
@@ -329,15 +332,16 @@ test("only opt-in suggest sends the current draft and reference labels; confirma
 test("an ambiguous suggestion or an earlier draft cannot redirect a send", async () => {
   await compose("Which one?");
   api.mockResolvedValueOnce({ ...response, suggestion: { reason: "ambiguous", alternatives: ["atlas", "elsewhere"] } });
+  await press("More options");
   await press("Suggest project and model");
   expect(messages()).toContain("Several matches");
   expect(action("Confirm suggestion")).toBeUndefined();
   api.mockResolvedValueOnce({ ...response, suggestion: { reason: "name", projectId: "atlas", alternatives: [] } });
   await press("Suggest project and model");
   expect(action("Confirm suggestion")).toBeDefined();
-  await act(async () => field("Delegate once").props.onChangeText("Actually, somewhere else"));
+  await act(async () => field("What do you need?").props.onChangeText("Actually, somewhere else"));
   expect(action("Confirm suggestion")).toBeUndefined();
-  expect(messages()).toContain("New work");
+  expect(messages()).toContain("Create a new project");
   expect(api.mock.calls).toHaveLength(4);
 });
 
@@ -346,10 +350,11 @@ test("cross-project sharing needs a named project and separate consent reset by 
   response.sessions.push({ ...response.sessions[1]!, id: "photos", title: "Photo edits" });
   response.entries.push({ ...response.entries[0]!, id: "second", title: "Second", projectId: "b", text: "do not disclose" });
   await compose("Compare these");
+  await press("More options");
   await pick("References · 0", "proof", "second");
   expect(action("Send").props.disabled).toBe(true);
   expect(action("Allow cross-project references once")).toBeUndefined();
-  await pick("Project · New work", "b");
+  await pick("Project · Create a new project", "b");
   expect(action("Send").props.disabled).toBe(true);
   await press("Allow cross-project references once");
   expect(action("Send").props.disabled).toBeFalsy();
@@ -474,6 +479,7 @@ test("a moved suggested session and a reply for a different account cannot be ap
   await compose("A local note");
   const suggestion = { reason: "reference" as const, projectId: "atlas", sessionId: "press", alternatives: [] };
   api.mockResolvedValueOnce({ ...response, projects: [{ ...response.projects[0]!, sessionIds: [] }], suggestion });
+  await press("More options");
   await press("Suggest project and model");
   expect(action("Confirm suggestion")).toBeUndefined();
   expect(messages()).toContain("Suggestion unavailable");

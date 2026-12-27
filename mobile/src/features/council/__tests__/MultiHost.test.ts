@@ -31,7 +31,7 @@ const desk = (id: string) => {
   data.briefKeys = ["same-key"];
   const request = jest.fn<Promise<CouncilSnapshot>, [string, CouncilRequest]>().mockImplementation(async (target, req) => {
     if (target !== id || (req.op !== "status" && req.scopeId !== data.scopeId)) throw new Error("COUNCIL_SCOPE");
-    if (req.op === "answer" || req.op === "snooze") return { ...data, receipt: { requestId: req.requestId, status: req.op === "answer" ? "accepted" : "saved" } };
+    if (req.op === "answer" || req.op === "snooze" || req.op === "submit" || req.op === "saveEntry") return { ...data, receipt: { requestId: req.requestId, status: req.op === "answer" || req.op === "submit" ? "accepted" : "saved" } };
     return data;
   });
   return { ...mockRemote, data, desktops: devices, activeDesktopId: "A", presence: { control: "active" }, credentials: { expectedDesktopId: "A", pairId: "pair-A" }, councilRequest: request };
@@ -62,29 +62,29 @@ test("five independent hosts with colliding IDs: sequential decisions go to the 
   await jump("Review →");
   for (const [i, { desktopId: id }] of devices.entries()) {
     expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe(`Studio ${id}`);
-    expect(field("Add a note").props.value).toBe("");
-    await input("Add a note", `only-${id}`);
+    expect(field("Add a note (optional)").props.value).toBe("");
+    await input("Add a note (optional)", `only-${id}`);
     await press("Dusk. Warmer and more saturated.");
     const handle = byId("answer-council")!.props.onPress;
     await act(async () => { handle(); handle(); }); await load();
     expect(writes()).toHaveLength(i + 1);
     expect(writes()[i]).toEqual([id, expect.objectContaining({ op: "answer", sessionId: "cover", questionId: "cover-1", scopeId: `account-${id}`, selectedIds: ["dusk"], text: `only-${id}` })]);
   }
-  expect(messages()).toContain("Received 5");
-  await jump("Back to overview"); expect(messages()).toContain("Daily briefing");
+  expect(messages()).toContain("5 replies delivered");
+  await jump("Back to overview"); expect(messages()).toContain("5 questions for you");
   expect(props.onSwitch).not.toHaveBeenCalled();
 });
 
 test("opening B's chat and returning keeps its draft, selected option, estimate and position; no cross-host operation", async () => {
   await enter(); await jump("Review →"); await jump("Skip this time");
-  await input("Add a note", "only B"); await press("600"); await press("Dusk. Warmer and more saturated.");
+  await input("Add a note (optional)", "only B"); await press("600"); await press("Dusk. Warmer and more saturated.");
   props.onOpenSession.mockImplementation(async (id: string) => {
     const b = host("B"); b.activeDesktopId = "B"; b.credentials = { expectedDesktopId: "B", pairId: "pair-B" }; b.selectedSessionId = id;
   });
   await press("Open conversation");
   expect(props.onOpenSession).toHaveBeenCalledWith("cover", { desktopId: "B", pairId: "pair-B" }, expect.any(Function));
   expect(props.renderChat).toHaveBeenCalled(); await jump("Back to brief");
-  expect(field("Add a note").props.value).toBe("only B");expect(messages()).toContain("2,400 CNY");
+  expect(field("Add a note (optional)").props.value).toBe("only B");expect(messages()).toContain("2,400 CNY");
   await jump("Submit & next →");
   expect(writes()).toEqual([["B", expect.objectContaining({ text: "only B", selectedIds: ["dusk"] })]]);
   await jump("Snooze for 1 hour");expect(writes()[1]).toEqual(["C", expect.objectContaining({ op: "snooze" })]);
@@ -130,7 +130,7 @@ test("offline, standby, disabled and slow hosts cannot block others or publish a
   expect(host("C").councilRequest).toHaveBeenCalledTimes(1);
   await advance(26_000); await act(async () => release(host("D").data));expect(messages()).not.toContain("Decision D");
   await press("Filter computers");await pick(deviceKey(devices[1]!));expect(messages()).toContain("No control");await press("Refresh");
-  await press("Filter computers");await pick("");await jump("Studio E · Decision E"); await jump("Skip this time");expect(messages()).toContain("Skipped or unconfirmed 1");
+  await press("Filter computers");await pick("");await jump("Studio E · Decision E"); await jump("Skip this time");expect(messages()).toContain("Skipped 1 · No reply sent");
   expect(writes()).toEqual([]);
 });
 
@@ -195,7 +195,7 @@ test("an interrupted answer is not resent by a batch advance or another host", a
   await enter();await jump("Review →");await press("Dusk. Warmer and more saturated.");
   host("A").councilRequest.mockRejectedValueOnce(new Error("delivery unknown"));
   await press("Submit & next →");expect(action("Unconfirmed").props.disabled).toBe(true);
-  await jump("Skip this time");expect(field("Add a note").props.value).toBe("");
+  await jump("Skip this time");expect(field("Add a note (optional)").props.value).toBe("");
   expect(writes()).toHaveLength(1);
   await jump("Back");await advance(30_000);expect(writes()).toHaveLength(1);
 });
@@ -237,4 +237,39 @@ test("paused app never initiates snapshot downloads and rechecks on resume", asy
   Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });
   await act(async () => { for (const [, fn] of change.mock.calls) fn("active"); });await load();
   expect(messages()).toContain("5/5 computers synced");
+});
+
+
+test.each(["work", "idea"])("the overview confirms a delivered %s on the chosen computer, never the currently open computer", async kind => {
+  await enter(); await press("New work"); await pick(deviceKey(devices[1]!)); await load();
+  const idea = kind === "idea";
+  await input("What do you need?", "Packing list");
+  await press("How to help · Do the work"); await pick(idea ? "idea" : "bad-option");
+  expect(writes()).toEqual([]);
+  await jump(idea ? "Save idea" : "Send");
+  expect(writes()).toEqual([["B", expect.objectContaining({ op: idea ? "saveEntry" : "submit", text: "Packing list" })]]);
+  expect(messages()).toContain(idea ? "Idea saved on Studio B" : "Studio B received your request");
+  await jump("Dismiss");
+  expect(messages()).not.toMatch(/received your request|Idea saved on/);
+});
+
+test("a missing receipt keeps the draft open without claiming delivery", async () => {
+  await enter(); await press("New work"); await pick(deviceKey(devices[1]!)); await load();
+  await input("What do you need?", "Packing list");
+  host("B").councilRequest.mockResolvedValueOnce(host("B").data);
+  await jump("Send");
+  expect(messages()).not.toContain("received your request");
+  expect(field("What do you need?").props.value).toBe("Packing list");
+  expect(action("Send").props.disabled).toBe(true);
+});
+
+
+test("a single question also has a clear next step and a shortcut to the activity list", async () => {
+  host("A").desktops = devices.slice(0, 1);
+  await enter(); expect(messages()).toContain("1 question for you");
+  await jump("Review →"); await press("Dusk. Warmer and more saturated."); await jump("Submit answer");
+  expect(messages()).toContain("1 reply delivered");
+  expect(messages()).not.toMatch(/Skipped|Unconfirmed|Snoozed/);
+  await jump("View progress"); expect(tree.root.findByType(FleetBoard).props.tab).toBe("activity");
+  expect(writes()).toHaveLength(1);
 });

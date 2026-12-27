@@ -122,8 +122,7 @@ function Decision({ desk, item, position, total, advance }: { desk: Desk; item: 
               );
             })}
           </div>
-          <textarea aria-label={t("supplement")} placeholder={t("supplement")} rows={3} readOnly={locked} value={draft.text} onChange={e => update({ ...draft, text: e.target.value })} />
-          <small>{t("answerHint")}</small>
+          <textarea aria-label={t("supplement")} placeholder={t("supplement")} rows={2} readOnly={locked} value={draft.text} onChange={e => update({ ...draft, text: e.target.value })} />
           <div className="cc-row">
             {!stale && fresh?.reminder
               ? (
@@ -141,6 +140,7 @@ function Decision({ desk, item, position, total, advance }: { desk: Desk; item: 
           <div className="cc-grow">
             <b>{selected.join(" · ") || t(queued ? "briefReview.execution.pending" : "unselected")}</b>
             <small>{[board.host, projectName !== sourceTitle && projectName, sourceTitle].filter(Boolean).join(" · ")}</small>
+            <small>{t("answerHint")}</small>
           </div>
           <button type="button" disabled={board.busy} onClick={() => advance("later")}>{t("later")}</button>
           <button type="button" className="cc-primary" disabled={locked || !board.canSend || selected.length === 0} onClick={() => void send()}>
@@ -159,12 +159,18 @@ export function Review({ desk, questions }: { desk: Desk; questions: Question[] 
   const [done, setDone] = useState<Progress[]>([]);
   const item = questions[done.length];
   if (!item) {
+    const counts = (["accepted", "pending", "later", "snoozed"] as const).map((status) => {
+      const n = done.filter(result => result === status).length;
+      return n ? t(status === "snoozed" ? "deferred" : `summary.${status}`, { n }) : null;
+    });
     return (
       <div className="cc-wrap cc-tight cc-panel cc-detail cc-stack">
         <h1>{t("batchEnd")}</h1>
-        <p>{t("summary", { accepted: done.filter(s => s === "accepted").length, pending: done.filter(s => s === "pending").length, later: done.filter(s => s === "later").length })}</p>
-        {done.includes("snoozed") && <p>{t("deferred", { n: done.filter(s => s === "snoozed").length })}</p>}
-        <button type="button" className="cc-primary" onClick={desk.back}>{t("back")}</button>
+        <div role="status">
+          <strong>{counts.filter(Boolean).join(" · ")}</strong>
+          <p>{t(done.includes("pending") ? "checkDelivery" : done.includes("accepted") ? "checkProgress" : "reviewLater")}</p>
+        </div>
+        <button type="button" className="cc-primary" onClick={desk.back}>{t("backPrevious")}</button>
       </div>
     );
   }

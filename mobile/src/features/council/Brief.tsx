@@ -3,6 +3,7 @@ import { AppState, Pressable, Text, useWindowDimensions, View } from "react-nati
 import { councilBrief, councilPick, type CouncilQuestion } from "@future-os/remote-protocol";
 import type { Step } from "./fleet";
 import { acknowledgeBriefs } from "./reader";
+import { ReviewSummary } from "./ReviewSummary";
 import { Estimate } from "./Estimate";
 import { BriefReview } from "./Review";
 import { slot } from "./journal";
@@ -68,9 +69,7 @@ export function Focus({ c, batch, back, covered, step }: ScreenProps & { batch: 
     if (visible && AppState.currentState === "active") void acknowledgeBriefs(reader!, [liveKey!]).catch(() => {});
   }, [visible, reader, liveKey]);
   if (!item?.session.question) return <Content><Card>
-    <Text style={s.hero}>{w("本批到这里", "End of this batch")}</Text>
-    <Text style={s.text}>{w(`已送达 ${sent} · 待核对 ${pending} · 已稍后 ${snoozed} · 跳过 ${index - sent - pending - snoozed}`, `Received ${sent} · Unconfirmed ${pending} · Snoozed ${snoozed} · Skipped ${index - sent - pending - snoozed}`)}</Text>
-    {!!snoozed && <Text style={s.hint}>{w("稍后不代表答复，可在全部奏折中恢复。", "Snoozed questions are unanswered. Find them in All items.")}</Text>}
+    <ReviewSummary sent={sent} pending={pending} snoozed={snoozed} skipped={index - sent - pending - snoozed} />
     <Action primary label={w("返回", "Back")} onPress={back} />
   </Card></Content>;
   const key = answerKey(item);
@@ -143,19 +142,18 @@ export function Focus({ c, batch, back, covered, step }: ScreenProps & { batch: 
       {source}
       {!stale && q.brief && <Estimate question={q} />}
       <Choices question={q} disabled={stale || waiting || c.busy} selected={selected} choose={ids => c.edit(key, { selected: ids })} />
-      <Field multiline label={w("补充一句", "Add a note")} value={text} editable={!c.busy && !stale} onChangeText={value => c.edit(key, { text: value })} />
-      <Text style={s.hint}>{w("选好后再提交。不写补充也可以。", "Submit to send your own choice. A note is optional.")}</Text>
+      <Field multiline label={w("补充说明（可不填）", "Add a note (optional)")} value={text} editable={!c.busy && !stale} onChangeText={value => c.edit(key, { text: value })} />
       <View style={s.wrap}>
         <Action label={sleeping ? w("取消稍后", "Unsnooze") : w("一小时后提醒", "Snooze for 1 hour")} disabled={noSnooze} onPress={() => void remind()} />
-        <Action label={w("本批跳过", "Skip this time")} disabled={c.busy} onPress={() => { if (waiting) setPending(n => n + 1); next("skipped"); }} />
+        <Action label={w("这次跳过", "Skip this time")} disabled={c.busy} onPress={() => { if (waiting) setPending(n => n + 1); next("skipped"); }} />
       </View>
     </Content>
     <View style={[s.foot, !compact && s.row]}>
       <View style={!compact && s.fill}>
-        <Text numberOfLines={2} style={s.title}>{checked.map(o => o.label).join(" · ") || (queued ? w("等待自动批复，无需提交", "Automatic reply queued. No need to submit.") : w("尚未选择", "Nothing selected"))}</Text>
+        <Text numberOfLines={2} style={s.title}>{checked.map(o => o.label).join(" · ") || (queued ? w("等待自动批复，无需提交", "Automatic reply queued. No need to submit.") : w("请先选择方案", "Choose an option first"))}</Text>
         <Text style={s.hint} numberOfLines={2}>{[c.host, project?.name, session.title].filter(Boolean).join(" · ")}</Text>
       </View>
-      <Action primary testID="answer-council" label={waiting ? w("待核对", "Unconfirmed") : position + 1 < size ? w("提交并看下一件 →", "Submit & next →") : w("提交答复", "Submit answer")} disabled={disabled} onPress={() => void answer()} />
+      <Action primary testID="answer-council" label={waiting ? w("等待确认", "Unconfirmed") : position + 1 < size ? w("答复并看下一件", "Submit & next →") : w("提交答复", "Submit answer")} disabled={disabled} onPress={() => void answer()} />
     </View>
   </>;
 }

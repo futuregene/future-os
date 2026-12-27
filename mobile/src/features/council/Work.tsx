@@ -3,12 +3,19 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import { Preview, sameEntry, useProof } from "./Preview";
-import { ReferencePicker, referenceScope, Suggestion } from "./Routing";
+import { ReferencePicker, referenceScope, Suggestion, suggestionNotice } from "./Routing";
 import { type Draft, slot } from "./journal";
-import { composeKey, projectFor, workQuestion, type ScreenProps, type Target } from "./routes";
-import { Action, Card, Content, Disclosure, Field, Pick, confirmAction, labels, time, useStyles, useWords } from "./ui";
+import { composeKey, projectFor, workQuestion, type Route, type ScreenProps, type Target } from "./routes";
+import { Action, Card, Content, Disclosure, Field, Pick, confirmAction, labels, time, useStyles, useWords, type Words } from "./ui";
 
-export function Compose({ c, back, push, target: initial }: ScreenProps & { target: Target }) {
+export const workModes = (w: Words) => [
+  { value: "delegate", label: w("帮我完成", "Do the work"), description: w("发送后，助手可以在已有权限内修改文件。", "Start work when sent. Files may change within existing permissions.") },
+  { value: "explore", label: w("先聊方案", "Discuss first"), description: w("只讨论，不改文件。", "Discuss options without changing files.") },
+  { value: "idea", label: w("只记想法", "Save an idea"), description: w("只保存这条想法，不开始工作。", "Save a note without starting work.") },
+  { value: "duty", label: w("长期照看", "Keep watch"), description: w("先拟一份计划，确认启用后才开始照看。", "Draft a plan first. Monitoring starts only when you enable it.") },
+] satisfies { value: NonNullable<Draft["intent"]>; label: string; description: string }[];
+
+export function Compose({ c, back, push, target: initial, onDelivered }: ScreenProps & Omit<Extract<Route, { page: "compose" }>, "page">) {
   const w = useWords(); const l = labels(w); const s = useStyles();
   const { workspaces } = useRemoteControls();
   const [target, setTarget] = useState(initial);
@@ -64,37 +71,60 @@ export function Compose({ c, back, push, target: initial }: ScreenProps & { targ
       phase, model: sessionId ? undefined : draft.model || undefined, references, crossProject: crosses && approved ? true : undefined,
     };
     if (crosses) setConsent(undefined);
-    if (await c.send(mutation, key)) back();
+    if (await c.send(mutation, key)) {
+      onDelivered?.(intent === "idea" ? "idea" : "work");
+      back();
+    }
   }
-  const choices = { idea: w("只记想法", "Idea only"), explore: l.explore, delegate: w("一次委托", "Delegate once"), duty: w("拟定职责", "Draft duty") };
+  const modes = workModes(w);
+  const mode = modes.find(m => m.value === intent)!;
+  const examples = {
+    delegate: w("例如：帮我写一份周末徒步的行李清单。", "For example: Make a packing list for a weekend hike."),
+    explore: w("例如：下雨的话，周末亲子活动怎么安排？", "For example: What could we do with the kids if it rains?"),
+    idea: w("例如：下期封面试试手绘地图。", "For example: Try a hand-drawn map on the next cover."),
+    duty: w("例如：留意这个项目有没有工作出错。", "For example: Watch for tasks that fail in this project."),
+  };
+  const details = [session?.title, session?.cwd ?? cwd, session ? session.model : draft.model, draft.phase && l[phase], draft.accept,
+    ...refs.map(r => r.title)].filter(Boolean).join(" · ");
+  const submitLabel = {
+    delegate: w("交代工作", "Send"), explore: w("开始讨论", "Discuss"),
+    idea: w("保存想法", "Save idea"), duty: w("下一步", "Continue"),
+  };
   return <>
     <Content>
-      <Text accessibilityRole="header" style={s.hero}>{w("这件事，怎么做？", "How should we handle this?")}</Text>
-      <View style={s.wrap}>{(["idea", "explore", "delegate", "duty"] as const).map(v => <Action key={v} selected={intent === v} label={choices[v]} onPress={() => change({ intent: v })} />)}</View>
-      <Field label={choices[intent]} multiline value={draft.text} editable={!c.busy} onChangeText={text => change({ text })} />
+      <Field label={w("你想做什么？", "What do you need?")} placeholder={examples[intent]} multiline value={draft.text} editable={!c.busy} onChangeText={text => change({ text })} />
+      <Pick title={w("怎么帮你", "How to help")} value={intent} options={modes} disabled={c.busy} onSelect={value => {
+        const selected = modes.find(m => m.value === value);
+        if (selected) change({ intent: selected.value });
+      }} />
+      <Text style={s.hint}>{mode.description}</Text>
       {!!target.workId && <Text style={s.title}>{original?.title} · {target.buildId}</Text>}
-      <Pick title={w("所属项目", "Project")} disabled={!!target.workId} value={projectId ?? ""} onSelect={id => choose({ projectId: id || undefined })} options={[
-        { label: intent === "delegate" ? w("新工作", "New work") : w("未归属", "Unassigned"), value: "" },
+      <Pick title={w("放在哪个项目", "Project")} disabled={!!target.workId} value={projectId ?? ""} onSelect={id => choose({ projectId: id || undefined })} options={[
+        { label: dispatch && !sessionId ? w("自动新建项目", "Create a new project") : w("未归属", "Unassigned"), value: "" },
         ...c.data.projects.map(p => ({ value: p.id, label: p.name, description: p.goal })),
       ]} />
       {!!project?.goal && <Text style={s.hint}>{project.goal}</Text>}
       {intent === "duty" && !project && <Text style={s.hint}>{w("请先选择项目。保存职责草案并不会开始照看。", "Select a project. Saving a draft does not activate it.")}</Text>}
       {intent === "duty" && occupied && <Text style={s.warn}>{w("该项目已有草稿或待核对记录。可在更多里查看。", "This project already has a draft or an unconfirmed receipt. Find it in More.")}</Text>}
-      {intent === "explore" && <Text style={s.hint}>{w("先讨论方案，不改文件。", "Discuss options without changing files.")}</Text>}
       {dispatch && <>
-        {!project && !sessionId && <Text style={s.hint}>{w("新会话会按这次工作建立项目。", "A new conversation will create a project for this work.")}</Text>}
-        <Pick title={w("接收会话", "Conversation")} disabled={!!target.workId} value={sessionId ?? ""} onSelect={id => choose({ projectId, sessionId: id || undefined })} options={[
-          { value: "", label: w("新会话", "New conversation") },
-          ...c.data.sessions.filter(x => projectFor(c.data, x.id)?.id === projectId).map(x => ({ label: x.title, description: `${l[x.status]} · ${x.cwd}`, value: x.id })),
-        ]} />
-        {sessionId ? <Text style={s.hint}>{session?.cwd} · {session?.model}</Text> : <>
-          <Pick title={w("执行工作区", "Workspace on host")} value={cwd ?? ""} options={[{ value: "", label: w("独立的临时工作区", "Fresh private workspace") }, ...workspaces.filter(x => !x.archived && !!x.path).map(x => ({ value: x.path, label: x.name, description: x.path }))]} onSelect={path => choose({ projectId, cwd: path || undefined })} />
-          {!!cwd && <Text style={s.hint}>{cwd}</Text>}
-          <Pick title={w("模型", "Model")} value={draft.model ?? ""} options={[{ label: w("按这台电脑的设置", "Computer default"), value: "" }, ...c.data.models.map(value => ({ label: value, value }))]} onSelect={model => change({ model })} />
-        </>}
-        <View style={s.wrap}>{(["plan", "implement", "review"] as const).map(v => <Action key={v} label={l[v]} selected={phase === v} onPress={() => change({ phase: v })} />)}</View>
-        <Field label={w("验收标准与边界（默认按原文）", "Acceptance and limits (defaults to your instructions)")} multiline value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />
-        <ReferencePicker c={c} refs={refs} change={references => { setConsent(undefined); change({ references }); }} />
+        {c.data.decider?.enabled && <Text style={s.warn}>{suggestionNotice(w)}</Text>}
+        <Disclosure label={w("更多选项", "More options")} summary={details ? <Text style={s.hint}>{details}</Text> : undefined}>
+          <Pick title={w("接着哪段对话做", "Conversation")} disabled={!!target.workId} value={sessionId ?? ""} onSelect={id => choose({ projectId, sessionId: id || undefined })} options={[
+            { value: "", label: w("新会话", "New conversation") },
+            ...c.data.sessions.filter(x => projectFor(c.data, x.id)?.id === projectId).map(x => ({ label: x.title, description: `${l[x.status]} · ${x.cwd}`, value: x.id })),
+          ]} />
+          {sessionId ? <Text style={s.hint}>{session?.cwd} · {session?.model}</Text> : <>
+            <Pick title={w("在哪个文件夹工作", "Workspace on host")} value={cwd ?? ""} options={[{ value: "", label: w("新建临时文件夹", "Fresh private workspace") }, ...workspaces.filter(x => !x.archived && !!x.path).map(x => ({ value: x.path, label: x.name, description: x.path }))]} onSelect={path => choose({ projectId, cwd: path || undefined })} />
+            {!!cwd && <Text style={s.hint}>{cwd}</Text>}
+            <Pick title={w("模型", "Model")} value={draft.model ?? ""} options={[{ label: w("按这台电脑的设置", "Computer default"), value: "" }, ...Array.from(new Set(c.data.models), value => ({ label: value, value }))]} onSelect={model => change({ model })} />
+          </>}
+          <Text style={s.hint}>{w("这次要做哪一步", "Stage of work")}</Text>
+          <View style={s.wrap}>{(["plan", "implement", "review"] as const).map(v => <Action key={v} label={l[v]} selected={phase === v} onPress={() => change({ phase: v })} />)}</View>
+          <Field label={w("怎样算做好？（可不填）", "What counts as done? (optional)")} multiline value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />
+          <ReferencePicker c={c} refs={refs} change={references => { setConsent(undefined); change({ references }); }} />
+          {!target.workId && <Suggestion key={slot(key, draft.version)} c={c} target={target} text={draft.text} intent={intent} phase={phase} references={references}
+            disabled={!!invalid || stale || !draft.text.trim() || c.blocked(key)} apply={applySuggestion} />}
+        </Disclosure>
         {stale ? <Text style={s.warn}>{w("参考已变更或不可用，请移除后重新选择。", "A reference changed or is unavailable. Remove and reselect it.")}</Text>
           : needsTarget ? <Text style={s.warn}>{w("请先明确选择接收项目，再发送参考。", "Select an explicit destination project before sending references.")}</Text>
           : crosses && project && <Card>
@@ -103,19 +133,15 @@ export function Compose({ c, back, push, target: initial }: ScreenProps & { targ
             <Action label={approved ? w("撤销跨项目许可", "Withdraw cross-project consent") : w("同意本次跨项目引用", "Allow cross-project references once")} selected={approved}
               disabled={c.locked || !!invalid} onPress={() => setConsent(approved ? undefined : consentKey)} />
           </Card>}
-        {!target.workId && <Suggestion key={slot(key, draft.version)} c={c} target={target} text={draft.text} intent={intent} phase={phase} references={references}
-          disabled={!!invalid || stale || !draft.text.trim() || c.blocked(key)} apply={applySuggestion} />}
         {occupied && <Text style={s.warn}>{w("该目标已有草稿或待核对记录，未移动原稿。", "The target already has a draft or pending receipt. Your draft was not moved.")}</Text>}
         {!sessionId && !!draft.model && !c.data.models.includes(draft.model) && <Text style={s.warn}>{w("原模型不再可用，请重新选择。", "The original model is unavailable. Choose another.")}</Text>}
         {(session?.question || session?.status === "approval") && <Text style={s.warn}>{w("请先在原问题或授权页处理。", "Handle the pending question or permission first.")}</Text>}
         {project?.paused && <Text style={s.warn}>{w("项目已暂停", "Project paused")}</Text>}
       </>}
       {!!invalid && <Text style={s.warn}>{w("原目标已变更，不能发送。", "Original target changed. Sending is blocked.")}</Text>}
-      <Text style={s.hint}>{w("草稿保存在本机，不自动发送。", "Drafts stay on this device. No automatic sends.")}</Text>
-      {intent === "idea" && <Text style={s.hint}>{w("只保存到电脑，不会开始工作。", "Saves on the host without starting a conversation.")}</Text>}
     </Content>
-    <View style={[s.foot, s.row]}><Text style={[s.hint, s.fill]} numberOfLines={3}>{c.host} · {project?.name} {dispatch ? session?.title ?? cwd ?? w("新会话", "New conversation") : choices[intent]}</Text>
-      <Action primary disabled={disabled} label={dispatch ? w("发送", "Send") : intent === "idea" ? w("保存想法", "Save idea") : w("继续拟定", "Continue")} onPress={() => void submit()} />
+    <View style={[s.foot, s.row]}><Text style={[s.hint, s.fill]} numberOfLines={3}>{[c.host, project?.name, dispatch ? session?.title ?? cwd ?? w("新会话", "New conversation") : mode.label].filter(Boolean).join(" · ")}</Text>
+      <Action primary disabled={disabled} label={submitLabel[intent]} onPress={() => void submit()} />
     </View>
   </>;
 }

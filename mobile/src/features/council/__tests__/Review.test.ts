@@ -75,8 +75,8 @@ test("an execution queue automatically hands off to the original session, not a 
   await act(async () => { jest.advanceTimersByTime(12_001); });
   expect(messages()).toContain("The original conversation took over"); expect(messages()).toContain("not a completion notice");
   expect(messages()).not.toContain("We can’t confirm this question"); expect(action("Stop automatic reply")).toBeUndefined();
-  expect(action("Submit answer")).toBeUndefined(); expect(field("Add a note")).toBeUndefined();
-  await press("Continue →"); expect(messages()).toContain("Received 1"); expect(mutations()).toEqual([]);
+  expect(action("Submit answer")).toBeUndefined(); expect(field("Add a note (optional)")).toBeUndefined();
+  await press("Continue →"); expect(messages()).toContain("1 reply delivered"); expect(mutations()).toEqual([]);
 });
 
 test("execution queue can be stopped before handoff; a stopped decision is no longer scheduled", async () => {
@@ -210,7 +210,7 @@ test("a queued review never preselects, edits preserve notes, and stopping sends
   const queued = await demo(); await openReader();
   expect(messages()).toContain(queued.reason); expect(messages()).toContain("Auto-reply queued"); expect(messages()).toContain("won’t stop auto-reply");
   expect(action("Submit answer").props.disabled).toBe(true); expect((await readJournal(journal)).drafts).toEqual({});
-  await input("Add a note", "Keep this"); await press(use); expect(action("Submit answer").props.disabled).toBe(false);
+  await input("Add a note (optional)", "Keep this"); await press(use); expect(action("Submit answer").props.disabled).toBe(false);
   const key = answerKey(questions(response)[0]!);
   expect((await readJournal(journal)).drafts[key]).toMatchObject({ text: "Keep this", selected: ["short"] });
   await press("Detailed"); expect(mutations()).toEqual([]);

@@ -4,6 +4,12 @@
 
 Each computer owns its account’s work. The phone can present several independent views together. A read, a user decision, permission to use tools and evidence of a result are separate contracts.
 
+## A first request without setup
+
+- Lead with questions that need a person. A brief card opens the question; avoid option previews that look like immediate submission controls. Answering and granting tool access are separate.
+- Ordinary requests need only a description of the desired result. Examples are placeholders, not drafts. Reveal stage, folder, model, references and acceptance criteria on demand. Collapsing options must not change the draft, destination or permissions, or hide sharing consent or cost notices.
+- After review, show only outcomes that occurred. Count a reply as delivered only when the source confirms receipt. Delivery is not completion. Direct uncertain submissions to receipts, not a repeat send.
+
 ## A brief is a decision in its own right
 
 What needs a human decision, and what happens if it waits? Today separates decisions, creative invitations, usable results and gaps in ongoing checks. Only display deadlines, progress and reasons supported by evidence. Silence is not an all-clear. Let the reader focus on one item, return to the list and finish a fixed batch without new events rearranging it. Invitations are not blockers. Tool approvals are not business decisions.

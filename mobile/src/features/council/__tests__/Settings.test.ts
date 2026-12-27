@@ -207,3 +207,10 @@ test("returning to text-only filing and inspecting a finished comparison grants 
   await press("Use local matching without models");
   expect(mutations()).toEqual([expect.objectContaining({ op: "resumeLocalFiling" })]);
 });
+
+test("coordinator choices show each model once without merging distinct providers", async () => {
+  setup(); await mount(settings()); await press("Coordinator model · Computer default");
+  const { options } = tree.root.findByType(SelectionSheet).props;
+  expect(options.map((option: { value: string }) => option.value)).toEqual(["", ...new Set(response.models)]);
+  expect(mutations()).toEqual([]);
+});

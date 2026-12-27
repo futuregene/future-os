@@ -178,11 +178,11 @@ test("a question replaces all outcome controls only on its own work and keeps fe
   await input("Feedback · r3", "Keep this opinion");
   await press("Open question");
   expect(messages()).toContain("Which cover fits the spring issue?");
-  await press("Pine mist. Quiet hills in the morning mist."); await input("Add a note", "Check margins");
+  await press("Pine mist. Quiet hills in the morning mist."); await input("Add a note (optional)", "Check margins");
   await press("Back");
   expect(field("Feedback · r3").props.value).toBe("Keep this opinion");
   await press("Open question");
-  expect(field("Add a note").props.value).toBe("Check margins");
+  expect(field("Add a note (optional)").props.value).toBe("Check margins");
   expect(mutations()).toEqual([]);
   await press("Submit answer");
   expect(mutations()).toMatchObject([{ op: "answer", sessionId: "cover", questionId: "cover-1", text: "Check margins" }]);
@@ -205,11 +205,11 @@ test.each(["project", "run", "session", "unassigned", "ambiguous"])("an unrelate
 test("existing dispatch carries the viewed stamp, never falls back to a new conversation after it disappears", async () => {
   response.sessions[1]!.submitStamp = "seen-press";
   await mount(screen()); await tab(1); await openCard("Trail journal"); await press("Print proof"); await press("Continue here");
-  await input("Delegate once", "Check the proof");
+  await input("What do you need?", "Check the proof");
   api.mockRejectedValueOnce(new Error("COUNCIL_STALE")); await press("Send");
   expect(mutations()).toMatchObject([{ op: "submit", sessionId: "press", sessionStamp: "seen-press" }]);
   expect(messages()).toContain("Check for a new question");
-  expect(field("Delegate once").props.value).toBe("Check the proof");
+  expect(field("What do you need?").props.value).toBe("Check the proof");
   response.sessions.pop(); await more("refresh"); await flush();
   expect(action("Send").props.disabled).toBeTruthy(); await press("Send");
   expect(mutations()).toHaveLength(1);
@@ -244,8 +244,8 @@ test("local drafts recover the correct editor, version, selections and duty; onl
   await writeJournal(key, { drafts, pending: [] });
   await mount(screen()); await more("drafts");
   expect(messages()).toContain("old-option"); expect(messages()).toContain("Pine mist");
-  await press("Resume question"); expect(field("Add a note").props.value).toBe("Note"); await press("Back");
-  await press("Continue editing"); expect(field("Idea only").props.value).toBe("Idea"); await press("Back");
+  await press("Resume question"); expect(field("Add a note (optional)").props.value).toBe("Note"); await press("Back");
+  await press("Continue editing"); expect(field("What do you need?").props.value).toBe("Idea"); await press("Back");
   await press("Continue duty"); expect(field("What to protect").props.value).toBe("Margin check"); await press("Back");
   await press("View record"); expect(field("Feedback · r3").props.value).toBe("Adjust"); await press("Back");
   await press("Delete draft"); await confirm();
@@ -256,9 +256,9 @@ test("local drafts recover the correct editor, version, selections and duty; onl
 
 test("drafting a duty from the intent menu never starts it; occupied slots are not overwritten", async () => {
   await mount(screen()); await pick("Choose intent", "duty");
-  await input("Draft duty", "Preflight"); await pick("Project · Unassigned", "atlas"); await press("Continue");
+  await input("What do you need?", "Preflight"); await pick("Project · Unassigned", "atlas"); await press("Continue");
   expect(field("What to protect").props.value).toBe("Preflight");
-  await press("Back"); await press("Draft duty"); await input("Draft duty", "Different check"); await pick("Project · Unassigned", "atlas"); await press("Continue");
+  await press("Back"); await pick("How to help · Do the work", "duty"); await input("What do you need?", "Different check"); await pick("Project · Unassigned", "atlas"); await press("Continue");
   expect(messages()).toContain("already has a draft");
   const drafts = (await readJournal(storageKey("mac", "shot"))).drafts;
   expect(drafts[slot("duty", "atlas")]?.text).toBe("Preflight");
@@ -269,19 +269,21 @@ test("drafting a duty from the intent menu never starts it; occupied slots are n
 test("explicit workspace and model are scoped to new work; notes, references and idea-only saves stay distinct", async () => {
   const confirm = dialogs();
   response.models = ["local/model"];
-  await compose("Try a proof"); await pick("Project · New work", "atlas");
+  await compose("Try a proof"); await pick("Project · Create a new project", "atlas");
+  await press("More options");
   await pick("Workspace on host · Fresh private workspace", "editorial"); await confirm();
   await pick("Model · Computer default", "local/model"); await press("Review");
   await pick("References · 0", "proof"); await press("Remove"); await press("Send");
   expect(mutations()[0]).toMatchObject({ op: "submit", projectId: "atlas", cwd: "editorial", phase: "review", model: "local/model", text: "Try a proof" });
-  await pick("Choose intent", "idea"); await input("Idea only", "Not a request"); await press("Save idea");
+  await pick("Choose intent", "idea"); await input("What do you need?", "Not a request"); await press("Save idea");
   expect(mutations()[1]).toEqual({ requestId: expect.any(String), scopeId: "shot", op: "saveEntry", kind: "idea", text: "Not a request" });
 });
 
 test("changed references and unknown models invalidate suggestions without replacing a local draft", async () => {
   const dest = composeKey({ projectId: "atlas" });
   await writeJournal(storageKey("mac", "shot"), { drafts: { [dest]: { text: "protected" } }, pending: [] });
-  await compose("Request"); await pick("References · 0", "proof");
+  await compose("Request"); await press("More options");
+  await pick("References · 0", "proof");
   const suggestion = { reason: "reference" as const, projectId: "atlas", alternatives: [] };
   api.mockResolvedValueOnce({ ...response, entries: [], suggestion });
   await press("Suggest project and model"); expect(action("Confirm suggestion")).toBeUndefined();
@@ -345,21 +347,23 @@ test("assignment reads the previous project at confirmation; references preserve
   await mount(screen()); await tab(1); await openCard("Trail journal");
   await pick("Assign a conversation · Choose", "photo"); await confirm();
   expect(mutations()[0]).toMatchObject({ op: "assign", previousProjectId: "art", projectId: "atlas" });
-  await press("Print proof"); await press("Continue here"); await input("Delegate once", "Make one");
+  await press("Print proof"); await press("Continue here"); await input("What do you need?", "Make one");
   const suggestion = { reason: "explicit" as const, projectId: "atlas", alternatives: [] };
   api.mockResolvedValueOnce({ ...response, suggestion: { ...suggestion, sessionId: "photo" } });
+  await press("More options");
   await press("Suggest project and model"); expect(action("Confirm suggestion")).toBeUndefined();
   api.mockResolvedValueOnce({ ...response, suggestion: { ...suggestion, projectId: "art" } });
   await press("Suggest project and model"); expect(action("Confirm suggestion")).toBeUndefined();
   api.mockResolvedValueOnce({ ...response, suggestion }); await press("Suggest project and model");
   expect(messages()).toContain("Existing conversation keeps its model");
-  await press("Confirm suggestion"); expect(field("Delegate once").props.value).toBe("Make one");
+  await press("Confirm suggestion"); expect(field("What do you need?").props.value).toBe("Make one");
 });
 
 test("only an explicit same-project suggestion changes the new-session model; stale confirmations are ignored", async () => {
   response.models = ["models/A"];
-  await compose("Find a destination"); await pick("Project · New work", "atlas");
+  await compose("Find a destination"); await pick("Project · Create a new project", "atlas");
   await pick("Project · Trail journal", "atlas");
+  await press("More options");
   await press("Suggest project and model"); expect(messages()).toContain("Suggestion unavailable");
   const suggestion = { reason: "name" as const, model: "models/A", alternatives: [] };
   api.mockResolvedValueOnce({ ...response, suggestion }); await press("Suggest project and model");
@@ -376,7 +380,8 @@ test("the reference picker caps selected IDs at 32 without truncating or silentl
   const key = composeKey({});
   const references = response.entries.slice(0, 32).map(({ id, title }) => ({ id, title }));
   await writeJournal(storageKey("mac", "shot"), { drafts: { [key]: { text: "Notes", references } }, pending: [] });
-  await mount(screen()); await press("Review target and content"); await press("References · 32");
+  await mount(screen()); await press("Review target and content"); await press("More options");
+  await press("References · 32");
   const sheet = tree.root.findByType(SelectionSheet);
   expect(sheet.props.options.at(-1).disabled).toBe(true);
   act(() => sheet.props.onSelect("e32"));
@@ -416,11 +421,12 @@ test("disabled checks and previews cannot act during a refresh or authorize a ch
 test("reference changes during an inspection are blocked, and an old receiver confirmation never moves newer text", async () => {
   const confirm = dialogs();
   await mount(screen()); await press("Review target and content");
+  await press("More options");
   await press("Suggest project and model"); expect(api).toHaveBeenCalledTimes(2);
-  await input("Delegate once", "First"); await pick("Project · New work", "atlas");
+  await input("What do you need?", "First"); await pick("Project · Create a new project", "atlas");
   await pick("Conversation · New conversation", "press");
-  await input("Delegate once", "Changed"); await confirm();
-  expect(field("Delegate once").props.value).toBe("Changed"); expect(messages()).toContain("Your draft was not moved");
+  await input("What do you need?", "Changed"); await confirm();
+  expect(field("What do you need?").props.value).toBe("Changed"); expect(messages()).toContain("Your draft was not moved");
   await pick("References · 0", "proof");
   let resolve!: (value: CouncilSnapshot) => void;
   api.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
@@ -483,17 +489,18 @@ test("frozen trials offer revocation but not promotion and conflicting policy ed
 test("exploration defaults to planning and changing destinations never forwards to a blocked or missing session", async () => {
   const confirm = dialogs();
   await mount(screen()); await pick("Choose intent", "explore");
+  await press("More options");
   expect(action("Plan").props.selected).toBe(true);
-  await pick("Project · Unassigned", "atlas"); await pick("Conversation · New conversation", "cover");
+  await pick("Project · Create a new project", "atlas"); await pick("Conversation · New conversation", "cover");
   expect(messages()).toContain("pending question"); await pick("Conversation · Cover design", "");
   await pick("Project · Trail journal", ""); await pick("Workspace on host · Fresh private workspace", "editorial");
-  await input("Explore together", "Use these materials");
+  await input("What do you need?", "Use these materials");
   await pick("Workspace on host · Studio files", ""); await confirm();
-  await pick("Project · Unassigned", "atlas"); await pick("Conversation · New conversation", "press"); await confirm();
+  await pick("Project · Create a new project", "atlas"); await pick("Conversation · New conversation", "press"); await confirm();
   await pick("References · 0", "proof");
   response.entries = []; response.sessions = []; response.projects[0]!.paused = true; await more("refresh");
   expect(messages()).toContain("A reference changed"); expect(messages()).toContain("Project paused"); expect(messages()).toContain("Original target changed");
-  expect(action("Send").props.disabled).toBeTruthy(); await press("Send"); expect(mutations()).toHaveLength(0);
+  expect(action("Discuss").props.disabled).toBeTruthy(); await press("Discuss"); expect(mutations()).toHaveLength(0);
 });
 
 test("a rejected delivery or deletion cannot clear evidence, and reselecting a preview request never overwrites edits", async () => {
@@ -501,8 +508,8 @@ test("a rejected delivery or deletion cannot clear evidence, and reselecting a p
   Object.assign(entry, { accept: "Match dimensions", seen: true, pinned: true });
   await mount(screen()); await openCard(entry.title);
   expect(messages()).toContain("Match dimensions"); expect(action("Unpin")).toBeDefined(); expect(action("Mark unread")).toBeDefined();
-  await press("Draft a preview request"); await input("Explore together", "my request"); await press("Back");
-  await press("Draft a preview request"); expect(field("Explore together").props.value).toBe("my request"); await press("Back");
+  await press("Draft a preview request"); await input("What do you need?", "my request"); await press("Back");
+  await press("Draft a preview request"); expect(field("What do you need?").props.value).toBe("my request"); await press("Back");
   await press("Delivered"); await input("Evidence and environment", "tested"); expect(action("Record outcome").props.disabled).toBeTruthy();
   await press("Rework"); await press("Record outcome"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
   expect(field("Evidence and environment").props.value).toBe("tested");
@@ -535,17 +542,19 @@ test("an unbound delivered version cannot silently acquire an unrelated preview 
 
 test("consent can be withdrawn, failed sends leave the draft, and no suggestion may bypass the chosen destination", async () => {
   response.projects.push({ ...response.projects[0]!, name: "New", id: "new", sessionIds: [] });
-  await compose("Compare"); await pick("References · 0", "proof"); await pick("Project · New work", "new");
+  await compose("Compare"); await press("More options");
+  await pick("References · 0", "proof"); await pick("Project · Create a new project", "new");
   await press("Allow cross-project references once"); await press("Withdraw cross-project consent"); expect(action("Send").props.disabled).toBeTruthy();
   await press("Allow cross-project references once"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await press("Send");
-  expect(action("Send").props.disabled).toBeTruthy(); expect(field("Delegate once").props.value).toBe("Compare");
+  expect(action("Send").props.disabled).toBeTruthy(); expect(field("What do you need?").props.value).toBe("Compare");
   expect(mutations()).toHaveLength(1);
 });
 
 test("a suggestion without an explicit project must keep the existing session in its chosen project", async () => {
   await mount(screen()); await tab(1); await openCard("Trail journal"); await press("Print proof"); await press("Continue here");
-  await input("Delegate once", "Check");
-  api.mockResolvedValueOnce({ ...response, suggestion: { reason: "none", alternatives: [] } }); await press("Suggest project and model");
+  await input("What do you need?", "Check");
+  api.mockResolvedValueOnce({ ...response, suggestion: { reason: "none", alternatives: [] } }); await press("More options");
+  await press("Suggest project and model");
   expect(messages()).toContain("No project matched"); expect(action("Confirm suggestion")).toBeUndefined();
   expect(mutations()).toEqual([]);
 });
