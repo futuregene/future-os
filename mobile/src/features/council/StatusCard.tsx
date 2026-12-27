@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import { Activity, Bot, Check, CircleHelp, Clock, FileCheck, Inbox, MessagesSquare, PackageOpen, ShieldAlert, TriangleAlert } from "lucide-react-native";
 import { councilIsDelivery, type CouncilEntry, type CouncilReceipt, type CouncilSession } from "@future-os/remote-protocol";
 import { useTheme } from "../../theme/ThemeContext";
-import { Card, labels, useInk, useStyles, useWords } from "./ui";
+import { Card, labels, useFleetOutline, useInk, useStyles, useWords } from "./ui";
 
 // Surface, outline, badge and badge ink. Quiet states never dim the card text.
 const colors = {
@@ -54,16 +54,15 @@ function useStatus(raw: CardStatus, neutral = false) {
     excerpt: w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered"), check: w("待核对", "Check needed"),
   }[status];
   const [tone, Icon] = states[status];
-  // The combined inbox mixes many states. Keep the paper uniform and use
-  // the small marker, not the whole card, to distinguish calls for action.
   const paper = useInk();
-  const palette = colors[useTheme().scheme];
-  const [backgroundColor, borderColor, badge, ink] = neutral
-    ? [paper.card, paper.line, tone === "choice" ? paper.wash : paper.page,
-        tone === "alert" ? paper.warning : tone === "choice" ? paper.accent : paper.muted] as const
-    : palette[tone];
+  const outline = useFleetOutline();
+  const { scheme, colors: app } = useTheme();
+  const [backgroundColor, borderColor, fill, foreground] = colors[scheme][tone];
+  const surface = neutral ? outline : { backgroundColor, borderColor };
+  const badge = neutral ? (tone === "choice" ? paper.wash : app.surfaceSubtle) : fill;
+  const ink = neutral ? (tone === "alert" ? paper.warning : tone === "choice" ? paper.accent : app.inkSoft) : foreground;
   const s = useStyles();
-  return { text, surface: { backgroundColor, borderColor }, badge: <View testID={`council-status-${status}`} style={[s.row, {
+  return { text, surface, badge: <View testID={`council-status-${status}`} style={[s.row, {
     maxWidth: "100%", gap: 5, paddingVertical: 4, paddingHorizontal: 9, borderRadius: 9, backgroundColor: badge,
   }]}>
     <Icon size={15} color={ink} strokeWidth={2.2} />

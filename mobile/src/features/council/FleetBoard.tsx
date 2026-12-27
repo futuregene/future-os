@@ -7,7 +7,7 @@ import { councilBriefOrder, councilNeedsAttention, type CouncilEntry, type Counc
 import { projectKey, type Feed, type Ticket } from "./fleet";
 import { readableKey, useFleetReader } from "./FleetBoardReader";
 import { answerKey, isResult, projectFor, questions, useReminderClock, wakeAt, type Question, type Route, type Tab } from "./routes";
-import { Action, Card, Content, labels, time, useInk, useStyles, useWords } from "./ui";
+import { Action, Card, Content, labels, time, useFleetOutline, useInk, useStyles, useWords } from "./ui";
 
 export const fleetTipsKey = "futureos.council.fleet.tips.1";
 
@@ -38,6 +38,7 @@ function OriginCard({ feed, title, project, detail, note, warning, status, onPre
   feed: Feed; title: string; project?: string; detail?: string; note?: string; warning?: boolean; status?: CardStatus; onPress(): void;
 }) {
   const s = useStyles();
+  const outline = useFleetOutline();
   const label = `${feed.name} · ${title}`;
   const source = <Text style={s.hint}>{feed.name}{!!project && <Text style={s.hint}> · {project}</Text>}</Text>;
   const body = <>
@@ -46,7 +47,7 @@ function OriginCard({ feed, title, project, detail, note, warning, status, onPre
     {!!note && <Text style={warning ? s.warn : s.hint}>{note}</Text>}
   </>;
   return status ? <StatusCard neutral label={label} status={status} source={source} onPress={onPress}>{body}</StatusCard>
-    : <Card label={label} onPress={onPress}>{source}{body}</Card>;
+    : <Card surface={outline} label={label} onPress={onPress}>{source}{body}</Card>;
 }
 
 export function FleetBoard(props: Props) {
@@ -57,7 +58,7 @@ export function FleetBoard(props: Props) {
 function Board({ feeds, tab, covered, open, review, browse }: Props) {
   const s = useStyles(); const w = useWords(); const l = labels(w);
   const [limits, setLimits] = useState<Record<string, number>>({});
-  const tips = useTips(fleetTipsKey); const ink = useInk();
+  const tips = useTips(fleetTipsKey); const ink = useInk(); const outline = useFleetOutline();
   const partial = feeds.some(({ data }) => data.partial || data.moreHistory || data.historyPage || !data.agentAvailable);
   const today = tab === "today";
   const tickets = useMemo(() => today ? collect<Question>(feeds, questions).sort((a, b) =>
@@ -124,7 +125,7 @@ function Board({ feeds, tab, covered, open, review, browse }: Props) {
       results.length && w(`${results.length} 份成果`, `Results: ${results.length}`),
       duties.length && w(`${duties.length} 件照看事项请核对`, `Checks to review: ${duties.length}`)].filter(Boolean).join(" · ");
     return <>
-      <View testID="council-fleet-daily" style={[s.inset, { backgroundColor: ink.card }]}>
+      <View testID="council-fleet-daily" style={[s.inset, outline, { borderWidth: 1 }]}>
         <View style={s.row}>
           <Text accessibilityRole="header" style={[s.hint, s.fill]}>
             {new Date(now).toLocaleDateString()}

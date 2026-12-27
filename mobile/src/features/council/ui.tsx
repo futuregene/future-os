@@ -18,11 +18,16 @@ const paper = {
   dark: { page: "#141E20", card: "#1D2B2D", ink: "#ECF1E9", muted: "#B0C3BB", accent: "#A0DECA", line: "#3E514D", wash: "#27443D", warning: "#FFBD89" },
 };
 export const useInk = () => paper[useTheme().scheme];
+// The combined view uses the app list's surface. Cards only draw an outline.
+export function useFleetOutline() {
+  return { backgroundColor: "transparent", borderColor: useTheme().colors.line };
+}
 export const useStyles = createThemedStyles(theme => {
   const c = paper[theme.scheme];
   const serif = Platform.select({ ios: "Georgia", default: "serif" });
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: c.page },
+    fleetScreen: { flex: 1, backgroundColor: theme.colors.surface },
     overlay: { ...StyleSheet.absoluteFill, backgroundColor: c.page },
     inset: { backgroundColor: c.wash, borderRadius: 14, padding: 13, gap: 6 },
     rule: { height: StyleSheet.hairlineWidth, backgroundColor: c.line },

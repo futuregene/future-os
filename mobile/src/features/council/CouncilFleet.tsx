@@ -5,7 +5,7 @@ import { Activity, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ScrollText 
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { computerLabel } from "../../remote/deviceName";
 import { SelectionSheet } from "../../components/SelectionSheet";
-import { Action, Brand, Content, useInk, useStyles, useWords } from "./ui";
+import { Action, Brand, Content, useFleetOutline, useInk, useStyles, useWords } from "./ui";
 import { ownerKey, type Origin, type Feed, type Progress, type Step, type Ticket, type Visit } from "./fleet";
 import { FleetFeed, deviceKey, type Device, type Reading } from "./FleetFeed";
 import { ReviewSummary } from "./ReviewSummary";
@@ -23,6 +23,7 @@ export function Fleet({ onBack, settings, detail }: {
   detail(visit: Visit, back: () => void, feed: Feed, step?: Step): ReactNode;
 }) {
   const w = useWords(); const s = useStyles(); const ink = useInk(); const safe = useSafeAreaInsets();
+  const outline = useFleetOutline();
   const { desktops } = useRemoteControls();
   const devices: Device[] = desktops.filter(d => d.desktopId && d.pairId && desktops.filter(x => x.desktopId === d.desktopId).length === 1)
     .map(d => ({ desktopId: d.desktopId, pairId: d.pairId, name: computerLabel(desktops, d.desktopId) }));
@@ -107,12 +108,12 @@ export function Fleet({ onBack, settings, detail }: {
   const unavailable = focused ? focused.reading.state !== "ready" : feeds.length !== machines.length;
   const tabs = [["today", w("奏折", "Today"), ScrollText], ["projects", w("项目", "Projects"), Folder], ["activity", w("运行中", "Activity"), Activity]] as const;
   const padding = { paddingTop: safe.top, paddingBottom: safe.bottom, paddingLeft: safe.left, paddingRight: safe.right };
-  return <View style={s.screen}>
+  return <View style={s.fleetScreen}>
     {machines.map(({ device, key }) => <DesktopScope key={key} desktopId={device.desktopId}>
       <FleetFeed device={device} update={update} paused={covered} revision={revision} />
     </DesktopScope>)}
-    <View style={[s.screen, padding, covered && { display: "none" }]} accessibilityElementsHidden={covered} importantForAccessibility={covered ? "no-hide-descendants" : "auto"}>
-      {!covered && <View style={s.head}>
+    <View style={[s.fleetScreen, padding, covered && { display: "none" }]} accessibilityElementsHidden={covered} importantForAccessibility={covered ? "no-hide-descendants" : "auto"}>
+      {!covered && <View style={[s.head, outline]}>
         <Pressable accessibilityLabel={w("返回", "Back")} accessibilityRole="button" style={s.touch} onPress={onBack}><ChevronLeft color={ink.ink} size={22} /></Pressable>
         <Brand heading="unfold" />
         <Pressable accessibilityLabel={titles.filter} testID="fleet-filter" accessibilityRole="button" style={[s.row, s.fill, s.device]} onPress={() => setMenu("filter")}>
@@ -127,23 +128,23 @@ export function Fleet({ onBack, settings, detail }: {
         <Action compact testID="fleet-new-work" label={w("交代工作", "New work")} disabled={!visible.length} icon={<Plus size={16} color={ink.accent} />}
           onPress={() => { if (focused && visible[0]) open(visible[0], { page: "compose", target: {} }); else setMenu("work"); }} />
       </View>
-      {recipient && <View style={[s.note, s.row]}>
+      {recipient && <View style={[s.note, s.row, outline]}>
         <Text style={[s.accent, s.fill]} accessibilityLiveRegion="polite">{notice.kind === "idea"
           ? w(`想法已保存在「${recipient.name}」，没有开始工作。`, `Idea saved on ${recipient.name}. No work started.`)
           : w(`「${recipient.name}」已收到。到「运行中」查看进展。`, `${recipient.name} received your request. See Activity for progress.`)}</Text>
         <Action compact label={w("知道了", "Dismiss")} onPress={() => notify(undefined)} />
       </View>}
-      {unavailable && <Pressable accessibilityLabel={w("查看连接状态", "Check connections")} style={[s.note, { backgroundColor: ink.page }]} accessibilityRole="button" onPress={() => setMenu("filter")}>
+      {unavailable && <Pressable accessibilityLabel={w("查看连接状态", "Check connections")} style={[s.note, outline]} accessibilityRole="button" onPress={() => setMenu("filter")}>
         <Text style={s.hint} numberOfLines={2}>{(focused ? [focused] : machines).filter(m => m.reading.state !== "ready").map(m => `${m.device.name} · ${status[m.reading.state]}`).join("　")}</Text>
       </Pressable>}
       {visible.length ? <FleetBoard key={JSON.stringify([tab, filter])} feeds={visible} tab={tab} covered={covered || !!menu} open={open} review={review} browse={feed => open(feed)} />
         : <View style={s.fill}><Action label={w("刷新", "Refresh")} onPress={() => bump(n => n + 1)} /></View>}
-      <View style={[s.row, s.foot]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch, s.wrap]} onPress={() => selectTab(id)}>
+      <View style={[s.row, s.foot, outline]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch, s.wrap]} onPress={() => selectTab(id)}>
         <Icon size={17} color={tab === id ? ink.accent : ink.muted} /><Text style={tab === id ? s.actionText : s.hint}>{label}</Text>
       </Pressable>)}</View>
     </View>
-    {covered && <View style={[s.screen, StyleSheet.absoluteFill]} accessibilityViewIsModal>
-      {current && ready ? detail(current, back, ready, step) : <View style={[s.screen, padding]}><Content><View style={[s.inset, { gap: 16 }]}>
+    {covered && <View style={[s.fleetScreen, StyleSheet.absoluteFill]} accessibilityViewIsModal>
+      {current && ready ? detail(current, back, ready, step) : <View style={[s.fleetScreen, padding]}><Content><View style={[s.inset, outline, { gap: 16, borderWidth: 1 }]}>
         {batch && !target ? <ReviewSummary sent={sent}
           snoozed={batch.results.filter(x => x === "snoozed").length} pending={batch.results.filter(x => x === "pending").length}
           skipped={batch.results.filter(x => x === "skipped").length} />
