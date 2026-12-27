@@ -1,10 +1,11 @@
 //! Optional, account-local filing, not a second discovery job. A claim charges
 //! the interval up front (even on failure); its write authority expires much
 //! sooner. Only ids, history versions and opaque topic hints survive a miss.
+use super::planner;
 use super::{
     cluster, database, history, mutate, now, require_enabled, storage, Account, Result, STORAGE,
 };
-use crate::council::ledger;
+use crate::council::{ledger, workstreams};
 use futures::{stream, StreamExt};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::json;
@@ -28,6 +29,15 @@ pub(in crate::council) fn init(db: &Connection) -> Result<()> {
          INSERT OR IGNORE INTO council_organizer VALUES(1,0,'',0,'');
          CREATE TABLE IF NOT EXISTS council_organizer_seen(
            session TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, hint BLOB);
+         CREATE TABLE IF NOT EXISTS council_direction_seen(
+           session TEXT PRIMARY KEY REFERENCES council_memberships(session_id) ON DELETE CASCADE,
+           version TEXT NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS council_directions_reset AFTER UPDATE OF enabled ON council_organizer
+           WHEN NEW.enabled=0 BEGIN DELETE FROM council_direction_seen; END;
+         CREATE TRIGGER IF NOT EXISTS council_direction_move AFTER UPDATE ON council_memberships
+           BEGIN DELETE FROM council_direction_seen WHERE session=OLD.session_id; END;
+         CREATE TRIGGER IF NOT EXISTS council_direction_unlock AFTER DELETE ON council_workstream_manual
+           BEGIN DELETE FROM council_direction_seen WHERE session=OLD.session; END;
          CREATE INDEX IF NOT EXISTS council_organizer_hint ON council_organizer_seen(hint);
          CREATE TRIGGER IF NOT EXISTS council_organizer_off AFTER UPDATE OF enabled ON council_settings
            WHEN NEW.enabled=0 BEGIN UPDATE council_organizer SET enabled=0; END;
@@ -149,11 +159,15 @@ struct Project {
     name: String,
     key: String,
     blocked: bool,
+    goal: String,
+    revision: i64,
+    stream_revision: i64,
+    streams: Vec<String>,
 }
 
 fn projects(db: &Connection) -> Result<Vec<Project>> {
     let mut q = db.prepare(
-        "SELECT id,name,paused OR EXISTS(SELECT 1 FROM council_memory_projects WHERE project_id=p.id)
+        "SELECT id,name,paused OR EXISTS(SELECT 1 FROM council_memory_projects WHERE project_id=p.id), goal, revision
          FROM council_projects p ORDER BY id",
     ).map_err(storage)?;
     let rows = q
@@ -163,10 +177,41 @@ fn projects(db: &Connection) -> Result<Vec<Project>> {
                 name: r.get(1)?,
                 key: r.get::<_, String>(1)?.trim().to_lowercase(),
                 blocked: r.get(2)?,
+                goal: r.get(3)?,
+                revision: r.get(4)?,
+                stream_revision: 0,
+                streams: vec![],
             })
         })
         .map_err(storage)?;
-    rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    let mut result = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    for p in &mut result {
+        p.stream_revision = workstreams::revision(db, &p.id)?;
+        p.streams = workstreams::names(db, &p.id)?;
+    }
+    Ok(result)
+}
+
+fn available(projects: &[Project]) -> Vec<planner::Target> {
+    projects
+        .iter()
+        .filter(|p| !p.blocked && !history::clean_label(&p.name).is_empty())
+        .map(|p| planner::Target {
+            name: p.name.clone(),
+            goal: history::clean_label(&p.goal),
+            workstreams: p
+                .streams
+                .iter()
+                .map(|s| history::clean_label(s))
+                .filter(|s| !s.is_empty())
+                .collect(),
+        })
+        .collect()
+}
+pub(super) fn targets(db: &Connection) -> Result<Vec<planner::Target>> {
+    Ok(available(&projects(db)?))
 }
 
 struct Evidence {
@@ -175,6 +220,7 @@ struct Evidence {
     stamp: Option<String>,
     title: String,
     topic: Option<cluster::Topic>,
+    directions: Vec<String>,
 }
 
 impl Evidence {
@@ -210,22 +256,24 @@ async fn read(inputs: Vec<Input>, projects: &[Project]) -> Vec<Evidence> {
             .await
             .ok()?
             .ok()??;
-            let topic = if row.stamp.is_some() && !row.partial {
-                cluster::topic(
-                    &row.user,
-                    &row.assistant,
-                    &row.title,
-                    projects.iter().map(|p| p.key.as_str()),
-                )
+            let doc = super::local_document(id.clone(), &row, seen.is_some());
+            let names = projects.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+            let topic = if row.stamp.is_some() && !row.turns.is_empty() {
+                cluster::local_topic(&doc, &names)
             } else {
                 None
             };
+            let directions = topic
+                .as_ref()
+                .map(|t| cluster::local_streams(&doc, &t.name))
+                .unwrap_or_default();
             Some(Evidence {
                 id,
                 version: row.version,
                 stamp: row.stamp,
                 title: row.title,
                 topic,
+                directions,
             })
         })
         .buffered(super::BATCH)
@@ -263,13 +311,18 @@ fn peers(db: &Connection, rows: &[Evidence], listed: &[String]) -> Result<Vec<In
     Ok(peers)
 }
 
-fn file(tx: &Transaction<'_>, catalog: &[Project], rows: Vec<Evidence>) -> Result<()> {
+fn file(
+    tx: &Transaction<'_>,
+    catalog: &[Project],
+    rows: Vec<Evidence>,
+    prefix: &str,
+) -> Result<()> {
     // The name vetoes, including duplicates, were computed outside the lock.
     // A create, rename, removal, pause or memory edit can invalidate them.
     if projects(tx)? != catalog {
         return Err(STALE.into());
     }
-    let mut groups = BTreeMap::<String, Vec<(String, cluster::Topic)>>::new();
+    let mut groups = BTreeMap::<String, Vec<Evidence>>::new();
     for row in rows {
         if row.version.is_empty() || !untouched(tx, &row.id)? {
             continue;
@@ -279,24 +332,25 @@ fn file(tx: &Transaction<'_>, catalog: &[Project], rows: Vec<Evidence>) -> Resul
             params![row.id, row.version, row.hint()],
         )
         .map_err(storage)?;
-        if let Some(topic) = row.topic {
+        if let Some(topic) = &row.topic {
             groups
                 .entry(topic.name.to_lowercase())
                 .or_default()
-                .push((row.id, topic));
+                .push(row);
         }
     }
     for (key, members) in groups {
         let request = uuid::Uuid::new_v4().to_string();
+        let first = members[0].topic.as_ref().unwrap();
         let project = match catalog.iter().find(|p| p.key == key) {
             Some(p) if p.blocked => continue,
             Some(p) => p.id.clone(),
-            None if members.len() < 2 && !members[0].1.strong => continue,
+            None if members.len() < 2 && !first.strong => continue,
             None => {
                 let saved = ledger::apply(
                     tx,
                     &json!({"op":"saveProject","requestId":request,
-                    "name":members[0].1.name,"description":"","goal":"","brief":"","paused":false}),
+                    "name":first.name,"description":"","goal":"","brief":"","paused":false}),
                 )?;
                 saved["entryId"].as_str().ok_or(STORAGE)?.to_owned()
             }
@@ -308,12 +362,24 @@ fn file(tx: &Transaction<'_>, catalog: &[Project], rows: Vec<Evidence>) -> Resul
             [Sha256::digest(&key).as_slice()],
         )
         .map_err(storage)?;
-        for (id, _) in members {
+        for Evidence {
+            id,
+            directions,
+            version,
+            ..
+        } in members
+        {
             ledger::apply(
                 tx,
                 &json!({"op":"assign","requestId":request,"sessionId":id,
                 "projectId":project,"previousProjectId":null}),
             )?;
+            workstreams::suggest(tx, &project, &id, &directions)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO council_direction_seen VALUES(?,?)",
+                params![id, format!("{prefix}{version}")],
+            )
+            .map_err(storage)?;
             tx.execute("DELETE FROM council_organizer_seen WHERE session=?", [id])
                 .map_err(storage)?;
         }
@@ -330,11 +396,7 @@ async fn propose(
     inputs: Vec<Input>,
     model: &super::planner::Planner,
 ) -> Result<Vec<Evidence>> {
-    let names = catalog
-        .iter()
-        .filter(|p| !p.blocked)
-        .map(|p| p.name.clone())
-        .collect::<Vec<_>>();
+    let names = available(catalog);
     let key = model.cache_key(&names);
     let prefix = key.as_str();
     let rows = stream::iter(inputs)
@@ -345,22 +407,18 @@ async fn propose(
                 .ok()?
                 .ok()??;
             row.stamp.as_ref()?;
-            if row.user.is_empty() {
+            if row.turns.is_empty() {
                 return None;
             }
+            let mut doc = planner::Input::from_history(id.clone(), &row, None);
+            doc.incremental = seen.is_some();
             let info = Evidence {
                 id: id.clone(),
                 title: row.title.clone(),
                 version: row.version,
                 stamp: row.stamp,
                 topic: None,
-            };
-            let doc = cluster::Document {
-                id,
-                title: row.title,
-                cwd: row.cwd,
-                user: row.user,
-                assistant: row.assistant,
+                directions: Vec::new(),
             };
             Some((info, doc))
         })
@@ -376,15 +434,19 @@ async fn propose(
             database(who, move |db| claim.check(db, &scope, now()))
         })
         .await?;
-    for g in groups {
-        let key = g.name.to_lowercase();
-        let mut matches = catalog.iter().filter(|p| p.key == key);
-        if matches.next().is_some_and(|p| p.blocked) || matches.next().is_some() {
+    for g in groups.groups {
+        let key = cluster::product_key(&g.name);
+        let mut matches = catalog
+            .iter()
+            .filter(|p| cluster::product_key(&p.name) == key);
+        let destination = matches.next();
+        if destination.is_some_and(|p| p.blocked) || matches.next().is_some() {
             continue;
         }
         for row in evidence.iter_mut().filter(|r| g.ids.contains(&r.id)) {
+            row.directions = groups.streams.get(&row.id).cloned().unwrap_or_default();
             row.topic = Some(cluster::Topic {
-                name: g.name.clone(),
+                name: destination.map_or(&g.name, |p| &p.name).clone(),
                 strong: true,
             });
         }
@@ -397,6 +459,94 @@ async fn propose(
     Ok(evidence)
 }
 
+struct Update {
+    project: String,
+    session: String,
+    version: String,
+    labels: Option<Vec<String>>,
+}
+
+// Suggested directions change as other sessions arrive. They must not cause
+// the whole project to be reclassified on every tick. A manual reset clears
+// the individual marker; a model change invalidates it via the prefix.
+fn member_prefix(model: Option<&planner::Planner>) -> String {
+    model
+        .map(|m| m.cache_key(&[]))
+        .unwrap_or_else(|| "offline:".into())
+}
+
+// Project membership is fixed. Process each project's changes in an isolated
+// prompt and never move a session, even when the model suggests another name.
+async fn refresh_members(
+    who: &Account,
+    job: &Claim,
+    catalog: &[Project],
+    members: Vec<(String, String, Option<String>)>,
+    model: Option<&planner::Planner>,
+) -> Result<Vec<Update>> {
+    let mut result = Vec::new();
+    let key = member_prefix(model);
+    for project in catalog.iter().filter(|p| !p.blocked) {
+        let names = available(std::slice::from_ref(project));
+        if names.is_empty() {
+            continue;
+        }
+        let mut rows = Vec::new();
+        let mut docs = Vec::new();
+        for (id, _, seen) in members.iter().filter(|(_, p, _)| p == &project.id) {
+            let version = seen.as_deref().and_then(|s| s.strip_prefix(&key));
+            let Ok(Ok(Some(row))) =
+                timeout(Duration::from_secs(4), history::for_member(id, version)).await
+            else {
+                continue;
+            };
+            if row.stamp.is_none() || row.turns.is_empty() {
+                continue;
+            }
+            docs.push(planner::Input::from_history(
+                id.clone(),
+                &row,
+                Some(project.name.clone()),
+            ));
+            rows.push(row);
+        }
+        let mut tags = if let Some(model) = model {
+            model
+                .plan(&docs, &names, || {
+                    let scope = who.scope.clone();
+                    let claim = job.clone();
+                    database(who, move |db| claim.check(db, &scope, now()))
+                })
+                .await?
+                .streams
+        } else {
+            super::Streams::new()
+        };
+        for (row, doc) in rows.into_iter().zip(docs) {
+            let Ok(Some(fresh)) = history::member_recheck(&doc.id).await else {
+                continue;
+            };
+            if fresh.version != row.version || fresh.stamp != row.stamp || fresh.title != row.title
+            {
+                continue;
+            }
+            let labels = if model.is_some() {
+                tags.remove(&doc.id)
+            } else {
+                let input = super::local_document(doc.id.clone(), &row, true);
+                Some(cluster::local_streams(&input, &project.name))
+            };
+            result.push(Update {
+                session: doc.id,
+                project: project.id.clone(),
+                version: format!("{key}{}", row.version),
+                labels,
+            });
+        }
+    }
+    Ok(result)
+}
+
 async fn scan(
     who: &Account,
     mut job: Claim,
@@ -405,13 +555,14 @@ async fn scan(
     let mut listed = history::catalogue(true).await?;
     let ids = job.select(&mut listed);
     let scope = who.scope.clone();
-    let (job, catalog, inputs) = database(who, move |db| {
+    let (job, catalog, inputs, members) = database(who, move |db| {
         mutate(db, |tx| {
             job.check(tx, &scope, now())?;
             // Advance before RPCs so a slow or corrupt history can't starve the queue.
             tx.execute("UPDATE council_organizer SET cursor=?", [&job.cursor])
                 .map_err(storage)?;
             let mut inputs = Vec::new();
+            let mut members = Vec::new();
             for id in ids {
                 if untouched(tx, &id)? {
                     let seen = tx
@@ -423,9 +574,22 @@ async fn scan(
                         .optional()
                         .map_err(storage)?;
                     inputs.push((id, seen));
+                } else if let Some((project, version)) = tx
+                    .query_row(
+                        "SELECT project_id,version FROM council_memberships
+                     LEFT JOIN council_direction_seen ON session=session_id
+                     WHERE session_id=?1 AND NOT EXISTS(
+                         SELECT 1 FROM council_workstream_manual WHERE session=?1)",
+                        [&id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+                    )
+                    .optional()
+                    .map_err(storage)?
+                {
+                    members.push((id, project, version));
                 }
             }
-            Ok((job, projects(tx)?, inputs))
+            Ok((job, projects(tx)?, inputs, members))
         })
     })
     .await?;
@@ -449,11 +613,23 @@ async fn scan(
         .buffered(super::BATCH)
         .collect()
         .await;
+    let refreshed = Box::pin(refresh_members(who, &job, &catalog, members, model)).await?;
+    let prefix = member_prefix(model);
     let login = who.clone();
     database(who, move |db| {
         mutate(db, |tx| {
             job.check(tx, &login.scope, now())?;
-            file(tx, &catalog, checked)?;
+            file(tx, &catalog, checked, &prefix)?;
+            for update in refreshed {
+                if let Some(tags) = update.labels {
+                    workstreams::suggest(tx, &update.project, &update.session, &tags)?;
+                }
+                tx.execute(
+                    "INSERT OR REPLACE INTO council_direction_seen VALUES(?,?)",
+                    params![update.session, update.version],
+                )
+                .map_err(storage)?;
+            }
             login.check()?;
             tx.execute("UPDATE council_organizer SET token=''", [])
                 .map_err(storage)?;
@@ -475,7 +651,7 @@ pub(super) async fn tick_with(
     match database(who, move |db| claim(db, &scope, now())).await {
         Ok(Some(job)) => timeout(
             Duration::from_secs(35),
-            scan(who, job, configure()?.as_ref()),
+            Box::pin(scan(who, job, configure()?.as_ref())),
         )
         .await
         .map_err(|_| STORAGE)?,

@@ -28,24 +28,43 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Resu
     let selected = selection(req)?;
     let name = field(req, "name")?.trim();
     let key = name.to_lowercase();
-    for project in items(&ledger::membership(tx)?, "projects")? {
-        if project["name"]
-            .as_str()
-            .ok_or(STORAGE)?
-            .trim()
-            .to_lowercase()
-            == key
+    let request = field(req, "requestId")?;
+    let duties = care::snapshot(tx)?;
+    let projects = ledger::membership(tx)?;
+    let matching = items(&projects, "projects")?
+        .iter()
+        .filter(|p| {
+            p["name"]
+                .as_str()
+                .is_some_and(|s| s.trim().to_lowercase() == key)
+        })
+        .collect::<Vec<_>>();
+    let generation = req
+        .get("generation")
+        .map(|_| field(req, "generation"))
+        .transpose()?;
+    let receipt = if req.get("projectId").is_some() {
+        let id = field(req, "projectId")?;
+        let [project] = matching.as_slice() else {
+            return Err(CONFLICT.into());
+        };
+        if generation.is_none()
+            || project["id"] != id
+            || project["revision"] != req["projectRevision"]
+            || project["paused"] != false
         {
             return Err(CONFLICT.into());
         }
-    }
-    let request = field(req, "requestId")?;
-    let duties = care::snapshot(tx)?;
-    let receipt = ledger::apply(
-        tx,
-        &json!({"op":"saveProject", "requestId":request,
-        "name":name,"description":"","goal":"","brief":"","paused":false}),
-    )?;
+        json!({"status":"saved","requestId":request,"entryId":id})
+    } else {
+        if !matching.is_empty() || req.get("projectRevision").is_some() {
+            return Err(CONFLICT.into());
+        }
+        ledger::apply(
+            tx,
+            &json!({"op":"saveProject", "requestId":request,"name":name,"description":"","goal":"","brief":"","paused":false}),
+        )?
+    };
     for (id, stamp) in selected {
         let mut row = by_id(probed, id)?.clone();
         if !matches!(
@@ -70,6 +89,11 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Resu
             &json!({"op":"assign","requestId":request,"sessionId":id,
             "projectId":receipt["entryId"],"previousProjectId":null}),
         )?;
+        if let Some(generation) = generation {
+            let tags =
+                discovery::suggested(tx, generation, id, req.get("projectId").map(|_| name))?;
+            workstreams::suggest(tx, field(&receipt, "entryId")?, id, &tags)?;
+        }
     }
     Ok(receipt)
 }

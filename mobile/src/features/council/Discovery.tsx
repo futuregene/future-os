@@ -111,14 +111,14 @@ export function Generating({ scan }: { scan: Scan }) {
   return <Content testID="council-generating">
     <View style={[s.group, { paddingTop: 36 }]}>
       <Text accessibilityRole="header" style={s.hero}>{w("正在整理历史会话", "Organizing conversation history")}</Text>
-      <Text style={s.text}>{w("工作电脑正在逐一阅读可见的历史会话，按讨论的内容整理项目。", "Your work computer reads the messages in your conversation history and groups related conversations into projects.")}</Text>
+      <Text style={s.text}>{w("工作电脑先看工作区、会话标题和你最早说明需求的两条消息，不足两条也可以。需要时再看你后续的消息，不读助手回复。", "Your work computer starts with the workspace, title and up to two of your earliest messages that describe the task. It can read more of your messages if needed, never assistant replies.")}</Text>
       <Card>
         <Counts status={status} />
         <View accessibilityRole="progressbar" accessibilityValue={total ? { min: 0, max: total, now: processed } : undefined}
           style={{ height: 6, borderRadius: 3, backgroundColor: ink.wash }}>
           <View style={{ flex: 1, width: `${total ? 100 * processed / total : 0}%`, borderRadius: 3, backgroundColor: ink.accent }} />
         </View>
-        <Text style={s.hint}>{w("仅在工作电脑上分析，不上传会话，不调用付费模型。已有项目不会改动。", "Analysis stays on your work computer. No uploads or paid models. Existing projects stay as they are.")}</Text>
+        <Text style={s.hint}>{w("在工作电脑上整理。你确认后才会创建项目或加入会话。已有会话不会换项目。", "Your computer organizes suggestions locally. You confirm before creating projects or adding conversations. Conversations already in a project stay there.")}</Text>
       </Card>
       {error && <Text accessibilityRole="alert" style={s.warn}>{scan.failed ? w("暂时无法获取进度，请重试。", "Could not check progress. Please retry.") : w("整理未完成，可以重新开始。", "The scan stopped before it finished.")}</Text>}
       {error && <Action primary label={w("重试", "Retry")} disabled={scan.busy || !scan.enabled} onPress={() => void scan.run(state === "error" ? "restart" : state === "new" ? "start" : "poll")} />}
@@ -133,21 +133,22 @@ export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
   const { results, run, busy, enabled, failed } = scan;
   return <View testID="council-project-ideas" style={s.group}>
     <View style={s.row}>
-      <Text style={[s.title, s.fill]}>{w("建议创建的项目", "Suggested projects")}{results && ` · ${results.count}`}</Text>
+      <Text style={[s.title, s.fill]}>{w("项目整理建议", "Project suggestions")}{results && ` · ${results.count}`}</Text>
       <Action testID="council-discovery-restart" label={w("重新整理", "Rescan")} disabled={busy || !enabled} onPress={() => void run("restart")} />
     </View>
     {failed && <Action label={w("重试", "Retry")} disabled={!enabled} onPress={() => void run("poll")} />}
     {busy && <Text style={s.hint}>{w("正在获取项目建议…", "Loading suggestions…")}</Text>}
     {results && <>
       <Counts status={results} />
-      <Text style={s.hint}>{results.count ? w("按会话内容整理。确认后才会创建，原会话保留。", "Grouped by message content. Confirm to create a project. History stays in place.") : w("没有找到新的项目。", "No new projects found.")}</Text>
+      <Text style={s.hint}>{results.count ? w("请核对要加入项目的会话。确认后才生效，原会话保留。", "Review and confirm which conversations to include. History stays in place.") : w("没有找到新的项目。", "No new projects found.")}</Text>
       {results.stale > 0 && <Text style={s.warn}>{w(`本页有 ${results.stale} 组会话已变更或隐藏，请重新整理。`, `${results.stale} groups on this page changed or were hidden. Rescan to update them.`)}</Text>}
       {results.pages > 1 && <View style={s.wrap}>
         <Action label={w("上一页", "Previous")} disabled={!results.page} onPress={() => void run("poll", results.page - 1)} />
         <Text style={s.hint}>{`${results.page + 1} / ${results.pages}`}</Text>
         <Action label={w("下一页", "Next")} disabled={results.page + 1 >= results.pages} onPress={() => void run("poll", results.page + 1)} />
       </View>}
-      {results.groups.map(group => <ProjectIdea key={JSON.stringify(group.sessions.map(x => x.id))} c={c} {...group} />)}
+      {results.groups.map(group => <ProjectIdea key={JSON.stringify([results.generation, group.generation, group.projectId, group.projectRevision,
+        group.name, group.workstreams, group.sessions.map(x => [x.id, x.submitStamp])])} c={c} {...group} />)}
     </>}
   </View>;
 }

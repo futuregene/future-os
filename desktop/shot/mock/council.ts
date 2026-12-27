@@ -33,7 +33,22 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
     signedIn: true,
     agentAvailable: true,
     projects: [
-      { id: "issue", name: title, revision: 2, sessionIds: ["cover"], goal: say("春季刊交付", "Deliver the spring issue"), description: "", brief: say("沿用已确认的内页版式。", "Keep the approved page layout."), participation: "explore", paused: false },
+      {
+        id: "issue",
+        name: title,
+        revision: 2,
+        sessionIds: ["ridge", "cover"],
+        goal: say("春季刊交付", "Deliver the spring issue"),
+        description: "",
+        brief: say("沿用已确认的内页版式。", "Keep the approved page layout."),
+        participation: "explore",
+        paused: false,
+        workstreamRevision: 5,
+        workstreams: [
+          { id: "layout", name: say("版式设计", "Page design"), sessionIds: ["cover"] },
+          { id: "routes", name: say("路线采编", "Route stories"), sessionIds: ["ridge", "cover"] },
+        ],
+      },
       { id: "store", name: shop, revision: 1, sessionIds: ["search"], goal: say("改善订单搜索，不改变匹配结果", "Improve search without changing matches"), description: "", brief: "", participation: "decisions", paused: false },
     ],
     sessions: [
@@ -84,6 +99,23 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
           ],
         },
       },
+      {
+        id: "ridge",
+        title: say("山脊步道实地走访", "Ridge trail field notes"),
+        status: "completed",
+        updatedAtMs: now - 3600000,
+        cwd: "studio",
+        question: {
+          id: "ridge-v1",
+          mode: "single",
+          title: say("从哪一侧上山？", "Which side should we climb?"),
+          context: say("两条步道都通往主峰。", "Both trails reach the summit."),
+          options: [
+            { id: "east", label: say("东坡", "East slope"), note: say("坡度平缓。", "Gentler climb.") },
+            { id: "west", label: say("西坡", "West slope"), note: say("视野开阔。", "Wider views.") },
+          ],
+        },
+      },
     ],
     entries: [
       { id: "report", kind: "work", artifacts: versions.map(({ id, title }) => ({ id, title })), artifactId: versions[0]!.id, artifactDigest: versions[0]!.digest, revision: 2, status: "delivered", buildId: "PDF r3", projectId: "store", sessionId: "search", runId: "report-run", updatedAtMs: now, title: say("季度经营简报", "Quarterly business report"), text: say("回访率提高了 6 个百分点。", "Return visits rose six percentage points."), evidence: say("抽查 12 张月报，数据一致。", "Checked against twelve monthly reports.") },
@@ -118,8 +150,28 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
 export function councilShot(input: CouncilRequest, host = "local"): CouncilSnapshot {
   const params = new URLSearchParams(window.location.search);
   const state = hosts.get(host) ?? exampleCouncil(host, params.get("lang") === "en");
-  if (!hosts.has(host))
+  if (!hosts.has(host)) {
     state.enabled = params.has("council");
+    if (params.has("suggestions")) {
+      const project = state.projects[0]!;
+      const session = { id: "map", title: params.get("lang") === "en" ? "Trail map annotations" : "步道地图标注", cwd: "studio", updatedAtMs: state.sessions[0]!.updatedAtMs, status: "idle" as const, submitStamp: "map-v1" };
+      state.discovery = {
+        state: "ready",
+        generation: "spring",
+        total: 1,
+        processed: 1,
+        messages: 2,
+        failed: 0,
+        partial: 0,
+        excluded: 0,
+        count: 1,
+        stale: 0,
+        page: 0,
+        pages: 1,
+        groups: [{ name: project.name, projectId: project.id, projectRevision: project.revision, generation: "spring", workstreams: project.workstreams!.map(s => s.name), sessions: [session] }],
+      };
+    }
+  }
   hosts.set(host, state);
   if (input.op === "enable")
     state.enabled = input.enabled;

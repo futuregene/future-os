@@ -12,7 +12,7 @@ use super::{
     storage, Result, INVALID, STORAGE,
 };
 use futures::{stream, StreamExt};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -68,6 +68,9 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         INSERT OR IGNORE INTO council_discovery VALUES(1,'','new',0,'{}');
         CREATE TABLE IF NOT EXISTS council_suggestions(
         position INTEGER PRIMARY KEY, name TEXT NOT NULL, members TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS council_suggested_streams(
+            session TEXT PRIMARY KEY, position INTEGER NOT NULL REFERENCES council_suggestions(position) ON DELETE CASCADE,
+            names TEXT NOT NULL);
         CREATE TRIGGER IF NOT EXISTS council_discovery_off AFTER UPDATE OF enabled ON council_settings
         WHEN NEW.enabled=0 BEGIN
           DELETE FROM council_suggestions;
@@ -206,21 +209,21 @@ struct Suggestion {
     members: Members,
 }
 
+type Streams = HashMap<String, Vec<String>>;
+
 fn publish(
     db: &mut Connection,
     generation: &str,
     mut counts: Counts,
-    groups: Vec<cluster::Group>,
+    plan: planner::Plan,
     versions: HashMap<String, String>,
 ) -> Result<()> {
     mutate(db, |tx| {
         let owned = assigned(tx)?;
-        let mut names = HashMap::<String, usize>::new();
-        let mut taken = HashSet::new();
         let mut insert = tx
             .prepare("INSERT INTO council_suggestions(position,name,members) VALUES(?1,?2,?3)")
             .map_err(storage)?;
-        for group in groups {
+        for group in plan.groups {
             let members: Members = group
                 .ids
                 .into_iter()
@@ -230,23 +233,99 @@ fn publish(
                     Ok((id, version))
                 })
                 .collect::<Result<_>>()?;
-            // Split only at the maximum size of an atomic membership check.
-            // Keep every overflow conversation reviewable, with unique editable labels.
-            let part = names.entry(group.name.to_lowercase()).or_insert(1);
+            // A confirmation batch is not a new project. Following pages can
+            // append to the project established by an earlier confirmation.
             for chunk in members.chunks(super::create::MAX_MEMBERS) {
-                let mut name = group.name.clone();
-                while !taken.insert(name.to_lowercase()) {
-                    *part += 1;
-                    name = format!("{} · {part}", group.name);
-                }
                 insert
-                    .execute(params![counts.count as i64, name, json!(chunk).to_string()])
+                    .execute(params![
+                        counts.count as i64,
+                        group.name,
+                        json!(chunk).to_string()
+                    ])
                     .map_err(storage)?;
+                for (id, _) in chunk {
+                    let tags = plan.streams.get(id).map(Vec::as_slice).unwrap_or_default();
+                    tx.execute(
+                        "INSERT INTO council_suggested_streams VALUES(?,?,?)",
+                        params![id, counts.count as i64, json!(tags).to_string()],
+                    )
+                    .map_err(storage)?;
+                }
                 counts.count += 1;
             }
         }
         checkpoint(tx, generation, &counts, "ready")
     })
+}
+
+// Never accept suggested labels from the client. Verify that this session
+// was in the generation the user reviewed; stamps protect the actual turn.
+pub(super) fn suggested(
+    db: &Connection,
+    generation: &str,
+    id: &str,
+    target: Option<&str>,
+) -> Result<Vec<String>> {
+    let (raw, name): (String, String) = db
+        .query_row(
+            "SELECT s.names, g.name FROM council_suggested_streams s
+         JOIN council_suggestions g ON g.position=s.position
+         JOIN council_discovery d ON d.singleton=1
+         WHERE d.state='ready' AND d.generation=? AND s.session=?",
+            params![generation, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(storage)?
+        .ok_or("COUNCIL_STALE")?;
+    // Names of new projects are editable. An append, however, is valid only
+    // for the specific suggested destination the user reviewed.
+    if target.is_some_and(|t| t.trim().to_lowercase() != name.trim().to_lowercase()) {
+        return Err("COUNCIL_STALE".into());
+    }
+    serde_json::from_str(&raw).map_err(|_| STORAGE.into())
+}
+
+fn local_document(id: String, row: &history::Read, revisit: bool) -> cluster::Document {
+    let mut user = row.turns[..row.turns.len().min(2)].join("\n");
+    if revisit && row.turns.len() > 2 {
+        user.push('\n');
+        user.push_str(row.turns.last().unwrap());
+    }
+    cluster::Document {
+        id,
+        title: history::clean_label(&row.title),
+        cwd: row.cwd.clone(),
+        user,
+    }
+}
+
+// Prefer the unique spelling already used by the owner (e.g. FutureOS
+// instead of its folder future-os). Never choose between ambiguous targets.
+fn reuse_names(groups: &mut [cluster::Group], existing: &[planner::Target]) {
+    for group in groups {
+        let key = cluster::product_key(&group.name);
+        let mut matches = existing
+            .iter()
+            .filter(|p| cluster::product_key(&p.name) == key);
+        if let (Some(p), None) = (matches.next(), matches.next()) {
+            group.name.clone_from(&p.name);
+        }
+    }
+}
+
+fn local_plan(docs: Vec<cluster::Document>) -> planner::Plan {
+    let mut streams = Streams::new();
+    let features = docs
+        .into_iter()
+        .map(|doc| {
+            let product = cluster::workspace(&doc.cwd).unwrap_or_default();
+            streams.insert(doc.id.clone(), cluster::local_streams(&doc, &product));
+            cluster::extract(doc)
+        })
+        .collect();
+    let groups = cluster::group(features);
+    planner::Plan { groups, streams }
 }
 
 async fn scan(who: &Account, generation: &str) -> Result<()> {
@@ -264,7 +343,8 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
     let owned = database(who, |db| assigned(db)).await?;
     let mut docs = Vec::new();
     let mut window = Vec::new();
-    let mut groups = Vec::new();
+    let mut plan = planner::Plan::default();
+    let existing = database(who, |db| organize::targets(db)).await?;
     let mut versions = HashMap::new();
     for batch in ids.chunks(BATCH) {
         progress(who, generation, &counts).await?;
@@ -277,25 +357,18 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
         for (id, result) in batch.iter().zip(reads) {
             counts.processed += 1;
             match result {
-                Ok(Ok(Some(row))) if row.messages > 0 => {
+                Ok(Ok(Some(row))) if !row.turns.is_empty() => {
                     counts.messages += row.messages;
                     counts.partial += usize::from(row.partial);
                     if owned.contains(id) {
                         continue;
                     }
-                    versions.insert(id.clone(), row.version);
-                    let document = cluster::Document {
-                        id: id.clone(),
-                        title: row.title,
-                        cwd: row.cwd,
-                        user: row.user,
-                        assistant: row.assistant,
-                    };
                     if model.is_some() {
-                        window.push(document);
+                        window.push(planner::Input::from_history(id.clone(), &row, None));
                     } else {
-                        docs.push(cluster::extract(document));
+                        docs.push(local_document(id.clone(), &row, false));
                     }
+                    versions.insert(id.clone(), row.version);
                 }
                 Ok(Ok(_)) => counts.excluded += 1,
                 _ => counts.failed += 1,
@@ -306,14 +379,12 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
             {
                 continue;
             }
-            let names = groups
-                .iter()
-                .map(|g: &cluster::Group| g.name.clone())
-                .collect::<Vec<_>>();
+            let names = plan.targets(&existing);
             let proposals = planner
                 .plan(&window, &names, || progress(who, generation, &counts))
                 .await?;
-            planner::merge(&mut groups, proposals);
+            planner::merge(&mut plan.groups, proposals.groups);
+            plan.streams.extend(proposals.streams);
             window.clear();
         }
     }
@@ -322,13 +393,14 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
         return Err(STORAGE.into());
     }
     if model.is_none() {
-        groups = crate::runtime::run_blocking(move || cluster::group(docs))
+        plan = crate::runtime::run_blocking(move || local_plan(docs))
             .await
             .map_err(|_| STORAGE)?;
     }
+    reuse_names(&mut plan.groups, &existing);
     let generation = generation.to_owned();
     database(who, move |db| {
-        publish(db, &generation, counts, groups, versions)
+        publish(db, &generation, counts, plan, versions)
     })
     .await
 }
@@ -421,6 +493,15 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
         let mut stale = 0;
         if !checked.is_empty() {
             let owned = assigned(&tx)?;
+            let projects = super::ledger::membership(&tx)?;
+            let projects = super::items(&projects, "projects")?;
+            let has_plan: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM council_suggested_streams)",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(storage)?;
             for item in checked {
                 let Some((name, mut members)) = item else {
                     stale += 1;
@@ -431,7 +512,42 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
                     continue;
                 }
                 binding::project(&tx, &mut members)?;
-                suggestions.push(json!({"name":name,"sessions":members}));
+                let mut tags = std::collections::BTreeSet::new();
+                for member in &members {
+                    // Legacy suggestions may predate direction metadata.
+                    let id = super::field(member, "id")?;
+                    if let Some(raw) = tx
+                        .query_row(
+                            "SELECT names FROM council_suggested_streams WHERE session=?",
+                            [id],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()
+                        .map_err(storage)?
+                    {
+                        tags.extend(
+                            serde_json::from_str::<Vec<String>>(&raw).map_err(|_| STORAGE)?,
+                        );
+                    }
+                }
+                let mut suggestion = json!({"name":name,"sessions":members,"workstreams":tags});
+                let matches: Vec<_> = projects
+                    .iter()
+                    .filter(|p| {
+                        has_plan
+                            && p["name"].as_str().is_some_and(|v| {
+                                v.trim().to_lowercase() == name.trim().to_lowercase()
+                            })
+                    })
+                    .collect();
+                if let [project] = matches.as_slice() {
+                    suggestion["projectId"] = project["id"].clone();
+                    suggestion["projectRevision"] = project["revision"].clone();
+                }
+                if has_plan {
+                    suggestion["generation"] = job.generation.clone().into();
+                }
+                suggestions.push(suggestion);
             }
         }
         contents["groups"] = Value::Array(suggestions);

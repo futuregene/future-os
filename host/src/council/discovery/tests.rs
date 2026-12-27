@@ -57,11 +57,12 @@ fn every_conversation_can_be_reviewed_beyond_first_page_and_stale_publish_is_ato
         .iter()
         .map(|id| (id.clone(), "v".to_owned()))
         .collect::<HashMap<_, _>>();
-    let group = || {
-        vec![cluster::Group {
+    let group = || planner::Plan {
+        groups: vec![cluster::Group {
             name: "Orchard".into(),
             ids: ids.clone(),
-        }]
+        }],
+        streams: Streams::new(),
     };
     let counts = Counts {
         total: ids.len(),
@@ -75,7 +76,7 @@ fn every_conversation_can_be_reviewed_beyond_first_page_and_stale_publish_is_ato
     assert_eq!(groups.len(), 4);
     groups.extend(page(&db, PAGE).unwrap().1);
     assert_eq!(groups.len(), 5);
-    assert_eq!(groups.last().unwrap().name, "Orchard · 5");
+    assert_eq!(groups.last().unwrap().name, "Orchard");
     assert_eq!(
         groups
             .into_iter()
@@ -91,4 +92,16 @@ fn every_conversation_can_be_reviewed_beyond_first_page_and_stale_publish_is_ato
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn reuse_an_existing_product_spelling_only_when_unambiguous() {
+    let mut groups = [cluster::Group {
+        name: "future-os".into(),
+        ids: vec!["s".into()],
+    }];
+    reuse_names(&mut groups, &["Future OS".into(), "FutureOS".into()]);
+    assert_eq!(groups[0].name, "future-os");
+    reuse_names(&mut groups, &["FutureOS".into()]);
+    assert_eq!(groups[0].name, "FutureOS");
 }

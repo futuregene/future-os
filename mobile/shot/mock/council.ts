@@ -7,6 +7,10 @@ export function councilScene(zh: boolean): CouncilSnapshot {
   return {
     signedIn: true, enabled: true, scopeId: "shot", agentAvailable: true,
     projects: [{ id: "atlas", name: zh ? "山行编辑部" : "Trail journal", revision: 1, sessionIds: ["cover", "press"], participation: "explore", paused: false,
+      workstreamRevision: 4, workstreams: [
+        { id: "design", name: zh ? "封面" : "Cover", sessionIds: ["cover"] },
+        { id: "print", name: zh ? "印刷" : "Print", sessionIds: ["cover", "press"] },
+      ], manualWorkstreams: ["press"],
       goal: zh ? "定下春刊的封面和印刷规范" : "Choose the spring cover and print specification", description: "", brief: zh ? "先看样刊，不直接付印。" : "Review a proof before printing." }],
     sessions: [
       { id: "cover", title: zh ? "春刊封面" : "Cover design", status: "waiting", cwd: "Editorial", updatedAtMs: now,
@@ -30,8 +34,12 @@ export function councilScene(zh: boolean): CouncilSnapshot {
     models: [], incidents: [], receipts: [], trials: [], memories: [],
   };
 }
-export function councilShotRequest(zh: boolean) {
+export function councilShotRequest(zh: boolean, search = typeof window !== "undefined" ? window.location?.search : "") {
   const scene = councilScene(zh);
+  if (new URLSearchParams(search).get("councilDiscovery") === "1") {
+    scene.discovery = { state: "ready", generation: "sample", total: 1, processed: 1, messages: 2,
+      failed: 0, partial: 0, excluded: 0, count: 1, page: 0, pages: 1, stale: 0, groups: [] };
+  }
   scene.improvements = [{ id: "proof-review", revision: 3, projectId: "atlas", phase: "review", kind: "verification", sampleCount: 8, problemCount: 3, state: "suggested" }];
   scene.policy.learning = "propose";
   const proof = scene.entries[0]!;
@@ -48,6 +56,13 @@ export function councilShotRequest(zh: boolean) {
     if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [] };
     if (request.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
     if (request.op === "snapshot") return scene;
+    if (request.op === "discoverProjects" && request.action === "poll" && scene.discovery) {
+      const project = scene.projects[0]!;
+      return { ...scene, discovery: { ...scene.discovery, groups: [{ name: project.name, projectId: project.id,
+        projectRevision: project.revision, generation: scene.discovery.generation, workstreams: [zh ? "印刷" : "Print"],
+        sessions: [{ id: "paper", cwd: "Editorial", status: "idle", title: zh ? "春刊纸张选择" : "Spring paper stock",
+          submitStamp: "sample-paper", updatedAtMs: scene.sessions[0]!.updatedAtMs }] }] } };
+    }
     if (request.op === "preview" && request.id === proof.id && request.revision === proof.revision) {
       const item = versions.find(v => v.id === request.artifactId);
       if (item) return { ...scene, preview: { ...item, workId: proof.id, revision: proof.revision, runId: proof.runId!, mime: "text/plain" } };

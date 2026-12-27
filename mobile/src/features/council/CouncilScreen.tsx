@@ -209,10 +209,12 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
             </Pressable>)}</View>}
           </View>
         </View>
-        {/* Keep the detail's native scroll view and pending choices mounted at full size during replay. */}
-        {route && <View style={[StyleSheet.absoluteFill, guide.visible && { opacity: 0 }]}>
-          <Detail covered={source.active || guide.visible} key={`${stack.length}:${route.page}`} route={route} {...common} />
-        </View>}
+        {/* Each project visit owns its filter, draft and reading position. Keep it mounted
+            behind a conversation or brief, but drop it when popped or changing hosts. */}
+        {stack.map((item, index) => (item === route || item.page === "project") &&
+          <View key={`${index}:${item.page}`} style={[StyleSheet.absoluteFill, item !== route && { display: "none" }, guide.visible && { opacity: 0 }]}>
+            <Detail covered={item !== route || !!source.active || !!guide.visible} route={item} {...common} />
+          </View>)}
       </View>}
     </Surface>
     {guide.visible && <Guide guide={guide} />}
@@ -226,7 +228,7 @@ function Detail({ route, covered, ...props }: ScreenProps & { route: Route; cove
     case "focus": return <Focus {...props} covered={covered} batch={route.batch} />;
     case "compose": return <Compose {...props} target={route.target} />;
     case "entry": return <EntryDetail {...props} entry={route.entry} />;
-    case "project": return <Project {...props} projectId={route.projectId} />;
+    case "project": return <Project key={route.projectId} {...props} projectId={route.projectId} covered={covered} />;
     case "session": return <SessionDetail {...props} sessionId={route.sessionId} />;
     case "memory": return <Memory {...props} projectId={route.projectId} />;
     case "duties": return <Duties {...props} />;

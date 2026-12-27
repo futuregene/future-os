@@ -261,3 +261,11 @@
 .cc .cc-byline > small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cc .cc-byline .cc-source { flex-shrink: 0; }
 .cc .cc-answer small { max-height: 3rem; overflow: auto; }
+
+.cc-streams { display: flex; gap: .45rem; padding: .25rem; margin: -.25rem 0; overflow-x: auto; scrollbar-width: thin; }
+.cc .cc-streams button.cc-sub { flex: none; max-width: 95%; border-radius: 2rem; padding: .4rem .85rem; white-space: nowrap; }
+.cc-streams button span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.cc-streams button span:last-child { font-size: .8rem; font-variant-numeric: tabular-nums; }
+.cc .cc-detail:has(.cc-streams) { gap: .8rem; }
+.cc .cc-stream-manager { font-size: .8125rem; }
+.cc .cc-session-streams { gap: .65rem; }
