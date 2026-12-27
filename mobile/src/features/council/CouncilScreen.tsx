@@ -16,6 +16,8 @@ import { answerKey, composeKey, questions, type Route, type ScreenProps, type Ta
 import { Generating, useDiscovery } from "./Discovery";
 import { Board } from "./Board";
 import { Focus } from "./Brief";
+import { WorkProcess, correctionRoute } from "./WorkControl";
+import { RecentReplies } from "./Review";
 import { Compose, EntryDetail, workModes } from "./Work";
 import { Memory, NewProject, Project, SessionDetail } from "./Projects";
 import { Duties, DutyForm } from "./Duties";
@@ -265,6 +267,8 @@ function Detail({ route, covered, find, step, ...props }: ScreenProps & { step?:
   switch (route.page) {
     case "focus": return <Focus {...props} step={step} covered={covered} batch={route.batch} />;
     case "compose": return <Compose {...props} target={route.target} onDelivered={route.onDelivered} />;
+    case "work": return <WorkProcess {...props} route={route} />;
+    case "replies": return <RecentReplies {...props} reviewId={route.reviewId} />;
     case "entry": return <EntryDetail {...props} entry={route.entry} />;
     case "project": return <Project key={route.projectId} {...props} projectId={route.projectId} covered={covered} find={find} />;
     case "session": return <SessionDetail {...props} sessionId={route.sessionId} />;
@@ -294,6 +298,16 @@ function Detail({ route, covered, find, step, ...props }: ScreenProps & { step?:
         {Object.entries(c.journal.drafts).map(([key, draft]) => {
           const item = live.get(key);
           const [kind, projectId, id, version, workId, buildId] = JSON.parse(key) as (string | undefined)[];
+          if (kind === "controlWork") {
+            const work = c.data.entries.find(e => e.id === projectId);
+            const route = c.data.workControl && correctionRoute(key, work);
+            return <Card key={key}>
+              <Text style={s.title}>{w("工作补充或改向", "Work correction")}</Text>
+              <Text selectable style={s.text}>{draft.text}</Text>
+              {route ? <Action label={w("继续编辑", "Continue editing")} onPress={() => push(route)} /> : <Text style={s.warn}>{w("原工作已变更或未载入，只能查看。", "Original work changed or not loaded. View only.")}</Text>}
+              <Action danger label={w("删除草稿", "Delete draft")} disabled={c.journal.pending.some(x => x.slot === key)} onPress={() => confirmAction(w, w("删除本机草稿？", "Delete local draft?"), c.host, () => c.edit(key, null))} />
+            </Card>;
+          }
           const entry = c.data.entries.find(x => x.id === id && x.buildId === version);
           return <Card key={key}>
             <Text selectable style={s.hint}>{[projectId && (c.data.projects.find(x => x.id === projectId)?.name ?? w("项目不可用", "Project unavailable")),

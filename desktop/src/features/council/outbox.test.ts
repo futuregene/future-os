@@ -542,3 +542,14 @@ it("ignores a failed account probe after the new account has already synced", as
   expect(council.problem).toBeUndefined();
   expect(council.writable).toBe(true);
 });
+
+it("restores participation and control drafts without treating them as authorization", async () => {
+  await render();
+  const control = JSON.stringify(["control", "work", 1, "session", "run", "project", 2, "supplement"]);
+  council.book!.drafts.set(key, { ...initial, text: "Read only", involvement: "lead" });
+  council.book!.drafts.set(control, "Next step");
+  await restart();
+  expect(draft).toMatchObject({ involvement: "lead" });
+  expect(council.book!.drafts.get(control)).toBe("Next step");
+  expect(writes()).toEqual([]);
+});

@@ -1,6 +1,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { CircleHelp, X } from "lucide-react-native";
+import { WorkCard } from "./WorkControl";
 import { useTips } from "./Guide";
 import { briefStatus, entryStatus, StatusCard, type CardStatus } from "./StatusCard";
 import { councilBriefOrder, councilNeedsAttention, type CouncilEntry, type CouncilSession, type CouncilSnapshot } from "@future-os/remote-protocol";
@@ -180,13 +181,18 @@ function Board({ feeds, tab, covered, open, review, browse }: Props) {
       .filter(({ feed, item }) => item.status !== "running" || !item.runId || !runs.has(JSON.stringify([feed.reader, item.id, item.runId])))
       .sort((a, b) => Number(b.item.status === "failed") - Number(a.item.status === "failed") || newest(a, b));
     const receipts = collect(feeds, d => d.receipts);
+    const sent = collect(feeds, d => d.reviewPolicy && d.briefReviews ? d.briefReviews.filter(r => r.status === "sent") : []).sort(newest);
     return <>
       <View style={s.wrap}>{feeds.map(feed => <Action key={feed.reader} label={`${w("发送记录", "Receipts")} · ${feed.name}`}
         onPress={() => open(feed, { page: "receipts" })} />)}</View>
       {!approvals.length && !work.length && !live.length && <Text style={s.hint}>{w("已载入的记录里暂无进行中的工作", "No active work in the loaded records")}</Text>}
       {section("permissions", w("需要授权", "Permissions"), approvals, sessionRow)}
+      {section("work", w("工作进展", "Work in progress"), work, row => row.feed.data.workControl && row.item.control ?
+        <WorkCard key={key(row.feed, row.item.id)} entry={row.item} host={row.feed.name} project={projectName(row.feed, row.item.projectId)}
+          open={view => open(row.feed, { page: "work", view, entry: row.item })} /> : entryRow(row))}
+      {section("sent", w("最近自动答复", "Recent auto-replies"), sent, ({ feed, item }) => <OriginCard key={key(feed, item.id)} feed={feed} project={projectName(feed, item.projectId)}
+        title={[item.title, item.label].filter(Boolean).join(" → ")} detail={item.reason} note={time(item.updatedAtMs)} onPress={() => open(feed, { page: "replies", reviewId: item.id })} />)}
       {section("live", w("活跃会话", "Active conversations"), live, sessionRow)}
-      {section("work", w("工作进展", "Work in progress"), work, entryRow)}
       {section("receipts", w("发送记录", "Receipts"), receipts, ({ feed, item: r }) => {
         const title = feed.data.entries.find(e => e.id === r.entryId)?.title ?? feed.data.sessions.find(x => x.id === r.sessionId)?.title;
         return <OriginCard key={key(feed, r.requestId)} feed={feed} title={title ?? w("发送记录", "Receipt")} note={w("发送记录", "Receipt")} status={r.status} onPress={() => open(feed, { page: "receipts" })} />;

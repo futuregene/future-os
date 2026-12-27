@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PropsWithChildren } from "react";
 import { Text, View } from "react-native";
-import type { CouncilBriefReview, CouncilQuestion, CouncilReviewPolicy } from "@future-os/remote-protocol";
+import type { CouncilBriefReview, CouncilEntry, CouncilQuestion, CouncilReviewPolicy } from "@future-os/remote-protocol";
 import { SettingsSwitch } from "../settings/SettingsPrimitives";
 import { slot } from "./journal";
 import type { Controller } from "./useCouncil";
-import { Action, Card, Disclosure, Field, Pick, time, useStyles, useWords, type Words } from "./ui";
+import type { ScreenProps } from "./routes";
+import { Action, Card, Content, Disclosure, Field, Pick, confirmAction, time, useStyles, useWords, type Words } from "./ui";
 
 type Controls = Pick<Controller, "host" | "data" | "send" | "blocked">;
 type SettingsProps = {
@@ -28,6 +29,95 @@ function reviewModel(id: string) {
     && !/[/._-](?:cli|decider|systemone)(?:$|[-._])/i.test(id);
 }
 
+function category(w: Words, key: string) {
+  return new Map(Object.entries({ length: w("详略", "Length"), layout: w("排版", "Layout"), order: w("先后顺序", "Order"), format: w("格式", "Format"), prototype: w("原型", "Prototype") })).get(key);
+}
+function ReviewCard({ c, item, confirm, children }: PropsWithChildren<Pick<SettingsProps, "c" | "confirm"> & { item: CouncilBriefReview }>) {
+  const w = useWords(); const s = useStyles();
+  const topic = item.category && category(w, item.category);
+  const reset = item.preference === "ask";
+  const key = slot("reviewPreference", item.projectId, item.category);
+  const project = projectName(c, item.projectId);
+  const preference = reset ? w("恢复原设置", "Restore settings") : w("下次先问我", "Ask me next time");
+  return <Card>
+    <Text style={s.hint}>{project} · {time(item.updatedAtMs)}</Text>
+    <Text style={s.title}>{item.title}</Text>
+    <ReviewResult c={c} item={item} />
+    {(item.status === "sent" || item.status === "answered") && <View style={s.wrap}>
+      {(["good", "bad"] as const).map(feedback => <Action key={feedback} label={feedback === "good" ? w("合适", "Good fit") : w("不合适", "Poor fit")}
+        selected={item.feedback === feedback} disabled={!!item.feedback || c.blocked(slot("reviewFeedback", item.id))}
+        onPress={() => void c.send({ op: "reviewFeedback", id: item.id, feedback }, slot("reviewFeedback", item.id))} />)}
+    </View>}
+    {!!topic && c.data.projects.some(p => p.id === item.projectId) && <View style={s.wrap}>
+      <Text style={s.hint}>{topic}{reset && w(" · 由我答复", " · I reply")}</Text>
+      <Action label={preference} disabled={c.blocked(key)} onPress={() => confirm(preference,
+        `${c.host} · ${project} · ${topic}\n${reset ? w("今后这类问题按现有设置处理，可能自动答复。不会重发。", "Future questions of this kind follow existing settings, which may allow automatic replies. Nothing is resent.")
+          : w("仅限这台电脑的这个项目。这类问题由你答复，已发送的消息不会撤回。", "Only this project on this computer. You’ll answer this kind of question. Sent replies won’t be recalled.")}`,
+        () => void c.send({ op: "reviewPreference", id: item.id, action: reset ? "reset" : "ask" }, key))} />
+    </View>}
+    {children}
+  </Card>;
+}
+
+// A correction after handoff is a new, tool-free discussion. Never turn it
+// into a normal assignment or attach an old draft to a new session stamp.
+function DecisionCorrection({ c, entry, stamp }: { c: Controller; entry: CouncilEntry; stamp: string }) {
+  const s = useStyles(); const w = useWords();
+  const key = slot("controlWork", entry.id, entry.projectId, entry.sessionId, entry.runId, entry.revision, entry.control!.version, "review", stamp);
+  const [editing, edit] = useState<string>();
+  const ticket = useRef(0);
+  useLayoutEffect(() => () => { ticket.current++; }, [editing, key, c.data, c.journal]);
+  const title = w("纠正这次答复", "Correct this reply");
+  if (!editing) return <Action label={title} onPress={() => edit(key)} />;
+  const text = c.journal.drafts[editing]?.text ?? "";
+  const stale = editing !== key;
+  const disabled = stale || !text.trim() || !c.data.agentAvailable || c.blocked(key);
+  const hint = w("只在原会话讨论，不使用工具，不撤销已完成的操作。", "Discuss in the original conversation without tools. Completed actions won’t be undone.");
+  return <View style={s.group}>
+    <Field label={title} multiline value={text} editable={!stale && !c.busy} onChangeText={value => c.edit(editing, { text: value })} />
+    <Text style={stale ? s.warn : s.hint}>{stale ? w("会话已变更，旧草稿不能发送。", "Conversation changed. This draft can’t be sent.") : hint}</Text>
+    <View style={s.wrap}>
+      <Action label={w("发送纠正意见", "Send correction")} disabled={disabled} onPress={() => {
+        if (disabled) return;
+        const current = ++ticket.current;
+        confirmAction(w, title, `${c.host} · ${entry.title}\n${hint}\n${text}`, () => {
+          if (current !== ticket.current) return;
+          ticket.current++;
+          void c.send({ op: "submit", projectId: entry.projectId, sessionId: entry.sessionId, sessionStamp: stamp, intent: "explore", involvement: "lead", phase: "review", text, accept: "" }, key)
+            .then(receipt => { if (receipt) edit(undefined); });
+        });
+      }} />
+      <Action label={w("收起草稿", "Close draft")} onPress={() => edit(undefined)} />
+    </View>
+  </View>;
+}
+
+export function RecentReplies({ c, push, reviewId }: ScreenProps & { reviewId?: string }) {
+  const w = useWords(); const s = useStyles();
+  const rows = c.data.reviewPolicy && c.data.briefReviews?.filter(item => item.status === "sent" && (!reviewId || item.id === reviewId)).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  return <Content testID="council-reply-history">
+    <Text style={s.hero}>{w("最近自动答复", "Recent auto-replies")}</Text>
+    <Text style={s.hint}>{c.host} · {w("每条只能评价一次。选「不合适」会把当前适用范围内的自动答复改为只建议。", "Rate each reply once. Poor fit changes auto-replies to suggestions in the current review scope.")}</Text>
+    {!rows?.length && <Text style={s.warn}>{w("此记录暂不可用。", "Record unavailable.")}</Text>}
+    {rows?.map(item => {
+      const owners = c.data.projects.filter(p => p.sessionIds.includes(item.sessionId));
+      const sessions = c.data.sessions.filter(s => s.id === item.sessionId);
+      const session = sessions[0];
+      const current = sessions.length === 1 && owners.length === 1 && owners[0]?.id === item.projectId;
+      const work = c.data.entries.filter(e => e.id === (item.nextWorkId ?? item.workId));
+      const entry = current && work.length === 1 && work[0]?.kind === "work" && work[0].sessionId === item.sessionId && work[0].projectId === item.projectId && work[0];
+      return <ReviewCard key={item.id} c={c} item={item} confirm={(...args) => confirmAction(w, ...args)}>
+        <View style={s.wrap}>
+          <Action label={w("原会话", "Source")} disabled={!current || !c.canOpen(item.sessionId)} onPress={() => { if (current) c.openSession(item.sessionId); }} />
+          {entry && <Action label={w("看后续工作", "Follow-up work")} onPress={() => push({ page: "entry", entry })} />}
+        </View>
+        {c.data.workControl && entry && entry.control && !entry.control.active && !entry.control.paused && !entry.control.pending && !owners[0]!.paused && entry.runId && session?.runId === entry.runId && !session.question && session.submitStamp && ["completed", "idle"].includes(session.status) &&
+          <DecisionCorrection c={c} entry={entry} stamp={session.submitStamp} />}
+      </ReviewCard>;
+    })}
+  </Content>;
+}
+
 export function ReviewSettings({ c, policy, confirm }: SettingsProps) {
   const w = useWords(); const s = useStyles();
   const { mode, projectId, model, today, dailyLimit, learn, examples, revision } = policy;
@@ -42,16 +132,7 @@ export function ReviewSettings({ c, policy, confirm }: SettingsProps) {
   const history = !!reviews?.length && <Disclosure label={w("最近的审阅", "Recent reviews")}>
     <Text style={s.hint}>{allProjects ? w("每条只能评价一次。标为「不合适」会让所有项目的自动批复改为只建议。", "Rate each review once. A poor fit switches automatic replies to suggestions only across all projects.")
       : w("每条只能评价一次。标为「不合适」会停止该项目的代答，改为只建议。", "Rate each review once. A poor fit switches auto-reply to suggestions only for that project.")}</Text>
-    {reviews.map(item => <Card key={item.id}>
-      <Text style={s.hint}>{projectName(c, item.projectId)} · {time(item.updatedAtMs)}</Text>
-      <Text style={s.title}>{item.title}</Text>
-      <ReviewResult c={c} item={item} />
-      {(item.status === "sent" || item.status === "answered") && <View style={s.wrap}>
-        {(["good", "bad"] as const).map(feedback => <Action key={feedback} label={feedback === "good" ? w("合适", "Good fit") : w("不合适", "Poor fit")}
-          selected={item.feedback === feedback} disabled={!!item.feedback || c.blocked(slot("reviewFeedback", item.id))}
-          onPress={() => void c.send({ op: "reviewFeedback", id: item.id, feedback }, slot("reviewFeedback", item.id))} />)}
-      </View>}
-    </Card>)}
+    {reviews.map(item => <ReviewCard key={item.id} item={item} c={c} confirm={confirm} />)}
   </Disclosure>;
   if (policy.supportsGlobal === true) return <View testID="council-review-settings" style={s.group}>
     {form}
@@ -86,9 +167,12 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff }: SettingsProps 
   const [model, setModel] = useState(policy.model || models.find(id => id === recommended) || "");
   const [limit, setLimit] = useState(String(policy.dailyLimit));
   const [learn, setLearn] = useState(policy.mode !== "off" && policy.learn);
+  const [semantic, setSemantic] = useState(policy.mode !== "off" && policy.semantic === true);
+  const advice = w("也为非标准问题提供建议", "Suggest answers to non-standard questions");
+  const adviceScope = w("仅提供建议，并与你的选择对照。使用同一审阅额度，不扩大自动答复或工具权限。", "Advice and comparison with your choices only. Uses the same review budget. No additional automatic replies or tool permissions.");
   const project = projects.find(p => p.id === projectId);
   const validLimit = /^(?:[1-9]|[12]\d|30)$/.test(limit);
-  const changed = mode !== policy.mode || global !== allProjects || (!global && projectId !== policy.projectId) || model !== policy.model || Number(limit) !== policy.dailyLimit || learn !== policy.learn;
+  const changed = mode !== policy.mode || global !== allProjects || (!global && projectId !== policy.projectId) || model !== policy.model || Number(limit) !== policy.dailyLimit || learn !== policy.learn || semantic !== !!policy.semantic;
   const blocked = c.blocked("setReviewPolicy");
   const invalid = blocked || (!global && !project) || !models.includes(model) || !validLimit;
   const disabled = invalid || !changed;
@@ -115,19 +199,19 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff }: SettingsProps 
   // A native dialog may finish dismissing after the user changed the draft.
   // Only the exact settings that were displayed can authorize tool use.
   const consent = useRef(0);
-  useLayoutEffect(() => () => { consent.current++; }, [mode, model, projectId, limit, learn, global, invalid, c.data, c.host]);
+  useLayoutEffect(() => () => { consent.current++; }, [mode, model, projectId, limit, learn, semantic, global, invalid, c.data, c.host]);
   function requestConsent(next: ReviewMode) {
     if (invalid || (next === mode && !changed)) return;
     const ticket = ++consent.current;
     const target = global ? w("所有项目", "All projects") : project?.name;
     const details = [`${c.host} · ${target} · ${model}`, `${modes(w)[next]} · ${learning(w, learn)}`,
       next === "execute" && toolUse(w), w(`每天最多 ${limit} 次付费审阅。`, `Up to ${limit} paid reviews a day.`), cost,
-      scope, effect(next), sharing(next), learn && preferences, changes, policy.learn && !learn && clearCounts(w)];
+      scope, effect(next), sharing(next), semantic && `${advice} · ${adviceScope}`, learn && preferences, changes, policy.learn && !learn && clearCounts(w)];
     const title = next === "execute" ? w("允许自动批复并使用工具？", "Allow automatic replies and tool use?") : w("保存审阅设置？", "Save review settings?");
     confirm(title, details.filter(Boolean).join("\n"), () => {
       if (ticket !== consent.current) return;
       consent.current++;
-      void c.send({ op: "setReviewPolicy", revision: policy.revision, mode: next, model, dailyLimit: Number(limit), learn, ...(global ? { global: true, projectId: "" } : { projectId }) });
+      void c.send({ op: "setReviewPolicy", revision: policy.revision, mode: next, model, dailyLimit: Number(limit), learn, ...(policy.semantic !== undefined && { semantic }), ...(global ? { global: true, projectId: "" } : { projectId }) });
     });
   }
   const projectPicker = <>
@@ -143,6 +227,14 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff }: SettingsProps 
     <Text style={validLimit ? s.hint : s.warn}>{validLimit ? cost : w("请输入 1 到 30 的整数。", "Enter a whole number from 1 to 30.")}</Text>
     <Action label={learning(w, learn)} selected={learn} onPress={() => setLearn(!learn)} />
     <Text style={s.hint}>{preferences}</Text>
+    {policy.semantic !== undefined && <SettingsSwitch label={advice} description={adviceScope} value={semantic} onChange={setSemantic} />}
+    {!!policy.insights?.length && <Disclosure label={w("我常做的决定", "Recurring decisions")}>
+      <Text style={s.hint}>{w("只统计你亲自答复的记录。重复指同项目、同阶段再次遇到这类问题。", "Manual replies only. Repeats count later decisions of the same kind in the same project and stage.")}</Text>
+      {policy.insights.map(row => <View key={slot(row.projectId, row.category)}>
+        <Text style={s.accent}>{projectName(c, row.projectId)} · {category(w, row.category) ?? w("其他", "Other")}{row.ask && w(" · 由我答复", " · I reply")}</Text>
+        <Text style={s.hint}>{w(`共 ${row.compared} 次，与建议一致 ${row.agreed} 次，重复 ${row.repeated} 次`, `${row.agreed} of ${row.compared} matched suggestions · ${row.repeated} repeats`)}</Text>
+      </View>)}
+    </Disclosure>}
     {!!changes && <Text style={s.hint}>{changes}</Text>}
   </>;
   if (policy.supportsGlobal === true) {
@@ -222,6 +314,8 @@ function ReviewResult({ c, item, children }: PropsWithChildren<{ c: Controls; it
     </View>
     {!!item.label && <Text style={s.title}>{decision ? w("选择：", "Choice: ") : w("建议：", "Suggestion: ")}{item.label}</Text>}
     {!!item.reason && <Text selectable style={s.text}>{item.reason}</Text>}
+    {!!item.basis && <Text style={s.hint}>{item.basis}</Text>}
+    {!!item.shadow && <Text style={s.hint}>{item.shadow === "agreed" ? w("你的选择与建议一致", "Your choice matched the suggestion") : w("你的选择与建议不同", "Your choice differed from the suggestion")}</Text>}
     {item.execute && item.status === "sent" && <Text style={s.hint}>{w("不代表任务已完成。请在原会话查看进度。", "This is not a completion notice. Check progress in the original conversation.")}</Text>}
     {item.status === "queued" && <Text style={s.warn}>{item.execute
       ? w("无需点选。排队至少 60 秒后自动批复，原会话可使用工具。编辑草稿不会停止批复。", "No action needed. After at least 60 seconds in the queue, the original conversation can resume with tools. Editing won’t stop it.")

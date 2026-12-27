@@ -115,6 +115,30 @@
 .cc-compose textarea::placeholder { color: var(--cc-mid); opacity: 1; }
 .cc-footnote { margin-top: .55rem; text-align: center; font-size: .75rem; }
 .cc-back { padding-block: 1.3rem; }
+.cc-agreement { width: min(870px, 100%); margin: 0 auto .55rem; padding-inline: .65rem; }
+.cc-agreement label { color: var(--cc-action); font-weight: 550; }
+.cc-agreement select { padding: .3rem .6rem; font-weight: 500; }
+.cc-agreement small { flex-basis: 18rem; }
+.cc-active-work { padding: .95rem 1.2rem; margin-bottom: .8rem; }
+.cc-active-work, .cc-work-actions, .cc-work-confirm, .cc-work-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem; }
+.cc .cc-work-title { flex-basis: 16rem; font-size: 1rem; justify-content: start; }
+.cc-work-title small { font-weight: 500; }
+.cc-work-actions { border-top: 1px solid var(--cc-line); padding-top: .6rem; }
+.cc-management summary { color: var(--cc-action); font-size: .8125rem; }
+.cc .cc-management[open] { flex-basis: 100%; }
+.cc-work-actions strong, .cc .cc-decisions { color: var(--cc-action); }
+.cc-work-actions .cc-row { gap: .4rem .65rem; }
+.cc .cc-work-actions button.cc-sub { padding: .38rem .75rem; font-size: .8125rem; background: var(--cc-paper); border: 1px solid var(--cc-line); }
+.cc .cc-work-actions button.cc-sub:where(:hover, [aria-pressed=true]):not(:where(:disabled)) { color: var(--cc-action); border-color: var(--cc-jade); }
+.cc .cc-work-actions button[data-action=stop] { color: var(--color-danger); }
+.cc-work-confirm { border-top: 1px solid var(--cc-line); padding-top: .7rem; }
+.cc-timeline { margin-top: .6rem; }
+.cc-timeline ol { margin: .85rem 0 0 .45rem; border-left: 1px solid var(--cc-line); }
+.cc-timeline li { position: relative; display: flex; flex-wrap: wrap; gap: .12rem .85rem; align-items: baseline; padding: 0 0 .8rem 1.1rem; }
+.cc-timeline li:last-child { padding-bottom: 0; }
+.cc-timeline li::before { content: ""; position: absolute; width: .5rem; height: .5rem; border-radius: 50%; background: var(--cc-jade); top: .44rem; left: -.28rem; }
+.cc-timeline small { font-variant-numeric: tabular-nums; }
+.cc-timeline li > div { flex: 1 1 14rem; min-width: 0; }
 .cc-detail { padding: 1.75rem 2rem; }
 .cc .cc-detail { gap: 1.25rem; }
 .cc-previews { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .8rem; }

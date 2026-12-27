@@ -8,6 +8,7 @@ import { WorkEvidence } from "./Preview";
 import { currentEntry } from "./proof";
 import { Confirm, Fact, RecordDetails, Row, SourceLink } from "./Shared";
 import { useCouncilDraft } from "./useCouncil";
+import { WorkControl } from "./WorkControl";
 
 export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
   const { t, i18n } = useTranslation("council");
@@ -39,9 +40,10 @@ export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }
       {!stale && original && <Row title={original.title} note={t("originalWork")} onClick={() => desk.go({ kind: "entry", entry: original })} />}
       <Fact label={t("accept")} text={entry.accept} />
       <Fact label={t("evidence")} text={entry.evidence} />
+      <WorkControl desk={desk} entry={entry} />
       {!stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} entry={entry} desk={desk} />}
       {entry.kind === "result" && !excerpt && <small>{t("noPreview")}</small>}
-      {sessionId && <SourceLink desk={desk} sessionId={sessionId} disabled={stale} />}
+      {sessionId && !(board.snapshot.workControl && board.snapshot.entries.find(row => row.id === id)?.control && entry.kind === "work" && runId && !stale) && <SourceLink desk={desk} sessionId={sessionId} disabled={stale} />}
       {runId && <RecordDetails text={t("run", { id: runId })} />}
       {buildId?.trim() && ["delivered", "verified", "rework"].includes(entry.status) && (
         <div className="cc-stack">

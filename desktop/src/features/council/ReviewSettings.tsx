@@ -1,35 +1,10 @@
-import type { CouncilBriefReview, CouncilReviewPolicy } from "@future-os/remote-protocol";
+import type { CouncilReviewPolicy } from "@future-os/remote-protocol";
 import type { Council } from "./useCouncil";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Switch } from "../../components/ui/Switch";
-import { formatDateTime } from "../../lib/date";
-import { ReviewResult } from "./BriefReview";
+import { HistoryItem, Insights } from "./DecisionHistory";
 import { Confirm } from "./Shared";
-
-function HistoryItem({ council, review }: { council: Council; review: CouncilBriefReview }) {
-  const { t, i18n } = useTranslation("council");
-  const project = council.snapshot!.projects.find(p => p.id === review.projectId);
-  return (
-    <article className="cc-review-result">
-      <small>{[project?.name ?? review.projectId, formatDateTime(new Date(review.updatedAtMs).toISOString(), i18n.language)].join(" · ")}</small>
-      <h3 dir="auto">{review.title}</h3>
-      <ReviewResult council={council} review={review} />
-      {(review.status === "sent" || review.status === "answered") && (
-        <div className="cc-row">
-          {(["good", "bad"] as const).map((feedback) => {
-            const change = { op: "reviewFeedback", id: review.id, feedback } as const;
-            return (
-              <button key={feedback} type="button" className="cc-sub" aria-pressed={review.feedback === feedback} disabled={!council.writable || !!review.feedback || council.locked(change)} onClick={() => void council.mutate(change)}>
-                {t(`briefReview.${feedback}`)}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </article>
-  );
-}
 
 // Keep the picker aligned with the host's reviewer::critic::allowed_model.
 function reviewModel(model: string) {
@@ -57,17 +32,18 @@ function ReviewForm({ council, policy, quick, onClose }: { council: Council; pol
   const [model, setModel] = useState(policy.model || (available.includes(astra) ? astra : policy.supportsGlobal ? "" : available[0] ?? ""));
   const [limit, setLimit] = useState(String(policy.dailyLimit));
   const [learn, setLearn] = useState(policy.learn);
+  const [semantic, setSemantic] = useState(policy.semantic);
   const dailyLimit = Number(limit);
   const valid = Number.isInteger(dailyLimit) && dailyLimit >= 1 && dailyLimit <= 30;
   const project = active.find(p => p.id === projectId);
   const scope = global ? t("briefReview.allProjects") : project?.name;
-  const change = { op: "setReviewPolicy", revision: policy.revision, mode, ...(global ? { global: true, projectId: "" } : { projectId }), model, dailyLimit, learn } as const;
-  const disable = { op: "setReviewPolicy", mode: "off", revision: policy.revision, projectId: "", model: "", dailyLimit: policy.dailyLimit, learn: false } as const;
-  const dirty = mode !== policy.mode || global !== !!policy.global || change.projectId !== policy.projectId || model !== policy.model || dailyLimit !== policy.dailyLimit || learn !== policy.learn;
+  const change = { op: "setReviewPolicy", revision: policy.revision, mode, ...(semantic !== undefined && { semantic }), ...(global ? { global: true, projectId: "" } : { projectId }), model, dailyLimit, learn } as const;
+  const disable = { op: "setReviewPolicy", mode: "off", revision: policy.revision, ...(policy.semantic !== undefined && { semantic: false }), projectId: "", model: "", dailyLimit: policy.dailyLimit, learn: false } as const;
+  const dirty = mode !== policy.mode || global !== !!policy.global || change.projectId !== policy.projectId || model !== policy.model || dailyLimit !== policy.dailyLimit || learn !== policy.learn || semantic !== policy.semantic;
   const disabled = !council.writable || council.locked(change);
   const execute = mode === "execute";
   const blocked = disabled || !dirty || (!global && !project) || !available.includes(model) || !valid;
-  const detail = [council.host, scope, model, t(`briefReview.modes.${mode}`), t("briefReview.cap", { n: dailyLimit }), t(learn ? "briefReview.learn" : "briefReview.noLearn"), execute && t("briefReview.executeConsent")].filter(Boolean).join(" · ");
+  const detail = [council.host, scope, model, t(`briefReview.modes.${mode}`), t("briefReview.cap", { n: dailyLimit }), t(learn ? "briefReview.learn" : "briefReview.noLearn"), semantic && t("reflection.semanticHint"), execute && t("briefReview.executeConsent")].filter(Boolean).join(" · ");
   const stopDetail = [council.host, globalScope(policy) ? t("briefReview.allProjects") : projects.find(p => p.id === policy.projectId)?.name ?? policy.projectId, policy.model].join(" · ");
   const submit = () => {
     onClose?.();
@@ -129,6 +105,15 @@ function ReviewForm({ council, policy, quick, onClose }: { council: Council; pol
               </>
             )}
           </div>
+          {!quick && semantic !== undefined && (
+            <div className="cc-context">
+              <label>
+                <input className="cc-semantic" type="checkbox" checked={semantic} onChange={event => setSemantic(event.target.checked)} />
+                {t("reflection.semantic")}
+              </label>
+              <small>{t("reflection.semanticHint")}</small>
+            </div>
+          )}
           {(!quick || learn) && <small>{t("briefReview.learning")}</small>}
           <div className="cc-context">
             <p>{t(`briefReview.${mode}`)}</p>
@@ -167,6 +152,7 @@ export function ReviewSettings({ council }: { council: Council }) {
       {policy.supportsGlobal && shadow && (
         <small className="cc-review-shadow">{shadow.compared ? t("briefReview.shadow", shadow) : t("briefReview.noComparisons")}</small>
       )}
+      <Insights council={council} />
       {!!briefReviews?.length && (
         <details className="cc-review-history">
           <summary>{t("briefReview.history", { n: briefReviews.length })}</summary>

@@ -1,4 +1,106 @@
 {
+  "steer": {
+    "manage": "More actions",
+    "agreement": "For this task",
+    "mode": {
+      "delegate": "Follow my settings",
+      "decisions": "Ask me first",
+      "lead": "I’ll take over"
+    },
+    "summary": {
+      "delegate": "Existing reply settings apply",
+      "decisions": "Suggestions only; you reply",
+      "lead": "No automated review or replies"
+    },
+    "limits": "Tools may run within existing permissions",
+    "noTools": "No tools for this run",
+    "goal": "Done when: {{accept}}",
+    "paused": "Automatic follow-up paused",
+    "timeline": "Work timeline",
+    "stop": {
+      "requested": "Stop requested · Awaiting confirmation",
+      "unknown": "Stop unconfirmed · Check the conversation",
+      "ended": "Run ended · Check the result"
+    },
+    "action": {
+      "pause": "Pause follow-up",
+      "resume": "Resume follow-up",
+      "stop": "Request stop",
+      "supplement": "Add a note",
+      "redirect": "Change direction",
+      "cancelPending": "Cancel follow-up",
+      "delegate": "Hand back",
+      "lead": "Take over",
+      "decisions": "Ask me first"
+    },
+    "hint": {
+      "pause": "Pause automatic follow-up from the next turn. This won’t stop the current run or its tools.",
+      "resume": "Allow follow-up under your existing settings. Nothing will be resent or restarted.",
+      "stop": "Ask this run to stop and pause automatic follow-up. A saved request does not confirm the run has ended or undo changes.",
+      "supplement": "Save this note on the host. It can start another run in the original conversation only after this run ends and the host checks it’s safe. Existing permissions and costs apply.",
+      "redirect": "Request a stop first. The host can start the new direction in the original conversation only after this run ends and checks pass. Existing work isn’t undone. Costs may apply.",
+      "cancelPending": "Remove the unsent message. This won’t reverse a stop request or recall anything already sent.",
+      "delegate": "Use your existing review and reply settings again. This adds no permissions and doesn’t resume paused work.",
+      "lead": "Turn off automated review and replies for this assignment. Work and tools already running can continue.",
+      "decisions": "Council may suggest answers but you choose what to send. Running tools won’t stop."
+    },
+    "pending": {
+      "waiting": "Saved · Waiting for this run to end and checks to pass",
+      "blocked": "Not sent · Check the conversation before continuing",
+      "sending": "Sending to the original conversation",
+      "unknown": "Delivery unconfirmed · Check the conversation before sending again"
+    },
+    "placeholder": "What should change in the next turn?",
+    "event": {
+      "submitted": "Task submitted",
+      "accepted": "Host accepted the task",
+      "paused": "Automatic follow-up paused",
+      "resumed": "Automatic follow-up resumed",
+      "stop": "Stop requested",
+      "ended": "Run ended",
+      "supplement": "Note recorded",
+      "redirect": "New direction recorded",
+      "cancelPending": "Pending message canceled",
+      "delegate": "Handed back under existing settings",
+      "decisions": "You’ll decide before a reply",
+      "lead": "You took over",
+      "forwarded": "Passed to the original conversation",
+      "blocked": "Follow-up blocked",
+      "unknown": "Outcome unconfirmed",
+      "delivered": "Delivered for review",
+      "verified": "Verified",
+      "failed": "Failed",
+      "rework": "Changes requested",
+      "answered": "You answered",
+      "automatic": "Automatic reply"
+    }
+  },
+  "reflection": {
+    "recent": "Recent decisions",
+    "category": {
+      "layout": "Layout",
+      "length": "Length",
+      "order": "Work order",
+      "format": "File format",
+      "prototype": "Prototype",
+      "other": "Other choice"
+    },
+    "asking": "Ask first",
+    "counts": "{{agreed}} matches in {{compared}} comparisons · {{repeated}} repeats. Agreement doesn’t measure accuracy.",
+    "correct": "Draft a correction",
+    "send": "Send correction",
+    "correctHint": "Start a new discussion in “{{title}}” without tools. Earlier actions won’t be undone. This may use credits.",
+    "work": "View work: {{title}}",
+    "basis": "Based on: {{basis}}",
+    "agreed": "Your reply matched the suggestion",
+    "different": "Your reply differed from the suggestion",
+    "ask": "Ask me next time",
+    "reset": "Use review settings again",
+    "askHint": "Ask before replying to this kind of question in this project. Other projects won’t change.",
+    "resetHint": "For this kind of question in this project, your current settings may allow automatic replies again.",
+    "semantic": "Suggest answers to other single-choice questions",
+    "semanticHint": "Send eligible questions beyond the five standard types to the same reviewer for paid suggestions and comparison only. This never adds automatic replies or tool access."
+  },
   "briefReview": {
     "title": "AI brief review",
     "quickHint": "Let a reviewer answer routine questions and resume work with tools. Review costs credits. You’ll confirm before it starts.",

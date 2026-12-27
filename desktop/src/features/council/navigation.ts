@@ -12,7 +12,7 @@ export type Detail
     | { kind: "session" | "project" | "duty"; id: string }
     | { kind: "entry"; entry: CouncilEntry }
     | { kind: "draft"; projectId: string; title: string }
-    | { kind: "duties" | "receipts" | "pile" };
+    | { kind: "duties" | "receipts" | "pile" | "decisions" };
 
 export interface Desk {
   board: Board;

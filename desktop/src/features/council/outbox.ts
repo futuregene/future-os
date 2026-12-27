@@ -47,6 +47,8 @@ export function lockKey(change: CouncilMutation) {
   switch (change.op) {
     case "saveMemory": return JSON.stringify([change.op, change.memory.projectId, change.memory.id]);
     case "saveDuty": return JSON.stringify([change.op, change.duty.projectId, change.duty.id]);
+    case "reviewPreference":
+    case "controlWork":
     case "reviewFeedback":
     case "stopReview":
     case "controlDuty": return JSON.stringify([change.op, change.id]);
@@ -67,14 +69,14 @@ function validDraft(key: string, value: unknown) {
   const parts = JSON.parse(key);
   if (!Array.isArray(parts))
     return false;
-  if (parts[0] === "feedback")
+  if (["feedback", "control", "correction"].includes(parts[0]))
     return typeof value === "string";
   if (!value || typeof value !== "object")
     return false;
   const draft = value as Record<string, unknown>;
   const strings = (...fields: string[]) => fields.every(field => typeof draft[field] === "string");
   switch (parts[0]) {
-    case "composer": return strings("text", "accept", "model", "phase", "intent") && Array.isArray(draft.refs)
+    case "composer": return strings("text", "accept", "model", "phase", "intent") && (draft.involvement === undefined || ["delegate", "lead", "decisions"].includes(String(draft.involvement))) && Array.isArray(draft.refs)
       && draft.refs.every(r => typeof r?.id === "string" && typeof r.title === "string");
     case "target": return strings("projectId", "sessionId", "cwd");
     case "answer": return strings("text") && Array.isArray(draft.selectedIds) && draft.selectedIds.every(id => typeof id === "string");

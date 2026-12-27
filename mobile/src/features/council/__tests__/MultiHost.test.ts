@@ -1,4 +1,4 @@
-import { action, field, flush, input, messages, mockRemote, mount, press, props, tab, tree } from "./harness";
+import { action, dialogs, field, flush, input, messages, mockRemote, mount, press, props, tab, tree } from "./harness";
 import { createContext, createElement, useContext } from "react";
 import { act } from "react-test-renderer";
 import { AppState, BackHandler, Pressable } from "react-native";
@@ -7,9 +7,11 @@ import type { CouncilSnapshot, CouncilRequest } from "@future-os/remote-protocol
 import { SelectionSheet } from "../../../components/SelectionSheet";
 import { CouncilScreen } from "../CouncilScreen";
 import { FleetBoard } from "../FleetBoard";
+import { WorkCard } from "../WorkControl";
+import { Action } from "../ui";
 import { deviceKey } from "../FleetFeed";
 import { projectKey } from "../fleet";
-import { councilScene } from "../../../../shot/mock/council";
+import { councilScene, councilShotRequest } from "../../../../shot/mock/council";
 
 const reader = jest.requireActual<typeof import("../reader")>("../reader");
 const remote = jest.requireMock<typeof import("../../../remote/RemoteContext")>("../../../remote/RemoteContext");
@@ -53,6 +55,26 @@ beforeEach(() => {
   jest.spyOn(remote, "useRemoteControls").mockImplementation(function useScoped() { return host(useContext(scope)) as unknown as ReturnType<typeof remote.useRemoteControls>; });
 });
 afterEach(() => Object.defineProperty(AppState, "currentState", initial));
+
+test("work controls and reply preferences use the tapped computer, even when work and review IDs collide", async () => {
+  const confirm = dialogs();
+  for (const id of ["A", "B"]) {
+    const data = host(id).data;
+    const shot = await councilShotRequest(false, "?council=1&controls=1")("mac", { op: "snapshot", scopeId: "shot" });
+    Object.assign(data, shot, { scopeId: data.scopeId });
+  }
+  await enter(); await tab(2);
+  const card = tree.root.findAllByType(WorkCard).find(row => row.props.host === "Studio B")!;
+  const add = card.findAllByType(Action).find(button => button.props.label === "Add detail")!;
+  await act(async () => add.props.onPress()); await load();
+  expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe("Studio B");
+  await input("Add detail", "Check dates"); await press("Add after this run"); await confirm("Studio B"); await jump("Back");
+  await jump("Studio B · Which layout for the checklist? → Bullet list"); await press("Ask me next time"); await confirm("Studio B");
+  expect(writes()).toEqual([
+    ["B", expect.objectContaining({ op: "controlWork", action: "supplement", text: "Check dates", scopeId: "account-B", id: "check", runId: "check-pages" })],
+    ["B", expect.objectContaining({ op: "reviewPreference", id: "check-layout", action: "ask", scopeId: "account-B" })],
+  ]);
+});
 
 test("five independent hosts with colliding IDs: sequential decisions go to the originating scope, never the active chat", async () => {
   await enter();

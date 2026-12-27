@@ -12,6 +12,7 @@ import { ActivityList, All, Today } from "./Briefs";
 import { targetIssue } from "./client";
 import { Composer } from "./Composer";
 import { CouncilIcon } from "./CouncilIcon";
+import { RecentDecisions } from "./DecisionHistory";
 import { Generating } from "./Discovery";
 import { DutyDetail, DutyForm, DutyList } from "./Duties";
 import { EntryDetail, Receipts } from "./Entries";
@@ -81,6 +82,7 @@ function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { ki
         {projects.map(p => <Row key={p.id} title={p.name} note={t("intent.duty")} onClick={() => desk.go({ kind: "draft", projectId: p.id, title: "" })} />)}
       </>
     );
+    case "decisions": return <RecentDecisions desk={desk} />;
     case "receipts": return <Receipts desk={desk} />;
     case "entry": return <EntryDetail desk={desk} entry={detail.entry} />;
     case "pile": {
@@ -103,7 +105,7 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false }: { desk: 
   const sessionId = detail?.kind === "session" ? detail.id : undefined;
   const session = board.snapshot.sessions.find(item => item.id === sessionId);
   const group = sessionId ? owner(board, sessionId)?.id : projectId;
-  const compose = !detail || projectId || (session && !session.question && session.status !== "approval");
+  const compose = !detail || (!entry?.control && (projectId || (session && !session.question && session.status !== "approval")));
   return (
     <>
       {detail && (

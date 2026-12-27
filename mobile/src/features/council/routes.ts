@@ -7,7 +7,10 @@ import type { Controller } from "./useCouncil";
 export type Tab = "today" | "projects" | "activity";
 export type Question = { session: CouncilSession; projectId?: string; invitation: boolean; reminder?: CouncilAttention };
 export type Target = { projectId?: string; sessionId?: string; cwd?: string; workId?: string; buildId?: string };
+export type WorkView = "progress" | "source" | "supplement" | "redirect" | "manage";
 export type Route =
+  | { page: "work"; entry: CouncilEntry; view: WorkView }
+  | { page: "replies"; reviewId?: string }
   | { page: "compose"; target: Target; onDelivered?(kind: "idea" | "work"): void }
   | { page: "focus"; batch: Question[] }
   | { page: "entry"; entry: CouncilEntry }

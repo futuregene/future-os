@@ -3988,3 +3988,190 @@ describe("history discovery", () => {
     expect(container.textContent).not.toContain("Private");
   });
 });
+
+describe("host-bound Council work controls", () => {
+  const original = window.location.href;
+  const tap = async (selector: string) => act(async () => find(selector).click());
+  const confirm = () => tap(".cc-work-confirm .cc-primary");
+  const editor = ".cc-work-confirm textarea";
+  const setup = (id: string) => {
+    window.history.replaceState({}, "", "?council=1&controls=1&lang=en");
+    const state = councilShot({ op: "snapshot", scopeId: `shot-${id}` }, id);
+    send = async (snapshot, input) => {
+      const result = councilShot(input, id);
+      Object.assign(snapshot, result);
+      return result;
+    };
+    return state;
+  };
+  afterEach(() => window.history.replaceState({}, "", original));
+
+  it("checks the remote run, host, version and unsent draft before any course change", async () => {
+    remote = setup("course");
+    await render();
+    await change(host, peerKey(device));
+    await click("Activity");
+    expect(find<HTMLDetailsElement>(".cc-management").open).toBe(false);
+    await tap(".cc-management summary");
+    expect(find<HTMLDetailsElement>(".cc-management").open).toBe(true);
+    await tap(".cc-work-title");
+    expect(find(".cc-timeline").textContent).toContain(en.steer.event.answered);
+    await tap(".cc-work-detail .cc-source");
+    expect(openRemote).toHaveBeenCalledWith(device.desktopId, "ridge");
+    await click("Back");
+    await tap(".cc-process");
+    await tap("[data-action=supplement]");
+    expect(find(".cc-work-confirm .cc-primary").disabled).toBe(true);
+    await change(editor, "Include water stops");
+    await click("Cancel");
+    await tap("[data-action=redirect]");
+    expect(find<HTMLTextAreaElement>(editor).value).toBe("");
+    await change(editor, "Only cover the east trail");
+    remote.entries[0]!.control!.version++;
+    await click("Refresh");
+    expect(find(".cc-work-confirm .cc-primary").disabled).toBe(true);
+    expect(find(".cc-work-confirm").textContent).toContain(en.conflict);
+    expect(mutations()).toHaveLength(0);
+    await click("Cancel");
+    await tap("[data-action=redirect]");
+    await change(editor, "New direction");
+    await confirm();
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "controlWork", action: "redirect", id: "guide", version: 3, revision: 1, sessionId: "ridge", runId: "ridge-guide", projectId: "issue", scopeId: remote.scopeId, text: "New direction" } }]);
+    expect(find(".cc-work-detail").textContent).toContain(en.steer.stop.requested);
+    expect(find(".cc-work-detail").textContent).toContain(en.steer.pending.waiting);
+    await tap("[data-action=cancelPending]");
+    await confirm();
+    expect(mutations()[1]?.input).toMatchObject({ action: "cancelPending" });
+  });
+
+  it("does not apply an open stop confirmation after a run ends", async () => {
+    local = setup("ending");
+    const control = local.entries[0]!.control!;
+    control.readOnly = true;
+    await render();
+    await click("Activity");
+    await tap(".cc-process");
+    expect(find(".cc-work-detail").textContent).toContain(en.steer.noTools);
+    await tap("[data-action=stop]");
+    control.active = false;
+    await click("Refresh");
+    expect(find(".cc-work-confirm .cc-primary").disabled).toBe(true);
+    expect(mutations()).toHaveLength(0);
+  });
+
+  it("confirms each pause, handover and stop without sending drafts; blocks ambiguous retries", async () => {
+    local = setup("handover");
+    await render();
+    await click("Activity");
+    for (const action of ["pause", "resume", "lead", "decisions", "delegate", "stop"]) {
+      await tap(`[data-action=${action}]`);
+      await confirm();
+      expect(mutations().slice(-1)[0]?.input).toMatchObject({ action });
+      expect(mutations().slice(-1)[0]?.input).not.toHaveProperty("text");
+    }
+    const control = local.entries[0]!.control!;
+    control.active = false;
+    control.stop = "unknown";
+    control.pending = { kind: "supplement", atMs: 1, text: "note", state: "unknown" };
+    await click("Refresh");
+    expect(find("[data-action=resume]").disabled).toBe(true);
+    expect(find(".cc-active-work").textContent).toContain(en.steer.pending.unknown);
+    control.pending.state = "blocked";
+    await click("Refresh");
+    send = async () => {
+      throw new Error("lost response");
+    };
+    await tap("[data-action=cancelPending]");
+    await confirm();
+    expect(find("[data-action=resume]").disabled).toBe(true);
+    expect(find(".cc-active-work").textContent).toContain(en.unconfirmed);
+  });
+
+  it("keeps participation visible and does not downgrade a lead draft on an old host", async () => {
+    local = setup("agreement");
+    await render();
+    await change(text, "Compare routes");
+    await click(en.options);
+    await change(`input[aria-label="${en.accept}"]`, "Two options");
+    expect(find(".cc-agreement").textContent).toContain("Two options");
+    await change(".cc-agreement select", "lead");
+    expect(find(".cc-agreement").textContent).toContain(en.steer.noTools);
+    delete local.workControl;
+    await click("Refresh");
+    expect(button(en.submit.delegate).disabled).toBe(true);
+    local.workControl = true;
+    await click("Refresh");
+    await click(en.submit.delegate);
+    expect(mutations()[0]?.input).toMatchObject({ op: "submit", involvement: "lead", text: "Compare routes" });
+  });
+
+  it("shows decisions, scoped preferences, feedback and explicit paid advice consent", async () => {
+    local = setup("review-insights");
+    await render();
+    await click(en.reflection.recent);
+    expect(find(".cc-detail").textContent).toContain(en.reflection.different);
+    await tap(".cc-detail .cc-review-result .cc-link:not(.cc-source)");
+    expect(find(".cc-detail").textContent).toContain(en.steer.timeline);
+    await click("Back");
+    await click(en.reflection.ask);
+    await click(`Confirm: ${en.reflection.ask}`);
+    expect(mutations()[0]?.input).toMatchObject({ op: "reviewPreference", id: "ridge-layout", action: "ask" });
+    await click(en.reflection.reset);
+    await click(`Confirm: ${en.reflection.reset}`);
+    await click(en.briefReview.good);
+    expect(mutations()[2]?.input).toMatchObject({ op: "reviewFeedback", feedback: "good" });
+    await render(device, true, true);
+    await tap(".cc-review-options summary");
+    await tap(".cc-semantic");
+    await click(en.briefReview.save);
+    expect(find(".cc-review-form").textContent).toContain(en.reflection.semanticHint);
+    await click(`Confirm: ${en.briefReview.save}`);
+    expect(mutations()[3]?.input).toMatchObject({ op: "setReviewPolicy", semantic: true, mode: "draft" });
+  });
+
+  it("binds corrections to the displayed idle run and rejects a changed submit stamp", async () => {
+    local = setup("correction");
+    const item = local.entries[0]!;
+    item.control!.active = false;
+    item.control!.readOnly = true;
+    const session = local.sessions.find(s => s.id === item.sessionId)!;
+    session.status = "completed";
+    session.submitStamp = "stamp-1";
+    local.reviewPolicy!.global = false;
+    const row = local.briefReviews![1]!;
+    row.projectId = "hidden";
+    row.category = "unrecognized";
+    local.reviewPolicy!.insights![0]!.projectId = "hidden";
+    await render();
+    await click("Activity");
+    await click(en.reflection.recent);
+    expect(find(".cc-detail").textContent).toContain(en.reflection.category.other);
+    expect(find(".cc-detail").textContent).toContain(en.briefReview.feedback);
+    row.projectId = "issue";
+    row.nextWorkId = "no-longer-visible";
+    await click("Refresh");
+    expect(find(".cc-detail").querySelectorAll(".cc-link:not(.cc-source)")).toHaveLength(2);
+    await click(en.reflection.correct);
+    await change(editor, "Keep east");
+    session.submitStamp = "stamp-2";
+    await click("Refresh");
+    expect(button(en.reflection.send).disabled).toBe(true);
+    await tap(".cc-work-confirm .cc-row button:last-child");
+    await click(en.reflection.correct);
+    expect(find<HTMLTextAreaElement>(editor).value).toBe("");
+    await change(editor, "Use west");
+    await click(en.reflection.send);
+    expect(mutations()).toHaveLength(0);
+    await click(`Confirm: ${en.reflection.send}`);
+    expect(mutations()[0]?.input).toMatchObject({ op: "submit", sessionStamp: "stamp-2", sessionId: "ridge", intent: "explore", involvement: "lead", projectId: "issue", text: "Use west" });
+    Object.assign(local.sessions.find(s => s.id === item.sessionId)!, session);
+    local.entries[0]!.control!.active = false;
+    await click("Refresh");
+    send = async (snapshot, input) => ({ ...snapshot, receipt: { requestId: input.requestId, status: "rejected" } });
+    await click(en.reflection.correct);
+    await change(editor, "Still here");
+    await click(en.reflection.send);
+    await click(`Confirm: ${en.reflection.send}`);
+    expect(find<HTMLTextAreaElement>(editor).value).toBe("Still here");
+  });
+});
