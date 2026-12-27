@@ -225,8 +225,6 @@
   "disableHint": "Turning Council off pauses ongoing checks, not work already in progress.",
   "disabled": "Council is off on this host.",
   "daily": {
-    "deadline": "Next deadline: {{time}}",
-    "overdue": "Deadline passed: {{time}}",
     "queued": "Auto-replies queued: {{n}}",
     "handled": "Recent auto-replies: {{n}}",
     "other": "Show {{n}} more",
@@ -244,17 +242,6 @@
     "review": "Check the conversation and project before adding it. Nothing is shared automatically.",
     "add": "Add to {{project}}",
     "consent": "{{host}} · Add “{{session}}” to “{{project}}”? Future requests may use the project’s shareable memory. This won’t send a message or grant tool permissions."
-  },
-  "headline": {
-    "uncertain": "Progress needs a fresh sync.",
-    "create": "Let’s choose together.",
-    "decide": "A decision needs your input.",
-    "ready": "New results are ready.",
-    "permission": "Permission needed.",
-    "gap": "Some checks need attention.",
-    "quiet": "No decisions right now.",
-    "deferred": "Some questions are deferred.",
-    "partial": "Here’s what’s synced so far."
   },
   "quietHint": "Save a thought or hand off a task.",
   "example": "Try “Compare these two options without changing the original.”",

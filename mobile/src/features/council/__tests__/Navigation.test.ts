@@ -223,14 +223,14 @@ test("incomplete snapshots are not an all-clear, including when no session or ac
   setResponse({ ...response, partial: true, sessions: [], projects: [], entries: [], duties: [] });
   await mount(screen());
   expect(messages()).toContain("Only some records");
-  expect(messages()).not.toContain("No decisions");
+  expect(messages()).not.toContain("0 to decide");
   await tab(2);
   expect(messages()).not.toContain("No new progress");
   setResponse({ ...response, partial: false });
   await press("Check");
   expect(messages()).toContain("No new progress");
   await tab(0);
-  expect(messages()).toContain("No decisions");
+  expect(messages()).toContain("0 to decide");
 });
 
 test("narrow multi-select stays vertical across rotation and malformed estimates never replace the native options", async () => {
@@ -398,13 +398,15 @@ test("long lists reveal more items and activity avoids duplicating a running wor
 
 test("home speaks only about confirmed events, inactive duties and the selected project", async () => {
   setResponse({ ...response, sessions: [] });
-  await mount(screen()); expect(messages()).toContain("New results to review");
-  setResponse({ ...response, entries: [] }); await more("refresh"); expect(messages()).toContain("Some ongoing checks");
+  await mount(screen()); expect(messages()).toContain("1 result ›");
+  setResponse({ ...response, entries: [] }); await more("refresh"); expect(messages()).toContain("1 duty · check 1");
   const { sessions } = councilScene(false);
   setResponse({ ...response, sessions, attention: [{ sessionId: "cover", questionId: "cover-1", untilMs: Date.now() + 1000 }] });
-  await more("refresh"); expect(messages()).toContain("Some questions are snoozed");
+  await more("refresh"); expect(messages()).toContain("Snoozed 1 ›");
   response.attention![0]!.dueMs = Date.now() + 900;
-  await act(async () => jest.advanceTimersByTime(1001)); expect(messages()).toContain("Check deadlines first");
+  await act(async () => jest.advanceTimersByTime(1001)); expect(messages()).not.toContain("Check deadlines first");
+  expect(messages()).toContain("Due ");
+  expect(messages()).not.toContain("Snoozed 1 ›");
   response.projects[0]!.paused = true;
   await press("Review →"); expect(messages()).toContain("Resume this project");
   await press("Back"); await tab(1); await openCard("Trail journal"); await press("Memory");
@@ -449,7 +451,7 @@ test("hardware back leaves the current route once; a paused project with a missi
   const duty = response.duties[0]!;
   Object.assign(duty, { lastCheckMs: 1234, sourceId: "gone", coverage: "fresh", health: "healthy" });
   response.duties.push({ ...duty, id: "paused", title: "Paused duty", state: "paused" });
-  await mount(screen()); expect(messages()).toContain("Waiting for the assistant"); await more("duties");
+  await mount(screen()); expect(messages()).toContain("The assistant is offline. New work and replies are paused."); await more("duties");
   await openCard("Preflight check"); expect(messages()).toContain("gone"); go();
   await openCard("Paused duty"); expect(action("Resume").props.disabled).toBe(true); go(); go();
   expect(props.onBack).not.toHaveBeenCalled(); go(); expect(props.onBack).toHaveBeenCalledTimes(1);

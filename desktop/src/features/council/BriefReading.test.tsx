@@ -237,7 +237,9 @@ it("keeps real deadlines ahead of invitations and gaps even in a partial snapsho
   await render();
   expect(element(".cc-status").textContent).toContain(en.partial);
   const time = formatDateTime(new Date(view.attention[0]!.dueMs!).toISOString(), "en");
-  expect(element(".cc-hero h1").textContent).toBe(en.daily.deadline.replace("{{time}}", time));
+  expect(element(".cc-hero h1")).toBeNull();
+  expect(element(".cc-hero").textContent).not.toContain(time);
+  expect(element(".cc-task .cc-due").textContent).toBe(en.cards.due.replace("{{time}}", time));
   expect(element(".cc-task").textContent).toContain(view.sessions[0]!.question!.title);
   expect(element(".cc-handled article").textContent).toContain(en.daily.accepted);
   expect(element(".cc-handled details").textContent).toContain(en.daily.sent);
@@ -247,16 +249,17 @@ it("keeps real deadlines ahead of invitations and gaps even in a partial snapsho
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ agentSessionId: "ridge" }));
   view.attention[0]!.dueMs = 10;
   await refresh();
-  expect(element(".cc-hero h1").textContent).toContain("Deadline passed:");
+  expect(element(".cc-hero h1")).toBeNull();
+  expect(element(".cc-task .cc-due").textContent).toContain(formatDateTime(new Date(10).toISOString(), "en"));
   view.attention = [];
   await refresh();
-  expect(element(".cc-hero h1").textContent).toBe(en.headline.decide);
+  expect(element(".cc-summary").textContent).toContain(en.decisionCount.replace("{{n}}", "1"));
   view.sessions[1]!.status = "idle";
   await refresh();
-  expect(element(".cc-hero h1").textContent).toBe(en.headline.create);
+  expect(element(".cc-summary").textContent).toContain(en.inviteCount.replace("{{n}}", "1"));
   view.sessions[0]!.status = "idle";
   await refresh();
-  expect(element(".cc-hero h1").textContent).toBe(en.headline.gap);
+  expect(element(".cc-summary").textContent).toContain(en.gapCount.replace("{{n}}", "1"));
   expect(mutations()).toEqual([]);
 });
 
@@ -265,9 +268,12 @@ it("shows the host deadline without declaring it overdue when the snapshot has n
   view.attention = [{ sessionId: "search", questionId: "search-v5", untilMs: 0, dueMs }];
   await render({ withoutSyncTime: true });
   const time = formatDateTime(new Date(dueMs).toISOString(), "en");
-  expect(element(".cc-hero h1").textContent).toBe(en.daily.deadline.replace("{{time}}", time));
+  expect(element(".cc-hero h1")).toBeNull();
+  expect(element(".cc-hero").textContent).not.toContain(time);
+  expect(element(".cc-task .cc-due").textContent).toBe(en.cards.due.replace("{{time}}", time));
   await render();
-  expect(element(".cc-hero h1").textContent).toBe(en.daily.overdue.replace("{{time}}", time));
+  expect(element(".cc-hero h1")).toBeNull();
+  expect(element(".cc-task .cc-due").textContent).toBe(en.cards.due.replace("{{time}}", time));
   expect(mutations()).toEqual([]);
 });
 
@@ -277,7 +283,8 @@ it("keeps a queued auto-reply separate from a decision, receipt or delivery and 
   view.sessions = [session];
   view.briefReviews = [{ id: "queue", status: "queued", sessionId: session.id, projectId: "store", questionId: session.question!.id, model: "example", execute: true, title: session.question!.title, updatedAtMs: 42 }];
   await render();
-  expect(element(".cc-hero h1").textContent).toBe(zh.briefReview.status.queued);
+  expect(element(".cc-hero h1")).toBeNull();
+  expect(element(".cc-summary").textContent).toContain(zh.daily.queued.replace("{{n}}", "1"));
   expect(element(".cc-task").textContent).toContain(zh.briefReview.status.queued);
   expect(element(".cc-summary").textContent).not.toContain(zh.decisionCount.replace("{{n}}", "1"));
   expect(element(".cc-handled")).toBeNull();
@@ -292,7 +299,7 @@ it("links ready results to the full catalogue and resets older history when retu
   view.briefKeys = [];
   view.moreHistory = true;
   await render();
-  expect(element(".cc-hero h1").textContent).toBe(en.headline.ready);
+  expect(element(".cc-summary").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
   await tap(".cc-board section:last-child .cc-head button");
   expect(element(".cc-tile").textContent).toContain(view.entries[0]!.title);
   await click(en.scan.next);
@@ -302,7 +309,7 @@ it("links ready results to the full catalogue and resets older history when retu
   await click(en.today);
   expect(board.page).toBe(0);
   expect(board.snapshot?.historyPage).toBe(0);
-  expect(element(".cc-hero h1").textContent).toBe(en.headline.ready);
+  expect(element(".cc-summary").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
   expect(mutations()).toEqual([]);
 });
 

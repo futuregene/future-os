@@ -1198,12 +1198,14 @@ describe("guided entry and reading a brief", () => {
 
   it("keeps optional work behind decisions, and shows snoozed work without calling the inbox empty", async () => {
     await render();
-    expect(find(".cc-hero").textContent).toContain("A decision needs your input");
+    expect(find(".cc-hero").querySelector("h1")).toBeNull();
+    expect(find(".cc-hero small").textContent).toBeTruthy();
+    expect(find(".cc-summary").textContent).toContain("Decisions: 1");
     expect(find(".cc-hero").querySelector(".cc-landscape")).toBeNull();
     expect(find(".cc-task").textContent).toContain("Keep offline search");
     local.attention = local.sessions.map(s => ({ sessionId: s.id, questionId: s.question!.id, untilMs: Date.now() + 90_000 }));
     await click("Refresh");
-    expect(find(".cc-hero").textContent).toContain("Some questions are deferred");
+    expect(find(".cc-summary").textContent).toContain("Deferred, still unanswered: 2");
     expect(button("Deferred, still unanswered: 2").disabled).toBe(false);
     expect(mutations()).toEqual([]);
   });
@@ -1227,10 +1229,10 @@ describe("guided entry and reading a brief", () => {
     await change(host, peerKey(device));
     expect(find(".cc-status").textContent).toContain("Some conversations");
     expect(find(".cc-status").textContent).not.toContain("Synced ·");
-    expect(find(".cc-hero").textContent).not.toContain("No decisions");
+    expect(find(".cc-hero").textContent).not.toContain(en.quietHint);
     remote.partial = false;
     await click("Refresh");
-    expect(find(".cc-hero").textContent).toContain("No decisions");
+    expect(find(".cc-hero").textContent).toContain(en.quietHint);
   });
 });
 
@@ -2008,7 +2010,7 @@ describe("changing projections", () => {
     local.sessions = [{ ...local.sessions[0]!, id: "", status: "approval" }];
     local.entries = [];
     await render();
-    expect(find(".cc-hero").textContent).toContain("Permission needed");
+    expect(find(".cc-hero").textContent).toContain("Permissions: 1");
     await tap(".cc-approval");
     await click("Review permission");
     expect(find("[role=alert]").textContent).toContain("Changed or already handled");
@@ -2017,7 +2019,7 @@ describe("changing projections", () => {
     await click("Refresh");
     expect(find(".cc-detail").textContent).toContain("Changed or already handled");
     await click("Back");
-    expect(find(".cc-hero").textContent).toContain("Some checks need attention");
+    expect(find(".cc-hero").textContent).toContain("Checks needing attention: 1");
     await tap(".cc-care .cc-item");
     local.duties = [];
     await click("Refresh");
