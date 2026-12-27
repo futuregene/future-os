@@ -148,3 +148,19 @@ describe('Council conditional paging', () => {
     expect(() => councilResolvePage(input, same, { ...cached, snapshotTag: 'other' })).toThrow(/STALE/);
   });
 });
+
+
+it('applies only the named matching sections, never reuses decisions after a changed receipt or an unrelated page', () => {
+  const cached = { ...view, historyPage: 0, snapshotTag: 'old.s.p.e' };
+  const input = councilReadPage('one', undefined, 0, cached);
+  const delta: CouncilSnapshot = { ...cached, sessions: [], entries: [], projects: [], snapshotTag: 'new.s.p.x', retained: ['sessions', 'projects'], receipts: [{ requestId: 'submitted', status: 'saved' }] };
+  const next = councilResolvePage(input, delta, cached);
+  expect(next.sessions).toBe(view.sessions);
+  expect(next.projects).toBe(view.projects);
+  expect(next.entries).toEqual([]);
+  expect(next.receipts).toBe(delta.receipts);
+  expect(next.retained).toBeUndefined();
+  for (const changed of [{ sessions: view.sessions }, { historyPage: 1 }, { snapshotTag: 'other.a.p.e' }, { retained: ['policy'] }, { retained: ['entries'] }]) {
+    expect(() => councilResolvePage(input, { ...delta, ...changed } as CouncilSnapshot, cached)).toThrow(/STALE/);
+  }
+});

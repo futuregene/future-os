@@ -263,6 +263,7 @@ export interface CouncilSnapshot {
   /** Only reuse the exact previous projection on the same authenticated host. */
   snapshotTag?: string;
   unchanged?: boolean;
+  retained?: ('sessions' | 'projects' | 'entries')[];
   runHealth?: boolean;
   moreHistory?: boolean;
   historyPage?: number;
@@ -347,10 +348,26 @@ export function councilReadPage(scopeId: string, projectId: string | undefined, 
 }
 
 export function councilResolvePage(input: Extract<CouncilRequest, { op: 'snapshot' }>, reply: CouncilSnapshot, cached?: CouncilSnapshot) {
-  if (!reply.unchanged) return reply;
+  if (!reply.unchanged && !reply.retained) return reply;
   if (!cached || !reply.enabled || !reply.signedIn || reply.scopeId !== input.scopeId || cached.scopeId !== input.scopeId
-    || !input.ifSnapshot || input.ifSnapshot !== reply.snapshotTag || input.ifSnapshot !== cached.snapshotTag) throw new Error('COUNCIL_STALE');
-  return cached;
+    || !input.ifSnapshot || input.ifSnapshot !== cached.snapshotTag || !reply.snapshotTag) throw new Error('COUNCIL_STALE');
+  if (reply.unchanged) {
+    if (input.ifSnapshot !== reply.snapshotTag || reply.retained) throw new Error('COUNCIL_STALE');
+    return cached;
+  }
+  const before = input.ifSnapshot.split('.');
+  const after = reply.snapshotTag.split('.');
+  const retained = reply.retained;
+  if (before.length !== 4 || after.length !== 4 || !Array.isArray(retained) || retained.length > 3
+    || reply.historyPage !== cached.historyPage) throw new Error('COUNCIL_STALE');
+  const result = { ...reply };
+  delete result.retained;
+  for (const key of retained) {
+    const position = ['sessions', 'projects', 'entries'].indexOf(key) + 1;
+    if (!position || !before[position] || before[position] !== after[position] || reply[key].length) throw new Error('COUNCIL_STALE');
+    Object.assign(result, { [key]: cached[key] });
+  }
+  return result;
 }
 
 /** Display only the host's measured arms. Missing cost is not zero, and a
