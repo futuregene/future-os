@@ -230,6 +230,7 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
             messages: 3,
             partial: false,
             stamp: Some("stamp".into()),
+            assign: Some("assign".into()),
             version: "old".into(),
         },
     );
@@ -655,6 +656,7 @@ async fn every_window_uses_the_same_global_catalog_in_both_guided_routes() {
                     messages: 2,
                     partial: false,
                     stamp: Some("stamp".into()),
+                    assign: Some("assign".into()),
                     version: "version".into(),
                 },
             );
@@ -723,6 +725,7 @@ fn an_unnamed_chat_does_not_send_its_internal_key_as_the_title() {
         messages: 1,
         partial: false,
         stamp: None,
+        assign: None,
         version: "private".into(),
     };
     let input = Input::from_history("fallback-id".into(), &row, None);

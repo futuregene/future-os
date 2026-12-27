@@ -19,6 +19,9 @@ pub const ANSWER_V1: &str = "council_answer_v1";
 pub const ANSWER_V2: &str = "council_answer_v2";
 pub const SUBMIT_V2: &str = "council_submit_v2";
 pub const READ_ONLY_V2: &str = "council_read_only_v2";
+/// A project-assignment revision carries no send authority and is valid for
+/// idle conversations whose permission boundary cannot accept new work.
+pub const ASSIGN_V1: &str = "council_assign_v1";
 
 /// A separate CLI process isn't covered by the Agent's in-process tool gate.
 pub fn tool_free_model(model: &str) -> bool {
@@ -57,21 +60,18 @@ fn completed_choice(entry: &Entry, text: &str) -> bool {
         && crate::prompt::reply_offers_choice(text)
 }
 
-/// Shared with the host. A revision is an expectation, not a capability:
-/// only the authenticated host can decide which card and options to offer.
-/// A missing answer cannot be mistaken for a free-form continuation.
-pub fn revision(
+fn expected(
+    kind: &str,
     database: &str,
     generation: &str,
     storage_revision: i64,
     state: &State,
-    answer: Option<(&Entry, &str)>,
+    tail: serde_json::Value,
 ) -> Option<String> {
     if database.is_empty()
         || generation.is_empty()
         || storage_revision < 0
         || state.agent_instance_id.is_empty()
-        || !bounded(state)
         || state.event_journal_error.is_some()
         || !state.pending_approvals.is_empty()
         || state.is_streaming
@@ -83,17 +83,6 @@ pub fn revision(
     {
         return None;
     }
-    let (kind, tail) = if let Some((entry, text)) = answer {
-        if entry.id.is_empty()
-            || entry.run_id.as_deref()?.is_empty()
-            || !completed_choice(entry, text)
-        {
-            return None;
-        }
-        (ANSWER_V1, json!([entry.run_id, entry.id, text]))
-    } else {
-        (SUBMIT_V2, serde_json::Value::Null)
-    };
     let digest = crate::session::compaction_ops::canonical_hash(&json!([
         kind,
         database,
@@ -117,6 +106,53 @@ pub fn revision(
     ]))
     .ok()?;
     Some(format!("q_{digest}"))
+}
+
+/// Shared with the host. A revision is an expectation, not a capability:
+/// only the authenticated host can decide which card and options to offer.
+/// A missing answer cannot be mistaken for a free-form continuation.
+pub fn revision(
+    database: &str,
+    generation: &str,
+    storage_revision: i64,
+    state: &State,
+    answer: Option<(&Entry, &str)>,
+) -> Option<String> {
+    if !bounded(state) {
+        return None;
+    }
+    let (kind, tail) = if let Some((entry, text)) = answer {
+        if entry.id.is_empty()
+            || entry.run_id.as_deref()?.is_empty()
+            || !completed_choice(entry, text)
+        {
+            return None;
+        }
+        (ANSWER_V1, json!([entry.run_id, entry.id, text]))
+    } else {
+        (SUBMIT_V2, serde_json::Value::Null)
+    };
+    expected(kind, database, generation, storage_revision, state, tail)
+}
+
+/// Shared with the host. Assignment only records project membership and never
+/// sends a prompt, so it does not require Council's bounded send authority.
+/// The database, generation, revision and idle session configuration still
+/// fence stale observations.
+pub fn assignment_revision(
+    database: &str,
+    generation: &str,
+    storage_revision: i64,
+    state: &State,
+) -> Option<String> {
+    expected(
+        ASSIGN_V1,
+        database,
+        generation,
+        storage_revision,
+        state,
+        serde_json::Value::Null,
+    )
 }
 
 /// Read one bounded display row, exactly as the host did. Only an empty

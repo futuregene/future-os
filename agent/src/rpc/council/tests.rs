@@ -299,6 +299,56 @@ fn a_brief_requires_a_complete_choice_and_never_includes_private_reasoning_or_to
 }
 
 #[test]
+fn assignment_revision_ignores_send_boundary_but_keeps_idle_fences() {
+    let (state, _) = fixture();
+    let snapshot: State =
+        serde_json::from_value(send(&state, make_cmd("get_state"))["data"].clone()).unwrap();
+    let snapshot = serde_json::to_value(&snapshot).unwrap();
+    let mut open = snapshot.clone();
+    open["permissionLevel"] = json!("all");
+    let unbounded: State = serde_json::from_value(open.clone()).unwrap();
+    assert!(revision("db", "generation", 1, &unbounded, None).is_none());
+    let assign = assignment_revision("db", "generation", 1, &unbounded).unwrap();
+    let bounded: State = serde_json::from_value(snapshot).unwrap();
+    assert_ne!(
+        assign,
+        assignment_revision("db", "generation", 1, &bounded).unwrap()
+    );
+    let mut changed = open.clone();
+    changed["permissionLevel"] = json!("workspace");
+    let changed: State = serde_json::from_value(changed).unwrap();
+    assert_ne!(
+        assign,
+        assignment_revision("db", "generation", 1, &changed).unwrap()
+    );
+    for (field, value) in [
+        ("isStreaming", json!(true)),
+        ("isCompacting", json!(true)),
+        ("pendingApprovals", json!([{}])),
+        ("queuedCount", json!(1)),
+        ("eventJournalError", json!("failed")),
+    ] {
+        let mut json = open.clone();
+        json[field] = value;
+        let busy: State = serde_json::from_value(json).unwrap();
+        assert!(
+            assignment_revision("db", "generation", 1, &busy).is_none(),
+            "{field}"
+        );
+    }
+    for args in [
+        ("", "generation", 1),
+        ("db", "", 1),
+        ("db", "generation", -1),
+    ] {
+        assert!(
+            assignment_revision(args.0, args.1, args.2, &unbounded).is_none(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 fn restored_database_cannot_accept_the_original_answer() {
     let (state, cmd) = fixture();
     state

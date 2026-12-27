@@ -321,10 +321,32 @@ fn idle_user_sessions_only_and_no_title_or_internal_fragment_as_a_new_product() 
             messages: 1,
             partial: false,
             stamp: None,
+            assign: None,
             version: "v".into(),
         },
     );
     assert!(inventory.docs.is_empty() && inventory.versions.is_empty());
+    // A historical conversation that cannot accept a new prompt still has an
+    // assignment revision, so it stays in the review inventory.
+    inventory.add(
+        "old",
+        history::Read {
+            title: "old".into(),
+            cwd: "/work/Atlas".into(),
+            turns: vec!["Project Atlas".into()],
+            messages: 1,
+            partial: false,
+            stamp: None,
+            assign: Some("assign".into()),
+            version: "v2".into(),
+        },
+    );
+    assert_eq!(inventory.docs.len(), 1);
+    assert_eq!(inventory.docs[0].id, "old");
+    assert_eq!(
+        inventory.versions.get("old").map(String::as_str),
+        Some("v2")
+    );
     let docs = [
         "重新排版大屏管理界面",
         "请优化大屏管理界面",

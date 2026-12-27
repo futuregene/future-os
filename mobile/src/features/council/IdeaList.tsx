@@ -1,4 +1,4 @@
-import { councilCreateProject, type CouncilDiscovery } from "@future-os/remote-protocol";
+import { councilCreateProject, councilSessionStamp, type CouncilDiscovery } from "@future-os/remote-protocol";
 import { ChevronDown } from "lucide-react-native";
 import { useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -19,11 +19,11 @@ function distinct(group: Suggestion) {
     const previous = byId.get(session.id);
     if (!previous) byId.set(session.id, session);
     // A conflicting stamp cannot authorize either version.
-    else if (previous.submitStamp !== session.submitStamp) byId.set(session.id, { ...previous, submitStamp: undefined });
+    else if (councilSessionStamp(previous) !== councilSessionStamp(session)) byId.set(session.id, { ...previous, submitStamp: undefined, assignStamp: undefined });
   }
   const sessions = [...byId.values()];
   const key = JSON.stringify([group.generation, group.projectId, group.projectRevision, group.name, group.workstreams,
-    sessions.map(x => [x.id, x.submitStamp])]);
+    sessions.map(x => [x.id, councilSessionStamp(x)])]);
   return { ...group, sessions, key };
 }
 
@@ -45,7 +45,7 @@ export function IdeaList({ c, groups, generation, minNewSessions, stale, toolbar
     const name = title.trim();
     const duplicate = !adding && c.data.projects.some(p => p.name.trim().toLowerCase() === name.toLowerCase());
     const excluded = new Set(edit.excluded);
-    const selected = sessions.filter(x => x.submitStamp && !excluded.has(x.id));
+    const selected = sessions.filter(x => councilSessionStamp(x) && !excluded.has(x.id));
     const versioned = !!generation && group.generation === generation && c.data.addSuggestedProjects === true;
     const large = sessions.length > 32 && versioned;
     const unsupported = !versioned && selected.length > 32;
@@ -126,7 +126,7 @@ export function IdeaList({ c, groups, generation, minNewSessions, stale, toolbar
           {unsupported && <Text style={s.warn}>{w("请先更新工作电脑上的应用。", "Update the app on your computer first.")}</Text>}
           <ScrollView nestedScrollEnabled style={{ maxHeight: 260 }} keyboardShouldPersistTaps="handled">
             {sessions.map(x => {
-              if (!x.submitStamp) return <View key={x.id} style={[s.control, s.row]}>
+              if (!councilSessionStamp(x)) return <View key={x.id} style={[s.control, s.row]}>
                 <Text style={[s.text, s.fill]}>{x.title}</Text><Text style={s.hint}>{w("只读", "Read only")}</Text>
               </View>;
               const checked = !edit.excluded.includes(x.id);

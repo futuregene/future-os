@@ -42,6 +42,8 @@ export interface CouncilSession {
   id: string;
   /** Host-bound expectation for new work in this exact conversation, never an authorization. */
   submitStamp?: string;
+  /** Host-bound expectation for recording project membership, valid when new work is not permitted. */
+  assignStamp?: string;
   title: string;
   cwd: string;
   updatedAtMs: number;

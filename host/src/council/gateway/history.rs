@@ -4,6 +4,7 @@ use super::{
     catalog, client, cmd, execute, identity, key_ok, normal, reply_text, revision, state, visible,
     AgentClient, Entry, Result, Source, State, INVALID, NOT_FOUND, STALE, UNAVAILABLE,
 };
+use future_agent::rpc::council::assignment_revision;
 use future_rpc::{decode, history, payloads::SessionEntriesPage, proto::RpcCommand};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -18,7 +19,10 @@ pub(in crate::council) struct Read {
     pub turns: Vec<String>,
     pub messages: usize,
     pub partial: bool,
+    /// Bounded continuation revision: new work sent to this conversation.
     pub stamp: Option<String>,
+    /// Assignment-only revision: records project membership without sending.
+    pub assign: Option<String>,
     pub version: String,
 }
 
@@ -45,10 +49,10 @@ pub(in crate::council) async fn read(id: &str) -> Result<Option<Read>> {
 
 pub(in crate::council) async fn verify(
     id: &str,
-) -> Result<Option<(String, Option<String>, String)>> {
+) -> Result<Option<(String, Option<String>, Option<String>, String)>> {
     Ok(inspect(id, Inspection::Verify)
         .await?
-        .map(|row| (row.title, row.stamp, row.version)))
+        .map(|row| (row.title, row.stamp, row.assign, row.version)))
 }
 
 async fn source(agent: &mut AgentClient, id: &str) -> Result<Option<Source>> {
@@ -166,12 +170,14 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     if !routine && stamp.is_none() {
         stamp = filing_version(&version, &current);
     }
+    let mut assign = assignment_revision(&before.database, &before.generation, rev, &current);
     if !eligible
         || (matches!(mode, Inspection::Verify)
-            && stamp.is_some()
+            && (stamp.is_some() || assign.is_some())
             && !eligible_tail(&mut agent, id).await?)
     {
         stamp = None;
+        assign = None;
     }
     let Some(after) = source(&mut agent, id).await? else {
         return Ok(None);
@@ -195,6 +201,7 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
         partial: sample.turns.partial,
         turns: sample.turns.into_rows(),
         stamp,
+        assign,
         version,
     }))
 }

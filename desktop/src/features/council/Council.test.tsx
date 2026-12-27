@@ -3987,7 +3987,7 @@ describe("history discovery", () => {
   const advance = (ms: number) => act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
-  const group = (name: string) => ({ name, sessions: [
+  const group = (name: string): CouncilDiscovery["groups"][number] => ({ name, sessions: [
     { id: name, title: `Notes for ${name}`, submitStamp: "idle-version", updatedAtMs: 123, status: "idle" as const, cwd: "" },
     { id: `busy-${name}`, title: "Active work", updatedAtMs: 456, status: "running" as const, cwd: "" },
   ] });
@@ -4126,6 +4126,19 @@ describe("history discovery", () => {
     await click("Create project (3)");
     await click("Confirm: Create project (3)");
     expect(mutations()).toMatchObject([{ target: "local", input: { op: "createFromSessions", name: "Road trip", sessions: [{ id: "Guide" }, { id: "b" }, { id: "c" }] } }]);
+  });
+
+  it("treats an assignment-only revision as eligible for project creation", async () => {
+    const idea = group("Guide");
+    idea.sessions = [{ id: "Guide", title: "Notes for Guide", assignStamp: "assign-version", updatedAtMs: 123, status: "idle" as const, cwd: "" }];
+    local.discovery = scan("ready", { count: 1, pages: 1, groups: [idea] });
+    await openProjects();
+    await tap(".cc-idea-toggle");
+    expect(container.querySelectorAll(".cc-idea input[type=checkbox]:enabled")).toHaveLength(1);
+    expect(button("Create project (1)").disabled).toBe(false);
+    await click("Create project (1)");
+    await click("Confirm: Create project (1)");
+    expect(mutations()).toMatchObject([{ target: "local", input: { op: "createFromSessions", name: "Guide", sessions: [{ id: "Guide", stamp: "assign-version" }] } }]);
   });
 
   it("blocks conflicting session versions instead of submitting a duplicate or picking a version", async () => {

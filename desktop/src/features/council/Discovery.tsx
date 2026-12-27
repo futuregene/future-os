@@ -2,7 +2,7 @@ import type { CouncilDiscovery, CouncilMutation } from "@future-os/remote-protoc
 import type { ReactNode } from "react";
 import type { Desk } from "./navigation";
 import type { Discovery } from "./useDiscovery";
-import { councilCreateProject } from "@future-os/remote-protocol";
+import { councilCreateProject, councilSessionStamp } from "@future-os/remote-protocol";
 import { ChevronDown, FolderPlus, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -124,12 +124,12 @@ interface Draft {
 function review(desk: Desk, idea: Idea, drafts: Map<string, Draft>) {
   const { board, discovery } = desk;
   const { name, projectId, projectRevision, generation } = idea;
-  const key = JSON.stringify([board.binding, discovery?.data.generation, generation, projectId, projectRevision, name, idea.workstreams, idea.sessions.map(s => [s.id, s.submitStamp])]);
+  const key = JSON.stringify([board.binding, discovery?.data.generation, generation, projectId, projectRevision, name, idea.workstreams, idea.sessions.map(s => [s.id, councilSessionStamp(s)])]);
   const draft = drafts.get(key) ?? { title: name, omit: [] };
   const byId = new Map(idea.sessions.map(s => [s.id, s]));
   const sessions = [...byId.values()];
-  const conflict = idea.sessions.some(s => byId.get(s.id)!.submitStamp !== s.submitStamp);
-  const chosen = sessions.filter(s => s.submitStamp && !draft.omit.includes(s.id));
+  const conflict = idea.sessions.some(s => councilSessionStamp(byId.get(s.id)!) !== councilSessionStamp(s));
+  const chosen = sessions.filter(s => councilSessionStamp(s) && !draft.omit.includes(s.id));
   const adding = projectId !== undefined;
   const project = board.snapshot.projects.find(p => p.id === projectId);
   const stale = conflict || (adding && (!project || project.paused || project.revision !== projectRevision));
@@ -183,9 +183,9 @@ function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: R
           <div className="cc-idea-sessions">
             {sessions.map(s => (
               <label key={s.id}>
-                <input type="checkbox" disabled={!s.submitStamp} checked={!!s.submitStamp && !omit.includes(s.id)} onChange={e => edit({ ...draft, omit: e.target.checked ? omit.filter(id => id !== s.id) : [...omit, s.id] })} />
+                <input type="checkbox" disabled={!councilSessionStamp(s)} checked={!!councilSessionStamp(s) && !omit.includes(s.id)} onChange={e => edit({ ...draft, omit: e.target.checked ? omit.filter(id => id !== s.id) : [...omit, s.id] })} />
                 <span className="cc-grow">{s.title}</span>
-                {!s.submitStamp && <small>{t("scan.readOnly", { status: t(`state.${s.status}`) })}</small>}
+                {!councilSessionStamp(s) && <small>{t("scan.readOnly", { status: t(`state.${s.status}`) })}</small>}
               </label>
             ))}
           </div>
