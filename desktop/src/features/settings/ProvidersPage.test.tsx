@@ -150,6 +150,7 @@ interface PageProps {
   onOpenAccount?: () => void;
   onProvidersChanged?: () => void;
   onRefreshFutureAuth?: () => void;
+  onStartCliSetup?: (adapter: "codex" | "opencode" | "agy") => void;
 }
 
 async function renderPage(props: PageProps = {}) {
@@ -164,6 +165,7 @@ async function renderPage(props: PageProps = {}) {
         onOpenAccount={props.onOpenAccount}
         onProvidersChanged={props.onProvidersChanged}
         onRefreshFutureAuth={props.onRefreshFutureAuth ?? (() => {})}
+        onStartCliSetup={props.onStartCliSetup}
         communityEdition={props.communityEdition}
       />,
     );
@@ -757,4 +759,46 @@ it("guides OpenCode setup while signed out without invoking a different login", 
   mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready" });
   await act(async () => button(container, "Recheck")!.click());
   expect(container.textContent).not.toContain("opencode auth login");
+});
+
+it.each([
+  ["codex", ["not_installed", "login_required", "incompatible"]],
+  ["opencode", ["not_installed", "login_required", "incompatible"]],
+  ["agy", ["not_installed", "login_required", "incompatible"]],
+] as const)("offers the assistant setup action for %s whenever setup is needed", async (adapter, states) => {
+  for (const state of states) {
+    mocks[`${adapter}Adapter`].mockReset();
+    mocks[`${adapter}Adapter`].mockResolvedValue({ enabled: true, state });
+    const onStartCliSetup = vi.fn();
+    const container = await renderPage({ onStartCliSetup });
+    const setup = button(container, "Install and sign in with the assistant");
+    expect(setup, `${adapter}:${state}`).toBeDefined();
+    act(() => setup!.click());
+    expect(onStartCliSetup).toHaveBeenCalledWith(adapter);
+    roots.pop()!.root.unmount();
+    container.remove();
+    mocks.codexAdapter.mockResolvedValue({ state: "disabled", enabled: false });
+    mocks.opencodeAdapter.mockResolvedValue({ state: "disabled", enabled: false });
+    mocks.agyAdapter.mockResolvedValue({ state: "disabled", enabled: false });
+  }
+});
+
+it("hides the assistant setup action when no handler is supplied or the adapter is ready", async () => {
+  mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
+  const withoutHandler = await renderPage();
+  expect(button(withoutHandler, "Install and sign in with the assistant")).toBeUndefined();
+
+  mocks.opencodeAdapter.mockResolvedValue({ enabled: true, state: "ready" });
+  const onStartCliSetup = vi.fn();
+  const ready = await renderPage({ onStartCliSetup });
+  expect(button(ready, "Install and sign in with the assistant")).toBeUndefined();
+});
+
+it("keeps the paired-host row free of the local assistant action", async () => {
+  mocks.codexAdapter.mockResolvedValue({ enabled: true, state: "login_required" });
+  const container = await renderPage();
+  // The local row still offers it when a handler exists; only its own local
+  // copy is rendered here, so the paired host's button is covered by the
+  // RemoteProvidersPanel suite.
+  expect(button(container, "Install and sign in with the assistant")).toBeUndefined();
 });

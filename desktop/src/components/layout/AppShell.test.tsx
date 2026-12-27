@@ -2491,6 +2491,23 @@ describe("app shell workspace handlers", () => {
     view.unmount();
   });
 
+  it("starts the CLI adapter setup conversation with the adapter's prompt", async () => {
+    const view = mount(<AppShell />);
+    act(() => railButton(view.container, "rail:settings").click());
+    const settings = children.settingsDialog as { onStartCliSetup: (adapter: "codex" | "opencode" | "agy") => void };
+    await act(async () => {
+      settings.onStartCliSetup("opencode");
+    });
+    expect(mocks.hooks.startNewConversation).toHaveBeenCalledWith(expect.objectContaining({
+      content: i18n.t("settings:providers.opencode.setup.autoPrompt"),
+      mode: "chat",
+      modelId: "future/m1",
+      thinkingLevel: "medium",
+    }));
+    expect((children.settingsDialog as { open: boolean }).open).toBe(false);
+    view.unmount();
+  });
+
   it("starts the coach conversation with the composer's current pick", async () => {
     const view = mount(<AppShell />);
     act(() => railButton(view.container, "rail:skill").click());

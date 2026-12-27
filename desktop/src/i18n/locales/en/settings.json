@@ -319,6 +319,8 @@
       "title": "Antigravity CLI",
       "hint": "Install agy on the host and sign in. Verified Gemini models accept images, audio and MP4 video. Check Models for the inputs your host supports. FutureOS controls tool approval. To prevent extra charges, ACP requires Use AI Credits to be off in agy /config. Privacy: In ACP mode, the CLI may automatically send your input, including media, to a separate model to generate a title. Estimates exclude these title requests. The CLI adds time and model metadata and may save conversation history on the host. Shared by all clients and off by default.",
       "setup": {
+        "auto": "Install and sign in with the assistant",
+        "autoPrompt": "Install and sign in to Antigravity CLI (agy) on this computer so FutureOS can use its models.\n\nSteps:\n1. Run `future models agy status --json` first to see whether it is not installed, signed out, or incompatible.\n2. If it is missing or outdated, install or update Antigravity CLI (agy) following https://antigravity.google/docs/install?tab=cli; tell me the command before running it.\n3. If you are not signed in, run `agy login` and complete the Google authorization; tell me when I need to finish a step in the browser.\n4. After sign-in, run `future models agy recheck` and confirm the state is ready.\n5. Report the result briefly.\n\nDo not change other providers or settings.",
         "local": "Sign in to Antigravity CLI on this computer. Google will open in your browser. Models refresh after sign-in.",
         "paired": "Run the command in a terminal on the paired computer, complete sign-in there, then select Recheck here.",
         "signIn": "Sign in with Google",
@@ -348,6 +350,8 @@
       "title": "OpenCode CLI",
       "hint": "Use OpenCode Go models on the host. Shared by all clients and off by default.",
       "setup": {
+        "auto": "Install and sign in with the assistant",
+        "autoPrompt": "Install and sign in to OpenCode CLI on this computer so FutureOS can use OpenCode Go models.\n\nSteps:\n1. Run `future models opencode status --json` first to see whether it is not installed, signed out, or incompatible.\n2. If it is missing or outdated, install OpenCode v2 for this system (see https://opencode.ai/docs/, for example the platform package, and make sure the executable is on PATH); tell me the command before running it.\n3. If you are not signed in, run `opencode auth login opencode` and complete the device-code or browser sign-in; send me the authorization link or code if I need to act.\n4. After sign-in, run `future models opencode recheck` and confirm the state is ready.\n5. Report the result briefly.\n\nDo not change other providers or settings.",
         "local": "Connect your account in OpenCode, or run the command below in a terminal and select Recheck."
       },
       "checked": "Checked {{time}}",
@@ -371,6 +375,8 @@
       "title": "Codex CLI",
       "hint": "Use the host’s Codex login. Shared by all clients and off by default. Codex CLI determines how Ultra and Persistent work.",
       "setup": {
+        "auto": "Install and sign in with the assistant",
+        "autoPrompt": "Install and sign in to Codex CLI on this computer so FutureOS can use your Codex account.\n\nSteps:\n1. Run `future models codex status --json` first to see whether it is not installed, signed out, or incompatible.\n2. If it is missing or outdated, install or update Codex CLI for this system (see https://developers.openai.com/codex/cli/; Homebrew on macOS, the official installer or the platform package manager elsewhere); tell me the command before running it.\n3. If you are not signed in, run `codex login` and complete the browser sign-in; tell me when I need to finish a step in the browser.\n4. After sign-in, run `future models codex recheck` and confirm the state is ready.\n5. Report the result briefly.\n\nDo not change other providers or settings.",
         "local": "Sign in to Codex in your browser. Models refresh after sign-in.",
         "signIn": "Sign in to Codex",
         "waiting": "Waiting for Codex…",

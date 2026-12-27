@@ -9,6 +9,7 @@ import type { RemoteComposerHandle } from "../../features/remote-peer/RemoteComp
 import type { RemoteIdentityMemory } from "../../features/remote-peer/remoteConversationIdentity";
 import type { RemotePeer, RemoteWorkspaceRow } from "../../features/remote-peer/remotePeerClient";
 import type { SettingsTab } from "../../features/settings/SettingsDialog";
+import type { CliAdapter } from "../../features/settings/useCliAdapter";
 import type { VibeThreadViewProps } from "../../features/vibe/VibeStage";
 import type { FutureAuthState, ProvidersView } from "../../integrations/agent/providers";
 import type { ApprovalTier } from "../../integrations/storage/appSettings";
@@ -397,6 +398,8 @@ function ReadyAppShell({
   } = useFutureAccount(initialAuth);
   const { appSettings, appSettingsReady, changeSettings } = useAppSettings(futureSessionStatus);
   const { t: tApps } = useTranslation("apps");
+  // Provider setup prompts live beside the CLI rows they explain.
+  const { t: tSettings } = useTranslation("settings");
   // The palette's source caption for a remote app row.
   const { t: tPalette } = useTranslation("palette");
   // The rail's apps entry follows the settings switch, and while apps are
@@ -1498,6 +1501,18 @@ function ReadyAppShell({
   function handleStartCoachConversation(content: string) {
     return startNewConversation({
       content,
+      mode: "chat",
+      modelId: selectedModelId || defaultAgentModelId,
+      thinkingLevel: selectedThinkingLevel,
+    });
+  }
+
+  // Settings → Providers: when a host CLI (codex/opencode/agy) is missing or
+  // signed out, the button opens a conversation that installs it and signs in.
+  function startCliAdapterSetup(adapter: CliAdapter) {
+    setSettingsOpen(false);
+    return startNewConversation({
+      content: tSettings(`providers.${adapter}.setup.autoPrompt`),
       mode: "chat",
       modelId: selectedModelId || defaultAgentModelId,
       thinkingLevel: selectedThinkingLevel,
@@ -3291,6 +3306,7 @@ function ReadyAppShell({
             onChangeSettings={changeSettings}
             onClose={() => setSettingsOpen(false)}
             onProvidersChanged={() => void refreshAgentModels()}
+            onStartCliSetup={adapter => void startCliAdapterSetup(adapter).catch(() => {})}
             onUpdateSeen={markUpdateSeen}
             open={settingsOpen}
           />
