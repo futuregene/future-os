@@ -2,7 +2,7 @@
 
 [中文](council.zh-CN.md) · [Design and development](../design/council.md)
 
-Use Council to review decisions, send work and check results. A phone can show work from several computers together. **Check the computer on each card.** Projects, settings and receipts stay with their original computer. Your phone and desktop keep separate drafts and seen markers.
+Describe the outcome you want and what is off limits. Leave routine details to your assistant without watching the conversation. A phone can show work from several computers together. **Check the computer on each card.** Projects, settings and receipts stay with their original computer. Your phone and desktop keep separate drafts and seen markers.
 
 ## Open Council
 
@@ -16,12 +16,20 @@ The first tour is optional. Replay it with **⋯ → Council guide** in a single
 
 ## Review several computers on your phone
 
-In the conversation list, choose **All desktops → Council**. With multiple pairings, see briefs, projects and activity together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.
+In the conversation list, choose **All desktops → Council**. With multiple pairings, see briefs, projects and results together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.
 
 - **2+ waiting** means at least two questions. Not every computer has returned a count. Offline or inaccessible does not mean empty, and other computers remain usable. The briefing counts loaded records only.
 - Tap **Review →** to work through briefs from different computers. Check the question and computer before submitting, snoozing or skipping. Use **Open conversation → Back to brief** to keep your place and selection. If a question has changed, return to the overview and refresh. Unconfirmed replies are not resent automatically.
 - **New work** asks for one destination unless you’ve filtered to a computer. **More → Computer settings** changes only the chosen computer. Use **More → Open one computer** to organize history, browse older records or replay the guide.
 - The phone combines views only. It does not merge projects or share messages, files, permissions or project memory between computers.
+
+## Where do I find the result?
+
+Try “Compare these two quotes including shipping, but don’t order yet.” The assistant can do the math within existing permissions without asking which quote to read first. A new permission or a material trade-off between price and timing is your call.
+
+- **Briefs** shows choices that need you and recent results. Creative invitations are optional. You don’t need to inspect each conversation.
+- **Projects** brings work, materials and decisions for one goal together.
+- **Results** keeps deliveries, versions, evidence and previews available even after you read them. Reply excerpts and previews without a delivery are separate. They need no mandatory sign-off and are not proof that a check passed. The combined phone view covers loaded records from connected computers. Open the original computer to page back further.
 
 ## Read Today and answer a brief
 
@@ -36,7 +44,7 @@ The phone’s **waiting** number counts pending questions in the latest hint, no
 2. Try any estimate. Changing a print run can change which printer costs less. Check the source and assumptions; changing the quantity doesn’t choose a printer or place an order. Add the quantity to your note if it matters.
 3. Choose, add a note if needed, check the recipient and submit. Or snooze the question. Handle tool approvals separately in the source conversation.
 
-Today also shows recent automatic replies. **Sent means handed off, not finished.** The inbox checks active work first and revisits older conversations in batches. Updates can lag. For missing items, refresh, page through **All** or the project, or open the source. Search and filters cover loaded records only. Older hosts may mark a whole list seen or lack paging.
+To see what the assistant decided for you, open Activity from Briefs. **Sent means handed off, not finished.** The inbox checks active work first and revisits older conversations in batches. Updates can lag. For missing items, refresh, page through **All** or the project, or open the source. Search and filters cover loaded records only. Older hosts may mark a whole list seen or lack paging.
 
 ## Start work and find it again
 
@@ -62,9 +70,9 @@ In **Settings → Council → Advanced settings**, you can turn filing off witho
 
 ## Check progress or take over one assignment
 
-Start by describing what you want. Choose **Ask first** to keep the final reply while allowing suggestions. **Take over** prevents automatic review and replies; a new assignment in this mode starts without tools. Following existing settings never enables extra permissions.
+Start by describing what you want. Expand the work options and choose **Ask first** to keep the final reply while allowing suggestions. **Take over** prevents automatic review and replies; a new assignment in this mode starts without tools. Following existing settings never enables extra permissions.
 
-In **Activity**, check the computer and project. Open progress to see the request, acceptance criteria and timeline. Open the original conversation for details, files and tool activity. Even from the phone’s combined board, you control just that work on its own computer.
+Open **Briefs → Activity** and check the computer and project. Open progress to see the request, acceptance criteria and timeline. Open the original conversation for details, files and tool activity. Even from the phone’s combined board, you control just that work on its own computer.
 
 | What you want | Choose | What happens |
 |---|---|---|
@@ -90,7 +98,7 @@ To intervene, use **Stop auto-reply**. Editing a draft won’t stop it. Council 
 
 The comparison counts how often your manual single choices without notes matched an earlier suggestion. It resets when review settings change. Agreement is not accuracy. **Learn preferences** is separate: it uses your choices and explicitly endorsed automatic replies within the same project and category. Turning off learning or review clears preferences.
 
-Open recent decisions in **Activity** for the choice, reason and follow-up. **Ask me next time** applies only to that project and topic. Resetting it does not resend an old answer. To correct a sent decision, open the source or start a tool-free correction discussion when available. This does not restore files.
+Open recent decisions in **Activity** for the choice, reason and follow-up. **Ask me next time** applies only to that project and topic. Future assignments also tell the assistant which topics need you, without sending your voting history. Resetting it does not resend an old answer. To correct a sent decision, open the source or start a tool-free correction discussion when available. This does not restore files.
 
 You can separately opt into paid advice for other single choices. Only checked questions, context and options are sent. **This never expands automatic execution.** Comparisons identify repeat choices in the same project, phase and topic. With learning enabled, a failed or returned delivery linked to a recent automatic choice can hold the same choice for your review for up to 30 days.
 
