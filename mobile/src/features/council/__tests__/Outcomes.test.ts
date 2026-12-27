@@ -69,3 +69,13 @@ test("a finished file without a plain excerpt can be opened without first regist
   expect(api.mock.calls.filter(([, req]) => req.op === "preview")).toHaveLength(0);
   expect(mutations()).toEqual([]);
 });
+
+test("a quiet day shows the delivery once without another panel or a sign-off request", async () => {
+  response.duties = []; response.sessions = response.sessions.filter(s => s.status === "running");
+  await mount(screen());
+  expect(messages()).toContain("Nothing needs your decision right now.");
+  expect(deliveries()).toEqual(["proof"]);
+  expect(count()).toBe("1");
+  expect(messages()).not.toContain("Daily briefing");
+  expect(mutations()).toEqual([]);
+});

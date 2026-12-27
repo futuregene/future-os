@@ -164,6 +164,9 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     {activity}
   </>;
   const clear = !partial && !c.locked && !c.journal.pending.length && !batch.length && !approvals.length && !exceptions.length && !gaps.length;
+  const hasReplies = data.briefReviews?.some(row => row.status === "sent");
+  // Don't repeat a count below the same result cards on a quiet day.
+  const showBriefing = !clear || duties.length > 0 || hasReplies;
   return <Content testID="council-inbox" covered={covered} onViewport={reading.onViewport}>
     <View style={s.wrap}><ScrollText size={18} color={ink.accent} /><Text style={s.title}>{all ? w("全部奏折", "All items") : w("今日奏折", "Today")}</Text>
       <Action label={all ? w("今日", "Today") : w("全部奏折", "All items")} onPress={() => {
@@ -203,7 +206,7 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     {history.length > limit && <Action label={w("更多会话", "More conversations")} onPress={() => setLimit(limit + 30)} />}
     {all && !shownBatch.length && !permissions.length && !entries.length && !history.length && <Text style={s.hint}>{partial
       ? w("本页没有匹配的记录", "No matches on this page") : w("没有匹配的记录", "No matching records")}</Text>}
-    {!all && <DailyBriefing c={c}>
+    {!all && showBriefing && <DailyBriefing c={c}>
       {!!approvals.length && <Action compact danger label={`${approvals.length} ${w("需授权", approvals.length === 1 ? "permission" : "permissions")} ›`} onPress={() => show("approval")} />}
       {!!decisions && <Action compact label={`${decisions} ${w("待定", "to decide")} ›`} onPress={() => show("questions")} />}
       {!!invitations && <Action compact label={`${invitations} ${w("邀请", invitations === 1 ? "invitation" : "invitations")} ›`} onPress={() => show("invitations")} />}
@@ -214,6 +217,6 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     </DailyBriefing>}
     {!all && markAll}
     {!all && !data.projects.length && <Action testID="council-open-projects" label={ideas.length || scan.status?.count ? w("查看建议项目 →", "See suggested projects →") : w("前往项目 →", "Go to projects →")} onPress={() => setTab("projects")} />}
-    {!all && clear && !live.length && !data.entries.length && !data.briefReviews?.some(row => row.status === "sent") && <Examples examplesHidden={examplesHidden} hideExamples={hideExamples} />}
+    {!all && clear && !live.length && !data.entries.length && !hasReplies && <Examples examplesHidden={examplesHidden} hideExamples={hideExamples} />}
   </Content>;
 }
