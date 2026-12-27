@@ -14,7 +14,7 @@ import { fusionProgressFixture } from "../../../scripts/screenshots/fixtures/fus
  */
 import { applyFusionSettings, fusionSettingsModels, initialFusionSettings } from "../../../scripts/screenshots/fixtures/fusion-settings";
 import fusionFixture from "../../../scripts/screenshots/fixtures/fusion.json";
-import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot, appsStatus } from "./apps";
+import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot, appsStatus, remoteAppBundle, remoteAppModifyTarget } from "./apps";
 import { councilShot, exampleCouncil } from "./council";
 import {
   appSettings,
@@ -1857,6 +1857,10 @@ const handlers: Record<string, (args: any) => unknown> = {
         return councilShot(command.councilRequest as CouncilRequest, args.desktopId);
       case "list_apps":
         return appsSnapshot();
+      case "open_app":
+        return remoteAppBundle({ appId: command.appId, appTheme: command.appTheme });
+      case "prepare_app_modify":
+        return remoteAppModifyTarget(String(command.appId ?? ""));
       case "app_status":
         return appsStatus(command.appRequest as { ids?: string[] | null } | null | undefined);
       case "get_fusion":
